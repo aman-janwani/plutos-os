@@ -7,6 +7,7 @@ import { extname, join, normalize } from "node:path";
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2", ".png": "image/png", ".webmanifest": "application/manifest+json" };
 createServer(async (req, res) => {
   const path = new URL(req.url, "http://x").pathname;
+  if (path === "/ready") return res.writeHead(200).end("ok");
   const file = normalize(join("dist", path === "/" ? "index.html" : path));
   if (file.startsWith("..")) return res.writeHead(403).end();
   try {

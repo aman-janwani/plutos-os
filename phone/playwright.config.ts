@@ -18,7 +18,8 @@ export default defineConfig({
   timeout: 90_000,
   webServer: {
     command: "node tests/serve.mjs",
-    url: "http://127.0.0.1:4173/index.html",
+    // The server starts before the global setup builds dist/, so it answers /ready on its own.
+    url: "http://127.0.0.1:4173/ready",
     reuseExistingServer: false,
   },
   use: {
