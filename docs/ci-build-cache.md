@@ -37,12 +37,15 @@ Now the compiler output is kept between runs.
 - Only the compiler output: raise `PIKKO_CACHE_EPOCH` in `os/docker/sccache-env.sh`
   (the default `1`); the old entries age out.
 
-## Known limits (measured on the first runs)
+## One copy only
 
-- One full set of compiled units is about 5 GB in the cache. GitHub keeps 10 GB per
-  repository and evicts the least recently used entries first, so two full sets do not
-  fit. A build after a source change can then find part of its entries gone and rebuild
-  them (seen once: 320 of 1380 compiles missed).
-- A build after the first one-line change missed almost everything (cause not found
-  yet), which wrote a second full set. If builds go cold for no clear reason, clear the
-  cache (below) and run twice.
+sccache writes thousands of small entries (`sccache/...`), so there is no single key to
+overwrite. Instead, after a successful trusted `remote-test` build,
+`.github/actions/build-cache-prune` deletes every `sccache/` entry that was last used
+before that build started, through the cache API with the job token (`actions: write`,
+used only by that step). What remains is what the latest build read or wrote: one set
+(about 5 GB), whatever the commit history. Only `sccache/` keys are touched; the crate
+download cache (`cargo-seed-`) is left alone. Two builds at once are safe: entries the
+other build used are newer than this build's start. `release.yml` does not prune, so
+tag builds only add entries; the next `remote-test` prune clears the stale ones (and any
+arm64 entries it did not use, which the next arm64 build rebuilds).

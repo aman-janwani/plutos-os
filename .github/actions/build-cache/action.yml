@@ -21,6 +21,8 @@ runs:
           echo "trusted=false" >> "$GITHUB_OUTPUT"
           echo "Build cache: read-only run (not a push or dispatch on this repository), writes are off."
         fi
+    - shell: bash
+      run: echo "PIKKO_CACHE_RUN_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
     # Downloaded crates. Anyone's run may read; only a trusted run saves.
     - id: seed
       uses: actions/cache/restore@v4

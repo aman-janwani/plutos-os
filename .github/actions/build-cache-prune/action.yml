@@ -1,0 +1,30 @@
+name: Build cache prune
+description: >
+  Keeps ONE copy of the compile cache (docs/ci-build-cache.md). After a successful
+  build on a trusted run, deletes the sccache/ entries that this build neither read
+  nor wrote, so entries left by older commits cannot pile up past GitHub's 10 GB limit.
+  Needs actions: write on the job. Only keys starting with sccache/ are touched.
+inputs:
+  token:
+    description: The job token
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        EVENT: ${{ github.event_name }}
+        REPO: ${{ github.repository }}
+      run: |
+        set -uo pipefail
+        if { [ "$EVENT" != push ] && [ "$EVENT" != workflow_dispatch ]; } || [ "$REPO" != pikkoos/pikko-os ] || [ -z "${PIKKO_CACHE_RUN_START:-}" ]; then
+          echo "Cache prune: skipped (not a trusted run)."; exit 0
+        fi
+        # Entries last used before this run started belong to an older build.
+        ids=$(gh api --paginate "repos/$REPO/actions/caches?per_page=100&key=sccache/" \
+                --jq ".actions_caches[] | select(.key | startswith(\"sccache/\")) | select(.last_accessed_at < \"$PIKKO_CACHE_RUN_START\") | .id") || { echo "::warning::cache prune: list failed, nothing deleted"; exit 0; }
+        n=$(printf '%s\n' "$ids" | grep -c . || true)
+        echo "Cache prune: deleting $n stale sccache entries (last used before $PIKKO_CACHE_RUN_START)."
+        printf '%s\n' "$ids" | grep . | xargs -P 4 -I{} gh api -X DELETE "repos/$REPO/actions/caches/{}" --silent || echo "::warning::some deletes failed"
+        gh api "repos/$REPO/actions/cache/usage" --jq '"Cache after prune: \(.active_caches_count) entries, \(.active_caches_size_in_bytes) bytes"'

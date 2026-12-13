@@ -23,6 +23,7 @@ on:
         type: string
 permissions:
   contents: read
+  actions: write # only for the cache prune step (delete stale sccache/ entries)
 concurrency:
   group: remote-test-${{ github.run_id }}
   cancel-in-progress: false
@@ -68,6 +69,11 @@ jobs:
         run: |
           set -o pipefail
           bash -euo pipefail -c "$CMD" 2>&1 | tee "$RUNNER_TEMP/remote-test.log"
+      - uses: ./.github/actions/build-cache-prune
+        if: success()
+        continue-on-error: true
+        with:
+          token: ${{ github.token }}
       - name: Remove the cache credentials
         if: always()
         run: rm -rf "$RUNNER_TEMP/cache-secrets"
