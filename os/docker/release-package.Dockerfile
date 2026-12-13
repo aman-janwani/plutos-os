@@ -36,15 +36,17 @@ RUN curl --proto '=https' --tlsv1.2 -sSf --retry 5 --retry-all-errors --connect-
 ENV PATH=/root/.cargo/bin:$PATH
 COPY --from=cargoseed / /root/.cargo/
 # sccache, a pinned release verified by checksum.
-RUN set -eu; case "$(uname -m)" in \
+# Kept off PATH on purpose: meson and cmake use sccache as a C compiler launcher
+# when they find it, which would route the labwc build through it.
+RUN set -eu; mkdir -p /opt/sccache; case "$(uname -m)" in \
       x86_64) a=x86_64; sum=178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80 ;; \
       aarch64) a=aarch64; sum=3665b29aa28a6bf40eb13cbc559a0597822d3cf6c868015de1dacd8372266918 ;; \
       *) echo "no sccache for $(uname -m)" >&2; exit 1 ;; esac; \
     f="sccache-v0.21.0-$a-unknown-linux-musl.tar.gz"; \
     curl --proto '=https' --tlsv1.2 -sSfL --retry 5 --retry-all-errors -o "/tmp/$f" "https://github.com/mozilla/sccache/releases/download/v0.21.0/$f"; \
     echo "$sum  /tmp/$f" | sha256sum -c -; \
-    tar -xzf "/tmp/$f" -C /usr/local/bin --strip-components=1 "sccache-v0.21.0-$a-unknown-linux-musl/sccache"; \
-    rm "/tmp/$f"; sccache --version
+    tar -xzf "/tmp/$f" -C /opt/sccache --strip-components=1 "sccache-v0.21.0-$a-unknown-linux-musl/sccache"; \
+    rm "/tmp/$f"; /opt/sccache/sccache --version
 COPY os/docker/sccache-env.sh /usr/local/bin/sccache-env.sh
 RUN --mount=type=secret,id=actions_cache_url --mount=type=secret,id=actions_results_url --mount=type=secret,id=actions_runtime_token \
     . /usr/local/bin/sccache-env.sh && cargo install cargo-deb --version ~2.12 --locked; rc=$?; sccache_env_stop; exit $rc
