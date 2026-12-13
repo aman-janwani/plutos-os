@@ -25,3 +25,5 @@ test-artifacts/
 # The OOXML checker's dotnet build output (core/fidelity/run.sh builds it in place).
 core/fidelity/check_ooxml/obj/
 core/fidelity/check_ooxml/bin/
+# The phone app's interop test builds plutos-relay here
+phone/.cache/

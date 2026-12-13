@@ -1,0 +1,15 @@
+{
+  "name": "Plutos phone",
+  "short_name": "Plutos",
+  "description": "Send tasks, answer questions and see the screen of your Plutos computer.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#16141A",
+  "theme_color": "#16141A",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

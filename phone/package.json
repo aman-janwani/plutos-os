@@ -1,0 +1,33 @@
+{
+  "name": "plutos-phone",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Plutos phone control: the installable web app (PWA) that pairs with a computer through the end-to-end encrypted relay. Preact + TypeScript, bundled by esbuild into dist/.",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc -p .",
+    "test": "vitest run",
+    "test:screens": "playwright test",
+    "test:interop": "vitest run --config vitest.interop.config.ts",
+    "check": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "5.2.8",
+    "@fontsource-variable/unbounded": "5.2.8",
+    "@noble/ciphers": "2.5.0",
+    "@noble/curves": "2.5.0",
+    "@noble/hashes": "2.5.0",
+    "preact": "11.2.0"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "1.65.1",
+    "@types/node": "^22.20.8",
+    "esbuild": "0.28.2",
+    "fake-indexeddb": "6.2.5",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  }
+}

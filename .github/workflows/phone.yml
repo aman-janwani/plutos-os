@@ -1,0 +1,70 @@
+name: Phone app
+# The phone control web app (phone/). Runs only when phone/ (or this file)
+# changes, and, like the long jobs in ci.yml, not on a draft pull request.
+on:
+  pull_request:
+    paths:
+      - 'phone/**'
+      - 'core/pikko-link/**'
+      - '.github/workflows/phone.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: phone-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  # Types, unit tests, the build and the screens (Playwright, with goldens).
+  phone:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: phone
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: phone/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npx tsc -p .
+      - run: npx vitest run
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test screens
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phone-test-results
+          path: phone/test-results
+          if-no-files-found: ignore
+
+  # The proof that the phone's Noise code and pikko-link agree: the real
+  # pikko-linkd and the real plutos-relay (v0.1.0), once from a script and once
+  # from the app in a browser.
+  phone-interop:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.93.1
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libflatpak-dev libxkbcommon-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: phone/package-lock.json
+      - run: npm ci --ignore-scripts
+        working-directory: phone
+      - run: npx vitest run --config vitest.interop.config.ts
+        working-directory: phone
+      - run: npx playwright install --with-deps chromium
+        working-directory: phone
+      - run: npx playwright test e2e
+        working-directory: phone
