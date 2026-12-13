@@ -1,0 +1,40 @@
+[package]
+name = "pikko-link"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "The phone link: the one process that lets a paired phone talk to agentd, through an end-to-end encrypted relay, with a short allow-list"
+
+[lib]
+name = "pikko_link"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pikko-linkd"
+path = "src/main.rs"
+
+[dependencies]
+pikko-agent = { path = "../pikko-agent" }
+clap = { version = "~4.6", features = ["derive"] }
+futures-util = "~0.3"
+libc = "~0.2"
+rand = "~0.9"
+serde = { version = "~1.0", features = ["derive"] }
+serde_json = "~1.0"
+snow = "~0.10"
+tokio = { version = "~1.54", features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time", "fs"] }
+tokio-tungstenite = { version = "~0.28", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+uuid = { version = "~1.29", features = ["v4"] }
+
+[features]
+# Test seams for the rig; never in a shipped build.
+test-hooks = []
+
+[dev-dependencies]
+base64 = "~0.22"
+image = { version = "~0.25", default-features = false, features = ["png", "jpeg"] }
+pikko-relay = { path = "../pikko-relay" }
+proptest = "~1.7"
+tempfile = "~3.27"

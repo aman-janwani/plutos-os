@@ -424,6 +424,8 @@ impl Service {
             "spend",
             "window_groups",
             "suggest",
+            "snapshot",
+            "phone_events",
             ACCEPT_FILE_RESULTS,
             "standing_jobs",
         ]
@@ -470,6 +472,22 @@ impl Service {
         req: Request,
         progress: &(dyn Fn(Response) + Send + Sync),
     ) -> Response {
+        // A remote client's request: the same path, labelled with its name.
+        // The label is for History only and a wrapper never wraps a wrapper.
+        let req = match req {
+            Request::OnBehalf { from, request } => {
+                if matches!(*request, Request::OnBehalf { .. }) {
+                    return Response::Refused {
+                        message: "That request can't be wrapped twice.".into(),
+                        place: None,
+                    };
+                }
+                let name = crate::asker::clean_name(&from);
+                return crate::asker::scope(name, Box::pin(self.handle_with(*request, progress)))
+                    .await;
+            }
+            other => other,
+        };
         if self.lock.locked() {
             match locked_gate(&req) {
                 LockedGate::Allow => {}
@@ -566,6 +584,7 @@ impl Service {
                         undoable,
                         change_id: h.undo_id(),
                         kind: Some(h.kind),
+                        by: h.by,
                         summary: h.summary,
                     })
                     .collect(),
@@ -632,6 +651,22 @@ impl Service {
                     place: None,
                 },
             },
+            Request::Snapshot => match &self.computer {
+                Some(c) => c.snapshot().await,
+                None => Response::Refused {
+                    message: NO_SCREEN.into(),
+                    place: None,
+                },
+            },
+            Request::QuestionDetails { id } => Response::Pending(
+                self.computer
+                    .as_ref()
+                    .and_then(|c| c.pending_one(id))
+                    .or_else(|| self.executor.pending_question(id))
+                    .into_iter()
+                    .collect(),
+            ),
+            Request::OnBehalf { .. } => unreachable!("unwrapped above"),
             Request::Pending => Response::Pending(
                 self.computer
                     .as_ref()

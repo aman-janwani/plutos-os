@@ -104,7 +104,12 @@ impl HeaderRow {
     /// The words the header carries, for the test hooks.
     #[cfg(feature = "test-hooks")]
     pub fn spoken(&self) -> String {
-        self.key.borrow().split('|').next().unwrap_or("").to_string()
+        self.key
+            .borrow()
+            .split('|')
+            .next()
+            .unwrap_or("")
+            .to_string()
     }
 }
 

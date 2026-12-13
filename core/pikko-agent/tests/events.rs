@@ -144,13 +144,15 @@ async fn status_reports_protocol_2_and_no_key() {
                 "spend".into(),
                 "window_groups".into(),
                 "suggest".into(),
+                "snapshot".into(),
+                "phone_events".into(),
                 "file_results".into(),
                 "standing_jobs".into()
             ],
             cap_usd_per_month: None,
         }
     );
-    assert_eq!(s.protocol, 3);
+    assert_eq!(s.protocol, 4);
     // The same answer over the protocol.
     assert_eq!(svc.handle(Request::Status).await, Response::Status(s));
 }
@@ -382,7 +384,11 @@ async fn approve_publishes_changed_with_same_change_id_as_reply() {
         Response::NeedsApproval { id, .. } => id,
         other => panic!("{other:?}"),
     };
-    assert_eq!(drain(&mut rx), vec![], "nothing changed yet");
+    // Nothing changed yet: only the question itself was announced.
+    assert!(
+        matches!(drain(&mut rx).as_slice(), [Response::Question { id: q, .. }] if *q == id),
+        "nothing changed yet"
+    );
     let change_id = match svc.handle(Request::Approve { id }).await {
         Response::Done { change_id, .. } => change_id.expect("an undoable change"),
         other => panic!("{other:?}"),
@@ -399,7 +405,9 @@ async fn approve_publishes_changed_with_same_change_id_as_reply() {
                 change_id: Some(sc),
                 ..
             },
+            Response::QuestionClosed { id: qid, .. },
         ] => {
+            assert_eq!(qid, sid);
             assert_eq!(*c, change_id);
             assert_eq!((*sid, *sc), (id, change_id));
             assert!(summary.starts_with("Moves "), "{summary}");

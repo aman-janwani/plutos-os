@@ -79,6 +79,8 @@ struct Entry<T> {
 /// store is touched.
 pub struct PendingStore<T> {
     items: Mutex<HashMap<Uuid, Entry<T>>>,
+    /// Ids that ran out of time and were dropped, until `drain_expired` takes them.
+    expired: Mutex<Vec<Uuid>>,
     ttl: Duration,
 }
 
@@ -86,6 +88,7 @@ impl<T> PendingStore<T> {
     pub fn new(ttl: Duration) -> Self {
         Self {
             items: Mutex::new(HashMap::new()),
+            expired: Mutex::new(Vec::new()),
             ttl,
         }
     }
@@ -96,7 +99,26 @@ impl<T> PendingStore<T> {
 
     fn purge(&self, items: &mut HashMap<Uuid, Entry<T>>, now: Instant) {
         let ttl = self.ttl;
-        items.retain(|_, e| now.saturating_duration_since(e.created) < ttl);
+        let mut gone = Vec::new();
+        items.retain(|id, e| {
+            let live = now.saturating_duration_since(e.created) < ttl;
+            if !live {
+                gone.push(*id);
+            }
+            live
+        });
+        if !gone.is_empty() {
+            self.expired
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend(gone);
+        }
+    }
+
+    /// The ids of questions that ran out of time since the last call.
+    pub fn drain_expired(&self, now: Instant) -> Vec<Uuid> {
+        self.purge(&mut self.lock(), now);
+        std::mem::take(&mut *self.expired.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     pub fn add(&self, question: PendingQuestion, what: T, now: Instant) {

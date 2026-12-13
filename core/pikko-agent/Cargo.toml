@@ -10,7 +10,7 @@ pikko-ipc = { path = "../pikko-ipc" }
 pikko-doc = { path = "../pikko-doc" }
 pikko-genapp = { path = "../pikko-genapp" }
 pikko-appsrc = { path = "../pikko-appsrc" }
-image = { version = "~0.25", default-features = false, features = ["png"] }
+image = { version = "~0.25", default-features = false, features = ["png", "jpeg"] }
 async-trait = "~0.1"
 base64 = "~0.22"
 libc = "~0.2"

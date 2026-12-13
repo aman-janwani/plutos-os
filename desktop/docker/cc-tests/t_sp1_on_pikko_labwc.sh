@@ -6,8 +6,9 @@
 #     ALL SESSION TESTS PASSED.
 #   - The memory check: t_memory (one of those tests) measured the release
 #     shell on pikko-labwc and wrote $RIG_OUT/memory.json; the compositor's
-#     PSS is at most 40960 kB (43008 kB on arm64, where it measures about
-#     41.6 MB since pikko-labwc links its own patched wlroots statically), and `pikko-mem --gate shell+compositor=…` passed
+#     PSS is at most 40960 kB (49152 kB on arm64, where it measured about
+#     41.6 MB since pikko-labwc links its own patched wlroots statically;
+#     ~46 MB with the conversation home), and `pikko-mem --gate shell+compositor=…` passed
 #     (t_memory's gate is 420 MB, ruling P3; the 300 MB target is measured on
 #     real hardware at the M1 founder VM run).
 # Needs the prebuilt UI (desktop/docker/ui-run.sh npm run build).
@@ -39,9 +40,11 @@ cp "$OUT"/memory.* "${RIG_OUT:-/tmp/rig-out}/" 2>/dev/null || true
 
 compositor_kb="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["groups_kb"]["compositor"])' "$OUT/memory.json")"
 # arm64 measured 40643 kB before pikko-labwc linked wlroots 0.19.2 with the
-# wlr_buffer_finish fix statically (+~0.9 MB): 41405-41569 kB after. amd64 is ~30 MB.
+# wlr_buffer_finish fix statically (+~0.9 MB): 41405-41569 kB after. The
+# conversation home (always mapped, full screen) holds one more full-screen
+# buffer in the compositor: about +5 MB, 44760-46700 kB measured. amd64 is ~35 MB.
 case "$(uname -m)" in
-  aarch64|arm64) limit_kb=43008 ;;
+  aarch64|arm64) limit_kb=49152 ;;
   *) limit_kb=40960 ;;
 esac
 echo "compositor PSS: $compositor_kb kB (limit $limit_kb)"

@@ -14,7 +14,8 @@ use pikko_apps_core::term::saved::SavedCommand;
 use crate::app::Ctx;
 use crate::window::Window;
 
-const WRITE_FAILED: &str = "Could not write the settings file, so this is kept only until you close the Terminal.";
+const WRITE_FAILED: &str =
+    "Could not write the settings file, so this is kept only until you close the Terminal.";
 
 fn persist(ctx: &Rc<Ctx>) -> Result<(), String> {
     let r = ctx.save_config();

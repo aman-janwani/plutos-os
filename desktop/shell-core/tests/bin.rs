@@ -181,6 +181,7 @@ fn moved_by_pikko_only_files_kind_within_7_days() {
         undoable,
         change_id: Some(Uuid::new_v4()),
         kind,
+        by: None,
     };
     let history = vec![
         item(Some(ChangeKind::Files), true, 3 * DAY, "Moved old.iso"),

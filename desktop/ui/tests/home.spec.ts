@@ -14,7 +14,7 @@ const RUN = "44444444-4444-4444-8444-444444444444";
 
 const ASSISTANT: Event = {
   event: "home_assistant",
-  data: { mode: "cloud", name: "Plutos", provider: "Claude", person: "Asha", cloud_configured: true, online: true },
+  data: { mode: "cloud", name: "Plutos", provider: "Aster", person: "Asha", cloud_configured: true, online: true },
 };
 
 const job = (id: string, name: string, over: Partial<HomeJob> = {}): HomeJob => ({
@@ -101,7 +101,7 @@ test("an empty home greets, offers things to try, and shows an empty rail", asyn
   await expect(page.locator(".hello p")).toContainText(/Saturday.*12|12.*Saturday/);
   await expect(page.getByPlaceholder("Ask Plutos, give it a job, or drop a file")).toBeVisible();
   await expect(page.getByText("Nothing running")).toBeVisible();
-  await expect(page.getByText("Your assistant: Claude")).toBeVisible();
+  await expect(page.getByText("Your assistant: Aster")).toBeVisible();
   await expect(page.getByRole("button", { name: "Find my physics notes" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Voice isn't ready yet" })).toHaveAttribute("aria-disabled", "true");
   await expect(page).toHaveScreenshot("home-empty.png");

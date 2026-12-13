@@ -258,6 +258,10 @@ fn show(resp: Response) -> u8 {
         | Response::ApprovalSettled { .. }
         | Response::Jobs(_)
         | Response::JobEvent { .. }
+        | Response::Progress { .. }
+        | Response::Question { .. }
+        | Response::QuestionClosed { .. }
+        | Response::Snapshot { .. }
         | Response::Suggestion { .. }
         | Response::FileResults { .. }
         | Response::Prefs(_)

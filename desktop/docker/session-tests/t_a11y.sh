@@ -129,7 +129,7 @@ keyboard_back() { # CHAR WHAT
 expect_shown menu_bar "the menu bar"
 expect_shown dock "the dock"
 check "menu bar, dock and desktop icons" \
-  "combo box:Pikko menu" "entry:Ask the computer" "push button:Home" "push button:Bin"
+  "combo box:Plutos menu" "entry:Ask the computer" "push button:Home" "push button:Bin"
 
 # -------------------------------------------- desktop icons, keyboard
 icons_focus() {

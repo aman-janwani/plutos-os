@@ -16,7 +16,7 @@ use uuid::Uuid;
 use super::consent::{PendingStore, QUESTION_TTL, ScreenAccess};
 pub use super::helper::HELPER_STOPPED;
 use super::helper::{BarState, Capture, HelperError, HelperEvent, InputHelper, Permission};
-use super::redact::redact;
+use super::redact::{redact, redact_image, to_snapshot_jpeg};
 use super::remote::{ChildLauncher, RemoteHelper, trusted_launcher};
 use super::rules::NeverShow;
 use super::session::{
@@ -24,7 +24,7 @@ use super::session::{
 };
 use super::{ComputerAction, Element, Point, Rect};
 use crate::events::EventHub;
-use crate::ipc::{PendingQuestion, Response, SessionPhase, SessionView, Where};
+use crate::ipc::{PendingQuestion, Response, SessionPhase, SessionView, Settled, Where};
 use crate::lock::{LOCKED_REFUSAL, LockWatch};
 use crate::model::{Used, VisionHandle, VisionRoute, VisionSetupError};
 
@@ -217,6 +217,11 @@ impl ComputerService {
             .is_some()
     }
 
+    /// One waiting question, as the person is asked it.
+    pub fn pending_one(&self, id: Uuid) -> Option<PendingQuestion> {
+        self.pending().into_iter().find(|q| q.id == id)
+    }
+
     /// The questions waiting for an answer.
     pub fn pending(&self) -> Vec<PendingQuestion> {
         self.questions.list(self.clock.now())
@@ -267,7 +272,7 @@ impl ComputerService {
             Question::Look { window, route },
             self.clock.now(),
         );
-        self.events.publish(Self::needs_approval(&question));
+        self.publish_question(&question);
         Self::needs_approval(&question)
     }
 
@@ -327,7 +332,7 @@ impl ComputerService {
             },
             self.clock.now(),
         );
-        self.events.publish(Self::needs_approval(&question));
+        self.publish_question(&question);
         Self::needs_approval(&question)
     }
 
@@ -476,7 +481,7 @@ impl ComputerService {
                     Question::Click { sid, answers: tx },
                     self.clock.now(),
                 );
-                self.events.publish(Self::needs_approval(&question));
+                self.publish_question(&question);
                 self.publish_view(&mut last, &session, &estimate);
                 loop {
                     tokio::select! {
@@ -539,7 +544,7 @@ impl ComputerService {
             view.text = note.into();
         }
         if last.as_ref() != Some(&view) {
-            self.events.publish(Response::Session(view));
+            self.publish_session(view);
         }
         self.questions
             .remove_where(|q| matches!(q, Question::Click { sid: s, .. } if *s == sid));
@@ -559,6 +564,16 @@ impl ComputerService {
         self.schedule_idle_close();
     }
 
+    /// A session view, and the same step as a plain `Progress` event.
+    fn publish_session(&self, view: SessionView) {
+        self.events.publish(Response::Progress {
+            phase: view.phase,
+            step: view.step,
+            text: view.text.clone(),
+        });
+        self.events.publish(Response::Session(view));
+    }
+
     /// Publishes the session's view when it differs from the last one.
     fn publish_view(
         &self,
@@ -569,7 +584,30 @@ impl ComputerService {
         let view = view_of(session, estimate);
         if last.as_ref() != Some(&view) {
             *last = Some(view.clone());
-            self.events.publish(Response::Session(view));
+            self.publish_session(view);
+        }
+    }
+
+    /// Tells subscribers (the desktop, a phone) a question is waiting.
+    fn publish_question(&self, q: &PendingQuestion) {
+        self.events.publish(Self::needs_approval(q));
+        self.events.publish(Response::Question {
+            id: q.id,
+            summary: q.summary.clone(),
+            approve_label: q.approve_label.clone(),
+            place: q.place,
+            expires_in_secs: QUESTION_TTL.as_secs(),
+        });
+    }
+
+    /// Tells subscribers about questions that ran out of time. The daemon
+    /// calls this on its timer, like the executor's sweep.
+    pub fn sweep_expired(&self) {
+        for id in self.questions.drain_expired(self.clock.now()) {
+            self.events.publish(Response::QuestionClosed {
+                id,
+                how: Settled::Expired,
+            });
         }
     }
 
@@ -588,6 +626,10 @@ impl ComputerService {
     /// one of ours (unknown, answered already, or expired).
     pub async fn approve(&self, id: Uuid) -> Option<Response> {
         let (_, what) = self.questions.take(id, self.clock.now())?;
+        self.events.publish(Response::QuestionClosed {
+            id,
+            how: Settled::Approved,
+        });
         // A risky click inside the running session: the driver carries on.
         if let Question::Click { answers, .. } = &what {
             let _ = answers.send(Answer::Yes);
@@ -620,6 +662,10 @@ impl ComputerService {
 
     pub fn decline(&self, id: Uuid) -> Option<Response> {
         let (_, what) = self.questions.take(id, self.clock.now())?;
+        self.events.publish(Response::QuestionClosed {
+            id,
+            how: Settled::Declined,
+        });
         if let Question::Click { answers, .. } = &what {
             let _ = answers.send(Answer::No);
             return Some(Response::Done {
@@ -659,6 +705,57 @@ impl ComputerService {
                 }
             }
         });
+    }
+
+    /// One redacted, shrunk JPEG of the screen for the phone link. Nothing
+    /// goes to a model, so it asks no question; it is refused whenever a look
+    /// would be (screen access off, locked). It uses the same helper capture
+    /// and the same redaction as a look, and the picture is never written to disk.
+    pub async fn snapshot(&self) -> Response {
+        if let Some(refusal) = self.gate() {
+            return refusal;
+        }
+        let _one = self.busy.lock().await;
+        let helper = match self.helper() {
+            Ok(h) => h,
+            Err(words) => return Self::refused(words),
+        };
+        // The "looking" dot shows while the picture is taken, unless a session
+        // is running (its own bar is up, and must not be hidden here).
+        let session = self.session_active();
+        let result = self.snapshot_with(&*helper, !session).await;
+        if !session {
+            let _ = helper.bar(BarState::Hidden).await;
+        }
+        drop(helper);
+        self.slot.lock().unwrap_or_else(|e| e.into_inner()).uses += 1;
+        self.schedule_idle_close();
+        result
+    }
+
+    async fn snapshot_with(&self, helper: &dyn InputHelper, dot: bool) -> Response {
+        use base64::Engine as _;
+        if dot && let Err(e) = helper.bar(BarState::Looking).await {
+            return helper_failure(e);
+        }
+        let capture = match helper.capture(None).await {
+            Ok(c) => c,
+            Err(e) => return helper_failure(e),
+        };
+        let elements = match helper.elements().await {
+            Ok(e) => e,
+            Err(e) => return helper_failure(e),
+        };
+        let img = redact_image(&capture, &elements, &self.never_show);
+        drop(capture);
+        let Some((jpeg, width, height)) = img.as_ref().and_then(to_snapshot_jpeg) else {
+            return Self::refused(CANT_HIDE);
+        };
+        Response::Snapshot {
+            width,
+            height,
+            jpeg_base64: base64::engine::general_purpose::STANDARD.encode(jpeg),
+        }
     }
 
     async fn do_look(&self, window: Option<String>, route: VisionRoute) -> Response {

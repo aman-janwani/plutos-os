@@ -1201,6 +1201,8 @@ async fn status_lists_features() {
             "spend",
             "window_groups",
             "suggest",
+            "snapshot",
+            "phone_events",
             "file_results",
             "standing_jobs"
         ]
@@ -1223,6 +1225,8 @@ async fn status_lists_features() {
             "spend",
             "window_groups",
             "suggest",
+            "snapshot",
+            "phone_events",
             "file_results",
             "standing_jobs",
             "local_model"

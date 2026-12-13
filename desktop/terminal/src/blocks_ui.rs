@@ -501,7 +501,10 @@ impl Pane {
         cr.rectangle(x, y, 2.0, ch);
         let _ = cr.fill();
         cr.set_source_rgba(fg.0, fg.1, fg.2, if hc { 0.85 } else { 0.55 });
-        cr.move_to(x, y + (ch - (fe.ascent() + fe.descent())) / 2.0 + fe.ascent());
+        cr.move_to(
+            x,
+            y + (ch - (fe.ascent() + fe.descent())) / 2.0 + fe.ascent(),
+        );
         let _ = cr.show_text(&g.text);
     }
 

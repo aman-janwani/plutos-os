@@ -129,7 +129,7 @@ rig_wait '[ "$(pos HEADLESS-2)" = "0,0" ] && [ "$(pos HEADLESS-1)" = "1440,0" ]'
 rig_output_remove HEADLESS-2
 expect_on dock "['HEADLESS-1']" "the main display unplugged: the dock comes back"
 expect_on menu_bar "['HEADLESS-1']" "its menu bar goes with it"
-rig_assert_eq "$(dialogs)" 0 "no card left behind"
+rig_wait '[ "$(dialogs)" = 0 ]' 10 || rig_assert_eq "$(dialogs)" 0 "no card left behind"
 rig_wait '[ "$(pos HEADLESS-1)" = "0,0" ]' 10 ||
   rig_assert_eq "$(pos HEADLESS-1)" "0,0" "the lone screen's own layout"
 

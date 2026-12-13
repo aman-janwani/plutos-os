@@ -903,9 +903,14 @@ async fn until(what: &str, mut f: impl FnMut() -> bool) {
 
 fn views(rx: &mut tokio::sync::broadcast::Receiver<Response>) -> Vec<SessionView> {
     let mut out = Vec::new();
-    while let Ok(r) = rx.try_recv() {
-        if let Response::Session(v) = r {
-            out.push(v);
+    loop {
+        match rx.try_recv() {
+            Ok(Response::Session(v)) => out.push(v),
+            Ok(_) => {}
+            // A session publishes a Progress beside each view: a reader that
+            // is behind loses the oldest ones, as designed.
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(_) => break,
         }
     }
     out
@@ -1406,4 +1411,184 @@ async fn even_while_sharing_is_told_to_the_helper_for_this_session_only() {
         r.helper.allow_shared_calls().is_empty(),
         "not allowed: the helper is not told anything"
     );
+}
+
+// ------------------------------------------------------------ phone control
+
+fn big_cap(w: u32, h: u32) -> Capture {
+    let img = RgbaImage::from_fn(w, h, |x, y| {
+        Rgba([(x % 200) as u8 + 30, (y % 100) as u8 + 60, 200, 255])
+    });
+    let mut out = Vec::new();
+    img.write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+        .unwrap();
+    Capture {
+        png: out,
+        origin: Point { x: 0.0, y: 0.0 },
+        scale: 1.0,
+    }
+}
+
+fn drain(rx: &mut tokio::sync::broadcast::Receiver<Response>) -> Vec<Response> {
+    let mut out = Vec::new();
+    while let Ok(r) = rx.try_recv() {
+        out.push(r);
+    }
+    out
+}
+
+#[tokio::test]
+async fn snapshot_is_refused_when_screen_access_is_off_or_locked_and_starts_no_helper() {
+    let r = rig();
+    r.access.set(false).unwrap();
+    assert_eq!(
+        refused(r.computer.snapshot().await),
+        Permission::PikkoScreenAccess.how_to_turn_on()
+    );
+    r.access.set(true).unwrap();
+    r.locked.0.store(true, SeqCst);
+    assert_eq!(refused(r.computer.snapshot().await), LOCKED_REFUSAL);
+    assert_eq!(r.factory.starts.load(SeqCst), 0);
+    assert!(r.helper.bar_states().is_empty());
+}
+
+#[tokio::test]
+async fn snapshot_is_a_redacted_720_wide_jpeg_and_asks_nothing() {
+    use base64::Engine as _;
+    let r = rig();
+    let secret = el(
+        "pw",
+        "AXSecureTextField",
+        "Password",
+        rect(100.0, 100.0, 300.0, 200.0),
+    );
+    r.helper.push_step(vec![secret], big_cap(1440, 900));
+    r.helper.advance();
+    let (width, height, jpeg) = match r.computer.snapshot().await {
+        Response::Snapshot {
+            width,
+            height,
+            jpeg_base64,
+        } => (
+            width,
+            height,
+            base64::engine::general_purpose::STANDARD
+                .decode(jpeg_base64)
+                .unwrap(),
+        ),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!((width, height), (720, 450));
+    assert_eq!(&jpeg[..3], &[0xff, 0xd8, 0xff], "a JPEG");
+    assert!(jpeg.len() < 300_000, "{} bytes", jpeg.len());
+    let img = image::load_from_memory_with_format(&jpeg, ImageFormat::Jpeg)
+        .unwrap()
+        .to_rgb8();
+    assert_eq!(img.dimensions(), (720, 450));
+    // The password box (100..400 x 100..300 on the 1440 wide screen) is black at half size.
+    let p = img.get_pixel(125, 100).0;
+    assert!(
+        p.iter().all(|c| *c < 24),
+        "black over the secure box: {p:?}"
+    );
+    let q = img.get_pixel(600, 400).0;
+    assert!(q.iter().any(|c| *c > 60), "the rest is still there: {q:?}");
+    // No model, no question, the dot shows and goes.
+    assert!(r.model.describe_calls().is_empty());
+    assert!(r.computer.pending().is_empty());
+    assert_eq!(
+        r.helper.bar_states(),
+        vec![BarState::Looking, BarState::Hidden]
+    );
+}
+
+#[tokio::test]
+async fn snapshot_never_enlarges_a_small_screen() {
+    let r = rig();
+    match r.computer.snapshot().await {
+        Response::Snapshot { width, height, .. } => assert_eq!((width, height), (200, 150)),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn snapshot_with_an_unreadable_picture_sends_nothing() {
+    let r = rig();
+    r.helper.push_step(
+        vec![],
+        Capture {
+            png: b"not a png".to_vec(),
+            origin: Point { x: 0.0, y: 0.0 },
+            scale: 1.0,
+        },
+    );
+    r.helper.advance();
+    assert_eq!(
+        refused(r.computer.snapshot().await),
+        "I couldn't hide private parts of the screen, so I stopped."
+    );
+}
+
+#[tokio::test]
+async fn a_question_is_published_and_closed_once_answered_or_expired() {
+    let r = rig();
+    let mut rx = r.events.subscribe();
+    let id = approval_id(&r.computer.look(None).await);
+    let seen = drain(&mut rx);
+    assert!(
+        seen.iter().any(|e| matches!(e,
+            Response::Question { id: i, approve_label, expires_in_secs, .. }
+                if *i == id && approve_label.as_deref() == Some("Look") && *expires_in_secs == 600)),
+        "{seen:?}"
+    );
+    r.model.push_text("x");
+    r.computer.approve(id).await.unwrap();
+    assert!(drain(&mut rx).iter().any(|e| matches!(e,
+        Response::QuestionClosed { id: i, how: pikko_agent::ipc::Settled::Approved } if *i == id)));
+    // Declined.
+    let id2 = approval_id(&r.computer.look(None).await);
+    drain(&mut rx);
+    r.computer.decline(id2).unwrap();
+    assert!(
+        drain(&mut rx).iter().any(|e| matches!(e,
+        Response::QuestionClosed { id: i, how: pikko_agent::ipc::Settled::Declined } if *i == id2))
+    );
+    // Left to expire: the sweep says so, once.
+    let id3 = approval_id(&r.computer.look(None).await);
+    drain(&mut rx);
+    r.clock.advance(Duration::from_secs(601));
+    r.computer.sweep_expired();
+    r.computer.sweep_expired();
+    let closed: Vec<_> = drain(&mut rx)
+        .into_iter()
+        .filter(|e| matches!(e, Response::QuestionClosed { .. }))
+        .collect();
+    assert_eq!(closed.len(), 1, "{closed:?}");
+    assert!(matches!(&closed[0],
+        Response::QuestionClosed { id: i, how: pikko_agent::ipc::Settled::Expired } if *i == id3));
+    assert!(r.computer.approve(id3).await.is_none(), "too late");
+}
+
+#[tokio::test]
+async fn progress_events_follow_the_session_views() {
+    let r = rig();
+    let mut rx = r.events.subscribe();
+    r.model.push(DONE, json!({ "summary": "Bluetooth is on." }));
+    started(&r, "Turn on Bluetooth").await;
+    session_over(&r).await;
+    let seen = drain(&mut rx);
+    let progress: Vec<_> = seen
+        .iter()
+        .filter_map(|e| match e {
+            Response::Progress { phase, step, text } => Some((*phase, *step, text.clone())),
+            _ => None,
+        })
+        .collect();
+    let sessions = seen
+        .iter()
+        .filter(|e| matches!(e, Response::Session(_)))
+        .count();
+    assert_eq!(progress.len(), sessions, "one Progress per Session view");
+    assert_eq!(progress.last().unwrap().0, SessionPhase::Done);
+    assert_eq!(progress.last().unwrap().2, "Bluetooth is on.");
 }

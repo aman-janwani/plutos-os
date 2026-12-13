@@ -26,7 +26,7 @@ COPY desktop/ desktop/
 # XML files, and the app host links the os crates (convert, hwcheck, core).
 COPY os/ os/
 # pikko (agentd and the pikko command), which pikko-desktop depends on.
-RUN cargo build --release --locked --manifest-path core/Cargo.toml -p agentd -p pikko-cli -p pikko-input-helper -p pikko-export -p pikko-appsrc-helper \
+RUN cargo build --release --locked --manifest-path core/Cargo.toml -p agentd -p pikko-link -p pikko-cli -p pikko-input-helper -p pikko-export -p pikko-appsrc-helper \
  && cargo deb --manifest-path core/Cargo.toml -p agentd --no-build --output /out/
 # The shipped crates only: never rig-probe, never the test-hooks feature.
 # The UI is built once, here: three crates (shell, greeter, lock) embed it, and

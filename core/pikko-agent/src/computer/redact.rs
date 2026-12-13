@@ -46,15 +46,29 @@ fn to_pixels(r: &Rect, cap: &Capture) -> Option<(f64, f64, f64, f64)> {
 /// An empty result means it failed, so send nothing: the image couldn't be
 /// read, or a box that must be hidden has a frame that can't be placed.
 pub fn redact(capture: &Capture, elements: &[Element], never_show: &NeverShow) -> Vec<u8> {
-    let Ok(img) = image::load_from_memory_with_format(&capture.png, ImageFormat::Png) else {
+    let Some(img) = redact_image(capture, elements, never_show) else {
         return Vec::new();
     };
+    let mut out = Vec::new();
+    match img.write_to(&mut Cursor::new(&mut out), ImageFormat::Png) {
+        Ok(()) => out,
+        Err(_) => Vec::new(),
+    }
+}
+
+/// The picture with the same black boxes as [`redact`], or `None` when it
+/// failed (then send nothing). `redact` and the phone's snapshot both go
+/// through this, so what a phone is shown is what the model is shown.
+pub fn redact_image(
+    capture: &Capture,
+    elements: &[Element],
+    never_show: &NeverShow,
+) -> Option<image::RgbaImage> {
+    let img = image::load_from_memory_with_format(&capture.png, ImageFormat::Png).ok()?;
     let mut img = img.to_rgba8();
     let (w, h) = (img.width() as f64, img.height() as f64);
     for e in elements.iter().filter(|e| must_hide(e, never_show)) {
-        let Some((x0, y0, x1, y1)) = to_pixels(&e.frame, capture) else {
-            return Vec::new();
-        };
+        let (x0, y0, x1, y1) = to_pixels(&e.frame, capture)?;
         // Round outward so the box never leaves an edge uncovered.
         let (x0, y0) = (
             x0.floor().clamp(0.0, w) as u32,
@@ -70,9 +84,33 @@ pub fn redact(capture: &Capture, elements: &[Element], never_show: &NeverShow) -
             }
         }
     }
-    let mut out = Vec::new();
-    match img.write_to(&mut Cursor::new(&mut out), ImageFormat::Png) {
-        Ok(()) => out,
-        Err(_) => Vec::new(),
+    Some(img)
+}
+
+/// The width a phone's picture is shrunk to, and its JPEG quality.
+pub const SNAPSHOT_WIDTH: u32 = 720;
+pub const SNAPSHOT_QUALITY: u8 = 60;
+
+/// Shrinks a redacted picture to [`SNAPSHOT_WIDTH`] wide (never larger than
+/// it is) and encodes it as a JPEG at [`SNAPSHOT_QUALITY`]. Returns the bytes
+/// and the size in pixels, or `None` if it can't be done.
+pub fn to_snapshot_jpeg(img: &image::RgbaImage) -> Option<(Vec<u8>, u32, u32)> {
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return None;
     }
+    let nw = w.min(SNAPSHOT_WIDTH);
+    let nh = ((h as u64 * nw as u64) / w as u64).max(1) as u32;
+    let small = if nw == w {
+        img.clone()
+    } else {
+        image::imageops::resize(img, nw, nh, image::imageops::FilterType::Triangle)
+    };
+    // A JPEG has no transparency: flatten it.
+    let rgb = image::DynamicImage::ImageRgba8(small).to_rgb8();
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, SNAPSHOT_QUALITY)
+        .encode_image(&rgb)
+        .ok()?;
+    Some((out, nw, nh))
 }

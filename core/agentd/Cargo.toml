@@ -42,6 +42,10 @@ assets = [
   ["target/release/pikko", "usr/bin/", "755"],
   # Found by ChildLauncher::beside_this_program(): no service, no socket.
   ["target/release/pikko-input-helper", "usr/bin/", "755"],
+  # The phone link: its unit is shipped but not enabled, and does nothing
+  # until phone control is switched on (the phone-control-on file).
+  ["target/release/pikko-linkd", "usr/bin/", "755"],
+  ["../packaging/pikko-linkd.service", "usr/lib/systemd/user/", "644"],
   # Built from the core/ workspace, so libflatpak's glib never meets GTK.
   # pikko-appsrc-helper is what agentd's apps.install and the store module run.
   ["target/release/pikko-export", "usr/libexec/pikko/", "755"],

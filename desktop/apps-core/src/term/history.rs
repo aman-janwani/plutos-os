@@ -195,7 +195,10 @@ mod tests {
         let mut h = History::new();
         h.record("ls -la", "/a");
         h.record("git status", "/b");
-        let text = format!("{}not json\n{{\"c\":\"export TOKEN=1\",\"d\":\"/a\"}}\n", h.to_text());
+        let text = format!(
+            "{}not json\n{{\"c\":\"export TOKEN=1\",\"d\":\"/a\"}}\n",
+            h.to_text()
+        );
         let back = History::from_text(&text);
         assert_eq!(back.len(), 2);
         assert_eq!(back.suggest("git", "/b").as_deref(), Some(" status"));

@@ -172,7 +172,9 @@ impl Header {
         if let Some(d) = &self.duration {
             parts.push(format!("took {d}"));
         }
-        let status = self.status.trim_start_matches(['\u{2713}', '\u{2715}', ' ']);
+        let status = self
+            .status
+            .trim_start_matches(['\u{2713}', '\u{2715}', ' ']);
         if !status.is_empty() {
             parts.push(status.to_string());
         }

@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Bumped whenever the protocol gains something a client may want to detect.
-pub const PROTOCOL_VERSION: u32 = 3;
+///
+/// 4: the `snapshot` request, `on_behalf` wrapper, `progress`, `question` and
+/// `question_closed` events, and `by` on history items (phone control).
+pub const PROTOCOL_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -233,6 +236,26 @@ pub enum Request {
     /// Run a job once now, whatever its schedule says ("Try it once now").
     JobRunNow {
         id: Uuid,
+    },
+    /// One picture of the screen for a client that shows it (the phone link):
+    /// redacted exactly like what `Look` sends the model, about 720 pixels
+    /// wide, JPEG at quality 60. Refused while screen access is off. Nothing
+    /// goes to a model, so it asks nothing. An older agentd answers `Error`
+    /// to this unknown type.
+    Snapshot,
+    /// The full text of one waiting question, as a one-item `Pending` reply
+    /// (empty when it is not waiting). Covers every kind of question, which
+    /// `Pending` does not: it lists screen questions only.
+    QuestionDetails {
+        id: Uuid,
+    },
+    /// Run `request` on behalf of `from` (a phone's name), so History can say
+    /// who asked. It changes nothing else: the request goes through the same
+    /// tiers, approvals and limits. Wrapping a wrapper is refused. The name is
+    /// cleaned and cut to 40 characters.
+    OnBehalf {
+        from: String,
+        request: Box<Request>,
     },
 }
 
@@ -487,6 +510,9 @@ pub struct HistoryItem {
     pub change_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<ChangeKind>,
+    /// Who asked, when it was not the person at the computer (a phone's name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -663,5 +689,37 @@ pub enum Response {
         /// `NeedsApproval` event published with it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         approval: Option<Uuid>,
+    },
+    /// Event: a session moved on. The plain-words text of the step and the
+    /// phase, for a client that only wants progress. Sent with every change of
+    /// the `Session` view.
+    Progress {
+        phase: SessionPhase,
+        step: u32,
+        text: String,
+    },
+    /// Event: a question is waiting for `approve <id>` or `decline <id>`.
+    /// `summary` is the question's short sentence; its `details` can name
+    /// files, so they are not in events: `QuestionDetails` asks for them.
+    /// `expires_in_secs` is how long it waits.
+    Question {
+        id: Uuid,
+        summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approve_label: Option<String>,
+        #[serde(rename = "where", default, skip_serializing_if = "Option::is_none")]
+        place: Option<Where>,
+        expires_in_secs: u64,
+    },
+    /// Event: that question was answered (from anywhere), or ran out of time.
+    QuestionClosed {
+        id: Uuid,
+        how: Settled,
+    },
+    /// The answer to `Snapshot`: one JPEG, base64 text, with its size in pixels.
+    Snapshot {
+        width: u32,
+        height: u32,
+        jpeg_base64: String,
     },
 }

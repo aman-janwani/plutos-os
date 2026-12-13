@@ -169,6 +169,7 @@ fn new_defaults_serialise_byte_identical_to_v030() {
                 undoable: true,
                 change_id: None,
                 kind: None,
+                by: None,
             }]),
             v030::Response::History(vec![v030::HistoryItem {
                 at_unix: 5,
@@ -238,6 +239,7 @@ fn v030_history_decodes_new_history_fields() {
         undoable: false,
         change_id: Some(Uuid::new_v4()),
         kind: Some(ChangeKind::Files),
+        by: None,
     }]);
     assert!(serde_json::from_str::<v030::Response>(&json(&h)).is_ok());
     let old = json(&v030::Response::History(vec![v030::HistoryItem {
@@ -270,7 +272,7 @@ fn where_is_spelled_where_on_the_wire() {
 
 #[test]
 fn status_round_trips() {
-    assert_eq!(PROTOCOL_VERSION, 3);
+    assert_eq!(PROTOCOL_VERSION, 4);
     let s = Response::Status(StatusInfo {
         protocol: PROTOCOL_VERSION,
         version: "0.4.0".into(),
@@ -764,12 +766,12 @@ fn features_list_left_out_when_empty() {
     assert!(back.features.is_empty());
 }
 
-/// Ruling P17: these messages are additive and do not bump the version; it
-/// is set once at integration. The check is against the value this branch
-/// started from, so a stray bump shows up here.
+/// The version is bumped when the protocol gains something a client may want
+/// to detect (4: phone control's snapshot, events and `by`). A stray bump
+/// shows up here.
 #[test]
-fn protocol_version_is_not_bumped_by_additive_messages() {
-    assert_eq!(PROTOCOL_VERSION, 3);
+fn protocol_version_is_the_one_this_branch_set() {
+    assert_eq!(PROTOCOL_VERSION, 4);
 }
 
 // ------------------------------------------------------------ protocol 3
@@ -797,7 +799,7 @@ fn old_client_lines_still_parse_with_v3_types() {
             allow_while_shared: false
         }
     );
-    assert_eq!(PROTOCOL_VERSION, 3);
+    assert_eq!(PROTOCOL_VERSION, 4);
     // Optional fields at their defaults are left out of the JSON.
     assert_eq!(json(&Request::Look { window: None }), r#"{"type":"look"}"#);
     assert_eq!(
@@ -1011,4 +1013,76 @@ fn job_replies_and_events_round_trip_with_defaults_left_out() {
     assert_eq!(serde_json::from_str::<Response>(&json(&ask)).unwrap(), ask);
     // A 0.3.0 reader reports an unknown event as an error, as it does for the others.
     assert!(serde_json::from_str::<v030::Response>(&json(&ask)).is_err());
+}
+
+// ------------------------------------------------------------ protocol 4
+
+#[test]
+fn v4_requests_round_trip_and_defaults_stay_out() {
+    assert_eq!(json(&Request::Snapshot), r#"{"type":"snapshot"}"#);
+    let wrapped = Request::OnBehalf {
+        from: "Pixel 8".into(),
+        request: Box::new(Request::Ask {
+            text: "hi".into(),
+            stream: false,
+            accept: vec![],
+        }),
+    };
+    assert_eq!(
+        json(&wrapped),
+        r#"{"type":"on_behalf","from":"Pixel 8","request":{"type":"ask","text":"hi"}}"#
+    );
+    let q = Request::QuestionDetails { id: Uuid::new_v4() };
+    for r in [Request::Snapshot, q, wrapped] {
+        assert_eq!(serde_json::from_str::<Request>(&json(&r)).unwrap(), r);
+    }
+}
+
+#[test]
+fn v4_events_round_trip() {
+    let id = Uuid::new_v4();
+    for r in [
+        Response::Progress {
+            phase: SessionPhase::Running,
+            step: 2,
+            text: "Opening the page".into(),
+        },
+        Response::Question {
+            id,
+            summary: "Delete 5 files?".into(),
+            approve_label: Some("Delete".into()),
+            place: Some(Where::Device),
+            expires_in_secs: 600,
+        },
+        Response::QuestionClosed {
+            id,
+            how: Settled::Declined,
+        },
+        Response::Snapshot {
+            width: 720,
+            height: 405,
+            jpeg_base64: "AAAA".into(),
+        },
+    ] {
+        assert_eq!(serde_json::from_str::<Response>(&json(&r)).unwrap(), r);
+        // A 0.3.0 reader sees an unknown kind and reports an error; it is never a wrong answer.
+        assert!(serde_json::from_str::<v030::Response>(&json(&r)).is_err());
+    }
+}
+
+#[test]
+fn history_by_is_left_out_when_nobody_else_asked() {
+    let mut h = HistoryItem {
+        at_unix: 1,
+        summary: "s".into(),
+        undoable: false,
+        change_id: None,
+        kind: None,
+        by: None,
+    };
+    assert!(!json(&h).contains("by"));
+    h.by = Some("Pixel 8".into());
+    assert!(json(&h).contains(r#""by":"Pixel 8""#));
+    // A 0.3.0 reader ignores the extra field.
+    assert!(serde_json::from_str::<v030::HistoryItem>(&json(&h)).is_ok());
 }

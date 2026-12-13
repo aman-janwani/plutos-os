@@ -1,5 +1,5 @@
 use pikko_shell_core::test_state::{
-    GammaInfo, NightLightInfo, ProtectedInfo, ShellTestState, SurfaceInfo,
+    GammaInfo, NightLightInfo, PrivacyInfo, ProtectedInfo, ShellTestState, SurfaceInfo,
 };
 use pikko_shell_core::toplevel::Toplevel;
 use serde_json::{Value, json};
@@ -55,6 +55,7 @@ fn state_json_has_the_documented_fields() {
             on: true,
             kelvin: 4500,
         },
+        privacy: PrivacyInfo::default(),
         idle: "active".into(),
         first_run: None,
     };
@@ -76,6 +77,7 @@ fn state_json_has_the_documented_fields() {
             "looking",
             "night_light",
             "notifications",
+            "privacy",
             "protected",
             "refused_loads",
             "surfaces",

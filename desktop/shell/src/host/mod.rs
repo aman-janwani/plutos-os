@@ -1116,7 +1116,11 @@ impl Host {
 
     /// [`Self::close_with_exit`], but the window stays open if `keep` says so
     /// when the exit is over (it was wanted again meanwhile).
-    pub(super) fn close_with_exit_unless(&self, w: &gtk4::Window, keep: impl Fn() -> bool + 'static) {
+    pub(super) fn close_with_exit_unless(
+        &self,
+        w: &gtk4::Window,
+        keep: impl Fn() -> bool + 'static,
+    ) {
         let prefs = self.a11y.get();
         let view = self
             .open
@@ -1124,9 +1128,9 @@ impl Host {
             .iter()
             .find(|o| &o.window == w)
             .and_then(|o| o.view.clone());
-        let Some(view) = view.filter(|_| {
-            w.is_mapped() && !prefs.reduced_motion && prefs.enable_animations
-        }) else {
+        let Some(view) =
+            view.filter(|_| w.is_mapped() && !prefs.reduced_motion && prefs.enable_animations)
+        else {
             w.close();
             return;
         };

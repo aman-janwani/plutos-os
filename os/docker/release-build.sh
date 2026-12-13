@@ -42,7 +42,7 @@ rm -rf "$labwc_tmp"
 export PIKKO_UI_DIST="$ROOT/desktop/ui/dist"
 
 # pikko (the agent core and the pikko command)
-cargo build --release --locked --manifest-path core/Cargo.toml -p agentd -p pikko-cli -p pikko-input-helper -p pikko-export -p pikko-appsrc-helper -p pikko-browser-host
+cargo build --release --locked --manifest-path core/Cargo.toml -p agentd -p pikko-link -p pikko-cli -p pikko-input-helper -p pikko-export -p pikko-appsrc-helper -p pikko-browser-host
 cargo deb --manifest-path core/Cargo.toml -p agentd --no-build --deb-version "$VERSION" --output "$OUT/"
 
 # pikko-desktop, pikko-apps and pikko-greeter: the shipped crates only, never

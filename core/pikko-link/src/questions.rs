@@ -1,0 +1,122 @@
+//! The questions the link has seen, with their expiry and one answer only.
+//!
+//! A phone may answer a question only if it is open here, was shown to that
+//! phone, and is younger than the time limit. The first answer closes it for
+//! everyone. Time is passed in, so the rules can be tested without waiting.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use uuid::Uuid;
+
+/// How long a question waits (the same as agentd's).
+pub const TTL: Duration = Duration::from_secs(10 * 60);
+
+pub const ALREADY_ANSWERED: &str = "That question was already answered.";
+pub const TOO_LATE: &str = "That question ran out of time. Ask again if you still want it.";
+pub const NOT_SHOWN: &str = "That question isn't one I showed this phone.";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Closed {
+    Answered,
+    Expired,
+}
+
+pub struct Questions {
+    ttl: Duration,
+    open: HashMap<Uuid, Instant>,
+    /// Ids seen closed, kept so a late answer gets the right sentence.
+    closed: HashMap<Uuid, (Closed, Instant)>,
+}
+
+impl Questions {
+    pub fn new(ttl: Duration) -> Self {
+        Questions {
+            ttl,
+            open: HashMap::new(),
+            closed: HashMap::new(),
+        }
+    }
+
+    pub fn ttl(&self) -> Duration {
+        self.ttl
+    }
+
+    /// A question appeared. Seeing it twice keeps the first time.
+    pub fn opened(&mut self, id: Uuid, now: Instant) {
+        self.sweep(now);
+        if !self.closed.contains_key(&id) {
+            self.open.entry(id).or_insert(now);
+        }
+    }
+
+    /// agentd (or the computer) closed it.
+    pub fn closed(&mut self, id: Uuid, now: Instant) {
+        if self.open.remove(&id).is_some() {
+            self.closed.insert(id, (Closed::Answered, now));
+        }
+        self.sweep(now);
+    }
+
+    /// Seconds left, if it is still open.
+    pub fn remaining(&self, id: Uuid, now: Instant) -> Option<Duration> {
+        let seen = self.open.get(&id)?;
+        self.ttl.checked_sub(now.saturating_duration_since(*seen))
+    }
+
+    /// A phone wants to answer. `shown` says whether this phone was shown the
+    /// question. On success the question is closed at once (one answer only).
+    pub fn take_for_answer(
+        &mut self,
+        id: Uuid,
+        shown: bool,
+        now: Instant,
+    ) -> Result<(), &'static str> {
+        self.sweep(now);
+        if let Some((why, _)) = self.closed.get(&id) {
+            return Err(match why {
+                Closed::Answered => ALREADY_ANSWERED,
+                Closed::Expired => TOO_LATE,
+            });
+        }
+        if !shown || !self.open.contains_key(&id) {
+            return Err(NOT_SHOWN);
+        }
+        if self.remaining(id, now).is_none() {
+            self.open.remove(&id);
+            self.closed.insert(id, (Closed::Expired, now));
+            return Err(TOO_LATE);
+        }
+        self.open.remove(&id);
+        self.closed.insert(id, (Closed::Answered, now));
+        Ok(())
+    }
+
+    /// Expires what ran out of time; returns those ids. Forgets old closed ones.
+    pub fn sweep(&mut self, now: Instant) -> Vec<Uuid> {
+        let ttl = self.ttl;
+        let gone: Vec<Uuid> = self
+            .open
+            .iter()
+            .filter(|(_, seen)| now.saturating_duration_since(**seen) >= ttl)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &gone {
+            self.open.remove(id);
+            self.closed.insert(*id, (Closed::Expired, now));
+        }
+        // A closed id is remembered for twice the time limit, then forgotten
+        // (agentd no longer knows it either).
+        self.closed
+            .retain(|_, (_, at)| now.saturating_duration_since(*at) < ttl * 2);
+        gone
+    }
+
+    pub fn is_open(&self, id: Uuid) -> bool {
+        self.open.contains_key(&id)
+    }
+
+    pub fn open_ids(&self) -> Vec<Uuid> {
+        self.open.keys().copied().collect()
+    }
+}

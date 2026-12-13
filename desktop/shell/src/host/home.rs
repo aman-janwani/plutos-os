@@ -151,7 +151,7 @@ impl Host {
                 of,
                 approval,
             }) => {
-                                let kind: HomeJobEventKind = serde_json::to_value(kind)
+                let kind: HomeJobEventKind = serde_json::to_value(kind)
                     .and_then(serde_json::from_value)
                     .unwrap_or(HomeJobEventKind::Progress);
                 self.emit_home(&Event::HomeJobEvent {
@@ -209,7 +209,11 @@ impl Host {
             let (name, provider) = match host.agent_request(Request::GetPrefs).await {
                 Ok(Response::Prefs(p)) => (
                     clean_text(&p.assistant_name),
-                    if cloud { provider_name(&p.cloud_model) } else { String::new() },
+                    if cloud {
+                        provider_name(&p.cloud_model)
+                    } else {
+                        String::new()
+                    },
                 ),
                 _ => (String::new(), String::new()),
             };
@@ -310,7 +314,11 @@ impl Host {
 
     /// Opens a file card's file. Only a token the host issued; a folder's
     /// parent for Files; Terminal starts a terminal (it can't be told where).
-    async fn home_open_file(self: Rc<Self>, token: String, with: HomeOpenWith) -> Result<Value, String> {
+    async fn home_open_file(
+        self: Rc<Self>,
+        token: String,
+        with: HomeOpenWith,
+    ) -> Result<Value, String> {
         let path = self
             .home_tokens
             .borrow()
@@ -318,10 +326,17 @@ impl Host {
             .map(std::path::Path::to_path_buf)
             .ok_or_else(|| NOT_A_FILE.to_owned())?;
         let r = match with {
-            HomeOpenWith::Default => apps::open_file(&path).await.map_err(|e| e.words().to_owned()),
+            HomeOpenWith::Default => apps::open_file(&path)
+                .await
+                .map_err(|e| e.words().to_owned()),
             HomeOpenWith::Files => {
-                let dir = path.parent().map(std::path::Path::to_path_buf).unwrap_or(path);
-                apps::open_file(&dir).await.map_err(|e| e.words().to_owned())
+                let dir = path
+                    .parent()
+                    .map(std::path::Path::to_path_buf)
+                    .unwrap_or(path);
+                apps::open_file(&dir)
+                    .await
+                    .map_err(|e| e.words().to_owned())
             }
             HomeOpenWith::Terminal => crate::terminal::open_terminal(false)
                 .await

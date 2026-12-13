@@ -200,7 +200,10 @@ mod tests {
             Err(SavedError::NameTooLong)
         );
         assert_eq!(c.add_saved("a", ""), Err(SavedError::BadCommand));
-        assert_eq!(c.add_saved("a", "ls\nrm -rf x"), Err(SavedError::BadCommand));
+        assert_eq!(
+            c.add_saved("a", "ls\nrm -rf x"),
+            Err(SavedError::BadCommand)
+        );
         assert_eq!(c.add_saved("a", "ls\u{1b}[2J"), Err(SavedError::BadCommand));
         c.add_saved("Build", "make").unwrap();
         assert_eq!(c.add_saved("build", "make all"), Err(SavedError::NameTaken));
