@@ -1,4 +1,4 @@
-// (cache test: a one-line change to prove a warm build recompiles only this crate)
+// (cache test 2: another one-line change to prove only this crate recompiles)
 //! pikko-app: the host that runs one of Pikko's built-in web apps.
 //!
 //! `pikko-app <calculator|notes|files|viewer> [--place <home|recent|bin>] [FILE_OR_URI…]`,
