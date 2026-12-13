@@ -94,6 +94,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      # Rust build cache (docs/ci-build-cache.md); a miss or an error is a full build.
+      - uses: ./.github/actions/build-cache
       - name: The apt site's public keyring (a full release cannot go out without it)
         id: keyring
         env:
@@ -131,8 +133,8 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
           KEYRING: ${{ steps.keyring.outputs.file }}
         run: |
-          docker build -f os/docker/release-package.Dockerfile \
-            --build-arg "PIKKO_VERSION=$VERSION" --build-arg "PIKKO_APT_KEYRING_FILE=$KEYRING" -t pikko-pkg .
+          os/docker/build-release-pkg.sh \
+            --build-arg "PIKKO_VERSION=$VERSION" --build-arg "PIKKO_APT_KEYRING_FILE=$KEYRING" -t pikko-pkg
           docker run --rm -e "PIKKO_VERSION=$VERSION" -v "$PWD/prev-debs:/prev-debs:ro" pikko-pkg
           id=$(docker create pikko-pkg)
           docker cp "$id:/debs" ./debs
@@ -140,6 +142,9 @@ jobs:
           # One copy of the Architecture: all packages, from the amd64 leg.
           if [ "${{ matrix.arch }}" != amd64 ]; then rm -f debs/*_all.deb; fi
           ls -1 debs
+      - name: Remove the cache credentials
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/cache-secrets"
       - uses: actions/upload-artifact@v4
         with:
           name: deb-${{ matrix.arch }}

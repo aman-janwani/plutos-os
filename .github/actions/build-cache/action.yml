@@ -1,0 +1,64 @@
+name: Build cache
+description: >
+  Prepares the Rust build cache for os/docker/build-release-pkg.sh (see
+  docs/ci-build-cache.md): restores downloaded crates, and hands the cache
+  credentials to the build as files, but only on a trusted run (a push or a
+  dispatch on this repository, never a pull request). Every step is best effort:
+  if anything here fails, the build runs uncached.
+runs:
+  using: composite
+  steps:
+    - id: trust
+      shell: bash
+      env:
+        EVENT: ${{ github.event_name }}
+        REPO: ${{ github.repository }}
+        HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+      run: |
+        if { [ "$EVENT" = push ] || [ "$EVENT" = workflow_dispatch ]; } && [ "$REPO" = pikkoos/pikko-os ] && [ "$HEAD_REPO" = "$REPO" ]; then
+          echo "trusted=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "trusted=false" >> "$GITHUB_OUTPUT"
+          echo "Build cache: read-only run (not a push or dispatch on this repository), writes are off."
+        fi
+    # Downloaded crates. Anyone's run may read; only a trusted run saves.
+    - id: seed
+      uses: actions/cache/restore@v4
+      continue-on-error: true
+      with:
+        path: ${{ runner.temp }}/cargo-seed
+        key: cargo-seed-${{ hashFiles('core/Cargo.lock', 'desktop/Cargo.lock', 'os/Cargo.lock', 'os/live/pikko-live-note/Cargo.lock') }}
+    - if: steps.seed.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        # Download the locked crates on the host (cargo is on the runner image).
+        export CARGO_HOME="$RUNNER_TEMP/cargo-seed"
+        for m in core desktop os os/live/pikko-live-note; do
+          cargo fetch --locked --manifest-path "$m/Cargo.toml" || echo "::warning::cargo fetch failed for $m; the build downloads its own."
+        done
+        rm -rf "$CARGO_HOME/registry/src" "$CARGO_HOME/git/checkouts" "$CARGO_HOME/bin" "$CARGO_HOME/.package-cache"*
+    - if: steps.seed.outputs.cache-hit != 'true' && steps.trust.outputs.trusted == 'true'
+      uses: actions/cache/save@v4
+      continue-on-error: true
+      with:
+        path: ${{ runner.temp }}/cargo-seed
+        key: cargo-seed-${{ hashFiles('core/Cargo.lock', 'desktop/Cargo.lock', 'os/Cargo.lock', 'os/live/pikko-live-note/Cargo.lock') }}
+    # The compile cache credentials: written to files, never to the environment or
+    # the log, and only on a trusted run. Removed again by the caller's last step.
+    - if: steps.trust.outputs.trusted == 'true'
+      uses: actions/github-script@v7
+      continue-on-error: true
+      with:
+        script: |
+          const fs = require('fs'), path = require('path');
+          const dir = path.join(process.env.RUNNER_TEMP, 'cache-secrets');
+          fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+          for (const [id, v] of [['actions_cache_url', process.env.ACTIONS_CACHE_URL],
+                                 ['actions_results_url', process.env.ACTIONS_RESULTS_URL],
+                                 ['actions_runtime_token', process.env.ACTIONS_RUNTIME_TOKEN]]) {
+            if (v) { core.setSecret(v); fs.writeFileSync(path.join(dir, id), v, { mode: 0o600 }); }
+          }
+          core.exportVariable('PIKKO_CACHE_SECRETS', dir);
+    - shell: bash
+      run: |
+        if [ -d "$RUNNER_TEMP/cargo-seed" ]; then echo "PIKKO_CARGO_SEED=$RUNNER_TEMP/cargo-seed" >> "$GITHUB_ENV"; fi
