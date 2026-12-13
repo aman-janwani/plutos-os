@@ -36,3 +36,13 @@ Now the compiler output is kept between runs.
 - Everything: `gh cache list --repo pikkoos/pikko-os`, then `gh cache delete --all`.
 - Only the compiler output: raise `PIKKO_CACHE_EPOCH` in `os/docker/sccache-env.sh`
   (the default `1`); the old entries age out.
+
+## Known limits (measured on the first runs)
+
+- One full set of compiled units is about 5 GB in the cache. GitHub keeps 10 GB per
+  repository and evicts the least recently used entries first, so two full sets do not
+  fit. A build after a source change can then find part of its entries gone and rebuild
+  them (seen once: 320 of 1380 compiles missed).
+- A build after the first one-line change missed almost everything (cause not found
+  yet), which wrote a second full set. If builds go cold for no clear reason, clear the
+  cache (below) and run twice.
