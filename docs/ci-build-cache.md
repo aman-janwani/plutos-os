@@ -49,3 +49,14 @@ download cache (`cargo-seed-`) is left alone. Two builds at once are safe: entri
 other build used are newer than this build's start. `release.yml` does not prune, so
 tag builds only add entries; the next `remote-test` prune clears the stale ones (and any
 arm64 entries it did not use, which the next arm64 build rebuilds).
+
+## Why it can still go cold (found 2026-12-13)
+
+The 10 GB limit is shared by every workflow in the repository, and the least recently
+used entries go first. Besides this cache, `ci.yml` and `windows.yml` (rust-cache) and
+the image action (`type=gha,mode=max` BuildKit layers) write 10 GB or more on each
+pull-request push. A push to a pull request therefore evicts the compile cache, and
+the next ISO build is cold. The prune step only removes this cache's own old entries;
+it cannot make room against other workflows. To keep the cache, the other workflows'
+cache use has to shrink (for example BuildKit `mode=min`), or this cache has to be
+smaller than about 5 GB.
