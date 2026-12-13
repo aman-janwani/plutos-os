@@ -27,6 +27,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: windows
+          # Pull requests read the branch caches but do not save their own:
+          # per-PR copies filled the 10 GB cache and evicted the image layers.
+          save-if: ${{ github.event_name == 'push' }}
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p pikko-win-app
       # Code signing is a founder chore: the key is never created here. When the

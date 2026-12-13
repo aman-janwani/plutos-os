@@ -30,5 +30,7 @@ runs:
         tags: ${{ inputs.tag }}
         labels: ${{ inputs.label }}=${{ steps.hash.outputs.sha }}
         load: true
+        # mode=min keeps only the final image's layers (not every build stage):
+        # the full set took about 7 GB of the repository's 10 GB cache.
         cache-from: type=gha,scope=${{ inputs.tag }}-${{ runner.arch }}
-        cache-to: type=gha,mode=max,scope=${{ inputs.tag }}-${{ runner.arch }}
+        cache-to: type=gha,mode=min,scope=${{ inputs.tag }}-${{ runner.arch }}

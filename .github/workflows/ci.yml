@@ -30,6 +30,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core
+          # Pull requests read the branch caches but do not save their own:
+          # per-PR copies filled the 10 GB cache and evicted the image layers.
+          save-if: ${{ github.event_name == 'push' }}
       - run: cargo test --workspace --locked
       # The helper's own tests, with the test seams its integration tests use.
       - run: cargo test -p pikko-input-helper --features test-hooks --locked
@@ -49,6 +52,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core
+          # Pull requests read the branch caches but do not save their own:
+          # per-PR copies filled the 10 GB cache and evicted the image layers.
+          save-if: ${{ github.event_name == 'push' }}
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
@@ -137,6 +143,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop
+          # Pull requests read the branch caches but do not save their own:
+          # per-PR copies filled the 10 GB cache and evicted the image layers.
+          save-if: ${{ github.event_name == 'push' }}
       # The pure crates: the shell's logic and the apps' (no GTK, WebKit or
       # Wayland, so they build on macOS too).
       - run: cargo test --manifest-path desktop/Cargo.toml --locked -p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge
@@ -484,6 +493,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core
+          # Pull requests read the branch caches but do not save their own:
+          # per-PR copies filled the 10 GB cache and evicted the image layers.
+          save-if: ${{ github.event_name == 'push' }}
       - run: cargo build --release --locked --manifest-path core/Cargo.toml -p pikko-export
       - run: docker build -f core/docker/office.Dockerfile -t pikko-office .
       - name: Run the fidelity suite
