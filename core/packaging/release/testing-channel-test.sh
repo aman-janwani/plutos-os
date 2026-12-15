@@ -59,9 +59,15 @@ build "$work/none" "$work/does-not-exist"
 [ ! -e "$work/plain/dists/testing" ] || fail "a testing suite appeared without test builds"
 [ ! -e "$work/none/dists/testing" ] || fail "a testing suite appeared for a missing directory"
 # stable is the same with and without the testing suite
-for f in dists/stable/main/binary-amd64/Packages dists/stable/main/binary-arm64/Packages dists/stable/Release; do
+for f in dists/stable/main/binary-amd64/Packages dists/stable/main/binary-arm64/Packages; do
     cmp -s "$work/plain/$f" "$work/both/$f" || fail "stable's $f changed when a testing suite was added"
 done
+# Release carries the time it was made, which differs when the two builds
+# straddle a second; everything else in it must match.
+f=dists/stable/Release
+grep -v '^Date:' "$work/plain/$f" > "$work/plain.release"
+grep -v '^Date:' "$work/both/$f" > "$work/both.release"
+cmp -s "$work/plain.release" "$work/both.release" || fail "stable's $f changed when a testing suite was added"
 [ -n "$(find "$work/both/pool" -name '*.deb')" ] || fail "stable's pool is empty"
 [ -z "$(find "$work/both/pool" -name '*test*')" ] || fail "a test build leaked into stable's pool"
 site="$work/both"

@@ -310,6 +310,8 @@ test("a narrower screen, or longer app menus, fit fewer", async ({ page }) => {
     items: [{ id: `i${i}`, label: "Item", shortcut: null, enabled: true, checked: null, separator: false }],
   }));
   await page.setViewportSize({ width: 1000, height: 900 });
+  // Let the bar lay itself out at the new width before counting.
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   const roomy = await items(page).count();
   await emit(page, { event: "app_menu", data: { app_id: "notes", groups } });
   await expect.poll(() => items(page).count()).toBeLessThan(roomy);
