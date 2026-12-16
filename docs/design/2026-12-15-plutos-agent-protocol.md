@@ -144,7 +144,9 @@ agentd.
   action; `teach_anchor(...)` asks where a node is now.
 - **Consumer side:** the compositor passes the helper each permitted
   provider's ring fd, plus surface geometry, stacking and focus. The
-  compositor never parses tree data, which keeps the patch small.
+  compositor never parses tree data, which keeps the patch small. The
+  helper's `invoke` names a scene handle the compositor announced to it,
+  subscribed or not (see Permissions per app for when it is refused).
 
 ### Data plane: one ring per surface
 
@@ -305,14 +307,43 @@ them by deciding which ring fds the helper ever receives.
 | pixels | Use the pixel fallback on this app | Off | Off until granted |
 | teach | Draw teaching overlays over this app | On | On |
 
-- **App identity:** the compositor matches a surface to its app from the
-  client's process and cgroup, using the same window matching as today,
-  including Snap and Flatpak scopes. An app can't claim another app's id.
-- **Never readable:** the lock screen, password prompts, the shell's system
-  prompts and any surface in the protected-surface registry. Apps on the
-  NeverShow list, which today covers password managers and keyrings plus
-  whatever the student adds in `never-show.toml`, have every right off and
-  can't be granted.
+- **App identity:** the compositor names a surface's app from the cgroup of
+  the client's process, with the same rule as the helper's window matching
+  (`scope_app_id`): Flatpak and other app scopes, Snap scopes, and
+  `app-<launcher>-<id>@<random>.service` units. The dock starts each app in
+  `app-pikko-<desktop id>@<8 hex>.service`, so a dock-launched app is named
+  by its desktop id. The process is the one that connected to the
+  compositor: a client whose socket is passed to another process keeps the
+  connector's identity.
+- **What identity is worth:** a sandboxed app (Flatpak, Snap) can't choose
+  its unit, so it can't claim another app's id. An unsandboxed app runs
+  with the student's full rights and can start itself in a unit of any
+  name, so its identity is not proof. PAP identity guards against sandboxed
+  apps; it is not a sandbox.
+- **Never readable:** the lock screen, password prompts and the shell's
+  system prompts never become scenes in the compositor (session-lock
+  surfaces and the lock and prompt layer namespaces). Apps on the NeverShow
+  list, which today covers password managers and keyrings plus whatever the
+  student adds in `never-show.toml`, have every right off and can't be
+  granted: the shell sends their rights with the `never_readable` flag. The
+  flag lasts only as long as the entry; `clear` or a later `set_rights`
+  without it lifts it, and the compositor keeps no list of its own, so the
+  shell is what enforces "never show can't be granted".
+- **Protected-surface registry:** the compositor doesn't enforce it. The
+  shell names its protected panes to agentd on each read, and the helper
+  enforces them: `core/pikko-input-helper/src/pap/desktop.rs` shows each
+  as an opaque pane with no children, and `logic.rs`'s
+  `refuse_hidden_target` refuses every action on one.
+- **Invoke:** the helper may invoke through any scene handle the compositor
+  announced to it (`scene_added`); a subscription isn't needed. The
+  compositor checks, at the moment of the invoke, that the scene is still
+  there, the session isn't locked, the app has `act` and the scene has had
+  fewer than 64 invokes in the last second; otherwise the helper gets
+  `invoke_refused` with the reason. A payload over 4000 bytes is a protocol
+  error.
+- **Locked:** while the session is locked no invoke reaches any app and no
+  `scene_committed` is sent; rings stay with the helper. On unlock each
+  subscriber gets the latest seq latched meanwhile, and commits flow again.
 - **Secure fields:** a node marked secure never carries its value. The helper
   drops the value even if a provider sends it, and blacks out those bounds in
   any pixel capture.

@@ -233,7 +233,10 @@ fn app_scopes_are_named_like_gnome_does() {
             .strip_prefix("app-pikko-notes-")
             .and_then(|r| r.strip_suffix(".scope"))
             .unwrap();
-        assert!(n.len() == 8 && n.bytes().all(|b| b.is_ascii_digit()), "{name}");
+        assert!(
+            n.len() == 8 && n.bytes().all(|b| b.is_ascii_digit()),
+            "{name}"
+        );
     }
 }
 

@@ -10,7 +10,7 @@
 //! its own private parts taken out, on the apps' Wayland socket
 //! ([`app_env`]).
 
-use crate::dock::app_scope_name;
+use crate::dock::unit_app_part;
 
 /// A file handed to an app: its path and its URI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,11 +19,14 @@ pub struct AppFile {
     pub uri: String,
 }
 
-/// The app's unit: `app-pikko-<id>-<rand>.service`, named as its scope
-/// was.
+/// The app's unit: `app-pikko-<id>@<rand>.service`, systemd's
+/// `app-<launcher>-<id>@<random>.service` form, `<id>` as
+/// [`unit_app_part`] writes it and `<rand>` 8 hex digits. The compositor
+/// (plutos_agent_v1) and the helper take the app's identity from this
+/// name in its cgroup, so an app the dock starts is named by its desktop
+/// id.
 pub fn app_unit_name(desktop_id: &str, rand: u32) -> String {
-    let scope = app_scope_name(desktop_id, rand);
-    format!("{}.service", scope.trim_end_matches(".scope"))
+    format!("app-pikko-{}@{rand:08x}.service", unit_app_part(desktop_id))
 }
 
 /// Field codes that are dropped (no file, or not used: `%i` icon, `%c`

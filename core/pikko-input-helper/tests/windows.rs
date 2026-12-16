@@ -200,8 +200,14 @@ fn a_dock_launched_app_gets_its_id() {
         Some("my-app@x")
     );
     // The unit names an older shell gave name nothing, as before.
-    assert_eq!(scope_app_id(&at("app-pikko-org.pikkoos.Notes-0a1b2c3d.service")), None);
-    assert_eq!(scope_app_id(&at("app-pikko-org.pikkoos.Notes-0a1b2c3d.scope")), None);
+    assert_eq!(
+        scope_app_id(&at("app-pikko-org.pikkoos.Notes-0a1b2c3d.service")),
+        None
+    );
+    assert_eq!(
+        scope_app_id(&at("app-pikko-org.pikkoos.Notes-0a1b2c3d.scope")),
+        None
+    );
 
     // The window's process isn't the AT-SPI app's (a proxy): the app's
     // scope id pairs them, as for a Flatpak app.

@@ -8,9 +8,9 @@
 //!   being the desktop id without `.desktop`, systemd-escaped, `<rand>` 8 hex
 //!   digits (a scope's are decimal, which are hex too). A service named
 //!   `app-pikko-<id>-<rand>.service`, as a shell before the `@` form named
-//!   it, may still be running and counts too. Only a unit with exactly that shape
-//!   is ever listed or stopped: the shell's own unit, the session's,
-//!   agentd's, the greeter's and the lock screen's don't have it.
+//!   it, may still be running and counts too. Only a unit with exactly one
+//!   of these shapes is ever listed or stopped: the shell's own unit, the
+//!   session's, agentd's, the greeter's and the lock screen's have none.
 //! - On top of the shape, a short list of ids is **never** quit
 //!   ([`NEVER`]), whatever unit carries it, and an app must be one the
 //!   shell would launch (it has a name) to be listed.
@@ -192,7 +192,11 @@ mod tests {
         );
         // What the shell names its units, read back.
         for rand in [0, 0x0a1b_2c3d, u32::MAX] {
-            for id in ["org.pikkoos.Notes.desktop", "my-app_1.desktop", "foot.desktop"] {
+            for id in [
+                "org.pikkoos.Notes.desktop",
+                "my-app_1.desktop",
+                "foot.desktop",
+            ] {
                 let service = crate::appstart::app_unit_name(id, rand);
                 let scope = crate::dock::app_scope_name(id, rand);
                 assert_eq!(unit_app_id(&service).as_deref(), Some(id), "{service}");

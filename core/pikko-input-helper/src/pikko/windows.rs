@@ -43,13 +43,16 @@ impl CompWindow {
 /// `/proc/<pid>/cgroup` (or one cgroup path).
 ///
 /// - `app-flatpak-<id>-<n>.scope`, `app-<launcher>-<id>-<n>.scope` and
-///   `app-<id>-<n>.scope` give `<id>` (systemd writes a dash inside a name as
-///   `\x2d`; it is turned back).
+///   `app-<id>-<n>.scope` (`<n>` all digits) give `<id>` (systemd writes a
+///   dash inside a name as `\x2d`; it is turned back).
+/// - `app-<launcher>-<id>@<random>.service` and `app-<id>@<random>.service`
+///   (`<random>` one or more ASCII letters or digits) give `<id>`: the
+///   dock's apps run in `app-pikko-<id>@<8 hex>.service`.
 /// - `snap.<name>.<app>-<uuid>.scope` gives `<name>`. A machine gets snapd
 ///   only when its first Snap app is installed (App Store decision 24).
 ///
-/// Anything else, such as `session-3.scope` or `app-flatpak-x.service`, is
-/// `None`.
+/// Anything else, such as `session-3.scope`, `app-gnome-firefox.service`
+/// (no `@` part) or `app-flatpak-x.service`, is `None`.
 ///
 /// pikko-labwc names a window's app for its rights with this same rule in C
 /// (os/pikko-labwc/patches/0012-plutos-agent.patch, `scope_app_id` in
@@ -59,7 +62,31 @@ pub fn scope_app_id(cgroup_text: &str) -> Option<String> {
     cgroup_text
         .lines()
         .flat_map(|line| line.rsplit('/'))
-        .find_map(|segment| segment.strip_suffix(".scope").and_then(parse_scope_name))
+        .find_map(|segment| {
+            segment
+                .strip_suffix(".scope")
+                .and_then(parse_scope_name)
+                .or_else(|| {
+                    segment
+                        .strip_suffix(".service")
+                        .and_then(parse_service_name)
+                })
+        })
+}
+
+/// `app[-<launcher>]-<id>@<random>` (a service's name without `.service`).
+fn parse_service_name(name: &str) -> Option<String> {
+    let (unit, random) = name.split_once('@')?;
+    if random.is_empty() || !random.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let parts: Vec<&str> = unit.strip_prefix("app-")?.split('-').collect();
+    let id = match parts.as_slice() {
+        [_launcher, id] | [id] => id,
+        _ => return None,
+    };
+    let id = unescape_unit(id);
+    (!id.is_empty()).then_some(id)
 }
 
 fn parse_scope_name(name: &str) -> Option<String> {

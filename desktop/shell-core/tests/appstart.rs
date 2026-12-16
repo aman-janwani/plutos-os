@@ -28,7 +28,10 @@ fn the_unit_is_an_app_service_whose_name_gives_the_desktop_id() {
         app_unit_name("org.pikkoos.Notes.desktop", 0x0a1b_2c3d),
         "app-pikko-org.pikkoos.Notes@0a1b2c3d.service"
     );
-    assert_eq!(app_unit_name("notes.desktop", 0x1a2b_3c4d), "app-pikko-notes@1a2b3c4d.service");
+    assert_eq!(
+        app_unit_name("notes.desktop", 0x1a2b_3c4d),
+        "app-pikko-notes@1a2b3c4d.service"
+    );
     // "-" and "@" separate the parts, so they are escaped; so is anything odd.
     assert_eq!(
         app_unit_name("my app-1.desktop", 1),

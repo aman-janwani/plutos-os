@@ -1,4 +1,4 @@
-Subject: plutos_agent_v1: scenes, rings, latched commits, observed, app identity, rights and invoke
+Subject: plutos_agent_v1: scenes, rings, latched commits, observed, app identity, rights, invoke and the lock
 
 An app (the provider) gives the compositor a sealed memfd ring of PAP frames
 for one window's surface; the compositor passes it to the input helper (the
@@ -14,8 +14,10 @@ to pikko-shell. The process is the one that connected, pinned with
 SO_PEERPIDFD while /proc is read (and the parent with pidfd_open), so a pid
 reused meanwhile is never believed; without SO_PEERPIDFD nobody binds.
 
-Apps are hostile. An app's identity is the systemd or Snap scope of its
-process's cgroup (core/pikko-input-helper's scope_app_id, the same rule in C,
+Apps are hostile. An app's identity is the systemd or Snap unit of its
+process's cgroup: app scopes, app-LAUNCHER-ID@RANDOM.service units (the
+dock's apps run in app-pikko-ID@RAND.service) and Snap scopes
+(core/pikko-input-helper's scope_app_id, the same rule in C,
 both checked against core/pikko-input-helper/tests/fixtures/scope-ids.json),
 read once per client at its first ring, never its xdg app_id. The admin (the
 shell) keeps a rights table by identity (set_rights, clear; never_readable
@@ -23,9 +25,19 @@ turns every right off); an app with no identity or no entry has none. A ring
 reaches consumers only while its app has `see` (scene_added carries the
 identity), table changes follow at once (scene_removed, scene_added,
 scene_rights), and the consumer's invoke reaches the app only while it has
-`act` (else invoke_refused). Session-lock surfaces and layer-shell surfaces of
-Plutos's lock and prompt namespaces never become scenes: their rings are
-closed unread, with no error.
+`act` (else invoke_refused). An invoke payload is at most 4000 bytes (more is
+the consumer's payload_too_large error) and a scene is sent at most 64
+invokes a second (more are refused, rate_limited). Session-lock surfaces and
+layer-shell surfaces of Plutos's lock and prompt namespaces never become
+scenes: their rings are closed unread, with no error, and the inert scene
+still marks the surface, so a second get_scene there is scene_exists.
+
+While a session lock is on (labwc's session_lock_manager->locked, which also
+stays on when the lock client goes without unlocking) every invoke is refused
+(locked) and no scene_committed is sent, a subscription's replay included;
+rings stay with their consumers. session-lock.c's unlock handler calls
+plutos_agent_session_unlocked, which sends each subscriber of a scene with a
+seq held meanwhile the latest one; commits then flow as before.
 
 The compositor never maps a ring. set_ring checks it with the rules of
 core/pap-schema/src/ring.rs (seals, tmpfs, size, eventfd), and a ring that
@@ -56,7 +68,7 @@ tree; build.sh copies it to protocols/.
 
 --- a/include/protocols/plutos-agent.h
 +++ b/include/protocols/plutos-agent.h
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,79 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef LABWC_PLUTOS_AGENT_H
 +#define LABWC_PLUTOS_AGENT_H
@@ -81,17 +93,23 @@ tree; build.sh copies it to protocols/.
 + *   each to one program: the consumer to pikko-input-helper started by
 + *   agentd (desktop/shell-core's caller_ok rule; pap-conformance too in
 + *   -Dpikko_test_hooks=true builds), the admin to pikko-shell.
-+ * - An app is who its process's cgroup scope says (core/pikko-input-helper's
-+ *   scope_app_id rule), never its own xdg app_id. The admin keeps a rights
-+ *   table by that identity; a ring is passed on only while the scene's app
++ * - An app is who its process's cgroup unit says (core/pikko-input-helper's
++ *   scope_app_id rule: app scopes, app-…@….service units, Snap scopes),
++ *   never its own xdg app_id. The admin keeps a rights table by that
++ *   identity; a ring is passed on only while the scene's app
 + *   has `see`, and an invoke only while it has `act`.
 + * - Never readable: session-lock surfaces and layer-shell surfaces of
-+ *   Plutos's lock and prompt namespaces never become scenes.
++ *   Plutos's lock and prompt namespaces never become scenes (their inert
++ *   scene still marks the surface, so a second get_scene is scene_exists).
++ * - Locked: while a session lock is on, invokes are refused and
++ *   scene_committed is held until unlock.
 + * - The compositor never maps a ring. It checks the ring's seals, file system,
 + *   size and wake fd with the rules of core/pap-schema/src/ring.rs, so a ring
 + *   that reaches the helper is one its RingConsumer accepts.
 + * - Limits: a ring only on a surface with the xdg_toplevel role, and at most
-+ *   32 rings per client, so an app cannot run the compositor out of fds.
++ *   32 rings per client, so an app cannot run the compositor out of fds; an
++ *   invoke payload of at most 4000 bytes (more is a protocol error) and at
++ *   most 64 invokes a second per scene (more are refused).
 + */
 +void plutos_agent_create(struct server *server);
 +
@@ -99,6 +117,14 @@ tree; build.sh copies it to protocols/.
 +void plutos_agent_view_mapped(struct view *view);
 +/* A view unmapped or is being destroyed: consumers get scene_removed. Idempotent. */
 +void plutos_agent_view_gone(struct view *view);
++
++/*
++ * The session lock ended (session-lock.c, once locked is false): each
++ * subscriber of a scene whose seq was latched, or asked for, while locked
++ * gets the latest one. While locked, no scene_committed is sent and no
++ * invoke is passed on.
++ */
++void plutos_agent_session_unlocked(void);
 +
 +/*
 + * For server_global_filter: false for the consumer and admin globals unless
@@ -144,7 +170,7 @@ tree; build.sh copies it to protocols/.
  
 --- a/src/protocols/plutos-agent.c
 +++ b/src/protocols/plutos-agent.c
-@@ -0,0 +1,1848 @@
+@@ -0,0 +1,2070 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * plutos_agent_v1: scenes, ring hand-over, latched commits, `observed`, app
@@ -157,15 +183,22 @@ tree; build.sh copies it to protocols/.
 + * handle per consumer, made with scene_added. Everything an app sends is
 + * checked here: the ring before it is kept, the rest by libwayland's typing.
 + *
-+ * Apps are hostile. An app is named by the cgroup scope of the process that
-+ * connected (read once, at its first ring, while a pidfd pins the process),
-+ * never by its xdg app_id; the rights table, set only by the admin (the
-+ * shell), is keyed by that name. A client in no app scope has no rights.
++ * Apps are hostile. An app is named by the cgroup unit (an app scope, or an
++ * app-…@….service) of the process that connected (read once, at its first
++ * ring, while a pidfd pins the process), never by its xdg app_id; the rights
++ * table, set only by the admin (the shell), is keyed by that name. A client
++ * in no app unit has no rights.
++ *
++ * While the session is locked no invoke is passed on and no scene_committed
++ * is sent; the latest latched seq goes out on unlock
++ * (plutos_agent_session_unlocked, from session-lock.c).
 + *
 + * Limits: a ring is accepted only on a surface with the xdg_toplevel role,
 + * and one client holds at most PLUTOS_RINGS_PER_CLIENT rings (two fds each),
-+ * so an app cannot run the compositor out of fds. Lookups are per surface
-+ * (the addon) or over live scenes only.
++ * so an app cannot run the compositor out of fds. An invoke payload is at
++ * most PLUTOS_INVOKE_MAX bytes, and a scene is sent at most
++ * PLUTOS_INVOKES_PER_SECOND invokes a second. Lookups are per surface (the
++ * addon) or over live scenes only.
 + */
 +#define _GNU_SOURCE
 +#include "protocols/plutos-agent.h"
@@ -185,6 +218,7 @@ tree; build.sh copies it to protocols/.
 +#include <sys/syscall.h>
 +#include <sys/uio.h>
 +#include <sys/vfs.h>
++#include <time.h>
 +#include <unistd.h>
 +#include <wayland-server-core.h>
 +#include <wlr/types/wlr_compositor.h>
@@ -197,6 +231,7 @@ tree; build.sh copies it to protocols/.
 +#include "common/mem.h"
 +#include "labwc.h"
 +#include "plutos-agent-v1-protocol.h"
++#include "session-lock.h"
 +#include "view.h"
 +
 +#define PLUTOS_AGENT_VERSION 1
@@ -231,6 +266,10 @@ tree; build.sh copies it to protocols/.
 +#define PLUTOS_RIGHTS_TABLE_MAX 1024
 +/* The most of a cgroup file read (/proc/<pid>/cgroup is a line or a few). */
 +#define PLUTOS_CGROUP_MAX (64 * 1024)
++/* The longest invoke payload (a PAP Invoke); longer is a protocol error. */
++#define PLUTOS_INVOKE_MAX 4000
++/* The most invokes passed to one scene in a second; more are refused. */
++#define PLUTOS_INVOKES_PER_SECOND 64
 +
 +#define PLUTOS_RIGHTS_ALL (PLUTOS_AGENT_CONSUMER_V1_RIGHTS_SEE \
 +	| PLUTOS_AGENT_CONSUMER_V1_RIGHTS_SEE_TEXT \
@@ -238,9 +277,18 @@ tree; build.sh copies it to protocols/.
 +	| PLUTOS_AGENT_CONSUMER_V1_RIGHTS_PIXELS \
 +	| PLUTOS_AGENT_CONSUMER_V1_RIGHTS_TEACH)
 +
-+/* asm-generic's number (x86_64 and aarch64), Linux 6.5 and later. */
++/*
++ * Linux 6.5 and later. Older headers lack it: asm-generic's number is right
++ * for the architectures Plutos builds for, and only for those (others, such
++ * as powerpc and sparc, number their socket options differently).
++ */
 +#ifndef SO_PEERPIDFD
++#if defined(__x86_64__) || defined(__aarch64__) \
++	|| (defined(__riscv) && __riscv_xlen == 64)
 +#define SO_PEERPIDFD 77
++#else
++#error "SO_PEERPIDFD is not in these headers and its number for this architecture is not known here: build with Linux 6.5 or later headers"
++#endif
 +#endif
 +
 +struct plutos_agent {
@@ -298,6 +346,16 @@ tree; build.sh copies it to protocols/.
 +	struct view *live;        /* the mapped view while live, else NULL */
 +	struct wl_list live_link; /* struct plutos_agent.live while live */
 +	uint32_t announced;       /* the rights consumers were told; 0: none */
++	bool held;                /* a seq was latched or asked for while locked */
++	uint64_t invoke_window_ms; /* when this second of invokes began */
++	uint32_t invokes;         /* invokes passed on in that second */
++	/*
++	 * A never-readable surface's scene: no ring and no live life, but it
++	 * marks its surface (marker, on surface->addons) so a second get_scene
++	 * there is still scene_exists. marked is false once the surface goes.
++	 */
++	struct wlr_addon marker;
++	bool marked;
 +	bool observed_on;
 +	char *observed_features;  /* what the last observed(1) carried */
 +	struct wl_list handles;   /* struct plutos_handle.scene_link */
@@ -323,6 +381,18 @@ tree; build.sh copies it to protocols/.
 +
 +/* There is one compositor, and view.c's hooks have no server at hand. */
 +static struct plutos_agent *g_agent;
++
++/*
++ * A session lock is on (also one whose client went without unlocking:
++ * labwc keeps the screens locked then).
++ */
++static bool
++session_locked(struct plutos_agent *agent)
++{
++	struct session_lock_manager *manager =
++		agent->server->session_lock_manager;
++	return manager && manager->locked;
++}
 +
 +/* ---- the ring rules */
 +
@@ -621,13 +691,18 @@ tree; build.sh copies it to protocols/.
 + * are checked against core/pikko-input-helper/tests/fixtures/scope-ids.json:
 + * change the rule in both, then there.
 + *   - lines (a final "\r\n" counts as "\n"), each line's '/' segments from
-+ *     the last; the first segment ending in ".scope" whose name parses wins;
++ *     the last; the first segment ending in ".scope" or ".service" whose
++ *     name parses wins;
 + *   - snap.NAME.APP-UUID gives NAME (NAME, APP and UUID not empty; the first
 + *     '.' ends NAME, the first '-' after it ends APP);
 + *   - app-LAUNCHER-ID-N and app-ID-N (exactly those dash-separated parts, N
 + *     one or more ASCII digits) give ID with systemd's \xNN escapes turned
 + *     back where NN is an ASCII byte (Rust's from_str_radix, so an optional
-+ *     '+' then hex digits), if not empty.
++ *     '+' then hex digits), if not empty;
++ *   - services: app-LAUNCHER-ID@RANDOM and app-ID@RANDOM (the first '@'
++ *     ends the unit's part, which has exactly those dash-separated parts;
++ *     RANDOM one or more ASCII letters or digits) give ID the same way. The
++ *     dock's apps run in app-pikko-ID@RAND8HEX.service.
 + */
 +
 +static int
@@ -708,6 +783,9 @@ tree; build.sh copies it to protocols/.
 +	return out;
 +}
 +
++static char *parse_app_parts(const char *name, size_t n, bool scope,
++	size_t *len);
++
 +/* parse_scope_name: the id a scope's name (without ".scope") gives. */
 +static char *
 +parse_scope_name(const char *name, size_t n, size_t *len)
@@ -733,6 +811,16 @@ tree; build.sh copies it to protocols/.
 +		}
 +		return copy_n(rest, snap_n, len);
 +	}
++	return parse_app_parts(name, n, true, len);
++}
++
++/*
++ * The ID of app-[LAUNCHER-]ID-N (a scope's name, N all digits) or of
++ * app-[LAUNCHER-]ID (a service's name before '@').
++ */
++static char *
++parse_app_parts(const char *name, size_t n, bool scope, size_t *len)
++{
 +	if (n < 4 || memcmp(name, "app-", 4)) {
 +		return NULL;
 +	}
@@ -757,9 +845,13 @@ tree; build.sh copies it to protocols/.
 +		left -= l + 1;
 +	}
 +	size_t id;
-+	if (parts == 3 && all_digits(part[2], part_n[2])) {
++	if (scope && parts == 3 && all_digits(part[2], part_n[2])) {
 +		id = 1;
-+	} else if (parts == 2 && all_digits(part[1], part_n[1])) {
++	} else if (scope && parts == 2 && all_digits(part[1], part_n[1])) {
++		id = 0;
++	} else if (!scope && parts == 2) {
++		id = 1;
++	} else if (!scope && parts == 1) {
 +		id = 0;
 +	} else {
 +		return NULL;
@@ -773,6 +865,35 @@ tree; build.sh copies it to protocols/.
 +	out[o] = '\0';
 +	*len = o;
 +	return out;
++}
++
++static bool
++ascii_alnum(unsigned char c)
++{
++	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z')
++		|| (c >= 'A' && c <= 'Z');
++}
++
++/* parse_service_name: the id a service's name (without ".service") gives. */
++static char *
++parse_service_name(const char *name, size_t n, size_t *len)
++{
++	const char *at = memchr(name, '@', n);
++	if (!at) {
++		return NULL;
++	}
++	size_t unit_n = (size_t)(at - name);
++	const unsigned char *random = (const unsigned char *)at + 1;
++	size_t random_n = n - unit_n - 1;
++	if (random_n == 0) {
++		return NULL;
++	}
++	for (size_t i = 0; i < random_n; i++) {
++		if (!ascii_alnum(random[i])) {
++			return NULL;
++		}
++	}
++	return parse_app_parts(name, unit_n, false, len);
 +}
 +
 +/* scope_app_id over the text of a cgroup file (len bytes). */
@@ -794,11 +915,16 @@ tree; build.sh copies it to protocols/.
 +				seg--;
 +			}
 +			size_t seg_n = seg_end - seg;
++			char *id = NULL;
 +			if (seg_n >= 6 && !memcmp(line + seg_end - 6, ".scope", 6)) {
-+				char *id = parse_scope_name(line + seg, seg_n - 6, id_len);
-+				if (id) {
-+					return id;
-+				}
++				id = parse_scope_name(line + seg, seg_n - 6, id_len);
++			} else if (seg_n >= 8
++					&& !memcmp(line + seg_end - 8, ".service", 8)) {
++				id = parse_service_name(line + seg, seg_n - 8,
++					id_len);
++			}
++			if (id) {
++				return id;
 +			}
 +			if (seg == 0) {
 +				break;
@@ -1219,6 +1345,7 @@ tree; build.sh copies it to protocols/.
 +{
 +	scene->announced = 0;
 +	scene->committed_set = false;
++	scene->held = false;
 +	struct plutos_handle *h, *tmp;
 +	wl_list_for_each(h, &scene->handles, scene_link) {
 +		h->subscribed = false;
@@ -1325,15 +1452,10 @@ tree; build.sh copies it to protocols/.
 + * the frame its commit request was double-buffered with, also when wlroots
 + * holds that state back (cached states).
 + */
++/* The latched seq to every subscriber. */
 +static void
-+seq_commit(struct wlr_surface_synced *synced)
++scene_send_committed(struct plutos_scene *scene)
 +{
-+	struct plutos_scene *scene = wl_container_of(synced, scene, synced);
-+	if (!scene->current.set) {
-+		return;
-+	}
-+	scene->committed_set = true;
-+	scene->committed_seq = scene->current.seq;
 +	uint32_t hi = (uint32_t)(scene->committed_seq >> 32);
 +	uint32_t lo = (uint32_t)scene->committed_seq;
 +	struct plutos_handle *h;
@@ -1343,6 +1465,23 @@ tree; build.sh copies it to protocols/.
 +				h->consumer->resource, h->resource, hi, lo);
 +		}
 +	}
++}
++
++static void
++seq_commit(struct wlr_surface_synced *synced)
++{
++	struct plutos_scene *scene = wl_container_of(synced, scene, synced);
++	if (!scene->current.set) {
++		return;
++	}
++	scene->committed_set = true;
++	scene->committed_seq = scene->current.seq;
++	if (session_locked(scene->agent)) {
++		/* Sent on unlock: plutos_agent_session_unlocked. */
++		scene->held = true;
++		return;
++	}
++	scene_send_committed(scene);
 +}
 +
 +static const struct wlr_surface_synced_impl seq_synced_impl = {
@@ -1388,6 +1527,46 @@ tree; build.sh copies it to protocols/.
 +	}
 +	struct plutos_scene *scene = wl_container_of(addon, scene, addon);
 +	return scene;
++}
++
++/* The surface is being destroyed: its never-readable scene's mark goes. */
++static void
++scene_marker_destroy(struct wlr_addon *addon)
++{
++	struct plutos_scene *scene = wl_container_of(addon, scene, marker);
++	wlr_addon_finish(&scene->marker);
++	scene->marked = false;
++}
++
++static const struct wlr_addon_interface scene_marker_impl = {
++	.name = "plutos_agent_scene_v1 (never readable)",
++	.destroy = scene_marker_destroy,
++};
++
++/* An inert never-readable scene keeps its surface from a second scene. */
++static void
++scene_mark(struct plutos_scene *scene, struct wlr_surface *surface)
++{
++	wlr_addon_init(&scene->marker, &surface->addons, scene->agent,
++		&scene_marker_impl);
++	scene->marked = true;
++}
++
++static void
++scene_unmark(struct plutos_scene *scene)
++{
++	if (scene->marked) {
++		wlr_addon_finish(&scene->marker);
++		scene->marked = false;
++	}
++}
++
++/* The surface has a scene, a live one or a never-readable one's mark. */
++static bool
++surface_has_scene(struct plutos_agent *agent, struct wlr_surface *surface)
++{
++	return scene_of_surface(agent, surface)
++		|| wlr_addon_find(&surface->addons, agent, &scene_marker_impl);
 +}
 +
 +/* ---- rings per client */
@@ -1447,6 +1626,7 @@ tree; build.sh copies it to protocols/.
 +	scene->resource = NULL;
 +	scene_unlive(scene);
 +	scene_detach_surface(scene);
++	scene_unmark(scene);
 +	if (scene->ring_fd >= 0) {
 +		close(scene->ring_fd);
 +	}
@@ -1493,13 +1673,16 @@ tree; build.sh copies it to protocols/.
 +		/*
 +		 * A lock or prompt surface (its role came after get_scene): the
 +		 * ring is never kept and the scene goes inert, with no error, so
-+		 * the shell or the lock never loses its connection over it.
++		 * the shell or the lock never loses its connection over it. It
++		 * keeps its mark on the surface.
 +		 */
 +		wlr_log(WLR_DEBUG, "plutos_agent: a never-readable surface's "
 +			"ring is closed unread");
 +		close(ring);
 +		close(wake);
++		struct wlr_surface *surface = scene->surface;
 +		scene_detach_surface(scene);
++		scene_mark(scene, surface);
 +		return;
 +	} else if (!wlr_xdg_toplevel_try_from_wlr_surface(scene->surface)) {
 +		code = PLUTOS_AGENT_SCENE_V1_ERROR_NOT_A_TOPLEVEL;
@@ -1565,7 +1748,7 @@ tree; build.sh copies it to protocols/.
 +{
 +	struct plutos_agent *agent = wl_resource_get_user_data(resource);
 +	struct wlr_surface *surface = wlr_surface_from_resource(surface_resource);
-+	if (scene_of_surface(agent, surface)) {
++	if (surface_has_scene(agent, surface)) {
 +		wl_resource_post_error(resource,
 +			PLUTOS_AGENT_PROVIDER_V1_ERROR_SCENE_EXISTS,
 +			"the surface already has a scene");
@@ -1586,9 +1769,13 @@ tree; build.sh copies it to protocols/.
 +	wl_list_init(&scene->handles);
 +	wl_list_init(&scene->live_link);
 +	if (surface_never_readable(surface)) {
-+		/* Inert from the start: no addon, so never a ring, never live. */
++		/*
++		 * Inert from the start: no scene addon, so never a ring, never
++		 * live; only the mark, so get_scene can't be asked for again.
++		 */
 +		wlr_log(WLR_DEBUG, "plutos_agent: a scene on a never-readable "
 +			"surface stays inert");
++		scene_mark(scene, surface);
 +		wl_resource_set_implementation(scene->resource, &scene_impl, scene,
 +			scene_resource_destroy);
 +		return;
@@ -1655,7 +1842,10 @@ tree; build.sh copies it to protocols/.
 +	struct plutos_scene *scene = h->scene;
 +	h->subscribed = true;
 +	scene_update_observed(scene);
-+	if (scene->committed_set) {
++	if (scene->committed_set && session_locked(scene->agent)) {
++		/* Replayed on unlock, with whatever is latched by then. */
++		scene->held = true;
++	} else if (scene->committed_set) {
 +		plutos_agent_consumer_v1_send_scene_committed(resource,
 +			h->resource, (uint32_t)(scene->committed_seq >> 32),
 +			(uint32_t)scene->committed_seq);
@@ -1688,34 +1878,73 @@ tree; build.sh copies it to protocols/.
 +	}
 +}
 +
++static uint64_t
++monotonic_ms(void)
++{
++	struct timespec ts;
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
++}
++
 +/*
-+ * Passes one invoke to the scene's app, only while it has `act` (asked of
-+ * the table now, not of what the consumer was told). The payload is not
-+ * read here.
++ * Whether the scene may be sent one more invoke now: at most
++ * PLUTOS_INVOKES_PER_SECOND in a second that starts at the first of them.
++ * Counts it if so.
++ */
++static bool
++scene_take_invoke(struct plutos_scene *scene)
++{
++	uint64_t now = monotonic_ms();
++	if (scene->invokes == 0 || now - scene->invoke_window_ms >= 1000) {
++		scene->invoke_window_ms = now;
++		scene->invokes = 0;
++	}
++	if (scene->invokes >= PLUTOS_INVOKES_PER_SECOND) {
++		return false;
++	}
++	scene->invokes++;
++	return true;
++}
++
++/*
++ * Passes one invoke to the scene's app: a handle this consumer was given
++ * (subscribed or not), while the scene is there, the session is not
++ * locked, its app has `act` (asked of the table now, not of what the
++ * consumer was told) and the scene is under its invokes a second. The
++ * payload is not read here, only its length checked.
 + */
 +static void
 +consumer_invoke(struct wl_client *client, struct wl_resource *resource,
 +		struct wl_resource *handle_resource, struct wl_array *payload)
 +{
++	if (payload->size > PLUTOS_INVOKE_MAX) {
++		wl_resource_post_error(resource,
++			PLUTOS_AGENT_CONSUMER_V1_ERROR_PAYLOAD_TOO_LARGE,
++			"an invoke payload is at most %d bytes",
++			PLUTOS_INVOKE_MAX);
++		return;
++	}
 +	struct plutos_consumer *consumer = wl_resource_get_user_data(resource);
 +	struct plutos_handle *h = wl_resource_get_user_data(handle_resource);
 +	if (!h || h->consumer != consumer) {
 +		return;
 +	}
 +	struct plutos_scene *scene = h->scene;
++	uint32_t refusal;
 +	if (!scene || !scene->resource) {
-+		plutos_agent_consumer_v1_send_invoke_refused(resource,
-+			handle_resource,
-+			PLUTOS_AGENT_CONSUMER_V1_INVOKE_REFUSAL_GONE);
++		refusal = PLUTOS_AGENT_CONSUMER_V1_INVOKE_REFUSAL_GONE;
++	} else if (session_locked(scene->agent)) {
++		refusal = PLUTOS_AGENT_CONSUMER_V1_INVOKE_REFUSAL_LOCKED;
++	} else if (!(scene_rights(scene) & PLUTOS_AGENT_CONSUMER_V1_RIGHTS_ACT)) {
++		refusal = PLUTOS_AGENT_CONSUMER_V1_INVOKE_REFUSAL_NO_ACT;
++	} else if (!scene_take_invoke(scene)) {
++		refusal = PLUTOS_AGENT_CONSUMER_V1_INVOKE_REFUSAL_RATE_LIMITED;
++	} else {
++		plutos_agent_scene_v1_send_invoke(scene->resource, payload);
 +		return;
 +	}
-+	if (!(scene_rights(scene) & PLUTOS_AGENT_CONSUMER_V1_RIGHTS_ACT)) {
-+		plutos_agent_consumer_v1_send_invoke_refused(resource,
-+			handle_resource,
-+			PLUTOS_AGENT_CONSUMER_V1_INVOKE_REFUSAL_NO_ACT);
-+		return;
-+	}
-+	plutos_agent_scene_v1_send_invoke(scene->resource, payload);
++	plutos_agent_consumer_v1_send_invoke_refused(resource, handle_resource,
++		refusal);
 +}
 +
 +static const struct plutos_agent_consumer_v1_interface consumer_impl = {
@@ -1885,6 +2114,25 @@ tree; build.sh copies it to protocols/.
 +	wl_list_for_each_safe(scene, tmp, &agent->live, live_link) {
 +		if (scene->live == view) {
 +			scene_unlive(scene);
++		}
++	}
++}
++
++void
++plutos_agent_session_unlocked(void)
++{
++	struct plutos_agent *agent = g_agent;
++	if (!agent) {
++		return;
++	}
++	/* Only live scenes can be held: scene_withdraw clears it. */
++	struct plutos_scene *scene;
++	wl_list_for_each(scene, &agent->live, live_link) {
++		if (scene->held) {
++			scene->held = false;
++			if (scene->committed_set) {
++				scene_send_committed(scene);
++			}
 +		}
 +	}
 +}
@@ -2065,6 +2313,25 @@ tree; build.sh copies it to protocols/.
  #ifdef PIKKO_TEST_HOOKS
  	/* Test builds only: PIKKO_LABWC_TEST_SOCK opens the rig's command socket. */
  	pikko_test_hooks_create(server);
+--- a/src/session-lock.c
++++ b/src/session-lock.c
+@@ -9,6 +9,7 @@
+ #include "labwc.h"
+ #include "node.h"
+ #include "output.h"
++#include "protocols/plutos-agent.h"
+ 
+ struct session_lock_output {
+ 	struct wlr_scene_tree *tree;
+@@ -288,6 +289,8 @@
+ 		wl_container_of(listener, manager, lock_unlock);
+ 	session_lock_destroy(manager);
+ 	manager->locked = false;
++	/* Pikko: commits held back while locked go to PAP consumers. */
++	plutos_agent_session_unlocked();
+ 
+ 	if (manager->last_active_view) {
+ 		desktop_focus_view(manager->last_active_view, /* raise */ false);
 --- a/src/view-impl-common.c
 +++ b/src/view-impl-common.c
 @@ -4,6 +4,7 @@
