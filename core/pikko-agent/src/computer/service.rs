@@ -16,18 +16,25 @@ use uuid::Uuid;
 use super::consent::{PendingStore, QUESTION_TTL, ScreenAccess};
 pub use super::helper::HELPER_STOPPED;
 use super::helper::{BarState, Capture, HelperError, HelperEvent, InputHelper, Permission};
-use super::pap::{PapConfig, PapRead, PapUpdate};
+use super::pap::undo::{AppUndo, ScreenChanges};
+use super::pap::{
+    CANT_READ_TREES, PapConfig, PapFiles, PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead,
+    PapScope, PapSettings, PapUpdate,
+};
 use super::redact::{redact, redact_image, to_snapshot_jpeg};
 use super::remote::{ChildLauncher, RemoteHelper, trusted_launcher};
 use super::rules::NeverShow;
 use super::session::{
     CANT_HIDE, Clock, Session, SessionDeps, SessionState, StepLog, outline, start_preview,
 };
+use super::session::{CANT_READ_SCREEN, look_mirror};
 use super::{ComputerAction, Element, Point, Rect};
 use crate::events::EventHub;
 use crate::ipc::{PendingQuestion, Response, SessionPhase, SessionView, Settled, Where};
 use crate::lock::{LOCKED_REFUSAL, LockWatch};
 use crate::model::{Used, VisionHandle, VisionRoute, VisionSetupError};
+use crate::tier::Policy;
+use crate::undo::UndoError;
 
 /// The sentence every look asks with (R11).
 pub const CLOUD_LOOK_SENTENCE: &str =
@@ -177,6 +184,15 @@ pub struct ComputerService {
     next_session: AtomicU64,
     /// The step log of the last session, kept in memory for `LOG_KEEP`.
     log: Mutex<Option<(Instant, Vec<StepLog>)>>,
+    /// agentd's config file, whose `[pap]` table each session reads at
+    /// its start; none: the defaults.
+    pap_config: Mutex<Option<PathBuf>>,
+    /// The student's saved tiers (the executor's own), read at each
+    /// session's start; none: the defaults.
+    policy: Mutex<Option<Arc<Mutex<Policy>>>>,
+    /// Where sessions keep their changes (the executor's, Task 17a);
+    /// none: nowhere, so nothing a session does can be put back.
+    changes: Mutex<Option<Arc<dyn ScreenChanges>>>,
 }
 
 impl ComputerService {
@@ -206,7 +222,47 @@ impl ComputerService {
             active: Mutex::new(None),
             next_session: AtomicU64::new(1),
             log: Mutex::new(None),
+            pap_config: Mutex::new(None),
+            policy: Mutex::new(None),
+            changes: Mutex::new(None),
         })
+    }
+
+    /// Sessions keep the task's file copy and their changes here (Task
+    /// 17a), so the student can put them back.
+    pub fn use_changes(&self, changes: Arc<dyn ScreenChanges>) {
+        *self.changes.lock().unwrap_or_else(|e| e.into_inner()) = Some(changes);
+    }
+
+    /// Sessions read their `[pap]` values from this config file (the one
+    /// with `[models]`), each at its start.
+    pub fn set_pap_config(&self, path: PathBuf) {
+        *self.pap_config.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+    }
+
+    /// Sessions judge by these tiers (the ones the student saved, which
+    /// `set_tier` changes), as they are when each session starts.
+    pub fn use_policy(&self, policy: Arc<Mutex<Policy>>) {
+        *self.policy.lock().unwrap_or_else(|e| e.into_inner()) = Some(policy);
+    }
+
+    fn session_pap(&self) -> PapSettings {
+        self.pap_config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_deref()
+            .map(PapSettings::load)
+            .unwrap_or_default()
+    }
+
+    fn session_policy(&self) -> Policy {
+        self.policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map_or_else(Policy::defaults, |p| {
+                p.lock().unwrap_or_else(|e| e.into_inner()).clone()
+            })
     }
 
     /// True while a helper process exists.
@@ -454,6 +510,18 @@ impl ComputerService {
         let mut deps = SessionDeps::from_route(tee.clone(), route);
         deps.never_show = self.never_show.clone();
         deps.clock = self.clock.clone();
+        deps.pap = self.session_pap();
+        // `[pap] bench_log`: each step's timings go there (Task 7).
+        deps.bench = super::bench::sink_for(&deps.pap);
+        deps.policy = self.session_policy();
+        if let Some(c) = self
+            .changes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            deps.changes = c;
+        }
         // The cloud indicator is on for as long as the session can send a picture.
         let _cloud = self.events.cloud_use();
         let mut session = Session::new(&goal);
@@ -759,6 +827,63 @@ impl ComputerService {
         }
     }
 
+    /// `pikko pap dump`: the merged desktop tree as JSON, redacted the way
+    /// the model's own reads are (see [`dump_tree`]). It is refused whenever
+    /// a look would be (screen access off, locked), asks nothing (nothing
+    /// goes to a model or off this device) and leaves no trace in a running
+    /// session: its answer carries its own strings (F5) and it reads into a
+    /// mirror of its own. `window` keeps only windows with that title.
+    pub async fn pap_dump(&self, window: Option<String>) -> Response {
+        if let Some(refusal) = self.gate() {
+            return refusal;
+        }
+        let _one = self.busy.lock().await;
+        let helper = match self.helper() {
+            Ok(h) => h,
+            Err(words) => return Self::refused(words),
+        };
+        // The "looking" dot shows while the tree is read, unless a session
+        // is running (its own bar is up, and must not be hidden here).
+        let session = self.session_active();
+        let result = self.dump_with(&*helper, window.as_deref(), !session).await;
+        if !session {
+            let _ = helper.bar(BarState::Hidden).await;
+        }
+        drop(helper);
+        self.slot.lock().unwrap_or_else(|e| e.into_inner()).uses += 1;
+        self.schedule_idle_close();
+        result
+    }
+
+    async fn dump_with(
+        &self,
+        helper: &dyn InputHelper,
+        window: Option<&str>,
+        dot: bool,
+    ) -> Response {
+        if dot && let Err(e) = helper.bar(BarState::Looking).await {
+            return helper_failure(e);
+        }
+        let read = PapRead {
+            keep: false,
+            since: None,
+            scope: PapScope::All,
+            shape: self.session_pap().shape(),
+        };
+        let update = match helper.pap_read(read).await {
+            Ok(u) => u,
+            Err(HelperError::Failed(w)) if w == CANT_READ_TREES => {
+                return Self::refused("I can't read what's on the screen on this computer yet.");
+            }
+            Err(e) => return helper_failure(e),
+        };
+        match dump_tree(&update, window, MAX_DUMP_BYTES) {
+            Ok(json) => Response::PapDump { json },
+            Err(DumpError::Unreadable) => Self::refused(CANT_READ_SCREEN),
+            Err(DumpError::TooBig) => Self::refused(DUMP_TOO_BIG),
+        }
+    }
+
     async fn do_look(&self, window: Option<String>, route: VisionRoute) -> Response {
         let _one = self.busy.lock().await;
         let helper = match self.helper() {
@@ -811,6 +936,223 @@ impl ComputerService {
             },
         }
     }
+}
+
+/// The most a dump may be (the JSON text, in bytes).
+pub const MAX_DUMP_BYTES: usize = 3 * 1024 * 1024;
+/// What a dump over [`MAX_DUMP_BYTES`] says.
+pub const DUMP_TOO_BIG: &str =
+    "The screen is too big to print at once. Try one window: pikko pap dump --window TITLE";
+
+/// Why [`dump_tree`] has no text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DumpError {
+    /// The answer isn't a whole, valid snapshot.
+    Unreadable,
+    /// The JSON would be over the cap.
+    TooBig,
+}
+
+/// The app's own undo through the helper (Task 17a): `<namespace>.undo`
+/// with the token, in a window of the app keyed `window_key`. The helper
+/// is started if it is closed. Each such window is asked in turn (a token
+/// names one page, so any other refuses it) until one says it is done.
+///
+/// Not while a screen session runs ([`UndoError::NotNow`]): the invoke
+/// names its window in a tree the helper keeps (the helper finds the node
+/// only in a kept tree), so the undo's read is a keeping read, and a
+/// keeping read can push out the tree a session's step was judged in.
+#[async_trait]
+impl AppUndo for ComputerService {
+    async fn undo(
+        &self,
+        app: &str,
+        namespace: &str,
+        window_key: &str,
+        token: &[u8],
+    ) -> Result<(), UndoError> {
+        if self.session_active() {
+            return Err(UndoError::NotNow(APP_UNDO_BUSY.into()));
+        }
+        if let Some(refusal) = self.gate() {
+            let words = match refusal {
+                Response::Refused { message, .. } => message,
+                _ => APP_UNDO_UNREACHABLE.into(),
+            };
+            return Err(UndoError::Unavailable(words));
+        }
+        let token = std::str::from_utf8(token)
+            .map_err(|_| UndoError::Unrecoverable(APP_UNDO_DAMAGED.into()))?
+            .to_string();
+        let helper = self.helper().map_err(UndoError::Unavailable)?;
+        let answer = app_undo(
+            &*helper,
+            app,
+            namespace,
+            window_key,
+            &token,
+            &self.session_pap(),
+        )
+        .await;
+        drop(helper);
+        self.slot.lock().unwrap_or_else(|e| e.into_inner()).uses += 1;
+        self.schedule_idle_close();
+        answer
+    }
+}
+
+const APP_UNDO_UNREACHABLE: &str = "I can't reach the screen to ask the app.";
+/// What an app undo says while a screen session runs.
+pub const APP_UNDO_BUSY: &str =
+    "I'm using the screen for a task right now. Undo this once the task is over.";
+const APP_UNDO_DAMAGED: &str = "The app's undo note is damaged.";
+const APP_UNDO_CLOSED: &str = "That app's window isn't open any more";
+
+/// Asks each window of `app` keyed `window_key` that offers
+/// `<namespace>.undo` to take back `token`'s change, until one does.
+async fn app_undo(
+    helper: &dyn InputHelper,
+    app: &str,
+    namespace: &str,
+    window_key: &str,
+    token: &str,
+    pap: &PapSettings,
+) -> Result<(), UndoError> {
+    let read = PapRead {
+        since: None,
+        scope: PapScope::App(app.to_string()),
+        keep: true,
+        shape: pap.shape(),
+    };
+    let update = helper
+        .pap_read(read)
+        .await
+        .map_err(|e| UndoError::Unavailable(format!("{APP_UNDO_CLOSED} ({e}).")))?;
+    let Some(m) = look_mirror(&update) else {
+        return Err(UndoError::Unavailable(format!("{APP_UNDO_CLOSED}.")));
+    };
+    let verb = format!("{namespace}.undo");
+    let Some(desc) = m.actions().iter().find(|a| a.id == verb).cloned() else {
+        return Err(UndoError::Unavailable(format!("{APP_UNDO_CLOSED}.")));
+    };
+    let risk = desc
+        .risk
+        .max(pap_tree::plutos_risk(&desc.id, &desc.label, ""));
+    let windows: Vec<u64> = m
+        .iter()
+        .filter(|n| n.role == pap_tree::Role::Window && n.key.as_deref() == Some(window_key))
+        .filter(|n| n.actions.contains(&desc.index))
+        .map(|n| n.id)
+        .collect();
+    if windows.is_empty() {
+        return Err(UndoError::Unavailable(format!("{APP_UNDO_CLOSED}.")));
+    }
+    let mut said = Vec::new();
+    for node in windows {
+        let inv = PapInvoke {
+            node: Some(node),
+            action: verb.clone(),
+            params: serde_json::json!({ "token": token }),
+            change_id: Uuid::new_v4(),
+            pap_seq: m.seq(),
+            risk,
+            wait_for: None,
+            timeout_ms: pap.invoke_timeout_ms,
+        };
+        match helper.pap_invoke(inv).await {
+            Ok(PapInvokeOutcome::Done { .. }) => return Ok(()),
+            Ok(PapInvokeOutcome::Refused(w) | PapInvokeOutcome::Failed(w)) => said.push(w),
+            // Input can't carry a token: it wasn't taken back.
+            Ok(PapInvokeOutcome::FellBack(_)) => said.push(APP_UNDO_NO_ANSWER.into()),
+            Ok(PapInvokeOutcome::HandOver(w)) => said.push(w),
+            Ok(PapInvokeOutcome::Paused) => said.push(APP_UNDO_PAUSED.into()),
+            Ok(PapInvokeOutcome::Gone) => said.push(format!("{APP_UNDO_CLOSED}.")),
+            Err(e) => said.push(e.to_string()),
+        }
+    }
+    said.dedup();
+    Err(UndoError::Failed(format!(
+        "The app couldn't take it back: {}",
+        said.join(" ")
+    )))
+}
+
+const APP_UNDO_NO_ANSWER: &str = "The app didn't answer.";
+const APP_UNDO_PAUSED: &str = "You were using the mouse or keyboard, so I didn't ask the app.";
+
+/// The dump's text: the helper's tree, applied to a mirror of its own (so a
+/// secure node has no value, as for the model), then
+/// - nothing under a node the helper hid (`HIDDEN`: a never-show window, a
+///   window it couldn't read, a system prompt), which keeps the helper's
+///   name for it (empty for never-show);
+/// - with `window`, only windows named so (other children of the desktop,
+///   such as Plutos's own panes, stay);
+///
+/// then written as the debug JSON of `pap_schema::frame_to_json`, a list of
+/// snapshot frames, at most `cap` bytes.
+pub fn dump_tree(
+    update: &PapUpdate,
+    window: Option<&str>,
+    cap: usize,
+) -> Result<String, DumpError> {
+    dump_tree_inner(update, window, cap).ok_or(DumpError::Unreadable)?
+}
+
+fn dump_tree_inner(
+    update: &PapUpdate,
+    window: Option<&str>,
+    cap: usize,
+) -> Option<Result<String, DumpError>> {
+    use pap_schema::{Body, StringTable, decode_frame, encode_parts, frame_to_json};
+    use pap_tree::{Mirror, States};
+    if update.frames.is_empty() {
+        return None;
+    }
+    let mut got = Mirror::new();
+    let mut complete = false;
+    for f in &update.frames {
+        let frame = decode_frame(f, pap_schema::MAX_PART_BYTES).ok()?;
+        complete = got.apply(&frame).ok()?.complete;
+    }
+    if !complete {
+        return None;
+    }
+    let root_id = got.root_id();
+    let mut nodes: Vec<pap_tree::Node> = got.iter().cloned().collect();
+    for n in &mut nodes {
+        if n.states.contains(States::HIDDEN) {
+            n.children.clear();
+        }
+        if n.id == root_id
+            && let Some(title) = window
+        {
+            n.children.retain(|c| {
+                got.node(*c)
+                    .is_none_or(|w| w.role != pap_tree::Role::Window || w.name == title)
+            });
+        }
+    }
+    let focus = got.focus();
+    let mut shown = Mirror::from_tree(got.seq(), root_id, nodes, focus);
+    shown.set_actions(got.actions().to_vec());
+    let mut strings = StringTable::default();
+    let parts = shown.to_snapshot(&mut strings);
+    let frames = encode_parts(1, &parts);
+    let mut table = StringTable::default();
+    let mut out = Vec::new();
+    for f in &frames {
+        let frame = decode_frame(f, pap_schema::MAX_PART_BYTES).ok()?;
+        if let Body::Snapshot(s) = &frame.body {
+            table.extend(&s.new_strings).ok()?;
+        }
+        out.push(frame_to_json(&frame, &table));
+    }
+    let text = serde_json::to_string_pretty(&out).ok()?;
+    Some(if text.len() > cap {
+        Err(DumpError::TooBig)
+    } else {
+        Ok(text)
+    })
 }
 
 fn helper_failure(e: HelperError) -> Response {
@@ -993,5 +1335,13 @@ impl InputHelper for Tee {
     async fn pap_config(&self, c: PapConfig) -> Result<(), HelperError> {
         let _call = self.call();
         self.note(self.inner.pap_config(c).await)
+    }
+    async fn pap_invoke(&self, inv: PapInvoke) -> Result<PapInvokeOutcome, HelperError> {
+        let _call = self.call();
+        self.note(self.inner.pap_invoke(inv).await)
+    }
+    async fn pap_files(&self, q: PapFilesQuery) -> Result<PapFiles, HelperError> {
+        let _call = self.call();
+        self.note(self.inner.pap_files(q).await)
     }
 }

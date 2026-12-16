@@ -190,8 +190,10 @@ fn the_store_keeps_phones_in_the_secret_store_and_removing_all_changes_the_key()
     let store = Store::open(secrets.clone()).unwrap();
     let key = store.public_key();
     let phone = store
-        .add_phone("Pixel 8", &[9u8; 32], Level::ViewAndApprove)
+        .add_phone("Pixel 8", &[9u8; 32], &[4u8; 65], Level::ViewAndApprove)
         .unwrap();
+    // The approval key is kept with the phone, as base64 of the 65 bytes.
+    assert_eq!(phone.approval_key.len(), 88);
     // A second store over the same secrets sees the same computer and phone.
     let again = Store::open(secrets.clone()).unwrap();
     assert_eq!(again.public_key(), key);
@@ -202,8 +204,12 @@ fn the_store_keeps_phones_in_the_secret_store_and_removing_all_changes_the_key()
     assert_eq!(again.phone(&phone.id).unwrap().level, Level::ViewOnly);
     assert!(again.remove(&phone.id).unwrap());
     assert!(!again.remove(&phone.id).unwrap());
-    again.add_phone("A", &[1u8; 32], Level::ViewOnly).unwrap();
-    again.add_phone("B", &[2u8; 32], Level::ViewOnly).unwrap();
+    again
+        .add_phone("A", &[1u8; 32], &[4u8; 65], Level::ViewOnly)
+        .unwrap();
+    again
+        .add_phone("B", &[2u8; 32], &[4u8; 65], Level::ViewOnly)
+        .unwrap();
     assert_eq!(again.remove_all().unwrap().len(), 2);
     assert_ne!(again.public_key(), key);
     assert!(again.phones().is_empty());
@@ -218,10 +224,10 @@ fn the_store_keeps_phones_in_the_secret_store_and_removing_all_changes_the_key()
 fn the_same_phone_pairing_twice_has_one_record() {
     let store = Store::open(Arc::new(MemoryStore::default())).unwrap();
     store
-        .add_phone("A", &[7u8; 32], Level::ViewAndApprove)
+        .add_phone("A", &[7u8; 32], &[4u8; 65], Level::ViewAndApprove)
         .unwrap();
     store
-        .add_phone("A again", &[7u8; 32], Level::ViewAndApprove)
+        .add_phone("A again", &[7u8; 32], &[4u8; 65], Level::ViewAndApprove)
         .unwrap();
     assert_eq!(store.phones().len(), 1);
 }

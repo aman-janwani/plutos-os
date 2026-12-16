@@ -475,7 +475,7 @@ Runs first and alone (see Order of work). Every field Tasks 2-17 need is frozen 
   5. Parse, then run `check_and_act` with the elements from `node_to_element`.
   6. Settle: re-read every 50 ms until two reads `settle_ms` apart are equal, for at most `settle_max_ms` (F28).
 
-  The model text for the first turn is `Goal: …`, then the step history (wrapped with `wrap_untrusted`), then `Screen (outline):` with the wrapped outline. Each later turn is `After "<did>":` with the wrapped diff, or `Nothing changed.`
+  The model text for the first turn is `Goal: …`, then the step history (wrapped with `wrap_untrusted`), then `Screen (outline):` with the wrapped outline. Each later turn is `After step <n>:` followed by one `wrap_untrusted("step result", …)` fence holding what the step did and the lines that changed; when nothing changed, the fence holds only what the step did and `Nothing changed.` follows it. Only Plutos's own words (headings, the step number, `Nothing changed.`) stand outside a fence; anything that came from an app (node names, an app's answers) goes inside.
 - [ ] **Step 4: Run:** `MAC pikko-agent`. Expected: PASS (every existing computer test too).
 - [ ] **Step 5: Commit:** "agentd: text-first computer loop on PAP diffs".
 
@@ -702,7 +702,7 @@ Needs only Tasks 10 and 11. It stops at its Playwright tests: the app test it wr
 
 **Files:**
 - Modify: `desktop/ui/src/apps/office/**`, `desktop/ui/src/apps/{docs,sheets,slides}/**`. Add `data-pap-key` on toolbar and menu controls, and `registerVerb` calls.
-- Test: `desktop/ui/tests/pap-office.spec.ts`, `desktop/docker/app-tests/t_pap_office.sh`.
+- Test: `desktop/ui/tests/pap-office.spec.ts`, `desktop/docker/cc-tests/t_pap_office.sh`.
 
 **Interfaces:**
 - Consumes: Task 10 `registerVerb`, the existing editor commands (ProseMirror commands, sheet edits, export calls).
@@ -1008,7 +1008,7 @@ The deliverable: providers bind `plutos_agent_v1` on the apps' socket and hand o
 **Files:**
 - Create: `desktop/web-host/src/pap/wayland.rs` (`WaylandCarrier`), beside Task 11's `PapSurface`, shared by app host and shell. It gets `wl_display` and `wl_surface` from GDK (`gdk4-wayland`), binds the provider over a foreign display (`wayland-backend` `client_system`), sends `hello(features)` (F48), creates the ring per surface, sends `commit(seq)` from the GDK frame clock's `before-paint`, and queues a redraw when a tree change has no paint pending. Snapshot parts use `write_part` and are retried on `Full` at the next frame clock tick (F33).
 - Modify: `desktop/web-host/src/pap/mod.rs`, the app host's dispatch (`desktop/app-host/src/app.rs`) and `desktop/shell/src/pap.rs` to use `WaylandCarrier`. `observed` becomes the host event `pap_observed`. Shell source bounds now come from scene geometry, not from the shell's frames (F15).
-- Test: `desktop/docker/cc-tests/t_pap_consumer.sh` (Notes, Sheets, the dock), `desktop/docker/app-tests/t_pap_office.sh` (now over rings).
+- Test: `desktop/docker/cc-tests/t_pap_consumer.sh` (Notes, Sheets, the dock), `desktop/docker/cc-tests/t_pap_office.sh` (now over rings).
 
 - [ ] **Step 1: Failing tests:** `notes_tree_arrives_over_ring`, `no_tree_work_while_unobserved` (the page's provider is stopped: no frames, near-zero CPU), `tree_state_n_belongs_to_frame_n` (a test hook: the page changes a label and the consumer's applied seq equals the committed seq of the frame showing it), `ring_size_env_override_applies`.
 - [ ] **Step 2: Run:** `CC pap_consumer`. Expected: FAIL.

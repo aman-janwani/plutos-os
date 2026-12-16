@@ -5,6 +5,7 @@
 
 pub mod agent;
 pub mod allow;
+pub mod approval;
 pub mod control;
 pub mod frame;
 pub mod link;

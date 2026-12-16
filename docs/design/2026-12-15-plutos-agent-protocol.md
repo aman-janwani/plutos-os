@@ -280,11 +280,11 @@ actions by id; a click at a point is only the last resort.
      didn't answer in time; it may or may not have happened."
    - Send, delete and spend actions never fall back to input, after a
      timeout or otherwise. The session hands over to the student instead.
-   - No fallback, click or typing ever lands in a see-only node or anywhere
-     in a Settings window. The helper refuses it in plain words, and a
-     click on a point inside a see-only node is refused rather than turned
-     into a named action. The same refusal covers the screenshot loop's
-     clicks and typing.
+   - In text mode, no fallback, click or typing ever lands in a see-only
+     node or anywhere in a Settings window. The helper refuses it in plain
+     words, and a click on a point inside a see-only node is refused rather
+     than turned into a named action. The screenshot loop is not covered:
+     its clicks and typing in Settings work as they did before PAP.
    - Before any fallback the helper checks for the student's own mouse or
      keyboard input since the step began. If there was any, the session
      pauses and nothing is clicked.

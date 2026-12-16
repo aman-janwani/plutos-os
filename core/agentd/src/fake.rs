@@ -6,6 +6,8 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
+#[cfg(feature = "test-hooks")]
+use pikko_agent::computer::pap::{Turn, turns_text};
 use pikko_agent::model::{ChatClient, ModelError, Msg, Reply};
 use pikko_agent::tool::ToolError;
 use pikko_agent::tools::media::{MediaCmd, MediaControl};
@@ -210,15 +212,33 @@ impl pikko_agent::computer::VisionModel for FakeVision {
 /// A step's args may name an element on screen instead of giving its id:
 /// `"element_name": "Apply"` (and `"role": "AXButton"` to choose between
 /// same-named things) is turned into `"element": <id>` from the outline the
-/// session showed the model. `repeat` plays a step N times. Looks are answered
+/// session showed the model. `repeat` plays a step N times; with
+/// `"until": "Item 150"` it stops early, once something by that name is in
+/// what the model was shown (a scroll until a row shows). Looks are answered
 /// by the plain pretend model; the picture each step was shown is dumped like
 /// a look's (`--fake-vision-dump`).
+///
+/// The text-first loop (`[pap] text_loop`) plays the same script, one step
+/// per call (F27). There `element_name` (and `node_name`, for
+/// `computer__node__act`) becomes the node's ref (`[#45]`, `[save]`) from
+/// the outline and diffs the model was shown, and `role` is the outline's
+/// role words (`"switch"`), or a list of them. The turns' text goes to
+/// `dump/outline.txt`. It reports no token use (`last_usage` is `None`).
 #[cfg(feature = "test-hooks")]
 pub struct ScriptedVision {
-    steps: std::sync::Mutex<std::collections::VecDeque<(String, Value)>>,
+    steps: std::sync::Mutex<std::collections::VecDeque<ScriptStep>>,
     pub looks: FakeVision,
     /// Each model call for an action takes this long to answer (a slow model).
     step_delay: Duration,
+}
+
+/// One step of a script: played `left` more times, or until `until` shows.
+#[cfg(feature = "test-hooks")]
+struct ScriptStep {
+    tool: String,
+    args: Value,
+    until: Option<String>,
+    left: u64,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -240,8 +260,17 @@ impl ScriptedVision {
                 .filter(|a| !a.is_null())
                 .unwrap_or_else(|| serde_json::json!({}));
             let repeat = step.get("repeat").and_then(Value::as_u64).unwrap_or(1);
-            for _ in 0..repeat {
-                queue.push_back((tool.to_string(), args.clone()));
+            let until = step
+                .get("until")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            if repeat > 0 {
+                queue.push_back(ScriptStep {
+                    tool: tool.to_string(),
+                    args,
+                    until,
+                    left: repeat,
+                });
             }
         }
         Ok(Self {
@@ -256,6 +285,29 @@ impl ScriptedVision {
         self.step_delay = delay;
         self
     }
+
+    /// The script's next step, after the step delay; the end of the
+    /// script is a model that can't answer. `shows(name)` says whether the
+    /// model was shown something by that name (for `until`).
+    async fn next_step(&self, shows: impl Fn(&str) -> bool) -> Result<(String, Value), ModelError> {
+        if !self.step_delay.is_zero() {
+            tokio::time::sleep(self.step_delay).await;
+        }
+        let mut steps = self.steps.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            let front = steps.front_mut().ok_or(ModelError::BadReply)?;
+            if front.until.as_deref().is_some_and(&shows) {
+                steps.pop_front();
+                continue;
+            }
+            front.left -= 1;
+            let out = (front.tool.clone(), front.args.clone());
+            if front.left == 0 {
+                steps.pop_front();
+            }
+            return Ok(out);
+        }
+    }
 }
 
 /// The id of the first outline entry called `name` (with role `role`, when given).
@@ -268,6 +320,133 @@ fn outline_id(outline: &str, name: &str, role: Option<&str>) -> Option<String> {
         let (entry_name, _) = rest.split_once("\" at ")?;
         (entry_name == name && role.is_none_or(|r| r == entry_role)).then(|| id.to_string())
     })
+}
+
+/// The roles a script step accepts: `role` as one string or a list.
+#[cfg(feature = "test-hooks")]
+fn script_roles(args: &Value) -> Option<Vec<String>> {
+    match args.get("role")? {
+        Value::String(r) => Some(vec![r.clone()]),
+        Value::Array(rs) => Some(
+            rs.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// One outline or diff line of the text loop.
+#[cfg(feature = "test-hooks")]
+struct OutlineNode<'a> {
+    removed: bool,
+    reference: &'a str,
+    role: &'a str,
+    name: String,
+}
+
+/// An outline or diff line, or `None` for an elision line or anything
+/// else. A line reads `[<change> ]<ref> <role words>[ "<name>"][ …]`; a
+/// removed node's line has no state words.
+#[cfg(feature = "test-hooks")]
+fn outline_node(line: &str) -> Option<OutlineNode<'_>> {
+    let line = line.trim_start();
+    let (removed, line) = match line.split_at_checked(2) {
+        Some(("- ", rest)) => (true, rest),
+        Some(("+ " | "~ ", rest)) => (false, rest),
+        _ => (false, line),
+    };
+    if !line.starts_with('[') {
+        return None;
+    }
+    let (reference, rest) = line.split_once(' ')?;
+    if removed {
+        // Its name needn't be read: it names nothing now.
+        return Some(OutlineNode {
+            removed,
+            reference,
+            role: "",
+            name: String::new(),
+        });
+    }
+    let (role, quoted) = rest.split_once(" \"")?;
+    // The name, with the outline's `\"` and `\\` escapes undone.
+    let mut name = String::new();
+    let mut chars = quoted.chars();
+    loop {
+        match chars.next()? {
+            '"' => break,
+            '\\' => name.push(chars.next()?),
+            c => name.push(c),
+        }
+    }
+    Some(OutlineNode {
+        removed,
+        reference,
+        role,
+        name,
+    })
+}
+
+/// The ref of the node called `name` (with one of `roles`, when given) in
+/// what the text loop showed: the lines changed since the last whole
+/// outline, newest first, then that outline. A node a later turn removed
+/// names nothing.
+#[cfg(feature = "test-hooks")]
+fn turns_ref(turns: &[Turn], name: &str, roles: Option<&[String]>) -> Option<String> {
+    let last = turns
+        .iter()
+        .rposition(|t| matches!(t, Turn::Outline(_)))
+        .unwrap_or(0);
+    let mut gone: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for t in turns[last..].iter().rev() {
+        let text = match t {
+            Turn::Outline(o) => o,
+            Turn::Step { diff, .. } => diff,
+        };
+        let lines: Vec<OutlineNode> = text.lines().filter_map(outline_node).collect();
+        if let Some(n) = lines.iter().find(|n| {
+            !n.removed
+                && !gone.contains(n.reference)
+                && n.name == name
+                && roles.is_none_or(|rs| rs.iter().any(|x| x == n.role))
+        }) {
+            return Some(n.reference.to_string());
+        }
+        gone.extend(
+            lines
+                .iter()
+                .filter(|n| n.removed)
+                .map(|n| n.reference.to_string()),
+        );
+    }
+    None
+}
+
+/// Turns `element_name` / `node_name` (and `role`) in `args` into
+/// `element` / `node`, from the text loop's turns.
+#[cfg(feature = "test-hooks")]
+fn resolve_turn_names(args: &mut Value, turns: &[Turn]) -> Result<(), String> {
+    let roles = script_roles(args);
+    for (by_name, field) in [("element_name", "element"), ("node_name", "node")] {
+        let Some(name) = args
+            .get(by_name)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        let r = turns_ref(turns, &name, roles.as_deref()).ok_or_else(|| {
+            format!("script: \"{name}\" is not in the outline the model was shown")
+        })?;
+        if let Some(obj) = args.as_object_mut() {
+            obj.remove(by_name);
+            obj.remove("role");
+            obj.insert(field.into(), Value::String(r));
+        }
+    }
+    Ok(())
 }
 
 /// Turns `element_name` (and `role`) in `args` into `element`.
@@ -303,15 +482,9 @@ impl pikko_agent::computer::VisionModel for ScriptedVision {
     ) -> Result<(String, Value), ModelError> {
         self.looks.dump_picture(screenshot_png);
         self.looks.dump_outline(outline);
-        if !self.step_delay.is_zero() {
-            tokio::time::sleep(self.step_delay).await;
-        }
-        let next = self
-            .steps
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .pop_front();
-        let (tool, mut args) = next.ok_or(ModelError::BadReply)?;
+        let (tool, mut args) = self
+            .next_step(|name| outline_id(outline, name, None).is_some())
+            .await?;
         match resolve_names(&mut args, outline) {
             Ok(()) => Ok((tool, args)),
             Err(reason) => Ok((
@@ -319,6 +492,33 @@ impl pikko_agent::computer::VisionModel for ScriptedVision {
                 serde_json::json!({ "reason": reason }),
             )),
         }
+    }
+
+    async fn next_action_turns(
+        &self,
+        goal: &str,
+        turns: &[Turn],
+        picture: Option<&[u8]>,
+    ) -> Result<(String, Value), ModelError> {
+        if let Some(png) = picture {
+            self.looks.dump_picture(png);
+        }
+        self.looks.dump_outline(&turns_text(goal, turns));
+        let (tool, mut args) = self
+            .next_step(|name| turns_ref(turns, name, None).is_some())
+            .await?;
+        match resolve_turn_names(&mut args, turns) {
+            Ok(()) => Ok((tool, args)),
+            Err(reason) => Ok((
+                "computer__session__give_up".into(),
+                serde_json::json!({ "reason": reason }),
+            )),
+        }
+    }
+
+    /// The script never says how many tokens it used.
+    fn last_usage(&self) -> Option<pikko_agent::model::Usage> {
+        None
     }
 
     async fn describe(&self, screenshot_png: &[u8], outline: &str) -> Result<String, ModelError> {
@@ -421,6 +621,30 @@ mod scripted_tests {
     }
 
     #[tokio::test]
+    async fn until_stops_a_repeat_once_the_name_shows() {
+        let script = r#"[{"tool":"computer__pointer__scroll","args":{"direction":"down","amount":3},"repeat":5,"until":"Apply"},
+                         {"tool":"computer__session__done","args":{"summary":"ok"}}]"#;
+        // Shown from the start: the scroll is never played.
+        let v = vision(script);
+        assert_eq!(next(&v).await.0, "computer__session__done");
+        // Never shown: played its 5 times, then the script goes on.
+        let v = vision(script);
+        let hidden = "e9 button \"Other\" at 1,1 size 1x1 in \"W\"";
+        for _ in 0..5 {
+            let (tool, _) = v.next_action("g", b"", hidden, &[]).await.unwrap();
+            assert_eq!(tool, "computer__pointer__scroll");
+        }
+        let (tool, _) = v.next_action("g", b"", hidden, &[]).await.unwrap();
+        assert_eq!(tool, "computer__session__done");
+        // In the text loop too.
+        let v = vision(script);
+        assert_eq!(
+            next_turns(&v, &outline_turn()).await.0,
+            "computer__session__done"
+        );
+    }
+
+    #[tokio::test]
     async fn a_step_delay_holds_each_model_call() {
         let v = vision(r#"[{"tool":"computer__screen__look","repeat":2}]"#)
             .with_step_delay(Duration::from_millis(60));
@@ -448,6 +672,114 @@ mod scripted_tests {
             ("computer__keyboard__type".into(), json!({"text": "hi"}))
         );
         assert_eq!(next(&v).await.0, "computer__session__done");
+    }
+
+    // ---- the text loop (F27)
+
+    const OUTLINE_PAP: &str = "[desktop] desktop\n  \
+        [window.org.pikkoos.CcPractice] window \"Practice Settings\"\n    \
+        [#7] label \"Bluetooth\"\n    \
+        [#8] switch \"Bluetooth\" focused\n    \
+        [#9] button \"Apply\"\n    \
+        [#10] text field \"Say \\\"hi\\\"\" = \"x\"\n  \
+        … 3 more items in [#2]";
+
+    fn outline_turn() -> Vec<Turn> {
+        vec![Turn::Outline(OUTLINE_PAP.into())]
+    }
+
+    async fn next_turns(v: &ScriptedVision, turns: &[Turn]) -> (String, Value) {
+        v.next_action_turns("goal", turns, None).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_text_loop_plays_the_same_script_with_refs() {
+        let v = vision(
+            r#"[{"tool":"computer__pointer__click","args":{"element_name":"Bluetooth","role":["check box","switch"]}},
+                {"tool":"computer__node__act","args":{"node_name":"Apply","action":"press"}},
+                {"tool":"computer__pointer__click","args":{"element_name":"Say \"hi\""}},
+                {"tool":"computer__pointer__click","args":{"element_name":"Bluetooth"}},
+                {"tool":"computer__session__done","args":{"summary":"ok"}}]"#,
+        );
+        let t = outline_turn();
+        assert_eq!(
+            next_turns(&v, &t).await,
+            (
+                "computer__pointer__click".into(),
+                json!({"element": "[#8]"})
+            )
+        );
+        assert_eq!(
+            next_turns(&v, &t).await,
+            (
+                "computer__node__act".into(),
+                json!({"node": "[#9]", "action": "press"})
+            )
+        );
+        assert_eq!(next_turns(&v, &t).await.1, json!({"element": "[#10]"}));
+        assert_eq!(
+            next_turns(&v, &t).await.1,
+            json!({"element": "[#7]"}),
+            "no role: the first"
+        );
+        assert_eq!(next_turns(&v, &t).await.0, "computer__session__done");
+        assert!(v.next_action_turns("g", &t, None).await.is_err(), "the end");
+        assert_eq!(v.last_usage(), None);
+    }
+
+    #[tokio::test]
+    async fn the_newest_line_names_a_node_and_a_removed_one_nothing() {
+        let v = vision(
+            r#"[{"tool":"computer__pointer__click","args":{"element_name":"Item 150"}},
+                {"tool":"computer__pointer__click","args":{"element_name":"Apply"}}]"#,
+        );
+        let mut turns = outline_turn();
+        turns.push(Turn::Step {
+            did: "Scrolled".into(),
+            diff: "+ [#40] list item \"Item 150\"\n- [#9] button \"Apply\"".into(),
+        });
+        turns.push(Turn::Step {
+            did: "Scrolled".into(),
+            diff: "~ [#41] list item \"Item 150\" selected".into(),
+        });
+        assert_eq!(next_turns(&v, &turns).await.1, json!({"element": "[#41]"}));
+        // Apply was removed after the outline: it names nothing.
+        let (tool, args) = next_turns(&v, &turns).await;
+        assert_eq!(tool, "computer__session__give_up", "{args}");
+    }
+
+    #[tokio::test]
+    async fn a_name_the_text_loop_never_showed_gives_up_in_words() {
+        let v = vision(
+            r#"[{"tool":"computer__pointer__click","args":{"element_name":"Bluetooth","role":"button"}}]"#,
+        );
+        let (tool, args) = next_turns(&v, &outline_turn()).await;
+        assert_eq!(tool, "computer__session__give_up");
+        assert!(
+            args["reason"].as_str().unwrap().contains("Bluetooth"),
+            "{args}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_turns_the_model_read_are_dumped() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("s.json");
+        fs::write(&file, r#"[{"tool":"computer__screen__look"}]"#).unwrap();
+        let dump = dir.path().join("dump");
+        let looks = FakeVision {
+            dump: Some(dump.clone()),
+            text: String::new(),
+            delay: Duration::ZERO,
+        };
+        let v = ScriptedVision::load(&file, looks).unwrap();
+        v.next_action_turns("Turn Bluetooth on", &outline_turn(), Some(b"PNG"))
+            .await
+            .unwrap();
+        let text = fs::read_to_string(dump.join("outline.txt")).unwrap();
+        assert!(text.contains("Goal: Turn Bluetooth on"), "{text}");
+        assert!(text.contains("[#8] switch"), "{text}");
+        assert_eq!(fs::read(dump.join("last.png")).unwrap(), b"PNG");
     }
 
     #[tokio::test]

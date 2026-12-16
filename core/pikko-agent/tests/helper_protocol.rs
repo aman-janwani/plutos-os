@@ -1090,6 +1090,7 @@ async fn pap_read_round_trips_base64_frames() {
     // And through RemoteHelper, as agentd reads it.
     let (remote, _) = in_process(fake.clone());
     let req = PapRead {
+        keep: true,
         since: Some(41),
         scope: PapScope::App("org.pikkoos.CcPractice".into()),
         shape: pap_tree::Shape::default(),
@@ -1113,11 +1114,29 @@ async fn pap_read_round_trips_base64_frames() {
                     max_lines: None,
                     ..pap_tree::Shape::default()
                 },
+                keep: true,
             },
         })
         .unwrap(),
         r#"{"id":9,"op":"pap_read","since":3,"scope":"all","shape":{"depth":null,"skip_roles":[],"viewport_only":false,"max_lines":null,"max_children":40}}"#
     );
+    // A pure look says so; a line without `keep` still means keep.
+    let look = serde_json::to_string(&Envelope {
+        id: 9,
+        body: Request::PapRead {
+            since: None,
+            scope: PapScope::All,
+            shape: pap_tree::Shape::default(),
+            keep: false,
+        },
+    })
+    .unwrap();
+    assert!(look.ends_with(r#","keep":false}"#), "{look}");
+    let old = r#"{"op":"pap_read","scope":"all"}"#;
+    assert!(matches!(
+        serde_json::from_str::<Request>(old),
+        Ok(Request::PapRead { keep: true, .. })
+    ));
     assert_eq!(
         serde_json::to_string(&PapScope::App("x".into())).unwrap(),
         r#"{"app":"x"}"#
@@ -1170,6 +1189,7 @@ async fn old_helper_bad_request_says_cant_read_trees() {
         "This helper can't read app trees.".into(),
     ));
     let req = PapRead {
+        keep: true,
         since: None,
         scope: PapScope::Focused,
         shape: pap_tree::Shape::default(),
@@ -1224,6 +1244,7 @@ async fn default_pap_read_says_cant_read_trees() {
     }
     let cant = HelperError::Failed("This helper can't read app trees.".into());
     let req = PapRead {
+        keep: true,
         since: None,
         scope: PapScope::All,
         shape: pap_tree::Shape::default(),
@@ -1237,6 +1258,7 @@ async fn default_pap_read_says_cant_read_trees() {
     // can stand for an old helper.
     let fake = FakeHelper::new();
     let req = PapRead {
+        keep: true,
         since: None,
         scope: PapScope::All,
         shape: pap_tree::Shape::default(),

@@ -11,6 +11,14 @@ use serde::{Deserialize, Serialize};
 /// old helper, the Mac helper, a test stand-in).
 pub const CANT_READ_TREES: &str = "This helper can't read app trees.";
 
+pub(crate) fn keep_by_default() -> bool {
+    true
+}
+
+pub(crate) fn is_true(b: &bool) -> bool {
+    *b
+}
+
 /// One read of the merged desktop tree.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PapRead {
@@ -20,6 +28,12 @@ pub struct PapRead {
     #[serde(default)]
     pub since: Option<u64>,
     pub scope: PapScope,
+    /// False for a pure look (`pikko pap dump`): the helper answers a
+    /// snapshot and keeps nothing, takes no frame seqs and ages no ids, so
+    /// it never evicts a tree or a ref a running session relies on. Left
+    /// out of the JSON when true, so old lines are byte-identical.
+    #[serde(default = "keep_by_default", skip_serializing_if = "is_true")]
+    pub keep: bool,
     /// What part of each tree to send. The helper applies `viewport_only`;
     /// the rest shapes agentd's outline.
     #[serde(default)]
@@ -36,6 +50,11 @@ pub enum PapScope {
     App(String),
     /// Every on-screen window.
     All,
+    /// What a settle compares (F28): the focused window read as in
+    /// `Focused`, and every other on-screen window as its bare window node
+    /// (its id, nothing else; nothing is asked of its app). The shell's
+    /// surfaces are left out. Sent as a look (`keep` false), so no id ages.
+    Settle,
 }
 
 /// The helper's answer: frames of the merged desktop tree.
@@ -142,7 +161,10 @@ pub struct PapInvoke {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PapInvokeOutcome {
-    /// The app did it; its tree shows the result from `result_seq`.
+    /// The app did it. Every desktop tree read with a seq at or past
+    /// `result_seq` shows the result (the helper turns the app's own seq
+    /// into the desktop's); 0 when the app's tree hadn't shown it by its
+    /// deadline, so no read is known to.
     Done {
         result_seq: u64,
         undo_token: Option<Vec<u8>>,
@@ -159,4 +181,35 @@ pub enum PapInvokeOutcome {
     Paused,
     /// The node isn't there any more (MOVED: look again).
     Gone,
+}
+
+/// What a helper that can't say which files a window has open answers
+/// `pap_files` with (an old helper, the Mac helper).
+pub const CANT_NAME_FILES: &str = "This helper can't say which files an app has open.";
+
+/// Which files a named action may change (Task 17a), asked before it runs
+/// so agentd can keep a copy to undo with.
+///
+/// - `node` is a desktop node id in the tree `pap_seq` names (the node the
+///   action is on, or the window holding an app verb).
+/// - `tokens` are the file-token params the action carries, as the model
+///   gave them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PapFilesQuery {
+    pub node: u64,
+    pub pap_seq: u64,
+    #[serde(default)]
+    pub tokens: Vec<String>,
+}
+
+/// The answer to a [`PapFilesQuery`]: the paths of the documents open in
+/// the node's window (its app's `Snapshot.documents`), and each token's
+/// path, in order, or `None` where it can't be told. Paths go to agentd
+/// only, never to a model.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PapFiles {
+    #[serde(default)]
+    pub documents: Vec<String>,
+    #[serde(default)]
+    pub tokens: Vec<Option<String>>,
 }

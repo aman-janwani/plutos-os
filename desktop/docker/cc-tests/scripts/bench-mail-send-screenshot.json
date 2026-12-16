@@ -1,0 +1,8 @@
+[
+  {"tool": "computer__pointer__click", "args": {"element_name": "To"}},
+  {"tool": "computer__keyboard__type", "args": {"text": "friend@example.org"}},
+  {"tool": "computer__pointer__click", "args": {"element_name": "Subject"}},
+  {"tool": "computer__keyboard__type", "args": {"text": "Practice note"}},
+  {"tool": "computer__pointer__click", "args": {"element_name": "Send"}},
+  {"tool": "computer__session__done", "args": {"summary": "Wrote the message and pressed Send."}}
+]

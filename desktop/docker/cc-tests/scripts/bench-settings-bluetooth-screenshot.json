@@ -1,0 +1,5 @@
+[
+  {"tool": "computer__pointer__click", "args": {"element_name": "Bluetooth", "role": "AXCheckBox"}},
+  {"tool": "computer__pointer__click", "args": {"element_name": "Apply"}},
+  {"tool": "computer__session__done", "args": {"summary": "Turned Bluetooth on and pressed Apply."}}
+]

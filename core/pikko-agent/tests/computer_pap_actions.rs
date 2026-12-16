@@ -611,10 +611,35 @@ async fn read_text_returns_a_window_of_a_long_value() {
         logs(&s).iter().all(|l| !l.contains("abcdefghij")),
         "the log never holds it"
     );
-    // The text loop takes it for its next turn instead.
-    let text = s.take_read_text().expect("the second window");
-    assert_eq!(fenced(&text), &value[0..4]);
-    assert_eq!(s.take_read_text(), None);
+    // The second read reaches the next call, once; the first doesn't again.
+    step(
+        &r,
+        &mut s,
+        SCROLL,
+        json!({ "direction": "down", "amount": 1 }),
+    )
+    .await;
+    let calls = r.model.calls();
+    let read: Vec<&String> = calls[2]
+        .history
+        .iter()
+        .filter(|h| h.starts_with("<data-"))
+        .collect();
+    assert_eq!(read.len(), 1, "{:?}", calls[2].history);
+    assert_eq!(fenced(read[0]), &value[0..4]);
+    step(
+        &r,
+        &mut s,
+        SCROLL,
+        json!({ "direction": "down", "amount": 1 }),
+    )
+    .await;
+    let calls = r.model.calls();
+    assert!(
+        calls[3].history.iter().all(|h| !h.starts_with("<data-")),
+        "once: {:?}",
+        calls[3].history
+    );
 }
 
 #[tokio::test]
@@ -631,10 +656,23 @@ async fn read_text_on_secure_node_is_refused() {
         json!({ "node": "#9", "from": 0, "len": 10 }),
     )
     .await;
-    assert_eq!(s.take_read_text(), None);
     assert_eq!(
         logs(&s).last().map(String::as_str),
         Some("Skipped: I can't read that field.")
+    );
+    // Nothing reaches the model.
+    step(
+        &r,
+        &mut s,
+        SCROLL,
+        json!({ "direction": "down", "amount": 1 }),
+    )
+    .await;
+    let calls = r.model.calls();
+    assert!(
+        calls[1].history.iter().all(|h| !h.starts_with("<data-")),
+        "{:?}",
+        calls[1].history
     );
 }
 
@@ -704,17 +742,8 @@ fn new_actions_parse_from_their_wire_names() {
     assert!(!system_prompt().contains("named action"));
 }
 
-#[tokio::test]
-async fn settings_window_takes_no_clicks_or_typing() {
-    use pikko_agent::computer::rules::SETTINGS_WORDS;
-    let screens = [Rect {
-        x: 0.0,
-        y: 0.0,
-        width: 1440.0,
-        height: 900.0,
-    }];
-    let ns = NeverShow::default();
-    let wifi = Element {
+fn settings_wifi() -> Element {
+    Element {
         id: ElementId("77:0/1/2".into()),
         role: "toggle button".into(),
         name: "Wi-Fi".into(),
@@ -730,8 +759,22 @@ async fn settings_window_takes_no_clicks_or_typing() {
         window_title: "Settings".into(),
         default_button: false,
         default_button_unknown: false,
-    };
-    // Today's screenshot loop: a click on it, or typing with it focused.
+    }
+}
+
+/// Settings is look-only in text mode only: today's screenshot loop clicks
+/// and types in a Settings window exactly as it does on main.
+#[tokio::test]
+async fn settings_window_takes_no_clicks_or_typing_in_text_mode() {
+    use pikko_agent::computer::rules::{SETTINGS_WORDS, judge_text};
+    let screens = [Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 1440.0,
+        height: 900.0,
+    }];
+    let ns = NeverShow::default();
+    let wifi = settings_wifi();
     let click = ComputerAction::Click {
         target: Target::Element(wifi.id.clone()),
         button: Button::Left,
@@ -741,9 +784,25 @@ async fn settings_window_takes_no_clicks_or_typing() {
     let refused = Verdict::Reject {
         reason: SETTINGS_WORDS.into(),
     };
-    assert_eq!(judge(&click, Some(&wifi), None, &screens, &ns), refused);
-    assert_eq!(judge(&typing, None, Some(&wifi), &screens, &ns), refused);
-    // Scrolling changes nothing.
+    // The screenshot loop: allowed, as on main.
+    assert_eq!(
+        judge(&click, Some(&wifi), None, &screens, &ns),
+        Verdict::Allow
+    );
+    assert_eq!(
+        judge(&typing, None, Some(&wifi), &screens, &ns),
+        Verdict::Allow
+    );
+    // The text loop: refused.
+    assert_eq!(
+        judge_text(&click, Some(&wifi), None, &screens, &ns),
+        refused
+    );
+    assert_eq!(
+        judge_text(&typing, None, Some(&wifi), &screens, &ns),
+        refused
+    );
+    // Scrolling changes nothing, in either.
     let scroll = ComputerAction::Scroll {
         dir: Dir::Down,
         amount: 1,
@@ -753,21 +812,36 @@ async fn settings_window_takes_no_clicks_or_typing() {
         judge(&scroll, Some(&wifi), None, &screens, &ns),
         Verdict::Allow
     );
+    assert_eq!(
+        judge_text(&scroll, Some(&wifi), None, &screens, &ns),
+        Verdict::Allow
+    );
+}
 
-    // The helper refuses too (it knows the windows): the session skips it
-    // and carries on.
+/// A screenshot session clicks and types in a Settings window as on main,
+/// and its performs carry no tree seq (so the helper lets them land).
+#[tokio::test]
+async fn screenshot_session_clicks_and_types_in_settings() {
     let r = rig();
-    r.helper.set_focused(Some(Element {
-        app_bundle: APP.into(),
-        ..wifi.clone()
-    }));
-    r.helper
-        .fail_next_perform(HelperError::Failed(SETTINGS_WORDS.into()));
-    let mut s = Session::new("Practice");
+    let wifi = settings_wifi();
+    r.helper.push_step(
+        vec![wifi.clone()],
+        Capture {
+            png: png(),
+            origin: Point { x: 0.0, y: 0.0 },
+            scale: 1.0,
+        },
+    );
+    r.helper.advance();
+    r.helper.set_element_at(Some(wifi.clone()));
+    r.helper.set_focused(Some(wifi.clone()));
+    let mut s = Session::new("Turn on Wi-Fi");
     let SessionState::WaitingApproval { id, .. } = s.state().clone() else {
         panic!("a new session waits for a yes");
     };
     s.approve(id);
+    let st = step(&r, &mut s, CLICK, json!({ "element": wifi.id.0 })).await;
+    assert_eq!(st, SessionState::Running);
     let st = step(
         &r,
         &mut s,
@@ -776,10 +850,66 @@ async fn settings_window_takes_no_clicks_or_typing() {
     )
     .await;
     assert_eq!(st, SessionState::Running);
-    assert_eq!(
-        logs(&s).last().cloned(),
-        Some(format!("Skipped: {SETTINGS_WORDS}"))
+    let done = r.helper.performed();
+    assert_eq!(done.len(), 2, "{:?} {:?}", done, logs(&s));
+    assert!(matches!(done[0], ComputerAction::Click { .. }));
+    assert!(matches!(done[1], ComputerAction::Type { .. }));
+    assert_eq!(r.helper.perform_seqs(), vec![None, None]);
+    assert!(
+        !logs(&s).iter().any(|l| l.starts_with("Skipped")),
+        "{:?}",
+        logs(&s)
     );
+}
+
+/// The text loop refuses a click or typing in a Settings window from the
+/// tree, and skips one the helper refuses (it knows the windows).
+#[tokio::test]
+async fn text_session_skips_clicks_and_typing_in_settings() {
+    use pikko_agent::computer::rules::SETTINGS_WORDS;
+    let r = rig();
+    let mut s = session();
+    s.show_tree(tree_with(|nodes| {
+        nodes[1].key = Some("window.org.pikkoos.Settings".into());
+    }));
+    let st = step(&r, &mut s, CLICK, json!({ "element": "#7" })).await;
+    assert_eq!(st, SessionState::Running);
+    let st = step(
+        &r,
+        &mut s,
+        "computer__keyboard__type",
+        json!({ "text": "x" }),
+    )
+    .await;
+    assert_eq!(st, SessionState::Running);
+    assert!(r.helper.performed().is_empty(), "nothing lands");
+    assert!(r.helper.invokes().is_empty(), "nothing is invoked");
+    let skipped = format!("Skipped: {SETTINGS_WORDS}");
+    assert_eq!(
+        logs(&s).iter().filter(|l| **l == skipped).count(),
+        2,
+        "{:?}",
+        logs(&s)
+    );
+
+    // The helper's own refusal is skipped too, and the session goes on.
+    let r = rig();
+    r.helper.set_focused(Some(Element {
+        app_bundle: APP.into(),
+        ..settings_wifi()
+    }));
+    r.helper
+        .fail_next_perform(HelperError::Failed(SETTINGS_WORDS.into()));
+    let mut s = session();
+    let st = step(
+        &r,
+        &mut s,
+        "computer__keyboard__type",
+        json!({ "text": "x" }),
+    )
+    .await;
+    assert_eq!(st, SessionState::Running);
+    assert_eq!(logs(&s).last().cloned(), Some(skipped));
 }
 
 #[test]
@@ -867,11 +997,34 @@ async fn read_text_asks_first_when_reading_does_and_hides_never_show() {
         panic!("expected a question, got {st:?}");
     };
     assert_eq!(preview, "Read \"Essay\"");
-    assert_eq!(s.take_read_text(), None, "nothing read before the yes");
+    assert!(
+        !logs(&s).iter().any(|l| l.starts_with("Read 4")),
+        "nothing read before the yes"
+    );
     s.approve(id);
     s.step(&r.deps).await;
-    let text = s.take_read_text().expect("read after the yes");
-    assert_eq!(fenced(&text), "abcd");
+    assert!(
+        logs(&s).iter().any(|l| l.starts_with("Read 4")),
+        "{:?}",
+        logs(&s)
+    );
+    // It reaches the model with its next call.
+    step(
+        &r,
+        &mut s,
+        SCROLL,
+        json!({ "direction": "down", "amount": 1 }),
+    )
+    .await;
+    let calls = r.model.calls();
+    let last = calls.last().unwrap();
+    let read: Vec<&String> = last
+        .history
+        .iter()
+        .filter(|h| h.starts_with("<data-"))
+        .collect();
+    assert_eq!(read.len(), 1, "{:?}", last.history);
+    assert_eq!(fenced(read[0]), "abcd");
 }
 
 #[tokio::test]

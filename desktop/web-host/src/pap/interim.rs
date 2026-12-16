@@ -21,7 +21,8 @@
 //!   on, so each page sends a fresh snapshot). Anything else from the
 //!   helper is one `pb::Invoke` (it never starts with the frame magic).
 //! - When the connection ends (the helper went, or broke a rule) the
-//!   surface is no longer observed; the host tries again later
+//!   surface is no longer observed; the host tries again when the socket
+//!   appears again, or shortly while it is still there
 //!   ([`connect`](InterimCarrier::connect)). Dropping the carrier closes
 //!   the connection, and the helper drops the surface's tree.
 //! - Nothing blocks: connecting never waits (a helper with a full queue is
@@ -30,7 +31,7 @@
 //!   dropped (the helper is stuck) and made again later, with the whole
 //!   tree.
 //!
-//! The GLib side (watching the socket, retrying) is `crate::pap_interim`;
+//! The GLib side (watching the socket and its folder) is `crate::pap_interim`;
 //! this file is plain std so it is tested without GTK.
 
 use std::cell::{Cell, RefCell};
@@ -193,6 +194,9 @@ pub struct InterimCarrier {
     link: RefCell<Link>,
     /// Bumped on every connection made, so watches of an old one stop.
     generation: Cell<u64>,
+    /// The last connect found the helper's queue full (it is there, and
+    /// asked again shortly).
+    busy: Cell<bool>,
     /// A watch for "the socket takes more" is set up.
     write_watch: Cell<bool>,
     on_invoke: Hook<pb::Invoke>,
@@ -227,6 +231,7 @@ impl InterimCarrier {
             path,
             link: RefCell::new(Link::default()),
             generation: Cell::new(0),
+            busy: Cell::new(false),
             write_watch: Cell::new(false),
             on_invoke: RefCell::new(None),
             on_observed: RefCell::new(None),
@@ -249,6 +254,18 @@ impl InterimCarrier {
         self.tag
     }
 
+    /// The socket it connects to (None: there is none).
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// The last [`connect`](Self::connect) failed only because the
+    /// helper's queue was full: the helper is there, so it is worth asking
+    /// again soon (anything else waits for the socket to change).
+    pub fn busy(&self) -> bool {
+        self.busy.get()
+    }
+
     /// Calls `f` when bytes wait for the socket to take more.
     pub fn set_blocked(&self, f: impl Fn() + 'static) {
         *self.on_blocked.borrow_mut() = Some(Rc::new(f));
@@ -263,9 +280,14 @@ impl InterimCarrier {
             return false;
         };
         // Never waits: a helper with a full queue is asked again later.
-        let Ok(stream) = connect_now(path) else {
-            return false;
+        let stream = match connect_now(path) {
+            Ok(s) => s,
+            Err(e) => {
+                self.busy.set(e.kind() == ErrorKind::WouldBlock);
+                return false;
+            }
         };
+        self.busy.set(false);
         if !(self.server_ok)(stream.as_fd()) {
             // Not the helper: it gets nothing, not even the Hello.
             let _ = stream.shutdown(Shutdown::Both);

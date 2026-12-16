@@ -482,10 +482,12 @@ fn valid_app_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
+/// The shell surfaces that publish a tree: the names
+/// `pikko_bridge::pap_surface_name` gives them (desktop/bridge).
+pub const SHELL_SURFACES: [&str; 4] = ["dock", "menubar", "appgrid", "home"];
+
 fn valid_shell(s: &str) -> bool {
-    (1..=32).contains(&s.len())
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+    SHELL_SURFACES.contains(&s)
 }
 
 // ---- sources ----------------------------------------------------------------

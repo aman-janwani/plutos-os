@@ -1,0 +1,8 @@
+[
+  {"tool": "computer__pointer__click", "args": {"element_name": "To", "role": "text field"}},
+  {"tool": "computer__keyboard__type", "args": {"text": "friend@example.org"}},
+  {"tool": "computer__pointer__click", "args": {"element_name": "Subject", "role": "text field"}},
+  {"tool": "computer__keyboard__type", "args": {"text": "Practice note"}},
+  {"tool": "computer__node__act", "args": {"node_name": "Send", "role": "button", "action": "press"}},
+  {"tool": "computer__session__done", "args": {"summary": "Wrote the message and pressed Send."}}
+]

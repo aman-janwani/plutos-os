@@ -17,8 +17,10 @@
 //!     unless the student has used the mouse or keyboard since the action
 //!     began (then it pauses).
 //! - Nothing is ever done in a see-only part or a Settings window but
-//!   scrolling, and no input lands in either ([`input_refusal`], which
-//!   `perform` asks for every click and keystroke).
+//!   scrolling, and no input of the text loop lands in either
+//!   ([`input_refusal`], which `perform` asks for every click and keystroke
+//!   that carries a tree seq). Today's screenshot loop sends no seq and
+//!   uses Settings as it always has.
 //! - What was judged is what is done. `pap_seq` names the tree agentd
 //!   judged (and the student said yes to): the node must be in it, its name
 //!   must be the same now (a window's title aside), the verb must be on it
@@ -45,9 +47,12 @@ use pap_tree::{Action, Mirror, Node, ParamSpec, Risk, States};
 use pikko_agent::computer::bench::Fallback;
 use pikko_agent::computer::helper::INPUT_CUT_SHORT;
 pub use pikko_agent::computer::pap::CHANGED;
-use pikko_agent::computer::pap::{INVOKE_INPUT_BY, PapInvoke, PapInvokeOutcome};
+use pikko_agent::computer::pap::{
+    INVOKE_INPUT_BY, PapFiles, PapFilesQuery, PapInvoke, PapInvokeOutcome,
+};
 use pikko_agent::computer::rules::{
-    CANT_DO_THAT, SETTINGS_APP, only_scrolls, path_to, plutos_risk, standard_verb, window_app,
+    CANT_DO_THAT, SETTINGS_APP, only_scrolls, path_to, plutos_risk, risk_name, standard_verb,
+    window_app,
 };
 pub use pikko_agent::computer::rules::{SEE_ONLY_WORDS, SETTINGS_WORDS};
 use pikko_agent::computer::{HelperError, Point};
@@ -297,13 +302,16 @@ fn plan_now(desktop: &Desktop, sources: &Sources, inv: &PapInvoke) -> Plan {
         let Some(live) = s.mirror.action(r.index) else {
             return refused(CHANGED);
         };
-        return native(&s.mirror, r.source, s.mirror.root_id(), None, live, inv);
+        return native(&s.mirror, r.source, s.mirror.root_id(), "", live, inv);
     };
     // The node as it was judged.
     let Some(was) = seen.node(id) else {
         return gone();
     };
     let seen_path = path_to(seen, id);
+    // The words judged: the node's name as the model saw it, never a
+    // window's title (the rule agentd judged by).
+    let risk_words = risk_name(&seen_path);
     let in_settings = window_app(&seen_path) == Some(SETTINGS_APP);
     match desktop.node_origin(id) {
         NodeOrigin::Gone => gone(),
@@ -324,7 +332,7 @@ fn plan_now(desktop: &Desktop, sources: &Sources, inv: &PapInvoke) -> Plan {
                 return refused(SEE_ONLY_WORDS);
             }
             Plan::Bridge {
-                risk: plutos_risk(verb, "", &was.name),
+                risk: plutos_risk(verb, "", risk_words),
                 press: Press {
                     id,
                     name: was.name.clone(),
@@ -362,7 +370,7 @@ fn plan_now(desktop: &Desktop, sources: &Sources, inv: &PapInvoke) -> Plan {
                     if !n.actions.contains(&index) {
                         return refused(CHANGED);
                     }
-                    standard_native(n, src, own, index, id, was, inv)
+                    standard_native(n, src, own, index, (id, was, risk_words), inv)
                 }
                 None => {
                     // The verb on the node as judged, then the same verb at
@@ -388,21 +396,21 @@ fn plan_now(desktop: &Desktop, sources: &Sources, inv: &PapInvoke) -> Plan {
                     if !is_window && !n.actions.contains(&r.index) {
                         return refused(CHANGED);
                     }
-                    native(m, src, own, Some(n), live, inv)
+                    native(m, src, own, risk_words, live, inv)
                 }
             }
         }
     }
 }
 
-/// A standard verb on provider node `n` (desktop id `id`, judged as `was`).
+/// A standard verb on provider node `n`: desktop id `id`, judged as `was`
+/// with `name` its words for the risk (see `risk_name`).
 fn standard_native(
     n: &Node,
     src: SourceRef,
     own: u64,
     index: u32,
-    id: u64,
-    was: &Node,
+    (id, was, name): (u64, &Node, &str),
     inv: &PapInvoke,
 ) -> Plan {
     let verb = inv.action.as_str();
@@ -418,7 +426,7 @@ fn standard_native(
         node: Some(own),
         action: index,
         params,
-        risk: plutos_risk(verb, "", &label(&n.name)),
+        risk: plutos_risk(verb, "", name),
         shortcut: None,
         press: (verb == "press").then(|| Press {
             id,
@@ -428,13 +436,13 @@ fn standard_native(
 }
 
 /// App verb `desc` of the source (its descriptor now), asked on provider
-/// node `own` (`on`; its name counts for the risk unless it is the window,
-/// as agentd counts it).
+/// node `own`, whose `name` counts for the risk (`risk_name`: empty for a
+/// window or no node, as agentd counts it).
 fn native(
     m: &Mirror,
     src: SourceRef,
     own: u64,
-    on: Option<&Node>,
+    name: &str,
     desc: &Action,
     inv: &PapInvoke,
 ) -> Plan {
@@ -445,20 +453,39 @@ fn native(
         Ok(p) => p,
         Err(w) => return refused(w),
     };
-    let name = on
-        .filter(|n| n.id != m.root_id())
-        .map_or_else(String::new, |n| label(&n.name));
     Plan::Native {
         src,
         // An app verb takes no node.
         node: None,
         action: desc.index,
         params,
-        risk: desc
-            .risk
-            .max(plutos_risk(&desc.id, &label(&desc.label), &name)),
+        risk: desc.risk.max(plutos_risk(&desc.id, &desc.label, name)),
         shortcut: desc.shortcut.clone().filter(|s| !s.trim().is_empty()),
         press: None,
+    }
+}
+
+/// The files a named action may change (Task 17a), for agentd to copy
+/// before it runs: the documents open in the node's window, as its own
+/// tree names them (`Snapshot.documents`, paths the app host made from the
+/// tokens it issued). A node the bridge read has none.
+///
+/// A file token is the app host's to resolve, and the interim carrier
+/// has no way to ask it, so every token is unknown here: agentd then asks
+/// first and says undo is limited.
+pub fn files(desktop: &Desktop, sources: &Sources, q: &PapFilesQuery) -> PapFiles {
+    let documents = desktop
+        .node_source(q.node)
+        .and_then(|(src, _)| {
+            sources
+                .get(src.pid, src.tag)
+                .filter(|s| s.serial == src.serial)
+        })
+        .map(|s| s.mirror.documents().to_vec())
+        .unwrap_or_default();
+    PapFiles {
+        documents,
+        tokens: vec![None; q.tokens.len()],
     }
 }
 
@@ -529,10 +556,11 @@ pub async fn invoke(
         }
     };
     let wait = Duration::from_millis(u64::from(inv.timeout_ms));
+    let answer_by = tokio::time::Instant::now() + wait;
     match tokio::time::timeout(wait, rx).await {
         Ok(Ok(r)) => Ok(match pb::InvokeStatus::try_from(r.status) {
             Ok(pb::InvokeStatus::Done) => PapInvokeOutcome::Done {
-                result_seq: r.result_seq,
+                result_seq: desktop_seq(desktop, native, &src, r.result_seq, answer_by).await,
                 undo_token: r.undo_token,
             },
             Ok(pb::InvokeStatus::Refused) => PapInvokeOutcome::Refused(APP_REFUSED.into()),
@@ -551,6 +579,44 @@ pub async fn invoke(
             };
             fallback(env, began, to).await
         }
+    }
+}
+
+/// How often the helper looks whether an app's tree shows a result yet.
+const SHOWN_POLL: Duration = Duration::from_millis(10);
+
+/// The desktop seq from which the helper's reads show a result the app
+/// says its own tree shows from `app_seq` (the app's seqs mean nothing to
+/// agentd). The helper waits, until `by` at the latest, for the source's
+/// copy to reach `app_seq`; from then every desktop read has a seq at or
+/// past [`Desktop::next_seq`]. 0 when it didn't get there in time (or the
+/// source went): no read is known to show it.
+async fn desktop_seq(
+    desktop: &Mutex<Desktop>,
+    native: &SharedSources,
+    src: &SourceRef,
+    app_seq: u64,
+    by: tokio::time::Instant,
+) -> u64 {
+    loop {
+        // The desktop first, then the sources (the order every reader takes).
+        {
+            let d = lock(desktop);
+            let s = lock(native);
+            let shown = s
+                .get(src.pid, src.tag)
+                .filter(|s| s.serial == src.serial)
+                .map(|s| s.mirror.seq() >= app_seq);
+            match shown {
+                Some(true) => return d.next_seq(),
+                None => return 0,
+                Some(false) => {}
+            }
+        }
+        if tokio::time::Instant::now() >= by {
+            return 0;
+        }
+        tokio::time::sleep(SHOWN_POLL.min(by - tokio::time::Instant::now())).await;
     }
 }
 

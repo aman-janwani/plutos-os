@@ -60,7 +60,12 @@ pub enum Vetted {
     Send(Request),
     /// An `approve` or `decline` for this question: the caller checks that it
     /// is open and was shown to this phone before it sends anything.
-    Answer { id: Uuid, yes: bool },
+    Answer {
+        id: Uuid,
+        yes: bool,
+        /// The phone's signature over this answer (base64); `link` checks it.
+        sig: String,
+    },
     /// Start sending events to this phone.
     Subscribe,
 }
@@ -96,6 +101,15 @@ fn text_field(req: &Value, field: &str, max: usize) -> Result<String, Refusal> {
         return Err(Refusal::new("That request is too long."));
     }
     Ok(t.to_string())
+}
+
+fn sig_field(req: &Value) -> Result<String, Refusal> {
+    let s = req
+        .get("sig")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.chars().count() <= crate::approval::MAX_SIG_CHARS)
+        .ok_or_else(|| Refusal::new(crate::approval::COULD_NOT_CHECK))?;
+    Ok(s.to_string())
 }
 
 fn id_field(req: &Value) -> Result<Uuid, Refusal> {
@@ -141,10 +155,12 @@ pub fn vet(level: Level, req: &Value) -> Result<Vetted, Refusal> {
         "approve" => Vetted::Answer {
             id: id_field(req)?,
             yes: true,
+            sig: sig_field(req)?,
         },
         "decline" => Vetted::Answer {
             id: id_field(req)?,
             yes: false,
+            sig: sig_field(req)?,
         },
         _ => return Err(Refusal::new(NOT_FOR_PHONES)),
     })
@@ -184,6 +200,8 @@ pub fn is_phone_request(r: &Request) -> bool {
         | Request::GroupWindows { .. }
         | Request::Look { .. }
         | Request::QuestionDetails { .. }
+        // The tree dump is a tool at the computer; the screen's text never goes to a phone.
+        | Request::PapDump { .. }
         | Request::OnBehalf { .. }
         // Standing jobs are managed at the computer, not from a phone (yet).
         | Request::JobCreate { .. }

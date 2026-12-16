@@ -43,6 +43,8 @@ Phone to computer:
 ```
 
 - `id` is a number the phone chooses, echoed in the reply so it can match them.
+- **Pairing message 3** (phone to computer, inside the Noise handshake) carries `{"v": 2, "name": "<name>", "approval_key": "<base64 of the 65-byte uncompressed P-256 point>"}`. The key is the phone's hardware approval key. If `v` is below 2, or the key is missing or is not a valid point, the computer stores nothing, sends `{"n":1,"refused":"Update the Plutos app"}` and ends the pairing.
+- **Answers** are `{"type": "approve" | "decline", "id": "<question uuid>", "sig": "<base64>"}`. `sig` is required (at most 200 characters). It is an ECDSA P-256 signature over SHA-256 of the UTF-8 text `plutos-answer:v2:<room hex>:<question uuid>:<approve|decline>`, DER-encoded then base64 (standard alphabet, padded). `<room hex>` is the phone's own room as lowercase hex and `<question uuid>` is hyphenated lowercase. The computer checks it against the phone's stored approval key before anything reaches agentd, and refuses with "That answer couldn't be checked. Try again." if it is missing or wrong. Each question is answered once, so a recorded answer cannot be replayed.
 - `req` has the same shape as agentd's `Request`, and **only these ten types are accepted**: `ask`, `do`, `stop`, `status`, `pending`, `approve`, `decline`, `history`, `subscribe`, `snapshot`.
 
 Computer to phone:
@@ -56,7 +58,7 @@ Computer to phone:
 - `res` is agentd's `Response` in its own shape, passed on after the filtering in section 5.
 - `ev` is an event, sent only after the phone has sent `subscribe`.
 - `refused` is the link service's own refusal, a plain sentence, never an internal message.
-- Welcome message, sent right after any handshake: `{"n":1,"hello":{"protocol":1,"name":"<computer's name>","level":"view_and_approve"}}`.
+- Welcome message, sent right after any handshake: `{"n":1,"hello":{"protocol":2,"name":"<computer's name>","level":"view_and_approve"}}`.
 - Sent once when the phone is removed, just before the connection closes: `{"n":k,"ev":{"type":"revoked"}}`.
 
 ## 4. The allow-list
@@ -79,7 +81,8 @@ Replies pass through a second filter: `done` text and `needs_approval` and `sess
 
 ## 5. Versioning
 
-- The link protocol has its own number, **1**, carried in the `hello` and in the pairing handshake. A phone that is newer than the computer sees a lower `protocol` in `hello` and must hide what it cannot use. Messages gain optional fields only; an unknown field is ignored; an unknown `type` is refused, never guessed at.
+- The link protocol has its own number, **2**, carried in the `hello` and in the pairing handshake. A phone that is newer than the computer sees a lower `protocol` in `hello` and must hide what it cannot use. Messages gain optional fields only; an unknown field is ignored; an unknown `type` is refused, never guessed at.
+- Version 2 (over 1): pairing message 3 carries `approval_key`, and every `approve` and `decline` carries `sig` (section 3). A computer at 2 refuses to pair a phone that speaks 1.
 - agentd's own `PROTOCOL_VERSION` is separate. This work moves it from 3 to 4: new, optional, additive things only (`progress`, `question` and `question_closed` events, the `snapshot` request and reply, and `by` on History items). An agentd at 3 or less answers a `snapshot` request with `Error` (unknown type), which the link passes on as "not supported on this computer".
 
 ## 6. Time and size limits at a glance

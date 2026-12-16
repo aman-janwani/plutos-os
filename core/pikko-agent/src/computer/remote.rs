@@ -21,8 +21,8 @@ use super::helper_protocol::{
     BAD_REQUEST, Envelope, GARBLED, MAX_RESPONSE_BYTES, Request, Response,
 };
 use super::pap::{
-    CANT_INVOKE, CANT_READ_TREES, INVOKE_ANSWER_WITHIN, PapConfig, PapInvoke, PapInvokeOutcome,
-    PapRead, PapSettings, PapUpdate,
+    CANT_INVOKE, CANT_NAME_FILES, CANT_READ_TREES, INVOKE_ANSWER_WITHIN, PapConfig, PapFiles,
+    PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead, PapSettings, PapUpdate,
 };
 
 const SLOW: &str = "The screen helper took too long to answer.";
@@ -486,6 +486,7 @@ impl InputHelper for RemoteHelper {
             since: req.since,
             scope: req.scope,
             shape: req.shape,
+            keep: req.keep,
         };
         // Frames that aren't base64 are a garbled answer: the helper is replaced.
         old_helper(
@@ -513,6 +514,27 @@ impl InputHelper for RemoteHelper {
         match r {
             Err(HelperError::Failed(w)) if w == BAD_REQUEST => {
                 Err(HelperError::Failed(CANT_INVOKE.into()))
+            }
+            other => other,
+        }
+    }
+    async fn pap_files(&self, query: PapFilesQuery) -> Result<PapFiles, HelperError> {
+        self.files(query).await
+    }
+}
+
+impl RemoteHelper {
+    /// `pap_files` (Task 17a): a helper from before it can't name files.
+    async fn files(&self, query: PapFilesQuery) -> Result<PapFiles, HelperError> {
+        let r = self
+            .ask(&Request::PapFiles { query }, |r| match r {
+                Response::PapFiles(f) => Some(f),
+                _ => None,
+            })
+            .await;
+        match r {
+            Err(HelperError::Failed(w)) if w == BAD_REQUEST => {
+                Err(HelperError::Failed(CANT_NAME_FILES.into()))
             }
             other => other,
         }

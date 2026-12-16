@@ -9,6 +9,9 @@
 //! - Anything else (`None`, an old or unknown seq, a change too big for one
 //!   frame): a snapshot in parts, the first with base_seq 0.
 //!
+//! A read with `keep` false is a pure look (`pikko pap dump`): always a
+//! snapshot, nothing kept, no seqs taken, no ids aged.
+//!
 //! The tree sent is kept under the seq of the answer's last frame, which is
 //! the seq agentd's mirror is at once it has applied the answer.
 
@@ -32,7 +35,11 @@ pub fn serve<R: AtspiRead>(
     req: &PapRead,
 ) -> Result<PapUpdate, HelperError> {
     crate::pikko::atspi::take_wrapped_passwords();
-    let built = desktop.build(tree, view, &req.scope, &req.shape);
+    let built = if req.keep {
+        desktop.build(tree, view, &req.scope, &req.shape)
+    } else {
+        desktop.look(tree, view, &req.scope, &req.shape)
+    };
     let wrapped = crate::pikko::atspi::take_wrapped_passwords();
     if wrapped > 0 {
         // A count, never names: the live test reads it.
@@ -63,9 +70,21 @@ pub fn serve<R: AtspiRead>(
         );
         return Err(HelperError::Failed(CANT_READ.into()));
     }
-    Ok(PapUpdate {
-        frames: frames(desktop, req.since, built.mirror),
-    })
+    let frames = if req.keep {
+        frames(desktop, req.since, built.mirror)
+    } else {
+        look_frames(built.mirror)
+    };
+    Ok(PapUpdate { frames })
+}
+
+/// `m` as a snapshot in parts for a reader that keeps nothing (a pure look,
+/// `PapRead::keep` false): no seqs taken, nothing kept. The seqs count up
+/// from 1 and name no tree of the helper's.
+pub fn look_frames(m: Mirror) -> Vec<Vec<u8>> {
+    let mut strings = StringTable::default();
+    let parts = m.to_snapshot(&mut strings);
+    encode_parts(1, &parts)
 }
 
 /// `m` as frames for a reader at `since` (see the module docs); `m` is kept.

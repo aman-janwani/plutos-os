@@ -58,6 +58,10 @@ pub struct Phone {
     pub room: String,
     pub level: Level,
     pub paired_unix: u64,
+    /// The phone's hardware approval key: base64 of the 65-byte uncompressed
+    /// P-256 point. Empty for a phone paired before protocol 2.
+    #[serde(default)]
+    pub approval_key: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -157,6 +161,7 @@ impl Store {
         &self,
         name: &str,
         public_key: &[u8],
+        approval_key: &[u8],
         level: Level,
     ) -> Result<Phone, StoreError> {
         let phone = Phone {
@@ -166,6 +171,10 @@ impl Store {
             room: random_hex16(),
             level,
             paired_unix: now_unix(),
+            approval_key: base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                approval_key,
+            ),
         };
         {
             let mut s = self.lock();

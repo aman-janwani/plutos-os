@@ -386,6 +386,7 @@ fn allowed_while_locked(req: &Request) -> bool {
         | Request::Stop
         | Request::Pending
         | Request::Snapshot
+        | Request::PapDump { .. }
         | Request::QuestionDetails { .. }
         | Request::OnBehalf { .. }
         | Request::JobCreate { .. }
@@ -472,6 +473,7 @@ fn every_request() -> Vec<Request> {
         },
         Request::StopAll,
         Request::Snapshot,
+        Request::PapDump { window: None },
         Request::QuestionDetails { id: Uuid::new_v4() },
         Request::OnBehalf {
             from: "Pixel 8".into(),

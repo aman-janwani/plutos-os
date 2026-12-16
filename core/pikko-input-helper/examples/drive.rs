@@ -115,6 +115,7 @@ async fn main() -> std::process::ExitCode {
             tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
         }
         let read = PapRead {
+            keep: true,
             since: None,
             scope,
             shape: pap_tree::Shape::default(),
@@ -201,6 +202,7 @@ impl Named {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             let read = PapRead {
+                keep: true,
                 since: None,
                 scope: PapScope::All,
                 shape: pap_tree::Shape::default(),

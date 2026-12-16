@@ -334,6 +334,24 @@ impl Drop for Reservation {
 
 // -------------------------------------------------------------- client
 
+/// The tokens one call used, as its reply's `usage` says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Usage {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+}
+
+impl Usage {
+    /// The reply's `usage`, if it has its token counts.
+    fn of(reply: &Value) -> Option<Usage> {
+        let u = &reply["usage"];
+        Some(Usage {
+            prompt_tokens: u["prompt_tokens"].as_u64()?,
+            completion_tokens: u["completion_tokens"].as_u64()?,
+        })
+    }
+}
+
 pub struct OpenAiCompatClient {
     pub base_url: String,
     pub model: String,
@@ -343,6 +361,9 @@ pub struct OpenAiCompatClient {
     mask: bool,
     fallback_usd_per_token: f64,
     http: reqwest::Client,
+    /// The last answered call's usage (one session uses a client at a
+    /// time; read it right after the call).
+    last_usage: std::sync::Mutex<Option<Usage>>,
 }
 
 impl OpenAiCompatClient {
@@ -366,6 +387,7 @@ impl OpenAiCompatClient {
             mask,
             fallback_usd_per_token: DEFAULT_FALLBACK_USD_PER_TOKEN,
             http,
+            last_usage: std::sync::Mutex::new(None),
         }
     }
 
@@ -406,6 +428,11 @@ impl OpenAiCompatClient {
         tokens as f64 * self.fallback_usd_per_token
     }
 
+    /// The tokens the last answered call used, if its reply said.
+    pub fn last_usage(&self) -> Option<Usage> {
+        *self.last_usage.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// A cloud model. Secrets are masked before anything is sent.
     pub fn cloud(base_url: String, model: &str, key: String, spend: Arc<SpendTracker>) -> Self {
         Self::build(base_url, model, Some(key), spend, true)
@@ -429,6 +456,8 @@ impl OpenAiCompatClient {
         tools: &[Value],
         before_send: &(dyn Fn() + Send + Sync),
     ) -> Result<Reply, ModelError> {
+        // A call that gets no answer used nothing anyone can read.
+        *self.last_usage.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let messages: Vec<Msg> = messages
             .iter()
             .map(|m| Msg {
@@ -506,6 +535,7 @@ impl OpenAiCompatClient {
             return Err(ModelError::Status(status.as_u16()));
         }
         let v: Value = resp.json().await.map_err(|_| ModelError::BadReply)?;
+        *self.last_usage.lock().unwrap_or_else(|e| e.into_inner()) = Usage::of(&v);
         let cost = self.cost_of(&v, request_chars);
         match reservation {
             Some(r) => r.settle(cost),

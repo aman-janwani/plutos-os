@@ -69,6 +69,7 @@ fn every_request() -> Vec<Request> {
         Request::Stop,
         Request::Pending,
         Request::Snapshot,
+        Request::PapDump { window: None },
         Request::QuestionDetails { id: Uuid::new_v4() },
         Request::OnBehalf {
             from: "x".into(),
@@ -242,5 +243,35 @@ proptest! {
         let has_allowed_type = v.get("type").and_then(Value::as_str).is_some_and(|t| ALLOWED.contains(&t));
         prop_assume!(!has_allowed_type);
         prop_assert!(vet(Level::ViewAndApprove, &v).is_err());
+    }
+}
+
+#[test]
+fn a_phone_cannot_ask_for_the_tree_dump() {
+    assert!(!ALLOWED.contains(&"pap_dump"));
+    assert!(!is_phone_request(&Request::PapDump { window: None }));
+    for level in [Level::ViewOnly, Level::ViewAndApprove] {
+        for req in [
+            json!({"type": "pap_dump"}),
+            json!({"type": "pap_dump", "window": "Notes"}),
+        ] {
+            assert_eq!(vet(level, &req).unwrap_err().0, NOT_FOR_PHONES);
+        }
+    }
+}
+
+#[test]
+fn an_answer_without_a_signature_is_refused() {
+    let l = Level::ViewAndApprove;
+    let id = Uuid::new_v4().to_string();
+    for kind in ["approve", "decline"] {
+        let no_sig = vet(l, &json!({"type": kind, "id": id})).unwrap_err();
+        assert_eq!(no_sig.0, "That answer couldn't be checked. Try again.");
+        assert!(vet(l, &json!({"type": kind, "id": id, "sig": 5})).is_err());
+        assert!(vet(l, &json!({"type": kind, "id": id, "sig": "x".repeat(201)})).is_err());
+        assert!(matches!(
+            vet(l, &json!({"type": kind, "id": id, "sig": "x".repeat(200)})),
+            Ok(Vetted::Answer { .. })
+        ));
     }
 }

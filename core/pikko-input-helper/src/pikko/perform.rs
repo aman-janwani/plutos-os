@@ -308,9 +308,13 @@ async fn perform_checked(
             ));
         }
     };
-    // No click or keystroke lands in a Settings window or a see-only part
-    // (Task 17): today's screenshot loop included.
-    refuse_where_it_lands(surface, &state, &act).await?;
+    // In the text loop (a perform with the seq of the tree the model saw)
+    // no click or keystroke lands in a Settings window or a see-only part
+    // (Task 17). Today's screenshot loop sends no seq and acts there as it
+    // always has: Settings is look-only in text mode only.
+    if pap_seq.is_some() {
+        refuse_where_it_lands(surface, &state, &act).await?;
+    }
     surface.run(act, screens).await
 }
 
@@ -415,6 +419,8 @@ mod tests {
     #[tokio::test]
     async fn no_click_or_key_lands_in_settings_or_a_see_only_part() {
         use crate::pap::invoke::{SEE_ONLY_WORDS, SETTINGS_WORDS};
+        // A perform with a tree seq is the text loop's.
+        const SEQ: Option<u64> = Some(7);
         let settings = r(700.0, 50.0, 500.0, 400.0);
         let mut s = FakeSurface::new(vec![el("wifi", false, r(720.0, 60.0, 40.0, 20.0))]);
         s.refuse = vec![
@@ -436,12 +442,16 @@ mod tests {
             },
         ] {
             assert_eq!(
-                words(perform(&g, &s, &a).await.unwrap_err()),
+                words(perform_seen(&g, &s, &a, SEQ).await.unwrap_err()),
                 SETTINGS_WORDS
             );
         }
         assert_eq!(
-            words(perform(&g, &s, &click(pt(120.0, 120.0))).await.unwrap_err()),
+            words(
+                perform_seen(&g, &s, &click(pt(120.0, 120.0)), SEQ)
+                    .await
+                    .unwrap_err()
+            ),
             SEE_ONLY_WORDS
         );
         // Scrolling there changes nothing: it goes through.
@@ -450,7 +460,7 @@ mod tests {
             amount: 1,
             element: Some(ElementId("wifi".into())),
         };
-        perform(&g, &s, &scroll).await.unwrap();
+        perform_seen(&g, &s, &scroll, SEQ).await.unwrap();
         assert_eq!(s.ran().len(), 1);
         // Keys go to the focused window: refused when it is Settings.
         s.refuse.push((None, SETTINGS_WORDS));
@@ -461,7 +471,7 @@ mod tests {
             },
         ] {
             assert_eq!(
-                words(perform(&g, &s, &a).await.unwrap_err()),
+                words(perform_seen(&g, &s, &a, SEQ).await.unwrap_err()),
                 SETTINGS_WORDS
             );
         }
@@ -482,6 +492,43 @@ mod tests {
             words(perform_shortcut(&g, &s, "Ctrl+S").await.unwrap_err()),
             PIKKO_OWN
         );
+    }
+
+    /// Today's screenshot loop (no tree seq) clicks and types in Settings,
+    /// and in a part an app marks see-only, as it does without PAP: Settings
+    /// is look-only in text mode only.
+    #[tokio::test]
+    async fn screenshot_loop_clicks_and_types_in_settings_as_before() {
+        use crate::pap::invoke::{SEE_ONLY_WORDS, SETTINGS_WORDS};
+        let settings = r(700.0, 50.0, 500.0, 400.0);
+        let mut s = FakeSurface::new(vec![el("wifi", false, r(720.0, 60.0, 40.0, 20.0))]);
+        s.refuse = vec![
+            (Some(settings), SETTINGS_WORDS),
+            (Some(r(100.0, 100.0, 50.0, 50.0)), SEE_ONLY_WORDS),
+            (None, SETTINGS_WORDS),
+        ];
+        let g = FakeGuard::new(GuardState::default());
+        let acts = [
+            click(pt(900.0, 200.0)),
+            ComputerAction::Click {
+                target: Target::Element(ElementId("wifi".into())),
+                button: Button::Left,
+                count: 1,
+            },
+            ComputerAction::Drag {
+                from: pt(10.0, 10.0),
+                to: pt(900.0, 200.0),
+            },
+            click(pt(120.0, 120.0)),
+            ComputerAction::Type { text: "x".into() },
+            ComputerAction::Press {
+                combo: "enter".into(),
+            },
+        ];
+        for a in &acts {
+            perform(&g, &s, a).await.unwrap();
+        }
+        assert_eq!(s.ran().len(), acts.len(), "every one ran");
     }
 
     fn el(id: &str, secure: bool, frame: Rect) -> Element {

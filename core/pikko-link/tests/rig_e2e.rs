@@ -99,10 +99,7 @@ async fn a_phone_pairs_asks_answers_looks_and_is_removed() {
     };
     assert_eq!(q["ev"]["data"]["id"], qid.as_str());
     assert!(!q["ev"]["data"]["details"].as_array().unwrap().is_empty());
-    let (done, ev) = phone
-        .request(3, json!({"type": "approve", "id": qid}))
-        .await
-        .unwrap();
+    let (done, ev) = phone.answer(3, &qid, true).await.unwrap();
     assert_eq!(done["res"]["type"], "done", "{done}");
     events.extend(ev);
     let (hist, _) = phone.request(4, json!({"type": "history"})).await.unwrap();
@@ -115,10 +112,7 @@ async fn a_phone_pairs_asks_answers_looks_and_is_removed() {
         .unwrap();
     assert_eq!(started["res"]["type"], "needs_approval", "{started}");
     let sid = started["res"]["data"]["id"].as_str().unwrap().to_string();
-    let (go, _) = phone
-        .request(6, json!({"type": "approve", "id": sid}))
-        .await
-        .unwrap();
+    let (go, _) = phone.answer(6, &sid, true).await.unwrap();
     assert_eq!(go["res"]["type"], "session", "{go}");
     let end = phone
         .wait_for(T, |m| {

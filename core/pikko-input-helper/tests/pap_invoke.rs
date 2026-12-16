@@ -22,7 +22,8 @@ use async_trait::async_trait;
 use pap::desktop::{Desktop, SourceRef, View};
 use pap::interim::{NativeSource, SharedSources, SurfaceName, Taken};
 use pap::invoke::{
-    InvokeEnv, RequestIds, SETTINGS_WORDS, TIMED_OUT, input_refusal, invoke, source_window_focused,
+    InvokeEnv, RequestIds, SETTINGS_WORDS, TIMED_OUT, files, input_refusal, invoke,
+    source_window_focused,
 };
 use pap::serve::serve;
 use pap_schema::{Body, Frame, StringTable, decode_frame, encode_frame, encode_parts, pb};
@@ -31,7 +32,9 @@ use pikko::atspi::{AtspiTree, FixtureAtspi};
 use pikko::windows::CompWindow;
 use pikko_agent::computer::bench::Fallback;
 use pikko_agent::computer::pap::CHANGED;
-use pikko_agent::computer::pap::{PapInvoke, PapInvokeOutcome, PapRead, PapScope, PapUpdate};
+use pikko_agent::computer::pap::{
+    PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead, PapScope, PapUpdate,
+};
 use pikko_agent::computer::rules::SEE_ONLY_WORDS;
 use pikko_agent::computer::{HelperError, NeverShow, Point, Rect};
 use serde_json::json;
@@ -134,6 +137,7 @@ fn read(d: &mut Desktop, windows: &[CompWindow], native: Option<&SharedSources>)
         native,
     };
     let req = PapRead {
+        keep: true,
         since: None,
         scope: PapScope::All,
         shape: Shape::default(),
@@ -179,9 +183,19 @@ impl Provider {
     }
 
     fn snapshot(&mut self, nodes: Vec<Node>, actions: Vec<Action>) -> Vec<Frame> {
+        self.snapshot_with(nodes, actions, vec![])
+    }
+
+    fn snapshot_with(
+        &mut self,
+        nodes: Vec<Node>,
+        actions: Vec<Action>,
+        documents: Vec<String>,
+    ) -> Vec<Frame> {
         let root = nodes[0].id;
         self.tree = Mirror::from_tree(0, root, nodes, None);
         self.tree.set_actions(actions);
+        self.tree.set_documents(documents);
         let parts = self.tree.to_snapshot(&mut self.strings);
         let first = self.seq + 1;
         self.seq += parts.len() as u64;
@@ -531,6 +545,7 @@ async fn invoke_carries_unix_deadline_and_no_wait_for() {
     i.timeout_ms = 1500;
     i.wait_for = Some("node save enabled".into());
     let change_id = i.change_id;
+    let next = w.desktop.lock().unwrap().next_seq();
     let (out, ()) = tokio::join!(invoke(&w.desktop, &w.native, &ids, &env, i), async {
         // Peek at what was sent, then answer it.
         let got = loop {
@@ -550,7 +565,8 @@ async fn invoke_carries_unix_deadline_and_no_wait_for() {
         let f = w.provider.frame(Body::InvokeResult(pb::InvokeResult {
             request_id: got.request_id,
             status: pb::InvokeStatus::Done as i32,
-            result_seq: 9,
+            // This very frame shows it.
+            result_seq: w.provider.seq + 1,
             undo_token: Some(vec![1, 2, 3]),
             message: None,
         }));
@@ -563,7 +579,7 @@ async fn invoke_carries_unix_deadline_and_no_wait_for() {
     assert_eq!(
         out.unwrap(),
         PapInvokeOutcome::Done {
-            result_seq: 9,
+            result_seq: next,
             undo_token: Some(vec![1, 2, 3])
         }
     );
@@ -1038,6 +1054,36 @@ async fn an_app_verb_whose_risk_went_up_is_refused_unsent() {
     assert!(matches!(out.unwrap(), PapInvokeOutcome::Done { .. }));
 }
 
+/// agentd and the helper read an action's words through the same cut
+/// (`pap_tree::wire_text`): a label that differs only past the cut reads
+/// the same on both sides, so it is never refused as "changed".
+#[tokio::test(start_paused = true)]
+async fn a_label_cut_on_the_wire_is_not_changed() {
+    let mut w = world();
+    let env = Env::default();
+    let ids = RequestIds::new();
+    let window = named(&w.seen, "Practice Mail");
+    // The wire cuts it just inside "Sender": the helper's copy ends "Send".
+    let long = format!("{} Sender", "a".repeat(pap_schema::MAX_STRING_BYTES - 5));
+    let label = long.clone();
+    change_tree(&mut w, move |_, actions| actions[0].label = label);
+    // agentd judged the whole label (a read verb).
+    let risk = Risk::Read.max(pap_tree::plutos_risk("doc.outline", &long, ""));
+    assert_eq!(risk, Risk::Send, "read as the wire carries it");
+    let i = judged(inv(&w.seen, Some(window), "doc.outline"), risk);
+    let (out, ()) = tokio::join!(
+        invoke(&w.desktop, &w.native, &ids, &env, i),
+        answer_next(
+            &mut w.rx,
+            &mut w.provider,
+            &w.native,
+            pb::InvokeStatus::Done,
+            None
+        )
+    );
+    assert!(matches!(out.unwrap(), PapInvokeOutcome::Done { .. }));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_verb_index_that_became_another_verb_is_refused_unsent() {
     let mut w = world();
@@ -1142,4 +1188,206 @@ async fn no_input_starts_after_agentd_stops_waiting() {
     *env.check_takes.lock().unwrap() = std::time::Duration::from_secs(9);
     let out = run(&w, &env, &ids, inv(&w.seen, Some(new_note), "press")).await;
     assert_eq!(out, PapInvokeOutcome::FellBack(Fallback::Point));
+}
+
+// ---- Task 5 carries -----------------------------------------------------------
+
+#[tokio::test]
+async fn a_windows_own_name_counts_for_risk_on_neither_side() {
+    use pap_tree::Refs;
+    use pikko_agent::computer::ComputerAction;
+    use pikko_agent::computer::rules::plan_pap;
+    let mut w = world();
+    let env = Env::default();
+    let ids = RequestIds::new();
+    // The app calls its window "Send now", and offers a press on it.
+    change_tree(&mut w, |nodes, _| {
+        nodes[0].name = "Send now".into();
+        nodes[0].states |= States::ENABLED;
+        nodes[0].actions.push(1);
+    });
+    let seen = read(
+        &mut w.desktop.lock().unwrap(),
+        &[mail_window()],
+        Some(&w.native),
+    );
+    let window = named(&seen, "Practice Mail");
+    // agentd: the window's name is its title, which says nothing of a press.
+    let act = ComputerAction::Act {
+        node: format!("#{window}"),
+        action: "press".into(),
+        params: json!({}),
+    };
+    let plan = plan_pap(&act, &seen, &Refs::new(&seen), &NeverShow::default()).unwrap();
+    assert_eq!(plan.risk, Risk::Read);
+    // The helper reads the same: it asks the app, never "it changed".
+    let i = inv(&seen, Some(window), "press");
+    let (out, ()) = tokio::join!(
+        invoke(&w.desktop, &w.native, &ids, &env, i),
+        answer_next(
+            &mut w.rx,
+            &mut w.provider,
+            &w.native,
+            pb::InvokeStatus::Done,
+            None
+        )
+    );
+    assert!(matches!(out.unwrap(), PapInvokeOutcome::Done { .. }));
+}
+
+#[tokio::test]
+async fn done_names_the_desktop_seq_not_the_apps() {
+    let mut w = world();
+    let env = Env::default();
+    let ids = RequestIds::new();
+    let new_note = keyed(&w.seen, "notes.new");
+    let next = w.desktop.lock().unwrap().next_seq();
+    assert!(next > w.seen.seq());
+    let i = inv(&w.seen, Some(new_note), "press");
+    let (out, ()) = tokio::join!(
+        invoke(&w.desktop, &w.native, &ids, &env, i),
+        answer_next(
+            &mut w.rx,
+            &mut w.provider,
+            &w.native,
+            pb::InvokeStatus::Done,
+            Some(vec![7])
+        )
+    );
+    // The provider's own seq is small; agentd only knows the desktop's.
+    assert!(w.provider.seq < 10);
+    assert_eq!(
+        out.unwrap(),
+        PapInvokeOutcome::Done {
+            result_seq: next,
+            undo_token: Some(vec![7])
+        }
+    );
+    // The next read is a tree at or past it.
+    let m = read(
+        &mut w.desktop.lock().unwrap(),
+        &[mail_window()],
+        Some(&w.native),
+    );
+    assert!(m.seq() >= next);
+}
+
+#[tokio::test(start_paused = true)]
+async fn done_waits_until_the_apps_tree_shows_it() {
+    let mut w = world();
+    let env = Env::default();
+    let ids = RequestIds::new();
+    let new_note = keyed(&w.seen, "notes.new");
+    let next = w.desktop.lock().unwrap().next_seq();
+    let t = tokio::time::Instant::now();
+    let i = inv(&w.seen, Some(new_note), "press");
+    let native = w.native.clone();
+    let (out, ()) = tokio::join!(invoke(&w.desktop, &w.native, &ids, &env, i), async {
+        let i = w.rx.recv().await.expect("an invoke");
+        // Done "from the frame after this one", which comes 300 ms later.
+        let result = w.provider.frame(Body::InvokeResult(pb::InvokeResult {
+            request_id: i.request_id,
+            status: pb::InvokeStatus::Done as i32,
+            result_seq: w.provider.seq + 2,
+            undo_token: None,
+            message: None,
+        }));
+        assert!(matches!(
+            native.lock().unwrap().get_mut(46, 1).unwrap().take(&result),
+            Taken::Applied(_)
+        ));
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let f = w.provider.frame(Body::Settle(pb::Settle { busy: false }));
+        assert!(matches!(
+            native.lock().unwrap().get_mut(46, 1).unwrap().take(&f),
+            Taken::Applied(_)
+        ));
+    });
+    assert_eq!(
+        out.unwrap(),
+        PapInvokeOutcome::Done {
+            result_seq: next,
+            undo_token: None
+        }
+    );
+    assert!(t.elapsed() >= std::time::Duration::from_millis(300));
+    // An app whose tree never shows it by the deadline: done, at no seq.
+    let i = inv(&w.seen, Some(new_note), "press");
+    let (out, ()) = tokio::join!(invoke(&w.desktop, &w.native, &ids, &env, i), async {
+        let i = w.rx.recv().await.expect("an invoke");
+        let result = w.provider.frame(Body::InvokeResult(pb::InvokeResult {
+            request_id: i.request_id,
+            status: pb::InvokeStatus::Done as i32,
+            result_seq: w.provider.seq + 50,
+            undo_token: None,
+            message: None,
+        }));
+        assert!(matches!(
+            native.lock().unwrap().get_mut(46, 1).unwrap().take(&result),
+            Taken::Applied(_)
+        ));
+    });
+    assert_eq!(
+        out.unwrap(),
+        PapInvokeOutcome::Done {
+            result_seq: 0,
+            undo_token: None
+        }
+    );
+    env.no_input();
+}
+
+// ---- the files an action may change (Task 17a) ------------------------------
+
+#[test]
+fn files_are_the_windows_own_documents_and_tokens_stay_unknown() {
+    let mut w = world();
+    let (nodes, actions) = mail_nodes();
+    let frames = w
+        .provider
+        .snapshot_with(nodes, actions, vec!["/home/s/Marks.xlsx".into()]);
+    {
+        let mut n = w.native.lock().unwrap();
+        let s = n.get_mut(46, 1).unwrap();
+        for f in &frames {
+            assert!(matches!(s.take(f), Taken::Applied(_)));
+        }
+    }
+    let window = w
+        .seen
+        .iter()
+        .find(|n| n.role == Role::Window)
+        .expect("the mail window")
+        .id;
+    let q = PapFilesQuery {
+        node: window,
+        pap_seq: w.seen.seq(),
+        tokens: vec!["tok1".into()],
+    };
+    let d = w.desktop.lock().unwrap();
+    let got = files(&d, &w.native.lock().unwrap(), &q);
+    assert_eq!(got.documents, vec!["/home/s/Marks.xlsx".to_string()]);
+    // Only the app host can say which file a token is.
+    assert_eq!(got.tokens, vec![None]);
+    // A node the helper doesn't know: nothing, never another window's files.
+    let got = files(
+        &d,
+        &w.native.lock().unwrap(),
+        &PapFilesQuery { node: 999_999, ..q },
+    );
+    assert!(got.documents.is_empty());
+    assert_eq!(got.tokens, vec![None]);
+}
+
+#[test]
+fn a_bridge_window_names_no_files() {
+    let (d, native, seen) = bridge_world();
+    let window = seen.iter().find(|n| n.role == Role::Window).unwrap().id;
+    let q = PapFilesQuery {
+        node: window,
+        pap_seq: seen.seq(),
+        tokens: vec![],
+    };
+    let got = files(&d.lock().unwrap(), &native.lock().unwrap(), &q);
+    assert!(got.documents.is_empty());
 }

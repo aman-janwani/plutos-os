@@ -14,7 +14,8 @@
 //! - [`stats`]: what was refused, for the test hooks.
 //! - [`pap`]: a page's PAP tree, checked, encoded and handed to its carrier.
 //! - [`pap_interim`]: the stage 2 carrier on the main loop (connects, watches
-//!   the socket, tries again while the helper is away).
+//!   the connection, and waits on a folder watch, not a timer, while the
+//!   helper's socket is away).
 
 pub mod layer;
 pub mod pap;

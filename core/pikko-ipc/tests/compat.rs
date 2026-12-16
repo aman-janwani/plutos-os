@@ -272,7 +272,6 @@ fn where_is_spelled_where_on_the_wire() {
 
 #[test]
 fn status_round_trips() {
-    assert_eq!(PROTOCOL_VERSION, 4);
     let s = Response::Status(StatusInfo {
         protocol: PROTOCOL_VERSION,
         version: "0.4.0".into(),
@@ -767,11 +766,10 @@ fn features_list_left_out_when_empty() {
 }
 
 /// The version is bumped when the protocol gains something a client may want
-/// to detect (4: phone control's snapshot, events and `by`). A stray bump
-/// shows up here.
+/// to detect (5: `pap_dump`). A stray bump shows up here.
 #[test]
 fn protocol_version_is_the_one_this_branch_set() {
-    assert_eq!(PROTOCOL_VERSION, 4);
+    assert_eq!(PROTOCOL_VERSION, 5);
 }
 
 // ------------------------------------------------------------ protocol 3
@@ -799,7 +797,6 @@ fn old_client_lines_still_parse_with_v3_types() {
             allow_while_shared: false
         }
     );
-    assert_eq!(PROTOCOL_VERSION, 4);
     // Optional fields at their defaults are left out of the JSON.
     assert_eq!(json(&Request::Look { window: None }), r#"{"type":"look"}"#);
     assert_eq!(
@@ -1164,10 +1161,6 @@ fn every_old_line_is_still_byte_identical_with_agent_mode_in_the_protocol() {
     assert_eq!(json(&Request::JobList), r#"{"type":"job_list"}"#);
     assert_eq!(json(&JobEventKind::Brief), "\"brief\"");
     assert_eq!(json(&JobEventKind::Result), "\"result\"");
-    assert_eq!(
-        PROTOCOL_VERSION, 4,
-        "agent mode is a feature, not a new protocol version of its own"
-    );
 }
 
 // ------------------------------------------------------------ protocol 4
@@ -1302,4 +1295,70 @@ fn stop_all_round_trips_and_an_old_agentd_rejects_it() {
     );
     assert_eq!(serde_json::from_str::<Response>(&text).unwrap(), r);
     assert!(serde_json::from_str::<v030::Response>(&text).is_err());
+}
+
+// ------------------------------------------------------------ protocol 5
+
+#[test]
+fn protocol_is_5_and_old_lines_are_byte_identical() {
+    assert_eq!(PROTOCOL_VERSION, 5);
+    // Every request and reply from before protocol 5 serialises as it did.
+    for (value, line) in [
+        (json(&Request::Status), r#"{"type":"status"}"#),
+        (json(&Request::Look { window: None }), r#"{"type":"look"}"#),
+        (
+            json(&Request::Look {
+                window: Some("Notes".into()),
+            }),
+            r#"{"type":"look","window":"Notes"}"#,
+        ),
+        (json(&Request::Snapshot), r#"{"type":"snapshot"}"#),
+        (json(&Request::Stop), r#"{"type":"stop"}"#),
+        (json(&Request::JobList), r#"{"type":"job_list"}"#),
+        (
+            json(&Response::Snapshot {
+                width: 2,
+                height: 1,
+                jpeg_base64: "AA==".into(),
+            }),
+            r#"{"type":"snapshot","data":{"width":2,"height":1,"jpeg_base64":"AA=="}}"#,
+        ),
+        (
+            json(&Response::Refused {
+                message: "no".into(),
+                place: None,
+            }),
+            r#"{"type":"refused","data":{"message":"no"}}"#,
+        ),
+    ] {
+        assert_eq!(value, line);
+    }
+}
+
+#[test]
+fn pap_dump_round_trips() {
+    let all = Request::PapDump { window: None };
+    assert_eq!(json(&all), r#"{"type":"pap_dump"}"#);
+    let one = Request::PapDump {
+        window: Some("Notes".into()),
+    };
+    assert_eq!(json(&one), r#"{"type":"pap_dump","window":"Notes"}"#);
+    for r in [all, one] {
+        assert_eq!(serde_json::from_str::<Request>(&json(&r)).unwrap(), r);
+    }
+    let resp = Response::PapDump {
+        json: "{\"nodes\":[]}".into(),
+    };
+    assert_eq!(
+        json(&resp),
+        r#"{"type":"pap_dump","data":{"json":"{\"nodes\":[]}"}}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<Response>(&json(&resp)).unwrap(),
+        resp
+    );
+    // An older agentd doesn't know the request.
+    assert!(
+        serde_json::from_str::<v030::Request>(&json(&Request::PapDump { window: None })).is_err()
+    );
 }

@@ -6,10 +6,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
+use super::pap::{Turn, turns_text};
 use super::session::{Budget, StepHold, VisionModel};
 use crate::guard::wrap_untrusted;
 use crate::model::{
-    ChatClient, ModelError, Msg, OpenAiCompatClient, Reply, SpendTracker, estimate_step_cost,
+    ChatClient, ModelError, Msg, OpenAiCompatClient, Reply, SpendTracker, Usage, estimate_step_cost,
 };
 use crate::tool::wire_name;
 
@@ -119,10 +120,15 @@ pub fn computer_tool_schemas() -> Vec<Value> {
 const NAMED_ACTION_NOTE: &str =
     "Prefer a named action on a node over a click; click a point only on a canvas.";
 
-/// The text loop's instructions (Task 5 builds that loop): today's, plus
+/// How the text loop's screen reads (Task 5).
+const OUTLINE_NOTE: &str = "Here the screen comes as an outline of named nodes, each with a ref such as [save] or [#45], \
+then only the lines that changed after each step; a screenshot comes too only when the outline can't show enough. \
+Use a node's ref where an element id is asked for. Call computer__screen__look to get a screenshot with your next turn.";
+
+/// The text loop's instructions: today's, plus how the outline reads and
 /// the named-action sentence. The screenshot loop's are unchanged.
 pub fn text_loop_system_prompt() -> String {
-    format!("{} {NAMED_ACTION_NOTE}", system_prompt())
+    format!("{} {OUTLINE_NOTE} {NAMED_ACTION_NOTE}", system_prompt())
 }
 
 /// The named actions on the PAP tree (Task 17): offered in the text loop
@@ -176,6 +182,21 @@ impl OpenAiVisionModel {
     }
 }
 
+impl OpenAiVisionModel {
+    /// The first tool call of a reply, counting the rest as ignored.
+    fn first_call(&self, reply: Reply) -> Result<(String, Value), ModelError> {
+        match reply {
+            Reply::ToolCalls(calls) => {
+                self.ignored
+                    .store(calls.len().saturating_sub(1), Ordering::Relaxed);
+                let call = calls.into_iter().next().ok_or(ModelError::BadReply)?;
+                Ok((wire_name(&call.tool), call.args))
+            }
+            Reply::Text(_) => Err(ModelError::BadReply),
+        }
+    }
+}
+
 #[async_trait]
 impl VisionModel for OpenAiVisionModel {
     async fn next_action(
@@ -185,36 +206,56 @@ impl VisionModel for OpenAiVisionModel {
         outline: &str,
         history: &[String],
     ) -> Result<(String, Value), ModelError> {
-        let steps = if history.is_empty() {
-            "(none yet)".to_string()
-        } else {
-            // Step texts hold on-screen element names, so they are data too.
-            let list = history
-                .iter()
-                .enumerate()
-                .map(|(i, h)| format!("{}. {h}", i + 1))
-                .collect::<Vec<_>>()
-                .join("\n");
-            wrap_untrusted("step history", &list)
-        };
-        let text = format!(
-            "Goal: {goal}\n\nSteps so far:\n{steps}\n\nElements on screen:\n{}\n\nChoose the next action.",
-            wrap_untrusted("screen outline", outline)
-        );
+        let text = screenshot_turn_text(goal, outline, history);
         self.ignored.store(0, Ordering::Relaxed);
         let msgs = [
             Msg::system(&system_prompt()),
             Msg::user_with_image(&text, screenshot_png),
         ];
-        match self.client.chat(&msgs, &computer_tool_schemas()).await? {
-            Reply::ToolCalls(calls) => {
-                self.ignored
-                    .store(calls.len().saturating_sub(1), Ordering::Relaxed);
-                let call = calls.into_iter().next().ok_or(ModelError::BadReply)?;
-                Ok((wire_name(&call.tool), call.args))
-            }
-            Reply::Text(_) => Err(ModelError::BadReply),
-        }
+        let reply = self.client.chat(&msgs, &computer_tool_schemas()).await?;
+        self.first_call(reply)
+    }
+
+    async fn next_action_turns(
+        &self,
+        goal: &str,
+        turns: &[Turn],
+        picture: Option<&[u8]>,
+    ) -> Result<(String, Value), ModelError> {
+        let text = turns_text(goal, turns);
+        self.ignored.store(0, Ordering::Relaxed);
+        let user = match picture {
+            Some(png) => Msg::user_with_image(&text, png),
+            None => Msg::user(&text),
+        };
+        let msgs = [Msg::system(&text_loop_system_prompt()), user];
+        let reply = self.client.chat(&msgs, &text_loop_tool_schemas()).await?;
+        self.first_call(reply)
+    }
+
+    fn last_usage(&self) -> Option<Usage> {
+        self.client.last_usage()
+    }
+
+    /// The path's own prompt and tools, the goal, an empty outline, no
+    /// picture and no history. Whatever it answers is dropped.
+    async fn calibrate(&self, goal: &str, text_loop: bool) -> Result<Option<Usage>, ModelError> {
+        let (system, text, tools) = if text_loop {
+            (
+                text_loop_system_prompt(),
+                turns_text(goal, &[Turn::Outline(String::new())]),
+                text_loop_tool_schemas(),
+            )
+        } else {
+            (
+                system_prompt(),
+                screenshot_turn_text(goal, "", &[]),
+                computer_tool_schemas(),
+            )
+        };
+        let msgs = [Msg::system(&system), Msg::user(&text)];
+        self.client.chat(&msgs, &tools).await?;
+        Ok(self.client.last_usage())
     }
 
     async fn describe(&self, screenshot_png: &[u8], outline: &str) -> Result<String, ModelError> {
@@ -237,6 +278,26 @@ impl VisionModel for OpenAiVisionModel {
     fn ignored_extra_actions(&self) -> usize {
         self.ignored.swap(0, Ordering::Relaxed)
     }
+}
+
+/// What the screenshot loop's model reads besides the picture.
+fn screenshot_turn_text(goal: &str, outline: &str, history: &[String]) -> String {
+    let steps = if history.is_empty() {
+        "(none yet)".to_string()
+    } else {
+        // Step texts hold on-screen element names, so they are data too.
+        let list = history
+            .iter()
+            .enumerate()
+            .map(|(i, h)| format!("{}. {h}", i + 1))
+            .collect::<Vec<_>>()
+            .join("\n");
+        wrap_untrusted("step history", &list)
+    };
+    format!(
+        "Goal: {goal}\n\nSteps so far:\n{steps}\n\nElements on screen:\n{}\n\nChoose the next action.",
+        wrap_untrusted("screen outline", outline)
+    )
 }
 
 const DESCRIBE_PROMPT: &str = "You describe what is on the user's screen, in plain friendly words. You only describe; you never act. \

@@ -1,0 +1,7 @@
+[
+  {"tool": "computer__pointer__click", "args": {"element_name": "Item 0"}},
+  {"tool": "computer__pointer__scroll", "args": {"direction": "down", "amount": 3}, "repeat": 30, "until": "Item 150"},
+  {"tool": "computer__pointer__scroll", "args": {"direction": "down", "amount": 3}, "repeat": 2},
+  {"tool": "computer__pointer__click", "args": {"element_name": "Item 150"}},
+  {"tool": "computer__session__done", "args": {"summary": "Selected Item 150."}}
+]

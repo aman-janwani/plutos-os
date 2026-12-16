@@ -4,11 +4,17 @@
 
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use futures_util::{SinkExt, StreamExt};
+use p256::ecdsa::signature::Signer;
+use p256::ecdsa::{Signature, SigningKey};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+use uuid::Uuid;
 
 use crate::frame::{self, Frame, Joined, Reassembler};
 use crate::noise::{self, Channel, KeyPair};
@@ -83,7 +89,32 @@ impl Qr {
     }
 }
 
+/// The phone's pretend hardware approval key. Made from the phone's link key,
+/// so a test that connects again with the same `KeyPair` signs with the same key.
+pub fn approval_signing_key(keys: &KeyPair) -> SigningKey {
+    let mut b = [0u8; 32];
+    for (d, s) in b.iter_mut().zip(keys.private.iter()) {
+        *d = *s;
+    }
+    b[0] &= 0x7f; // always below the curve's order
+    b[31] |= 1; // never zero
+    SigningKey::from_slice(&b).expect("a scalar below the order")
+}
+
+/// The approval key as pairing sends it: base64 of the 65-byte point.
+pub fn approval_key_b64(keys: &KeyPair) -> String {
+    STANDARD.encode(
+        approval_signing_key(keys)
+            .verifying_key()
+            .to_encoded_point(false)
+            .as_bytes(),
+    )
+}
+
 pub struct FakePhone {
+    signer: SigningKey,
+    /// The phone's own room (hex), once it is known. Signed into every answer.
+    room: String,
     ws: Ws,
     chan: Channel,
     n_out: u64,
@@ -137,6 +168,26 @@ impl FakePhone {
         name: &str,
         keys: &KeyPair,
     ) -> Result<(FakePhone, String), PhoneError> {
+        let payload =
+            |k: &KeyPair| json!({"v": 2, "name": name, "approval_key": approval_key_b64(k)});
+        Self::pair_with_payload(qr, secret, keys, payload).await
+    }
+
+    /// Pairing with a chosen message 3 payload (an old phone, or one with a bad key).
+    pub async fn pair_begin_with_payload(
+        qr: &Qr,
+        keys: &KeyPair,
+        payload: Value,
+    ) -> Result<(FakePhone, String), PhoneError> {
+        Self::pair_with_payload(qr, &qr.secret, keys, |_| payload.clone()).await
+    }
+
+    async fn pair_with_payload(
+        qr: &Qr,
+        secret: &[u8; 32],
+        keys: &KeyPair,
+        payload: impl Fn(&KeyPair) -> Value,
+    ) -> Result<(FakePhone, String), PhoneError> {
         let mut ws = join(&qr.relay, &qr.room).await?;
         let mut hs = noise::pair_initiator(&keys.private, secret, &qr.room).map_err(err)?;
         let m1 = noise::write(&mut hs, &[]).map_err(err)?;
@@ -154,11 +205,7 @@ impl FakePhone {
         if hs.get_remote_static() != Some(&qr.computer_key[..]) {
             return Err(err("this is not the computer in the QR"));
         }
-        let m3 = noise::write(
-            &mut hs,
-            json!({"v": 1, "name": name}).to_string().as_bytes(),
-        )
-        .map_err(err)?;
+        let m3 = noise::write(&mut hs, payload(keys).to_string().as_bytes()).map_err(err)?;
         ws.send(Message::Binary(
             frame::handshake_frame(frame::KIND_PAIR, 3, &m3).into(),
         ))
@@ -166,11 +213,13 @@ impl FakePhone {
         .map_err(err)?;
         let code = noise::compare_code(hs.get_handshake_hash());
         let chan = Channel::new(hs.into_transport_mode().map_err(err)?);
-        Ok((Self::new(ws, chan), code))
+        Ok((Self::new(ws, chan, keys, String::new()), code))
     }
 
-    fn new(ws: Ws, chan: Channel) -> Self {
+    fn new(ws: Ws, chan: Channel, keys: &KeyPair, room: String) -> Self {
         FakePhone {
+            signer: approval_signing_key(keys),
+            room,
             ws,
             chan,
             n_out: 0,
@@ -203,6 +252,8 @@ impl FakePhone {
         Ok(Self::new(
             ws,
             Channel::new(hs.into_transport_mode().map_err(err)?),
+            keys,
+            crate::store::hex(room),
         ))
     }
 
@@ -272,6 +323,29 @@ impl FakePhone {
             }
             events.push(m);
         }
+    }
+
+    /// The signature this phone's approval key makes over an answer.
+    pub fn sign_answer(&self, room: &str, id: &str, yes: bool) -> String {
+        let msg = match Uuid::parse_str(id) {
+            Ok(u) => crate::approval::message(room, u, yes),
+            Err(_) => format!("not-a-question:{id}"),
+        };
+        let sig: Signature = self.signer.sign(msg.as_bytes());
+        STANDARD.encode(sig.to_der().as_bytes())
+    }
+
+    /// Approves or declines question `qid` as request `id`, signed.
+    pub async fn answer(
+        &mut self,
+        id: u64,
+        qid: &str,
+        yes: bool,
+    ) -> Result<(Value, Vec<Value>), PhoneError> {
+        let sig = self.sign_answer(&self.room.clone(), qid, yes);
+        let kind = if yes { "approve" } else { "decline" };
+        self.request(id, json!({"type": kind, "id": qid, "sig": sig}))
+            .await
     }
 
     /// Reads messages until one satisfies `want`.

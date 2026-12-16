@@ -10,7 +10,7 @@ use snow::{Builder, HandshakeState};
 pub const PAIR_PARAMS: &str = "Noise_XXpsk3_25519_ChaChaPoly_BLAKE2s";
 pub const IK_PARAMS: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
 /// The link protocol's number, carried in the handshake payloads.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 /// Longest Noise message.
 pub const NOISE_MAX: usize = 65_535;
 

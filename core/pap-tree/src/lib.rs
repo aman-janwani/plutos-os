@@ -29,7 +29,7 @@ pub use outline::{
     Change, DEFAULT_MAX_CHILDREN, DEFAULT_MAX_LINES, Refs, Shape, compact_outline, is_element_id,
     outline_diff, outline_line,
 };
-pub use risk::plutos_risk;
+pub use risk::{plutos_risk, risk_name, wire_text};
 pub use roles::role_name;
 
 /// A mirror (or a pending snapshot) holds at most this many nodes. A frame

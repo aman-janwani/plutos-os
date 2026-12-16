@@ -171,22 +171,13 @@ async fn a_task_a_question_and_one_answer() {
     assert!(seen_by_agentd.iter().any(|r| matches!(r,
         Request::OnBehalf { from, request } if from == "Pixel 8" && matches!(**request, Request::Ask { .. }))));
     // Approve once.
-    let (done, ev) = p
-        .request(3, json!({"type": "approve", "id": qid}))
-        .await
-        .unwrap();
+    let (done, ev) = p.answer(3, &qid, true).await.unwrap();
     assert_eq!(done["res"]["type"], "done");
     seen.extend(ev);
     // A second answer is refused, from the same phone or any other.
-    let (again, _) = p
-        .request(4, json!({"type": "approve", "id": qid}))
-        .await
-        .unwrap();
+    let (again, _) = p.answer(4, &qid, true).await.unwrap();
     assert_eq!(again["refused"], "That question was already answered.");
-    let (other, _) = p
-        .request(5, json!({"type": "decline", "id": qid}))
-        .await
-        .unwrap();
+    let (other, _) = p.answer(5, &qid, false).await.unwrap();
     assert!(other["refused"].is_string());
     let approves = rig
         .agentd
@@ -204,16 +195,10 @@ async fn a_question_nobody_showed_this_phone_cannot_be_answered() {
     // Raised on the computer; this phone never subscribed, so it was never shown.
     let id = rig.agentd.raise("Delete things?", &["a"]);
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let (r, _) = p
-        .request(1, json!({"type": "approve", "id": id}))
-        .await
-        .unwrap();
+    let (r, _) = p.answer(1, &id.to_string(), true).await.unwrap();
     assert_eq!(r["refused"], "That question isn't one I showed this phone.");
     // An id that never existed.
-    let (r, _) = p
-        .request(2, json!({"type": "approve", "id": uuid_like()}))
-        .await
-        .unwrap();
+    let (r, _) = p.answer(2, &uuid_like(), true).await.unwrap();
     assert!(r["refused"].is_string());
     assert!(
         rig.agentd
@@ -244,10 +229,7 @@ async fn a_question_expires_after_its_time() {
         .await
         .unwrap();
     assert_eq!(closed["ev"]["data"]["id"], qid.as_str());
-    let (late, _) = p
-        .request(3, json!({"type": "approve", "id": qid}))
-        .await
-        .unwrap();
+    let (late, _) = p.answer(3, &qid, true).await.unwrap();
     assert_eq!(
         late["refused"],
         "That question ran out of time. Ask again if you still want it."
@@ -495,4 +477,141 @@ async fn a_removed_phone_is_not_connected() {
     let id = rig.link.phones()[0].id.clone();
     assert!(rig.link.remove(&id));
     until("not connected", || rig.link.connected_names().is_empty()).await;
+}
+
+fn approves(rig: &Rig) -> usize {
+    rig.agentd
+        .inner_seen()
+        .iter()
+        .filter(|r| matches!(r, Request::Approve { .. } | Request::Decline { .. }))
+        .count()
+}
+
+/// Subscribes and raises a question the phone is shown; returns its id.
+async fn shown_question(p: &mut FakePhone) -> String {
+    p.request(1, json!({"type": "subscribe"})).await.unwrap();
+    let (ask, _) = p
+        .request(2, json!({"type": "ask", "text": "free up space"}))
+        .await
+        .unwrap();
+    ask["res"]["data"]["id"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn a_phone_on_protocol_1_is_told_to_update_and_nothing_is_stored() {
+    let rig = rig().await;
+    let info = rig.link.pair_start().await.unwrap();
+    let qr = Qr::parse(&info.fragment).unwrap();
+    let keys = noise::generate().unwrap();
+    let (mut phone, _code) =
+        FakePhone::pair_begin_with_payload(&qr, &keys, json!({"v": 1, "name": "Old phone"}))
+            .await
+            .unwrap();
+    let r = phone.recv(T).await.unwrap();
+    assert_eq!(r["refused"], "Update the Plutos app");
+    assert!(rig.link.phones().is_empty());
+    assert!(!matches!(
+        rig.link.pair_status(),
+        PairStatus::Request { .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_phone_with_a_missing_or_bad_approval_key_is_refused() {
+    for payload in [
+        json!({"v": 2, "name": "No key"}),
+        json!({"v": 2, "name": "Junk", "approval_key": "not base64!"}),
+        json!({"v": 2, "name": "Short", "approval_key": "AAAA"}),
+        json!({"v": 2, "name": "Off curve", "approval_key": base64_of(&[4u8; 65])}),
+        json!({"v": 2, "name": "Number", "approval_key": 7}),
+    ] {
+        let rig = rig().await;
+        let info = rig.link.pair_start().await.unwrap();
+        let qr = Qr::parse(&info.fragment).unwrap();
+        let keys = noise::generate().unwrap();
+        let (mut phone, _) = FakePhone::pair_begin_with_payload(&qr, &keys, payload.clone())
+            .await
+            .unwrap();
+        let r = phone.recv(T).await.unwrap();
+        assert_eq!(r["refused"], "Update the Plutos app", "{payload}");
+        assert!(rig.link.phones().is_empty());
+    }
+}
+
+fn base64_of(b: &[u8]) -> String {
+    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b)
+}
+
+#[tokio::test]
+async fn a_signed_answer_reaches_agentd_as_an_approval() {
+    let rig = rig().await;
+    let (mut p, _k, _paired) = paired_phone(&rig).await;
+    let qid = shown_question(&mut p).await;
+    let (done, _) = p.answer(3, &qid, true).await.unwrap();
+    assert_eq!(done["res"]["type"], "done", "{done}");
+    let seen = rig.agentd.inner_seen();
+    assert!(
+        seen.iter()
+            .any(|r| matches!(r, Request::Approve { id } if id.to_string() == qid))
+    );
+}
+
+#[tokio::test]
+async fn an_answer_with_the_wrong_signature_or_none_reaches_nothing() {
+    let rig = rig().await;
+    let (mut p, _k, paired) = paired_phone(&rig).await;
+    let qid = shown_question(&mut p).await;
+    let room = paired["paired"]["room"].as_str().unwrap().to_string();
+    let bad = "That answer couldn't be checked. Try again.";
+    // A signature made for another question.
+    let other = p.sign_answer(&room, &uuid_like(), true);
+    let (r, _) = p
+        .request(3, json!({"type": "approve", "id": qid, "sig": other}))
+        .await
+        .unwrap();
+    assert_eq!(r["refused"], bad);
+    // A signature for the opposite answer.
+    let flipped = p.sign_answer(&room, &qid, false);
+    let (r, _) = p
+        .request(4, json!({"type": "approve", "id": qid, "sig": flipped}))
+        .await
+        .unwrap();
+    assert_eq!(r["refused"], bad);
+    // A signature for another room.
+    let elsewhere = p.sign_answer(&"00".repeat(16), &qid, true);
+    let (r, _) = p
+        .request(5, json!({"type": "approve", "id": qid, "sig": elsewhere}))
+        .await
+        .unwrap();
+    assert_eq!(r["refused"], bad);
+    // No signature, and garbage.
+    let (r, _) = p
+        .request(6, json!({"type": "approve", "id": qid}))
+        .await
+        .unwrap();
+    assert_eq!(r["refused"], bad);
+    let (r, _) = p
+        .request(7, json!({"type": "approve", "id": qid, "sig": "////"}))
+        .await
+        .unwrap();
+    assert_eq!(r["refused"], bad);
+    assert_eq!(approves(&rig), 0, "agentd received nothing");
+    // The question is still open: a bad try did not close it.
+    let (ok, _) = p.answer(8, &qid, true).await.unwrap();
+    assert_eq!(ok["res"]["type"], "done", "{ok}");
+}
+
+#[tokio::test]
+async fn the_same_signed_answer_sent_twice_reaches_agentd_once() {
+    let rig = rig().await;
+    let (mut p, _k, paired) = paired_phone(&rig).await;
+    let qid = shown_question(&mut p).await;
+    let room = paired["paired"]["room"].as_str().unwrap().to_string();
+    let sig = p.sign_answer(&room, &qid, true);
+    let req = json!({"type": "approve", "id": qid, "sig": sig});
+    let (first, _) = p.request(3, req.clone()).await.unwrap();
+    assert_eq!(first["res"]["type"], "done", "{first}");
+    let (second, _) = p.request(4, req).await.unwrap();
+    assert_eq!(second["refused"], "That question was already answered.");
+    assert_eq!(approves(&rig), 1);
 }

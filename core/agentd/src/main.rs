@@ -209,6 +209,9 @@ fn with_computer(service: Service, args: &Args, config_file: &Path) -> std::io::
         Arc::new(SystemClock),
         idle,
     );
+    // Each session reads `[pap]` again at its start (the text loop, settle,
+    // the outline caps); the tiers come from the executor (`with_computer`).
+    computer.set_pap_config(config_file.to_path_buf());
     Ok(service.with_computer(computer))
 }
 
@@ -322,7 +325,11 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
             chooser
         };
         let chooser = chooser.with_config_file(base.join("config.toml"));
-        let executor = Executor::new(Policy::defaults(), registry, Box::new(undo));
+        let app_undo = Arc::new(pikko_agent::undo::AppUndoSlot::default());
+        let undo =
+            pikko_agent::undo::RoutedUndo::staging(Box::new(undo)).with_app_undo(app_undo.clone());
+        let executor =
+            Executor::new(Policy::defaults(), registry, Box::new(undo)).with_app_undo(app_undo);
         executor.load_history(load_file_snapshots(&staging_for_history));
         // The pretend lock screen: locked while this file exists.
         let lock = Arc::new(FileLock::new(base.join("fake-locked")));
@@ -416,12 +423,14 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
             .map(pikko_agent::tools::storage::cleanup_roots)
             .unwrap_or_default()
     });
+    let app_undo = Arc::new(pikko_agent::undo::AppUndoSlot::default());
     let undo = detect_undo_store(
         staging.clone(),
         roots,
         Some(made.clone()),
         Some(app_sources),
         journal.clone(),
+        app_undo.clone(),
     );
     // The saved choices win. Before any are saved, the environment's cap and
     // model (or the usual ones) are what the daemon starts with.
@@ -456,7 +465,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
     }
     let device_only_path = data.join("device_only");
     chooser.set_device_only(args.device_only || load_device_only(&device_only_path));
-    let executor = Executor::new(policy, registry, undo);
+    let executor = Executor::new(policy, registry, undo).with_app_undo(app_undo);
     executor.load_history(load_file_snapshots(&staging));
     let service = Service {
         policy_path: Some(policy_path),

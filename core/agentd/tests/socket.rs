@@ -241,7 +241,7 @@ fn status_over_the_socket() {
     c.send(r#"{"type":"status"}"#);
     let s = c.line();
     assert_eq!(s["type"], "status", "{s}");
-    assert_eq!(s["data"]["protocol"], 4);
+    assert_eq!(s["data"]["protocol"], 5);
     assert_eq!(s["data"]["version"], env!("CARGO_PKG_VERSION"));
     // The same connection keeps answering requests.
     c.send(r#"{"type":"history"}"#);
@@ -258,7 +258,7 @@ fn subscriber_gets_status_first() {
     sub.send(r#"{"type":"subscribe"}"#);
     let first = sub.line();
     assert_eq!(first["type"], "status", "{first}");
-    assert_eq!(first["data"]["protocol"], 4);
+    assert_eq!(first["data"]["protocol"], 5);
     assert_eq!(first["data"]["cloud_configured"], false);
     // The pretend system never uses the cloud.
     assert_eq!(first["data"]["device_only"], true);

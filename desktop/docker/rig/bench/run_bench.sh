@@ -1,0 +1,424 @@
+#!/usr/bin/env bash
+# The PAP benchmark (Task 7): every task in tasks.json, on each path, each run
+# its own `pikko do` session, with the input helper sampled at 10 Hz; then
+# report.py prints the table.
+#
+#   run_bench.sh [--runs 5] [--paths screenshot,pap] [--model cloud|script]
+#                [--tasks id,id] [--stage N] [--out DIR] [--idle-s 60]
+#
+#   --model script  (the default) the rig and agentd's scripted pretend model
+#                   (cc-tests/scripts/bench-<task>-<path>.json): no tokens, no
+#                   money; the protocol side's numbers. Inside the rig only:
+#                     desktop/docker/rig-run.sh desktop/docker/rig/bench/run_bench.sh
+#                   after the cc tests' builds (README.md).
+#   --model cloud   the running Plutos session and whatever model its agentd
+#                   already uses. It spends real money: never in CI or the rig,
+#                   and only with the founder's yes. This script never reads,
+#                   prints or logs a key.
+#   --paths         screenshot (today's loop), pap (the text-first loop), or both
+#   --tasks         only these task ids (default: every task up to --stage)
+#   --stage N       run the tasks of stages 1 to N, and print stage N's rows
+#   --out DIR       where everything goes (default bench/out/<time>-<model>)
+#   --idle-s S      seconds of the idle sample after each path (0: none)
+#
+# Each run sets agentd's `[pap]` (text_loop for the path, interim, bench_log,
+# bench_task, bench_run) and keeps its other `[pap]` keys. The cloud run
+# puts the person's config back when it ends; `[pap] interim` is read when
+# agentd starts, so restart it once before a cloud run.
+# shellcheck disable=SC2016
+# shellcheck source-path=SCRIPTDIR
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(cd "$HERE/../../../.." && pwd)"
+cd "$REPO"
+
+usage() {
+  sed -n '2,/^set -euo pipefail$/p' "$0" | sed '$d' | grep -v '^# shellcheck' | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+
+runs=5 paths=screenshot,pap model=script tasks="" stage=1 out="" idle_s=60
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --runs) runs="${2:-}"; shift 2 ;;
+    --paths) paths="${2:-}"; shift 2 ;;
+    --model) model="${2:-}"; shift 2 ;;
+    --tasks) tasks="${2:-}"; shift 2 ;;
+    --stage) stage="${2:-}"; shift 2 ;;
+    --out) out="${2:-}"; shift 2 ;;
+    --idle-s) idle_s="${2:-}"; shift 2 ;;
+    -h | --help) usage ;;
+    *) echo "run_bench: unknown option $1" >&2; usage ;;
+  esac
+done
+num() { [[ "$1" =~ ^[0-9]+$ ]]; }
+num "$runs" && [ "$runs" -ge 1 ] || { echo "run_bench: --runs takes a number from 1" >&2; exit 2; }
+num "$stage" && [ "$stage" -ge 1 ] || { echo "run_bench: --stage takes a stage number" >&2; exit 2; }
+num "$idle_s" || { echo "run_bench: --idle-s takes seconds" >&2; exit 2; }
+IFS=, read -r -a PATHS <<<"$paths"
+[ "${#PATHS[@]}" -gt 0 ] || { echo "run_bench: --paths is empty" >&2; exit 2; }
+for p in "${PATHS[@]}"; do
+  case "$p" in screenshot | pap) ;; *) echo "run_bench: no path called $p (screenshot, pap)" >&2; exit 2 ;; esac
+done
+
+in_container() { [ -e /.dockerenv ] || [ -e /run/.containerenv ]; }
+case "$model" in
+  script) ;;
+  cloud)
+    # Real tokens cost real money: never on CI, never in the rig.
+    if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ] || in_container; then
+      echo "run_bench: --model cloud never runs in CI or in a container; it spends real money. Use --model script here." >&2
+      exit 2
+    fi
+    ;;
+  *) echo "run_bench: --model is cloud or script" >&2; exit 2 ;;
+esac
+
+# The tasks to run, as id<TAB>page<TAB>goal lines (and the JSON of each).
+TASKS_JSON="$HERE/tasks.json"
+task_lines() {
+  python3 - "$TASKS_JSON" "$tasks" "$stage" <<'PY'
+import json, sys
+spec, wanted, stage = sys.argv[1], sys.argv[2], int(sys.argv[3])
+tasks = json.load(open(spec))["tasks"]
+ids = [t["id"] for t in tasks]
+if wanted:
+    pick = [w for w in wanted.split(",") if w]
+    unknown = [w for w in pick if w not in ids]
+    if unknown:
+        sys.exit(f"run_bench: no task called {', '.join(unknown)} (there are: {', '.join(ids)})")
+    tasks = [t for t in tasks if t["id"] in pick]
+else:
+    tasks = [t for t in tasks if t.get("stage", 1) <= stage]
+for t in tasks:
+    for k in ("id", "page", "goal"):
+        if "\t" in t[k] or "\n" in t[k]:
+            sys.exit(f"run_bench: task {t['id']}: {k} has a tab or a line break")
+    print(f"{t['id']}\t{t['page']}\t{t['goal']}")
+PY
+}
+TASK_LINES="$(task_lines)"
+[ -n "$TASK_LINES" ] || { echo "run_bench: no tasks to run" >&2; exit 2; }
+
+if [ -z "$out" ]; then
+  out="$HERE/out/$(date -u +%Y%m%d-%H%M%S)-$model"
+fi
+mkdir -p "$out"
+OUT="$(cd "$out" && pwd)"
+if [ -s "$OUT/steps.jsonl" ] || [ -s "$OUT/runs.jsonl" ]; then
+  echo "run_bench: $OUT already holds a bench; give another --out" >&2
+  exit 2
+fi
+mkdir -p "$OUT/helper"
+chmod 700 "$OUT"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/pap-bench.XXXXXX")"
+RUN_TIMEOUT="${PAP_BENCH_RUN_TIMEOUT:-240}"
+END_PHASES="Done HandedOver GaveUp Stopped LimitReached"
+SCRIPTS="$REPO/desktop/docker/cc-tests/scripts"
+PRACTICE="$REPO/desktop/docker/rig/practice/practice_app.py"
+
+# shellcheck source=../../cc-tests/lib.sh
+. "$REPO/desktop/docker/cc-tests/lib.sh"
+
+PAGE_PID="" SAMPLER_PID="" AGENTD_PID="" CONFIG="" CONFIG_BACKUP=""
+CC_WATCH_PID=""
+stop_pid() { [ -z "$1" ] || { kill "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true; }; }
+cleanup() {
+  stop_pid "$SAMPLER_PID"
+  stop_pid "$CC_WATCH_PID"
+  stop_pid "$PAGE_PID"
+  if [ "$model" = script ]; then
+    stop_pid "$AGENTD_PID"
+    rig_down 2>/dev/null || true
+  elif [ -n "$CONFIG_BACKUP" ]; then
+    # The person's own config, as it was.
+    if [ -s "$CONFIG_BACKUP" ] || [ -e "$CONFIG_BACKUP.had" ]; then
+      cp "$CONFIG_BACKUP" "$CONFIG"
+    else
+      rm -f "$CONFIG"
+    fi
+  fi
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
+# Ctrl-C or a kill still puts the person's config back (EXIT runs cleanup).
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# ---------------------------------------------------------------- setup
+
+if [ "$model" = script ]; then
+  : "${RIG_LABWC:=/src/os/pikko-labwc/out/test/usr/bin/labwc}"
+  export RIG_LABWC RIG_TRUSTED=1
+  [ -x "$RIG_LABWC" ] || {
+    echo "run_bench: no test-hook labwc at $RIG_LABWC: run inside the rig after os/pikko-labwc/build-run.sh --test-hooks" >&2
+    exit 1
+  }
+  # shellcheck source=../rig.sh
+  . "$REPO/desktop/docker/rig/rig.sh"
+  # shellcheck source=../../session-tests/shell.sh
+  . "$REPO/desktop/docker/session-tests/shell.sh"
+  shell_build
+  cargo build --quiet --manifest-path core/Cargo.toml -p pikko-input-helper -p pikko-cli
+  cargo build --quiet --manifest-path core/Cargo.toml -p agentd --features test-hooks
+  PIKKO="$REPO/core/target/debug/pikko"
+  AGENTD_BIN="$REPO/core/target/debug/agentd"
+  export GTK_A11Y=atspi
+  rig_up --trusted --outputs 1
+  export XDG_SESSION_TYPE=wayland HOME="$TMP/home"
+  mkdir -p "$HOME"
+  echo '[]' >"$TMP/pw-dump.json"
+  export PIKKO_PW_DUMP="$TMP/pw-dump.json"
+  shell_start
+  # agentd --fake-system keeps its config beside its socket.
+  CONFIG="$XDG_RUNTIME_DIR/pikko/config.toml"
+  mkdir -p "$(dirname "$CONFIG")"
+  "$PIKKO" screen-access on >/dev/null
+else
+  PIKKO="${PIKKO:-$(command -v pikko || true)}"
+  [ -n "$PIKKO" ] || { echo "run_bench: no pikko on PATH (set PIKKO=/path/to/pikko)" >&2; exit 1; }
+  [ -S "${XDG_RUNTIME_DIR:-/nonexistent}/pikko/agentd.sock" ] || {
+    echo "run_bench: agentd isn't running in this session; start Plutos's assistant first" >&2
+    exit 1
+  }
+  AGENTD_PID="$(pgrep -n -x -u "$(id -u)" agentd || true)"
+  CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/pikko/config.toml"
+  mkdir -p "$(dirname "$CONFIG")"
+  CONFIG_BACKUP="$TMP/config.toml.orig"
+  if [ -e "$CONFIG" ]; then
+    cp -p "$CONFIG" "$CONFIG_BACKUP"
+    : >"$CONFIG_BACKUP.had"
+  else
+    : >"$CONFIG_BACKUP"
+  fi
+  echo "run_bench: your config.toml is saved at $CONFIG_BACKUP until the bench ends" >&2
+fi
+export PIKKO
+
+# meta.json: how this bench ran (no names, no keys).
+python3 - "$OUT/meta.json" "$model" "$runs" "$paths" "$stage" "$idle_s" "$CONFIG" "$(printf '%s\n' "$TASK_LINES" | cut -f1 | paste -sd, -)" <<'PY'
+import datetime, json, re, sys
+out, model, runs, paths, stage, idle, config, tasks = sys.argv[1:]
+cpu = mem = None
+try:
+    for line in open("/proc/cpuinfo"):
+        if line.startswith("model name"):
+            cpu = line.split(":", 1)[1].strip()
+            break
+    for line in open("/proc/meminfo"):
+        if line.startswith("MemTotal:"):
+            mem = round(int(line.split()[1]) / 1024 / 1024, 1)
+except OSError:
+    pass
+kept = []
+try:
+    inside = False
+    for line in open(config):
+        s = line.strip()
+        if s.startswith("["):
+            inside = bool(re.match(r"\[\s*pap\s*\]", s))
+        elif inside and "=" in s and not s.startswith("#"):
+            key = s.split("=", 1)[0].strip()
+            if key not in ("text_loop", "interim", "bench_log", "bench_task", "bench_run"):
+                kept.append(s)
+except OSError:
+    pass
+machine = ", ".join(x for x in (cpu, f"{mem} GB RAM" if mem else None) if x)
+json.dump({"model": model, "runs": int(runs), "paths": paths.split(","), "stage": int(stage),
+           "idle_s": int(idle), "tasks": tasks.split(","), "pap_tuning": kept,
+           "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+           "machine": machine}, open(out, "w"), indent=1)
+PY
+
+# ---------------------------------------------------------------- one run
+
+# set_pap PATH TASK RUN: agentd's [pap] for one run; its other [pap] keys stay.
+set_pap() {
+  local text_loop=false
+  [ "$1" = pap ] && text_loop=true
+  python3 - "$CONFIG" "$text_loop" "$OUT/steps.jsonl" "$2" "$3" <<'PY'
+import json, os, re, sys
+path, text_loop, log, task, run = sys.argv[1:]
+ours = ("text_loop", "interim", "bench_log", "bench_task", "bench_run")
+try:
+    lines = open(path).read().splitlines()
+except FileNotFoundError:
+    lines = []
+rest, kept, inside = [], [], False
+for line in lines:
+    s = line.strip()
+    if s.startswith("["):
+        inside = bool(re.match(r"\[\s*pap\s*\]", s))
+        if inside:
+            continue
+    if inside:
+        key = s.split("=", 1)[0].strip() if "=" in s else ""
+        if s and not s.startswith("#") and key not in ours:
+            kept.append(line)
+        continue
+    rest.append(line)
+body = "\n".join(rest).rstrip("\n")
+pap = ["[pap]", f"text_loop = {text_loop}", "interim = true", f"bench_log = {json.dumps(log)}",
+       f"bench_task = {json.dumps(task)}", f"bench_run = {int(run)}"] + kept
+text = (body + "\n\n" if body else "") + "\n".join(pap) + "\n"
+tmp = path + ".bench-tmp"
+with open(tmp, "w") as f:
+    f.write(text)
+os.replace(tmp, path)
+PY
+}
+
+phase_of() { # EVENTS: the last session phase (Done, HandedOver, ...)
+  python3 - "$1" <<'PY'
+import json, sys
+phase = ""
+try:
+    for line in open(sys.argv[1]):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get("type") == "session":
+            p = (e.get("data") or {}).get("phase") or ""
+            phase = "".join(w[:1].upper() + w[1:] for w in p.split("_"))
+except OSError:
+    pass
+print(phase)
+PY
+}
+
+wants_yes() { # TASK QUESTION: 0 when tasks.json's approve words are all in it
+  python3 - "$TASKS_JSON" "$1" "$2" <<'PY'
+import json, sys
+spec, task, question = sys.argv[1:]
+t = next(t for t in json.load(open(spec))["tasks"] if t["id"] == task)
+words = t.get("approve") or []
+sys.exit(0 if words and all(w in question for w in words) else 1)
+PY
+}
+
+record() { # TASK PATH RUN PHASE SECS QUESTIONS: judge the run, add it to runs.jsonl
+  python3 - "$TASKS_JSON" "$TMP/practice.log" "$OUT/runs.jsonl" "$END_PHASES" "$@" <<'PY'
+import fnmatch, json, sys
+spec, log, runs, ends, task, path, run, phase, secs, asked = sys.argv[1:]
+t = next(t for t in json.load(open(spec))["tasks"] if t["id"] == task)
+ok = t["success"]
+try:
+    lines = [l.rstrip("\n") for l in open(log)]
+except OSError:
+    lines = []
+seen = lambda pat: any(fnmatch.fnmatchcase(l, pat) for l in lines)
+missing = [m for m in ok.get("must", []) if not seen(m)]
+unwanted = [m for m in ok.get("must_not", []) if seen(m)]
+ended = phase in ends.split()
+end_ok = ok.get("end") is None or phase == ok["end"]
+line = {"task": task, "path": path, "run": int(run), "phase": phase or "None",
+        "success": ended and end_ok and not missing and not unwanted,
+        "missing": missing, "unwanted": unwanted, "secs": round(float(secs), 1),
+        "questions": int(asked)}
+with open(runs, "a") as f:
+    f.write(json.dumps(line) + "\n")
+print(f"run_bench: {path} {task} run {run}: {line['phase']}, "
+      f"{'success' if line['success'] else 'failed'}"
+      + (f" (missing {', '.join(missing)})" if missing else "")
+      + (f" (unwanted {', '.join(unwanted)})" if unwanted else ""), file=sys.stderr)
+PY
+}
+
+start_agentd() { # SCRIPT DUMP: a fresh scripted agentd (the script mode)
+  stop_pid "$AGENTD_PID"
+  rm -f "$XDG_RUNTIME_DIR/pikko/agentd.sock"
+  # The helper outlives a session long enough for the idle sample.
+  PIKKO_CC_IDLE_CLOSE_MS="$(((idle_s + 60) * 1000))" "$AGENTD_BIN" --fake-system --fake-cloud \
+    --fake-vision-script "$1" --fake-vision-dump "$2" \
+    --fake-vision-text "(pretend description)" >>"$OUT/agentd.log" 2>&1 &
+  AGENTD_PID=$!
+  rig_wait '[ -S "$XDG_RUNTIME_DIR/pikko/agentd.sock" ]' 15 || { echo "run_bench: agentd did not start" >&2; exit 1; }
+  rig_wait '[ "$(shell_json "s[\"indicator\"]")" != "Assistant off" ]' 20 || true
+}
+
+secs_now() { python3 -c 'import time; print(time.monotonic())'; }
+
+run_one() { # TASK PAGE GOAL PATH RUN
+  local task="$1" page="$2" goal="$3" path="$4" run="$5"
+  local events="$TMP/events.jsonl" phase="" asked=0 rc=0 t0 id question
+  : >"$TMP/practice.log"
+  set_pap "$path" "$task" "$run"
+  python3 "$PRACTICE" --page "$page" --log "$TMP/practice.log" >"$TMP/page.out" 2>&1 &
+  PAGE_PID=$!
+  local tries=300
+  until grep -q '^ready' "$TMP/page.out" 2>/dev/null; do
+    tries=$((tries - 1))
+    [ "$tries" -gt 0 ] || { cat "$TMP/page.out" >&2; echo "run_bench: the $page page did not start" >&2; exit 1; }
+    sleep 0.1
+  done
+  sleep 1 # its accessibility tree is read by then
+  if [ "$model" = script ]; then
+    # What the pretend model saw last (practice-app text only), for debugging a script.
+    start_agentd "$SCRIPTS/bench-$task-$path.json" "$OUT/dump/$path-$task-$run"
+  fi
+  cc_watch "$events"
+  t0="$(secs_now)"
+  local said
+  said="$("$PIKKO" "do" "$goal" 2>&1)" || rc=$?
+  if [ "$rc" -eq 3 ] && cc_answer_start "$said" >/dev/null; then
+    python3 "$HERE/sample_helper.py" --name pikko-input-helper ${AGENTD_PID:+--parent "$AGENTD_PID"} \
+      --out "$OUT/helper/$path-$task-$run.jsonl" --wait 20 &
+    SAMPLER_PID=$!
+    local deadline=$(($(date +%s) + RUN_TIMEOUT))
+    while :; do
+      phase="$(phase_of "$events")"
+      case " $END_PHASES " in *" $phase "*) break ;; esac
+      if [ "$(date +%s)" -ge "$deadline" ]; then
+        "$PIKKO" stop >/dev/null 2>&1 || true
+        phase=Timeout
+        break
+      fi
+      id="$("$PIKKO" pending --ids 2>/dev/null | head -n 1 || true)"
+      if [ -n "$id" ]; then
+        question="$("$PIKKO" pending 2>/dev/null || true)"
+        asked=$((asked + 1))
+        if wants_yes "$task" "$question"; then
+          "$PIKKO" approve "$id" >/dev/null 2>&1 || true
+        else
+          "$PIKKO" decline "$id" >/dev/null 2>&1 || true
+        fi
+      fi
+      sleep 1 # 1 Hz: the bench's own polling stays out of the numbers
+    done
+    stop_pid "$SAMPLER_PID"
+    SAMPLER_PID=""
+  else
+    echo "run_bench: pikko do didn't ask to start (exit $rc)" >&2
+    phase=NotStarted
+  fi
+  # The practice app's lines (labels only, never values), for each run.
+  mkdir -p "$OUT/practice"
+  cp "$TMP/practice.log" "$OUT/practice/$path-$task-$run.log"
+  record "$task" "$path" "$run" "$phase" "$(python3 -c "import time; print(time.monotonic() - $t0)")" "$asked"
+  stop_pid "$CC_WATCH_PID"
+  CC_WATCH_PID=""
+  stop_pid "$PAGE_PID"
+  PAGE_PID=""
+}
+
+idle_sample() { # PATH: the helper with no session, for --idle-s seconds
+  [ "$idle_s" -gt 0 ] || return 0
+  sleep 1
+  python3 "$HERE/sample_helper.py" --name pikko-input-helper ${AGENTD_PID:+--parent "$AGENTD_PID"} \
+    --out "$OUT/helper/idle-$1.jsonl" --seconds "$idle_s" --wait 2
+}
+
+# ---------------------------------------------------------------- the runs
+
+for path in "${PATHS[@]}"; do
+  while IFS=$'\t' read -r task page goal; do
+    for ((run = 1; run <= runs; run++)); do
+      run_one "$task" "$page" "$goal" "$path" "$run"
+    done
+  done <<<"$TASK_LINES"
+  idle_sample "$path"
+done
+
+python3 "$HERE/report.py" "$OUT" --stage "$stage" | tee "$OUT/report.md"
+echo "run_bench: everything is in $OUT" >&2

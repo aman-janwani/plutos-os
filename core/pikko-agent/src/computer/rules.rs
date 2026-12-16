@@ -271,12 +271,37 @@ fn reject(reason: &str) -> Verdict {
     }
 }
 
+/// Judges one action of today's screenshot loop: clicks and typing in a
+/// Settings window are judged as anywhere else, as before PAP.
 pub fn judge(
     action: &ComputerAction,
     target: Option<&Element>,
     focused: Option<&Element>,
     screens: &[Rect],
     never_show: &NeverShow,
+) -> Verdict {
+    judge_in(action, target, focused, screens, never_show, false)
+}
+
+/// [`judge`] for the text loop, where Settings is look-only: no click, drag
+/// or typing lands in a Settings window.
+pub fn judge_text(
+    action: &ComputerAction,
+    target: Option<&Element>,
+    focused: Option<&Element>,
+    screens: &[Rect],
+    never_show: &NeverShow,
+) -> Verdict {
+    judge_in(action, target, focused, screens, never_show, true)
+}
+
+fn judge_in(
+    action: &ComputerAction,
+    target: Option<&Element>,
+    focused: Option<&Element>,
+    screens: &[Rect],
+    never_show: &NeverShow,
+    text_loop: bool,
 ) -> Verdict {
     // Points off every screen are refused, never moved onto one.
     let points: Vec<Point> = match action {
@@ -345,8 +370,10 @@ pub fn judge(
     if involved.iter().any(|e| never_show.hides(e)) {
         return reject("I'm not allowed to use that app or window.");
     }
-    // No click, drag or typing ever lands in Plutos's Settings window.
-    if !matches!(action, ComputerAction::Scroll { .. })
+    // In the text loop no click, drag or typing lands in Plutos's Settings
+    // window.
+    if text_loop
+        && !matches!(action, ComputerAction::Scroll { .. })
         && involved.iter().any(|e| e.app_bundle == SETTINGS_APP)
     {
         return reject(SETTINGS_WORDS);
@@ -413,8 +440,9 @@ pub fn judge(
 
 // ---- named actions (Task 17) -------------------------------------------------
 
-/// Plutos's own Settings app: no click or typing ever lands in its window
-/// (a hard rule by app id); its named actions are the app's to allow.
+/// Plutos's own Settings app: in the text loop no click or typing lands in
+/// its window (a hard rule by app id); its named actions are the app's to
+/// allow. Today's screenshot loop uses it as any other window.
 pub const SETTINGS_APP: &str = "org.pikkoos.Settings";
 /// What a refusal says for a click or typing in a Settings window.
 pub const SETTINGS_WORDS: &str = "Settings is yours to change, so I didn't touch it.";
@@ -460,7 +488,7 @@ pub fn only_scrolls(verb: &str) -> bool {
 
 /// Plutos's own reading of an action's risk from its words; the helper
 /// checks with the same function just before it asks the app.
-pub use pap_tree::plutos_risk;
+pub use pap_tree::{plutos_risk, risk_name};
 
 /// The tier name for actions of risk `r` (`screen.read` … `screen.spend`).
 pub fn screen_tier(r: Risk) -> &'static str {
@@ -617,7 +645,41 @@ pub struct PapPlan {
     pub preview: String,
     /// What the log says once it is done.
     pub done: String,
+    /// How the app's descriptor says it is undone; `None` for a standard
+    /// verb, which has no descriptor (F3).
+    pub undo: Option<UndoKind>,
+    /// The app's own words for it, for the history: the descriptor's
+    /// label, or what the log says for a standard verb.
+    pub label: String,
+    /// The window it is in (its node id), and that window's key
+    /// (`window.<app id>`) when it has one.
+    pub window: Option<(u64, Option<String>)>,
+    /// The file tokens among its params, in order.
+    pub file_tokens: Vec<String>,
+    /// Its question says "This can't be undone.": it is never put back.
+    pub cant_undo: bool,
 }
+
+impl PapPlan {
+    /// The app id from the window's key (`window.<app id>`).
+    pub fn app(&self) -> Option<&str> {
+        self.window
+            .as_ref()
+            .and_then(|(_, k)| k.as_deref())
+            .and_then(|k| k.strip_prefix("window."))
+            .filter(|a| !a.is_empty())
+    }
+
+    /// True when a descriptor says it has no undo at change or higher: the
+    /// tier then rises to asks first (Task 17a). A standard verb has no
+    /// descriptor and is never raised (F3).
+    pub fn raises_for_no_undo(&self) -> bool {
+        self.risk >= Risk::Change && self.undo == Some(UndoKind::None)
+    }
+}
+
+/// What a question adds when a change keeps only part of its undo.
+pub const LIMITED_UNDO: &str = "I can only partly undo this:";
 
 /// What `verb` on a node named `what` says in a question.
 fn standard_preview(verb: &str, what: &str, params: &serde_json::Value) -> String {
@@ -791,13 +853,9 @@ pub fn plan_pap(
     if desc.is_none() && !n.states.contains(States::ENABLED) {
         return Err(reject(NOT_NOW));
     }
-    // The node's name counts, but not a window's title (the compositor's):
-    // the helper reads the same words when it checks again.
-    let name = if path.len() == 2 && n.role == Role::Window {
-        ""
-    } else {
-        n.name.as_str()
-    };
+    // The node's name counts, but not a window's title: the helper reads
+    // the same words, by the same rule, when it checks again.
+    let name = risk_name(&path);
     let (label, app_risk) = match desc {
         Some(d) => (d.label.as_str(), d.risk),
         None => ("", Risk::Read),
@@ -829,11 +887,29 @@ pub fn plan_pap(
     let final_ = match risk {
         Risk::Send | Risk::Spend => true,
         Risk::Delete => !undoable,
-        _ => false,
+        // A change its app says has no undo (a standard verb has no say).
+        Risk::Change => desc.is_some_and(|d| d.undo == UndoKind::None),
+        Risk::Read => false,
     };
     if final_ {
         preview = format!("{preview}. {CANT_UNDO}");
     }
+    let label = match desc {
+        Some(d) if !d.label.trim().is_empty() => cap_words(&d.label, 60),
+        Some(d) => d.id.clone(),
+        None => done.clone(),
+    };
+    let file_tokens = desc
+        .map(|d| {
+            d.params
+                .iter()
+                .filter(|p| p.kind == pap_schema::pb::ParamKind::FileToken as i32)
+                .filter_map(|p| params.get(&p.name).and_then(|v| v.as_str()))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let window = path.get(1).map(|w| (w.id, w.key.clone()));
     Ok(PapPlan {
         node: Some(node),
         verb: verb.to_string(),
@@ -841,6 +917,11 @@ pub fn plan_pap(
         risk,
         preview,
         done,
+        undo: desc.map(|d| d.undo),
+        label,
+        window,
+        file_tokens,
+        cant_undo: final_,
     })
 }
 
@@ -855,8 +936,8 @@ pub fn judge_pap(
     judge_pap_in(action, mirror, refs, never_show, &Policy::defaults())
 }
 
-/// Judges an action against the PAP tree the model saw, before `judge`
-/// (which keeps its signature, F18); the stricter answer wins.
+/// Judges an action against the PAP tree the model saw (the text loop
+/// only), before `judge_text`; the stricter answer wins.
 ///
 /// - A named action (`Act`, `Verb`) goes by its risk, the higher of the
 ///   app's and [`plutos_risk`], and the tier `screen.<risk>`: read and
@@ -883,6 +964,10 @@ pub fn judge_pap_in(
                 Err(v) => return v,
             };
             match policy.tier_for(screen_tier(plan.risk)) {
+                // No undo at change or higher: never without a yes.
+                Tier::JustDoesIt if plan.raises_for_no_undo() => Verdict::AskFirst {
+                    preview: plan.preview,
+                },
                 Tier::JustDoesIt => Verdict::Allow,
                 Tier::AsksFirst => Verdict::AskFirst {
                     preview: plan.preview,

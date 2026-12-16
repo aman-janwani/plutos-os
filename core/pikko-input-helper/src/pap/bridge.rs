@@ -610,9 +610,10 @@ fn to_node(raw: &Raw, window: (f64, f64)) -> Node {
 }
 
 /// A string as the string table will carry it: at most
-/// `pap_schema::MAX_STRING_BYTES`, cut at a character boundary.
+/// `pap_schema::MAX_STRING_BYTES`, cut at a character boundary (the same
+/// cut `plutos_risk` reads through, `pap_tree::wire_text`).
 pub(crate) fn label(s: &str) -> String {
-    cut(s, pap_schema::MAX_STRING_BYTES).to_string()
+    pap_tree::wire_text(s).to_string()
 }
 
 /// `s` cut to at most `max` bytes at a character boundary.

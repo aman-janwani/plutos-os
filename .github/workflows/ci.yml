@@ -472,6 +472,171 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The phone app (mobile/): whether the change touches it or this workflow. The four
+  # mobile jobs below run only then (a pull request's changed files, or a push's).
+  mobile-changes:
+    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    runs-on: ubuntu-24.04
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.sha }}
+        run: |
+          changed=true
+          # main's runs are builds of record: always run. Other pushes and pull
+          # requests run only when mobile/, the desktop link the app talks to
+          # (core/pikko-link/ and what it builds on: core/pikko-agent/, core/Cargo.toml, core/Cargo.lock) or this workflow changed.
+          if [ "$GITHUB_REF" != refs/heads/main ] && [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            if git diff --name-only "$BASE...$HEAD" | grep -qE '^(mobile/|core/pikko-link/|core/pikko-agent/|core/Cargo\.(toml|lock)$|\.github/workflows/ci\.yml$)'; then changed=true; else changed=false; fi
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
+  mobile:
+    needs: mobile-changes
+    if: needs.mobile-changes.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+
+  mobile-android:
+    needs: mobile-changes
+    if: needs.mobile-changes.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - run: ./gradlew assembleDebug
+        working-directory: mobile/android
+
+  mobile-ios:
+    needs: mobile-changes
+    if: needs.mobile-changes.outputs.changed == 'true'
+    # The camera's Nitro modules need Swift 6.2 (Xcode 26); macos-15's
+    # Xcode 16.4 compiler crashes on them.
+    runs-on: macos-26
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - run: pod install
+        working-directory: mobile/ios
+      - run: xcodebuild -workspace Plutos.xcworkspace -scheme Plutos -sdk iphonesimulator -configuration Debug build CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO
+        working-directory: mobile/ios
+
+  # The phone app against the real pikko-linkd and plutos-relay (both built here).
+  mobile-interop:
+    needs: mobile-changes
+    if: needs.mobile-changes.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.93.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - run: npm run test:interop
+
+  # The phone app on an Android emulator (Maestro): demo mode, and pairing with
+  # the real pikko-linkd through the real plutos-relay (mobile/e2e/).
+  mobile-e2e-android:
+    needs: mobile-changes
+    if: needs.mobile-changes.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: dtolnay/rust-toolchain@1.93.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - name: Install Maestro
+        run: |
+          curl -fsSL "https://get.maestro.mobile.dev" | MAESTRO_VERSION=2.14.0 bash
+          echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+      - run: ./gradlew assembleDebug
+        working-directory: mobile/android
+      # The emulator needs hardware acceleration.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          working-directory: mobile
+          script: e2e/ci-flows.sh
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: maestro-logs
+          path: |
+            /home/runner/.maestro/tests
+            mobile/metro.log
+          if-no-files-found: ignore
+
   # Weekly: has Ubuntu's labwc moved past the version pikko-labwc is cut from?
   # Fails (exit 1) when it has, so the maintainer is told.
   labwc-upstream:

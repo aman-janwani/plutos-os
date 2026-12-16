@@ -574,7 +574,13 @@ impl Link {
                 self.spawn_call(sess, &phone, id, Request::Status, out_tx, in_flight, true);
                 Flow::Continue
             }
-            Vetted::Answer { id: qid, yes } => {
+            Vetted::Answer { id: qid, yes, sig } => {
+                // Before anything else: was this signed by this phone's own
+                // key, for this question and this answer? A bad one does not
+                // close the question.
+                if !crate::approval::verify(&phone.approval_key, &phone.room, qid, yes, &sig) {
+                    return Flow::Reply(refused(id, crate::approval::COULD_NOT_CHECK));
+                }
                 let shown = lock(&sess.shown).contains(&qid);
                 let ok = lock(&self.inner.questions).take_for_answer(qid, shown, now);
                 if let Err(why) = ok {
@@ -826,17 +832,17 @@ impl Link {
         let mut hs: Option<snow::HandshakeState> = None;
         let mut attempts = 0u32;
         // Set once the phone has shaken hands: waiting for the person.
-        let mut waiting: Option<(Channel, String, Vec<u8>)> = None;
+        let mut waiting: Option<(Channel, String, Vec<u8>, Vec<u8>)> = None;
         loop {
             tokio::select! {
                 _ = tokio::time::sleep_until(deadline) => return None,
                 _ = cancel.changed() => return None,
                 _ = shutdown.changed() => return None,
                 d = decide.recv() => {
-                    let (Some(Decision::Allow), Some((mut chan, name, key))) = (d, waiting.take()) else {
+                    let (Some(Decision::Allow), Some((mut chan, name, key, approval_key))) = (d, waiting.take()) else {
                         return None;
                     };
-                    let phone = i.store.add_phone(&name, &key, Level::ViewAndApprove).ok()?;
+                    let phone = i.store.add_phone(&name, &key, &approval_key, Level::ViewAndApprove).ok()?;
                     // Be in the phone's room before telling the phone where it is.
                     let Some(ws) = self.connect(&phone.room).await else {
                         let _ = i.store.remove(&phone.id);
@@ -886,18 +892,48 @@ impl Link {
                         if !h.is_handshake_finished() { continue }
                         let key = h.get_remote_static().map(<[u8]>::to_vec).unwrap_or_default();
                         let code = noise::compare_code(h.get_handshake_hash());
-                        let name = serde_json::from_slice::<Value>(&payload)
-                            .ok()
+                        let info = serde_json::from_slice::<Value>(&payload).ok();
+                        let name = info
+                            .as_ref()
                             .and_then(|v| v["name"].as_str().and_then(clean_name))
                             .unwrap_or_else(|| "Phone".into());
+                        // Protocol 2: the phone's hardware approval key is required.
+                        let approval_key = info.as_ref().and_then(|v| {
+                            (v["v"].as_u64()? >= 2)
+                                .then(|| v["approval_key"].as_str())
+                                .flatten()
+                                .filter(|k| crate::approval::parse_key(k).is_some())
+                                .and_then(|k| {
+                                    base64::Engine::decode(
+                                        &base64::engine::general_purpose::STANDARD,
+                                        k,
+                                    )
+                                    .ok()
+                                })
+                        });
                         let Ok(t) = h.into_transport_mode() else { continue };
+                        let Some(approval_key) = approval_key else {
+                            // Too old, or no usable key: tell the phone, store nothing, end.
+                            let mut chan = Channel::new(t);
+                            let msg = json!({"n": 1, "refused": "Update the Plutos app"});
+                            if let Ok(bytes) = serde_json::to_vec(&msg) {
+                                for piece in frame::split(&bytes) {
+                                    let Ok(c) = chan.seal(&piece) else { break };
+                                    if sink.send(Message::Binary(frame::transport_frame(&c).into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                            let _ = sink.close().await;
+                            return None;
+                        };
                         // Now the person must tap Allow; nothing is stored until then.
                         let until = Instant::now() + i.cfg.pair_allow_wait;
                         deadline = tokio::time::Instant::now() + i.cfg.pair_allow_wait;
                         if let Some(p) = lock(&i.pairing).as_mut().filter(|p| p.id == pid) {
                             p.request = Some((name.clone(), code, until));
                         }
-                        waiting = Some((Channel::new(t), name, key));
+                        waiting = Some((Channel::new(t), name, key, approval_key));
                     }
                 }
             }

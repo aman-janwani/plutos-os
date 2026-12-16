@@ -1,0 +1,7 @@
+[
+  {"tool": "computer__pointer__click", "args": {"element_name": "Username", "role": "text field"}},
+  {"tool": "computer__keyboard__type", "args": {"text": "student"}},
+  {"tool": "computer__pointer__click", "args": {"element_name": "Password", "role": "password field"}},
+  {"tool": "computer__keyboard__type", "args": {"text": "hunter2-fixture"}},
+  {"tool": "computer__session__done", "args": {"summary": "Signed in."}}
+]

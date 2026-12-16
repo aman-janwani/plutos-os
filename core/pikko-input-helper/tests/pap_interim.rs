@@ -168,8 +168,19 @@ fn hello_names_one_surface_of_the_peers_kind() {
         (PeerKind::App, &["app_id=../../etc"][..]),
         (PeerKind::App, &["app_id="][..]),
         (PeerKind::Shell, &["shell=Dock Bar"][..]),
+        // Only the shell's four surfaces: a fifth name is refused.
+        (PeerKind::Shell, &["shell=lock"][..]),
+        (PeerKind::Shell, &["shell=testpage"][..]),
     ] {
         assert_eq!(hello_surface(kind, &h(f)), None, "{kind:?} {f:?}");
+    }
+    // The names `pikko_bridge::pap_surface_name` gives the shell's surfaces.
+    for name in ["dock", "menubar", "appgrid", "home"] {
+        assert_eq!(
+            hello_surface(PeerKind::Shell, &h(&[&format!("shell={name}")])),
+            Some(SurfaceName::Shell(name.into())),
+            "{name}"
+        );
     }
 }
 

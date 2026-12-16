@@ -1260,6 +1260,49 @@ async fn approve_from_a_new_connection_after_do_returned_resumes_the_session() {
     assert!(r.computer.approve(q.id).await.is_none());
 }
 
+/// An app's undo while a screen session runs is "not now", before any
+/// read: its keeping read could push out the tree the session's step was
+/// judged in. Once the session is over it reads (and asks) again.
+#[tokio::test]
+async fn app_undo_waits_until_the_session_is_over() {
+    use pikko_agent::computer::pap::undo::AppUndo;
+    use pikko_agent::computer::service::APP_UNDO_BUSY;
+    let r = rig();
+    let (_, q) = risky(&r).await;
+    assert!(r.computer.session_active());
+    let reads = r.helper.pap_reads().len();
+    let err = r
+        .computer
+        .undo(
+            "org.pikkoos.Notes",
+            "notes",
+            "window.org.pikkoos.Notes",
+            b"k1",
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, UndoError::NotNow(w) if w == APP_UNDO_BUSY),
+        "{err:?}"
+    );
+    assert_eq!(r.helper.pap_reads().len(), reads, "nothing read");
+    r.computer.decline(q.id).expect("ours");
+    session_over(&r).await;
+    // Over: it reads the app's tree (none here, so the window isn't open).
+    let err = r
+        .computer
+        .undo(
+            "org.pikkoos.Notes",
+            "notes",
+            "window.org.pikkoos.Notes",
+            b"k1",
+        )
+        .await
+        .unwrap_err();
+    assert!(!matches!(err, UndoError::NotNow(_)), "{err:?}");
+    assert_eq!(r.helper.pap_reads().len(), reads + 1, "read once");
+}
+
 #[tokio::test]
 async fn pending_question_is_removed_when_the_session_stops() {
     let r = rig();
@@ -1656,4 +1699,346 @@ async fn progress_events_follow_the_session_views() {
     assert_eq!(progress.len(), sessions, "one Progress per Session view");
     assert_eq!(progress.last().unwrap().0, SessionPhase::Done);
     assert_eq!(progress.last().unwrap().2, "Bluetooth is on.");
+}
+
+// ---- the text loop through the service (Task 5) ---------------------------------
+
+/// The practice window (2) on the desktop (1), with an "Apply" button (5)
+/// and a few named fields, as the helper's snapshot at seq 10.
+fn pap_frames() -> Vec<Vec<u8>> {
+    use pap_tree::{Mirror, Node, RectI, Role, States};
+    let named = |id: u64, role: Role, name: &str, actions: Vec<u32>| Node {
+        name: name.into(),
+        states: States::ENABLED,
+        bounds: Some(RectI {
+            x: 10,
+            y: 10 * id as i32,
+            w: 50,
+            h: 8,
+        }),
+        actions,
+        ..Node::new(id, role)
+    };
+    let mut nodes = vec![
+        Node {
+            key: Some("desktop".into()),
+            children: vec![2],
+            ..Node::new(1, Role::Desktop)
+        },
+        Node {
+            key: Some("window.org.pikkoos.CcPractice".into()),
+            name: "Practice".into(),
+            bounds: Some(RectI {
+                x: 0,
+                y: 0,
+                w: 200,
+                h: 150,
+            }),
+            children: vec![5, 6, 7, 8, 9],
+            ..Node::new(2, Role::Window)
+        },
+        named(5, Role::Button, "Apply", vec![1]),
+    ];
+    for (id, name) in [(6, "To"), (7, "Subject"), (8, "Cc"), (9, "Body")] {
+        nodes.push(named(id, Role::TextInput, name, vec![2]));
+    }
+    let m = Mirror::from_tree(10, 1, nodes, Some(6));
+    let mut strings = pap_schema::StringTable::default();
+    let parts = m.to_snapshot(&mut strings);
+    pap_schema::encode_parts(11 - parts.len() as u64, &parts)
+}
+
+#[tokio::test]
+async fn do_reads_the_saved_tiers_and_pap_settings() {
+    let r = rig();
+    let config = r.dir.path().join("config.toml");
+    std::fs::write(
+        &config,
+        "[pap]\ntext_loop = true\ninvoke_timeout_ms = 3000\nsettle_ms = 0\n",
+    )
+    .unwrap();
+    r.computer.set_pap_config(config);
+    // The student's saved tiers: even reading asks first.
+    let mut policy = Policy::defaults();
+    policy
+        .set("screen.read", pikko_agent::tier::Tier::AsksFirst)
+        .unwrap();
+    let undo = FallbackUndo::new(r.dir.path().join("staging"));
+    let svc = Service::new(
+        Executor::new(policy, Registry::new(), Box::new(undo)),
+        ModelChooser::new(
+            Arc::new(ScriptedChat),
+            "http://127.0.0.1:1/v1".into(),
+            "m".into(),
+            Arc::new(MemoryStore::default()),
+            Arc::new(SpendTracker::new(0.0)),
+        ),
+        r.locked.clone(),
+    )
+    .with_computer(r.computer.clone());
+    r.helper.push_pap(pap_frames());
+    r.model.push(
+        "computer__node__act",
+        json!({ "node": "#5", "action": "press" }),
+    );
+    r.model.push(DONE, json!({ "summary": "Applied." }));
+    started(&r, "Press Apply").await;
+    until("the press question", || !r.computer.pending().is_empty()).await;
+    let q = r.computer.pending().remove(0);
+    assert!(q.summary.contains("Apply"), "{}", q.summary);
+    assert!(r.helper.invokes().is_empty(), "asked first");
+    r.computer.approve(q.id).await.expect("ours");
+    session_over(&r).await;
+    let inv = r.helper.invokes();
+    assert_eq!(inv.len(), 1, "through the session's helper to the app");
+    assert_eq!(inv[0].timeout_ms, 3000, "[pap] invoke_timeout_ms");
+    assert_eq!(inv[0].pap_seq, 10);
+    assert!(r.model.calls().iter().all(|c| c.by_turns), "the text loop");
+    // A tier changed after start is read at the next session's start.
+    svc.executor
+        .set_tier("screen.read", pikko_agent::tier::Tier::JustDoesIt)
+        .unwrap();
+    r.model.push(
+        "computer__node__act",
+        json!({ "node": "#5", "action": "press" }),
+    );
+    r.model.push(DONE, json!({ "summary": "Applied." }));
+    started(&r, "Press Apply").await;
+    session_over(&r).await;
+    assert_eq!(r.helper.invokes().len(), 2, "no question this time");
+}
+
+// ---- pikko pap dump (Task 6) ----------------------------------------------------
+
+fn dump_text(r: Response) -> String {
+    match r {
+        Response::PapDump { json } => json,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A desktop with windows "Notes" (with a password box holding a value) and
+/// "Mail", and a never-show window hidden whole (no name, and a child the
+/// helper should never have sent), as the helper's snapshot.
+fn dump_frames() -> Vec<Vec<u8>> {
+    use pap_tree::{Mirror, Node, NodeValue, RectI, Role, States};
+    let at = |id: u64| {
+        Some(RectI {
+            x: 0,
+            y: 10 * id as i32,
+            w: 50,
+            h: 8,
+        })
+    };
+    let nodes = vec![
+        Node {
+            key: Some("desktop".into()),
+            children: vec![2, 3, 4],
+            ..Node::new(1, Role::Desktop)
+        },
+        Node {
+            name: "Notes".into(),
+            children: vec![5, 6],
+            bounds: at(2),
+            ..Node::new(2, Role::Window)
+        },
+        Node {
+            name: "Mail".into(),
+            children: vec![7],
+            bounds: at(3),
+            ..Node::new(3, Role::Window)
+        },
+        Node {
+            states: States::HIDDEN,
+            children: vec![8],
+            bounds: at(4),
+            ..Node::new(4, Role::Window)
+        },
+        Node {
+            name: "Shopping list".into(),
+            value: Some(NodeValue::Text("milk".into())),
+            bounds: at(5),
+            ..Node::new(5, Role::TextInput)
+        },
+        Node {
+            name: "Password".into(),
+            value: Some(NodeValue::Text("hunter2".into())),
+            states: States::SECURE,
+            bounds: at(6),
+            ..Node::new(6, Role::PasswordInput)
+        },
+        Node {
+            name: "Inbox".into(),
+            bounds: at(7),
+            ..Node::new(7, Role::List)
+        },
+        Node {
+            name: "Vault entry".into(),
+            bounds: at(8),
+            ..Node::new(8, Role::Button)
+        },
+    ];
+    let m = Mirror::from_tree(10, 1, nodes, Some(5));
+    let mut strings = pap_schema::StringTable::default();
+    let parts = m.to_snapshot(&mut strings);
+    pap_schema::encode_parts(11 - parts.len() as u64, &parts)
+}
+
+#[tokio::test]
+async fn pap_dump_refuses_when_screen_access_is_off() {
+    let r = rig();
+    r.access.set(false).unwrap();
+    assert_eq!(
+        refused(r.computer.pap_dump(None).await),
+        Permission::PikkoScreenAccess.how_to_turn_on()
+    );
+    r.access.set(true).unwrap();
+    r.locked.0.store(true, SeqCst);
+    assert_eq!(refused(r.computer.pap_dump(None).await), LOCKED_REFUSAL);
+    assert_eq!(r.factory.starts.load(SeqCst), 0, "no helper started");
+    assert!(r.helper.bar_states().is_empty());
+}
+
+#[tokio::test]
+async fn pap_dump_has_no_secure_values() {
+    let r = rig();
+    r.helper.push_pap(dump_frames());
+    let text = dump_text(r.computer.pap_dump(None).await);
+    assert!(
+        text.contains("Shopping list") && text.contains("milk"),
+        "{text}"
+    );
+    assert!(text.contains("Password"), "the field is there: {text}");
+    assert!(!text.contains("hunter2"), "{text}");
+    // A window hidden whole stays unnamed and shows nothing under it.
+    assert!(!text.contains("Vault entry"), "{text}");
+    // The same reads every other loop does: all windows, from a snapshot.
+    let reads = r.helper.pap_reads();
+    assert_eq!(reads.len(), 1);
+    assert_eq!(reads[0].since, None);
+    assert_eq!(reads[0].scope, pikko_agent::computer::pap::PapScope::All);
+    // The looking dot shows while reading, and goes away.
+    assert_eq!(
+        r.helper.bar_states(),
+        vec![BarState::Looking, BarState::Hidden]
+    );
+    // It is valid JSON, a list of frames.
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v[0]["kind"], "snapshot");
+}
+
+#[tokio::test]
+async fn pap_dump_window_filters_by_title() {
+    let r = rig();
+    r.helper.push_pap(dump_frames());
+    let text = dump_text(r.computer.pap_dump(Some("Notes".into())).await);
+    assert!(
+        text.contains("Notes") && text.contains("Shopping list"),
+        "{text}"
+    );
+    assert!(!text.contains("Mail") && !text.contains("Inbox"), "{text}");
+    assert!(!text.contains("hunter2"), "{text}");
+    // A title that no window has: an empty desktop, not an error.
+    r.helper.push_pap(dump_frames());
+    let none = dump_text(r.computer.pap_dump(Some("Nope".into())).await);
+    assert!(!none.contains("Notes") && !none.contains("Mail"), "{none}");
+}
+
+#[tokio::test]
+async fn pap_dump_during_a_session_is_a_pure_look_beside_it() {
+    let r = rig();
+    let config = r.dir.path().join("config.toml");
+    std::fs::write(&config, "[pap]\ntext_loop = true\nsettle_ms = 0\n").unwrap();
+    r.computer.set_pap_config(config);
+    let mut policy = Policy::defaults();
+    policy
+        .set("screen.read", pikko_agent::tier::Tier::AsksFirst)
+        .unwrap();
+    let undo = FallbackUndo::new(r.dir.path().join("staging"));
+    let _svc = Service::new(
+        Executor::new(policy, Registry::new(), Box::new(undo)),
+        ModelChooser::new(
+            Arc::new(ScriptedChat),
+            "http://127.0.0.1:1/v1".into(),
+            "m".into(),
+            Arc::new(MemoryStore::default()),
+            Arc::new(SpendTracker::new(0.0)),
+        ),
+        r.locked.clone(),
+    )
+    .with_computer(r.computer.clone());
+    r.helper.push_pap(pap_frames());
+    r.model.push(
+        "computer__node__act",
+        json!({ "node": "#5", "action": "press" }),
+    );
+    r.model.push(DONE, json!({ "summary": "Applied." }));
+    started(&r, "Press Apply").await;
+    until("the press question", || !r.computer.pending().is_empty()).await;
+    let before = r.helper.pap_reads().len();
+    let bars = r.helper.bar_states().len();
+
+    // The dump is answered while the session waits.
+    let text = dump_text(r.computer.pap_dump(None).await);
+    assert!(text.contains("Apply"), "{text}");
+    let reads = r.helper.pap_reads();
+    assert_eq!(reads.len(), before + 1);
+    let look = reads.last().unwrap();
+    assert!(!look.keep, "a pure look");
+    assert_eq!(look.since, None);
+    // The session's own reads keep, but for its settles' looks.
+    let settle = |q: &&pikko_agent::computer::pap::PapRead| {
+        q.scope == pikko_agent::computer::pap::PapScope::Settle
+    };
+    assert!(
+        reads[..before]
+            .iter()
+            .filter(|q| !settle(q))
+            .all(|q| q.keep),
+        "the session's own reads keep"
+    );
+    assert_eq!(
+        r.helper.bar_states().len(),
+        bars,
+        "the session's own bar is left alone"
+    );
+
+    // The session goes on from where it was: its next read names the seq
+    // it already had, never one the dump could have moved.
+    let q = r.computer.pending().remove(0);
+    r.computer.approve(q.id).await.expect("ours");
+    session_over(&r).await;
+    assert_eq!(r.helper.invokes()[0].pap_seq, 10, "the tree the model saw");
+    let after = r.helper.pap_reads();
+    assert!(
+        after[before + 1..]
+            .iter()
+            .filter(|q| !settle(q))
+            .all(|q| q.keep && q.since == Some(10)),
+        "{after:?}"
+    );
+}
+
+#[test]
+fn pap_dump_over_its_cap_says_so() {
+    use pikko_agent::computer::service::{DumpError, dump_tree};
+    let update = pikko_agent::computer::pap::PapUpdate {
+        frames: dump_frames(),
+    };
+    let whole = dump_tree(&update, None, usize::MAX).unwrap();
+    assert!(dump_tree(&update, None, whole.len()).is_ok());
+    assert_eq!(
+        dump_tree(&update, None, whole.len() - 1),
+        Err(DumpError::TooBig)
+    );
+    // One window is smaller, and fits where the whole did not.
+    assert!(dump_tree(&update, Some("Notes"), whole.len() - 1).is_ok());
+    assert_eq!(
+        dump_tree(
+            &pikko_agent::computer::pap::PapUpdate::default(),
+            None,
+            usize::MAX
+        ),
+        Err(DumpError::Unreadable)
+    );
 }

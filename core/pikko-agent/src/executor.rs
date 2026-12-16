@@ -7,12 +7,16 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::Value;
 use uuid::Uuid;
 
+use async_trait::async_trait;
+
+use crate::computer::pap::undo::{CANT_UNDO_THIS, Cover, ScreenChanges, ScreenStep};
 use crate::events::EventHub;
-use crate::ipc::{ChangeKind, Response, Settled};
+use crate::ipc::{ChangeKind, ChangeWhat, Response, Settled};
 use crate::journal::{RUN, RunCtx, current_run};
 use crate::tier::{Policy, PolicyError, Tier, stricter};
 use crate::tool::{ActionPlan, Outcome, Registry, ToolCall, ToolContext};
-use crate::undo::{Snapshot, SnapshotKind, UndoStore};
+use crate::tools::storage::STAGING_KEEP_DAYS;
+use crate::undo::{Snapshot, SnapshotKind, TASK_ACTION, UndoError, UndoStore};
 
 /// The most a settled approval's `result` may weigh on the wire; bigger ones
 /// are dropped whole rather than cut mid-JSON.
@@ -58,6 +62,10 @@ pub enum ExecError {
         "That change can't be put back on its own, because newer system changes were made after it. Put those back first."
     )]
     NewerSystemChanges,
+    /// Putting it back would replace changes made after the task (by the
+    /// person or another app): a question, answered with approve (`id`).
+    #[error("{question}")]
+    UndoNeedsYes { id: Uuid, question: String },
 }
 
 #[derive(Debug, Clone)]
@@ -74,6 +82,12 @@ pub struct HistoryEntry {
     pub run: Option<Uuid>,
     /// Who asked, when it was a phone (its name). `None` for the person at the computer.
     pub by: Option<String>,
+    /// A step on screen (Task 17a): what puts it back when its app can't
+    /// (the task's file copy).
+    pub fallback: Option<Snapshot>,
+    /// What it was, when more is known than `kind` says (`Screen` for a
+    /// step the agent took on screen).
+    pub what: Option<ChangeWhat>,
 }
 
 impl HistoryEntry {
@@ -90,6 +104,16 @@ const SETTING_READ_TIMEOUT: Duration = Duration::from_secs(1);
 /// get a restore point before a change that runs without asking.
 fn is_simple_setting(action: &str) -> bool {
     action.starts_with("display.") || action.starts_with("audio.")
+}
+
+/// How many files a task copy would put back were changed after the task.
+async fn changed_since(copy: &Snapshot) -> usize {
+    let copy = copy.clone();
+    // A check that couldn't run counts as a change: a question, never a
+    // silent overwrite.
+    tokio::task::spawn_blocking(move || crate::undo::task_changed_since(&copy))
+        .await
+        .unwrap_or(1)
 }
 
 /// True while a system restore point is being restored.
@@ -124,7 +148,9 @@ fn change_kind(action: &str, snapshot: Option<&Snapshot>) -> ChangeKind {
             SnapshotKind::Files { .. }
             | SnapshotKind::Created { .. }
             | SnapshotKind::Journal { .. }
-            | SnapshotKind::MadeApp { .. },
+            | SnapshotKind::MadeApp { .. }
+            | SnapshotKind::AppToken { .. }
+            | SnapshotKind::TaskFiles { .. },
         ) => ChangeKind::Files,
         Some(SnapshotKind::Setting { .. }) => ChangeKind::Setting,
         Some(SnapshotKind::System | SnapshotKind::SourceApp { .. }) => ChangeKind::System,
@@ -189,12 +215,20 @@ async fn in_run<T>(run: &Option<RunCtx>, fut: impl std::future::Future<Output = 
 }
 
 pub struct Executor {
-    policy: Mutex<Policy>,
+    /// Shared with the computer service, whose sessions judge by it.
+    policy: Arc<Mutex<Policy>>,
     registry: Registry,
-    undo: Box<dyn UndoStore>,
+    undo: Arc<dyn UndoStore>,
     pending: Mutex<HashMap<Uuid, Pending>>,
-    history: Mutex<Vec<HistoryEntry>>,
-    undone: Mutex<HashSet<String>>,
+    history: Arc<Mutex<Vec<HistoryEntry>>>,
+    /// Each running or finished task's file copy (Task 17a), as it is now.
+    tasks: Arc<Mutex<HashMap<String, Snapshot>>>,
+    /// Shared with the computer sessions' side, which starts a new task
+    /// copy once one was put back.
+    undone: Arc<Mutex<HashSet<String>>>,
+    /// Undos waiting on a yes because files changed after the task: the
+    /// question's id, the change it puts back, and when it was asked.
+    undo_questions: Mutex<HashMap<Uuid, (Uuid, Instant)>>,
     /// Restore points that can never be used again.
     unrecoverable: Mutex<HashSet<String>>,
     /// Restore points being restored right now, so two undos can't pick the same one.
@@ -204,23 +238,44 @@ pub struct Executor {
     clock: Arc<dyn Fn() -> Instant + Send + Sync>,
     /// Where changes made and put back are announced.
     events: Arc<EventHub>,
+    /// Where the undo store reaches apps' own undo (Task 17a), if it can.
+    app_undo: Option<Arc<crate::undo::AppUndoSlot>>,
 }
 
 impl Executor {
+    /// The tiers, as `set_tier` keeps them, for the computer service.
+    pub fn policy_handle(&self) -> Arc<Mutex<Policy>> {
+        self.policy.clone()
+    }
+
     pub fn new(policy: Policy, registry: Registry, undo: Box<dyn UndoStore>) -> Self {
         Executor {
-            policy: Mutex::new(policy),
+            policy: Arc::new(Mutex::new(policy)),
             registry,
-            undo,
+            undo: Arc::from(undo),
             pending: Mutex::new(HashMap::new()),
-            history: Mutex::new(Vec::new()),
-            undone: Mutex::new(HashSet::new()),
+            history: Arc::new(Mutex::new(Vec::new())),
+            tasks: Arc::new(Mutex::new(HashMap::new())),
+            undone: Arc::new(Mutex::new(HashSet::new())),
+            undo_questions: Mutex::new(HashMap::new()),
             unrecoverable: Mutex::new(HashSet::new()),
             restoring: Mutex::new(HashSet::new()),
             ttl: Duration::from_secs(10 * 60),
             clock: Arc::new(Instant::now),
             events: Arc::new(EventHub::new()),
+            app_undo: None,
         }
+    }
+
+    /// The slot this executor's undo store sends app tokens through; the
+    /// service fills it with the computer service.
+    pub fn with_app_undo(mut self, slot: Arc<crate::undo::AppUndoSlot>) -> Self {
+        self.app_undo = Some(slot);
+        self
+    }
+
+    pub fn app_undo_slot(&self) -> Option<Arc<crate::undo::AppUndoSlot>> {
+        self.app_undo.clone()
     }
 
     /// Where this executor announces changes. A `Service` publishes its own
@@ -285,6 +340,8 @@ impl Executor {
                 change_id: Uuid::new_v4(),
                 run: None,
                 by: None,
+                fallback: None,
+                what: None,
             })
             .collect();
         loaded.append(&mut history);
@@ -321,6 +378,11 @@ impl Executor {
 
     fn purge_expired(&self) {
         let (ttl, now) = (self.ttl, self.now());
+        // Undo questions nobody answered in time are dropped too.
+        self.undo_questions
+            .lock()
+            .unwrap()
+            .retain(|_, (_, asked)| now.saturating_duration_since(*asked) <= ttl);
         let gone: Vec<Uuid> = {
             let mut pending = self.pending.lock().unwrap();
             let ids: Vec<Uuid> = pending
@@ -710,7 +772,7 @@ impl Executor {
     pub async fn undo_last(&self) -> Result<String, ExecError> {
         // Choose and claim the entry under the locks, so a second undo that
         // arrives meanwhile moves on to the next one.
-        let (summary, snapshot, claim) = {
+        let (change_id, summary, snapshot, fallback, claim) = {
             let history = self.history.lock().unwrap();
             let undone = self.undone.lock().unwrap();
             let unusable = self.unrecoverable.lock().unwrap();
@@ -720,7 +782,7 @@ impl Executor {
             if system_restore_running(&history, &restoring) {
                 return Err(ExecError::UndoInProgress);
             }
-            let (summary, snapshot) = history
+            let (change_id, summary, snapshot, fallback) = history
                 .iter()
                 .rev()
                 .find_map(|h| {
@@ -731,7 +793,14 @@ impl Executor {
                                 && !unusable.contains(&s.id)
                                 && !restoring.contains(&s.id)
                         })
-                        .map(|s| (h.summary.clone(), s.clone()))
+                        .map(|s| {
+                            (
+                                h.change_id,
+                                h.summary.clone(),
+                                s.clone(),
+                                h.fallback.clone(),
+                            )
+                        })
                 })
                 .ok_or(ExecError::NothingToUndo)?;
             // Never reach past a restore in progress to an older value of the
@@ -740,16 +809,38 @@ impl Executor {
                 return Err(ExecError::UndoInProgress);
             }
             let claim = Claim::take(&self.restoring, &mut restoring, &snapshot.id);
-            (summary, snapshot, claim)
+            (change_id, summary, snapshot, fallback, claim)
         };
-        self.restore_claimed(summary, snapshot, claim).await
+        self.restore_claimed(change_id, summary, snapshot, fallback, claim, false)
+            .await
     }
 
     /// Puts back exactly the change with this id, never another one. An id
     /// that is unknown, already put back, or can't be used any more is refused
     /// in plain words and nothing is changed.
     pub async fn undo_change(&self, change_id: Uuid) -> Result<String, ExecError> {
-        let (summary, snapshot, claim) = {
+        self.undo_change_with(change_id, false).await
+    }
+
+    /// The person said yes to an undo's question (`id`, from
+    /// [`ExecError::UndoNeedsYes`]): it is put back now, over the later
+    /// changes. `None` when `id` is no undo question.
+    pub async fn approve_undo(&self, id: Uuid) -> Option<Result<String, ExecError>> {
+        let (change_id, asked) = self.undo_questions.lock().unwrap().remove(&id)?;
+        if self.now().saturating_duration_since(asked) > self.ttl {
+            return Some(Err(ExecError::Expired));
+        }
+        Some(self.undo_change_with(change_id, true).await)
+    }
+
+    /// The person said no to an undo's question. False when `id` is no
+    /// undo question.
+    pub fn decline_undo(&self, id: Uuid) -> bool {
+        self.undo_questions.lock().unwrap().remove(&id).is_some()
+    }
+
+    async fn undo_change_with(&self, change_id: Uuid, anyway: bool) -> Result<String, ExecError> {
+        let (summary, snapshot, fallback, claim) = {
             let history = self.history.lock().unwrap();
             let undone = self.undone.lock().unwrap();
             let unusable = self.unrecoverable.lock().unwrap();
@@ -794,21 +885,133 @@ impl Executor {
                 }
             }
             let claim = Claim::take(&self.restoring, &mut restoring, &snapshot.id);
-            (entry.summary.clone(), snapshot.clone(), claim)
+            (
+                entry.summary.clone(),
+                snapshot.clone(),
+                entry.fallback.clone(),
+                claim,
+            )
         };
-        self.restore_claimed(summary, snapshot, claim).await
+        self.restore_claimed(change_id, summary, snapshot, fallback, claim, anyway)
+            .await
+    }
+
+    /// The question an undo asks before putting a task's files back over
+    /// `n` that changed after the task.
+    fn ask_undo(&self, change_id: Uuid, summary: &str, n: usize, first: Option<&str>) -> ExecError {
+        self.purge_expired();
+        let id = Uuid::new_v4();
+        self.undo_questions
+            .lock()
+            .unwrap()
+            .insert(id, (change_id, self.now()));
+        // Who changed them isn't known (the person, another app, or an
+        // agent step with no copy): only that they changed after it.
+        let files = if n == 1 {
+            "1 of those files".to_string()
+        } else {
+            format!("{n} of those files")
+        };
+        let app = first.map_or(String::new(), |why| {
+            format!("The app couldn't take it back itself ({why}). ")
+        });
+        ExecError::UndoNeedsYes {
+            id,
+            question: format!(
+                "{app}To put back \"{summary}\" I'd put every file the task changed back as it was before the task began, but {files} changed since the agent's step. Those later changes would go to the safe folder, kept for {STAGING_KEEP_DAYS} days. Put it back anyway?"
+            ),
+        }
+    }
+
+    /// When an app couldn't take its change back (`first` says why), puts
+    /// back the task's file copy `fb` instead. Never says it worked when
+    /// it didn't.
+    async fn restore_fallback(&self, first: &UndoError, fb: &Snapshot) -> Result<(), UndoError> {
+        let first = first.to_string();
+        let first = first.trim_end_matches('.');
+        let claim = {
+            let undone = self.undone.lock().unwrap();
+            let unusable = self.unrecoverable.lock().unwrap();
+            let mut restoring = self.restoring.lock().unwrap();
+            let busy = if undone.contains(&fb.id) {
+                Some("the files from before the task were already put back")
+            } else if unusable.contains(&fb.id) {
+                Some("the copy of the files from before the task can't be used any more")
+            } else if restoring.contains(&fb.id) {
+                Some("I'm already putting the files from before the task back")
+            } else {
+                None
+            };
+            if let Some(why) = busy {
+                return Err(UndoError::Failed(format!("{first}, and {why}.")));
+            }
+            Claim::take(&self.restoring, &mut restoring, &fb.id)
+        };
+        let r = self.undo.restore(fb).await;
+        if let Err(UndoError::Unrecoverable(_)) = &r {
+            self.unrecoverable.lock().unwrap().insert(fb.id.clone());
+        }
+        drop(claim);
+        r.map_err(|e| {
+            UndoError::Failed(format!(
+                "{first}. I also couldn't put the files back as they were before the task: {e}"
+            ))
+        })
     }
 
     /// Restores a restore point already claimed in `restoring`, records how it
     /// went, then lets go of the claim (also if this is dropped half way).
     async fn restore_claimed(
         &self,
+        change_id: Uuid,
         summary: String,
         snapshot: Snapshot,
+        fallback: Option<Snapshot>,
         claim: Claim<'_>,
+        anyway: bool,
     ) -> Result<String, ExecError> {
-        let result = self.undo.restore(&snapshot).await;
-        let message = format!("Put back: {summary}");
+        // A task's file copy puts back the whole task: never over later
+        // changes without a yes.
+        if !anyway && matches!(snapshot.kind, SnapshotKind::TaskFiles { .. }) {
+            let n = changed_since(&snapshot).await;
+            if n > 0 {
+                drop(claim);
+                return Err(self.ask_undo(change_id, &summary, n, None));
+            }
+        }
+        let mut result = self.undo.restore(&snapshot).await;
+        let mut message = format!("Put back: {summary}");
+        // An app that can't take its change back (closed, restarted, or it
+        // said no): the task's file copy instead (Task 17a). Not when it
+        // wasn't asked yet ("not now": a screen session is running).
+        let mut task_copy: Option<String> = None;
+        if let (Err(first), Some(fb), SnapshotKind::AppToken { .. }) =
+            (&result, &fallback, &snapshot.kind)
+            && !matches!(first, UndoError::NotNow(_))
+        {
+            let why = first.to_string();
+            let why = why.trim_end_matches('.');
+            if !anyway {
+                let n = changed_since(fb).await;
+                if n > 0 {
+                    drop(claim);
+                    return Err(self.ask_undo(change_id, &summary, n, Some(why)));
+                }
+            }
+            result = self.restore_fallback(first, fb).await;
+            if result.is_ok() {
+                task_copy = Some(fb.id.clone());
+                message = format!(
+                    "Put back: {summary}. The app couldn't take it back itself ({why}), so I put every file the task changed back as it was before the task began: the task's other steps are undone too. Anything I replaced is in the safe folder for {STAGING_KEEP_DAYS} days."
+                );
+            }
+        }
+        if result.is_ok() && matches!(snapshot.kind, SnapshotKind::TaskFiles { .. }) {
+            task_copy = Some(snapshot.id.clone());
+            message = format!(
+                "Put back: {summary}. I put every file the task changed back as it was before the task began: the task's other steps are undone too. Anything I replaced is in the safe folder for {STAGING_KEEP_DAYS} days."
+            );
+        }
         // Record the outcome before letting go of the claim.
         let outcome = match result {
             Ok(()) => {
@@ -823,6 +1026,25 @@ impl Executor {
                         .position(|h| h.snapshot.as_ref().is_some_and(|s| s.id == snapshot.id));
                     if let Some(pos) = pos {
                         put_back.push((history[pos].change_id, message.clone()));
+                    }
+                    // A task's file copy puts back every step of the task:
+                    // those it was the undo of, and those whose app token
+                    // it was the fallback for (their files are reverted).
+                    if let Some(copy) = &task_copy {
+                        undone.insert(copy.clone());
+                        for h in history.iter() {
+                            let Some(s) = h.snapshot.as_ref() else {
+                                continue;
+                            };
+                            let shares =
+                                &s.id == copy || h.fallback.as_ref().is_some_and(|f| &f.id == copy);
+                            if !shares || Some(h.change_id) == pos.map(|p| history[p].change_id) {
+                                continue;
+                            }
+                            if undone.insert(s.id.clone()) || &s.id == copy {
+                                put_back.push((h.change_id, format!("Put back: {}", h.summary)));
+                            }
+                        }
                     }
                     // A setting is put back to its value from before this change,
                     // which is also from before every newer change to the same
@@ -864,6 +1086,19 @@ impl Executor {
         drop(claim);
         outcome?;
         Ok(message)
+    }
+
+    /// Where computer-control sessions keep their changes (Task 17a): the
+    /// task's file copy, taken through this executor's undo store, and the
+    /// history `undo_change` puts back from.
+    pub fn screen_changes(&self) -> Arc<dyn ScreenChanges> {
+        Arc::new(ExecutorScreen {
+            undo: self.undo.clone(),
+            history: self.history.clone(),
+            tasks: self.tasks.clone(),
+            undone: self.undone.clone(),
+            events: self.events.clone(),
+        })
     }
 
     pub fn history(&self) -> Vec<HistoryEntry> {
@@ -931,6 +1166,8 @@ impl Executor {
             snapshot,
             change_id: Uuid::new_v4(),
             by: crate::asker::current(),
+            fallback: None,
+            what: None,
         };
         let undo_id = entry.undo_id();
         let summary = entry.summary.clone();
@@ -940,6 +1177,148 @@ impl Executor {
         self.events.publish(Response::Changed {
             change_id: undo_id,
             summary,
+        });
+        undo_id
+    }
+}
+
+/// The executor's side of a computer-control session (Task 17a).
+struct ExecutorScreen {
+    undo: Arc<dyn UndoStore>,
+    history: Arc<Mutex<Vec<HistoryEntry>>>,
+    tasks: Arc<Mutex<HashMap<String, Snapshot>>>,
+    undone: Arc<Mutex<HashSet<String>>>,
+    events: Arc<EventHub>,
+}
+
+impl ExecutorScreen {
+    /// Keeps `now` as the task copy, in the list and in every history
+    /// entry that puts back from it.
+    fn keep_task(&self, now: &Snapshot) {
+        self.tasks
+            .lock()
+            .unwrap()
+            .insert(now.id.clone(), now.clone());
+        for h in self.history.lock().unwrap().iter_mut() {
+            for s in [&mut h.snapshot, &mut h.fallback].into_iter().flatten() {
+                if s.id == now.id {
+                    *s = now.clone();
+                }
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl ScreenChanges for ExecutorScreen {
+    async fn cover(
+        &self,
+        task: Option<&str>,
+        documents: &[String],
+        targets: &[String],
+        goal: &str,
+    ) -> Cover {
+        // A copy already put back is never added to: a new one starts.
+        let known = task
+            .filter(|id| !self.undone.lock().unwrap().contains(*id))
+            .and_then(|id| self.tasks.lock().unwrap().get(id).cloned());
+        let snap = match known {
+            Some(s) => s,
+            None => {
+                let plan = ActionPlan {
+                    action: TASK_ACTION.into(),
+                    summary: format!("Files before: {goal}"),
+                    details: Vec::new(),
+                    needs_undo: true,
+                    approve_label: None,
+                };
+                match self.undo.before(&plan).await {
+                    Ok(s) => s,
+                    Err(e) => {
+                        return Cover {
+                            task: None,
+                            limited: (!documents.is_empty() || !targets.is_empty())
+                                .then(|| e.to_string()),
+                        };
+                    }
+                }
+            }
+        };
+        let (now, why) = self.undo.extend(&snap, documents, targets).await;
+        self.keep_task(&now);
+        Cover {
+            task: Some(now.id),
+            limited: why.map(|e| e.to_string()),
+        }
+    }
+
+    async fn record(&self, step: ScreenStep) -> Option<Uuid> {
+        // The copy is its undo only when every file it may change is in
+        // it; otherwise it has its token, or no undo at all.
+        let copy = step
+            .task
+            .as_ref()
+            .filter(|_| step.covered)
+            .and_then(|id| self.tasks.lock().unwrap().get(id).cloned());
+        // How its files are right after it, for undo to tell later changes.
+        let copy = match copy {
+            Some(mut c) => {
+                let files = step.files.clone();
+                match tokio::task::spawn_blocking(move || {
+                    crate::undo::note_task_step(&mut c, &files);
+                    c
+                })
+                .await
+                {
+                    Ok(c) => {
+                        self.keep_task(&c);
+                        Some(c)
+                    }
+                    Err(_) => None,
+                }
+            }
+            None => None,
+        };
+        let (snapshot, fallback) = match step.token {
+            Some(t) => (
+                Some(Snapshot {
+                    id: Uuid::new_v4().simple().to_string(),
+                    label: format!("Before: {}", step.label),
+                    created: SystemTime::now(),
+                    kind: SnapshotKind::AppToken {
+                        app: t.app,
+                        namespace: t.namespace,
+                        window_key: t.window_key,
+                        token: t.token,
+                        label: step.label.clone(),
+                    },
+                }),
+                copy,
+            ),
+            None => (copy, None),
+        };
+        // One that can't be put back says so where the person looks.
+        let summary = match &snapshot {
+            Some(_) => step.label,
+            None => format!("{}. {CANT_UNDO_THIS}", step.label),
+        };
+        let entry = HistoryEntry {
+            at: SystemTime::now(),
+            summary,
+            kind: ChangeKind::Files,
+            snapshot,
+            change_id: step.change_id,
+            run: current_run().map(|r| r.run),
+            by: crate::asker::current(),
+            fallback,
+            what: Some(ChangeWhat::Screen),
+        };
+        let undo_id = entry.undo_id();
+        self.history.lock().unwrap().push(entry);
+        // Events never carry file names: the app's words alone.
+        self.events.publish(Response::Changed {
+            change_id: undo_id,
+            summary: step.app_label,
         });
         undo_id
     }

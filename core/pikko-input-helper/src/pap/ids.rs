@@ -57,7 +57,7 @@ pub fn boot_random() -> u64 {
 /// Hands out node ids. The same source keeps its id from read to read; an id
 /// is never handed out twice while its source is remembered, and 0 never
 /// (it means "no node" in a frame).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct IdAlloc {
     next: u64,
     /// The ids came round past `MAX_ID`: a new one must be checked against
@@ -175,7 +175,7 @@ pub const FIRST_APP_VERB: u32 = 100;
 ///
 /// Standard verbs (1-9) aren't remapped: each source's are its own and are
 /// routed by their node.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct VerbAlloc {
     next: u32,
     /// (serial, the source's own index) -> its verb now: (id, desktop

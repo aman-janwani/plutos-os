@@ -135,7 +135,7 @@ The phone holds two keys.
   - Its private half can never be read.
   - Every single use requires the fingerprint, face or passcode at that moment: user authentication for each use, with no time window.
   - Its public half is sent to the computer at pairing, inside the Noise channel, and kept with the phone's record.
-  - Every `approve` and `decline` from the phone carries a signature by this key over the question id, the decision, the computer's room and a counter.
+  - Every `approve` and `decline` from the phone carries a signature by this key over the question id, the decision and the phone's room. The question id is the one-time value: each question is answered once and the computer refuses a second answer to the same id, so a recorded answer can't be replayed against another question or reused.
   - `pikko-linkd` checks the signature before passing the answer to agentd, and refuses an answer without a valid one.
 
 So "cannot approve without the person's own fingerprint, face or passcode at that moment" is enforced by the phone's hardware and checked by the computer, not only by the app's own code. This changes `pikko-link` and the link protocol (section 7a), and puts both in the security review.

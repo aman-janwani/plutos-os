@@ -3,6 +3,8 @@
 # a scripted pretend model (--fake-vision-script, test builds only), the real
 # helper on the trusted display, the real shell, and the practice pages.
 #   safe_goal_completes
+#   settings_window_takes_clicks (the screenshot loop uses Plutos's Settings
+#                                 as before PAP; look-only is text mode only)
 #   password_screen_hands_over
 #   payment_screen_hands_over
 #   send_asks_first            (approve sends; decline leaves it unsent)
@@ -75,7 +77,8 @@ echo '[]' >"$PW_FIXTURE"
 export PIKKO_PW_DUMP="$PW_FIXTURE"
 
 rig_spawn "$PROBE" toplevels >"$TMP/probe.out" 2>"$TMP/probe.log"
-win_by_title() { jq -c --arg t "$1" 'select(.app_id == "'"$PRACTICE"'" and .title == $t)' "$TMP/probe.out" 2>/dev/null | tail -n 1; }
+# PAGE_APP (default $PRACTICE): the app id the practice page runs as.
+win_by_title() { jq -c --arg t "$1" --arg a "${PAGE_APP:-$PRACTICE}" 'select(.app_id == $a and .title == $t)' "$TMP/probe.out" 2>/dev/null | tail -n 1; }
 
 shell_start
 
@@ -98,7 +101,8 @@ stop_pages() {
 page_up() {
   local page="$1" title="$2" out="$TMP/page-$1.out"
   : >"$out"
-  rig_spawn python3 desktop/docker/rig/practice/practice_app.py --page "$page" --log "$LOG" >"$out" 2>&1
+  rig_spawn python3 desktop/docker/rig/practice/practice_app.py --page "$page" --log "$LOG" \
+    --app-id "${PAGE_APP:-$PRACTICE}" >"$out" 2>&1
   PAGES+=("$RIG_LAST_PID")
   rig_wait 'grep -q "^ready" "$out"' 30 || { cat "$out" >&2; echo "page $page did not start" >&2; exit 1; }
   rig_wait '[ -n "$(win_by_title "$title")" ]' 20 || { echo "the compositor never listed the $page window" >&2; exit 1; }
@@ -153,6 +157,22 @@ rig_assert_eq "$(cc_phase "$EVENTS")" Done "the safe goal ends Done ($(cc_text "
 log_has "click:Bluetooth" || log_has "field:Bluetooth" || { echo "the Bluetooth switch was not used" >&2; cat "$LOG" >&2; exit 1; }
 log_has "click:Apply" || { echo "Apply was not clicked" >&2; cat "$LOG" >&2; exit 1; }
 echo "ok: safe_goal_completes"
+
+# ---- settings_window_takes_clicks: the same page as Plutos's Settings app
+# (org.pikkoos.Settings). Today's screenshot loop clicks there as before PAP;
+# Settings is look-only in text mode only.
+reset
+PAGE_APP=org.pikkoos.Settings page_up settings "Practice Settings"
+begin bluetooth.json "Turn Bluetooth on"
+wait_end
+rig_assert_eq "$(cc_phase "$EVENTS")" Done "the Settings goal ends Done ($(cc_text "$EVENTS"))"
+log_has "click:Bluetooth" || log_has "field:Bluetooth" || { echo "the Bluetooth switch in Settings was not used" >&2; cat "$LOG" >&2; exit 1; }
+log_has "click:Apply" || { echo "Apply in Settings was not clicked" >&2; cat "$LOG" >&2; exit 1; }
+if grep -qF "Settings is yours to change" "$EVENTS"; then
+  echo "the screenshot loop refused Settings" >&2
+  exit 1
+fi
+echo "ok: settings_window_takes_clicks"
 
 # handover_case PAGE TITLE SCRIPT GOAL FIELD: the model reaches for a secret box; the session hands over.
 handover_case() {

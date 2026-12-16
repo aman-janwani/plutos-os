@@ -1,6 +1,7 @@
 //! The link's one door to agentd: the ordinary Unix socket, as the person.
 //! One JSON line out, one JSON line back; and one long subscription.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -83,6 +84,7 @@ impl Agent {
         Ok(Subscription {
             r: BufReader::new(r),
             _w: w,
+            noted: HashSet::new(),
         })
     }
 }
@@ -90,6 +92,8 @@ impl Agent {
 pub struct Subscription {
     r: BufReader<tokio::net::unix::OwnedReadHalf>,
     _w: tokio::net::unix::OwnedWriteHalf,
+    /// Event types already reported as unreadable (each is said once).
+    noted: HashSet<String>,
 }
 
 impl Subscription {
@@ -102,10 +106,87 @@ impl Subscription {
             if line.trim().is_empty() {
                 continue;
             }
-            if let Ok(r) = serde_json::from_str::<Response>(&line) {
-                return Ok(Some(r));
+            match serde_json::from_str::<Response>(&line) {
+                Ok(r) => return Ok(Some(r)),
+                // A line this version can't read is skipped, never guessed at,
+                // and said once per event type so a mismatch is easy to spot.
+                Err(e) => {
+                    if let Some(note) = skip_note(&mut self.noted, &line, &e) {
+                        eprintln!("{note}");
+                    }
+                }
             }
-            // A line this version does not know is skipped, never guessed at.
         }
+    }
+}
+
+/// The longest event type named in a note.
+const MAX_TYPE: usize = 40;
+
+/// What to say about an event line that couldn't be read: its type and where
+/// reading stopped, never its content (it can hold a question or a file
+/// name). `None` once that type has been reported.
+fn skip_note(noted: &mut HashSet<String>, line: &str, err: &serde_json::Error) -> Option<String> {
+    let kind = serde_json::from_str::<serde_json::Value>(line)
+        .ok()
+        .and_then(|v| v.get("type")?.as_str().map(str::to_owned))
+        .filter(|t| {
+            t.len() <= MAX_TYPE && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+        .unwrap_or_else(|| "unreadable".to_owned());
+    if !noted.insert(kind.clone()) {
+        return None;
+    }
+    Some(format!(
+        "agentd sent a {kind} event this link can't read ({:?} error at line {}, column {}); skipped. Further {kind} events like it are skipped quietly.",
+        err.classify(),
+        err.line(),
+        err.column(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn err_for(line: &str) -> serde_json::Error {
+        serde_json::from_str::<Response>(line).unwrap_err()
+    }
+
+    #[test]
+    fn a_bad_question_is_named_once_without_its_content() {
+        let line = r#"{"type":"question","data":{"id":"e2e-question","summary":"Delete my thesis?","approve_label":"Delete","where":"device","expires_in_secs":600}}"#;
+        let mut noted = HashSet::new();
+        let note = skip_note(&mut noted, line, &err_for(line)).expect("first time is said");
+        assert!(note.contains("question event"), "{note}");
+        assert!(
+            !note.contains("thesis"),
+            "content must not be logged: {note}"
+        );
+        assert!(
+            !note.contains("e2e-question"),
+            "content must not be logged: {note}"
+        );
+        assert_eq!(skip_note(&mut noted, line, &err_for(line)), None);
+    }
+
+    #[test]
+    fn an_unknown_type_is_named_and_odd_types_are_not_echoed() {
+        let mut noted = HashSet::new();
+        let line = r#"{"type":"from_the_future","data":{}}"#;
+        let note = skip_note(&mut noted, line, &err_for(line)).unwrap();
+        assert!(note.contains("from_the_future event"), "{note}");
+        let odd = r#"{"type":"<script> secret stuff","data":{}}"#;
+        let note = skip_note(&mut noted, odd, &err_for(odd)).unwrap();
+        assert!(
+            note.contains("unreadable event") && !note.contains("secret"),
+            "{note}"
+        );
+        let junk = "not json at all";
+        assert_eq!(
+            skip_note(&mut noted, junk, &err_for(junk)),
+            None,
+            "unreadable was already said"
+        );
     }
 }

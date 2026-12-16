@@ -12,7 +12,9 @@ use uuid::Uuid;
 ///
 /// 4: the `snapshot` request, `on_behalf` wrapper, `progress`, `question` and
 /// `question_closed` events, and `by` on history items (phone control).
-pub const PROTOCOL_VERSION: u32 = 4;
+///
+/// 5: `pap_dump` (Plutos Agent Protocol).
+pub const PROTOCOL_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -244,6 +246,15 @@ pub enum Request {
     /// goes to a model, so it asks nothing. An older agentd answers `Error`
     /// to this unknown type.
     Snapshot,
+    /// The merged desktop tree as JSON, redacted exactly like what the model
+    /// would read (`pikko pap dump`). `window` keeps only windows with that
+    /// title. Refused while screen access is off. Nothing goes to a model or
+    /// off the device, so it asks nothing. An older agentd answers `Error`
+    /// to this unknown type.
+    PapDump {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<String>,
+    },
     /// The full text of one waiting question, as a one-item `Pending` reply
     /// (empty when it is not waiting). Covers every kind of question, which
     /// `Pending` does not: it lists screen questions only.
@@ -897,5 +908,9 @@ pub enum Response {
         width: u32,
         height: u32,
         jpeg_base64: String,
+    },
+    /// The answer to `PapDump`: the tree as JSON text.
+    PapDump {
+        json: String,
     },
 }

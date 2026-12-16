@@ -458,7 +458,16 @@ impl Desktop {
                     }
                 }
             }
+            // A settle's look: the focused window only is read.
+            let front = choose(&on_screen, &PapScope::Focused).first().map(|w| w.id);
             for w in chosen {
+                if matches!(scope, PapScope::Settle) && Some(w.id) != front {
+                    // Its id only: no title, key or bounds leave for it.
+                    let id = self.ids.id_for(window_key(w, &native));
+                    top.children.push(id);
+                    nodes.push(Node::new(id, Role::Window));
+                    continue;
+                }
                 let mut inside_focus = None;
                 let mut theirs = if let Some(c) = native.get(&w.id) {
                     let place = Place::Window {
@@ -546,6 +555,26 @@ impl Desktop {
         out
     }
 
+    /// As [`build`](Self::build), a pure look: the ids and verbs the read
+    /// handed out, and the read count that ages them, are put back as they
+    /// were, so nothing a session holds is forgotten by it (`pikko pap
+    /// dump`). The tree's ids are the session's where a source is the same;
+    /// a source new to this read gets an id the next real read may give to
+    /// another, which only matters to whoever reads this one tree.
+    pub fn look<R: AtspiRead>(
+        &mut self,
+        tree: Option<&mut AtspiTree<R>>,
+        view: &View,
+        scope: &PapScope,
+        shape: &Shape,
+    ) -> Built {
+        let (ids, verbs) = (self.ids.clone(), self.verbs.clone());
+        let built = self.build(tree, view, scope, shape);
+        self.ids = ids;
+        self.verbs = verbs;
+        built
+    }
+
     /// The tree sent with `seq` as its last frame's seq, if still kept.
     pub fn kept(&self, seq: u64) -> Option<&Mirror> {
         self.kept.iter().find(|k| k.seq == seq).map(|k| &k.mirror)
@@ -554,6 +583,12 @@ impl Desktop {
     /// The seqs of the kept trees, oldest first.
     pub fn kept_seqs(&self) -> Vec<u64> {
         self.kept.iter().map(|k| k.seq).collect()
+    }
+
+    /// The seq the next answer's first frame takes: every tree sent from
+    /// now on has a seq at or past it.
+    pub fn next_seq(&self) -> u64 {
+        self.next_seq
     }
 
     /// Takes `n` frame seqs; returns the first.
@@ -593,7 +628,7 @@ fn front_to_back(windows: &[CompWindow]) -> Vec<CompWindow> {
 /// The windows the tree shows, front to back.
 fn choose<'a>(on_screen: &'a [CompWindow], scope: &PapScope) -> Vec<&'a CompWindow> {
     match scope {
-        PapScope::All => on_screen.iter().collect(),
+        PapScope::All | PapScope::Settle => on_screen.iter().collect(),
         PapScope::App(id) => on_screen.iter().filter(|w| w.app_id == *id).collect(),
         PapScope::Focused => on_screen
             .iter()
@@ -605,10 +640,15 @@ fn choose<'a>(on_screen: &'a [CompWindow], scope: &PapScope) -> Vec<&'a CompWind
 }
 
 /// The windows the bridge reads: the chosen ones, plus, in `Focused` scope,
-/// the other windows of the focused window's app.
+/// the other windows of the focused window's app. In `Settle` scope, those
+/// of `Focused` only.
 fn to_read(on_screen: &[CompWindow], chosen: &[&CompWindow], scope: &PapScope) -> Vec<CompWindow> {
-    match (scope, chosen.first()) {
-        (PapScope::Focused, Some(f)) => on_screen
+    let focused = match scope {
+        PapScope::Settle => choose(on_screen, &PapScope::Focused).first().copied(),
+        _ => chosen.first().copied(),
+    };
+    match (scope, focused) {
+        (PapScope::Focused | PapScope::Settle, Some(f)) => on_screen
             .iter()
             .filter(|w| {
                 w.id == f.id || w.pid == f.pid || (!w.app_id.is_empty() && w.app_id == f.app_id)

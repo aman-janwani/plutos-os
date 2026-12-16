@@ -1,0 +1,5 @@
+[
+  {"tool": "computer__pointer__click", "args": {"element_name": "Bluetooth", "role": ["switch", "check box", "button"]}},
+  {"tool": "computer__node__act", "args": {"node_name": "Apply", "role": "button", "action": "press"}},
+  {"tool": "computer__session__done", "args": {"summary": "Turned Bluetooth on and pressed Apply."}}
+]

@@ -97,6 +97,7 @@ struct Guard {
 
 fn req(since: Option<u64>, scope: PapScope) -> PapRead {
     PapRead {
+        keep: true,
         since,
         scope,
         shape: Shape::default(),
@@ -519,6 +520,60 @@ fn focused_scope_reads_only_the_focused_window() {
     let m = mirror_of(&u);
     let names: Vec<&str> = root_children(&m).iter().map(|n| n.name.as_str()).collect();
     assert_eq!(names, ["Practice Mail", "Practice Sign in"]);
+}
+
+/// What a settle compares (F28): the focused window read whole, every other
+/// window as its bare node (the same id an All read gives it, nothing else),
+/// and nothing asked of another app. A look: no ids aged, nothing kept.
+#[test]
+fn settle_scope_reads_the_focused_window_and_lists_the_others_bare() {
+    let mut d = Desktop::new();
+    let other = win(2, 76, "org.example.Other", "Practice Sign in", 1);
+    let windows = [other, mail_window()];
+    let look = PapRead {
+        keep: false,
+        ..req(None, PapScope::Settle)
+    };
+    let (u, reader) = read_with(
+        &mut d,
+        &mail_and_login(),
+        &windows,
+        &Guard::default(),
+        &look,
+    );
+    let m = mirror_of(&u);
+    let kids = root_children(&m);
+    assert_eq!(kids.len(), 2);
+    assert_eq!(kids[0].name, "Practice Mail");
+    assert!(!kids[0].children.is_empty());
+    assert_eq!(kids[1].role, Role::Window);
+    assert_eq!(kids[1].name, "", "an unread window's title never leaves");
+    assert_eq!(kids[1].key, None);
+    assert!(kids[1].children.is_empty());
+    let other_bus = |b: &str| b == ":fixture.1";
+    assert!(
+        reader.raw_calls.iter().all(|n| !other_bus(&n.bus)),
+        "the other window was read: {:?}",
+        reader.raw_calls
+    );
+    assert!(reader.detail_calls.iter().all(|(_, n)| !other_bus(&n.bus)));
+    assert!(d.kept_seqs().is_empty(), "a look keeps nothing");
+
+    // The ids are the ones a real read of every window gives.
+    let (all, _) = read_with(
+        &mut d,
+        &mail_and_login(),
+        &windows,
+        &Guard::default(),
+        &req(None, PapScope::All),
+    );
+    let all = mirror_of(&all);
+    let ids = |m: &Mirror| root_children(m).iter().map(|n| n.id).collect::<Vec<_>>();
+    assert_eq!(ids(&m), ids(&all));
+    assert_eq!(
+        serde_json::to_string(&PapScope::Settle).unwrap(),
+        r#""settle""#
+    );
 }
 
 #[test]
@@ -2051,4 +2106,39 @@ fn see_text_off_drops_every_value_of_that_app() {
         named(&mirror_of(&u), Role::MultilineTextInput, "Body").value_text(),
         Some("my diary")
     );
+}
+
+/// `pikko pap dump` reads with `keep` false: a pure look. However many of
+/// them come, the trees a session kept and the ids it was given stay.
+#[test]
+fn pure_looks_never_evict_what_a_read_kept() {
+    let mut d = Desktop::new();
+    let json = two_mails();
+    let both = [mail_window(), back_mail()];
+    let first = read(&mut d, &json, &both, &req(None, PapScope::All));
+    let kept_seq = last_seq(&first);
+    let ids = ids_of(&mirror_of(&first));
+    let (kept, next) = (d.kept_seqs(), d.next_seq());
+
+    // Ten looks (more than KEEP_READS) that don't even see the back window.
+    let look = PapRead {
+        keep: false,
+        ..req(Some(kept_seq), PapScope::All)
+    };
+    for _ in 0..10 {
+        let u = read(&mut d, &json, &[mail_window()], &look);
+        let fs = frames(&u);
+        assert_eq!(fs[0].header.base_seq, 0, "always a snapshot");
+        assert!(!root_children(&mirror_of(&u)).is_empty());
+    }
+    assert_eq!(d.kept_seqs(), kept, "nothing kept");
+    assert_eq!(d.next_seq(), next, "no seqs taken");
+    assert!(d.kept(kept_seq).is_some(), "the tree behind a pending ask");
+
+    // The back window's ids are as they were, and the session's diff from
+    // its own seq still works.
+    let again = read(&mut d, &json, &both, &req(Some(kept_seq), PapScope::All));
+    assert_eq!(frames(&again)[0].header.base_seq, kept_seq, "a diff");
+    let whole = read(&mut d, &json, &both, &req(None, PapScope::All));
+    assert_eq!(ids_of(&mirror_of(&whole)), ids, "the same ids");
 }
