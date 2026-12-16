@@ -13,7 +13,10 @@
 #   set_ring_needs_a_toplevel
 #   rings_per_client_are_capped (32; the 33rd is too_many_scenes, and the
 #     compositor's fd count comes back down)
-#   unsealed_ring_is_a_protocol_error (and every other broken ring)
+#   unsealed_ring_is_a_protocol_error (and every other broken ring, a
+#     semaphore-mode wake eventfd included)
+#   long_app_id_is_bounded: an app_id of about 4 KiB reaches consumers cut
+#     to 255 bytes on a UTF-8 boundary, and they stay connected
 #   release_build_passes_no_ring: until Task 21's rights, only the test-hooks
 #     build counts every scene as `see`; the shipped build (the .deb's labwc)
 #     hands no ring to anyone.
@@ -26,7 +29,7 @@ cd "$(dirname "$0")/../../.."
 
 TMP="$(mktemp -d /tmp/cc-pap-protocol.XXXXXX)"
 # shellcheck disable=SC2154
-trap 'rc=$?; [ "$rc" -eq 0 ] || { for f in "$TMP"/*.out "$TMP"/*.err "${RIG_OUT:-/nonexistent}/labwc.log"; do [ -f "$f" ] || continue; echo "--- $f" >&2; tail -n 40 "$f" >&2; done; }; exec 7>&- 8>&- 9>&-; rig_down; rm -rf "$TMP"' EXIT
+trap 'rc=$?; [ "$rc" -eq 0 ] || { for f in "$TMP"/*.out "$TMP"/*.err "${RIG_OUT:-/nonexistent}/labwc.log"; do [ -f "$f" ] || continue; echo "--- $f" >&2; tail -n 40 "$f" >&2; done; }; exec 6>&- 7>&- 8>&- 9>&-; rig_down; rm -rf "$TMP"' EXIT
 
 : "${RIG_LABWC:?run through desktop/docker/cc-tests/run.sh}"
 APP=org.pikkoos.PapProbe
@@ -264,7 +267,7 @@ echo "ok: rings_per_client_are_capped ($BASE fds, $HELD while 32 rings were held
 # unsealed_ring_is_a_protocol_error, and every other ring that breaks the
 # rules of core/pap-schema/src/ring.rs (hugetlb is left out: the rig has no
 # huge pages).
-for kind in unsealed growable shrinkable write-sealed size-lie odd-size pipe-wake; do
+for kind in unsealed growable shrinkable write-sealed size-lie odd-size pipe-wake semaphore-wake; do
   out="$TMP/bad-$kind.out"
   WAYLAND_DISPLAY="$APPS" timeout 20 "$PROBE" pap-provider "org.pikkoos.PapBad.$kind" "$kind" \
     </dev/null >"$out" 2>"$TMP/bad-$kind.err" || fail "the $kind provider failed: $(cat "$TMP/bad-$kind.err")"
@@ -273,6 +276,26 @@ done
 kill -0 "$RIG_LABWC_PID" 2>/dev/null || fail "labwc died"
 rig_assert_eq "$(count "$CONS" 'select((.scene_added.app_id // "") | startswith("org.pikkoos.PapBad"))')" 0 "no broken ring reached the consumer"
 echo "ok: unsealed_ring_is_a_protocol_error"
+
+# long_app_id_is_bounded: 4069 bytes is as long as set_app_id carries (a
+# 4084-byte request); scene_added with it whole would be 4100 bytes, over
+# libwayland's 4096. Byte 255 is inside a two-byte 'é', so the cut is 254.
+LONG_HEAD="org.pikkoos.$(printf 'L%.0s' $(seq 242))"
+LONG="$LONG_HEAD"$'\xc3\xa9'"$(printf 'M%.0s' $(seq 3813))"
+rig_assert_eq "${#LONG_HEAD}" 254 "the long app_id's head is 254 bytes"
+mkfifo "$TMP/long-provider.in"
+exec 6<>"$TMP/long-provider.in"
+WAYLAND_DISPLAY="$APPS" "$PROBE" pap-provider "$LONG" good \
+  <"$TMP/long-provider.in" >"$TMP/long-provider.out" 2>"$TMP/long-provider.err" &
+RIG_PIDS+=("$!")
+LONG_ADDED='select((.scene_added.app_id // "") | startswith("org.pikkoos.LLL")) | .scene_added.app_id'
+wait_n "$CONS" "$LONG_ADDED" 1 "the consumer got no scene_added for the long app_id"
+wait_n "$CONS2" "$LONG_ADDED" 1 "consumer B got no scene_added for the long app_id"
+rig_assert_eq "$(jq -r "$LONG_ADDED" "$CONS" | tail -n 1)" "$LONG_HEAD" "the app_id is cut to 254 bytes, before the split 'é'"
+cmd 7 "$CONS" "features text_delta" 'select(.done == "features")'
+cmd 9 "$CONS2" "features canvas" 'select(.done == "features")'
+exec 6>&-
+echo "ok: long_app_id_is_bounded"
 
 # ---- session 2: the shipped build (the .deb's labwc) passes no ring
 DEB="$(find os/pikko-labwc/out -maxdepth 1 -name 'pikko-labwc_*.deb' | head -n 1)"

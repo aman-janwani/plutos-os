@@ -686,3 +686,42 @@ fn a_producer_cannot_make_the_wake_block() {
         "the drain reset the wake counter"
     );
 }
+
+/// A semaphore-mode eventfd gives back 1 per read, so the producer could
+/// keep the wake readable for good. Refused when `/proc` shows the mode
+/// (fdinfo's `eventfd-semaphore:` line, Linux 6.4 and later).
+#[test]
+fn a_semaphore_wake_is_refused() {
+    let (_p, memfd, _wake) = RingProducer::create(MIN_RING_BYTES).unwrap();
+    // SAFETY: eventfd takes no pointers; the result is checked before use.
+    let fd = unsafe {
+        libc::eventfd(
+            0,
+            libc::EFD_CLOEXEC | libc::EFD_NONBLOCK | libc::EFD_SEMAPHORE,
+        )
+    };
+    assert!(fd >= 0);
+    // SAFETY: `fd` is a fresh descriptor nothing else owns.
+    let sem = unsafe { OwnedFd::from_raw_fd(fd) };
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}")).unwrap_or_default();
+    let shown = info.lines().any(|l| l.starts_with("eventfd-semaphore:"));
+    let r = RingConsumer::open(memfd, sem);
+    if shown {
+        assert!(matches!(r, Err(RingError::SemaphoreWake)), "{:?}", r.err());
+    } else {
+        // An older kernel: accepted, and edge-triggered waiting holds.
+        eprintln!("this kernel's fdinfo hides the eventfd mode; nothing to check");
+        assert!(r.is_ok(), "{:?}", r.err());
+    }
+}
+
+/// The plain eventfd the producer makes is neither semaphore nor refused by
+/// the RWF_NOWAIT check, and open takes at most one pending wake: a drain
+/// right after open finds the frame written before it.
+#[test]
+fn open_checks_the_wake_and_a_first_drain_finds_earlier_frames() {
+    let (mut p, memfd, wake) = RingProducer::create(MIN_RING_BYTES).unwrap();
+    assert_eq!(p.write(&frame(1, 10)), WriteOutcome::Written);
+    let mut c = RingConsumer::open(memfd, wake).expect("a plain eventfd passes");
+    assert_eq!(c.read().len(), 1);
+}

@@ -99,7 +99,9 @@
         seals include F_SEAL_SEAL, F_SEAL_GROW and F_SEAL_SHRINK and include
         neither F_SEAL_WRITE nor F_SEAL_FUTURE_WRITE (the consumer writes the
         ring's tail). Its size must be size, a power of two from 128 KiB to
-        4 MiB. wake must be an eventfd. Anything else is the bad_ring error.
+        4 MiB. wake must be an eventfd, not in semaphore mode (refused when
+        the kernel shows the mode), that the kernel reads with RWF_NOWAIT.
+        Anything else is the bad_ring error.
       </description>
       <arg name="ring" type="fd"/>
       <arg name="wake" type="fd"/>
@@ -211,6 +213,9 @@
         pikko_toplevel_info_v1). rights is a bitmask of the rights enum and
         always includes see: a scene without it is never sent. ring and wake
         are the provider's memfd and eventfd; size is the memfd's size.
+        app_id is the window's, cut to at most 255 bytes on a UTF-8
+        boundary. The eventfd's counter is the provider's to change: wait
+        on it edge-triggered, never level-triggered.
       </description>
       <arg name="scene_handle" type="new_id" interface="plutos_agent_scene_handle_v1"/>
       <arg name="window_id" type="uint"/>

@@ -36,7 +36,8 @@
 //!                            header). RING is `good` (default) or a broken
 //!                            one: `unsealed`, `growable`, `shrinkable`,
 //!                            `write-sealed`, `size-lie`, `odd-size`,
-//!                            `pipe-wake`, or `no-role` (a good ring on a
+//!                            `pipe-wake`, `semaphore-wake` (an eventfd made
+//!                            with EFD_SEMAPHORE), or `no-role` (a good ring on a
 //!                            surface without the xdg_toplevel role). Prints
 //!                            JSON lines ({"mapped":true}, {"observed":{...}})
 //!                            or `protocol_error code=N interface=I`, and
@@ -1077,7 +1078,7 @@ mod linux {
             let size = DEFAULT_RING_BYTES as u64;
             let all = libc::F_SEAL_SEAL | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK;
             let ring = match kind {
-                "good" | "size-lie" | "pipe-wake" | "no-role" => {
+                "good" | "size-lie" | "pipe-wake" | "semaphore-wake" | "no-role" => {
                     let (mut p, memfd, wake) = RingProducer::create(DEFAULT_RING_BYTES)
                         .map_err(|e| format!("ring: {e}"))?;
                     let mut frame = vec![0u8; HEADER_LEN];
@@ -1098,6 +1099,24 @@ mod linux {
                                 (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1]))
                             };
                             (r, size)
+                        }
+                        "semaphore-wake" => {
+                            // SAFETY: no pointers; the result is checked
+                            // and owned once.
+                            let fd = unsafe {
+                                libc::eventfd(
+                                    0,
+                                    libc::EFD_CLOEXEC | libc::EFD_NONBLOCK | libc::EFD_SEMAPHORE,
+                                )
+                            };
+                            if fd < 0 {
+                                return Err(format!(
+                                    "eventfd: {}",
+                                    std::io::Error::last_os_error()
+                                ));
+                            }
+                            // SAFETY: a fresh descriptor nothing else owns.
+                            (unsafe { OwnedFd::from_raw_fd(fd) }, size)
                         }
                         _ => (wake, size),
                     };

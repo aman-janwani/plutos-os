@@ -9,7 +9,9 @@ without a security context (the trusted socket) can bind it.
 
 The compositor never maps a ring. set_ring checks it with the rules of
 core/pap-schema/src/ring.rs (seals, tmpfs, size, eventfd), and a ring that
-breaks one is the bad_ring protocol error. A ring is accepted only on a surface
+breaks one is the bad_ring protocol error; so is a semaphore-mode wake eventfd
+(when fdinfo shows the mode) and one the kernel will not read with
+RWF_NOWAIT, as the consumer reads it. A ring is accepted only on a surface
 with the xdg_toplevel role (not_a_toplevel), and one client holds at most 32
 (too_many_scenes), so an app cannot run the compositor out of fds. A scene is
 an addon of its surface (one per surface, found without a scan). A ring is
@@ -22,7 +24,9 @@ the surface state it was committed with (also through cached states) and
 subscribed consumers get scene_committed when that state becomes current. A
 provider is told observed when its first consumer subscribes, again when the
 union of its subscribers' features changes, and when its last one goes, never
-who they are. The view hooks are idempotent: a scene reaches consumers when its
+who they are. scene_added carries the app_id cut to 255 bytes on a UTF-8 boundary, so
+an app's long app_id cannot push the event over libwayland's message limit and
+disconnect the consumer. The view hooks are idempotent: a scene reaches consumers when its
 surface's view maps with a ring, and leaves them (scene_removed, latched seq
 forgotten) on unmap or destroy.
 
@@ -88,7 +92,7 @@ tree; build.sh copies it to protocols/.
  
 --- a/src/protocols/plutos-agent.c
 +++ b/src/protocols/plutos-agent.c
-@@ -0,0 +1,943 @@
+@@ -0,0 +1,1020 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * plutos_agent_v1: scenes, ring hand-over, latched commits and `observed`.
@@ -108,6 +112,7 @@ tree; build.sh copies it to protocols/.
 +#define _GNU_SOURCE
 +#include "protocols/plutos-agent.h"
 +#include <assert.h>
++#include <errno.h>
 +#include <fcntl.h>
 +#include <linux/magic.h>
 +#include <stdbool.h>
@@ -117,6 +122,7 @@ tree; build.sh copies it to protocols/.
 +#include <string.h>
 +#include <sys/eventfd.h>
 +#include <sys/stat.h>
++#include <sys/uio.h>
 +#include <sys/vfs.h>
 +#include <unistd.h>
 +#include <wayland-server-core.h>
@@ -153,6 +159,7 @@ tree; build.sh copies it to protocols/.
 +#define PLUTOS_RINGS_PER_CLIENT 32
 +/* The longest feature list kept from set_features or hello. */
 +#define PLUTOS_FEATURES_MAX 255
++#define PLUTOS_APP_ID_MAX 255
 +/* The longest union of consumers' features sent in observed. */
 +#define PLUTOS_UNION_MAX 1023
 +
@@ -265,6 +272,51 @@ tree; build.sh copies it to protocols/.
 +	return shares_eventfd_inode(fd);
 +}
 +
++/*
++ * As ring.rs's semaphore_wake: an eventfd in semaphore mode gives back 1 per
++ * read, so the app could keep the consumer's wake readable for good. Linux
++ * shows the mode in fdinfo (6.4 and later); without that line the fd passes,
++ * and the consumer's edge-triggered polling is what holds.
++ */
++static bool
++is_semaphore_eventfd(int fd)
++{
++	char path[64];
++	snprintf(path, sizeof(path), "/proc/self/fdinfo/%d", fd);
++	FILE *f = fopen(path, "re");
++	if (!f) {
++		return false;
++	}
++	char line[128];
++	bool semaphore = false;
++	while (fgets(line, sizeof(line), f)) {
++		int on;
++		if (sscanf(line, "eventfd-semaphore: %d", &on) == 1) {
++			semaphore = on != 0;
++			break;
++		}
++	}
++	fclose(f);
++	return semaphore;
++}
++
++/*
++ * As ring.rs's nowait probe: the consumer resets the wake with an
++ * RWF_NOWAIT read, which a kernel that does not honour it refuses. This
++ * read may take the app's pending wake; the consumer drains once after
++ * opening the ring anyway.
++ */
++static bool
++wake_refuses_nowait(int fd)
++{
++	uint64_t counter;
++	struct iovec iov = { .iov_base = &counter, .iov_len = sizeof(counter) };
++	if (preadv2(fd, &iov, 1, -1, RWF_NOWAIT) >= 0) {
++		return false;
++	}
++	return errno == EOPNOTSUPP || errno == EINVAL;
++}
++
 +/* Why the ring is refused, or NULL if it keeps every rule. */
 +static const char *
 +ring_refusal(int ring, int wake, uint32_t size)
@@ -297,7 +349,34 @@ tree; build.sh copies it to protocols/.
 +	if (!is_eventfd(wake)) {
 +		return "the wake fd is not an eventfd";
 +	}
++	if (is_semaphore_eventfd(wake)) {
++		return "the wake eventfd is in semaphore mode";
++	}
++	if (wake_refuses_nowait(wake)) {
++		return "the wake eventfd does not take RWF_NOWAIT reads";
++	}
 +	return NULL;
++}
++
++/*
++ * app_id as scene_added carries it: at most PLUTOS_APP_ID_MAX bytes, cut on
++ * a UTF-8 boundary. An app sets its own app_id (up to about 4 KiB), and an
++ * event over libwayland's 4096-byte message limit would disconnect the
++ * consumer, the privileged helper.
++ */
++static void
++bounded_app_id(const char *app_id, char out[static PLUTOS_APP_ID_MAX + 1])
++{
++	size_t n = app_id ? strnlen(app_id, PLUTOS_APP_ID_MAX + 1) : 0;
++	if (n > PLUTOS_APP_ID_MAX) {
++		n = PLUTOS_APP_ID_MAX;
++		/* Back off over continuation bytes to the start of that char. */
++		while (n > 0 && ((unsigned char)app_id[n] & 0xc0) == 0x80) {
++			n--;
++		}
++	}
++	memcpy(out, app_id ? app_id : "", n);
++	out[n] = '\0';
 +}
 +
 +/* ---- feature lists */
@@ -499,8 +578,10 @@ tree; build.sh copies it to protocols/.
 +	 * does a read that could block on it (ring.rs reads it with
 +	 * RWF_NOWAIT, whatever its flags).
 +	 */
++	char app_id[PLUTOS_APP_ID_MAX + 1];
++	bounded_app_id(view->app_id, app_id);
 +	plutos_agent_consumer_v1_send_scene_added(consumer->resource, h->resource,
-+		(uint32_t)view->creation_id, view->app_id ? view->app_id : "",
++		(uint32_t)view->creation_id, app_id,
 +		rights, scene->ring_fd, scene->wake_fd, scene->size);
 +}
 +

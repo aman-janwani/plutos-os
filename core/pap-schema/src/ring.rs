@@ -53,7 +53,16 @@
 //! - accepts only an eventfd as the wake fd, and never does a read on it
 //!   that could block: the wake fd shares its open file description with
 //!   the producer, which can clear `O_NONBLOCK` or drain the counter at any
-//!   time, so it is read with `RWF_NOWAIT` (see `reset_wake`);
+//!   time, so it is read with `RWF_NOWAIT` (see `reset_wake`). `open`
+//!   refuses a wake the kernel will not read that way, and a semaphore-mode
+//!   eventfd when `/proc` shows the mode;
+//! - is not the judge of the wake's counter: the producer controls it, and
+//!   can keep it non-zero (a semaphore eventfd on a kernel that hides the
+//!   mode, or a write after every drain). So **callers must wait on
+//!   [`RingConsumer::wake_fd`] edge-triggered** (`EPOLLET`, or tokio's
+//!   `AsyncFd` with `clear_ready` after each [`RingConsumer::read`]), never
+//!   level-triggered `poll`, which would spin on a counter that stays up,
+//!   and should rate-limit drains per ring;
 //! - keeps its own tail, and never reads the shared `tail` after `open`;
 //! - reads `head` once per drain and checks it: not behind its tail, not
 //!   more than the data area ahead, a multiple of 8;
@@ -422,6 +431,12 @@ pub enum RingError {
     BadVersion(u32),
     /// The wake fd is not an eventfd: reading anything else could block.
     NotEventfd,
+    /// The wake eventfd is in semaphore mode (seen in `/proc`): each read
+    /// takes 1 off its counter, so the producer could keep it readable.
+    SemaphoreWake,
+    /// The kernel will not read the wake fd with `RWF_NOWAIT`, the only
+    /// read of it that cannot block whatever the producer does to its flags.
+    WakeWithoutNowait,
     /// The memfd is not plain shared memory (a hugetlb memfd, say).
     NotShmem,
 }
@@ -439,6 +454,10 @@ impl fmt::Display for RingError {
             }
             RingError::BadVersion(v) => write!(f, "PAP ring layout {v} is unknown"),
             RingError::NotEventfd => write!(f, "PAP ring wake fd is not an eventfd"),
+            RingError::SemaphoreWake => write!(f, "PAP ring wake eventfd is in semaphore mode"),
+            RingError::WakeWithoutNowait => {
+                write!(f, "PAP ring wake fd cannot be read with RWF_NOWAIT")
+            }
             RingError::NotShmem => write!(f, "PAP ring is not plain shared memory"),
         }
     }
@@ -546,6 +565,19 @@ impl RingConsumer {
         if !is_eventfd(wake.as_fd()) {
             return Err(RingError::NotEventfd);
         }
+        if semaphore_wake(wake.as_fd()) {
+            return Err(RingError::SemaphoreWake);
+        }
+        // One reset now, as every drain does it. This may take a pending
+        // wake, which is why the caller drains once after open.
+        match nowait_read(wake.as_fd()) {
+            Ok(()) => {}
+            Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => {}
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EOPNOTSUPP | libc::EINVAL)) => {
+                return Err(RingError::WakeWithoutNowait);
+            }
+            Err(e) => return Err(e.into()),
+        }
         // SAFETY: plain fcntl on a descriptor we own; no pointers.
         let fl = unsafe { libc::fcntl(wake.as_raw_fd(), libc::F_GETFL) };
         // SAFETY: as above.
@@ -566,8 +598,20 @@ impl RingConsumer {
         })
     }
 
-    /// The wake eventfd, to poll for readability. [`RingConsumer::read`]
-    /// resets it.
+    /// The wake eventfd. Wait on it **edge-triggered** (`EPOLLET`, or
+    /// tokio's `AsyncFd` with `clear_ready` after each drain), then call
+    /// [`RingConsumer::read`], which resets it.
+    ///
+    /// Never wait on it level-triggered (plain `poll`, or epoll without
+    /// `EPOLLET`): the counter belongs to the producer as much as to the
+    /// consumer, and a producer can keep it non-zero (a semaphore eventfd on
+    /// a kernel whose `/proc` hides the mode, or a write after every drain),
+    /// which would make a level-triggered loop spin. Rate-limit drains per
+    /// ring too, so a producer that writes after every drain only costs one
+    /// bounded drain per period.
+    ///
+    /// Drain once right after open, without waiting: `open` resets the wake
+    /// once to check it, which may take a wake that was already there.
     pub fn wake_fd(&self) -> BorrowedFd<'_> {
         self.wake.as_fd()
     }
@@ -583,6 +627,9 @@ impl RingConsumer {
     /// the next snapshot whose first part has base 0, and skips every other
     /// frame until then. The producer's snapshot after a drop may come in
     /// this drain or a later one.
+    ///
+    /// Call it after an edge-triggered wake on [`RingConsumer::wake_fd`] (see
+    /// there: never level-triggered), and once right after open.
     pub fn read(&mut self) -> Vec<Vec<u8>> {
         // Reset the wake before reading the head, so a write after this
         // drain wakes us again. Never blocks, whatever the producer did to
@@ -706,10 +753,21 @@ impl RingConsumer {
 /// the counter between the consumer's poll and its read, and a plain read
 /// would then block the helper for good. `preadv2(RWF_NOWAIT)` makes this
 /// one read non-blocking by itself, whatever the flags: eventfd honours
-/// `RWF_NOWAIT` since Linux 5.12 (Plutos targets 6.8 and later). If a kernel
-/// refuses the flag (`EOPNOTSUPP`), the counter is left as it is: a stale
-/// wake costs an empty drain, never a blocked thread.
+/// `RWF_NOWAIT` since Linux 5.12 (Plutos targets 6.8 and later), and `open`
+/// refuses a wake that does not ([`RingError::WakeWithoutNowait`]).
+///
+/// The reset is best effort. EAGAIN means the producer drained it first.
+/// A producer can also keep the counter up: a semaphore eventfd gives back
+/// 1 per read, and the producer may write after every drain. The ring stays
+/// correct either way (each drain reads the head afresh), but only an
+/// edge-triggered waiter is safe from spinning on it; see
+/// [`RingConsumer::wake_fd`].
 fn reset_wake(fd: BorrowedFd<'_>) {
+    let _ = nowait_read(fd);
+}
+
+/// One `preadv2(RWF_NOWAIT)` read of the wake's 8-byte counter.
+fn nowait_read(fd: BorrowedFd<'_>) -> io::Result<()> {
     let mut counter = [0u8; 8];
     let iov = libc::iovec {
         iov_base: counter.as_mut_ptr().cast(),
@@ -718,7 +776,26 @@ fn reset_wake(fd: BorrowedFd<'_>) {
     // SAFETY: `iov` points at `counter`, which is valid and writable for
     // its whole length during the call. Offset -1 reads at the current
     // position (an eventfd has none).
-    let _ = unsafe { libc::preadv2(fd.as_raw_fd(), &iov, 1, -1, libc::RWF_NOWAIT) };
+    let n = unsafe { libc::preadv2(fd.as_raw_fd(), &iov, 1, -1, libc::RWF_NOWAIT) };
+    if n < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Whether `fd` is an eventfd in semaphore mode, as far as `/proc` says.
+///
+/// Linux shows the mode in fdinfo as `eventfd-semaphore: 1` (6.4 and
+/// later). Without `/proc`, or on a kernel without that line, the answer
+/// is no, and edge-triggered waiting is what holds (see
+/// [`RingConsumer::wake_fd`]).
+fn semaphore_wake(fd: BorrowedFd<'_>) -> bool {
+    let Ok(info) = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd())) else {
+        return false;
+    };
+    info.lines()
+        .find_map(|l| l.strip_prefix("eventfd-semaphore:"))
+        .is_some_and(|v| v.trim() != "0")
 }
 
 /// Whether `fd` is an eventfd.
@@ -726,9 +803,9 @@ fn reset_wake(fd: BorrowedFd<'_>) {
 /// With `/proc` mounted this is exact: the link says `anon_inode:[eventfd]`.
 /// Without it (a sandbox), the fallback is that `fd` sits on the same inode
 /// as a fresh eventfd. eventfd, timerfd, signalfd, epoll and the like share
-/// one anonymous inode, so this lets in those other kinds too; what matters
-/// is that every one of them honours `O_NONBLOCK`, which the caller then
-/// sets, so a read never blocks. Pipes, sockets and files (FUSE included)
+/// one anonymous inode, so this lets in those other kinds too; `open` then
+/// refuses any of them the kernel will not read with `RWF_NOWAIT`, so a read
+/// never blocks. Pipes, sockets and files (FUSE included)
 /// each have their own inode and are refused.
 fn is_eventfd(fd: BorrowedFd<'_>) -> bool {
     match std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd())) {
