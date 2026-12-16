@@ -997,11 +997,20 @@ test("app_verb_runs_and_returns_undo_token", async ({ page }) => {
       },
       { index: 101, id: "doc.undo", label: "Undo", params: [{ name: "token", kind: "string" }], risk: "change", undo: "none" },
     ]);
+  // The page's root offers them: that is the node they are chosen from.
+  const rootOffers = (all: PapPageFrame[]) => {
+    const root = all.find((f) => f.kind === "snapshot")!.root;
+    const said = all.flatMap((f) => (f.kind === "snapshot" ? f.nodes : f.kind === "diff" ? f.upserts : []));
+    const last = said.filter((n) => n.id === root && n.actions !== undefined).at(-1);
+    return (last?.actions ?? []).filter((a) => a >= pap.FIRST_APP_VERB);
+  };
+  expect(rootOffers(await frames(page))).toEqual([100, 101]);
   // A fresh snapshot carries them too.
   const at = (await frames(page)).length;
   await page.evaluate(() => window.__papProvider!.snapshot());
   const again = await firstSnapshot(page, at);
   expect(again.flatMap((f) => (f.kind === "snapshot" ? (f.actions ?? []) : [])).map((a) => a.index)).toEqual([100, 101]);
+  expect(rootOffers(again)).toEqual([100, 101]);
 
   // Called without a node; the same request sent twice runs once.
   const inv = { requestId: 777, action: 100, params: { text: "Hello" } };

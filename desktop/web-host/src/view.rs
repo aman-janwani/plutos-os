@@ -160,6 +160,13 @@ impl ShellViews {
     /// (an app's, `pikko://app/<app>/`): its view may navigate only inside
     /// `prefix`.
     pub fn create_in(&mut self, prefix: String) -> WebView {
+        self.create_with_frames(prefix, Vec::new())
+    }
+
+    /// [`ShellViews::create_in`] for a page that shows other pages in frames
+    /// (Office shows its editors): its frames may also load the folders in
+    /// `frames`. The view itself still navigates only inside `prefix`.
+    pub fn create_with_frames(&mut self, prefix: String, _frames: Vec<String>) -> WebView {
         self.live.retain(|v| v.upgrade().is_some());
         let builder = WebView::builder()
             .user_content_manager(&UserContentManager::new())

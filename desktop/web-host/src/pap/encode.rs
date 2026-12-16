@@ -1698,6 +1698,82 @@ mod tests {
         assert_eq!(name_of(&m, (3 << 48) | 1), "Essay (final)");
     }
 
+    /// A tab's page whose root offers the app verbs `verbs` (as the provider
+    /// sends them: on its root, with their descriptors).
+    fn verb_snapshot(name: &str, verbs: &[(u32, &str)]) -> Value {
+        let indices: Vec<u32> = std::iter::once(8)
+            .chain(verbs.iter().map(|(i, _)| *i))
+            .collect();
+        let table: Vec<Value> = verbs
+            .iter()
+            .map(|(i, id)| {
+                json!({"index": i, "id": id, "label": id, "params": [],
+                       "risk": "change", "undo": "app"})
+            })
+            .collect();
+        json!({"kind": "snapshot", "seq": 1, "root": 1, "more": false, "nodes": [
+            {"id": 1, "role": "Document", "name": name, "actions": indices},
+        ], "actions": table})
+    }
+
+    #[test]
+    fn a_tabs_app_verbs_are_on_its_tab_node() {
+        let (mut s, rec, events) = surface(Layout::Tabs { tabs: 4 });
+        s.page_frame(page(
+            json!({"kind": "snapshot", "seq": 1, "root": 1, "more": false,
+            "nodes": [{"id": 1, "role": "Main", "name": "Home"}]}),
+        ))
+        .unwrap();
+        // Two workbooks: the same verb, at the same index of each page.
+        for source in [1, 2] {
+            let snapshot = verb_snapshot("Marks", &[(100, "sheet.insert_row")]);
+            s.source_frame(source, page(snapshot)).unwrap();
+        }
+        let offers = |m: &Mirror, key: &str| -> Vec<u32> {
+            m.iter()
+                .find(|n| n.key.as_deref() == Some(key))
+                .map(|n| n.actions.clone())
+                .unwrap_or_default()
+        };
+        let m = consumer(&rec.frames());
+        // Each Tab node offers its own page's verb and none of the standard
+        // verbs (those are the page root's).
+        assert_eq!(offers(&m, "tab.0"), [(1 << 24) | 100]);
+        assert_eq!(offers(&m, "tab.1"), [(2 << 24) | 100]);
+        // The window as a whole offers none: it can't say which tab's.
+        assert!(m.root().unwrap().actions.is_empty());
+
+        // A verb registered later follows its page's root.
+        s.source_frame(
+            2,
+            page(
+                json!({"kind": "diff", "seq": 2, "more": false, "removed": [],
+            "upserts": [{"id": 1, "actions": [8, 100, 101]}],
+            "actions": [{"index": 101, "id": "sheet.undo", "label": "Undo",
+                         "params": [], "risk": "change", "undo": "none"}]}),
+            ),
+        )
+        .unwrap();
+        let m = consumer(&rec.frames());
+        assert_eq!(offers(&m, "tab.0"), [(1 << 24) | 100]);
+        assert_eq!(offers(&m, "tab.1"), [(2 << 24) | 100, (2 << 24) | 101]);
+        assert_eq!(m.action((2 << 24) | 101).unwrap().id, "sheet.undo");
+
+        // What a tab's node offers runs in that tab.
+        for source in [1u16, 2] {
+            let key = format!("tab.{}", source - 1);
+            rec.invoke(pb::Invoke {
+                request_id: u64::from(source),
+                node: None,
+                action: offers(&m, &key)[0],
+                deadline_unix_ms: 5,
+                ..pb::Invoke::default()
+            });
+            let (to, ev) = events.borrow().last().cloned().unwrap();
+            assert_eq!((to, &ev["data"]["action"]), (source, &json!(100)));
+        }
+    }
+
     #[test]
     fn node_values_and_states_convert() {
         let mut strings = StringTable::default();

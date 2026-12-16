@@ -966,6 +966,78 @@ async fn an_app_verb_without_a_node_needs_one_window_with_it() {
     assert!(sent(&mut w.rx).is_empty());
 }
 
+#[tokio::test]
+async fn a_tabs_verb_runs_only_in_the_tab_it_was_chosen_from() {
+    // A window of two workbooks, as the app host merges them: each Tab node
+    // offers its own page's `sheet.insert_row`, at an index of its own.
+    const TAB: [u32; 2] = [(1 << 24) | 100, (2 << 24) | 100];
+    let tab = |n: u64| Node {
+        name: "Marks".into(),
+        key: Some(format!("tab.{n}")),
+        actions: vec![TAB[n as usize]],
+        ..Node::new(10 + n, Role::Tab)
+    };
+    let nodes = vec![
+        Node {
+            bounds: rect(0, 0, 480, 360),
+            children: vec![10, 11],
+            ..Node::new(1, Role::GenericContainer)
+        },
+        tab(0),
+        tab(1),
+    ];
+    let actions = TAB.map(|index| Action {
+        index,
+        id: "sheet.insert_row".into(),
+        label: "Insert row".into(),
+        params: vec![],
+        risk: Risk::Change,
+        undo: UndoKind::App,
+        shortcut: None,
+    });
+    let (tx, mut rx) = mpsc::channel(8);
+    let mut s = NativeSource::new(46, SurfaceName::App(APP.into()), tx);
+    let mut provider = Provider::new();
+    for f in provider.snapshot(nodes, actions.to_vec()) {
+        assert!(matches!(s.take(&f), Taken::Applied(_)));
+    }
+    let native = SharedSources::default();
+    assert!(native.lock().unwrap().add(46, 1, s));
+    let mut d = Desktop::new();
+    let seen = read(&mut d, &[mail_window()], Some(&native));
+    let desktop = Mutex::new(d);
+    let (env, ids) = (Env::default(), RequestIds::new());
+    let ask = |node| judged(inv(&seen, node, "sheet.insert_row"), Risk::Change);
+    for n in [1, 0] {
+        let node = keyed(&seen, &format!("tab.{n}"));
+        let (out, got) = tokio::join!(
+            invoke(&desktop, &native, &ids, &env, ask(Some(node))),
+            async {
+                let i = rx.recv().await.expect("an invoke");
+                let f = provider.frame(Body::InvokeResult(pb::InvokeResult {
+                    request_id: i.request_id,
+                    status: pb::InvokeStatus::Done as i32,
+                    result_seq: 0,
+                    undo_token: None,
+                    message: None,
+                }));
+                native.lock().unwrap().get_mut(46, 1).unwrap().take(&f);
+                i.action
+            }
+        );
+        assert!(matches!(out.unwrap(), PapInvokeOutcome::Done { .. }));
+        assert_eq!(got, TAB[n], "tab {n}'s verb went to tab {n}");
+    }
+    // With no tab named, or only the window, nothing says which: refused.
+    let window = keyed(&seen, &format!("window.{APP}"));
+    for node in [None, Some(window)] {
+        let out = invoke(&desktop, &native, &ids, &env, ask(node)).await;
+        assert!(matches!(out, Ok(PapInvokeOutcome::Refused(_))), "{out:?}");
+    }
+    assert!(sent(&mut rx).is_empty());
+    env.no_input();
+}
+
 #[test]
 fn invoke_runs_on_any_thread() {
     // The helper's `pap_invoke` is an async-trait method: its future must

@@ -202,6 +202,23 @@ test("keys_are_the_same_in_tamil_and_english", async ({ browser }) => {
   expect(en.office.get("tab.close")).toBe("Close tab");
 });
 
+test("a_tabs_nodes_are_where_its_frame_shows_them_and_its_root_offers_its_verbs", async ({ page }) => {
+  await mount(page);
+  await newTab(page, "spreadsheet");
+  const insertRow = await verb(page, 0, "sheet.insert_row");
+  await waitKeys(page, 0, ["save"]);
+  // Bounds are the window's, not the frame's: the tab bar is above the frame.
+  const save = page.frameLocator('iframe[title^="Spreadsheet"]').locator('[data-pap-key="save"]');
+  const box = (await save.boundingBox())!;
+  expect(box.y).toBeGreaterThan((await page.getByRole("tablist").boundingBox())!.height);
+  await expect
+    .poll(async () => treeOf(await framesOf(page, 0)).find((n) => n.key === "save")?.bounds)
+    .toEqual({ x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height) });
+  // The tab's page offers its own verbs on its root; Office's page offers none.
+  expect(treeOf(await framesOf(page, 0))[0]!.actions).toContain(insertRow);
+  expect((treeOf(await framesOf(page, OFFICE))[0]!.actions ?? []).filter((a) => a >= 100)).toEqual([]);
+});
+
 test("insert_row_verb_inserts_and_returns_token", async ({ page }) => {
   await mount(page);
   await newTab(page, "spreadsheet");

@@ -5,8 +5,9 @@
 # Office runs in the rig with a plain workbook open in a Sheets tab, the
 # helper reads its tree over the stage 2 interim carrier, and the test drives
 # the helper with `drive` (core/pikko-input-helper/examples/drive.rs):
-#   - `sheet.insert_row {above: 3}` is invoked by name and answers done with
-#     an undo token;
+#   - `sheet.insert_row {above: 3}` is invoked by name on the workbook's tab
+#     (key `tab.0`: a window may have several workbooks open, so a verb is
+#     offered by the tab it runs in) and answers done with an undo token;
 #   - the tab's `save` key is pressed by name (a named action, no pointer);
 #   - the saved file has an empty row 3, what was in rows 3 and 4 one row
 #     lower, and the total's formula pointing one row further.
@@ -27,16 +28,6 @@ trap rig_down EXIT
 
 : "${RIG_LABWC:?run through desktop/docker/cc-tests/run.sh}"
 
-# Known gap (founder's ruling, 2026-12-16): an Office tab's own tree and verbs
-# (sheet.insert_row, …) don't reach the helper yet. The interim read has only
-# Office's page (its tab bar and the editor's iframe), never the tab's source.
-# Task 22, which replaces the interim carrier, fixes that first and turns
-# this test back on. Text mode stays off until it does.
-if [ -z "${PIKKO_PAP_OFFICE_TABS:-}" ]; then
-  echo "SKIP: an Office tab's verbs don't reach the helper yet (Task 22)"
-  exit 0
-fi
-
 if [ ! -f "${PIKKO_UI_DIST:-$PWD/desktop/ui/dist}/apps/office/index.html" ]; then
   echo "t_pap_office: the UI build has no Office page; run desktop/docker/ui-run.sh npm run build:test" >&2
   exit 1
@@ -48,8 +39,7 @@ DRIVE="$PWD/core/target/debug/examples/drive"
 export PIKKO_INPUT_HELPER="$PWD/core/target/debug/pikko-input-helper"
 
 # One request for the helper (Task 17's shape): the verb `$2` with params `$3`
-# (JSON) in the window of app `$1`; with a key `$4`, the standard verb `$2` on
-# the node keyed `$4`.
+# (JSON) in the window of app `$1`; with a key `$4`, on the node keyed `$4`.
 pap_request() {
   python3 -I - "$@" <<'PY'
 import json, sys
@@ -119,15 +109,18 @@ pap() {
 
 # The tab's editor registers its verbs once its page is up; asked until then.
 out=""
-rig_wait 'out="$(pap org.pikkoos.Office sheet.insert_row "{\"above\": 3}")"; echo "$out" | grep -q "\"Done\"\|\"done\""' 30 || {
-  echo "$out" >&2
-  "$DRIVE" --fake-guard "$RIG_RUNTIME/guard.json" "$(pap_request org.pikkoos.Office sheet.insert_row '{"above": 3}')" 2>&1 | tail -n 20 >&2 || true
+insert_row() {
+  out="$(pap org.pikkoos.Office sheet.insert_row '{"above": 3}' tab.0)"
+  echo "$out" | grep -qi '"done"'
+}
+rig_wait insert_row 30 || {
+  echo "the last answer: $out" >&2
+  echo "pages the window refused to load: $(app_json 's["refused_loads"]')" >&2
   tail -n 20 "$RIG_OUT/app-office.log" >&2 || true
-  echo "--- what the helper sees: keyed nodes, nodes with actions, then the action table" >&2
-  "$DRIVE" --fake-guard "$RIG_RUNTIME/guard.json" pap-dump all 3000 >"$RIG_OUT/office-dump.jsonl" 2>"$RIG_OUT/office-dump.err" || true
-  echo "($(wc -l <"$RIG_OUT/office-dump.jsonl") frame(s); stderr: $(tr '\n' ' ' <"$RIG_OUT/office-dump.err" | cut -c1-300))" >&2
-  jq -c '(.nodes // .upserts // [])[] | select(.key != null or ((.actions // []) | length) > 0) | {id, role, key, name, actions}' "$RIG_OUT/office-dump.jsonl" 2>&1 | head -n 40 >&2 || true
-  jq -c '.actions // [] | .[]' "$RIG_OUT/office-dump.jsonl" 2>&1 | head -n 20 >&2 || true
+  echo "--- keyed nodes and nodes with actions the helper sees" >&2
+  "$DRIVE" --fake-guard "$RIG_RUNTIME/guard.json" pap-dump all 3000 2>/dev/null |
+    jq -c '(.nodes // .upserts // [])[] | select(.key != null or ((.actions // []) | length) > 0) | {role, key, name, actions}' 2>&1 |
+    head -n 40 >&2 || true
   rig_assert_eq "no answer" "done" "sheet.insert_row runs by name"
 }
 rig_assert_eq "$(echo "$out" | python3 -I -c 'import json, sys; r = json.load(sys.stdin); print(bool(json.dumps(r).count("undo")))')" True "it gives an undo token"
