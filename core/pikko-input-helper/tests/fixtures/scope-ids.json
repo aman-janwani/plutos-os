@@ -1,0 +1,245 @@
+{
+  "about": "Vectors for the app identity Plutos takes from a process's cgroup: cgroup is the text of /proc/<pid>/cgroup, id what it names (null: no identity). core/pikko-input-helper's scope_app_id (src/pikko/windows.rs, tests/windows.rs) and pikko-labwc's plutos-agent.c (patch 0012, checked through the test-hook build's `pap scope` command in desktop/docker/cc-tests/t_pap_protocol.sh) must both give exactly these ids. Change the rule in both, then here.",
+  "vectors": [
+    {
+      "why": "a Flatpak app's scope",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-org.gnome.TextEditor-4242.scope\n",
+      "id": "org.gnome.TextEditor"
+    },
+    {
+      "why": "a launcher's scope (app-LAUNCHER-ID-N)",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-org.gnome.Nautilus-1177.scope\n",
+      "id": "org.gnome.Nautilus"
+    },
+    {
+      "why": "a scope with no launcher (app-ID-N)",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.gnome.Terminal-9.scope\n",
+      "id": "org.gnome.Terminal"
+    },
+    {
+      "why": "systemd writes '-' in a name as \\x2d",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-org.onlyoffice.desktopeditors\\x2dbeta-31.scope\n",
+      "id": "org.onlyoffice.desktopeditors-beta"
+    },
+    {
+      "why": "a Snap app's scope gives the snap's name",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/snap.firefox.firefox-0f6c1c1e-5d2b-4c53-9a53-2b4f3c8d7e11.scope\n",
+      "id": "firefox"
+    },
+    {
+      "why": "a Snap name may have dashes",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/snap.my-snap.daemon-0f6c1c1e-5d2b-4c53-9a53-2b4f3c8d7e11.scope\n",
+      "id": "my-snap"
+    },
+    {
+      "why": "the first line with an app scope wins",
+      "cgroup": "1:name=systemd:/a/app-flatpak-one.app-1.scope\n0::/a/app-flatpak-two.app-2.scope\n",
+      "id": "one.app"
+    },
+    {
+      "why": "a line with no app scope is passed over",
+      "cgroup": "0::/user.slice/session-3.scope\n1:name=systemd:/a/app-flatpak-later.app-5.scope\n",
+      "id": "later.app"
+    },
+    {
+      "why": "within a line the last scope wins",
+      "cgroup": "0::/a/app-flatpak-outer.app-1.scope/app-flatpak-inner.app-2.scope\n",
+      "id": "inner.app"
+    },
+    {
+      "why": "a scope above the process's own cgroup still counts",
+      "cgroup": "0::/a/app-flatpak-outer.app-1.scope/sub\n",
+      "id": "outer.app"
+    },
+    {
+      "why": "a line's trailing CR is dropped",
+      "cgroup": "0::/a/app-flatpak-org.example.Cr-3.scope\r\n",
+      "id": "org.example.Cr"
+    },
+    {
+      "why": "no final newline",
+      "cgroup": "0::/a/app-flatpak-org.example.NoNewline-3.scope",
+      "id": "org.example.NoNewline"
+    },
+    {
+      "why": "any ASCII escape is turned back, '/' too",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-a\\x2fb-1.scope\n",
+      "id": "a/b"
+    },
+    {
+      "why": "escapes in a row",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-a\\x41\\x42-1.scope\n",
+      "id": "aAB"
+    },
+    {
+      "why": "Rust's from_str_radix takes a '+' sign: \\x+f is 0x0f",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-a\\x+f-1.scope\n",
+      "id": "a\u000f"
+    },
+    {
+      "why": "escapes of non-ASCII bytes stay as written",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-a\\xc3\\xa9-1.scope\n",
+      "id": "a\\xc3\\xa9"
+    },
+    {
+      "why": "a bad escape stays as written",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-a\\xZZ-1.scope\n",
+      "id": "a\\xZZ"
+    },
+    {
+      "why": "a short escape stays as written",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-a\\x4-1.scope\n",
+      "id": "a\\x4"
+    },
+    {
+      "why": "an escape at the end stays as written",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-ab\\x-1.scope\n",
+      "id": "ab\\x"
+    },
+    {
+      "why": "\\x00 is a NUL byte in the id (the compositor then gives no identity)",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-a\\x00b-1.scope\n",
+      "id": "a\u0000b"
+    },
+    {
+      "why": "UTF-8 in a name is kept",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-café.app-1.scope\n",
+      "id": "café.app"
+    },
+    {
+      "why": "an escape cut by a multibyte character stays as written",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-a\\xé-1.scope\n",
+      "id": "a\\xé"
+    },
+    {
+      "why": "an empty launcher is allowed",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app--org.example.EmptyLauncher-1.scope\n",
+      "id": "org.example.EmptyLauncher"
+    },
+    {
+      "why": "N is any run of digits",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-org.example.Big-18446744073709551616.scope\n",
+      "id": "org.example.Big"
+    },
+    {
+      "why": "N must be digits (Plutos's own app-pikko-ID-RANDHEX units are not scopes of this form)",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-org.example.Real-0a1b2c3d.scope\n",
+      "id": null
+    },
+    {
+      "why": "a service is not a scope",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-org.example.Real-0a1b2c3d.service\n",
+      "id": null
+    },
+    {
+      "why": "not an app scope",
+      "cgroup": "",
+      "id": null
+    },
+    {
+      "why": "not an app scope",
+      "cgroup": "0::/\n",
+      "id": null
+    },
+    {
+      "why": "not an app scope",
+      "cgroup": "0::/user.slice/session-3.scope\n",
+      "id": null
+    },
+    {
+      "why": "not an app scope",
+      "cgroup": "0::/user.slice/app-flatpak-org.gnome.TextEditor-4242.service\n",
+      "id": null
+    },
+    {
+      "why": "not an app scope",
+      "cgroup": "0::/user.slice/app-flatpak-a-b-c-5.scope\n",
+      "id": null
+    },
+    {
+      "why": "not an app scope",
+      "cgroup": "0::/user.slice/app-gnome-terminal.scope\n",
+      "id": null
+    },
+    {
+      "why": "not an app scope",
+      "cgroup": "0::/user.slice/snap.firefox.scope\n",
+      "id": null
+    },
+    {
+      "why": "not an app scope",
+      "cgroup": "0::/user.slice/snap..firefox-1.scope\n",
+      "id": null
+    },
+    {
+      "why": "not an app scope",
+      "cgroup": "0::/user.slice/snap.firefox.-1.scope\n",
+      "id": null
+    },
+    {
+      "why": "an empty id",
+      "cgroup": "0::/a/app-flatpak--1.scope\n",
+      "id": null
+    },
+    {
+      "why": "an empty id after a launcher",
+      "cgroup": "0::/a/app-x--1.scope\n",
+      "id": null
+    },
+    {
+      "why": "an empty id with no launcher",
+      "cgroup": "0::/a/app--1.scope\n",
+      "id": null
+    },
+    {
+      "why": "an empty N",
+      "cgroup": "0::/a/app-flatpak-x-.scope\n",
+      "id": null
+    },
+    {
+      "why": "a bare .scope",
+      "cgroup": "0::/a/.scope\n",
+      "id": null
+    },
+    {
+      "why": "the name must end in .scope",
+      "cgroup": "0::/a/app-flatpak-x-1.scope.d\n",
+      "id": null
+    },
+    {
+      "why": "the app- prefix is lower case",
+      "cgroup": "0::/a/APP-flatpak-x-1.scope\n",
+      "id": null
+    },
+    {
+      "why": "so is .scope",
+      "cgroup": "0::/a/snap.firefox.firefox-0f6c1c1e-5d2b-4c53-9a53-2b4f3c8d7e11.SCOPE\n",
+      "id": null
+    },
+    {
+      "why": "the first dot ends a Snap name",
+      "cgroup": "0::/a/snap.fire.fox-1.scope\n",
+      "id": "fire"
+    },
+    {
+      "why": "a Snap scope needs APP-UUID",
+      "cgroup": "0::/a/snap.firefox.firefox.scope\n",
+      "id": null
+    },
+    {
+      "why": "an empty Snap app",
+      "cgroup": "0::/a/snap.firefox.-x.scope\n",
+      "id": null
+    },
+    {
+      "why": "an empty Snap uuid",
+      "cgroup": "0::/a/snap.firefox.ff-.scope\n",
+      "id": null
+    },
+    {
+      "why": "a trailing slash leaves an empty last segment; the scope before it still counts",
+      "cgroup": "0::/a/app-flatpak-x-1.scope/\n",
+      "id": "x"
+    }
+  ]
+}

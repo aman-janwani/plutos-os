@@ -138,3 +138,41 @@ fn listed_window_carries_the_compositor_fields() {
         ("org.gnome.Nautilus", "/usr/bin/nautilus", 1.0)
     );
 }
+
+/// The vectors in tests/fixtures/scope-ids.json: pikko-labwc names a
+/// window's app by the same rule in C (patch 0012's plutos-agent.c, which
+/// t_pap_protocol.sh runs over this same file through the test-hook
+/// build), so the two can't drift. This is the Rust half.
+#[test]
+fn scope_vectors_agree_in_rust_and_c() {
+    let doc: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/scope-ids.json")).expect("the vector file is JSON");
+    let vectors = doc["vectors"].as_array().expect("a vectors array");
+    assert!(vectors.len() >= 40, "only {} vectors", vectors.len());
+    for v in vectors {
+        let cgroup = v["cgroup"].as_str().expect("cgroup is a string");
+        let want = match &v["id"] {
+            serde_json::Value::Null => None,
+            serde_json::Value::String(s) => Some(s.as_str()),
+            other => panic!("id is a string or null, not {other}"),
+        };
+        assert_eq!(scope_app_id(cgroup).as_deref(), want, "{}: {cgroup:?}", v["why"]);
+    }
+}
+
+/// A Flatpak app's scope gives its app id and a Snap's gives the snap's
+/// name: the identities the compositor's rights table is keyed by.
+#[test]
+fn flatpak_and_snap_scopes_give_their_ids() {
+    let at = |leaf: &str| {
+        format!("0::/user.slice/user-1000.slice/user@1000.service/app.slice/{leaf}\n")
+    };
+    assert_eq!(
+        scope_app_id(&at("app-flatpak-org.pikkoos.PapFlat-4242.scope")).as_deref(),
+        Some("org.pikkoos.PapFlat")
+    );
+    assert_eq!(
+        scope_app_id(&at(&format!("snap.papsnap.papsnap-{UUID}.scope"))).as_deref(),
+        Some("papsnap")
+    );
+}

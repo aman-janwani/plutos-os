@@ -78,8 +78,9 @@ pub mod shell_control {
 
 /// `plutos_agent_v1`: the Plutos Agent Protocol's control plane. Apps bind the
 /// provider (offered on the apps' socket too) and hand over sealed memfd
-/// rings; the input helper binds the consumer (trusted socket only). Both
-/// sides are clients of pikko-labwc.
+/// rings; the input helper binds the consumer and the shell the admin (each
+/// on the trusted socket, and only that program). All are clients of
+/// pikko-labwc.
 pub mod plutos_agent {
     /// Client side of the protocol (both the provider and the consumer).
     pub mod client {
@@ -202,6 +203,7 @@ mod tests {
     #[test]
     fn plutos_agent_numbers_are_the_protocols() {
         use super::plutos_agent::client::{
+            plutos_agent_admin_v1::Flags, plutos_agent_consumer_v1::InvokeRefusal,
             plutos_agent_consumer_v1::Rights, plutos_agent_provider_v1::Error as ProviderError,
             plutos_agent_scene_v1::Error as SceneError,
         };
@@ -215,6 +217,9 @@ mod tests {
         assert_eq!(u32::from(SceneError::RingAlreadySet), 1);
         assert_eq!(u32::from(SceneError::NotAToplevel), 2);
         assert_eq!(u32::from(SceneError::TooManyScenes), 3);
+        assert_eq!(Flags::NeverReadable.bits(), 1);
+        assert_eq!(u32::from(InvokeRefusal::NoAct), 0);
+        assert_eq!(u32::from(InvokeRefusal::Gone), 1);
     }
 
     /// An exhaustive match: adding or removing an event breaks the build here.

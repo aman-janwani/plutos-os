@@ -55,8 +55,25 @@
 //!                            event (scene_added opens the ring with
 //!                            pap-schema's RingConsumer and prints its first
 //!                            frame), and stdin commands `features LIST`,
-//!                            `subscribe`, `unsubscribe` (every scene it
-//!                            holds), each answered by {"done":"<command>"}
+//!                            `subscribe`, `unsubscribe`, `invoke HEX` (the
+//!                            bytes to every scene it holds), each answered
+//!                            by {"done":"<command>"}; scene_rights and
+//!                            invoke_refused are printed too
+//!   probe pap-admin          a plutos_agent_v1 admin (the shell's side):
+//!                            prints {"bound":true}, then takes stdin
+//!                            commands `set APP_ID RIGHTS FLAGS` and
+//!                            `clear APP_ID`, each answered by
+//!                            {"done":"<command>"}
+//!   probe pap-layer NAMESPACE  a layer-shell surface in that namespace with a
+//!                            scene (made after the role) and a good ring;
+//!                            prints {"mapped":true} or `protocol_error ...`,
+//!                            then holds the surface until killed
+//!   probe pap-lock           locks the session (ext-session-lock) with one
+//!                            lock surface that has a scene (made before the
+//!                            role, its ring set after) and a good ring;
+//!                            prints {"locked":true} or `protocol_error ...`,
+//!                            then unlocks on the stdin command `unlock`
+//!                            ({"unlocked":true})
 //!
 //! Connects to $WAYLAND_DISPLAY (an absolute path works), so on the trusted
 //! socket it sees the pikko_* globals and the virtual-input managers.
@@ -798,6 +815,7 @@ mod linux {
         use super::{emit, esc};
         use pap_schema::ring::{RingConsumer, RingProducer, WriteOutcome};
         use pap_schema::{DEFAULT_RING_BYTES, HEADER_LEN};
+        use pikko_wl_protocols::plutos_agent::client::plutos_agent_admin_v1::PlutosAgentAdminV1;
         use pikko_wl_protocols::plutos_agent::client::plutos_agent_consumer_v1::{
             self, PlutosAgentConsumerV1,
         };
@@ -815,6 +833,7 @@ mod linux {
         use wayland_client::globals::{GlobalListContents, registry_queue_init};
         use wayland_client::protocol::wl_buffer::WlBuffer;
         use wayland_client::protocol::wl_compositor::WlCompositor;
+        use wayland_client::protocol::wl_output::WlOutput;
         use wayland_client::protocol::wl_registry;
         use wayland_client::protocol::wl_shm::{self, WlShm};
         use wayland_client::protocol::wl_shm_pool::WlShmPool;
@@ -825,15 +844,34 @@ mod linux {
         };
         use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
         use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
+        use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1;
+        use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_surface_v1::{
+            self, ExtSessionLockSurfaceV1,
+        };
+        use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::{
+            self, ExtSessionLockV1,
+        };
         use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
+        use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::{
+            self, ZwlrLayerShellV1,
+        };
+        use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
+            self, ZwlrLayerSurfaceV1,
+        };
 
         const WIDTH: i32 = 200;
         const HEIGHT: i32 = 150;
 
         #[derive(Default)]
         struct Pap {
-            /// The newest xdg_surface configure serial not yet acked.
+            /// The newest xdg_surface (or layer or lock surface) configure
+            /// serial not yet acked.
             configure: Option<u32>,
+            /// The size a lock surface was configured to.
+            lock_size: (u32, u32),
+            /// The session lock: locked, or refused (finished).
+            locked: bool,
+            lock_finished: bool,
             /// The consumer's scene handles.
             handles: Vec<PlutosAgentSceneHandleV1>,
         }
@@ -858,6 +896,63 @@ mod linux {
         delegate_noop!(Pap: ignore XdgToplevel);
         delegate_noop!(Pap: ignore PlutosAgentProviderV1);
         delegate_noop!(Pap: ignore PlutosAgentSceneHandleV1);
+        delegate_noop!(Pap: PlutosAgentAdminV1);
+        delegate_noop!(Pap: ignore WlOutput);
+        delegate_noop!(Pap: ZwlrLayerShellV1);
+        delegate_noop!(Pap: ExtSessionLockManagerV1);
+
+        impl Dispatch<ZwlrLayerSurfaceV1, ()> for Pap {
+            fn event(
+                state: &mut Self,
+                _: &ZwlrLayerSurfaceV1,
+                event: zwlr_layer_surface_v1::Event,
+                _: &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                if let zwlr_layer_surface_v1::Event::Configure { serial, .. } = event {
+                    state.configure = Some(serial);
+                }
+            }
+        }
+
+        impl Dispatch<ExtSessionLockV1, ()> for Pap {
+            fn event(
+                state: &mut Self,
+                _: &ExtSessionLockV1,
+                event: ext_session_lock_v1::Event,
+                _: &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                match event {
+                    ext_session_lock_v1::Event::Locked => state.locked = true,
+                    ext_session_lock_v1::Event::Finished => state.lock_finished = true,
+                    _ => {}
+                }
+            }
+        }
+
+        impl Dispatch<ExtSessionLockSurfaceV1, ()> for Pap {
+            fn event(
+                state: &mut Self,
+                _: &ExtSessionLockSurfaceV1,
+                event: ext_session_lock_surface_v1::Event,
+                _: &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                if let ext_session_lock_surface_v1::Event::Configure {
+                    serial,
+                    width,
+                    height,
+                } = event
+                {
+                    state.configure = Some(serial);
+                    state.lock_size = (width, height);
+                }
+            }
+        }
 
         impl Dispatch<XdgWmBase, ()> for Pap {
             fn event(
@@ -906,9 +1001,11 @@ mod linux {
                         "{{\"observed\":{{\"on\":{on},\"features\":{}}}}}",
                         esc(&features)
                     )),
-                    E::Invoke { payload } => {
-                        emit(&format!("{{\"invoke\":{{\"bytes\":{}}}}}", payload.len()))
-                    }
+                    E::Invoke { payload } => emit(&format!(
+                        "{{\"invoke\":{{\"bytes\":{},\"hex\":\"{}\"}}}}",
+                        payload.len(),
+                        hex(&payload)
+                    )),
                     E::TeachAnchor {
                         request,
                         node_hi,
@@ -985,6 +1082,21 @@ mod linux {
                         state.handles.retain(|h| h != &scene_handle);
                         scene_handle.destroy();
                     }
+                    E::SceneRights {
+                        scene_handle,
+                        rights,
+                    } => emit(&format!(
+                        "{{\"scene_rights\":{{\"handle\":{},\"rights\":{rights}}}}}",
+                        scene_handle.id().protocol_id()
+                    )),
+                    E::InvokeRefused {
+                        scene_handle,
+                        reason,
+                    } => emit(&format!(
+                        "{{\"invoke_refused\":{{\"handle\":{},\"reason\":{}}}}}",
+                        scene_handle.id().protocol_id(),
+                        u32::from(reason)
+                    )),
                     _ => {}
                 }
             }
@@ -996,6 +1108,20 @@ mod linux {
 
         fn join(hi: u32, lo: u32) -> u64 {
             (u64::from(hi) << 32) | u64::from(lo)
+        }
+
+        fn hex(bytes: &[u8]) -> String {
+            bytes.iter().map(|b| format!("{b:02x}")).collect()
+        }
+
+        fn unhex(s: &str) -> Result<Vec<u8>, String> {
+            if s.len() % 2 != 0 {
+                return Err(format!("odd hex {s}"));
+            }
+            (0..s.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|_| format!("bad hex {s}")))
+                .collect()
         }
 
         /// Lines from stdin, one command each. At end of input the channel
@@ -1137,16 +1263,216 @@ mod linux {
 
         /// A WIDTH x HEIGHT opaque ARGB buffer.
         fn buffer(shm: &WlShm, qh: &QueueHandle<Pap>) -> Result<WlBuffer, String> {
-            let stride = WIDTH * 4;
-            let len = (stride * HEIGHT) as usize;
+            buffer_sized(shm, qh, WIDTH, HEIGHT)
+        }
+
+        /// An opaque ARGB buffer of `width` x `height`.
+        fn buffer_sized(
+            shm: &WlShm,
+            qh: &QueueHandle<Pap>,
+            width: i32,
+            height: i32,
+        ) -> Result<WlBuffer, String> {
+            let stride = width * 4;
+            let len = (stride * height) as usize;
             let mut f = memfd(c"probe-buffer", 0)?;
             let px: Vec<u8> = [0x40u8, 0x80, 0x20, 0xFF].repeat(len / 4);
             f.write_all(&px).map_err(|e| format!("buffer: {e}"))?;
             let pool = shm.create_pool(f.as_fd(), len as i32, qh, ());
             let buf =
-                pool.create_buffer(0, WIDTH, HEIGHT, stride, wl_shm::Format::Argb8888, qh, ());
+                pool.create_buffer(0, width, height, stride, wl_shm::Format::Argb8888, qh, ());
             pool.destroy();
             Ok(buf)
+        }
+
+        /// Roundtrips until a configure arrives; false on a protocol error.
+        fn await_configure(
+            queue: &mut EventQueue<Pap>,
+            state: &mut Pap,
+        ) -> Result<Option<u32>, String> {
+            loop {
+                if !roundtrip(queue, state)? {
+                    return Ok(None);
+                }
+                if let Some(serial) = state.configure.take() {
+                    return Ok(Some(serial));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// Roundtrips until killed or a protocol error.
+        fn hold(queue: &mut EventQueue<Pap>, state: &mut Pap) -> Result<(), String> {
+            loop {
+                if !roundtrip(queue, state)? {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+
+        /// A layer-shell surface in `namespace`, with a scene made after the
+        /// role and a good ring.
+        pub fn layer(namespace: &str) -> Result<(), String> {
+            let conn = Connection::connect_to_env().map_err(|e| format!("cannot connect: {e}"))?;
+            let (globals, mut queue) =
+                registry_queue_init::<Pap>(&conn).map_err(|e| format!("registry: {e}"))?;
+            let qh = queue.handle();
+            let mut state = Pap::default();
+            let compositor: WlCompositor = globals
+                .bind(&qh, 1..=4, ())
+                .map_err(|_| "no wl_compositor".to_string())?;
+            let shm: WlShm = globals
+                .bind(&qh, 1..=1, ())
+                .map_err(|_| "no wl_shm".to_string())?;
+            let shell: ZwlrLayerShellV1 = globals
+                .bind(&qh, 1..=4, ())
+                .map_err(|_| "no zwlr_layer_shell_v1".to_string())?;
+            let provider: PlutosAgentProviderV1 = globals.bind(&qh, 1..=1, ()).map_err(|_| {
+                "this compositor does not offer plutos_agent_provider_v1".to_string()
+            })?;
+            let surface = compositor.create_surface(&qh, ());
+            let layer = shell.get_layer_surface(
+                &surface,
+                None,
+                zwlr_layer_shell_v1::Layer::Top,
+                namespace.to_string(),
+                &qh,
+                (),
+            );
+            layer.set_size(WIDTH as u32, HEIGHT as u32);
+            let scene = provider.get_scene(&surface, &qh, ());
+            let (_producer, ring, wake, size) = make_ring("good", namespace)?;
+            scene.set_ring(ring.as_fd(), wake.as_fd(), size);
+            surface.commit();
+            let Some(serial) = await_configure(&mut queue, &mut state)? else {
+                return Ok(());
+            };
+            layer.ack_configure(serial);
+            let buf = buffer(&shm, &qh)?;
+            surface.attach(Some(&buf), 0, 0);
+            surface.damage_buffer(0, 0, WIDTH, HEIGHT);
+            surface.commit();
+            if !roundtrip(&mut queue, &mut state)? {
+                return Ok(());
+            }
+            emit("{\"mapped\":true}");
+            hold(&mut queue, &mut state)
+        }
+
+        /// Locks the session with one lock surface whose scene was made
+        /// before the role and given its ring after it.
+        pub fn lock() -> Result<(), String> {
+            let conn = Connection::connect_to_env().map_err(|e| format!("cannot connect: {e}"))?;
+            let (globals, mut queue) =
+                registry_queue_init::<Pap>(&conn).map_err(|e| format!("registry: {e}"))?;
+            let qh = queue.handle();
+            let mut state = Pap::default();
+            let compositor: WlCompositor = globals
+                .bind(&qh, 1..=4, ())
+                .map_err(|_| "no wl_compositor".to_string())?;
+            let shm: WlShm = globals
+                .bind(&qh, 1..=1, ())
+                .map_err(|_| "no wl_shm".to_string())?;
+            let output: WlOutput = globals
+                .bind(&qh, 1..=4, ())
+                .map_err(|_| "no wl_output".to_string())?;
+            let manager: ExtSessionLockManagerV1 = globals
+                .bind(&qh, 1..=1, ())
+                .map_err(|_| "no ext_session_lock_manager_v1".to_string())?;
+            let provider: PlutosAgentProviderV1 = globals.bind(&qh, 1..=1, ()).map_err(|_| {
+                "this compositor does not offer plutos_agent_provider_v1".to_string()
+            })?;
+            let lock = manager.lock(&qh, ());
+            let surface = compositor.create_surface(&qh, ());
+            let scene = provider.get_scene(&surface, &qh, ());
+            let lock_surface = lock.get_lock_surface(&surface, &output, &qh, ());
+            let (_producer, ring, wake, size) = make_ring("good", "lock")?;
+            scene.set_ring(ring.as_fd(), wake.as_fd(), size);
+            let Some(serial) = await_configure(&mut queue, &mut state)? else {
+                return Ok(());
+            };
+            lock_surface.ack_configure(serial);
+            let (w, h) = state.lock_size;
+            let buf = buffer_sized(&shm, &qh, w as i32, h as i32)?;
+            surface.attach(Some(&buf), 0, 0);
+            surface.damage_buffer(0, 0, w as i32, h as i32);
+            surface.commit();
+            while !state.locked {
+                if !roundtrip(&mut queue, &mut state)? {
+                    return Ok(());
+                }
+                if state.lock_finished {
+                    emit("{\"lock_finished\":true}");
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            emit("{\"locked\":true}");
+            let rx = commands();
+            loop {
+                if let Ok(cmd) = rx.try_recv() {
+                    if cmd == "unlock" {
+                        lock.unlock_and_destroy();
+                        if !roundtrip(&mut queue, &mut state)? {
+                            return Ok(());
+                        }
+                        emit("{\"unlocked\":true}");
+                        return Ok(());
+                    }
+                    emit(&format!("{{\"unknown\":{}}}", esc(&cmd)));
+                }
+                if !roundtrip(&mut queue, &mut state)? {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// The shell's side: sets rights from stdin commands.
+        pub fn admin() -> Result<(), String> {
+            let conn = Connection::connect_to_env().map_err(|e| format!("cannot connect: {e}"))?;
+            let (globals, mut queue) =
+                registry_queue_init::<Pap>(&conn).map_err(|e| format!("registry: {e}"))?;
+            let qh = queue.handle();
+            let mut state = Pap::default();
+            let admin: PlutosAgentAdminV1 = globals.bind(&qh, 1..=1, ()).map_err(|_| {
+                "this compositor does not offer plutos_agent_admin_v1 (the shell only)".to_string()
+            })?;
+            if !roundtrip(&mut queue, &mut state)? {
+                return Ok(());
+            }
+            emit("{\"bound\":true}");
+            let rx = commands();
+            loop {
+                while let Ok(cmd) = rx.try_recv() {
+                    let words: Vec<&str> = cmd.split_whitespace().collect();
+                    let verb = match words.as_slice() {
+                        ["set", app, rights, flags] => {
+                            let rights = rights.parse().map_err(|_| format!("bad rights {rights}"))?;
+                            let flags = flags.parse().map_err(|_| format!("bad flags {flags}"))?;
+                            admin.set_rights(app.to_string(), rights, flags);
+                            "set"
+                        }
+                        ["clear", app] => {
+                            admin.clear(app.to_string());
+                            "clear"
+                        }
+                        _ => {
+                            emit(&format!("{{\"unknown\":{}}}", esc(&cmd)));
+                            continue;
+                        }
+                    };
+                    if !roundtrip(&mut queue, &mut state)? {
+                        return Ok(());
+                    }
+                    emit(&format!("{{\"done\":{}}}", esc(verb)));
+                }
+                if !roundtrip(&mut queue, &mut state)? {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
 
         pub fn provider(app: &str, kind: &str) -> Result<(), String> {
@@ -1333,6 +1659,13 @@ mod linux {
                         "features" => consumer.set_features(rest.to_string()),
                         "subscribe" => state.handles.iter().for_each(|h| consumer.subscribe(h)),
                         "unsubscribe" => state.handles.iter().for_each(|h| consumer.unsubscribe(h)),
+                        "invoke" => {
+                            let bytes = unhex(rest)?;
+                            state
+                                .handles
+                                .iter()
+                                .for_each(|h| consumer.invoke(h, bytes.clone()));
+                        }
                         _ => {
                             emit(&format!("{{\"unknown\":{}}}", esc(&cmd)));
                             continue;
@@ -1389,9 +1722,15 @@ mod linux {
                 .ok_or_else(|| "APP_ID is missing".to_string())
                 .and_then(|a| pap::provider(a, args.get(2).map_or("good", String::as_str))),
             Some("pap-consumer") => pap::consumer(),
+            Some("pap-admin") => pap::admin(),
+            Some("pap-layer") => args
+                .get(1)
+                .ok_or_else(|| "NAMESPACE is missing".to_string())
+                .and_then(|n| pap::layer(n)),
+            Some("pap-lock") => pap::lock(),
             Some("pap-flood") => num(args.get(1), "N")
                 .and_then(|n| pap::flood(n, args.get(2).is_some_and(|a| a == "hold"))),
-            _ => Err("usage: probe toplevels | activity | last | vptr-move X Y [W H] | vptr-hold [clean MS] | vkbd-hold KEYCODE [clean MS] | shell-action APP_ID ACTION | shell-action-stale APP_ID ACTION | shell-action-not-window APP_ID ACTION | globals | sandbox-socket PATH | pap-provider APP_ID [RING] | pap-consumer | pap-flood N [hold]".to_string()),
+            _ => Err("usage: probe toplevels | activity | last | vptr-move X Y [W H] | vptr-hold [clean MS] | vkbd-hold KEYCODE [clean MS] | shell-action APP_ID ACTION | shell-action-stale APP_ID ACTION | shell-action-not-window APP_ID ACTION | globals | sandbox-socket PATH | pap-provider APP_ID [RING] | pap-consumer | pap-admin | pap-layer NAMESPACE | pap-lock | pap-flood N [hold]".to_string()),
         };
         if let Err(e) = result {
             eprintln!("probe: {e}");

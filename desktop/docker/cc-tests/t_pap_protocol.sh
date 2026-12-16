@@ -1,25 +1,43 @@
 #!/usr/bin/env bash
-# plutos_agent_v1 (Task 20): an app (the probe's pap-provider, on an apps'
-# socket) hands pikko-labwc a sealed memfd ring for its window; a consumer
-# (the probe's pap-consumer, on the trusted socket) gets it.
+# plutos_agent_v1 (Tasks 20 and 21): an app (the probe's pap-provider, on an
+# apps' socket) hands pikko-labwc a sealed memfd ring for its window; a
+# consumer (the probe's pap-consumer, on the trusted socket) gets it while
+# the app's identity has the see right, which only the admin (the shell) sets.
+#
+# The probe is copied under the names the compositor's bind rules look at:
+# pap-conformance (the consumer, test-hook builds only), pikko-shell (the
+# admin) and pikko-input-helper, started by a copy of bash called agentd (the
+# consumer, every build). An app's identity is the scope of its cgroup; the
+# rig has no systemd, so the test-hook build reads a provider's cgroup text
+# from $PIKKO_LABWC_TEST_CGROUP_DIR/<pid> (as_app writes it).
+#
+# Session 1, the test-hook build:
 #   consumer_global_absent_on_apps_socket
 #   provider_global_present_on_apps_socket
-#   ring_reaches_consumer_with_window_id
+#   only_pikko_shell_binds_admin
+#   only_agentds_helper_binds_consumer
+#   pap_conformance_binds_consumer_only_with_test_hooks (the C bind rule run
+#     with the hooks flag on and off; session 2 shows the release build)
+#   scope_vectors_agree_in_rust_and_c (core/pikko-input-helper's vector
+#     file, through the compositor's own cgroup reader)
+#   app_without_see_never_reaches_consumer (and the app's own xdg app_id
+#     decides nothing)
+#   ring_reaches_consumer_with_window_id (app_id is the identity)
 #   observed_toggles_without_identity (with the union of two consumers'
 #     features, sent again when it changes)
-#   commit_is_latched_on_surface_commit (also commit(A), surface commit,
-#     commit(B) in one flush: A goes with that frame, B waits)
-#   scene_removed_on_unmap, and a remap starts afresh (no old seq replayed)
+#   commit_is_latched_on_surface_commit
+#   scene_removed_on_unmap, and a remap starts afresh
+#   invoke_without_act_is_refused (and goes through with act)
+#   never_readable_app_cannot_be_granted
+#   flatpak_and_snap_scopes_give_their_ids
 #   set_ring_needs_a_toplevel
-#   rings_per_client_are_capped (32; the 33rd is too_many_scenes, and the
-#     compositor's fd count comes back down)
-#   unsealed_ring_is_a_protocol_error (and every other broken ring, a
-#     semaphore-mode wake eventfd included)
-#   long_app_id_is_bounded: an app_id of about 4 KiB reaches consumers cut
-#     to 255 bytes on a UTF-8 boundary, and they stay connected
-#   release_build_passes_no_ring: until Task 21's rights, only the test-hooks
-#     build counts every scene as `see`; the shipped build (the .deb's labwc)
-#     hands no ring to anyone.
+#   rings_per_client_are_capped
+#   unsealed_ring_is_a_protocol_error (and every other broken ring)
+#   long_xdg_app_id_is_not_sent
+#   lock_surface_has_no_scene (session lock, and the prompt namespace)
+# Session 2, the shipped build (the .deb's labwc):
+#   pap_conformance_binds_consumer_only_with_test_hooks (release half)
+#   release_build_passes_no_ring_without_identity
 # shellcheck disable=SC2016
 # shellcheck source-path=SCRIPTDIR
 set -euo pipefail
@@ -29,16 +47,65 @@ cd "$(dirname "$0")/../../.."
 
 TMP="$(mktemp -d /tmp/cc-pap-protocol.XXXXXX)"
 # shellcheck disable=SC2154
-trap 'rc=$?; [ "$rc" -eq 0 ] || { for f in "$TMP"/*.out "$TMP"/*.err "${RIG_OUT:-/nonexistent}/labwc.log"; do [ -f "$f" ] || continue; echo "--- $f" >&2; tail -n 40 "$f" >&2; done; }; exec 6>&- 7>&- 8>&- 9>&-; rig_down; rm -rf "$TMP"' EXIT
+trap 'rc=$?; [ "$rc" -eq 0 ] || { for f in "$TMP"/*.out "$TMP"/*.err "${RIG_OUT:-/nonexistent}/labwc.log"; do [ -f "$f" ] || continue; echo "--- $f" >&2; tail -n 40 "$f" >&2; done; }; exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; rig_down; rm -rf "$TMP"' EXIT
 
 : "${RIG_LABWC:?run through desktop/docker/cc-tests/run.sh}"
-APP=org.pikkoos.PapProbe
-RING_BYTES=262144 # pap_schema::DEFAULT_RING_BYTES, what the probe makes
+APP=org.pikkoos.PapProbe # the xdg app_id the provider sets: its own word
+SCOPE=app-flatpak-org.pikkoos.PapReal-4242.scope
+ID=org.pikkoos.PapReal # what SCOPE names: the provider's identity
+RING_BYTES=262144      # pap_schema::DEFAULT_RING_BYTES, what the probe makes
+VECTORS=core/pikko-input-helper/tests/fixtures/scope-ids.json
+SNAP_UUID=0f6c1c1e-5d2b-4c53-9a53-2b4f3c8d7e11
 
 cargo build --quiet --manifest-path core/Cargo.toml -p pikko-wl-protocols --example probe
 PROBE="$PWD/core/target/debug/examples/probe"
 
 fail() { echo "$*" >&2; exit 1; }
+
+# The probe under the names the bind rules check (/proc/<pid>/exe's file
+# name, so copies, not links), and bash under agentd's name (a process's
+# comm is the file name it was started from).
+BIN="$TMP/bin"
+mkdir -p "$BIN"
+for name in pap-conformance pikko-shell pikko-input-helper; do cp "$PROBE" "$BIN/$name"; done
+cp "$(command -v bash)" "$BIN/agentd"
+# "${HELPER[@]}" ARGS…: the probe as pikko-input-helper, started by "agentd"
+# (a list `cmd; exit`, so bash forks it rather than exec it).
+HELPER=("$BIN/agentd" -c '"$0" "$@"; exit $?' "$BIN/pikko-input-helper")
+
+CGROUPS="$TMP/cgroups"
+mkdir -p "$CGROUPS"
+export PIKKO_LABWC_TEST_CGROUP_DIR="$CGROUPS"
+export PIKKO_LABWC_TEST_SOCK="$TMP/hook.sock"
+
+# as_app SCOPE CMD…: runs CMD as an app in that systemd scope, as far as the
+# test-hook labwc can tell (call it in a subshell: it execs).
+as_app() {
+  local scope="$1"
+  shift
+  printf '0::/user.slice/user-1000.slice/user@1000.service/app.slice/%s\n' "$scope" >"$CGROUPS/$BASHPID"
+  exec "$@"
+}
+
+# hook LINE: one command on the test-hook socket; prints its answer.
+hook() {
+  python3 - "$PIKKO_LABWC_TEST_SOCK" "$1" <<'PY'
+import socket
+import sys
+
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+s.settimeout(5)
+s.sendall((sys.argv[2] + "\n").encode())
+buf = b""
+while not buf.endswith(b"\n"):
+    chunk = s.recv(65536)
+    if not chunk:
+        break
+    buf += chunk
+sys.stdout.write(buf.decode())
+PY
+}
 
 # A session: the trusted socket in WAYLAND_DISPLAY and an apps' socket (a
 # security-context socket, what every app gets) at $APPS.
@@ -51,15 +118,18 @@ start_session() { # TAG
   rig_spawn "$PROBE" toplevels >"$TMP/$1-toplevels.out" 2>>"$TMP/$1-probe.err"
 }
 
-# The consumer on the trusted socket, its commands on fd 7.
-start_consumer() { # TAG
-  CONS="$TMP/$1-consumer.out"
-  mkfifo "$TMP/$1-consumer.in"
+# A consumer on the trusted socket, its commands on fd 7 (CMD… starts it:
+# the pap-conformance copy, or "${HELPER[@]}").
+start_consumer() { # TAG CMD…
+  local tag="$1"
+  shift
+  CONS="$TMP/$tag-consumer.out"
+  mkfifo "$TMP/$tag-consumer.in"
   # Read-write, so neither this open nor the probe's blocks on the other.
-  exec 7<>"$TMP/$1-consumer.in"
+  exec 7<>"$TMP/$tag-consumer.in"
   # Not rig_spawn: a background job's stdin is /dev/null unless the job
   # itself redirects it.
-  "$PROBE" pap-consumer <"$TMP/$1-consumer.in" >"$CONS" 2>"$TMP/$1-consumer.err" &
+  "$@" pap-consumer <"$TMP/$tag-consumer.in" >"$CONS" 2>"$TMP/$tag-consumer.err" &
   RIG_PIDS+=("$!")
   rig_wait 'grep -q "\"bound\":true" "$CONS"' 15 || fail "the consumer did not bind"
 }
@@ -69,17 +139,27 @@ start_consumer_b() { # TAG
   CONS2="$TMP/$1-consumer-b.out"
   mkfifo "$TMP/$1-consumer-b.in"
   exec 9<>"$TMP/$1-consumer-b.in"
-  "$PROBE" pap-consumer <"$TMP/$1-consumer-b.in" >"$CONS2" 2>"$TMP/$1-consumer-b.err" &
+  "$BIN/pap-conformance" pap-consumer <"$TMP/$1-consumer-b.in" >"$CONS2" 2>"$TMP/$1-consumer-b.err" &
   RIG_PIDS+=("$!")
   rig_wait 'grep -q "\"bound\":true" "$CONS2"' 15 || fail "consumer B did not bind"
 }
 
-# The provider on the apps' socket, its commands on fd 8.
+# The admin (the shell's side) on the trusted socket, its commands on fd 5.
+start_admin() { # TAG
+  ADM="$TMP/$1-admin.out"
+  mkfifo "$TMP/$1-admin.in"
+  exec 5<>"$TMP/$1-admin.in"
+  "$BIN/pikko-shell" pap-admin <"$TMP/$1-admin.in" >"$ADM" 2>"$TMP/$1-admin.err" &
+  RIG_PIDS+=("$!")
+  rig_wait 'grep -q "\"bound\":true" "$ADM"' 15 || fail "pikko-shell did not bind the admin"
+}
+
+# The provider on the apps' socket, in SCOPE, its commands on fd 8.
 start_provider() { # TAG
   PROV="$TMP/$1-provider.out"
   mkfifo "$TMP/$1-provider.in"
   exec 8<>"$TMP/$1-provider.in"
-  WAYLAND_DISPLAY="$APPS" "$PROBE" pap-provider "$APP" good \
+  (as_app "$SCOPE" env WAYLAND_DISPLAY="$APPS" "$PROBE" pap-provider "$APP" good) \
     <"$TMP/$1-provider.in" >"$PROV" 2>"$TMP/$1-provider.err" &
   RIG_PIDS+=("$!")
   rig_wait 'grep -q "\"mapped\":true" "$PROV"' 15 || fail "the provider's window did not map"
@@ -98,6 +178,9 @@ cmd() { # FD FILE COMMAND JQ
   rig_wait "[ \"\$(count '$2' '$4')\" -gt $before ]" 15 || fail "no answer to '$3'"
 }
 
+# grant APP_ID RIGHTS [FLAGS]: the admin sets one entry of the rights table.
+grant() { cmd 5 "$ADM" "set $1 $2 ${3:-0}" 'select(.done == "set")'; }
+
 # Waits until FILE has at least N lines matching JQ.
 wait_n() { # FILE JQ N WHAT
   rig_wait "[ \"\$(count '$1' '$2')\" -ge $3 ]" 15 || fail "$4"
@@ -113,37 +196,119 @@ observed() { # N
   jq -c 'select(.observed) | .observed' "$PROV" | sed -n "$1p"
 }
 
-# ---- session 1: the test-hooks build
+# refused CMD…: CMD (a probe that binds a global and says so) must exit 1
+# because the global is not offered to it; GLOBAL names it.
+refused() { # GLOBAL CMD…
+  local global="$1" rc=0
+  shift
+  timeout 10 "$@" </dev/null >"$TMP/refused.out" 2>"$TMP/refused.err" || rc=$?
+  rig_assert_eq "$rc" 1 "$* cannot bind $global"
+  grep -q "does not offer $global" "$TMP/refused.err" || fail "$* failed for another reason: $(cat "$TMP/refused.err")"
+}
+
+# binds CMD…: CMD (pap-consumer or pap-admin) binds within 5 s.
+binds() {
+  timeout 5 "$@" </dev/null >"$TMP/binds.out" 2>"$TMP/binds.err" || true
+  grep -q '"bound":true' "$TMP/binds.out" || fail "$* did not bind: $(cat "$TMP/binds.err")"
+}
+
+# ---- session 1: the test-hook build
 start_session hooks
+rig_wait '[ -S "$PIKKO_LABWC_TEST_SOCK" ]' 10 || fail "no test-hook socket: build labwc with --test-hooks"
 
 WAYLAND_DISPLAY="$APPS" "$PROBE" globals >"$TMP/apps.globals"
-"$PROBE" globals >"$TMP/trusted.globals"
+"$PROBE" globals >"$TMP/probe.globals"
+"$BIN/pap-conformance" globals >"$TMP/conformance.globals"
+"$BIN/pikko-shell" globals >"$TMP/shell.globals"
+"${HELPER[@]}" globals >"$TMP/helper.globals"
 grep -qx wl_compositor "$TMP/apps.globals" || fail "the apps socket lists no wl_compositor, so it is not working"
 
 # consumer_global_absent_on_apps_socket
-grep -qx plutos_agent_consumer_v1 "$TMP/trusted.globals" || fail "the trusted socket has no plutos_agent_consumer_v1"
+grep -qx plutos_agent_consumer_v1 "$TMP/conformance.globals" || fail "the trusted socket has no plutos_agent_consumer_v1 for pap-conformance"
 if grep -qx plutos_agent_consumer_v1 "$TMP/apps.globals"; then fail "the apps socket lists plutos_agent_consumer_v1"; fi
-rc=0
-WAYLAND_DISPLAY="$APPS" timeout 10 "$PROBE" pap-consumer </dev/null >"$TMP/apps-consumer.out" 2>"$TMP/apps-consumer.err" || rc=$?
-rig_assert_eq "$rc" 1 "a consumer on the apps socket cannot bind"
-grep -q "does not offer plutos_agent_consumer_v1" "$TMP/apps-consumer.err" || fail "the consumer on the apps socket failed for another reason"
+if grep -qx plutos_agent_admin_v1 "$TMP/apps.globals"; then fail "the apps socket lists plutos_agent_admin_v1"; fi
+(WAYLAND_DISPLAY="$APPS" refused plutos_agent_consumer_v1 "$BIN/pap-conformance" pap-consumer)
 echo "ok: consumer_global_absent_on_apps_socket"
 
 # provider_global_present_on_apps_socket
 grep -qx plutos_agent_provider_v1 "$TMP/apps.globals" || fail "the apps socket has no plutos_agent_provider_v1"
-grep -qx plutos_agent_provider_v1 "$TMP/trusted.globals" || fail "the trusted socket has no plutos_agent_provider_v1"
+grep -qx plutos_agent_provider_v1 "$TMP/probe.globals" || fail "the trusted socket has no plutos_agent_provider_v1"
 echo "ok: provider_global_present_on_apps_socket"
 
-# ring_reaches_consumer_with_window_id
-start_consumer hooks
+# only_pikko_shell_binds_admin
+grep -qx plutos_agent_admin_v1 "$TMP/shell.globals" || fail "pikko-shell is not offered plutos_agent_admin_v1"
+for f in probe conformance helper; do
+  if grep -qx plutos_agent_admin_v1 "$TMP/$f.globals"; then fail "$f is offered plutos_agent_admin_v1"; fi
+done
+refused plutos_agent_admin_v1 "$PROBE" pap-admin
+refused plutos_agent_admin_v1 "$BIN/pap-conformance" pap-admin
+refused plutos_agent_admin_v1 "${HELPER[@]}" pap-admin
+(WAYLAND_DISPLAY="$APPS" refused plutos_agent_admin_v1 "$BIN/pikko-shell" pap-admin)
+start_admin hooks
+echo "ok: only_pikko_shell_binds_admin"
+
+# only_agentds_helper_binds_consumer
+grep -qx plutos_agent_consumer_v1 "$TMP/helper.globals" || fail "agentd's pikko-input-helper is not offered plutos_agent_consumer_v1"
+for f in probe shell; do
+  if grep -qx plutos_agent_consumer_v1 "$TMP/$f.globals"; then fail "$f is offered plutos_agent_consumer_v1"; fi
+done
+binds "${HELPER[@]}" pap-consumer
+refused plutos_agent_consumer_v1 "$PROBE" pap-consumer
+refused plutos_agent_consumer_v1 "$BIN/pikko-input-helper" pap-consumer
+refused plutos_agent_consumer_v1 bash -c '"$0" pap-consumer; exit $?' "$BIN/pikko-input-helper"
+refused plutos_agent_consumer_v1 "$BIN/agentd" -c '"$0" pap-consumer; exit $?' "$PROBE"
+refused plutos_agent_consumer_v1 "$BIN/pikko-shell" pap-consumer
+echo "ok: only_agentds_helper_binds_consumer"
+
+# pap_conformance_binds_consumer_only_with_test_hooks: the C rule with the
+# hooks flag on (this build) and off (the shipped build's call).
+bind_rule() { hook "pap bind $1 $2 $3" | jq -c .; }
+rig_assert_eq "$(bind_rule consumer pap-conformance bash)" '{"hooks_on":true,"hooks_off":false}' "pap-conformance: only with test hooks"
+rig_assert_eq "$(bind_rule consumer pikko-input-helper agentd)" '{"hooks_on":true,"hooks_off":true}' "agentd's helper: always"
+rig_assert_eq "$(bind_rule consumer pikko-input-helper bash)" '{"hooks_on":false,"hooks_off":false}' "a helper not started by agentd: never"
+rig_assert_eq "$(bind_rule consumer pikko-input-helper2 agentd)" '{"hooks_on":false,"hooks_off":false}' "the name must match exactly"
+rig_assert_eq "$(bind_rule consumer pikko-shell agentd)" '{"hooks_on":false,"hooks_off":false}' "the shell is not a consumer"
+rig_assert_eq "$(bind_rule admin pikko-shell bash)" '{"hooks_on":true,"hooks_off":true}' "the shell: always the admin"
+rig_assert_eq "$(bind_rule admin pap-conformance bash)" '{"hooks_on":false,"hooks_off":false}' "pap-conformance is never the admin"
+rig_assert_eq "$(bind_rule admin pikko-input-helper agentd)" '{"hooks_on":false,"hooks_off":false}' "the helper is never the admin"
+binds "$BIN/pap-conformance" pap-consumer
+echo "ok: pap_conformance_binds_consumer_only_with_test_hooks (test-hook half)"
+
+# scope_vectors_agree_in_rust_and_c: each vector's cgroup text through the
+# compositor's own reader (the one it uses on /proc/<pid>/cgroup).
+n="$(jq '.vectors | length' "$VECTORS")"
+[ "$n" -ge 40 ] || fail "only $n vectors in $VECTORS"
+for ((i = 0; i < n; i++)); do
+  jq -j ".vectors[$i].cgroup" "$VECTORS" >"$TMP/vector"
+  want="$(jq -c ".vectors[$i].id" "$VECTORS")"
+  got="$(hook "pap scope $TMP/vector" | jq -c .id)"
+  [ "$got" = "$want" ] || fail "vector $i ($(jq -r ".vectors[$i].why" "$VECTORS")): C gives $got, the file says $want"
+done
+echo "ok: scope_vectors_agree_in_rust_and_c ($n vectors)"
+
+# app_without_see_never_reaches_consumer
+start_consumer hooks "$BIN/pap-conformance"
 start_provider hooks
-ADDED='select(.scene_added.app_id == "'"$APP"'") | .scene_added'
-rig_wait '[ "$(count "$CONS" "$ADDED")" -ge 1 ]' 15 || fail "the consumer got no scene_added for $APP"
+ADDED='select(.scene_added.app_id == "'"$ID"'") | .scene_added'
+sleep 1
+rig_assert_eq "$(count "$CONS" 'select(.scene_added)')" 0 "an app with no entry in the rights table reaches no consumer"
+grant "$APP" 31
+sleep 1
+rig_assert_eq "$(count "$CONS" 'select(.scene_added)')" 0 "rights for the xdg app_id the app set itself give it nothing"
+grant "$ID" 2
+sleep 1
+rig_assert_eq "$(count "$CONS" 'select(.scene_added)')" 0 "see_text without see reaches no consumer"
+grant "$ID" 1
+echo "ok: app_without_see_never_reaches_consumer"
+
+# ring_reaches_consumer_with_window_id
+rig_wait '[ "$(count "$CONS" "$ADDED")" -ge 1 ]' 15 || fail "the consumer got no scene_added for $ID once it had see"
 rig_wait '[ -n "$(window_id hooks)" ]' 15 || fail "pikko_toplevel_info_v1 never listed $APP"
 added() { jq -r "$ADDED | .$1" "$CONS" | tail -n 1; }
-rig_assert_eq "$(count "$CONS" "$ADDED")" 1 "one scene_added for the window"
+rig_assert_eq "$(count "$CONS" 'select(.scene_added)')" 1 "one scene_added for the window"
+rig_assert_eq "$(added app_id)" "$ID" "scene_added carries the app's identity, not its xdg app_id"
 rig_assert_eq "$(added window_id)" "$(window_id hooks)" "scene_added carries the window's id"
-rig_assert_eq "$(added rights)" 1 "the test-hooks build counts the scene as see"
+rig_assert_eq "$(added rights)" 1 "the rights the admin set"
 rig_assert_eq "$(added size)" "$RING_BYTES" "scene_added carries the ring's size"
 rig_assert_eq "$(added ring)" ok "the consumer opens the ring with pap-schema's own checks"
 rig_assert_eq "$(added frame)" "hello from $APP" "the ring holds the provider's frame"
@@ -236,6 +401,53 @@ sleep 1
 rig_assert_eq "$(count "$CONS2" "$COMMITTED")" 1 "after a remap, subscribe replays nothing"
 echo "ok: a remap starts afresh"
 
+# invoke_without_act_is_refused: see only, then see + act.
+INVOKED='select(.invoke) | .invoke'
+REFUSED='select(.invoke_refused) | .invoke_refused'
+cmd 7 "$CONS" "invoke 0a0b0c" 'select(.done == "invoke")'
+wait_n "$CONS" "$REFUSED" 1 "an invoke without act was not refused"
+rig_assert_eq "$(jq -c "$REFUSED | .reason" "$CONS" | tail -n 1)" 0 "the refusal says no_act"
+sleep 0.5
+rig_assert_eq "$(count "$PROV" "$INVOKED")" 0 "an invoke without act never reaches the app"
+grant "$ID" 5
+wait_n "$CONS" 'select(.scene_rights)' 1 "A was not told the rights changed"
+wait_n "$CONS2" 'select(.scene_rights)' 1 "B was not told the rights changed"
+rig_assert_eq "$(jq -c 'select(.scene_rights) | .scene_rights.rights' "$CONS" | tail -n 1)" 5 "scene_rights carries see and act"
+cmd 7 "$CONS" "invoke 0a0b0c" 'select(.done == "invoke")'
+wait_n "$PROV" "$INVOKED" 1 "an invoke with act did not reach the app"
+rig_assert_eq "$(jq -c "$INVOKED" "$PROV" | tail -n 1)" '{"bytes":3,"hex":"0a0b0c"}' "the app gets the consumer's bytes as they were"
+sleep 0.5
+rig_assert_eq "$(count "$CONS" "$REFUSED")" 1 "an invoke that went through is not refused"
+echo "ok: invoke_without_act_is_refused"
+
+# never_readable_app_cannot_be_granted: every right with the flag is none.
+grant "$ID" 31 1
+wait_n "$CONS" 'select(.scene_removed)' 2 "a never-readable app's scene was not removed from A"
+wait_n "$CONS2" 'select(.scene_removed)' 2 "a never-readable app's scene was not removed from B"
+timeout 3 "$BIN/pap-conformance" pap-consumer </dev/null >"$TMP/late.out" 2>/dev/null || true
+grep -q '"bound":true' "$TMP/late.out" || fail "a late consumer did not bind"
+rig_assert_eq "$(count "$TMP/late.out" 'select(.scene_added)')" 0 "a consumer that binds now gets no never-readable scene"
+sleep 0.5
+rig_assert_eq "$(count "$CONS" "$ADDED")" 2 "see with never_readable stays off"
+grant "$ID" 1
+wait_n "$CONS" "$ADDED" 3 "the scene did not come back once the flag went"
+rig_assert_eq "$(jq -r "$ADDED | .rights" "$CONS" | tail -n 1)" 1 "back with see only"
+echo "ok: never_readable_app_cannot_be_granted"
+
+# flatpak_and_snap_scopes_give_their_ids
+grant org.pikkoos.PapFlat 1
+grant papsnap 1
+(as_app app-flatpak-org.pikkoos.PapFlat-77.scope env WAYLAND_DISPLAY="$APPS" "$PROBE" pap-provider org.example.NotMyName good) \
+  </dev/null >"$TMP/flat-provider.out" 2>"$TMP/flat-provider.err" &
+RIG_PIDS+=("$!")
+(as_app "snap.papsnap.papsnap-$SNAP_UUID.scope" env WAYLAND_DISPLAY="$APPS" "$PROBE" pap-provider io.snapcraft.NotMyName good) \
+  </dev/null >"$TMP/snap-provider.out" 2>"$TMP/snap-provider.err" &
+RIG_PIDS+=("$!")
+wait_n "$CONS" 'select(.scene_added.app_id == "org.pikkoos.PapFlat")' 1 "the Flatpak app's scene did not carry its Flatpak id"
+wait_n "$CONS" 'select(.scene_added.app_id == "papsnap")' 1 "the Snap's scene did not carry its snap name"
+rig_assert_eq "$(count "$CONS" 'select((.scene_added.app_id // "") | test("NotMyName"))')" 0 "no app's own xdg app_id reached the consumer"
+echo "ok: flatpak_and_snap_scopes_give_their_ids"
+
 # set_ring_needs_a_toplevel
 out="$TMP/no-role.out"
 WAYLAND_DISPLAY="$APPS" timeout 20 "$PROBE" pap-provider org.pikkoos.PapNoRole no-role \
@@ -274,46 +486,86 @@ for kind in unsealed growable shrinkable write-sealed size-lie odd-size pipe-wak
   rig_assert_eq "$(cat "$out")" "protocol_error code=0 interface=plutos_agent_scene_v1" "a $kind ring is the bad_ring error"
 done
 kill -0 "$RIG_LABWC_PID" 2>/dev/null || fail "labwc died"
-rig_assert_eq "$(count "$CONS" 'select((.scene_added.app_id // "") | startswith("org.pikkoos.PapBad"))')" 0 "no broken ring reached the consumer"
 echo "ok: unsealed_ring_is_a_protocol_error"
 
-# long_app_id_is_bounded: 4069 bytes is as long as set_app_id carries (a
-# 4084-byte request); scene_added with it whole would be 4100 bytes, over
-# libwayland's 4096. Byte 255 is inside a two-byte 'é', so the cut is 254.
-LONG_HEAD="org.pikkoos.$(printf 'L%.0s' $(seq 242))"
-LONG="$LONG_HEAD"$'\xc3\xa9'"$(printf 'M%.0s' $(seq 3813))"
-rig_assert_eq "${#LONG_HEAD}" 254 "the long app_id's head is 254 bytes"
+# long_xdg_app_id_is_not_sent: an app_id of 4069 bytes (as long as
+# set_app_id carries) is the app's own word and never reaches consumers;
+# scene_added carries the identity, and both consumers stay connected.
+LONG="org.pikkoos.$(printf 'L%.0s' $(seq 242))"$'\xc3\xa9'"$(printf 'M%.0s' $(seq 3813))"
+grant org.pikkoos.PapLong 1
 mkfifo "$TMP/long-provider.in"
 exec 6<>"$TMP/long-provider.in"
-WAYLAND_DISPLAY="$APPS" "$PROBE" pap-provider "$LONG" good \
+(as_app app-org.pikkoos.PapLong-8.scope env WAYLAND_DISPLAY="$APPS" "$PROBE" pap-provider "$LONG" good) \
   <"$TMP/long-provider.in" >"$TMP/long-provider.out" 2>"$TMP/long-provider.err" &
 RIG_PIDS+=("$!")
-LONG_ADDED='select((.scene_added.app_id // "") | startswith("org.pikkoos.LLL")) | .scene_added.app_id'
-wait_n "$CONS" "$LONG_ADDED" 1 "the consumer got no scene_added for the long app_id"
-wait_n "$CONS2" "$LONG_ADDED" 1 "consumer B got no scene_added for the long app_id"
-rig_assert_eq "$(jq -r "$LONG_ADDED" "$CONS" | tail -n 1)" "$LONG_HEAD" "the app_id is cut to 254 bytes, before the split 'é'"
+wait_n "$CONS" 'select(.scene_added.app_id == "org.pikkoos.PapLong")' 1 "the consumer got no scene_added for the long app_id's window"
+wait_n "$CONS2" 'select(.scene_added.app_id == "org.pikkoos.PapLong")' 1 "consumer B got no scene_added for the long app_id's window"
+rig_assert_eq "$(count "$CONS" 'select((.scene_added.app_id // "") | startswith("org.pikkoos.LLL"))')" 0 "the xdg app_id is not sent"
 cmd 7 "$CONS" "features text_delta" 'select(.done == "features")'
 cmd 9 "$CONS2" "features canvas" 'select(.done == "features")'
 exec 6>&-
-echo "ok: long_app_id_is_bounded"
+echo "ok: long_xdg_app_id_is_not_sent"
 
-# ---- session 2: the shipped build (the .deb's labwc) passes no ring
+# lock_surface_has_no_scene: these surfaces' apps have every right, so only
+# the surface keeps them out. A prompt-namespace layer surface and a session
+# lock surface each make a scene and set a good ring: no error, and no
+# consumer hears of them. A layer surface of another namespace is still the
+# not_a_toplevel error.
+grant org.pikkoos.PapPrompt 31
+grant org.pikkoos.PapDock 31
+grant org.pikkoos.PapLock 31
+(as_app app-org.pikkoos.PapPrompt-5.scope "$PROBE" pap-layer pikko-prompt) \
+  </dev/null >"$TMP/prompt.out" 2>"$TMP/prompt.err" &
+RIG_PIDS+=("$!")
+wait_n "$TMP/prompt.out" 'select(.mapped)' 1 "the pikko-prompt layer surface did not map"
+out="$TMP/dock.out"
+(as_app app-org.pikkoos.PapDock-6.scope timeout 20 "$PROBE" pap-layer pikko-dock) </dev/null >"$out" 2>"$TMP/dock.err" \
+  || fail "the dock layer probe failed: $(cat "$TMP/dock.err")"
+rig_assert_eq "$(head -n 1 "$out")" "protocol_error code=2 interface=plutos_agent_scene_v1" "a ring on an ordinary layer surface is not_a_toplevel"
+mkfifo "$TMP/lock.in"
+exec 4<>"$TMP/lock.in"
+(as_app app-org.pikkoos.PapLock-7.scope "$PROBE" pap-lock) <"$TMP/lock.in" >"$TMP/lock.out" 2>"$TMP/lock.err" &
+RIG_PIDS+=("$!")
+wait_n "$TMP/lock.out" 'select(.locked)' 1 "the session did not lock: $(cat "$TMP/lock.out" "$TMP/lock.err")"
+sleep 1
+grep -q protocol_error "$TMP/prompt.out" "$TMP/lock.out" && fail "a never-readable surface's scene was an error"
+for id in org.pikkoos.PapPrompt org.pikkoos.PapLock; do
+  rig_assert_eq "$(count "$CONS" "select(.scene_added.app_id == \"$id\")")" 0 "no consumer hears of $id's surface"
+done
+cmd 4 "$TMP/lock.out" unlock 'select(.unlocked)'
+exec 4>&-
+echo "ok: lock_surface_has_no_scene"
+
+# ---- session 2: the shipped build (the .deb's labwc)
 DEB="$(find os/pikko-labwc/out -maxdepth 1 -name 'pikko-labwc_*.deb' | head -n 1)"
 [ -n "$DEB" ] || fail "no os/pikko-labwc/out/pikko-labwc_*.deb (build-run.sh --test-hooks writes it too)"
 dpkg-deb -x "$DEB" "$TMP/release"
-exec 7>&- 8>&- 9>&-
+rig_assert_eq "$(grep -c -a PIKKO_LABWC_TEST_CGROUP_DIR "$TMP/release/usr/bin/labwc" || true)" 0 "the shipped labwc never reads cgroups from a test folder"
+rig_assert_eq "$(grep -c -a pap-conformance "$TMP/release/usr/bin/labwc" || true)" 0 "the shipped labwc does not know pap-conformance"
+exec 5>&- 7>&- 8>&- 9>&-
 rig_down
 export RIG_LABWC="$TMP/release/usr/bin/labwc"
 start_session rel
-"$PROBE" globals >"$TMP/rel-trusted.globals"
-grep -qx plutos_agent_consumer_v1 "$TMP/rel-trusted.globals" || fail "the shipped build has no plutos_agent_consumer_v1"
-start_consumer rel
+"$BIN/pap-conformance" globals >"$TMP/rel-conformance.globals"
+"${HELPER[@]}" globals >"$TMP/rel-helper.globals"
+grep -qx plutos_agent_consumer_v1 "$TMP/rel-helper.globals" || fail "the shipped build offers agentd's helper no plutos_agent_consumer_v1"
+if grep -qx plutos_agent_consumer_v1 "$TMP/rel-conformance.globals"; then fail "the shipped build offers pap-conformance the consumer"; fi
+refused plutos_agent_consumer_v1 "$BIN/pap-conformance" pap-consumer
+echo "ok: pap_conformance_binds_consumer_only_with_test_hooks (the shipped build refuses it)"
+
+start_consumer rel "${HELPER[@]}"
+start_admin rel
 start_provider rel
 rig_wait '[ -n "$(window_id rel)" ]' 15 || fail "the shipped build never listed $APP"
+# The xdg app_id, and the identity the test-hook build would read from the
+# test folder: the shipped build reads the real cgroup, where the rig's
+# provider is in no app scope.
+grant "$APP" 31
+grant "$ID" 31
 cmd 7 "$CONS" subscribe 'select(.done == "subscribe")'
 sleep 1.5
-rig_assert_eq "$(count "$CONS" 'select(.scene_added)')" 0 "the shipped build hands no ring over (no see right before Task 21)"
-rig_assert_eq "$(count "$PROV" 'select(.observed)')" 0 "nobody observes in the shipped build"
-echo "ok: release_build_passes_no_ring"
+rig_assert_eq "$(count "$CONS" 'select(.scene_added)')" 0 "an app in no app scope gets no rights, whatever its app_id"
+rig_assert_eq "$(count "$PROV" 'select(.observed)')" 0 "nobody observes it"
+echo "ok: release_build_passes_no_ring_without_identity"
 
 echo "pap_protocol OK"
