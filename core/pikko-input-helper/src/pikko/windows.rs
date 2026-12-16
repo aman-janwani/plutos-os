@@ -82,7 +82,7 @@ fn parse_service_name(name: &str) -> Option<String> {
     }
     let parts: Vec<&str> = unit.strip_prefix("app-")?.split('-').collect();
     let id = match parts.as_slice() {
-        [_launcher, id] | [id] => id,
+        [_, id] | [id] => id,
         _ => return None,
     };
     let id = unescape_unit(id);
