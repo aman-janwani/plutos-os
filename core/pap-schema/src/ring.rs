@@ -501,6 +501,10 @@ impl RingConsumer {
         wake: OwnedFd,
         declared: Option<u64>,
     ) -> Result<RingConsumer, RingError> {
+        // pikko-labwc checks these same rules when an app hands it a ring
+        // (os/pikko-labwc/patches/0012-plutos-agent.patch, ring_refusal in
+        // plutos-agent.c): keep the two in step. It refuses a write seal by
+        // name; here the read-write map of page 0 below fails on one.
         // Seals first: once they hold, the size can't change after fstat.
         // SAFETY: plain fcntl on a descriptor we own; no pointers.
         let seals = unsafe { libc::fcntl(memfd.as_raw_fd(), libc::F_GET_SEALS) };

@@ -46,8 +46,9 @@ start_session() { # TAG
 start_consumer() { # TAG
   CONS="$TMP/$1-consumer.out"
   mkfifo "$TMP/$1-consumer.in"
+  # Read-write, so neither this open nor the probe's blocks on the other.
+  exec 7<>"$TMP/$1-consumer.in"
   rig_spawn "$PROBE" pap-consumer <"$TMP/$1-consumer.in" >"$CONS" 2>"$TMP/$1-consumer.err"
-  exec 7>"$TMP/$1-consumer.in"
   rig_wait 'grep -q "\"bound\":true" "$CONS"' 15 || fail "the consumer did not bind"
 }
 
@@ -55,9 +56,9 @@ start_consumer() { # TAG
 start_provider() { # TAG
   PROV="$TMP/$1-provider.out"
   mkfifo "$TMP/$1-provider.in"
+  exec 8<>"$TMP/$1-provider.in"
   rig_spawn env WAYLAND_DISPLAY="$APPS" "$PROBE" pap-provider "$APP" good \
     <"$TMP/$1-provider.in" >"$PROV" 2>"$TMP/$1-provider.err"
-  exec 8>"$TMP/$1-provider.in"
   rig_wait 'grep -q "\"mapped\":true" "$PROV"' 15 || fail "the provider's window did not map"
 }
 
@@ -169,7 +170,7 @@ for kind in unsealed growable shrinkable write-sealed size-lie odd-size pipe-wak
   rig_assert_eq "$(cat "$out")" "protocol_error code=0 interface=plutos_agent_scene_v1" "a $kind ring is the bad_ring error"
 done
 kill -0 "$RIG_LABWC_PID" 2>/dev/null || fail "labwc died"
-rig_assert_eq "$(count "$CONS" 'select(.scene_added.app_id | startswith("org.pikkoos.PapBad"))')" 0 "no broken ring reached the consumer"
+rig_assert_eq "$(count "$CONS" 'select((.scene_added.app_id // "") | startswith("org.pikkoos.PapBad"))')" 0 "no broken ring reached the consumer"
 echo "ok: unsealed_ring_is_a_protocol_error"
 
 # ---- session 2: the shipped build (the .deb's labwc) passes no ring

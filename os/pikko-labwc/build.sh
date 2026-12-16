@@ -92,6 +92,9 @@ SHELL_XML=pikko-shell-control-v1.xml
 grep -q 'interface="zwlr_foreign_toplevel_handle_v1"' "$PKG/protocols/$SHELL_XML" \
   || { echo "build.sh: $SHELL_XML no longer types the window argument; update build.sh" >&2; exit 1; }
 sed 's/ interface="zwlr_foreign_toplevel_handle_v1"//' "$PKG/protocols/$SHELL_XML" >"protocols/$SHELL_XML"
+# plutos_agent_v1 has one source too (patches/0012 builds it; the Rust
+# bindings read the same file), copied as it is.
+cp "$PKG/protocols/plutos-agent-v1.xml" protocols/
 
 # Rename the binary package (R22): pikko-labwc stands in for labwc.
 sed -i -e '/^Package: labwc$/{
