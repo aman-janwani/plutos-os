@@ -12,11 +12,15 @@
 //!   and 2,000 nodes a frame), long values as text deltas inside the parts.
 //! - [`StringTable`]: the per-stream table behind every `*_ref` field.
 //! - [`frame_to_json`]: the JSON debug mirror (`pikko pap dump`).
+//! - `ring` (Linux only): the sealed memfd ring that carries frames from a
+//!   provider to the helper.
 
 mod frame;
 mod header;
 mod json;
 mod parts;
+#[cfg(target_os = "linux")]
+pub mod ring;
 mod strings;
 
 /// The generated Protocol Buffers types (package `plutos.pap.v1`).

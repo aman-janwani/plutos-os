@@ -16,3 +16,11 @@ serde_json = "~1.0"
 # docs/design/pap/pap-v1.proto with a vendored protoc, so no build needs one.
 prost-build = "~0.14"
 protoc-bin-vendored = "~3.3"
+
+# The memfd ring (src/ring.rs) is Linux only, so libc is too: the crate still
+# builds on macOS for pikko-agent.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "~0.2"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+proptest = "~1.7"
