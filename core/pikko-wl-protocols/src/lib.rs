@@ -203,8 +203,9 @@ mod tests {
     #[test]
     fn plutos_agent_numbers_are_the_protocols() {
         use super::plutos_agent::client::{
-            plutos_agent_admin_v1::Flags, plutos_agent_consumer_v1::InvokeRefusal,
-            plutos_agent_consumer_v1::Rights, plutos_agent_provider_v1::Error as ProviderError,
+            plutos_agent_admin_v1::Flags, plutos_agent_consumer_v1::Error as ConsumerError,
+            plutos_agent_consumer_v1::InvokeRefusal, plutos_agent_consumer_v1::Rights,
+            plutos_agent_provider_v1::Error as ProviderError,
             plutos_agent_scene_v1::Error as SceneError,
         };
         assert_eq!(Rights::See.bits(), 1);
@@ -220,6 +221,9 @@ mod tests {
         assert_eq!(Flags::NeverReadable.bits(), 1);
         assert_eq!(u32::from(InvokeRefusal::NoAct), 0);
         assert_eq!(u32::from(InvokeRefusal::Gone), 1);
+        assert_eq!(u32::from(InvokeRefusal::RateLimited), 2);
+        assert_eq!(u32::from(InvokeRefusal::Locked), 3);
+        assert_eq!(u32::from(ConsumerError::PayloadTooLarge), 0);
     }
 
     /// An exhaustive match: adding or removing an event breaks the build here.

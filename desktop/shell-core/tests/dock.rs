@@ -211,19 +211,30 @@ fn matched_but_hidden_apps_cannot_be_launched_from_the_dock() {
 
 #[test]
 fn app_scopes_are_named_like_gnome_does() {
+    // systemd's app-LAUNCHER-ID-N.scope: N is eight decimal digits, so the
+    // compositor and the helper name the app (app-pikko-ID-RANDHEX would
+    // name none).
     assert_eq!(
         app_scope_name("firefox_firefox.desktop", 0x1a2b),
-        "app-pikko-firefox_firefox-00001a2b.scope"
+        "app-pikko-firefox_firefox-00006699.scope"
     );
     assert_eq!(
         app_scope_name("org.gnome.Nautilus.desktop", 0xffff_ffff),
-        "app-pikko-org.gnome.Nautilus-ffffffff.scope"
+        "app-pikko-org.gnome.Nautilus-94967295.scope"
     );
     // "-" separates the parts, so it is escaped; so is anything odd.
     assert_eq!(
         app_scope_name("my-app@x.desktop", 1),
         "app-pikko-my\\x2dapp\\x40x-00000001.scope"
     );
+    for rand in [0, 1, 99_999_999, 100_000_000, u32::MAX] {
+        let name = app_scope_name("notes.desktop", rand);
+        let n = name
+            .strip_prefix("app-pikko-notes-")
+            .and_then(|r| r.strip_suffix(".scope"))
+            .unwrap();
+        assert!(n.len() == 8 && n.bytes().all(|b| b.is_ascii_digit()), "{name}");
+    }
 }
 
 // ------------------------------------------------------------- cards

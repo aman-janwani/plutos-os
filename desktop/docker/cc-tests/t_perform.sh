@@ -125,8 +125,8 @@ rig_wait '[ "$(shell_json "s[\"indicator\"]")" != "" ]' 20 || true
 # ---- open_app_launches_the_test_desktop_entry
 open_app TestApp
 rig_assert_eq "$(answer_kind)" "done" "open TestApp (helper said: $ANSWER)"
-rig_wait 'grep -q "StartTransientUnit \"app-pikko-org.pikkoos.TestApp-[0-9a-f]\{8\}.service\" \"fail\"" "$RIG_SYSTEMD_CALLS"' 10 ||
-  { cat "$RIG_SYSTEMD_CALLS" >&2; rig_assert_eq "no unit" "app-pikko-org.pikkoos.TestApp-*.service" "the shell started TestApp as its own service"; }
+rig_wait 'grep -q "StartTransientUnit \"app-pikko-org.pikkoos.TestApp@[0-9a-f]\{8\}.service\" \"fail\"" "$RIG_SYSTEMD_CALLS"' 10 ||
+  { cat "$RIG_SYSTEMD_CALLS" >&2; rig_assert_eq "no unit" "app-pikko-org.pikkoos.TestApp@*.service" "the shell started TestApp as its own service"; }
 apps() { shell_json '[t["app_id"] for t in s["toplevels"]]'; }
 rig_wait 'case "$(apps)" in *org.pikkoos.TestApp*) true ;; *) false ;; esac' 20 ||
   rig_assert_eq "$(apps)" "a TestApp window" "TestApp opened a window"

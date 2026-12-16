@@ -205,8 +205,8 @@ case "$(sed -n 1p "$MARKS/files")" in
   "file://$HOME" | "$HOME") ;;
   *) rig_assert_eq "$(sed -n 1p "$MARKS/files")" "file://$HOME" "the home folder is what Files is asked for" ;;
 esac
-rig_wait 'grep -q "StartTransientUnit \"app-pikko-org.pikkoos.Files-[0-9a-f]\{8\}.service\"" "$RIG_SYSTEMD_CALLS"' 5 ||
-  rig_assert_eq "$(grep StartTransientUnit "$RIG_SYSTEMD_CALLS" || true)" "app-pikko-org.pikkoos.Files-….service" \
+rig_wait 'grep -q "StartTransientUnit \"app-pikko-org.pikkoos.Files@[0-9a-f]\{8\}.service\"" "$RIG_SYSTEMD_CALLS"' 5 ||
+  rig_assert_eq "$(grep StartTransientUnit "$RIG_SYSTEMD_CALLS" || true)" "app-pikko-org.pikkoos.Files@….service" \
     "Files starts as a service of its own"
 
 rig_key ctrl+alt+t

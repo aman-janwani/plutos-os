@@ -223,15 +223,15 @@ case "$(sed -n 1p "$MARKS/files")" in
   *) rig_assert_eq "$(sed -n 1p "$MARKS/files")" "file://$HOME" "the home folder" ;;
 esac
 rig_assert_eq "$(sed -n 2p "$MARKS/files")" "WAYLAND_DISPLAY=wayland-1" "on the apps' socket"
-rig_wait 'grep -q "StartTransientUnit \"app-pikko-org.pikkoos.TestFiles-[0-9a-f]\{8\}.service\"" "$RIG_SYSTEMD_CALLS"' 5 ||
-  rig_assert_eq "$(grep StartTransientUnit "$RIG_SYSTEMD_CALLS" || true)" "app-pikko-org.pikkoos.TestFiles-….service" \
+rig_wait 'grep -q "StartTransientUnit \"app-pikko-org.pikkoos.TestFiles@[0-9a-f]\{8\}.service\"" "$RIG_SYSTEMD_CALLS"' 5 ||
+  rig_assert_eq "$(grep StartTransientUnit "$RIG_SYSTEMD_CALLS" || true)" "app-pikko-org.pikkoos.TestFiles@….service" \
     "the folder's app gets a service of its own"
 
 rig_key ctrl+alt+t
 rig_wait '[ -s "$MARKS/terminal" ]' 15 || rig_assert_eq "not started" "started" "Ctrl+Alt+T starts the terminal"
 rig_assert_eq "$(sed -n 2p "$MARKS/terminal")" "WAYLAND_DISPLAY=wayland-1" "the terminal is on the apps' socket"
-grep -q 'StartTransientUnit "app-pikko-foot-[0-9a-f]\{8\}.service" "fail"' "$RIG_SYSTEMD_CALLS" ||
-  rig_assert_eq "$(grep StartTransientUnit "$RIG_SYSTEMD_CALLS" | tail -1)" "app-pikko-foot-….service" \
+grep -q 'StartTransientUnit "app-pikko-foot@[0-9a-f]\{8\}.service" "fail"' "$RIG_SYSTEMD_CALLS" ||
+  rig_assert_eq "$(grep StartTransientUnit "$RIG_SYSTEMD_CALLS" | tail -1)" "app-pikko-foot@….service" \
     "the terminal runs as a systemd unit of its own"
 
 # --------------------------------------------- pikko-shellctl

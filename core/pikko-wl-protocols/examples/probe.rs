@@ -56,18 +56,25 @@
 //!                            pap-schema's RingConsumer and prints its first
 //!                            frame), and stdin commands `features LIST`,
 //!                            `subscribe`, `unsubscribe`, `invoke HEX` (the
-//!                            bytes to every scene it holds), each answered
-//!                            by {"done":"<command>"}; scene_rights and
+//!                            bytes to every scene it holds), `invoke-n N
+//!                            HEX` (N of them at once), `invoke-bytes N` (N
+//!                            bytes of 0x5a), each answered by
+//!                            {"done":"<command>"}; scene_rights and
 //!                            invoke_refused are printed too
 //!   probe pap-admin          a plutos_agent_v1 admin (the shell's side):
 //!                            prints {"bound":true}, then takes stdin
 //!                            commands `set APP_ID RIGHTS FLAGS` and
 //!                            `clear APP_ID`, each answered by
 //!                            {"done":"<command>"}
-//!   probe pap-layer NAMESPACE  a layer-shell surface in that namespace with a
-//!                            scene (made after the role) and a good ring;
-//!                            prints {"mapped":true} or `protocol_error ...`,
-//!                            then holds the surface until killed
+//!   probe pap-layer NAMESPACE [again|early-again]  a layer-shell surface in
+//!                            that namespace with a scene (made after the
+//!                            role; with early-again, before it) and a good
+//!                            ring; prints {"mapped":true} or
+//!                            `protocol_error ...`; with again or
+//!                            early-again it then asks for a second scene on
+//!                            the surface ({"again":"accepted"} or
+//!                            `protocol_error ...`); then holds the surface
+//!                            until killed
 //!   probe pap-lock           locks the session (ext-session-lock) with one
 //!                            lock surface that has a scene (made before the
 //!                            role, its ring set after) and a good ring;
@@ -1313,7 +1320,7 @@ mod linux {
 
         /// A layer-shell surface in `namespace`, with a scene made after the
         /// role and a good ring.
-        pub fn layer(namespace: &str) -> Result<(), String> {
+        pub fn layer(namespace: &str, mode: &str) -> Result<(), String> {
             let conn = Connection::connect_to_env().map_err(|e| format!("cannot connect: {e}"))?;
             let (globals, mut queue) =
                 registry_queue_init::<Pap>(&conn).map_err(|e| format!("registry: {e}"))?;
@@ -1332,6 +1339,7 @@ mod linux {
                 "this compositor does not offer plutos_agent_provider_v1".to_string()
             })?;
             let surface = compositor.create_surface(&qh, ());
+            let early = (mode == "early-again").then(|| provider.get_scene(&surface, &qh, ()));
             let layer = shell.get_layer_surface(
                 &surface,
                 None,
@@ -1341,7 +1349,7 @@ mod linux {
                 (),
             );
             layer.set_size(WIDTH as u32, HEIGHT as u32);
-            let scene = provider.get_scene(&surface, &qh, ());
+            let scene = early.unwrap_or_else(|| provider.get_scene(&surface, &qh, ()));
             let (_producer, ring, wake, size) = make_ring("good", namespace)?;
             scene.set_ring(ring.as_fd(), wake.as_fd(), size);
             surface.commit();
@@ -1357,6 +1365,13 @@ mod linux {
                 return Ok(());
             }
             emit("{\"mapped\":true}");
+            if mode == "again" || mode == "early-again" {
+                let _again = provider.get_scene(&surface, &qh, ());
+                if !roundtrip(&mut queue, &mut state)? {
+                    return Ok(());
+                }
+                emit("{\"again\":\"accepted\"}");
+            }
             hold(&mut queue, &mut state)
         }
 
@@ -1667,6 +1682,23 @@ mod linux {
                                 .iter()
                                 .for_each(|h| consumer.invoke(h, bytes.clone()));
                         }
+                        "invoke-n" => {
+                            let (n, hex) = rest.split_once(' ').ok_or("invoke-n N HEX")?;
+                            let n: usize = n.parse().map_err(|_| "invoke-n N HEX")?;
+                            let bytes = unhex(hex)?;
+                            for h in &state.handles {
+                                for _ in 0..n {
+                                    consumer.invoke(h, bytes.clone());
+                                }
+                            }
+                        }
+                        "invoke-bytes" => {
+                            let n: usize = rest.parse().map_err(|_| "invoke-bytes N")?;
+                            state
+                                .handles
+                                .iter()
+                                .for_each(|h| consumer.invoke(h, vec![0x5a; n]));
+                        }
                         _ => {
                             emit(&format!("{{\"unknown\":{}}}", esc(&cmd)));
                             continue;
@@ -1727,11 +1759,11 @@ mod linux {
             Some("pap-layer") => args
                 .get(1)
                 .ok_or_else(|| "NAMESPACE is missing".to_string())
-                .and_then(|n| pap::layer(n)),
+                .and_then(|n| pap::layer(n, args.get(2).map_or("", String::as_str))),
             Some("pap-lock") => pap::lock(),
             Some("pap-flood") => num(args.get(1), "N")
                 .and_then(|n| pap::flood(n, args.get(2).is_some_and(|a| a == "hold"))),
-            _ => Err("usage: probe toplevels | activity | last | vptr-move X Y [W H] | vptr-hold [clean MS] | vkbd-hold KEYCODE [clean MS] | shell-action APP_ID ACTION | shell-action-stale APP_ID ACTION | shell-action-not-window APP_ID ACTION | globals | sandbox-socket PATH | pap-provider APP_ID [RING] | pap-consumer | pap-admin | pap-layer NAMESPACE | pap-lock | pap-flood N [hold]".to_string()),
+            _ => Err("usage: probe toplevels | activity | last | vptr-move X Y [W H] | vptr-hold [clean MS] | vkbd-hold KEYCODE [clean MS] | shell-action APP_ID ACTION | shell-action-stale APP_ID ACTION | shell-action-not-window APP_ID ACTION | globals | sandbox-socket PATH | pap-provider APP_ID [RING] | pap-consumer | pap-admin | pap-layer NAMESPACE [again|early-again] | pap-lock | pap-flood N [hold]".to_string()),
         };
         if let Err(e) = result {
             eprintln!("probe: {e}");

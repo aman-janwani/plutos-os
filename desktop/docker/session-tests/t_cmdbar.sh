@@ -127,8 +127,8 @@ expect 'TestApp' 20 "typing Test lists TestApp"
 rig_shot cmdbar-test
 rig_log "command bar screenshot: $RIG_OUT/cmdbar-test.png"
 rig_key Return
-rig_wait 'grep -q "StartTransientUnit \"app-pikko-org.pikkoos.TestApp-[0-9a-f]\{8\}.service\" \"fail\"" "$RIG_SYSTEMD_CALLS"' 10 ||
-  { cat "$RIG_SYSTEMD_CALLS" >&2; rig_assert_eq "no unit" "app-pikko-org.pikkoos.TestApp-*.service" "Enter starts TestApp as its own service"; }
+rig_wait 'grep -q "StartTransientUnit \"app-pikko-org.pikkoos.TestApp@[0-9a-f]\{8\}.service\" \"fail\"" "$RIG_SYSTEMD_CALLS"' 10 ||
+  { cat "$RIG_SYSTEMD_CALLS" >&2; rig_assert_eq "no unit" "app-pikko-org.pikkoos.TestApp@*.service" "Enter starts TestApp as its own service"; }
 apps() { shell_json '[(t["app_id"], t["activated"]) for t in s["toplevels"]]'; }
 rig_wait '[ "$(apps)" = "[('"'"'org.pikkoos.TestApp'"'"', True)]" ]' 20 ||
   rig_assert_eq "$(apps)" "[('org.pikkoos.TestApp', True)]" "a new TestApp window, with the keyboard"

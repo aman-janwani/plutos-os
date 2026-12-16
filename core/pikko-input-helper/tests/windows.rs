@@ -180,3 +180,43 @@ fn flatpak_and_snap_scopes_give_their_ids() {
         Some("papsnap")
     );
 }
+
+/// An app the dock starts runs in `app-pikko-<id>@<rand>.service`
+/// (pikko-shell-core's `app_unit_name`), or, when only GIO could start it,
+/// in `app-pikko-<id>-<8 decimal digits>.scope`: either names the app by
+/// its desktop id, as the compositor's rights table is keyed.
+#[test]
+fn a_dock_launched_app_gets_its_id() {
+    let at =
+        |leaf: &str| format!("0::/user.slice/user-1000.slice/user@1000.service/app.slice/{leaf}\n");
+    let service = at("app-pikko-org.pikkoos.Notes@0a1b2c3d.service");
+    assert_eq!(scope_app_id(&service).as_deref(), Some("org.pikkoos.Notes"));
+    assert_eq!(
+        scope_app_id(&at("app-pikko-org.pikkoos.Notes-01234567.scope")).as_deref(),
+        Some("org.pikkoos.Notes")
+    );
+    assert_eq!(
+        scope_app_id(&at("app-pikko-my\\x2dapp\\x40x@00000001.service")).as_deref(),
+        Some("my-app@x")
+    );
+    // The unit names an older shell gave name nothing, as before.
+    assert_eq!(scope_app_id(&at("app-pikko-org.pikkoos.Notes-0a1b2c3d.service")), None);
+    assert_eq!(scope_app_id(&at("app-pikko-org.pikkoos.Notes-0a1b2c3d.scope")), None);
+
+    // The window's process isn't the AT-SPI app's (a proxy): the app's
+    // scope id pairs them, as for a Flatpak app.
+    let id = scope_app_id(&service).unwrap();
+    let apps = [app(0, Some(300)), app(1, Some(400))];
+    let scope = |pid: i32| (pid == 400).then(|| id.clone());
+    let (m, unmatched) = match_windows(&[win(5, 999, "org.pikkoos.Notes")], &apps, &scope);
+    assert_eq!(m, vec![Match { window: 5, app: 1 }]);
+    assert!(unmatched.is_empty());
+    // A process id match still comes first, and an id two apps share
+    // still matches nothing (R15).
+    let (m, _) = match_windows(&[win(6, 300, "org.pikkoos.Notes")], &apps, &scope);
+    assert_eq!(m, vec![Match { window: 6, app: 0 }]);
+    let both = |_: i32| Some(id.clone());
+    let (m, unmatched) = match_windows(&[win(7, 999, "org.pikkoos.Notes")], &apps, &both);
+    assert!(m.is_empty());
+    assert_eq!(unmatched, vec![7]);
+}

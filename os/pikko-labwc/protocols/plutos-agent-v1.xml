@@ -38,15 +38,31 @@
     admin to Plutos's shell.
 
     Who an app is: the compositor names the app of a window from the
-    systemd or Snap scope of the client's process (its cgroup), never from
-    anything the app says about itself such as its xdg app_id. A client in
-    no app scope has no identity and no rights.
+    systemd or Snap unit of the client's process (its cgroup), never from
+    anything the app says about itself such as its xdg app_id. The process
+    is the one that connected to the compositor: a client whose socket is
+    handed to another process keeps the connector's identity. A client in
+    no app unit has no identity and no rights.
+
+    What the identity is worth: a Flatpak or Snap app cannot choose its
+    unit, so it cannot claim another app's id. An unsandboxed app runs with
+    the student's full rights: it can start itself in a unit of any name
+   , so its identity is not proof. PAP
+    identity guards against sandboxed apps; it is not a sandbox.
 
     What it may do: the admin (the shell) sets each app's rights. A scene
     reaches consumers only while its app has the see right, and an invoke
     reaches it only while its app has act. Surfaces that are never readable
     (the session lock's, and the layer-shell surfaces of Plutos's lock and
-    prompt namespaces) never become scenes.
+    prompt namespaces) never become scenes. While the session is locked,
+    no invoke reaches any app and no scene_committed is sent; rings stay
+    with their consumers.
+
+    What the compositor does not enforce: Plutos's protected-surface
+    registry (the shell's own panes, which the shell names to agentd on
+    each read) is enforced by the input helper, which shows them as opaque
+    panes and refuses every action on them (core/pikko-input-helper's
+    src/pap/desktop.rs and logic.rs refuse_hidden_target).
 
     Apps learn only whether someone observes them, never who.
   </description>
@@ -76,6 +92,8 @@
         readable (a session-lock surface, or a layer-shell surface of
         Plutos's lock or prompt namespaces) is inert from the start: no
         error, but its ring is closed unread and no consumer hears of it.
+        It still counts as the surface's scene: a second get_scene on that
+        surface is the scene_exists error.
       </description>
       <arg name="id" type="new_id" interface="plutos_agent_scene_v1"/>
       <arg name="surface" type="object" interface="wl_surface"/>
@@ -199,11 +217,20 @@
       <entry name="teach" value="16" summary="teaching marks may be shown"/>
     </enum>
 
+    <enum name="error">
+      <entry name="payload_too_large" value="0"
+        summary="an invoke payload was longer than 4000 bytes"/>
+    </enum>
+
     <enum name="invoke_refusal">
       <entry name="no_act" value="0"
         summary="the scene's app does not have the act right"/>
       <entry name="gone" value="1"
         summary="the scene was removed, or its provider destroyed it"/>
+      <entry name="rate_limited" value="2"
+        summary="the scene already had 64 invokes in this second"/>
+      <entry name="locked" value="3"
+        summary="the session is locked"/>
     </enum>
 
     <request name="destroy" type="destructor">
@@ -218,6 +245,11 @@
         The provider is told it is observed, and scene_committed follows each
         latched commit. If the scene already has a latched seq, it is sent at
         once. A second call does nothing; a removed scene is ignored.
+
+        While the session is locked no scene_committed is sent, this one
+        included. On unlock each subscriber of a scene whose seq was latched
+        meanwhile gets one scene_committed with the latest seq, and they
+        follow each commit again.
       </description>
       <arg name="scene_handle" type="object" interface="plutos_agent_scene_handle_v1"/>
     </request>
@@ -241,10 +273,18 @@
     <request name="invoke">
       <description summary="run an action in the scene's app">
         payload is one encoded PAP Invoke; the compositor does not read it.
-        It goes to the provider's scene as its invoke event only while the
-        scene's app has the act right, checked now against the rights
-        table; otherwise the consumer gets invoke_refused and the provider
-        hears nothing.
+        A payload longer than 4000 bytes is the payload_too_large error.
+
+        The handle is one the compositor announced to this consumer with
+        scene_added; a subscription is not needed. The invoke goes to the
+        provider's scene as its invoke event only while the scene is still
+        there, the session is not locked, the scene's app has the act right
+        (checked now against the rights table) and the scene has had fewer
+        than 64 invokes sent on in the last second (a window that starts at
+        the first of them). Otherwise the consumer gets invoke_refused with
+        the first of those reasons that holds (gone, locked, no_act,
+        rate_limited) and the provider hears nothing. A refused invoke does
+        not count toward the 64.
       </description>
       <arg name="scene_handle" type="object" interface="plutos_agent_scene_handle_v1"/>
       <arg name="payload" type="array"/>
@@ -257,9 +297,11 @@
         always includes see: a scene without it is never sent. ring and wake
         are the provider's memfd and eventfd; size is the memfd's size.
         app_id is the app's identity, the one the rights table is keyed by:
-        the id of the systemd or Snap scope the window's client runs in
-        (app-flatpak-ID-N.scope and app-LAUNCHER-ID-N.scope give ID,
-        snap.NAME.APP-UUID.scope gives NAME), at most 255 bytes. It is
+        the id of the systemd or Snap unit the window's client runs in
+        (app-flatpak-ID-N.scope, app-LAUNCHER-ID-N.scope and
+        app-LAUNCHER-ID@RANDOM.service give ID, snap.NAME.APP-UUID.scope
+        gives NAME), at most 255 bytes. Apps the dock starts run in
+        app-pikko-ID@RANDOM.service, so ID is their desktop id. It is
         never the window's xdg app_id, which the app sets itself. The
         eventfd's counter is the provider's to change: wait on it
         edge-triggered, never level-triggered.
@@ -276,7 +318,8 @@
     <event name="scene_committed">
       <description summary="the frames up to seq are on screen">
         Sent to subscribers when a seq from the provider's commit request
-        was latched by a surface commit.
+        was latched by a surface commit. Held back while the session is
+        locked (see subscribe).
       </description>
       <arg name="scene_handle" type="object" interface="plutos_agent_scene_handle_v1"/>
       <arg name="seq_hi" type="uint"/>
@@ -339,7 +382,11 @@
         Replaces app_id's entry. rights is a bitmask of
         plutos_agent_consumer_v1's rights enum; unknown bits are dropped.
         With the never_readable flag the app has no rights at all, whatever
-        rights says (the shell's NeverShow list). Scenes of the app that
+        rights says (the shell's NeverShow list). The flag lasts only as
+        long as the entry: clear, or a later set_rights without the flag,
+        lifts it. The compositor keeps no list of its own, so it is the
+        shell that must never grant an app on its NeverShow list: it sends
+        every set_rights for such an app with the flag. Scenes of the app that
         consumers already have follow at once: scene_removed when see goes,
         scene_added when it comes, scene_rights otherwise. An app_id that
         is empty or longer than 255 bytes, and a new entry when the table
@@ -352,7 +399,8 @@
 
     <request name="clear">
       <description summary="forget one app's entry">
-        The app has no rights again, as if it had never had an entry.
+        The app has no rights again, as if it had never had an entry. A
+        never_readable flag goes with the entry.
       </description>
       <arg name="app_id" type="string"/>
     </request>

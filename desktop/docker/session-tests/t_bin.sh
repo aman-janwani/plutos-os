@@ -170,8 +170,8 @@ rig_wait '[ -s "$MARKS/bin" ]' 20 || {
 }
 rig_assert_eq "$(sed -n 1p "$MARKS/bin")" "--place bin" "the Bin action's own command"
 rig_assert_eq "$(sed -n 2p "$MARKS/bin")" "WAYLAND_DISPLAY=wayland-1" "on the apps' socket"
-grep -q 'StartTransientUnit "app-pikko-org.pikkoos.Files-[0-9a-f]\{8\}.service"' "$RIG_SYSTEMD_CALLS" ||
-  rig_assert_eq "$(grep StartTransientUnit "$RIG_SYSTEMD_CALLS")" "app-pikko-org.pikkoos.Files-….service" \
+grep -q 'StartTransientUnit "app-pikko-org.pikkoos.Files@[0-9a-f]\{8\}.service"' "$RIG_SYSTEMD_CALLS" ||
+  rig_assert_eq "$(grep StartTransientUnit "$RIG_SYSTEMD_CALLS")" "app-pikko-org.pikkoos.Files@….service" \
     "as Files' own service"
 rig_assert_eq "$([ -e "$MARKS/files" ] && echo opened || echo no)" no "not Files' main entry"
 rig_assert_eq "$(names_in "$TRASH/files")" \

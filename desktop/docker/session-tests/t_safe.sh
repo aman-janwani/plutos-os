@@ -403,8 +403,8 @@ tenv="$(tr '\0' '\n' <"/proc/$TPID/environ")"
 grep -qxF 'WAYLAND_DISPLAY=wayland-7' <<<"$tenv" ||
   rig_assert_eq "$(grep '^WAYLAND_DISPLAY=' <<<"$tenv")" "WAYLAND_DISPLAY=wayland-7" "the terminal gets the apps' socket"
 grep -qF "$(basename "$(rig_real_display)")" <<<"$tenv" && rig_assert_eq "the real socket" "the apps' one" "the terminal's environment"
-grep -q 'StartTransientUnit "app-pikko-foot-[0-9a-f]\{8\}.service" "fail"' "$RIG_SYSTEMD_CALLS" ||
-  { cat "$RIG_SYSTEMD_CALLS" >&2; rig_assert_eq "no unit" "app-pikko-foot-*.service" "the terminal runs as a unit of its own"; }
+grep -q 'StartTransientUnit "app-pikko-foot@[0-9a-f]\{8\}.service" "fail"' "$RIG_SYSTEMD_CALLS" ||
+  { cat "$RIG_SYSTEMD_CALLS" >&2; rig_assert_eq "no unit" "app-pikko-foot@*.service" "the terminal runs as a unit of its own"; }
 # systemd started it (in the unit's own cgroup from its first instruction),
 # not the card: neither the terminal nor its child is the card's.
 for p in "$TPID" "$CPID"; do

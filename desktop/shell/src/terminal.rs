@@ -12,7 +12,7 @@
 //! - **A D-Bus-activatable terminal** (Ptyxis, GNOME Terminal): GIO asks
 //!   the bus, which starts it in a unit of its own.
 //! - **Any other** (foot): systemd starts it as a transient service of its
-//!   own (`app-pikko-<id>-<rand>.service`, `StartTransientUnit` with the
+//!   own (`app-pikko-<id>@<rand>.service`, `StartTransientUnit` with the
 //!   entry's `Exec=` words as `ExecStart` and the allowlisted environment),
 //!   so the terminal and every process it forks are in that unit's cgroup
 //!   from their first instruction, never in the caller's (pikko-safe's unit

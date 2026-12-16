@@ -3,9 +3,12 @@
 //! quit, how they are listed, and which units a chosen app owns.
 //!
 //! - Every app the shell starts runs in a unit of its own,
-//!   `app-pikko-<id>-<rand>.service` (or `.scope`), `<id>` being the desktop
-//!   id without `.desktop`, systemd-escaped, `<rand>` 8 hex digits
-//!   ([`crate::dock::app_scope_name`]). Only a unit with exactly that shape
+//!   `app-pikko-<id>@<rand>.service` ([`crate::appstart::app_unit_name`]) or
+//!   `app-pikko-<id>-<rand>.scope` ([`crate::dock::app_scope_name`]), `<id>`
+//!   being the desktop id without `.desktop`, systemd-escaped, `<rand>` 8 hex
+//!   digits (a scope's are decimal, which are hex too). A service named
+//!   `app-pikko-<id>-<rand>.service`, as a shell before the `@` form named
+//!   it, may still be running and counts too. Only a unit with exactly that shape
 //!   is ever listed or stopped: the shell's own unit, the session's,
 //!   agentd's, the greeter's and the lock screen's don't have it.
 //! - On top of the shape, a short list of ids is **never** quit
@@ -77,20 +80,23 @@ fn unescape(s: &str) -> Option<String> {
 }
 
 /// The desktop id (with `.desktop`) of the app that runs in `unit`, or
-/// `None` unless `unit` is exactly `app-pikko-<id>-<8 hex>.service` or
-/// `.scope` with a plain id.
+/// `None` unless `unit` is exactly `app-pikko-<id>@<8 hex>.service`,
+/// `app-pikko-<id>-<8 hex>.service` or `app-pikko-<id>-<8 hex>.scope` with a
+/// plain id.
 pub fn unit_app_id(unit: &str) -> Option<String> {
     let rest = unit.strip_prefix("app-pikko-")?;
-    let rest = rest
-        .strip_suffix(".service")
-        .or_else(|| rest.strip_suffix(".scope"))?;
-    let (escaped, rand) = rest.rsplit_once('-')?;
+    let (escaped, rand) = match rest.strip_suffix(".service") {
+        Some(service) => service
+            .rsplit_once('@')
+            .or_else(|| service.rsplit_once('-'))?,
+        None => rest.strip_suffix(".scope")?.rsplit_once('-')?,
+    };
     if rand.len() != 8 || !rand.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return None;
     }
-    // The escaped id has no raw '-' (it is written \x2d), so what is left
-    // before the random part is the whole id.
-    if escaped.is_empty() || escaped.contains('-') {
+    // The escaped id has no raw '-' or '@' (they are written \x2d and
+    // \x40), so what is left before the random part is the whole id.
+    if escaped.is_empty() || escaped.contains(['-', '@']) {
         return None;
     }
     let id = unescape(escaped)?;
@@ -172,9 +178,28 @@ mod tests {
     #[test]
     fn an_app_unit_gives_its_desktop_id() {
         assert_eq!(
+            unit_app_id("app-pikko-org.pikkoos.Notes@0a1b2c3d.service").as_deref(),
+            Some("org.pikkoos.Notes.desktop")
+        );
+        // A service an older shell started, before the @ form.
+        assert_eq!(
             unit_app_id("app-pikko-org.pikkoos.Notes-0a1b2c3d.service").as_deref(),
             Some("org.pikkoos.Notes.desktop")
         );
+        assert_eq!(
+            unit_app_id("app-pikko-org.pikkoos.Notes-01234567.scope").as_deref(),
+            Some("org.pikkoos.Notes.desktop")
+        );
+        // What the shell names its units, read back.
+        for rand in [0, 0x0a1b_2c3d, u32::MAX] {
+            for id in ["org.pikkoos.Notes.desktop", "my-app_1.desktop", "foot.desktop"] {
+                let service = crate::appstart::app_unit_name(id, rand);
+                let scope = crate::dock::app_scope_name(id, rand);
+                assert_eq!(unit_app_id(&service).as_deref(), Some(id), "{service}");
+                assert_eq!(unit_app_id(&scope).as_deref(), Some(id), "{scope}");
+            }
+        }
+
         assert_eq!(
             unit_app_id("app-pikko-org.pikkoos.Notes-0a1b2c3d.scope").as_deref(),
             Some("org.pikkoos.Notes.desktop")
@@ -199,6 +224,16 @@ mod tests {
             "app-pikko--0a1b2c3d.service",
             "app-pikko-notes.service",
             "app-pikko-notes-0a1b2c3d.mount",
+            "app-pikko-notes@0a1b2c3d.scope",
+            "app-pikko-notes@0a1b2c3d.mount",
+            "app-pikko-notes@.service",
+            "app-pikko-@0a1b2c3d.service",
+            "app-pikko-notes@0A1B2C3D.service",
+            "app-pikko-notes@0a1b2c3.service",
+            "app-pikko-notes@0a1b2c3d4.service",
+            "app-pikko-no@tes@0a1b2c3d.service",
+            "app-pikko-no-tes@0a1b2c3d.service",
+            "app-pikko-notes@0a1b-2c3d.service",
             "app-pikko-notes-0A1B2C3D.service",
             "app-pikko-notes-0a1b2c3.service",
             "app-pikko-notes-0a1b2c3d4.service",
@@ -233,6 +268,8 @@ mod tests {
         ] {
             let unit = format!("app-pikko-{id}-0a1b2c3d.service");
             assert_eq!(unit_app_id(&unit), None, "{id}");
+            let service = format!("app-pikko-{id}@0a1b2c3d.service");
+            assert_eq!(unit_app_id(&service), None, "{id}");
             assert!(never(id), "{id}");
             assert!(never(&format!("{id}.desktop")), "{id}");
             let units = vec![unit];
@@ -248,7 +285,7 @@ mod tests {
     fn the_list_has_one_row_per_app_by_name_and_only_apps_with_a_name() {
         let units = vec![
             u("pikko-shell.service"),
-            u("app-pikko-org.pikkoos.Notes-00000001.service"),
+            u("app-pikko-org.pikkoos.Notes@00000001.service"),
             u("app-pikko-firefox-00000002.scope"),
             u("app-pikko-org.pikkoos.Notes-00000003.service"),
             u("app-pikko-unknown-00000004.service"),

@@ -28,13 +28,18 @@
 #   commit_is_latched_on_surface_commit
 #   scene_removed_on_unmap, and a remap starts afresh
 #   invoke_without_act_is_refused (and goes through with act)
+#   invoke_payload_is_capped_at_4000_bytes
+#   invokes_are_rate_limited_per_scene
+#   the_lock_stops_invoke_and_commits (and they resume on unlock)
 #   never_readable_app_cannot_be_granted
 #   flatpak_and_snap_scopes_give_their_ids
+#   dock_launched_app_gets_its_id
 #   set_ring_needs_a_toplevel
 #   rings_per_client_are_capped
 #   unsealed_ring_is_a_protocol_error (and every other broken ring)
 #   long_xdg_app_id_is_not_sent
 #   lock_surface_has_no_scene (session lock, and the prompt namespace)
+#   never_readable_scene_cannot_be_asked_for_twice
 # Session 2, the shipped build (the .deb's labwc):
 #   pap_conformance_binds_consumer_only_with_test_hooks (release half)
 #   release_build_passes_no_ring_without_identity
@@ -420,6 +425,72 @@ sleep 0.5
 rig_assert_eq "$(count "$CONS" "$REFUSED")" 1 "an invoke that went through is not refused"
 echo "ok: invoke_without_act_is_refused"
 
+# invoke_payload_is_capped_at_4000_bytes: 4000 bytes go through; 4001 is the
+# consumer's payload_too_large error (a one-off consumer: it is cut off).
+cmd 7 "$CONS" "invoke-bytes 4000" 'select(.done == "invoke-bytes")'
+wait_n "$PROV" "$INVOKED" 2 "a 4000-byte invoke did not reach the app"
+rig_assert_eq "$(jq -c "$INVOKED | .bytes" "$PROV" | tail -n 1)" 4000 "4000 bytes reach the app whole"
+echo "invoke-bytes 4001" | timeout 10 "$BIN/pap-conformance" pap-consumer >"$TMP/big.out" 2>"$TMP/big.err" || true
+rig_assert_eq "$(grep protocol_error "$TMP/big.out" || true)" "protocol_error code=0 interface=plutos_agent_consumer_v1" "a 4001-byte invoke is payload_too_large"
+sleep 0.5
+rig_assert_eq "$(count "$PROV" "$INVOKED")" 2 "the 4001-byte invoke never reaches the app"
+echo "ok: invoke_payload_is_capped_at_4000_bytes"
+
+# invokes_are_rate_limited_per_scene: 70 at once in a new second, 64 go
+# through and 6 are refused (rate_limited); a second later one goes again.
+sleep 1.2
+cmd 7 "$CONS" "invoke-n 70 01" 'select(.done == "invoke-n")'
+wait_n "$PROV" "$INVOKED" 66 "64 of 70 invokes did not reach the app"
+wait_n "$CONS" "$REFUSED" 7 "the invokes over 64 were not refused"
+sleep 0.5
+rig_assert_eq "$(count "$PROV" "$INVOKED")" 66 "no more than 64 invokes a second reach the app"
+rig_assert_eq "$(jq -c "$REFUSED | .reason" "$CONS" | tail -n 6 | sort -u)" 2 "the refusals over 64 say rate_limited"
+rig_assert_eq "$(count "$CONS" "$REFUSED")" 7 "exactly 6 were refused"
+sleep 1.2
+cmd 7 "$CONS" "invoke 02" 'select(.done == "invoke")'
+wait_n "$PROV" "$INVOKED" 67 "an invoke a second later did not reach the app"
+echo "ok: invokes_are_rate_limited_per_scene"
+
+# the_lock_stops_invoke_and_commits: B is subscribed and A is not. While a
+# session lock is on, an invoke is refused (locked), commits are latched
+# but sent to nobody, and a new subscription replays nothing; the rings
+# stay. On unlock the subscribers get the latest seq at once, and commits
+# and invokes flow again.
+mkfifo "$TMP/gate-lock.in"
+exec 4<>"$TMP/gate-lock.in"
+(as_app app-org.pikkoos.PapGate-3.scope "$PROBE" pap-lock) <"$TMP/gate-lock.in" >"$TMP/gate-lock.out" 2>"$TMP/gate-lock.err" &
+RIG_PIDS+=("$!")
+wait_n "$TMP/gate-lock.out" 'select(.locked)' 1 "the session did not lock: $(cat "$TMP/gate-lock.out" "$TMP/gate-lock.err")"
+B_COMMITS="$(count "$CONS2" "$COMMITTED")"
+A_COMMITS="$(count "$CONS" "$COMMITTED")"
+cmd 7 "$CONS" "invoke 03" 'select(.done == "invoke")'
+wait_n "$CONS" "$REFUSED" 8 "an invoke while locked was not refused"
+rig_assert_eq "$(jq -c "$REFUSED | .reason" "$CONS" | tail -n 1)" 3 "the refusal says locked"
+cmd 8 "$PROV" "seq 20" 'select(.seq_sent == 20)'
+cmd 8 "$PROV" surface-commit 'select(.surface_committed)'
+cmd 8 "$PROV" "seq 21" 'select(.seq_sent == 21)'
+cmd 8 "$PROV" surface-commit 'select(.surface_committed)'
+cmd 7 "$CONS" subscribe 'select(.done == "subscribe")'
+sleep 1
+rig_assert_eq "$(count "$CONS2" "$COMMITTED")" "$B_COMMITS" "no scene_committed while locked"
+rig_assert_eq "$(count "$CONS" "$COMMITTED")" "$A_COMMITS" "a subscription while locked replays nothing"
+rig_assert_eq "$(count "$PROV" "$INVOKED")" 67 "no invoke reaches an app while locked"
+rig_assert_eq "$(count "$CONS" 'select(.scene_removed)')" 1 "the scene stays with its consumers while locked"
+cmd 4 "$TMP/gate-lock.out" unlock 'select(.unlocked)'
+exec 4>&-
+wait_n "$CONS2" "$COMMITTED" "$((B_COMMITS + 1))" "B got no scene_committed on unlock"
+wait_n "$CONS" "$COMMITTED" "$((A_COMMITS + 1))" "A got no scene_committed on unlock"
+rig_assert_eq "$(jq -c "$COMMITTED | .seq" "$CONS2" | tail -n 1)" 21 "unlock sends the latest seq latched while locked"
+rig_assert_eq "$(jq -c "$COMMITTED | .seq" "$CONS" | tail -n 1)" 21 "to the subscription made while locked too"
+cmd 8 "$PROV" "seq 22" 'select(.seq_sent == 22)'
+cmd 8 "$PROV" surface-commit 'select(.surface_committed)'
+wait_n "$CONS2" "$COMMITTED" "$((B_COMMITS + 2))" "commits did not resume after the unlock"
+rig_assert_eq "$(jq -c "$COMMITTED | .seq" "$CONS2" | tail -n 1)" 22 "the next commit goes out as usual"
+cmd 7 "$CONS" "invoke 04" 'select(.done == "invoke")'
+wait_n "$PROV" "$INVOKED" 68 "an invoke after the unlock did not reach the app"
+cmd 7 "$CONS" unsubscribe 'select(.done == "unsubscribe")'
+echo "ok: the_lock_stops_invoke_and_commits"
+
 # never_readable_app_cannot_be_granted: every right with the flag is none.
 grant "$ID" 31 1
 wait_n "$CONS" 'select(.scene_removed)' 2 "a never-readable app's scene was not removed from A"
@@ -447,6 +518,16 @@ wait_n "$CONS" 'select(.scene_added.app_id == "org.pikkoos.PapFlat")' 1 "the Fla
 wait_n "$CONS" 'select(.scene_added.app_id == "papsnap")' 1 "the Snap's scene did not carry its snap name"
 rig_assert_eq "$(count "$CONS" 'select((.scene_added.app_id // "") | test("NotMyName"))')" 0 "no app's own xdg app_id reached the consumer"
 echo "ok: flatpak_and_snap_scopes_give_their_ids"
+
+# dock_launched_app_gets_its_id: the dock starts an app in
+# app-pikko-<desktop id>@<8 hex>.service (pikko-shell-core's app_unit_name).
+grant org.pikkoos.PapDockApp 1
+(as_app app-pikko-org.pikkoos.PapDockApp@1a2b3c4d.service env WAYLAND_DISPLAY="$APPS" "$PROBE" pap-provider org.example.NotMyName good) \
+  </dev/null >"$TMP/dockapp-provider.out" 2>"$TMP/dockapp-provider.err" &
+RIG_PIDS+=("$!")
+wait_n "$CONS" 'select(.scene_added.app_id == "org.pikkoos.PapDockApp")' 1 "the dock-launched app's scene did not carry its desktop id"
+rig_assert_eq "$(count "$CONS" 'select((.scene_added.app_id // "") | test("NotMyName"))')" 0 "no app's own xdg app_id reached the consumer"
+echo "ok: dock_launched_app_gets_its_id"
 
 # set_ring_needs_a_toplevel
 out="$TMP/no-role.out"
@@ -535,6 +616,19 @@ done
 cmd 4 "$TMP/lock.out" unlock 'select(.unlocked)'
 exec 4>&-
 echo "ok: lock_surface_has_no_scene"
+
+# never_readable_scene_cannot_be_asked_for_twice: the inert scene still
+# marks its surface, whether it was inert from get_scene (made after the
+# role) or went inert at set_ring (made before it).
+for mode in again early-again; do
+  out="$TMP/prompt-$mode.out"
+  (as_app app-org.pikkoos.PapPrompt-9.scope timeout 20 "$PROBE" pap-layer pikko-prompt "$mode") \
+    </dev/null >"$out" 2>"$TMP/prompt-$mode.err" || true
+  rig_assert_eq "$(head -n 1 "$out")" '{"mapped":true}' "the $mode prompt layer surface mapped"
+  rig_assert_eq "$(sed -n 2p "$out")" "protocol_error code=0 interface=plutos_agent_provider_v1" "a second get_scene on a never-readable surface ($mode) is scene_exists"
+done
+kill -0 "$RIG_LABWC_PID" 2>/dev/null || fail "labwc died"
+echo "ok: never_readable_scene_cannot_be_asked_for_twice"
 
 # ---- session 2: the shipped build (the .deb's labwc)
 DEB="$(find os/pikko-labwc/out -maxdepth 1 -name 'pikko-labwc_*.deb' | head -n 1)"

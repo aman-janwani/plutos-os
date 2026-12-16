@@ -233,11 +233,17 @@ fn unescape(id: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// A Pikko app's unit as `app-pikko-<id>-<rand>.scope` (the app runs as a
-/// `.service` of the same name; either ends up here).
+/// A Pikko app's unit as `app-pikko-<id>-<rand>.scope`, the shape
+/// [`app_from_unit`] reads: the app runs as `app-pikko-<id>@<rand>.service`
+/// (or, started by an older shell, `app-pikko-<id>-<rand>.service`) or in
+/// a scope; any of them ends up here. `<id>` has no raw `@` (it is written
+/// `\x40`), so the last `@` is the separator.
 fn scope_name(unit: &str) -> String {
     match unit.strip_suffix(".service") {
-        Some(base) => format!("{base}.scope"),
+        Some(base) => match base.rsplit_once('@') {
+            Some((id, rand)) => format!("{id}-{rand}.scope"),
+            None => format!("{base}.scope"),
+        },
         None => unit.to_owned(),
     }
 }
@@ -472,5 +478,30 @@ impl Watcher {
             }
             None => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_app_unit_names_its_app_whichever_form_it_has() {
+        for unit in [
+            "app-pikko-org.gimp.GIMP@0a1b2c3d.service",
+            "app-pikko-org.gimp.GIMP-0a1b2c3d.service",
+            "app-pikko-org.gimp.GIMP-01234567.scope",
+        ] {
+            assert_eq!(
+                app_from_unit(&scope_name(unit)).as_deref(),
+                Some("org.gimp.GIMP"),
+                "{unit}"
+            );
+        }
+        assert_eq!(
+            app_from_unit(&scope_name("app-pikko-my\\x2dapp@00000001.service")).as_deref(),
+            Some("my\\x2dapp")
+        );
+        assert_eq!(app_from_unit(&scope_name("pikko-shell.service")), None);
     }
 }

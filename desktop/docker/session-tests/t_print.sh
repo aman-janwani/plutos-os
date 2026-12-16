@@ -126,7 +126,7 @@ rig_wait '[ -s "$MARKS/viewer" ]' 15 || {
 }
 rig_assert_eq "$(sed -n 1p "$MARKS/viewer")" "$FILE" "the screenshot itself"
 rig_assert_eq "$(sed -n 2p "$MARKS/viewer")" "WAYLAND_DISPLAY=wayland-1" "on the apps' socket"
-grep -q 'StartTransientUnit "app-pikko-org.pikkoos.TestViewer-[0-9a-f]\{8\}.service"' "$RIG_SYSTEMD_CALLS" ||
+grep -q 'StartTransientUnit "app-pikko-org.pikkoos.TestViewer@[0-9a-f]\{8\}.service"' "$RIG_SYSTEMD_CALLS" ||
   rig_assert_eq "no unit" "service" "the viewer gets a service of its own"
 rig_assert_eq "$(notes)" 0 "Open dismisses the notification"
 if grep -q 'Screenshot saved' "$RIG_OUT/shell.log"; then

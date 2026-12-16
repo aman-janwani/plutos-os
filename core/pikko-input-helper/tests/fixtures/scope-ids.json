@@ -122,14 +122,129 @@
       "id": "org.example.Big"
     },
     {
-      "why": "N must be digits (Plutos's own app-pikko-ID-RANDHEX units are not scopes of this form)",
+      "why": "a scope's N must be digits: a hex RANDOM is not one (pikko-shell writes eight decimal digits there)",
       "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-org.example.Real-0a1b2c3d.scope\n",
       "id": null
     },
     {
-      "why": "a service is not a scope",
+      "why": "a service needs @RANDOM: a dash before the random part is not that form",
       "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-org.example.Real-0a1b2c3d.service\n",
       "id": null
+    },
+    {
+      "why": "a dock-launched app: app-LAUNCHER-ID@RANDOM.service gives ID",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-notes@1a2b3c4d.service\n",
+      "id": "notes"
+    },
+    {
+      "why": "a dock-launched app with a reverse-DNS id",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-org.pikkoos.Notes@0a1b2c3d.service\n",
+      "id": "org.pikkoos.Notes"
+    },
+    {
+      "why": "an escaped dash in the id is turned back",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-my\\x2dapp\\x40x@00000001.service\n",
+      "id": "my-app@x"
+    },
+    {
+      "why": "app-ID@RANDOM.service, with no launcher",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.gnome.Terminal@abc123.service\n",
+      "id": "org.gnome.Terminal"
+    },
+    {
+      "why": "an empty launcher is allowed in a service too",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app--org.example.EmptyLauncher@1.service\n",
+      "id": "org.example.EmptyLauncher"
+    },
+    {
+      "why": "RANDOM may be any length of ASCII letters and digits",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-kde-org.kde.dolphin@9f8E7d6C5b4A39281706f5e4d3c2b1a0.service\n",
+      "id": "org.kde.dolphin"
+    },
+    {
+      "why": "a GIO-fallback scope from pikko-shell: eight decimal digits are an N",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-org.pikkoos.Notes-01234567.scope\n",
+      "id": "org.pikkoos.Notes"
+    },
+    {
+      "why": "a service with no @ part names no app",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-firefox.service\n",
+      "id": null
+    },
+    {
+      "why": "an empty @ part (a template) names no app",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-notes@.service\n",
+      "id": null
+    },
+    {
+      "why": "a dash in the @ part names no app",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-notes@1a2b-3c4d.service\n",
+      "id": null
+    },
+    {
+      "why": "an escape in the @ part names no app",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-notes@1a\\x2d.service\n",
+      "id": null
+    },
+    {
+      "why": "a dot in the @ part names no app",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-notes@1a.2b.service\n",
+      "id": null
+    },
+    {
+      "why": "a second @ names no app",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-notes@1a@2b.service\n",
+      "id": null
+    },
+    {
+      "why": "a non-ASCII @ part names no app",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-notes@é1.service\n",
+      "id": null
+    },
+    {
+      "why": "too many dash-separated parts before @",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-a-b-c@1.service\n",
+      "id": null
+    },
+    {
+      "why": "a digit N before @ is not the service form",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-notes-12@1.service\n",
+      "id": null
+    },
+    {
+      "why": "an empty id before @",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-@1a2b3c4d.service\n",
+      "id": null
+    },
+    {
+      "why": "an empty id with no launcher before @",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-@1.service\n",
+      "id": null
+    },
+    {
+      "why": "the @ form is for services: a scope with @ names no app",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-notes@1a2b3c4d.scope\n",
+      "id": null
+    },
+    {
+      "why": "so is .service lower case",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-notes@1a2b3c4d.SERVICE\n",
+      "id": null
+    },
+    {
+      "why": "the name must end in .service",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-notes@1a2b3c4d.service.d\n",
+      "id": null
+    },
+    {
+      "why": "the user manager's own unit is not an app",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/user@1000.service\n",
+      "id": null
+    },
+    {
+      "why": "a Flatpak id under the @ form",
+      "cgroup": "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-org.gnome.TextEditor@42.service\n",
+      "id": "org.gnome.TextEditor"
     },
     {
       "why": "not an app scope",

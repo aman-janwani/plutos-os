@@ -198,8 +198,8 @@ rig_assert_eq "$(json_get "$reply" 'bool(j["err"])')" True "a path is refused"
 rig_assert_eq "$(grep -c 'StartTransientUnit' "$RIG_SYSTEMD_CALLS" || true)" 0 "nothing was started"
 reply="$(shell_call_as dock '{"id":5,"body":{"call":"apps_launch","args":{"desktop_id":"org.pikkoos.TestApp.desktop"}}}')"
 rig_assert_eq "$(json_get "$reply" 'j["err"]')" None "the pinned app starts"
-rig_wait 'grep -q "StartTransientUnit \"app-pikko-org.pikkoos.TestApp-[0-9a-f]\{8\}.service\" \"fail\"" "$RIG_SYSTEMD_CALLS"' 10 ||
-  { cat "$RIG_SYSTEMD_CALLS" >&2; rig_assert_eq "no unit" "app-pikko-org.pikkoos.TestApp-*.service" "the app gets its own service"; }
+rig_wait 'grep -q "StartTransientUnit \"app-pikko-org.pikkoos.TestApp@[0-9a-f]\{8\}.service\" \"fail\"" "$RIG_SYSTEMD_CALLS"' 10 ||
+  { cat "$RIG_SYSTEMD_CALLS" >&2; rig_assert_eq "no unit" "app-pikko-org.pikkoos.TestApp@*.service" "the app gets its own service"; }
 expect '^button:Test App, open$' 20 "the dock shows it running"
 # The dock gave the keyboard back, so the new window takes it.
 activated() { shell_json '[t["activated"] for t in s["toplevels"]]'; }
@@ -210,8 +210,8 @@ rig_wait '[ "$(activated)" = "[True]" ]' 10 ||
 # neither it nor the child it forked first ever ran under the shell.
 reply="$(shell_call_as dock '{"id":6,"body":{"call":"apps_launch","args":{"desktop_id":"org.pikkoos.ForkStub.desktop"}}}')"
 rig_assert_eq "$(json_get "$reply" 'j["err"]')" None "the fork stub starts"
-rig_wait 'grep -q "StartTransientUnit \"app-pikko-org.pikkoos.ForkStub-[0-9a-f]\{8\}.service\" \"fail\"" "$RIG_SYSTEMD_CALLS"' 10 ||
-  { cat "$RIG_SYSTEMD_CALLS" >&2; rig_assert_eq "no unit" "app-pikko-org.pikkoos.ForkStub-*.service" "the fork stub gets its own service"; }
+rig_wait 'grep -q "StartTransientUnit \"app-pikko-org.pikkoos.ForkStub@[0-9a-f]\{8\}.service\" \"fail\"" "$RIG_SYSTEMD_CALLS"' 10 ||
+  { cat "$RIG_SYSTEMD_CALLS" >&2; rig_assert_eq "no unit" "app-pikko-org.pikkoos.ForkStub@*.service" "the fork stub gets its own service"; }
 rig_wait 'pgrep -fx "sleep 600.41" && pgrep -fx "sleep 600.42"' 10 ||
   rig_assert_eq "$(pgrep -fa 'sleep 600.4' || true)" "both sleeps" "the fork stub and its child run"
 under_shell() { # PID: prints yes when pikko-shell is one of its ancestors

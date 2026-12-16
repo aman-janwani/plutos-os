@@ -427,8 +427,8 @@ pub fn exec_argv(words: &[String]) -> Option<Vec<String>> {
     out.first().is_some_and(|p| !p.is_empty()).then_some(out)
 }
 
-/// The transient service a terminal runs in (`app-pikko-<id>-<rand>.service`,
-/// the dock's scope name with a service's suffix): systemd starts it inside
+/// The transient service a terminal runs in (`app-pikko-<id>@<rand>.service`,
+/// an app's unit, [`crate::appstart::app_unit_name`]): systemd starts it inside
 /// its own cgroup, so the terminal's own children are never left in the
 /// unit of whatever asked for it.
 pub fn terminal_unit_name(desktop_id: &str, rand: u32) -> String {
@@ -686,11 +686,11 @@ mod tests {
     fn a_terminal_runs_as_an_app_service_of_its_own() {
         assert_eq!(
             terminal_unit_name("foot.desktop", 0xab),
-            "app-pikko-foot-000000ab.service"
+            "app-pikko-foot@000000ab.service"
         );
         assert_eq!(
             terminal_unit_name("org.gnome.Terminal.desktop", 1),
-            "app-pikko-org.gnome.Terminal-00000001.service"
+            "app-pikko-org.gnome.Terminal@00000001.service"
         );
     }
 

@@ -15,15 +15,28 @@ fn file(path: &str) -> AppFile {
     }
 }
 
+/// systemd's `app-LAUNCHER-ID@RANDOM.service`: the compositor and the
+/// helper read ID back from the unit's cgroup (the vectors in
+/// core/pikko-input-helper/tests/fixtures/scope-ids.json have these names).
 #[test]
-fn the_unit_is_a_service_named_like_the_scope_was() {
+fn the_unit_is_an_app_service_whose_name_gives_the_desktop_id() {
     assert_eq!(
         app_unit_name("org.gnome.TextEditor.desktop", 0xabc),
-        "app-pikko-org.gnome.TextEditor-00000abc.service"
+        "app-pikko-org.gnome.TextEditor@00000abc.service"
     );
     assert_eq!(
+        app_unit_name("org.pikkoos.Notes.desktop", 0x0a1b_2c3d),
+        "app-pikko-org.pikkoos.Notes@0a1b2c3d.service"
+    );
+    assert_eq!(app_unit_name("notes.desktop", 0x1a2b_3c4d), "app-pikko-notes@1a2b3c4d.service");
+    // "-" and "@" separate the parts, so they are escaped; so is anything odd.
+    assert_eq!(
         app_unit_name("my app-1.desktop", 1),
-        "app-pikko-my\\x20app\\x2d1-00000001.service"
+        "app-pikko-my\\x20app\\x2d1@00000001.service"
+    );
+    assert_eq!(
+        app_unit_name("my-app@x.desktop", 1),
+        "app-pikko-my\\x2dapp\\x40x@00000001.service"
     );
 }
 
