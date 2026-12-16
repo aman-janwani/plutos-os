@@ -813,7 +813,7 @@ async fn a_scene_removed_during_an_invoke_is_never_replaced_by_input() {
     let i = judged(inv(&w.seen, Some(new_note), "press"), Risk::Change);
     let (out, ()) = tokio::join!(invoke(&w.desktop, &w.native, &ids, &env, i), async {
         w.rx.recv().await.expect("an invoke");
-        w.native.lock().unwrap().remove_rings();
+        w.native.lock().unwrap().remove(RING_PID, 1);
     });
     let out = out.unwrap();
     assert!(

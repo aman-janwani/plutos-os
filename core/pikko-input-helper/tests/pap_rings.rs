@@ -425,8 +425,8 @@ fn rings_have_their_own_places_and_one_app_cant_take_them_all() {
         ),
         "the interim carrier's places aren't the rings'"
     );
-    all.remove_rings();
-    assert_eq!(all.len(), 1);
+    all.remove(pap::interim::RING_PID, 1);
+    assert!(all.add_ring(6, source().0, &l).is_ok(), "a place again");
 }
 
 // ---- invokes ------------------------------------------------------------------

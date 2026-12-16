@@ -2245,7 +2245,7 @@ fn see_text_taken_away_during_a_read_counts() {
             asked.set(asked.get() + 1);
             let mut sources = native.lock().unwrap();
             if gone {
-                sources.remove_rings();
+                sources.remove(pap::interim::RING_PID, 1);
             } else if let Some(s) = sources.get_mut(pap::interim::RING_PID, 1) {
                 s.rights = Some(SEE);
             }

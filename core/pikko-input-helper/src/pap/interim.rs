@@ -750,12 +750,6 @@ impl Sources {
         self.map.values().filter(|s| s.window_id.is_some())
     }
 
-    /// Removes them all: nobody needs the trees now, or the compositor
-    /// went.
-    pub fn remove_rings(&mut self) {
-        self.map.retain(|_, s| s.window_id.is_none());
-    }
-
     pub fn remove(&mut self, pid: i32, tag: u32) -> Option<NativeSource> {
         self.map.remove(&(pid, tag))
     }

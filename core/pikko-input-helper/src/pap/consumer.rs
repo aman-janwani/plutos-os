@@ -189,8 +189,8 @@ pub struct Consumer {
 
 impl Drop for Consumer {
     fn drop(&mut self) {
+        // The task's `Link` goes with it, and takes the sources along.
         self.task.abort();
-        lock(&self.sources).remove_rings();
     }
 }
 
@@ -203,8 +203,7 @@ struct Connected {
 
 /// Connects to the trusted display and asks for the consumer. The scenes
 /// there are now are in `state` when it returns.
-fn connect(display: &PathBuf) -> Result<Connected, String> {
-    let stream = UnixStream::connect(display).map_err(|e| format!("no connection: {e}"))?;
+fn connect(stream: UnixStream) -> Result<Connected, String> {
     let conn = Connection::from_socket(stream).map_err(|e| format!("no connection: {e}"))?;
     let (globals, mut queue) =
         registry_queue_init::<State>(&conn).map_err(|e| format!("no registry: {e}"))?;
@@ -233,10 +232,18 @@ impl Consumer {
         limits: RingLimits,
         sources: SharedSources,
     ) -> Result<Consumer, String> {
-        let connecting = tokio::task::spawn_blocking(move || connect(&display));
+        let stream = UnixStream::connect(display).map_err(|e| format!("no connection: {e}"))?;
+        let line = stream.try_clone();
+        let connecting = tokio::task::spawn_blocking(move || connect(stream));
         let c = tokio::time::timeout(limits.connect_within, connecting)
             .await
-            .map_err(|_| "the compositor took too long to answer".to_string())?
+            .map_err(|_| {
+                // Ends the thread that waits for the answer.
+                if let Ok(line) = line {
+                    let _ = line.shutdown(std::net::Shutdown::Both);
+                }
+                "the compositor took too long to answer".to_string()
+            })?
             .map_err(|_| "the connection couldn't be made".to_string())??;
         let socket = c
             .conn
@@ -262,11 +269,9 @@ impl Consumer {
         for e in state.events.drain(..) {
             link.on(e);
         }
-        let left = sources.clone();
         let task = tokio::spawn(async move {
             let why = run(&mut link, queue, state, socket, asked).await;
             eprintln!("pap rings: the compositor's connection ended: {why}");
-            lock(&left).remove_rings();
         });
         Ok(Consumer {
             task,
@@ -284,7 +289,7 @@ impl Consumer {
     /// rings' sources: nothing runs and nothing is kept after this.
     pub async fn stop(mut self) {
         self.task.abort();
-        // Ended for certain, so it adds no source after they are removed.
+        // Ended for certain: its sources are gone when this returns.
         let _ = (&mut self.task).await;
     }
 
@@ -380,6 +385,17 @@ struct Link {
     asks: mpsc::UnboundedSender<Ask>,
     sources: SharedSources,
     limits: RingLimits,
+}
+
+impl Drop for Link {
+    /// Nobody needs the trees now, or the compositor went: its own sources
+    /// go, never a later connection's.
+    fn drop(&mut self) {
+        let mut sources = lock(&self.sources);
+        for tag in self.scenes.keys() {
+            sources.remove(RING_PID, *tag);
+        }
+    }
 }
 
 impl Link {
