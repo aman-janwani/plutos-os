@@ -970,7 +970,7 @@ async fn an_app_verb_without_a_node_needs_one_window_with_it() {
 async fn a_tabs_verb_runs_only_in_the_tab_it_was_chosen_from() {
     // A window of two workbooks, as the app host merges them: each Tab node
     // offers its own page's `sheet.insert_row`, at an index of its own.
-    const TAB: [u32; 2] = [(1 << 24) | 100, (2 << 24) | 100];
+    const TAB: [u32; 2] = [(1 << 16) | 100, (2 << 16) | 100];
     let tab = |n: u64| Node {
         name: "Marks".into(),
         key: Some(format!("tab.{n}")),

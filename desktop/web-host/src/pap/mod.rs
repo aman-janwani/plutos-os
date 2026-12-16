@@ -122,6 +122,9 @@ struct Source {
     seqs: BTreeMap<u64, u64>,
     /// The source's root in the surface's ids, once its tree went out.
     root: Option<u64>,
+    /// A tree went out under its number (see [`Layout::number`]): the next
+    /// page here needs another.
+    used: bool,
     /// Paths of its open documents (from tokens the host issued).
     documents: Vec<String>,
     busy: bool,
@@ -193,6 +196,9 @@ struct Inner {
     /// The seq of the last frame sent (the next one's base).
     last_sent: u64,
     sources: BTreeMap<u16, Source>,
+    /// How many of its numbers each source has used up (see
+    /// [`Layout::number`]). Kept when a source closes.
+    generations: BTreeMap<u16, u32>,
     observed: bool,
     busy: bool,
     sink: Option<Sink>,
@@ -268,6 +274,7 @@ impl PapSurface {
             next_seq: 1,
             last_sent: 0,
             sources: BTreeMap::new(),
+            generations: BTreeMap::new(),
             observed: false,
             busy: false,
             sink: None,
@@ -374,11 +381,13 @@ impl PapSurface {
         self.source_open(0).unwrap_or(false)
     }
 
-    /// Source `source` (re)starts its tree. What the surface had from it
-    /// stays until its next snapshot replaces it.
+    /// Source `source` (re)starts its tree, under ids it never had. What the
+    /// surface had from it stays until its next snapshot replaces it.
     pub fn source_open(&mut self, source: u16) -> Result<bool, AppError> {
         self.run(|i| {
             i.check_source(source)?;
+            i.renumber(source);
+            i.number(source).map_err(AppError::Malformed)?;
             let old = i.sources.remove(&source).unwrap_or_default();
             i.sources.insert(
                 source,
@@ -470,12 +479,41 @@ fn drain(inner: &Rc<RefCell<Inner>>, queue: &Rc<RefCell<VecDeque<Queued>>>) {
     }
 }
 
+/// The states of a tab's node: the tab whose page shows is the selected one (a
+/// page in a hidden tab says so on its root).
+fn tab_states(page: States) -> States {
+    if page.contains(States::OFFSCREEN) {
+        States::ENABLED
+    } else {
+        States::ENABLED | States::SELECTED
+    }
+}
+
 impl Inner {
     fn check_source(&self, source: u16) -> Result<(), AppError> {
         if source < self.layout.sources() {
             Ok(())
         } else {
             Err(AppError::Malformed("no such source".into()))
+        }
+    }
+
+    /// The number in the ids of `source`'s page now.
+    fn number(&self, source: u16) -> Result<u16, String> {
+        let generation = self.generations.get(&source).copied().unwrap_or(0);
+        self.layout
+            .number(source, generation)
+            .ok_or_else(|| "no ids left".to_owned())
+    }
+
+    /// The page of `source` starts over, or is gone: if a tree of it went out,
+    /// what comes next there gets a new number.
+    fn renumber(&mut self, source: u16) {
+        if let Some(s) = self.sources.get_mut(&source)
+            && std::mem::take(&mut s.used)
+        {
+            let g = self.generations.entry(source).or_default();
+            *g = g.saturating_add(1);
         }
     }
 
@@ -546,7 +584,7 @@ impl Inner {
             PapPageFrame::Diff(d) => self.diff(source, d),
             PapPageFrame::Settle(s) => self.settle(source, s.seq, s.busy),
             PapPageFrame::Activated(a) => {
-                let node = self.layout.node_out(source, a.node)?;
+                let node = self.layout.node_out(self.number(source)?, a.node)?;
                 self.send_one(
                     source,
                     &[a.seq],
@@ -584,6 +622,7 @@ impl Inner {
 
     fn snapshot_part(&mut self, source: u16, s: PapSnapshotFrame) -> Result<(), String> {
         let layout = self.layout;
+        let number = self.number(source)?;
         let resolver = self.documents.clone();
         let src = self.source_mut(source);
         let Some(scratch) = src.scratch.as_mut() else {
@@ -593,13 +632,13 @@ impl Inner {
         let nodes = s
             .nodes
             .iter()
-            .map(|n| node_pb(n, layout, source, &mut scratch.strings))
+            .map(|n| node_pb(n, layout, number, &mut scratch.strings))
             .collect::<Result<Vec<_>, _>>()?;
         let actions = s
             .actions
             .iter()
             .flatten()
-            .map(|a| action_pb(a, layout, source, &mut scratch.strings))
+            .map(|a| action_pb(a, layout, number, &mut scratch.strings))
             .collect::<Result<Vec<_>, _>>()?;
         for token in s.documents.iter().flatten() {
             if let Some(path) = resolver.as_ref().and_then(|r| r(token))
@@ -610,9 +649,9 @@ impl Inner {
             }
         }
         let body = Body::Snapshot(pb::Snapshot {
-            root: layout.node_out(source, s.root)?,
+            root: layout.node_out(number, s.root)?,
             nodes,
-            focus: s.focus.map(|f| layout.focus_out(source, f)).transpose()?,
+            focus: s.focus.map(|f| layout.focus_out(number, f)).transpose()?,
             new_strings: scratch.strings.take_new(),
             actions,
             more: s.more,
@@ -633,7 +672,7 @@ impl Inner {
         source: u16,
         d: pikko_app_bridge::PapTextDeltaFrame,
     ) -> Result<(), String> {
-        let node = self.layout.node_out(source, d.node)?;
+        let node = self.layout.node_out(self.number(source)?, d.node)?;
         let Some(scratch) = self.source_mut(source).scratch.as_mut() else {
             return Err("no snapshot in progress".into());
         };
@@ -708,19 +747,14 @@ impl Inner {
                         children.push(r);
                         continue;
                     }
-                    let mut tab = Node::new(layout.tab_node(s), Role::Tab);
+                    let number = layout.number_of_node(r).unwrap_or(s);
+                    let mut tab = Node::new(layout.tab_node(number), Role::Tab);
                     tab.key = Some(format!("tab.{}", s - 1));
-                    tab.name = nodes
-                        .iter()
-                        .find(|n| n.id == r)
-                        .map(|n| n.name.clone())
-                        .unwrap_or_default();
-                    tab.states = States::ENABLED;
-                    tab.actions = nodes
-                        .iter()
-                        .find(|n| n.id == r)
-                        .map(|n| layout.app_verbs(s, &n.actions))
-                        .unwrap_or_default();
+                    if let Some(page) = nodes.iter().find(|n| n.id == r) {
+                        tab.name = page.name.clone();
+                        tab.states = tab_states(page.states);
+                        tab.actions = layout.app_verbs(number, &page.actions);
+                    }
                     tab.children = vec![r];
                     children.push(tab.id);
                     nodes.push(tab);
@@ -753,6 +787,7 @@ impl Inner {
         match scratch {
             Some(sc) => {
                 src.root = new_root;
+                src.used = true;
                 src.documents = sc.documents;
                 src.phase = Phase::Live;
                 for p in sc.seqs {
@@ -785,11 +820,12 @@ impl Inner {
         let batch = std::mem::take(&mut src.held);
         let seqs: Vec<u64> = batch.iter().map(|d| d.seq).collect();
         let layout = self.layout;
+        let number = self.number(source)?;
         let mut bodies = Vec::new();
         let mut secrecy: BTreeMap<u64, Secrecy> = BTreeMap::new();
         let mut converted = Vec::new();
         for d in &batch {
-            let parts = match diff_parts(d, layout, source, &mut self.strings) {
+            let parts = match diff_parts(d, layout, number, &mut self.strings) {
                 Ok(p) => p,
                 Err(e) => return Err(self.recover(e)),
             };
@@ -815,19 +851,19 @@ impl Inner {
             }
         }
         secrecy.clear();
-        // The source's root, whose name and app verbs its Tab node shows
-        // (Office).
+        // The source's root, whose name, app verbs and showing its Tab node
+        // repeats (Office).
         let tab = match layout {
             Layout::Tabs { .. } if source > 0 => self
                 .sources
                 .get(&source)
                 .and_then(|s| s.root)
-                .filter(|_| self.mirror.node(layout.tab_node(source)).is_some()),
+                .filter(|_| self.mirror.node(layout.tab_node(number)).is_some()),
             _ => None,
         };
         for (mut parts, focus) in converted {
             let mut tab_change = pb::Node {
-                id: layout.tab_node(source),
+                id: layout.tab_node(number),
                 ..pb::Node::default()
             };
             for u in &mut parts.upserts {
@@ -846,14 +882,20 @@ impl Inner {
                 }
                 if Some(u.id) == tab {
                     tab_change.name_ref = u.name_ref.or(tab_change.name_ref);
+                    if let Some(s) = u.states {
+                        tab_change.states = Some(tab_states(States::from_bits_truncate(s)).bits());
+                    }
                     if let Some(a) = &u.actions {
                         tab_change.actions = Some(pb::U32List {
-                            values: layout.app_verbs(source, &a.values),
+                            values: layout.app_verbs(number, &a.values),
                         });
                     }
                 }
             }
-            if tab_change.name_ref.is_some() || tab_change.actions.is_some() {
+            if tab_change.name_ref.is_some()
+                || tab_change.states.is_some()
+                || tab_change.actions.is_some()
+            {
                 parts.upserts.push(tab_change);
             }
             let focus = match focus {
@@ -866,7 +908,7 @@ impl Inner {
                         .is_none_or(|f| layout.source_of_node(f) == Some(source));
                     owned.then_some(0)
                 }
-                Some(f) => Some(match layout.node_out(source, f) {
+                Some(f) => Some(match layout.node_out(number, f) {
                     Ok(f) => f,
                     Err(e) => return Err(self.recover(e)),
                 }),
@@ -912,7 +954,7 @@ impl Inner {
         source: u16,
         d: pikko_app_bridge::PapTextDeltaFrame,
     ) -> Result<(), String> {
-        let node = self.layout.node_out(source, d.node)?;
+        let node = self.layout.node_out(self.number(source)?, d.node)?;
         // Typing into a secure node: nothing of it leaves.
         if self.mirror.node(node).is_some_and(Node::is_secure) {
             let last = self.last_sent;
@@ -1021,6 +1063,7 @@ impl Inner {
         {
             eprintln!("pap: {} could not drop a closed tab: {e}", self.app_id);
         }
+        self.renumber(source);
         self.sources.remove(&source);
         let any = self.sources.values().any(|s| s.busy);
         if any != self.busy {
@@ -1052,15 +1095,18 @@ impl Inner {
         if inv.request_id == 0 || inv.request_id > MAX_PAP_REQUEST_ID {
             return self.answer(inv.request_id, refused, "Bad invoke.");
         }
-        let Some((source, node, action)) = self.layout.route(inv.node, inv.action) else {
+        let Some(route) = self.layout.route(inv.node, inv.action) else {
             return self.answer(inv.request_id, refused, "I can't find that on screen.");
         };
+        let (source, node, action) = (route.source, route.node, route.action);
         // Only a page whose tree is out: not one that has opened again and
-        // whose new snapshot has not landed.
+        // whose new snapshot has not landed; nor the page there now when the
+        // id is one an earlier page there had.
         let live = self
             .sources
             .get(&source)
-            .is_some_and(|s| s.root.is_some() && s.phase == Phase::Live);
+            .is_some_and(|s| s.root.is_some() && s.phase == Phase::Live)
+            && route.number.is_none_or(|n| self.number(source) == Ok(n));
         if !live || self.sink.is_none() {
             return self.answer(inv.request_id, refused, "I can't find that on screen.");
         }

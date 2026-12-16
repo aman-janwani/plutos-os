@@ -4,11 +4,16 @@
 //! A surface has one page ([`Layout::Single`]) or several sources merged into
 //! one tree ([`Layout::Tabs`], Office: the window's own page as source 0 and
 //! each tab's editor as source `tab + 1`). In the merged tree a source's node
-//! ids carry the source number in their top 16 bits and its app verbs carry it
-//! in bits 24-31, so no source can name, change or remove another's nodes or
-//! verbs: whatever id a page writes lands in its own space. The host's own
-//! nodes (the merged root and one `Tab` node per tab) use source 0xFFFF,
-//! which no page has.
+//! ids carry its number in their top 16 bits and its app verbs carry it in
+//! theirs, so no source can name, change or remove another's nodes or verbs:
+//! whatever id a page writes lands in its own space. The host's own nodes (the
+//! merged root and one `Tab` node per tab) use number 0xFFFF, which no page
+//! has.
+//!
+//! A tab's slot is used again once its file is closed, and the next page in it
+//! counts from 1 again, but an id or a verb index is never reused for the life
+//! of a surface. So a source gets a new number each time its page starts over:
+//! `source + generation * sources`, which still says which source it is.
 //!
 //! A page lists its app verbs on its root. A tab's `Tab` node (key `tab.<n>`)
 //! lists them too, so a verb is chosen from the tab it runs in: with several
@@ -22,15 +27,15 @@ use pikko_app_bridge::{
 };
 use prost::Message;
 
-/// The bits of a merged node id below the source number.
+/// The bits of a merged node id below its source's number.
 const SOURCE_SHIFT: u32 = 48;
-/// The host's own nodes' source number.
+/// The host's own nodes' number.
 const HOST_SOURCE: u64 = 0xFFFF;
 /// The merged tree's root (Office's window).
 pub const MERGED_ROOT: u64 = (HOST_SOURCE << SOURCE_SHIFT) | 1;
-/// App verb indices below this are a source's own; the source number goes
-/// above it (bits 24-31).
-const VERB_SHIFT: u32 = 24;
+/// App verb indices below this are a page's own; its source's number goes
+/// above it (bits 16-31).
+const VERB_SHIFT: u32 = 16;
 const VERB_LOCAL_MAX: u32 = (1 << VERB_SHIFT) - 1;
 /// App verbs start here; indices below are the standard verbs, shared by
 /// every source.
@@ -59,60 +64,83 @@ impl Layout {
         matches!(self, Layout::Tabs { .. })
     }
 
-    /// A page's node id in the surface's space.
-    pub fn node_out(self, source: u16, local: u64) -> Result<u64, String> {
-        if !(1..=MAX_PAGE_ID).contains(&local) || source >= self.sources() {
+    /// The number source `source` has the `generation`th time its page starts
+    /// over (from 0). `None` when its numbers are used up. One page alone has
+    /// no number: its ids go out as they are.
+    pub fn number(self, source: u16, generation: u32) -> Option<u16> {
+        match self {
+            Layout::Single => Some(0),
+            Layout::Tabs { .. } => generation
+                .checked_mul(u32::from(self.sources()))
+                .and_then(|n| n.checked_add(u32::from(source)))
+                .and_then(|n| u16::try_from(n).ok())
+                .filter(|&n| u64::from(n) != HOST_SOURCE),
+        }
+    }
+
+    /// The source that has, or had, `number`.
+    fn source_of(self, number: u16) -> u16 {
+        number % self.sources()
+    }
+
+    /// The node id `local` of the page numbered `number`, in the surface's
+    /// space.
+    pub fn node_out(self, number: u16, local: u64) -> Result<u64, String> {
+        if !(1..=MAX_PAGE_ID).contains(&local) {
             return Err(format!("node id {local}"));
         }
         Ok(match self {
             Layout::Single => local,
-            Layout::Tabs { .. } => (u64::from(source) << SOURCE_SHIFT) | local,
+            Layout::Tabs { .. } => (u64::from(number) << SOURCE_SHIFT) | local,
         })
     }
 
     /// A focus id: 0 (nothing focused) stays 0.
-    pub fn focus_out(self, source: u16, local: u64) -> Result<u64, String> {
+    pub fn focus_out(self, number: u16, local: u64) -> Result<u64, String> {
         if local == 0 {
             Ok(0)
         } else {
-            self.node_out(source, local)
+            self.node_out(number, local)
         }
     }
 
-    /// A page's action index in the surface's space.
-    pub fn action_out(self, source: u16, index: u32) -> Result<u32, String> {
+    /// The action index `index` of the page numbered `number`, in the
+    /// surface's space.
+    pub fn action_out(self, number: u16, index: u32) -> Result<u32, String> {
         if index == 0 {
             return Err("action index 0".into());
         }
         match self {
             Layout::Single => Ok(index),
-            Layout::Tabs { .. } if index < FIRST_APP_VERB || source == 0 => {
-                if index > VERB_LOCAL_MAX {
-                    Err(format!("action index {index}"))
-                } else {
-                    Ok(index)
-                }
-            }
+            Layout::Tabs { .. } if index < FIRST_APP_VERB => Ok(index),
             Layout::Tabs { .. } if index > VERB_LOCAL_MAX => Err(format!("action index {index}")),
-            Layout::Tabs { .. } => Ok((u32::from(source) << VERB_SHIFT) | index),
+            Layout::Tabs { .. } => Ok((u32::from(number) << VERB_SHIFT) | index),
         }
     }
 
-    /// The source a surface node belongs to; `None` for the host's own nodes
-    /// and for ids no source can have.
-    pub fn source_of_node(self, id: u64) -> Option<u16> {
+    /// The number in a surface node's id; `None` for the host's own nodes and
+    /// for ids no page can have.
+    pub fn number_of_node(self, id: u64) -> Option<u16> {
         match self {
             Layout::Single => (1..=MAX_PAGE_ID).contains(&id).then_some(0),
             Layout::Tabs { .. } => {
-                let source = u16::try_from(id >> SOURCE_SHIFT).ok()?;
-                (source < self.sources() && id & MAX_PAGE_ID != 0).then_some(source)
+                let number = id >> SOURCE_SHIFT;
+                (number != HOST_SOURCE && id & MAX_PAGE_ID != 0)
+                    .then(|| u16::try_from(number).ok())
+                    .flatten()
             }
         }
     }
 
-    /// The source an action index belongs to; `None` for a standard verb,
-    /// which every source shares.
-    pub fn source_of_action(self, index: u32) -> Option<u16> {
+    /// The source a surface node belongs to (see
+    /// [`number_of_node`](Self::number_of_node)).
+    pub fn source_of_node(self, id: u64) -> Option<u16> {
+        self.number_of_node(id).map(|n| self.source_of(n))
+    }
+
+    /// The number in an action index; `None` for a standard verb, which every
+    /// source shares.
+    fn number_of_action(self, index: u32) -> Option<u16> {
         match self {
             Layout::Single => Some(0),
             Layout::Tabs { .. } if index < FIRST_APP_VERB => None,
@@ -120,45 +148,59 @@ impl Layout {
         }
     }
 
-    /// The app verbs of source `source` among a node's `actions` (both in the
-    /// surface's space).
-    pub fn app_verbs(self, source: u16, actions: &[u32]) -> Vec<u32> {
-        let own = |a: &u32| *a >= FIRST_APP_VERB && self.source_of_action(*a) == Some(source);
+    /// The source an action index belongs to; `None` for a standard verb.
+    pub fn source_of_action(self, index: u32) -> Option<u16> {
+        self.number_of_action(index).map(|n| self.source_of(n))
+    }
+
+    /// The app verbs of the page numbered `number` among a node's `actions`
+    /// (both in the surface's space).
+    pub fn app_verbs(self, number: u16, actions: &[u32]) -> Vec<u32> {
+        let own = |a: &u32| *a >= FIRST_APP_VERB && self.number_of_action(*a) == Some(number);
         actions.iter().copied().filter(own).collect()
     }
 
-    /// Where an invoke goes: its source, the node in the page's own ids, and
-    /// the action in the page's own space. `None` when the node and the
-    /// action name different sources, or a source that can't exist.
-    pub fn route(self, node: Option<u64>, action: u32) -> Option<(u16, Option<u64>, u32)> {
-        let local_action = |source: u16| match self {
-            Layout::Tabs { .. } if action >= FIRST_APP_VERB && source != 0 => {
-                action & VERB_LOCAL_MAX
-            }
-            _ => action,
-        };
-        let node_source = match node {
+    /// Where an invoke goes. `None` when the node and the action name
+    /// different pages, or the node is no page's.
+    pub fn route(self, node: Option<u64>, action: u32) -> Option<Route> {
+        let node_number = match node {
             None => None,
-            Some(id) => Some(self.source_of_node(id)?),
+            Some(id) => Some(self.number_of_node(id)?),
         };
-        let action_source = match self.source_of_action(action) {
-            Some(s) if s >= self.sources() => return None,
-            Some(s) if self.merged() => Some(s),
-            _ => None,
-        };
-        let source = match (node_source, action_source) {
+        let action_number = self.number_of_action(action).filter(|_| self.merged());
+        let number = match (node_number, action_number) {
             (Some(a), Some(b)) if a != b => return None,
-            (Some(s), _) | (None, Some(s)) => s,
-            (None, None) => 0,
+            (a, b) => a.or(b),
         };
-        let local_node = node.map(|id| id & MAX_PAGE_ID);
-        Some((source, local_node, local_action(source)))
+        Some(Route {
+            source: number.map_or(0, |n| self.source_of(n)),
+            number,
+            node: node.map(|id| id & MAX_PAGE_ID),
+            action: match action_number {
+                Some(_) => action & VERB_LOCAL_MAX,
+                None => action,
+            },
+        })
     }
 
-    /// The `Tab` node over source `source`'s tree (merged layout).
-    pub fn tab_node(self, source: u16) -> u64 {
-        (HOST_SOURCE << SOURCE_SHIFT) | (0x100 + u64::from(source))
+    /// The `Tab` node over the tree of the page numbered `number` (merged
+    /// layout).
+    pub fn tab_node(self, number: u16) -> u64 {
+        (HOST_SOURCE << SOURCE_SHIFT) | (0x100 + u64::from(number))
     }
+}
+
+/// Where an invoke goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Route {
+    pub source: u16,
+    /// The number its node or action carries: an earlier page's when the one
+    /// there now has another. `None` when neither says (no node, and a
+    /// standard verb).
+    pub number: Option<u16>,
+    /// The node and the action in the page's own space.
+    pub node: Option<u64>,
+    pub action: u32,
 }
 
 /// `s` in the string table; "" is ref 0. A full table is an error: the
@@ -194,14 +236,14 @@ fn relation_kind(k: PapRelationKind) -> pb::RelationKind {
 pub(crate) fn node_pb(
     n: &PapPageNode,
     layout: Layout,
-    source: u16,
+    number: u16,
     strings: &mut StringTable,
 ) -> Result<pb::Node, String> {
     if n.role == Some(PapRole::Desktop) {
         return Err("role".into());
     }
     let ids = |list: &[u64]| -> Result<Vec<u64>, String> {
-        list.iter().map(|&c| layout.node_out(source, c)).collect()
+        list.iter().map(|&c| layout.node_out(number, c)).collect()
     };
     let value = match &n.value {
         None => None,
@@ -215,7 +257,7 @@ pub(crate) fn node_pb(
         }),
     };
     Ok(pb::Node {
-        id: layout.node_out(source, n.id)?,
+        id: layout.node_out(number, n.id)?,
         key_ref: opt_ref(strings, &n.key)?,
         role: n.role.map(PapRole::number),
         role_raw_ref: opt_ref(strings, &n.role_raw)?,
@@ -240,7 +282,7 @@ pub(crate) fn node_pb(
             .as_deref()
             .map(|a| {
                 a.iter()
-                    .map(|&i| layout.action_out(source, i))
+                    .map(|&i| layout.action_out(number, i))
                     .collect::<Result<Vec<_>, _>>()
             })
             .transpose()?
@@ -344,11 +386,11 @@ fn param_kind(k: PapParamKind) -> pb::ParamKind {
 pub(crate) fn action_pb(
     a: &VerbDescriptorView,
     layout: Layout,
-    source: u16,
+    number: u16,
     strings: &mut StringTable,
 ) -> Result<pb::ActionDescriptor, String> {
     Ok(pb::ActionDescriptor {
-        index: layout.action_out(source, a.index)?,
+        index: layout.action_out(number, a.index)?,
         id: a.id.clone(),
         label_ref: intern(strings, &a.label)?,
         params: a
@@ -366,7 +408,7 @@ pub(crate) fn action_pb(
         shortcut: a
             .shortcut
             .clone()
-            .filter(|_| !layout.merged() || source == 0),
+            .filter(|_| !layout.merged() || layout.source_of(number) == 0),
     })
 }
 
@@ -469,25 +511,25 @@ pub(crate) struct DiffParts {
 pub(crate) fn diff_parts(
     d: &PapDiffFrame,
     layout: Layout,
-    source: u16,
+    number: u16,
     strings: &mut StringTable,
 ) -> Result<DiffParts, String> {
     Ok(DiffParts {
         upserts: d
             .upserts
             .iter()
-            .map(|n| node_pb(n, layout, source, strings))
+            .map(|n| node_pb(n, layout, number, strings))
             .collect::<Result<_, _>>()?,
         removed: d
             .removed
             .iter()
-            .map(|&id| layout.node_out(source, id))
+            .map(|&id| layout.node_out(number, id))
             .collect::<Result<_, _>>()?,
         actions: d
             .actions
             .iter()
             .flatten()
-            .map(|a| action_pb(a, layout, source, strings))
+            .map(|a| action_pb(a, layout, number, strings))
             .collect::<Result<_, _>>()?,
     })
 }
@@ -882,8 +924,8 @@ mod tests {
         // Verb 100 of each tab is its own.
         let mut verbs: Vec<u32> = m.actions().iter().map(|a| a.index).collect();
         verbs.sort_unstable();
-        assert_eq!(verbs, [(1 << 24) | 100, (6 << 24) | 100]);
-        assert_eq!(m.node((6 << 48) | 2).unwrap().actions, [1, (6 << 24) | 100]);
+        assert_eq!(verbs, [(1 << 16) | 100, (6 << 16) | 100]);
+        assert_eq!(m.node((6 << 48) | 2).unwrap().actions, [1, (6 << 16) | 100]);
 
         // A tab's diff naming id 2 changes its own node 2, nobody else's, and
         // removing its node 3 removes only its own.
@@ -903,7 +945,7 @@ mod tests {
         // Invokes go to the source that owns the node or verb, in its own ids.
         let routes: [Route; 3] = [
             (1, (Some((6 << 48) | 2), 1), (6, Some(2), 1)),
-            (2, (None, (6 << 24) | 100), (6, None, 100)),
+            (2, (None, (6 << 16) | 100), (6, None, 100)),
             (3, (Some(2), 1), (0, Some(2), 1)),
         ];
         for (n, (node, action), want) in routes {
@@ -931,7 +973,7 @@ mod tests {
         rec.invoke(pb::Invoke {
             request_id: 9,
             node: Some((1 << 48) | 2),
-            action: (6 << 24) | 100,
+            action: (6 << 16) | 100,
             deadline_unix_ms: 5,
             ..pb::Invoke::default()
         });
@@ -1120,7 +1162,7 @@ mod tests {
         let m = consumer(&rec.take());
         let save = m.iter().find(|n| n.key.as_deref() == Some("save")).unwrap();
         assert_eq!(save.id, (1 << 48) | 8);
-        assert_eq!(m.action((1 << 24) | 100).unwrap().id, "sheet.insert_row");
+        assert_eq!(m.action((1 << 16) | 100).unwrap().id, "sheet.insert_row");
         // It is as busy as it says it is now.
         s.source_frame(1, page(json!({"kind": "settle", "seq": 4, "busy": true})))
             .unwrap();
@@ -1182,6 +1224,28 @@ mod tests {
             if closed {
                 s.source_close(1);
             }
+        }
+    }
+
+    #[test]
+    fn a_number_names_one_source_and_is_never_the_hosts() {
+        let l = Layout::Tabs { tabs: 24 };
+        let mut seen = BTreeSet::new();
+        for source in 0..l.sources() {
+            let mut generation = 0;
+            while let Some(n) = l.number(source, generation) {
+                assert!(seen.insert(n), "{n} twice");
+                let id = l.node_out(n, MAX_PAGE_ID).unwrap();
+                assert_eq!(l.source_of_node(id), Some(source));
+                let verb = l.action_out(n, 100).unwrap();
+                assert_eq!(l.source_of_action(verb), Some(source));
+                assert_ne!(u64::from(n), HOST_SOURCE);
+                generation += 1;
+            }
+            // Thousands of files in one tab slot before they run out; then a
+            // page there is refused, never given an old one.
+            assert!(generation > 2_600);
+            assert_eq!(l.number(source, u32::MAX), None);
         }
     }
 
@@ -1905,8 +1969,8 @@ mod tests {
         let m = consumer(&rec.frames());
         // Each Tab node offers its own page's verb and none of the standard
         // verbs (those are the page root's).
-        assert_eq!(offers(&m, "tab.0"), [(1 << 24) | 100]);
-        assert_eq!(offers(&m, "tab.1"), [(2 << 24) | 100]);
+        assert_eq!(offers(&m, "tab.0"), [(1 << 16) | 100]);
+        assert_eq!(offers(&m, "tab.1"), [(2 << 16) | 100]);
         // Nor a shortcut: a key would go to the tab that shows.
         assert_eq!(m.action(offers(&m, "tab.1")[0]).unwrap().shortcut, None);
         // The window as a whole offers none: it can't say which tab's.
@@ -1924,9 +1988,9 @@ mod tests {
         )
         .unwrap();
         let m = consumer(&rec.frames());
-        assert_eq!(offers(&m, "tab.0"), [(1 << 24) | 100]);
-        assert_eq!(offers(&m, "tab.1"), [(2 << 24) | 100, (2 << 24) | 101]);
-        assert_eq!(m.action((2 << 24) | 101).unwrap().id, "sheet.undo");
+        assert_eq!(offers(&m, "tab.0"), [(1 << 16) | 100]);
+        assert_eq!(offers(&m, "tab.1"), [(2 << 16) | 100, (2 << 16) | 101]);
+        assert_eq!(m.action((2 << 16) | 101).unwrap().id, "sheet.undo");
 
         // What a tab's node offers runs in that tab.
         for source in [1u16, 2] {
