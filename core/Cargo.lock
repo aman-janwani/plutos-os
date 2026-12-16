@@ -3404,6 +3404,8 @@ dependencies = [
  "bitflags",
  "libc",
  "pap-schema",
+ "pap-tree",
+ "prost",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",

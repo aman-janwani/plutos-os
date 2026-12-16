@@ -46,6 +46,22 @@
 //!                            (commit A, surface commit, commit B, in one
 //!                            flush), `unmap`, `remap`; each is answered by
 //!                            a JSON line
+//!   probe pap-tree-provider APP_ID TITLE SAYS  a provider as an app's toolkit
+//!                            is one: a window titled TITLE whose tree (its
+//!                            root says it is SAYS) has a button keyed
+//!                            `notes.new`, a field keyed `body`, a status
+//!                            named `ready` and 40 rows. It writes a snapshot
+//!                            when it is observed, then diffs; after a
+//!                            dropped frame, a snapshot again. Stdin commands:
+//!                            `rename NAME` (the status), `rename-held NAME`
+//!                            (the same without the surface commit that shows
+//!                            it), `show` (that commit), `flood BYTES` (that
+//!                            many bytes of diffs as fast as they go;
+//!                            {"flooded":{"bytes":N,"dropped":D,
+//!                            "snapshots":S}}), `names` ({"names":[...]}, its
+//!                            tree now, in order). A press (action 1) renames
+//!                            the status `pressed N` and is answered done;
+//!                            prints {"pressed":{"node":ID,"request":ID}}
 //!   probe pap-flood N [hold]  makes N toplevel surfaces, each with a scene
 //!                            and the same ring (one memfd and eventfd for
 //!                            all, as a hostile app would); prints
@@ -57,7 +73,10 @@
 //!                            frame), and stdin commands `features LIST`,
 //!                            `subscribe`, `unsubscribe`, `invoke HEX` (the
 //!                            bytes to every scene it holds), `invoke-n N
-//!                            HEX` (N of them at once), `invoke-bytes N` (N
+//!                            HEX` (N of them at once), `invoke-sync-n N` (N
+//!                            at once, each its own number as 4 bytes and
+//!                            followed by a wl_display.sync, whose answer
+//!                            prints {"synced":I}), `invoke-bytes N` (N
 //!                            bytes of 0x5a), each answered by
 //!                            {"done":"<command>"}; scene_rights and
 //!                            invoke_refused are printed too
@@ -821,7 +840,10 @@ mod linux {
     mod pap {
         use super::{emit, esc};
         use pap_schema::ring::{RingConsumer, RingProducer, WriteOutcome};
-        use pap_schema::{DEFAULT_RING_BYTES, HEADER_LEN};
+        use pap_schema::{
+            Body, DEFAULT_RING_BYTES, HEADER_LEN, StringTable, encode_frame, encode_parts, pb,
+        };
+        use pap_tree::{Mirror, Node, NodeValue, RectI, Role, States, diff};
         use pikko_wl_protocols::plutos_agent::client::plutos_agent_admin_v1::PlutosAgentAdminV1;
         use pikko_wl_protocols::plutos_agent::client::plutos_agent_consumer_v1::{
             self, PlutosAgentConsumerV1,
@@ -831,6 +853,7 @@ mod linux {
         use pikko_wl_protocols::plutos_agent::client::plutos_agent_scene_v1::{
             self, PlutosAgentSceneV1,
         };
+        use prost::Message;
         use std::fs::File;
         use std::io::{BufRead, Write};
         use std::os::fd::{AsFd, FromRawFd, OwnedFd};
@@ -839,6 +862,7 @@ mod linux {
         use wayland_client::backend::WaylandError;
         use wayland_client::globals::{GlobalListContents, registry_queue_init};
         use wayland_client::protocol::wl_buffer::WlBuffer;
+        use wayland_client::protocol::wl_callback::{self, WlCallback};
         use wayland_client::protocol::wl_compositor::WlCompositor;
         use wayland_client::protocol::wl_output::WlOutput;
         use wayland_client::protocol::wl_registry;
@@ -881,6 +905,25 @@ mod linux {
             lock_finished: bool,
             /// The consumer's scene handles.
             handles: Vec<PlutosAgentSceneHandleV1>,
+            /// `pap-tree-provider`: the newest `observed` not yet acted on,
+            /// and the invokes that came.
+            observed: Option<bool>,
+            keep_invokes: bool,
+            invokes: Vec<Vec<u8>>,
+        }
+
+        /// The answer to the sync sent right after invoke number `i`.
+        impl Dispatch<WlCallback, u32> for Pap {
+            fn event(
+                _: &mut Self,
+                _: &WlCallback,
+                _: wl_callback::Event,
+                i: &u32,
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                emit(&format!("{{\"synced\":{i}}}"));
+            }
         }
 
         impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Pap {
@@ -993,7 +1036,7 @@ mod linux {
 
         impl Dispatch<PlutosAgentSceneV1, ()> for Pap {
             fn event(
-                _: &mut Self,
+                state: &mut Self,
                 _: &PlutosAgentSceneV1,
                 event: plutos_agent_scene_v1::Event,
                 _: &(),
@@ -1004,15 +1047,23 @@ mod linux {
                 match event {
                     // Every argument the event has is printed: the test
                     // checks that nothing names the consumer.
-                    E::Observed { on, features } => emit(&format!(
-                        "{{\"observed\":{{\"on\":{on},\"features\":{}}}}}",
-                        esc(&features)
-                    )),
-                    E::Invoke { payload } => emit(&format!(
-                        "{{\"invoke\":{{\"bytes\":{},\"hex\":\"{}\"}}}}",
-                        payload.len(),
-                        hex(&payload)
-                    )),
+                    E::Observed { on, features } => {
+                        emit(&format!(
+                            "{{\"observed\":{{\"on\":{on},\"features\":{}}}}}",
+                            esc(&features)
+                        ));
+                        state.observed = Some(on != 0);
+                    }
+                    E::Invoke { payload } => {
+                        emit(&format!(
+                            "{{\"invoke\":{{\"bytes\":{},\"hex\":\"{}\"}}}}",
+                            payload.len(),
+                            hex(&payload)
+                        ));
+                        if state.keep_invokes {
+                            state.invokes.push(payload);
+                        }
+                    }
                     E::TeachAnchor {
                         request,
                         node_hi,
@@ -1611,6 +1662,297 @@ mod linux {
             }
         }
 
+        /// A toolkit's side of a ring: its tree, its string table and its
+        /// seqs, and whether a frame was dropped since the last snapshot.
+        struct TreeApp {
+            ring: RingProducer,
+            tree: Mirror,
+            strings: StringTable,
+            seq: u64,
+            on: bool,
+            behind: bool,
+            bytes: usize,
+            dropped: u32,
+            snapshots: u32,
+        }
+
+        const STATUS: u64 = 4;
+        const ROWS: u64 = 40;
+
+        impl TreeApp {
+            fn new(ring: RingProducer, says: &str) -> TreeApp {
+                let at = |y| {
+                    Some(RectI {
+                        x: 10,
+                        y,
+                        w: 100,
+                        h: 20,
+                    })
+                };
+                let mut nodes = vec![
+                    Node {
+                        name: says.into(),
+                        bounds: Some(RectI {
+                            x: 0,
+                            y: 0,
+                            w: WIDTH,
+                            h: HEIGHT,
+                        }),
+                        children: (2..=STATUS + ROWS).collect(),
+                        ..Node::new(1, Role::Window)
+                    },
+                    Node {
+                        name: "New note".into(),
+                        key: Some("notes.new".into()),
+                        states: States::ENABLED,
+                        bounds: at(10),
+                        actions: vec![1],
+                        ..Node::new(2, Role::Button)
+                    },
+                    Node {
+                        name: "Body".into(),
+                        key: Some("body".into()),
+                        value: Some(NodeValue::Text(format!("the text of {says}"))),
+                        bounds: at(40),
+                        ..Node::new(3, Role::MultilineTextInput)
+                    },
+                    Node {
+                        name: "ready".into(),
+                        key: Some("status".into()),
+                        bounds: at(70),
+                        ..Node::new(STATUS, Role::Label)
+                    },
+                ];
+                nodes.extend((1..=ROWS).map(|i| Node {
+                    name: format!("row {i}"),
+                    ..Node::new(STATUS + i, Role::ListItem)
+                }));
+                TreeApp {
+                    ring,
+                    tree: Mirror::from_tree(0, 1, nodes, None),
+                    strings: StringTable::default(),
+                    seq: 0,
+                    on: false,
+                    behind: true,
+                    bytes: 0,
+                    dropped: 0,
+                    snapshots: 0,
+                }
+            }
+
+            /// The tree with each node's name as `name` gives it.
+            fn renamed(&self, name: impl Fn(&Node) -> Option<String>) -> Mirror {
+                let nodes = self
+                    .tree
+                    .iter()
+                    .map(|n| Node {
+                        name: name(n).unwrap_or_else(|| n.name.clone()),
+                        ..n.clone()
+                    })
+                    .collect();
+                Mirror::from_tree(0, 1, nodes, None)
+            }
+
+            fn status(&mut self, name: &str) {
+                let next = self.renamed(|n| (n.id == STATUS).then(|| name.to_string()));
+                self.change(next);
+            }
+
+            /// The tree is `next` now: a diff, if one can be sent.
+            fn change(&mut self, next: Mirror) {
+                if self.on && !self.behind {
+                    let d = diff(&self.tree, &next, &mut self.strings);
+                    self.frame(&Body::Diff(d));
+                }
+                self.tree = next;
+            }
+
+            fn frame(&mut self, body: &Body) {
+                let f = encode_frame(self.seq + 1, self.seq, body);
+                self.bytes += f.len();
+                match self.ring.write(&f) {
+                    WriteOutcome::Written => self.seq += 1,
+                    _ => {
+                        self.dropped += 1;
+                        self.behind = true;
+                    }
+                }
+            }
+
+            /// A whole snapshot, each part tried until the consumer has made
+            /// room (for at most 10 s).
+            fn snapshot(&mut self) -> Result<(), String> {
+                let until = std::time::Instant::now() + Duration::from_secs(10);
+                let parts = self.tree.to_snapshot(&mut self.strings);
+                for f in encode_parts(self.seq + 1, &parts) {
+                    while !matches!(self.ring.write_part(&f), WriteOutcome::Written) {
+                        if std::time::Instant::now() >= until {
+                            return Err("nobody reads the ring".to_string());
+                        }
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    self.seq += 1;
+                }
+                self.snapshots += 1;
+                self.behind = false;
+                Ok(())
+            }
+        }
+
+        /// A window like an app's, with the tree of a `TreeApp` in its
+        /// scene's ring.
+        pub fn tree_provider(app: &str, title: &str, says: &str) -> Result<(), String> {
+            let conn = Connection::connect_to_env().map_err(|e| format!("cannot connect: {e}"))?;
+            let (globals, mut queue) =
+                registry_queue_init::<Pap>(&conn).map_err(|e| format!("registry: {e}"))?;
+            let qh = queue.handle();
+            let mut state = Pap {
+                keep_invokes: true,
+                ..Pap::default()
+            };
+            let no = |what: &str| format!("no {what}");
+            let compositor: WlCompositor = globals
+                .bind(&qh, 1..=4, ())
+                .map_err(|_| no("wl_compositor"))?;
+            let shm: WlShm = globals.bind(&qh, 1..=1, ()).map_err(|_| no("wl_shm"))?;
+            let wm: XdgWmBase = globals
+                .bind(&qh, 1..=1, ())
+                .map_err(|_| no("xdg_wm_base"))?;
+            let provider: PlutosAgentProviderV1 = globals
+                .bind(&qh, 1..=1, ())
+                .map_err(|_| no("plutos_agent_provider_v1"))?;
+            let surface = compositor.create_surface(&qh, ());
+            let xdg = wm.get_xdg_surface(&surface, &qh, ());
+            let top = xdg.get_toplevel(&qh, ());
+            top.set_app_id(app.to_string());
+            top.set_title(title.to_string());
+            let scene = provider.get_scene(&surface, &qh, ());
+            scene.hello("text_delta,snapshot_parts".to_string());
+            let (ring, memfd, wake) =
+                RingProducer::create(DEFAULT_RING_BYTES).map_err(|e| format!("ring: {e}"))?;
+            scene.set_ring(memfd.as_fd(), wake.as_fd(), DEFAULT_RING_BYTES as u32);
+            surface.commit();
+            let Some(serial) = await_configure(&mut queue, &mut state)? else {
+                return Ok(());
+            };
+            xdg.ack_configure(serial);
+            let buf = buffer(&shm, &qh)?;
+            surface.attach(Some(&buf), 0, 0);
+            surface.damage_buffer(0, 0, WIDTH, HEIGHT);
+            surface.commit();
+            if !roundtrip(&mut queue, &mut state)? {
+                return Ok(());
+            }
+            emit("{\"mapped\":true}");
+
+            let mut t = TreeApp::new(ring, says);
+            let mut presses = 0;
+            let rx = commands();
+            let commit = |t: &TreeApp| scene.commit((t.seq >> 32) as u32, t.seq as u32);
+            loop {
+                if let Some(on) = state.observed.take() {
+                    t.on = on;
+                    // Observed again: the whole tree again.
+                    t.behind = true;
+                }
+                if let Some(serial) = state.configure.take() {
+                    xdg.ack_configure(serial);
+                }
+                let mut show = false;
+                for payload in std::mem::take(&mut state.invokes) {
+                    let Ok(inv) = pb::Invoke::decode(payload.as_slice()) else {
+                        continue;
+                    };
+                    emit(&format!(
+                        "{{\"pressed\":{{\"node\":{},\"request\":{}}}}}",
+                        inv.node.unwrap_or(0),
+                        inv.request_id
+                    ));
+                    presses += 1;
+                    t.status(&format!("pressed {presses}"));
+                    t.frame(&Body::InvokeResult(pb::InvokeResult {
+                        request_id: inv.request_id,
+                        status: pb::InvokeStatus::Done as i32,
+                        result_seq: t.seq,
+                        ..Default::default()
+                    }));
+                    show = true;
+                }
+                while let Ok(cmd) = rx.try_recv() {
+                    let (verb, rest) = cmd.split_once(' ').unwrap_or((cmd.as_str(), ""));
+                    match verb {
+                        "rename" => {
+                            t.status(rest);
+                            show = true;
+                        }
+                        "rename-held" => {
+                            t.status(rest);
+                            commit(&t);
+                        }
+                        "show" => show = true,
+                        "flood" => {
+                            let want: usize = rest.parse().map_err(|_| "flood BYTES")?;
+                            (t.bytes, t.dropped, t.snapshots) = (0, 0, 0);
+                            let (mut sent, mut round) = (0, 0u64);
+                            while sent < want {
+                                round += 1;
+                                let before = t.bytes;
+                                let next = t.renamed(|n| {
+                                    (n.id > STATUS).then(|| {
+                                        format!("row {} {round:08} {}", n.id, "x".repeat(60))
+                                    })
+                                });
+                                t.change(next);
+                                // What a dropped frame would have been counts
+                                // too: the app did that much.
+                                sent += (t.bytes - before).max(4000);
+                                if t.behind && round.is_multiple_of(64) {
+                                    t.snapshot()?;
+                                }
+                                if round.is_multiple_of(16) {
+                                    commit(&t);
+                                    surface.commit();
+                                    if !roundtrip(&mut queue, &mut state)? {
+                                        return Ok(());
+                                    }
+                                }
+                            }
+                            if t.behind {
+                                t.snapshot()?;
+                            }
+                            show = true;
+                            emit(&format!(
+                                "{{\"flooded\":{{\"bytes\":{sent},\"dropped\":{},\"snapshots\":{}}}}}",
+                                t.dropped, t.snapshots
+                            ));
+                        }
+                        "names" => {
+                            let names: Vec<String> =
+                                t.tree.iter().skip(1).map(|n| esc(&n.name)).collect();
+                            emit(&format!("{{\"names\":[{}]}}", names.join(",")));
+                        }
+                        _ => {
+                            emit(&format!("{{\"unknown\":{}}}", esc(&cmd)));
+                            continue;
+                        }
+                    }
+                    emit(&format!("{{\"done\":{}}}", esc(verb)));
+                }
+                if t.on && t.behind {
+                    t.snapshot()?;
+                    show = true;
+                }
+                if show {
+                    commit(&t);
+                    surface.commit();
+                }
+                if !roundtrip(&mut queue, &mut state)? {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
         pub fn flood(n: u32, hold: bool) -> Result<(), String> {
             let conn = Connection::connect_to_env().map_err(|e| format!("cannot connect: {e}"))?;
             let (globals, mut queue) =
@@ -1692,6 +2034,15 @@ mod linux {
                                 }
                             }
                         }
+                        "invoke-sync-n" => {
+                            let n: u32 = rest.parse().map_err(|_| "invoke-sync-n N")?;
+                            for h in &state.handles {
+                                for i in 0..n {
+                                    consumer.invoke(h, i.to_le_bytes().to_vec());
+                                    conn.display().sync(&qh, i);
+                                }
+                            }
+                        }
                         "invoke-bytes" => {
                             let n: usize = rest.parse().map_err(|_| "invoke-bytes N")?;
                             state
@@ -1754,6 +2105,10 @@ mod linux {
                 .get(1)
                 .ok_or_else(|| "APP_ID is missing".to_string())
                 .and_then(|a| pap::provider(a, args.get(2).map_or("good", String::as_str))),
+            Some("pap-tree-provider") => match args.as_slice() {
+                [_, app, title, says] => pap::tree_provider(app, title, says),
+                _ => Err("pap-tree-provider needs APP_ID TITLE SAYS".to_string()),
+            },
             Some("pap-consumer") => pap::consumer(),
             Some("pap-admin") => pap::admin(),
             Some("pap-layer") => args
@@ -1763,7 +2118,7 @@ mod linux {
             Some("pap-lock") => pap::lock(),
             Some("pap-flood") => num(args.get(1), "N")
                 .and_then(|n| pap::flood(n, args.get(2).is_some_and(|a| a == "hold"))),
-            _ => Err("usage: probe toplevels | activity | last | vptr-move X Y [W H] | vptr-hold [clean MS] | vkbd-hold KEYCODE [clean MS] | shell-action APP_ID ACTION | shell-action-stale APP_ID ACTION | shell-action-not-window APP_ID ACTION | globals | sandbox-socket PATH | pap-provider APP_ID [RING] | pap-consumer | pap-admin | pap-layer NAMESPACE [again|early-again] | pap-lock | pap-flood N [hold]".to_string()),
+            _ => Err("usage: probe toplevels | activity | last | vptr-move X Y [W H] | vptr-hold [clean MS] | vkbd-hold KEYCODE [clean MS] | shell-action APP_ID ACTION | shell-action-stale APP_ID ACTION | shell-action-not-window APP_ID ACTION | globals | sandbox-socket PATH | pap-provider APP_ID [RING] | pap-tree-provider APP_ID TITLE SAYS | pap-consumer | pap-admin | pap-layer NAMESPACE [again|early-again] | pap-lock | pap-flood N [hold]".to_string()),
         };
         if let Err(e) = result {
             eprintln!("probe: {e}");

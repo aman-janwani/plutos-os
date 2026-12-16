@@ -19,8 +19,11 @@ wayland-protocols-misc = { version = "~0.3", features = ["client"] }
 bitflags = "2"
 
 # Only the probe example uses these: its pap-provider makes rings with
-# pap-schema's producer (and broken ones with libc), and its pap-consumer
-# opens them with pap-schema's consumer.
+# pap-schema's producer (and broken ones with libc), its pap-consumer opens
+# them with pap-schema's consumer, and its pap-tree-provider publishes a
+# pap-tree tree as an app's toolkit does.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 pap-schema = { path = "../pap-schema" }
+pap-tree = { path = "../pap-tree" }
+prost = "~0.14"
 libc = "~0.2"

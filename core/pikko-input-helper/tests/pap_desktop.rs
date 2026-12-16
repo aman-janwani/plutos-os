@@ -2142,3 +2142,93 @@ fn pure_looks_never_evict_what_a_read_kept() {
     let whole = read(&mut d, &json, &both, &req(None, PapScope::All));
     assert_eq!(ids_of(&mirror_of(&whole)), ids, "the same ids");
 }
+
+// ---- trees from a ring (Task 22) ----------------------------------------------
+
+/// The practice mail window's tree from a ring, whose app is `app` (its
+/// real identity) with `rights`.
+fn ring_source(app: &str, rights: u32) -> NativeSource {
+    let (tx, _rx) = tokio::sync::mpsc::channel(4);
+    let window = u64::from(mail_window().id);
+    let mut s = NativeSource::from_ring(window, app.into(), rights, tx);
+    let nodes = vec![
+        root("A page's own title", vec![2, 3]),
+        new_note(2, vec![1]),
+        Node {
+            name: "Body".into(),
+            value: Some(NodeValue::Text("my diary".into())),
+            bounds: rect(10, 60, 200, 30),
+            ..Node::new(3, Role::MultilineTextInput)
+        },
+    ];
+    feed(&mut s, &Provider::new().snapshot(nodes, vec![]));
+    s
+}
+
+fn ring(s: NativeSource) -> SharedSources {
+    let sources = SharedSources::default();
+    let limits = pikko::config::RingLimits::default();
+    assert!(sources.lock().unwrap().add_ring(1, s, &limits).is_ok());
+    sources
+}
+
+const SEE: u32 = 1;
+const SEE_TEXT: u32 = 2;
+
+#[test]
+fn a_rings_tree_is_its_windows_whatever_the_page_says() {
+    let mut d = Desktop::new();
+    let native = ring(ring_source(APP, SEE | SEE_TEXT));
+    let (u, reader) = read_native(&mut d, &[mail_window()], &native, &req(None, PapScope::All));
+    let m = mirror_of(&u);
+    let w = root_children(&m)[0];
+    assert_eq!(w.name, "Practice Mail", "the compositor's title");
+    assert!(has_key(&m, "notes.new"));
+    assert_eq!(
+        named(&m, Role::MultilineTextInput, "Body").value_text(),
+        Some("my diary")
+    );
+    assert!(reader.raw_calls.iter().all(|n| n.bus != ":fixture.0"));
+}
+
+#[test]
+fn a_scene_without_see_text_sends_no_value_from_either_source() {
+    let mut d = Desktop::new();
+    let native = ring(ring_source(APP, SEE));
+    let (u, _) = read_native(&mut d, &[mail_window()], &native, &req(None, PapScope::All));
+    assert!(has_key(&mirror_of(&u), "notes.new"));
+    all_frames_lack(&u, &["my diary"]);
+    // Its ring has no tree now: the bridge reads the window, still with no
+    // values.
+    native
+        .lock()
+        .unwrap()
+        .get_mut(pap::interim::RING_PID, 1)
+        .unwrap()
+        .mirror = Mirror::new();
+    let (u, _) = read_native(&mut d, &[mail_window()], &native, &req(None, PapScope::All));
+    let m = mirror_of(&u);
+    assert!(named(&m, Role::Button, "Send").id > 0, "the bridge's tree");
+    assert!(m.iter().all(|n| n.value.is_none()));
+}
+
+#[test]
+fn a_never_show_app_is_hidden_by_its_real_identity() {
+    // The window calls itself the practice app; the compositor knows it is
+    // the password manager's.
+    for with_tree in [true, false] {
+        let mut d = Desktop::new();
+        let mut s = ring_source(KEEPASS, SEE | SEE_TEXT);
+        if !with_tree {
+            s.mirror = Mirror::new();
+        }
+        let native = ring(s);
+        let (u, reader) = read_native(&mut d, &[mail_window()], &native, &req(None, PapScope::All));
+        let m = mirror_of(&u);
+        let w = root_children(&m)[0];
+        assert!(w.states.contains(States::HIDDEN));
+        assert!(w.children.is_empty() && w.name.is_empty() && w.key.is_none());
+        all_frames_lack(&u, &["New note", "my diary", "Send"]);
+        assert!(reader.raw_calls.iter().all(|n| n.bus != ":fixture.0"));
+    }
+}

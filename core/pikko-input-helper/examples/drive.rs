@@ -26,6 +26,13 @@
 //! started first (a `PapConfig`) and the read waits that long (so apps can
 //! reach the helper's PAP socket meanwhile, `t_pap_interim.sh`).
 //!
+//! Among the requests, with the same helper all along (`t_pap_consumer.sh`):
+//! `pap-tree` reads the whole desktop as a session does (from the tree it
+//! had, which the helper keeps) and prints it as `{"kind":"tree","value":
+//! {"seq":N,"frames":N,"lasting":BOOL,"windows":[{"name":NAME,"hidden":BOOL,
+//! "nodes":[{"name":NAME,"value":TEXT,"key":KEY}]}]}}`; `wait:FILE` waits
+//! until FILE exists (for at most 60 s).
+//!
 //! Needs the helper binary built (`cargo build -p pikko-input-helper`), found
 //! beside this example's folder, or at `$PIKKO_INPUT_HELPER`.
 
@@ -86,6 +93,14 @@ async fn main() -> std::process::ExitCode {
     };
     let mut requests = Vec::new();
     for text in args.iter().filter(|_| dump.is_none()) {
+        if text == "pap-tree" {
+            requests.push(Req::Tree);
+            continue;
+        }
+        if let Some(file) = text.strip_prefix("wait:") {
+            requests.push(Req::Wait(file.into()));
+            continue;
+        }
         if let Some(named) = named_action(text) {
             match named {
                 Ok(n) => {
@@ -136,9 +151,31 @@ async fn main() -> std::process::ExitCode {
             }
         };
     }
+    let mut seen = pap_tree::Mirror::new();
     for request in requests {
         let request = match request {
             Req::Plain(r) => r,
+            Req::Wait(file) => {
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                while !file.exists() {
+                    if std::time::Instant::now() >= until {
+                        eprintln!("{} never came", file.display());
+                        return std::process::ExitCode::from(1);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                continue;
+            }
+            Req::Tree => match read_tree(&remote, &mut seen).await {
+                Ok(line) => {
+                    println!("{line}");
+                    continue;
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    return std::process::ExitCode::from(1);
+                }
+            },
             Req::Named(n) => match n.request(&remote).await {
                 Ok(request) => request,
                 Err(e) => {
@@ -164,6 +201,58 @@ async fn main() -> std::process::ExitCode {
 enum Req {
     Plain(Request),
     Named(Named),
+    Tree,
+    Wait(PathBuf),
+}
+
+/// One read into `seen`, as a session's, and the tree it left.
+async fn read_tree(
+    remote: &RemoteHelper,
+    seen: &mut pap_tree::Mirror,
+) -> Result<serde_json::Value, String> {
+    let read = PapRead {
+        keep: true,
+        since: (!seen.is_empty()).then(|| seen.seq()),
+        scope: PapScope::All,
+        shape: pap_tree::Shape::default(),
+    };
+    let update = remote
+        .pap_read(read)
+        .await
+        .map_err(|e| format!("The helper couldn't read the trees: {e}"))?;
+    apply(seen, &update)?;
+    let m = &*seen;
+    let windows: Vec<_> = m
+        .root()
+        .map(|r| r.children.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|id| m.node(*id))
+        .map(|w| {
+            let mut nodes = Vec::new();
+            let mut stack: Vec<u64> = w.children.iter().rev().copied().collect();
+            while let Some(n) = stack.pop().and_then(|id| m.node(id)) {
+                nodes.push(serde_json::json!({
+                    "name": n.name, "value": n.value_text(), "key": n.key,
+                }));
+                stack.extend(n.children.iter().rev());
+            }
+            serde_json::json!({
+                "name": w.name,
+                "hidden": w.states.contains(pap_tree::States::HIDDEN),
+                "nodes": nodes,
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "kind": "tree",
+        "value": {
+            "seq": m.seq(),
+            "frames": update.frames.len(),
+            "lasting": false,
+            "windows": windows,
+        },
+    }))
 }
 
 /// One named action, as `t_pap_office.sh` writes it.
@@ -326,6 +415,12 @@ fn under<'a>(
 /// One answer's tree.
 fn mirror_of(update: &PapUpdate) -> Result<pap_tree::Mirror, String> {
     let mut m = pap_tree::Mirror::new();
+    apply(&mut m, update)?;
+    Ok(m)
+}
+
+/// One answer's frames, onto `m`.
+fn apply(m: &mut pap_tree::Mirror, update: &PapUpdate) -> Result<(), String> {
     m.clear_strings();
     for bytes in &update.frames {
         let f = pap_schema::decode_frame(bytes, usize::MAX)
@@ -333,7 +428,7 @@ fn mirror_of(update: &PapUpdate) -> Result<pap_tree::Mirror, String> {
         m.apply(&f)
             .map_err(|e| format!("The helper sent a tree I can't read: {e:?}"))?;
     }
-    Ok(m)
+    Ok(())
 }
 
 fn scope(arg: Option<&str>) -> Option<PapScope> {

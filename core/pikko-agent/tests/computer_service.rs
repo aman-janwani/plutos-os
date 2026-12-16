@@ -1922,6 +1922,8 @@ async fn pap_dump_has_no_secure_values() {
         r.helper.bar_states(),
         vec![BarState::Looking, BarState::Hidden]
     );
+    // The helper stops watching the apps' trees: nobody needs them now.
+    assert_eq!(r.helper.pap_ends(), 1);
     // It is valid JSON, a list of frames.
     let v: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v[0]["kind"], "snapshot");
@@ -2002,6 +2004,7 @@ async fn pap_dump_during_a_session_is_a_pure_look_beside_it() {
         bars,
         "the session's own bar is left alone"
     );
+    assert_eq!(r.helper.pap_ends(), 0, "the session still needs the trees");
 
     // The session goes on from where it was: its next read names the seq
     // it already had, never one the dump could have moved.
@@ -2017,6 +2020,7 @@ async fn pap_dump_during_a_session_is_a_pure_look_beside_it() {
             .all(|q| q.keep && q.since == Some(10)),
         "{after:?}"
     );
+    until("the helper is told it's over", || r.helper.pap_ends() == 1).await;
 }
 
 #[test]
@@ -2024,6 +2028,7 @@ fn pap_dump_over_its_cap_says_so() {
     use pikko_agent::computer::service::{DumpError, dump_tree};
     let update = pikko_agent::computer::pap::PapUpdate {
         frames: dump_frames(),
+        lasting: false,
     };
     let whole = dump_tree(&update, None, usize::MAX).unwrap();
     assert!(dump_tree(&update, None, whole.len()).is_ok());
@@ -2041,4 +2046,499 @@ fn pap_dump_over_its_cap_says_so() {
         ),
         Err(DumpError::Unreadable)
     );
+}
+
+// ------------------------------------------------------ PAP frames on fd 4
+
+/// The helper's frames on a second socket pair (Task 22): every kept read's
+/// answer comes there, with one string table until a snapshot.
+mod fd4 {
+    use std::collections::VecDeque;
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream as StdStream;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use async_trait::async_trait;
+    use pap_schema::{Body, Header, StringTable, decode_frame, encode_frame, encode_parts};
+    use pap_tree::{Mirror, Node, Role, diff};
+    use pikko_agent::computer::pap::{PapOut, PapRead, PapScope, PapUpdate};
+    use pikko_agent::computer::*;
+
+    fn button(id: u64, name: &str) -> Node {
+        Node {
+            name: name.into(),
+            ..Node::new(id, Role::Button)
+        }
+    }
+
+    /// A desktop with one button per name.
+    fn tree(names: &[&str]) -> Mirror {
+        let ids: Vec<u64> = (2..2 + names.len() as u64).collect();
+        let mut nodes = vec![Node {
+            children: ids.clone(),
+            ..Node::new(1, Role::Desktop)
+        }];
+        nodes.extend(ids.iter().zip(names).map(|(id, n)| button(*id, n)));
+        Mirror::from_tree(0, 1, nodes, None)
+    }
+
+    /// A helper that answers reads with its tree now, as the real one does:
+    /// a diff from a tree it kept, else a snapshot.
+    struct TreeHelper {
+        now: Mutex<Mirror>,
+        kept: Mutex<Vec<(u64, Mirror)>>,
+        next: Mutex<u64>,
+        asked: Mutex<Vec<PapRead>>,
+    }
+
+    impl TreeHelper {
+        fn new(names: &[&str]) -> Arc<Self> {
+            Arc::new(Self {
+                now: Mutex::new(tree(names)),
+                kept: Mutex::default(),
+                next: Mutex::new(100),
+                asked: Mutex::default(),
+            })
+        }
+        fn set(&self, names: &[&str]) {
+            *self.now.lock().unwrap() = tree(names);
+        }
+        fn frames(&self, req: &PapRead, strings: &mut StringTable) -> Vec<Vec<u8>> {
+            self.asked.lock().unwrap().push(req.clone());
+            let now = self.now.lock().unwrap().clone();
+            if !req.keep {
+                return encode_parts(1, &now.to_snapshot(&mut StringTable::default()));
+            }
+            let mut kept = self.kept.lock().unwrap();
+            let mut next = self.next.lock().unwrap();
+            let seq = *next;
+            let old = req
+                .since
+                .and_then(|s| kept.iter().find(|(k, _)| *k == s).cloned());
+            let frames = match old {
+                Some((base, old)) => {
+                    let d = diff(&old, &now, strings);
+                    vec![encode_frame(seq, base, &Body::Diff(d))]
+                }
+                None => encode_parts(seq, &now.to_snapshot(strings)),
+            };
+            *next += frames.len() as u64;
+            kept.push((*next - 1, now));
+            frames
+        }
+    }
+
+    #[async_trait]
+    impl InputHelper for TreeHelper {
+        async fn screens(&self) -> Result<Vec<Rect>, HelperError> {
+            Ok(vec![])
+        }
+        async fn capture(&self, _: Option<&str>) -> Result<Capture, HelperError> {
+            Err(HelperError::Unreachable)
+        }
+        async fn elements(&self) -> Result<Vec<Element>, HelperError> {
+            Ok(vec![])
+        }
+        async fn element_at(&self, _: Point) -> Result<Option<Element>, HelperError> {
+            Ok(None)
+        }
+        async fn focused(&self) -> Result<Option<Element>, HelperError> {
+            Ok(None)
+        }
+        async fn perform(&self, _: &ComputerAction) -> Result<(), HelperError> {
+            Ok(())
+        }
+        async fn user_active_since(&self, _: std::time::Instant) -> Result<bool, HelperError> {
+            Ok(false)
+        }
+        async fn bar(&self, _: BarState) -> Result<(), HelperError> {
+            Ok(())
+        }
+        async fn events(&self) -> Result<Vec<HelperEvent>, HelperError> {
+            Ok(vec![])
+        }
+        async fn pap_read(&self, req: PapRead) -> Result<PapUpdate, HelperError> {
+            Ok(PapUpdate {
+                frames: self.frames(&req, &mut StringTable::default()),
+                lasting: false,
+            })
+        }
+        async fn pap_read_lasting(
+            &self,
+            req: PapRead,
+            mut strings: StringTable,
+        ) -> Result<(PapUpdate, StringTable), HelperError> {
+            let frames = self.frames(&req, &mut strings);
+            let lasting = true;
+            Ok((PapUpdate { frames, lasting }, strings))
+        }
+    }
+
+    /// Serves a `TreeHelper` in this process, with or without fd 4.
+    struct Serve {
+        helper: Arc<TreeHelper>,
+        fd4: bool,
+    }
+
+    impl Launch for Serve {
+        fn launch(&self) -> std::io::Result<(StdStream, Option<std::process::Child>)> {
+            let l = self.launch_pap()?;
+            Ok((l.line, l.child))
+        }
+        fn launch_pap(&self) -> std::io::Result<Launched> {
+            let (line, theirs) = StdStream::pair()?;
+            theirs.set_nonblocking(true)?;
+            let (pap, out) = if self.fd4 {
+                let (ours, theirs) = StdStream::pair()?;
+                (Some(ours), Some(theirs))
+            } else {
+                (None, None)
+            };
+            let helper = self.helper.clone();
+            tokio::spawn(async move {
+                let out = out.map(|s| PapOut::start(s).unwrap());
+                let line = tokio::net::UnixStream::from_std(theirs).unwrap();
+                serve_connection_pap(&*helper, line, out).await;
+            });
+            Ok(Launched {
+                line,
+                pap,
+                child: None,
+            })
+        }
+    }
+
+    fn remote(helper: &Arc<TreeHelper>, fd4: bool) -> RemoteHelper {
+        RemoteHelper::new(Box::new(Serve {
+            helper: helper.clone(),
+            fd4,
+        }))
+    }
+
+    fn kept(since: Option<u64>) -> PapRead {
+        PapRead {
+            since,
+            scope: PapScope::All,
+            keep: true,
+            shape: Default::default(),
+        }
+    }
+
+    fn names(m: &Mirror) -> Vec<String> {
+        m.iter().skip(1).map(|n| n.name.clone()).collect()
+    }
+
+    /// The strings an answer's frames carry.
+    fn sent(u: &PapUpdate) -> Vec<String> {
+        u.frames
+            .iter()
+            .flat_map(|f| match decode_frame(f, usize::MAX).unwrap().body {
+                Body::Snapshot(s) => s.new_strings,
+                Body::Diff(d) => d.new_strings,
+                _ => vec![],
+            })
+            .collect()
+    }
+
+    /// One read of agentd's, into its copy.
+    async fn read(r: &RemoteHelper, m: &mut Mirror) -> PapUpdate {
+        let since = (!m.is_empty()).then(|| m.seq());
+        let u = r.pap_read(kept(since)).await.expect("a read");
+        assert!(u.apply_to(m), "the answer applies");
+        u
+    }
+
+    #[tokio::test]
+    async fn fd4_frames_reach_agentd_mirror() {
+        let helper = TreeHelper::new(&["Save", "Open"]);
+        let r = remote(&helper, true);
+        let mut m = Mirror::new();
+        let u = read(&r, &mut m).await;
+        assert!(u.lasting, "they came on fd 4");
+        assert_eq!(names(&m), ["Save", "Open"]);
+        helper.set(&["Save", "Close"]);
+        let u = read(&r, &mut m).await;
+        assert!(u.lasting);
+        assert_eq!(u.frames.len(), 1, "a diff");
+        assert_eq!(names(&m), ["Save", "Close"]);
+    }
+
+    #[tokio::test]
+    async fn fd4_string_table_persists_until_resync() {
+        let helper = TreeHelper::new(&["Save", "a"]);
+        let r = remote(&helper, true);
+        let mut m = Mirror::new();
+        assert!(sent(&read(&r, &mut m).await).contains(&"Save".to_string()));
+        for n in ["b", "c", "d"] {
+            helper.set(&["Gone for now", n]);
+            read(&r, &mut m).await;
+        }
+        // Frame 5 names "Save" again: the string isn't sent again.
+        helper.set(&["Save", "e"]);
+        let u = read(&r, &mut m).await;
+        assert_eq!(sent(&u), ["e"]);
+        assert_eq!(names(&m), ["Save", "e"]);
+
+        // A snapshot starts the table again: it carries every string it
+        // uses, and none of the old ones.
+        let mut fresh = Mirror::new();
+        let u = read(&r, &mut fresh).await;
+        let mut strings = sent(&u);
+        strings.sort();
+        assert_eq!(strings, ["Save", "e"]);
+        assert_eq!(names(&fresh), ["Save", "e"]);
+        // And what follows builds on it.
+        helper.set(&["Gone for now", "e"]);
+        assert_eq!(sent(&read(&r, &mut fresh).await), ["Gone for now"]);
+        assert_eq!(names(&fresh), ["Gone for now", "e"]);
+    }
+
+    #[tokio::test]
+    async fn fd4_diff_is_only_from_the_streams_last_answer() {
+        let helper = TreeHelper::new(&["Save"]);
+        let r = remote(&helper, true);
+        let mut first = Mirror::new();
+        read(&r, &mut first).await;
+        let mut other = Mirror::new();
+        helper.set(&["Open"]);
+        read(&r, &mut other).await;
+        // The helper still keeps the first tree, but the stream's strings
+        // started again since: this reader gets a snapshot.
+        let u = read(&r, &mut first).await;
+        assert!(matches!(
+            decode_frame(&u.frames[0], usize::MAX).unwrap().body,
+            Body::Snapshot(_)
+        ));
+        assert_eq!(names(&first), ["Open"]);
+    }
+
+    #[tokio::test]
+    async fn helper_without_fd4_still_works_over_fd3() {
+        let helper = TreeHelper::new(&["Save"]);
+        let r = remote(&helper, false);
+        let mut m = Mirror::new();
+        assert!(!read(&r, &mut m).await.lasting);
+        helper.set(&["Save", "Open"]);
+        let u = read(&r, &mut m).await;
+        assert!(!u.lasting);
+        assert_eq!(names(&m), ["Save", "Open"]);
+    }
+
+    #[tokio::test]
+    async fn a_look_stays_on_fd3_and_leaves_the_stream_alone() {
+        let helper = TreeHelper::new(&["Save", "a"]);
+        let r = remote(&helper, true);
+        let mut m = Mirror::new();
+        read(&r, &mut m).await;
+        let look = PapRead {
+            keep: false,
+            ..kept(None)
+        };
+        let u = r.pap_read(look).await.unwrap();
+        assert!(!u.lasting, "self-contained");
+        let mut own = Mirror::new();
+        assert!(u.apply_to(&mut own));
+        assert_eq!(names(&own), ["Save", "a"]);
+        helper.set(&["Save", "b"]);
+        assert_eq!(sent(&read(&r, &mut m).await), ["b"]);
+        assert_eq!(names(&m), ["Save", "b"]);
+    }
+
+    /// A helper that says what the test scripted: for each read, the frames
+    /// written on fd 4 and the fd 3 answer's (first seq, count).
+    struct Script(
+        Mutex<VecDeque<(Vec<Vec<u8>>, u64, u32)>>,
+        Arc<Mutex<Vec<String>>>,
+    );
+
+    impl Launch for Script {
+        fn launch(&self) -> std::io::Result<(StdStream, Option<std::process::Child>)> {
+            unreachable!("agentd asks for both pairs")
+        }
+        fn launch_pap(&self) -> std::io::Result<Launched> {
+            let (line, theirs) = StdStream::pair()?;
+            let (pap, mut out) = StdStream::pair()?;
+            let mut steps = std::mem::take(&mut *self.0.lock().unwrap());
+            let seen = self.1.clone();
+            std::thread::spawn(move || {
+                use std::io::BufRead;
+                let mut write = theirs.try_clone().unwrap();
+                let mut lines = std::io::BufReader::new(theirs).lines();
+                while let Some(Ok(l)) = lines.next() {
+                    let v: serde_json::Value = serde_json::from_str(&l).unwrap();
+                    seen.lock().unwrap().push(v["since"].to_string());
+                    let Some((frames, first, count)) = steps.pop_front() else {
+                        return;
+                    };
+                    for f in frames {
+                        out.write_all(&(f.len() as u32).to_le_bytes()).unwrap();
+                        out.write_all(&f).unwrap();
+                    }
+                    let a = serde_json::json!({
+                        "id": v["id"], "kind": "pap_streamed",
+                        "value": { "first": first, "count": count },
+                    });
+                    writeln!(write, "{a}").unwrap();
+                }
+            });
+            Ok(Launched {
+                line,
+                pap: Some(pap),
+                child: None,
+            })
+        }
+    }
+
+    fn snap(seq: u64, names: &[&str]) -> Vec<u8> {
+        encode_parts(seq, &tree(names).to_snapshot(&mut StringTable::default())).remove(0)
+    }
+
+    fn scripted(steps: Vec<(Vec<Vec<u8>>, u64, u32)>) -> (RemoteHelper, Arc<Mutex<Vec<String>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let r = RemoteHelper::new(Box::new(Script(Mutex::new(steps.into()), seen.clone())))
+            .with_frames_within(Duration::from_millis(200));
+        (r, seen)
+    }
+
+    #[tokio::test]
+    async fn a_missing_late_or_extra_fd4_frame_is_a_resync_never_a_wrong_tree() {
+        // Missing: the answer names a frame that never comes. A fresh
+        // snapshot is asked for, in the same read.
+        let (r, seen) = scripted(vec![(vec![], 10, 1), (vec![snap(11, &["New"])], 11, 1)]);
+        let u = r.pap_read(kept(Some(9))).await.unwrap();
+        assert_eq!(*seen.lock().unwrap(), ["9", "null"]);
+        let mut m = Mirror::new();
+        assert!(u.apply_to(&mut m));
+        assert_eq!((m.seq(), names(&m)), (11, vec!["New".to_string()]));
+
+        // Late: the first answer's frame comes with the second's. It is
+        // passed over.
+        let (r, _) = scripted(vec![
+            (vec![], 10, 1),
+            (vec![snap(10, &["Old"]), snap(11, &["New"])], 11, 1),
+        ]);
+        let u = r.pap_read(kept(None)).await.unwrap();
+        assert_eq!(u.frames, [snap(11, &["New"])]);
+
+        // Extra: a frame nobody named, before a diff. The strings it
+        // carried are unknown, so the diff isn't used.
+        let d = diff(
+            &tree(&["New"]),
+            &tree(&["Newer"]),
+            &mut StringTable::default(),
+        );
+        let (r, seen) = scripted(vec![
+            (vec![snap(10, &["New"])], 10, 1),
+            (
+                vec![
+                    snap(11, &["Stray"]),
+                    encode_frame(12, 10, &Body::Diff(d.clone())),
+                ],
+                12,
+                1,
+            ),
+            (vec![snap(13, &["Newest"])], 13, 1),
+        ]);
+        r.pap_read(kept(None)).await.unwrap();
+        let u = r.pap_read(kept(Some(10))).await.unwrap();
+        assert_eq!(u.frames, [snap(13, &["Newest"])]);
+        assert_eq!(*seen.lock().unwrap(), ["null", "10", "null"]);
+
+        // A diff from another tree than the one asked from.
+        let (r, _) = scripted(vec![
+            (vec![encode_frame(12, 8, &Body::Diff(d))], 12, 1),
+            (vec![snap(13, &["Newest"])], 13, 1),
+        ]);
+        let u = r.pap_read(kept(Some(10))).await.unwrap();
+        assert_eq!(u.frames, [snap(13, &["Newest"])]);
+
+        // Twice in a row: no tree at all.
+        let (r, _) = scripted(vec![(vec![], 10, 1), (vec![], 11, 1)]);
+        assert!(r.pap_read(kept(None)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_agentd_that_stops_reading_fd4_costs_the_helper_one_answer() {
+        let big = "x".repeat(4000);
+        let name = |i: usize| format!("{i} {big}");
+        let wide = |from: usize| -> Vec<String> { (from..from + 400).map(name).collect() };
+        let helper = TreeHelper::new(&[]);
+        let (line, theirs) = tokio::net::UnixStream::pair().unwrap();
+        let (mut unread, out) = StdStream::pair().unwrap();
+        let out = PapOut::start(out).unwrap();
+        let waiting = out.waiting();
+        let h = helper.clone();
+        tokio::spawn(async move { serve_connection_pap(&*h, theirs, Some(out)).await });
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let mut line = tokio::io::BufReader::new(line);
+        let mut last = 0;
+        for i in 0..20u64 {
+            let names = wide(i as usize * 400);
+            helper.set(&names.iter().map(String::as_str).collect::<Vec<_>>());
+            let req = serde_json::json!({
+                "id": i, "op": "pap_read", "since": last, "scope": "all", "keep": true
+            });
+            line.write_all(format!("{req}\n").as_bytes()).await.unwrap();
+            let mut answer = String::new();
+            // The helper answers though nobody reads fd 4.
+            tokio::time::timeout(Duration::from_secs(5), line.read_line(&mut answer))
+                .await
+                .expect("the helper isn't held up")
+                .unwrap();
+            let v: serde_json::Value = serde_json::from_str(&answer).unwrap();
+            assert_eq!(v["kind"], "pap_streamed", "{answer}");
+            last =
+                v["value"]["first"].as_u64().unwrap() + v["value"]["count"].as_u64().unwrap() - 1;
+            assert!(
+                waiting.bytes() < 2 * 400 * 4100,
+                "only the newest answer waits: {}",
+                waiting.bytes()
+            );
+        }
+        // Reading again: every record is whole, and the newest answer is
+        // one whole snapshot, whatever was dropped before it.
+        unread
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let m = tokio::task::spawn_blocking(move || {
+            let mut m = Mirror::new();
+            loop {
+                let mut len = [0u8; 4];
+                unread.read_exact(&mut len).unwrap();
+                let mut f = vec![0u8; u32::from_le_bytes(len) as usize];
+                unread.read_exact(&mut f).unwrap();
+                let seq = Header::decode(&f).unwrap().seq;
+                let _ = m.apply(&decode_frame(&f, usize::MAX).unwrap());
+                if seq == last {
+                    return m;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(m.seq(), last);
+        assert_eq!(names(&m), wide(19 * 400));
+    }
+
+    #[test]
+    fn the_launcher_passes_fd4_only_when_asked() {
+        let script = r#"printf '%s' "$*" >&3; if { printf four >&4; } 2>/dev/null; then :; else printf ' no four' >&3; fi"#;
+        let base = ChildLauncher::new("/bin/sh").with_args(["-c", script, "sh", "--fd", "3"]);
+        let read = |mut s: StdStream| {
+            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).unwrap();
+            out
+        };
+        let l = base.clone().with_pap_fd(true).launch_pap().unwrap();
+        l.child.unwrap().wait().unwrap();
+        assert_eq!(read(l.line), "--fd 3 --pap-fd 4");
+        assert_eq!(read(l.pap.expect("this side of fd 4")), "four");
+        // Not asked for (the Mac helper takes `--fd 3` and nothing else).
+        let l = base.launch_pap().unwrap();
+        l.child.unwrap().wait().unwrap();
+        assert!(l.pap.is_none());
+        assert_eq!(read(l.line), "--fd 3 no four");
+    }
 }
