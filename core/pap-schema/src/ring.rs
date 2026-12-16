@@ -7,8 +7,10 @@
 //! # Layout
 //!
 //! The memfd is `size` bytes, a power of two from [`MIN_RING_BYTES`] to
-//! [`MAX_RING_BYTES`]. The first [`layout::DATA`] (64) bytes are the control
-//! block, in the machine's own byte order (both sides run on one machine):
+//! [`MAX_RING_BYTES`]. Its first 4 KiB page holds the control block alone;
+//! the data area starts at [`layout::DATA`] (4096). The control block is
+//! the page's first [`layout::CONTROL`] (64) bytes, in the machine's own byte
+//! order (both sides run on one machine):
 //!
 //! | offset | field | written by |
 //! |---|---|---|
@@ -17,12 +19,12 @@
 //! | 16 | `flags` u32: bit 0 = resync needed ([`FLAG_RESYNC`]) | producer sets, consumer clears |
 //! | 20 | `dropped` u32: frames dropped, wrapping | producer |
 //! | 24 | `version` u32 = [`layout::RING_VERSION`] | producer, at create |
-//! | 28 | reserved, zero | |
+//! | 28 | reserved, zero, to the end of the page | |
 //!
 //! All of them are atomics: `head` and `tail` are stored with release and
 //! loaded with acquire order.
 //!
-//! The data area is the rest, `size - 64` bytes. `head` and `tail` count bytes
+//! The data area is the rest, `size - 4096` bytes. `head` and `tail` count bytes
 //! and never wrap back; a position's offset in the data area is the position
 //! modulo the data area's length. Every position is a multiple of 8.
 //!
@@ -40,9 +42,15 @@
 //! time. [`RingConsumer`] therefore:
 //! - checks the seals with `F_GET_SEALS` and the size against `fstat` before
 //!   mapping, so the mapping can never shrink under it (no `SIGBUS`);
-//! - maps the whole memfd read only and only the 64-byte control block
-//!   read-write (two mappings of one file), so nothing it does can write the
-//!   data area;
+//! - checks with `fstatfs` that the memfd is plain shared memory (tmpfs),
+//!   not hugetlbfs;
+//! - maps the whole memfd read only, and only page 0 (the control block)
+//!   read-write: two mappings of one file. Every data read goes through the
+//!   read-only one, and with 4 KiB pages no writable mapping covers the data
+//!   area. (On a kernel with larger pages the read-write mapping of page 0
+//!   is rounded up over the start of the data area; the consumer still
+//!   never writes there.)
+//! - accepts only an eventfd as the wake fd, and makes it non-blocking;
 //! - keeps its own tail, and never reads the shared `tail` after `open`;
 //! - reads `head` once per drain and checks it: not behind its tail, not
 //!   more than the data area ahead, a multiple of 8;
@@ -84,8 +92,11 @@ pub mod layout {
     pub const FLAGS: usize = 16;
     pub const DROPPED: usize = 20;
     pub const VERSION: usize = 24;
-    /// Where the data area starts; also the control block's length.
-    pub const DATA: usize = 64;
+    /// The control block's length; the rest of page 0 is reserved.
+    pub const CONTROL: usize = 64;
+    /// Where the data area starts: page 1, so the consumer can map page 0
+    /// read-write and keep the data read only.
+    pub const DATA: usize = 4096;
     /// The layout version a producer writes at `VERSION`.
     pub const RING_VERSION: u32 = 1;
     /// A length of `PAD` means the rest of the data area is padding.
@@ -108,7 +119,7 @@ struct Control {
     _reserved: [AtomicU32; 9],
 }
 
-const _: () = assert!(std::mem::size_of::<Control>() == layout::DATA);
+const _: () = assert!(std::mem::size_of::<Control>() == layout::CONTROL);
 const _: () = assert!(std::mem::align_of::<Control>() <= 8);
 
 /// A record's size: the length word and the frame, rounded up to 8.
@@ -150,7 +161,7 @@ impl Map {
 
     /// The control block at the start of the mapping.
     fn control(&self) -> &Control {
-        debug_assert!(self.len >= layout::DATA);
+        debug_assert!(self.len >= layout::CONTROL);
         // SAFETY: the mapping is at least 64 bytes, page aligned (so aligned
         // for `Control`), and lives as long as `self`. `Control` is all
         // atomics, so shared access from this and the other process is
@@ -273,7 +284,15 @@ impl RingProducer {
     /// Writes a snapshot part (or a text delta inside a part sequence). When
     /// there is no room it answers [`WriteOutcome::Full`]: no frame is
     /// written and resync is not set (the producer may have padded to the
-    /// end of the data area, which carries no frame). A part shorter than a
+    /// end of the data area, which carries no frame; it then wakes the
+    /// consumer).
+    ///
+    /// Retrying after `Full`: nothing tells the producer when the consumer
+    /// has drained (the ring has no wake in that direction). It retries the
+    /// same part on its next frame-clock tick, or on a short timer when no
+    /// frame is due; each retry reads the consumer's `tail` afresh, so it
+    /// succeeds as soon as the consumer has made room. The consumer has
+    /// always been woken for what is in the ring, so it will drain. A part shorter than a
     /// header or over [`MAX_FRAME_BYTES`] can never be written, so it is
     /// [`WriteOutcome::Dropped`] as in [`RingProducer::write`].
     pub fn write_part(&mut self, frame: &[u8]) -> WriteOutcome {
@@ -322,6 +341,10 @@ impl RingProducer {
             self.put_u32(self.head, layout::PAD);
             self.head += contiguous;
             self.map.control().head.store(self.head, Ordering::Release);
+            // Wake the consumer for the pad alone: it may have drained
+            // everything else (its eventfd reset), and until it passes the
+            // pad every retry of this record would stay Full.
+            self.signal();
             free -= contiguous;
         }
         if rec > free {
@@ -396,6 +419,8 @@ pub enum RingError {
     BadVersion(u32),
     /// The wake fd is not an eventfd: reading anything else could block.
     NotEventfd,
+    /// The memfd is not plain shared memory (a hugetlb memfd, say).
+    NotShmem,
 }
 
 impl fmt::Display for RingError {
@@ -411,6 +436,7 @@ impl fmt::Display for RingError {
             }
             RingError::BadVersion(v) => write!(f, "PAP ring layout {v} is unknown"),
             RingError::NotEventfd => write!(f, "PAP ring wake fd is not an eventfd"),
+            RingError::NotShmem => write!(f, "PAP ring is not plain shared memory"),
         }
     }
 }
@@ -427,7 +453,7 @@ impl From<io::Error> for RingError {
 pub struct RingConsumer {
     /// The whole memfd, read only: every data read goes through this.
     data: Map,
-    /// The first 64 bytes, read-write: for `head`, `tail` and `flags` only.
+    /// Page 0, read-write: for `head`, `tail` and `flags` only.
     ctl: Map,
     wake: File,
     /// The consumer's own tail. The shared one is read once, at open.
@@ -488,6 +514,9 @@ impl RingConsumer {
             return Err(RingError::Shrinkable);
         }
         let memfd = File::from(memfd);
+        if !is_shmem(memfd.as_fd()) {
+            return Err(RingError::NotShmem);
+        }
         let meta = memfd.metadata()?;
         let actual = meta.len();
         if !meta.file_type().is_file() || !valid_size(actual) {
@@ -662,10 +691,56 @@ impl RingConsumer {
     }
 }
 
-/// What `/proc/self/fd` shows for an eventfd.
+/// Whether `fd` is an eventfd.
+///
+/// With `/proc` mounted this is exact: the link says `anon_inode:[eventfd]`.
+/// Without it (a sandbox), the fallback is that `fd` sits on the same inode
+/// as a fresh eventfd. eventfd, timerfd, signalfd, epoll and the like share
+/// one anonymous inode, so this lets in those other kinds too; what matters
+/// is that every one of them honours `O_NONBLOCK`, which the caller then
+/// sets, so a read never blocks. Pipes, sockets and files (FUSE included)
+/// each have their own inode and are refused.
 fn is_eventfd(fd: BorrowedFd<'_>) -> bool {
-    std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()))
-        .is_ok_and(|p| p.as_os_str() == "anon_inode:[eventfd]")
+    match std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd())) {
+        Ok(p) => p.as_os_str() == "anon_inode:[eventfd]",
+        Err(_) if !std::path::Path::new("/proc/self/fd").is_dir() => shares_eventfd_inode(fd),
+        Err(_) => false,
+    }
+}
+
+fn shares_eventfd_inode(fd: BorrowedFd<'_>) -> bool {
+    // SAFETY: eventfd takes no pointers; the result is checked and owned once.
+    let probe = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+    if probe < 0 {
+        return false;
+    }
+    // SAFETY: `probe` is a fresh descriptor nothing else owns.
+    let probe = File::from(unsafe { OwnedFd::from_raw_fd(probe) });
+    let Ok(theirs) = fd.try_clone_to_owned() else {
+        return false;
+    };
+    let theirs = File::from(theirs);
+    match (probe.metadata(), theirs.metadata()) {
+        (Ok(a), Ok(b)) => {
+            use std::os::unix::fs::MetadataExt;
+            a.dev() == b.dev() && a.ino() == b.ino()
+        }
+        _ => false,
+    }
+}
+
+/// Whether the file lives on tmpfs (plain shared memory), not hugetlbfs.
+fn is_shmem(fd: BorrowedFd<'_>) -> bool {
+    // SAFETY: `statfs` is plain data, so all zeroes is a valid value.
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `st` is a valid, writable `statfs` for the call to fill.
+    if unsafe { libc::fstatfs(fd.as_raw_fd(), &mut st) } != 0 {
+        return false;
+    }
+    // `f_type` and the magic have different types on some architectures.
+    #[allow(clippy::unnecessary_cast)]
+    let same = st.f_type as i64 == libc::TMPFS_MAGIC as i64;
+    same
 }
 
 fn valid_size(size: u64) -> bool {
@@ -674,4 +749,30 @@ fn valid_size(size: u64) -> bool {
 
 fn frame_len_ok(len: usize) -> bool {
     (HEADER_LEN..=MAX_FRAME_BYTES).contains(&len)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn memfd() -> File {
+        let (_p, fd, _wake) = RingProducer::create(MIN_RING_BYTES).unwrap();
+        File::from(fd)
+    }
+
+    /// The fallback for a sandbox without `/proc`.
+    #[test]
+    fn the_inode_fallback_tells_an_eventfd_from_a_file_or_pipe() {
+        let (_p, _fd, wake) = RingProducer::create(MIN_RING_BYTES).unwrap();
+        assert!(shares_eventfd_inode(wake.as_fd()));
+        assert!(!shares_eventfd_inode(memfd().as_fd()));
+        let (r, w) = std::io::pipe().unwrap();
+        assert!(!shares_eventfd_inode(r.as_fd()));
+        assert!(!shares_eventfd_inode(w.as_fd()));
+    }
+
+    #[test]
+    fn a_memfd_is_shmem() {
+        assert!(is_shmem(memfd().as_fd()));
+    }
 }

@@ -229,6 +229,40 @@ fn a_largest_part_fits_an_empty_ring_at_any_offset() {
     }
 }
 
+/// The consumer drained everything (its eventfd is reset), then a part lands
+/// where it needs a pad and the pad leaves too little room: `Full`. The pad
+/// must still wake the consumer, or no drain ever passes it and every retry
+/// stays `Full`.
+#[test]
+fn a_pad_then_full_still_wakes_the_consumer() {
+    assert_eq!((layout::CONTROL, layout::DATA), (64, 4096));
+    let cap = MIN_RING_BYTES - layout::DATA;
+    let part = frame(9, MAX_PART_BYTES);
+    let rec = MAX_FRAME_BYTES + 4;
+    let (mut p, memfd, wake) = RingProducer::create(MIN_RING_BYTES).unwrap();
+    let mut probe = File::from(wake.try_clone().unwrap());
+    let mut c = RingConsumer::open(memfd, wake).unwrap();
+    // Move the head to an offset where pad + part is longer than the area.
+    let at = cap - rec + 64;
+    assert!(at < rec);
+    let filler = frame(1, at - 4 - HEADER_LEN);
+    assert_eq!(p.write(&filler), WriteOutcome::Written);
+    assert_eq!(c.read(), vec![filler]);
+    let mut n = [0u8; 8];
+    assert!(
+        probe.read_exact(&mut n).is_err(),
+        "the drain reset the wake"
+    );
+
+    assert_eq!(p.write_part(&part), WriteOutcome::Full);
+    probe.read_exact(&mut n).expect("the pad woke the consumer");
+    // The woken consumer passes the pad; the retry goes in.
+    assert!(c.read().is_empty());
+    assert_eq!(p.write_part(&part), WriteOutcome::Written);
+    assert_eq!(c.read(), vec![part]);
+    assert!(!c.take_resync());
+}
+
 fn small_node(id: u64) -> pb::Node {
     pb::Node {
         id,
@@ -351,6 +385,39 @@ fn size_lie_is_refused() {
     // A size that is not a power of two is refused whatever is declared.
     let r = RingConsumer::open(raw_memfd(200 * K, SEALED), raw_eventfd());
     assert!(matches!(r, Err(RingError::BadSize(_))), "{r:?}");
+}
+
+#[test]
+fn a_hugetlb_memfd_is_refused() {
+    // SAFETY: the name is a valid NUL-terminated string; the result is
+    // checked before it is owned.
+    let fd = unsafe {
+        libc::memfd_create(
+            c"pap-ring-huge".as_ptr(),
+            libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING | libc::MFD_HUGETLB,
+        )
+    };
+    if fd < 0 {
+        eprintln!(
+            "skipped: no hugetlb memfd here ({})",
+            std::io::Error::last_os_error()
+        );
+        return;
+    }
+    // SAFETY: `fd` is a fresh descriptor nothing else owns.
+    let f = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+    // 2 MiB: an allowed ring size and a whole huge page.
+    if let Err(e) = f.set_len(2 * K as u64 * K as u64) {
+        eprintln!("skipped: can't size a hugetlb memfd here ({e})");
+        return;
+    }
+    // SAFETY: plain fcntl on a descriptor we own.
+    if unsafe { libc::fcntl(f.as_raw_fd(), libc::F_ADD_SEALS, SEALED) } != 0 {
+        eprintln!("skipped: can't seal a hugetlb memfd here");
+        return;
+    }
+    let r = RingConsumer::open(OwnedFd::from(f), raw_eventfd());
+    assert!(matches!(r, Err(RingError::NotShmem)), "{r:?}");
 }
 
 #[test]
@@ -485,7 +552,7 @@ proptest! {
     fn torn_length_is_treated_as_corrupt_and_resyncs(
         frames in prop::collection::vec(1usize..3_000, 1..6),
         len in any::<u32>(),
-        ctl in prop::collection::vec(any::<u8>(), layout::DATA),
+        ctl in prop::collection::vec(any::<u8>(), layout::CONTROL),
         scribble_ctl in any::<bool>(),
     ) {
         let (mut p, mut c, view) = pair(MIN_RING_BYTES);
@@ -537,7 +604,7 @@ proptest! {
                 0 => { let _ = p.write(&frame(a, n)); }
                 1 => {
                     // A u64 anywhere in the control block.
-                    put_u64(&view, (a as usize % (layout::DATA / 8)) * 8, b as u64 | (a << 32));
+                    put_u64(&view, (a as usize % (layout::CONTROL / 8)) * 8, b as u64 | (a << 32));
                 }
                 2 => {
                     // A u32 anywhere in the data area.
