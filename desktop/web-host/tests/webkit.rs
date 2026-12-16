@@ -395,13 +395,8 @@ fn main() {
     // frame goes nowhere else.
     framed.load_uri(inner);
     wait_until("refused frame folder in the view itself", 10, || {
-        refusals(inner) == 2
+        refusals(inner) == 2 && framed.uri().as_deref() == Some("pikko://shell/outer/index.html")
     });
-    assert_eq!(
-        framed.uri().as_deref(),
-        Some("pikko://shell/outer/index.html"),
-        "the view stays on its page"
-    );
     assert!(inner_runs(&framed), "and its frame is still there");
     for uri in ["pikko://shell/testpage/index.html", "http://10.0.2.2/frame"] {
         let before = refusals(uri);

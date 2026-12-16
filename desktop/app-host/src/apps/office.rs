@@ -386,6 +386,11 @@ impl AppBackend for OfficeApp {
         Some(Rc::new(move |key: &str| served.iter().find_map(|d| d(key))))
     }
 
+    /// A tab is its editor's own page in a frame.
+    fn framed_pages(&self) -> &'static [&'static str] {
+        &["docs", "sheets", "slides"]
+    }
+
     fn window_title(&self) -> Option<String> {
         Some("Office".to_owned())
     }

@@ -465,7 +465,11 @@ impl AppWindow {
         }
         let prefix = scheme::app_prefix(&self.page);
         self.page_ready.set(false);
-        let web = env.views.borrow_mut().create_in(prefix.clone());
+        let frames = env.backend.framed_pages().iter();
+        let web = env.views.borrow_mut().create_with_frames(
+            prefix.clone(),
+            frames.map(|page| scheme::app_prefix(page)).collect(),
+        );
         let weak_env = Rc::downgrade(env);
         let weak_win = Rc::downgrade(self);
         bridge_attach_raw(

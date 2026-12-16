@@ -9,6 +9,11 @@
 //! verbs: whatever id a page writes lands in its own space. The host's own
 //! nodes (the merged root and one `Tab` node per tab) use source 0xFFFF,
 //! which no page has.
+//!
+//! A page lists its app verbs on its root. A tab's `Tab` node (key `tab.<n>`)
+//! lists them too, so a verb is chosen from the tab it runs in: with several
+//! workbooks open, the window's own root can't say which one's `sheet.…` is
+//! meant, and offers none of them.
 
 use pap_schema::{MAX_PART_BYTES, MAX_PART_NODES, MAX_STRING_BYTES, StringTable, pb, states};
 use pikko_app_bridge::{
@@ -113,6 +118,13 @@ impl Layout {
             Layout::Tabs { .. } if index < FIRST_APP_VERB => None,
             Layout::Tabs { .. } => Some((index >> VERB_SHIFT) as u16),
         }
+    }
+
+    /// The app verbs of source `source` among a node's `actions` (both in the
+    /// surface's space).
+    pub fn app_verbs(self, source: u16, actions: &[u32]) -> Vec<u32> {
+        let own = |a: &u32| *a >= FIRST_APP_VERB && self.source_of_action(*a) == Some(source);
+        actions.iter().copied().filter(own).collect()
     }
 
     /// Where an invoke goes: its source, the node in the page's own ids, and
@@ -350,7 +362,11 @@ pub(crate) fn action_pb(
             .collect(),
         risk: risk(a.risk) as i32,
         undo: undo(a.undo) as i32,
-        shortcut: a.shortcut.clone(),
+        // A key goes to the tab that shows, whichever tab the verb is of.
+        shortcut: a
+            .shortcut
+            .clone()
+            .filter(|_| !layout.merged() || source == 0),
     })
 }
 
@@ -1708,7 +1724,7 @@ mod tests {
             .iter()
             .map(|(i, id)| {
                 json!({"index": i, "id": id, "label": id, "params": [],
-                       "risk": "change", "undo": "app"})
+                       "risk": "change", "undo": "app", "shortcut": "Ctrl+I"})
             })
             .collect();
         json!({"kind": "snapshot", "seq": 1, "root": 1, "more": false, "nodes": [
@@ -1740,6 +1756,8 @@ mod tests {
         // verbs (those are the page root's).
         assert_eq!(offers(&m, "tab.0"), [(1 << 24) | 100]);
         assert_eq!(offers(&m, "tab.1"), [(2 << 24) | 100]);
+        // Nor a shortcut: a key would go to the tab that shows.
+        assert_eq!(m.action(offers(&m, "tab.1")[0]).unwrap().shortcut, None);
         // The window as a whole offers none: it can't say which tab's.
         assert!(m.root().unwrap().actions.is_empty());
 

@@ -42,7 +42,7 @@ use pap_schema::{
     Body, Frame, HEADER_LEN, Header, MAX_PART_BYTES, MAX_STRING_BYTES, SCHEMA_VERSION, StringTable,
     decode_frame, encode_frame, pb,
 };
-use pap_tree::{Action, Mirror, Node, Role};
+use pap_tree::{Action, Mirror, Node, Role, States};
 use pikko_app_bridge::{
     AppError, MAX_PAP_DOCUMENTS, MAX_PAP_REQUEST_ID, MAX_PAP_RESULT_MESSAGE_BYTES, PapDiffFrame,
     PapPageFrame, PapPageInvoke, PapPageResult, PapParam, PapSnapshotFrame, pap_invoke_event,
@@ -701,6 +701,12 @@ impl Inner {
                         .find(|n| n.id == r)
                         .map(|n| n.name.clone())
                         .unwrap_or_default();
+                    tab.states = States::ENABLED;
+                    tab.actions = nodes
+                        .iter()
+                        .find(|n| n.id == r)
+                        .map(|n| layout.app_verbs(s, &n.actions))
+                        .unwrap_or_default();
                     tab.children = vec![r];
                     children.push(tab.id);
                     nodes.push(tab);
@@ -795,7 +801,8 @@ impl Inner {
             }
         }
         secrecy.clear();
-        // The source's root, whose name its Tab node shows (Office).
+        // The source's root, whose name and app verbs its Tab node shows
+        // (Office).
         let tab = match layout {
             Layout::Tabs { .. } if source > 0 => self
                 .sources
@@ -805,7 +812,10 @@ impl Inner {
             _ => None,
         };
         for (mut parts, focus) in converted {
-            let mut renamed = None;
+            let mut tab_change = pb::Node {
+                id: layout.tab_node(source),
+                ..pb::Node::default()
+            };
             for u in &mut parts.upserts {
                 let before = secrecy
                     .get(&u.id)
@@ -820,16 +830,17 @@ impl Inner {
                         u.text = Some(pb::TextInfo::default());
                     }
                 }
-                if Some(u.id) == tab && u.name_ref.is_some() {
-                    renamed = u.name_ref;
+                if Some(u.id) == tab {
+                    tab_change.name_ref = u.name_ref.or(tab_change.name_ref);
+                    if let Some(a) = &u.actions {
+                        tab_change.actions = Some(pb::U32List {
+                            values: layout.app_verbs(source, &a.values),
+                        });
+                    }
                 }
             }
-            if let Some(name_ref) = renamed {
-                parts.upserts.push(pb::Node {
-                    id: layout.tab_node(source),
-                    name_ref: Some(name_ref),
-                    ..pb::Node::default()
-                });
+            if tab_change.name_ref.is_some() || tab_change.actions.is_some() {
+                parts.upserts.push(tab_change);
             }
             let focus = match focus {
                 Some(0) => {

@@ -21,8 +21,12 @@
 // as a label. Inside data-pap-no-title, title attributes (hover text) are
 // never read; a data-pap-no-value field's value and caret are never read.
 //
+// The root also offers the page's app verbs (verbs.ts): the node a verb is
+// chosen from. A see-only root offers none.
+//
 // Bounds are layout points (CSS px), relative to the surface's top-left
 // corner, whatever the screen's scale: the host's own rects are points too.
+// A page in a frame (an Office tab) adds where its frame is in the window.
 import {
   LEAF,
   NAME_FROM_CONTENT,
@@ -35,6 +39,7 @@ import {
   type RoleInfo,
 } from "./roles";
 import { cpToUtf16, editableText, isBlock, utf16ToCp } from "./text";
+import { verbDescriptors } from "./verbs";
 import {
   STANDARD_VERBS as V,
   STATE,
@@ -179,6 +184,7 @@ class Walk {
   private readonly active: Element | null;
   private readonly sel: Selection | null;
   private readonly pending: [FullNode, RelationKind, Element[]][] = [];
+  private readonly origin = frameOrigin();
 
   constructor(
     private b: TreeBuilder,
@@ -242,6 +248,7 @@ class Walk {
     }
 
     const node = this.node(el, info, ownText, rect, clip, sb === "scroll", inert, isRoot);
+    if (isRoot && !(node.states & STATE.SEE_ONLY)) node.actions.push(...verbDescriptors().map((d) => d.index));
     out.push(node.id);
     if (LEAF.has(node.role) || isSecure(el) || depth >= this.limits.maxDepth) return;
 
@@ -298,7 +305,7 @@ class Walk {
       name,
       description: descriptionOf(el, name),
       states: statesOf(el, focused, secure, inert, meets(rect, clip)),
-      bounds: toRect(rect),
+      bounds: toRect(rect, this.origin),
       children: [],
       actions: actionsOf(el, role, secure, scrollable),
       relations: [],
@@ -693,9 +700,19 @@ function actionsOf(el: Element, role: PapRole, secure: boolean, scrollable: bool
 const I32 = 2 ** 31 - 1;
 const i32 = (n: number) => Math.max(-I32, Math.min(I32, Math.round(n)));
 
-/** Layout points (CSS px), relative to the viewport (the surface). */
-function toRect(r: DOMRect): PapRect {
-  return { x: i32(r.left), y: i32(r.top), w: Math.max(0, i32(r.width)), h: Math.max(0, i32(r.height)) };
+/** Where this page's viewport is in the surface: 0,0 unless the page is in a
+ * frame, whose content box it then fills. */
+function frameOrigin(): { x: number; y: number } {
+  const frame = window.frameElement;
+  if (!frame) return { x: 0, y: 0 };
+  const r = frame.getBoundingClientRect();
+  return { x: r.left + frame.clientLeft, y: r.top + frame.clientTop };
+}
+
+/** Layout points (CSS px), relative to the surface, whose `origin` the
+ * viewport is at. */
+function toRect(r: DOMRect, origin: { x: number; y: number }): PapRect {
+  return { x: i32(r.left + origin.x), y: i32(r.top + origin.y), w: Math.max(0, i32(r.width)), h: Math.max(0, i32(r.height)) };
 }
 
 function meets(r: DOMRect | Box, clip: Box): boolean {

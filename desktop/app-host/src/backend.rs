@@ -128,6 +128,12 @@ pub trait AppBackend {
         None
     }
 
+    /// The folders (`pikko://app/<folder>/`) of other apps' pages this app's
+    /// page shows in frames (Office's editors); none for every other app.
+    fn framed_pages(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// The window's title when it opens; `None` for the app's usual name.
     fn window_title(&self) -> Option<String> {
         None
