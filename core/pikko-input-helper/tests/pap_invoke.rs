@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use pap::desktop::{Desktop, SourceRef, View};
-use pap::interim::{NativeSource, SharedSources, SurfaceName, Taken};
+use pap::interim::{NativeSource, RING_PID, Refusal, SharedSources, SurfaceName, Taken};
 use pap::invoke::{
     InvokeEnv, RequestIds, SETTINGS_WORDS, TIMED_OUT, files, input_refusal, invoke,
     source_window_focused,
@@ -29,6 +29,7 @@ use pap::serve::serve;
 use pap_schema::{Body, Frame, StringTable, decode_frame, encode_frame, encode_parts, pb};
 use pap_tree::{Action, Mirror, Node, RectI, Risk, Role, Shape, States, UndoKind, diff};
 use pikko::atspi::{AtspiTree, FixtureAtspi};
+use pikko::config::RingLimits;
 use pikko::windows::CompWindow;
 use pikko_agent::computer::bench::Fallback;
 use pikko_agent::computer::pap::CHANGED;
@@ -732,6 +733,93 @@ async fn an_answered_invoke_is_done_refused_or_failed() {
         );
         assert_eq!(out.unwrap(), want);
     }
+    env.no_input();
+}
+
+/// The mail window from its ring (Task 22), read once.
+fn ring_world() -> World {
+    let mut w = world();
+    let (tx, rx) = mpsc::channel(8);
+    let window = u64::from(mail_window().id);
+    let mut s = NativeSource::from_ring(window, APP.into(), 1 | 2 | 4, tx);
+    let mut p = Provider::new();
+    let (nodes, actions) = mail_nodes();
+    for f in p.snapshot(nodes, actions) {
+        assert!(matches!(s.take(&f), Taken::Applied(_)));
+    }
+    let serial = s.serial;
+    let native = SharedSources::default();
+    native
+        .lock()
+        .unwrap()
+        .add_ring(1, s, &RingLimits::default())
+        .unwrap();
+    let mut d = Desktop::new();
+    w.seen = read(&mut d, &[mail_window()], Some(&native));
+    (w.desktop, w.native, w.rx, w.provider) = (Mutex::new(d), native, rx, p);
+    w.src = SourceRef {
+        pid: RING_PID,
+        tag: 1,
+        serial,
+    };
+    w
+}
+
+#[tokio::test]
+async fn what_the_compositor_refuses_is_never_done_another_way() {
+    let mut w = ring_world();
+    let env = Env::default();
+    let ids = RequestIds::new();
+    let new_note = keyed(&w.seen, "notes.new");
+    for (why, want) in [
+        (Refusal::Gone, PapInvokeOutcome::Gone),
+        (
+            Refusal::NoAct,
+            PapInvokeOutcome::Refused("I'm not allowed to do things in that app.".into()),
+        ),
+        (
+            Refusal::Locked,
+            PapInvokeOutcome::Refused("The screen is locked, so I didn't do it.".into()),
+        ),
+    ] {
+        let i = inv(&w.seen, Some(new_note), "press");
+        let (out, ()) = tokio::join!(invoke(&w.desktop, &w.native, &ids, &env, i), async {
+            let i = w.rx.recv().await.expect("an invoke");
+            let mut sources = w.native.lock().unwrap();
+            let s = sources.get_mut(RING_PID, 1).expect("the source");
+            s.refuse(i.request_id, why);
+        });
+        assert_eq!(out.unwrap(), want);
+    }
+    let i = inv(&w.seen, Some(new_note), "press");
+    let (out, ()) = tokio::join!(invoke(&w.desktop, &w.native, &ids, &env, i), async {
+        let i = w.rx.recv().await.expect("an invoke");
+        let mut sources = w.native.lock().unwrap();
+        let s = sources.get_mut(RING_PID, 1).expect("the source");
+        s.refuse(i.request_id, Refusal::RateLimited);
+    });
+    assert!(matches!(out.unwrap(), PapInvokeOutcome::Refused(_)));
+    assert!(sent(&mut w.rx).is_empty(), "never sent again");
+    env.no_input();
+}
+
+/// A scene that goes while its app is being asked.
+#[tokio::test]
+async fn a_scene_removed_during_an_invoke_is_never_replaced_by_input() {
+    let mut w = ring_world();
+    let env = Env::default();
+    let ids = RequestIds::new();
+    let new_note = keyed(&w.seen, "notes.new");
+    let i = judged(inv(&w.seen, Some(new_note), "press"), Risk::Change);
+    let (out, ()) = tokio::join!(invoke(&w.desktop, &w.native, &ids, &env, i), async {
+        w.rx.recv().await.expect("an invoke");
+        w.native.lock().unwrap().remove_rings();
+    });
+    let out = out.unwrap();
+    assert!(
+        !matches!(out, PapInvokeOutcome::FellBack(_)),
+        "it may have run: {out:?}"
+    );
     env.no_input();
 }
 

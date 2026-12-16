@@ -1,6 +1,8 @@
 //! pikko-input-helper: the only Pikko process that sees the screen and sends
 //! mouse and keyboard input. agentd starts it as its own child and talks to
-//! it over a socket pair passed as fd 3; it exits when agentd closes it.
+//! it over a socket pair passed as fd 3; it exits when agentd closes it. On
+//! Linux a second pair, fd 4 (`--pap-fd 4`), takes the frames of the app trees
+//! agentd asks for.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 mod logic;
@@ -94,7 +96,7 @@ fn serve(stream: std::os::unix::net::UnixStream) -> std::process::ExitCode {
                 std::process::exit(1);
             }
         };
-        runtime.block_on(server::run(stream, &helper));
+        runtime.block_on(server::run(stream, None, &helper));
         // agentd closed its end or went away: nothing more to do.
         std::process::exit(0);
     });
@@ -124,18 +126,22 @@ To check the desktop session, run: pikko-input-helper --selftest";
 
     struct Args {
         mode: Mode,
+        /// Where the frames of app trees go (`--pap-fd`).
+        pap_fd: Option<i32>,
         #[cfg(feature = "test-hooks")]
         fake_guard: Option<std::path::PathBuf>,
     }
 
     fn parse(args: &[String]) -> Option<Args> {
         let mut mode = None;
+        let mut pap_fd = None;
         #[cfg(feature = "test-hooks")]
         let mut fake_guard = None;
         let mut it = args.iter().map(String::as_str);
         while let Some(a) = it.next() {
             match a {
                 "--fd" if mode.is_none() => mode = Some(Mode::Serve(it.next()?.parse().ok()?)),
+                "--pap-fd" if pap_fd.is_none() => pap_fd = Some(it.next()?.parse().ok()?),
                 "--selftest" if mode.is_none() => mode = Some(Mode::Selftest),
                 "--help" | "-h" if mode.is_none() => mode = Some(Mode::Help),
                 #[cfg(feature = "test-hooks")]
@@ -145,6 +151,7 @@ To check the desktop session, run: pikko-input-helper --selftest";
         }
         Some(Args {
             mode: mode?,
+            pap_fd,
             #[cfg(feature = "test-hooks")]
             fake_guard,
         })
@@ -196,7 +203,18 @@ To check the desktop session, run: pikko-input-helper --selftest";
                     eprintln!("{USAGE}");
                     return ExitCode::from(2);
                 };
-                serve(stream, config, &args)
+                let pap = match args.pap_fd {
+                    None => None,
+                    // Taking the line's own fd twice would close it twice.
+                    Some(n) => match (n != fd).then(|| crate::server::take_socket(n)).flatten() {
+                        Some(s) => Some(s),
+                        None => {
+                            eprintln!("{USAGE}");
+                            return ExitCode::from(2);
+                        }
+                    },
+                };
+                serve(stream, pap, config, &args)
             }
         }
     }
@@ -225,7 +243,12 @@ To check the desktop session, run: pikko-input-helper --selftest";
         }
     }
 
-    fn serve(stream: std::os::unix::net::UnixStream, config: PikkoConfig, args: &Args) -> ExitCode {
+    fn serve(
+        stream: std::os::unix::net::UnixStream,
+        pap: Option<std::os::unix::net::UnixStream>,
+        config: PikkoConfig,
+        args: &Args,
+    ) -> ExitCode {
         let helper = helper(config, args);
         let runtime = match tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -242,7 +265,7 @@ To check the desktop session, run: pikko-input-helper --selftest";
             // Stage 2's PAP socket, only while `PIKKO_PAP_INTERIM=1`; it goes
             // (socket file and all) when the helper does.
             let _interim = helper.start_interim();
-            crate::server::run(stream, &helper).await;
+            crate::server::run(stream, pap, &helper).await;
         });
         ExitCode::SUCCESS
     }

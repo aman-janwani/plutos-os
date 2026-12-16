@@ -341,24 +341,10 @@ struct PapView {
 }
 
 impl TextLoop {
-    /// Applies one answer of the helper's. Each answer carries its own
-    /// strings (F5). False when a frame is bad or out of step, or the
-    /// answer leaves a snapshot unfinished: then read a snapshot.
+    /// Applies one answer of the helper's (`PapUpdate::apply_to`). False:
+    /// then read a snapshot.
     fn apply(&mut self, u: &PapUpdate) -> bool {
-        if u.frames.is_empty() {
-            return false;
-        }
-        self.mirror.clear_strings();
-        let mut complete = false;
-        for f in &u.frames {
-            let Ok(frame) = pap_schema::decode_frame(f, pap_schema::MAX_PART_BYTES) else {
-                return false;
-            };
-            match self.mirror.apply(&frame) {
-                Ok(a) => complete = a.complete,
-                Err(_) => return false,
-            }
-        }
+        let complete = u.apply_to(&mut self.mirror);
         self.have_tree |= complete;
         complete
     }
@@ -474,6 +460,11 @@ impl Session {
             }
             self.since = None;
         }
+    }
+
+    /// Whether the helper was asked for the apps' trees (the text loop ran).
+    pub fn read_trees(&self) -> bool {
+        self.text.config_sent
     }
 
     pub fn is_over(&self) -> bool {
@@ -1787,12 +1778,7 @@ fn click_fallback(v: &PapView, action: &ComputerAction) -> Option<Fallback> {
 /// A look's answer (one snapshot, kept nowhere) as a tree of its own.
 pub(crate) fn look_mirror(u: &PapUpdate) -> Option<Mirror> {
     let mut m = Mirror::new();
-    let mut complete = false;
-    for f in &u.frames {
-        let frame = pap_schema::decode_frame(f, pap_schema::MAX_PART_BYTES).ok()?;
-        complete = m.apply(&frame).ok()?.complete;
-    }
-    complete.then_some(m)
+    u.apply_to(&mut m).then_some(m)
 }
 
 /// One line for the bench log. Nothing in it is screen text.

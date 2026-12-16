@@ -2,7 +2,8 @@
 //!
 //! Each answer is self-contained (F5): its string table starts empty, and
 //! its frames' `new_strings` carry every string it uses, so a second reader
-//! (`pikko pap dump`) never disturbs a session's reads.
+//! (`pikko pap dump`) never disturbs a session's reads. On fd 4 (Task 22)
+//! the answers of one stream share a table instead ([`serve_into`]).
 //!
 //! - `since` names a tree the helper still keeps (`Desktop::kept`): one
 //!   diff from it, if it fits one frame.
@@ -33,6 +34,18 @@ pub fn serve<R: AtspiRead>(
     tree: Option<&mut AtspiTree<R>>,
     view: &View,
     req: &PapRead,
+) -> Result<PapUpdate, HelperError> {
+    serve_into(desktop, tree, view, req, &mut StringTable::default())
+}
+
+/// As [`serve`], the frames of a read that keeps going on from `strings`,
+/// its stream's table: a diff extends it, a snapshot starts it again.
+pub fn serve_into<R: AtspiRead>(
+    desktop: &mut Desktop,
+    tree: Option<&mut AtspiTree<R>>,
+    view: &View,
+    req: &PapRead,
+    strings: &mut StringTable,
 ) -> Result<PapUpdate, HelperError> {
     crate::pikko::atspi::take_wrapped_passwords();
     let built = if req.keep {
@@ -71,11 +84,14 @@ pub fn serve<R: AtspiRead>(
         return Err(HelperError::Failed(CANT_READ.into()));
     }
     let frames = if req.keep {
-        frames(desktop, req.since, built.mirror)
+        frames(desktop, req.since, built.mirror, strings)
     } else {
         look_frames(built.mirror)
     };
-    Ok(PapUpdate { frames })
+    Ok(PapUpdate {
+        frames,
+        lasting: false,
+    })
 }
 
 /// `m` as a snapshot in parts for a reader that keeps nothing (a pure look,
@@ -87,12 +103,17 @@ pub fn look_frames(m: Mirror) -> Vec<Vec<u8>> {
     encode_parts(1, &parts)
 }
 
-/// `m` as frames for a reader at `since` (see the module docs); `m` is kept.
-pub fn frames(desktop: &mut Desktop, since: Option<u64>, m: Mirror) -> Vec<Vec<u8>> {
-    let mut strings = StringTable::default();
+/// `m` as frames for a reader at `since` (see the module docs) whose strings
+/// are `strings`; `m` is kept.
+pub fn frames(
+    desktop: &mut Desktop,
+    since: Option<u64>,
+    m: Mirror,
+    strings: &mut StringTable,
+) -> Vec<Vec<u8>> {
     if let Some(base) = since {
         let d = desktop.kept(base).and_then(|old| {
-            let d = diff(old, &m, &mut strings);
+            let d = diff(old, &m, strings);
             fits_in_one_frame(old, &m, &d).then_some(d)
         });
         if let Some(d) = d {
@@ -102,7 +123,7 @@ pub fn frames(desktop: &mut Desktop, since: Option<u64>, m: Mirror) -> Vec<Vec<u
             return vec![frame];
         }
     }
-    let parts = m.to_snapshot(&mut strings);
+    let parts = m.to_snapshot(strings);
     let first = desktop.take_seqs(parts.len());
     let frames = encode_parts(first, &parts);
     let last = first.wrapping_add(parts.len().saturating_sub(1) as u64);

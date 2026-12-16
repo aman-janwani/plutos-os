@@ -95,7 +95,9 @@ fn limits() -> RingLimits {
 
 /// A stream whose first snapshot (seq 1, `names`) is in and on screen.
 fn started(names: &[&str], now: Instant) -> (SceneStream, NativeSource, Provider) {
-    let (mut s, _rx) = source();
+    let (mut s, rx) = source();
+    // Its invokes still have somewhere to go.
+    std::mem::forget(rx);
     let mut p = Provider::new(names);
     let mut st = SceneStream::new(limits(), now);
     for f in p.snapshot() {
@@ -273,7 +275,7 @@ fn the_ring_resync_flag_waits_for_the_apps_own_snapshot_first() {
     assert!(!st.ask(now + Duration::from_secs(60)));
     // It doesn't: then it is asked.
     st.resync(now);
-    assert_eq!(st.wake_at(), Some(now + l.own_snapshot_within));
+    assert_eq!(st.wake_at(now), Some(now + l.own_snapshot_within));
     assert!(st.ask(now + l.own_snapshot_within));
 }
 
@@ -321,9 +323,11 @@ fn a_snapshot_that_stops_half_way_is_asked_for_again() {
     let first = p.snapshot().remove(0);
     st.frame(&mut s, first, now);
     let late = now + l.stale_after;
+    assert_eq!(st.wake_at(now), Some(late), "looked at again by itself");
+    assert_eq!(names(&s), ["Save"], "the old tree meanwhile");
     st.tick(&mut s, late);
     assert!(st.ask(late));
-    assert_eq!(names(&s), ["Save"]);
+    assert!(s.mirror.is_empty(), "out of step for that long: it goes");
 }
 
 #[test]

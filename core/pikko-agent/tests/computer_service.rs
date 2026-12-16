@@ -2345,12 +2345,11 @@ mod fd4 {
         assert_eq!(names(&m), ["Save", "b"]);
     }
 
+    type Step = (Vec<Vec<u8>>, u64, u32);
+
     /// A helper that says what the test scripted: for each read, the frames
     /// written on fd 4 and the fd 3 answer's (first seq, count).
-    struct Script(
-        Mutex<VecDeque<(Vec<Vec<u8>>, u64, u32)>>,
-        Arc<Mutex<Vec<String>>>,
-    );
+    struct Script(Mutex<VecDeque<Step>>, Arc<Mutex<Vec<String>>>);
 
     impl Launch for Script {
         fn launch(&self) -> std::io::Result<(StdStream, Option<std::process::Child>)> {
@@ -2394,7 +2393,7 @@ mod fd4 {
         encode_parts(seq, &tree(names).to_snapshot(&mut StringTable::default())).remove(0)
     }
 
-    fn scripted(steps: Vec<(Vec<Vec<u8>>, u64, u32)>) -> (RemoteHelper, Arc<Mutex<Vec<String>>>) {
+    fn scripted(steps: Vec<Step>) -> (RemoteHelper, Arc<Mutex<Vec<String>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let r = RemoteHelper::new(Box::new(Script(Mutex::new(steps.into()), seen.clone())))
             .with_frames_within(Duration::from_millis(200));
@@ -2526,7 +2525,8 @@ mod fd4 {
         let script = r#"printf '%s' "$*" >&3; if { printf four >&4; } 2>/dev/null; then :; else printf ' no four' >&3; fi"#;
         let base = ChildLauncher::new("/bin/sh").with_args(["-c", script, "sh", "--fd", "3"]);
         let read = |mut s: StdStream| {
-            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            // The Mac refuses a timeout once the other side has gone.
+            let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
             let mut out = String::new();
             s.read_to_string(&mut out).unwrap();
             out

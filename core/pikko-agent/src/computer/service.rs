@@ -605,8 +605,12 @@ impl ComputerService {
             if allow_shared {
                 let _ = helper.allow_shared(false).await;
             }
-            // The bar goes away on every path.
+            // The bar goes away on every path, and the apps' trees aren't
+            // watched with no session to read them.
             let _ = helper.bar(BarState::Hidden).await;
+            if session.read_trees() {
+                let _ = helper.pap_end().await;
+            }
         }
         let mut view = view_of(&session, &estimate);
         if let Some(note) = final_note {
@@ -849,10 +853,19 @@ impl ComputerService {
         if !session {
             let _ = helper.bar(BarState::Hidden).await;
         }
+        self.trees_done(&*helper).await;
         drop(helper);
         self.slot.lock().unwrap_or_else(|e| e.into_inner()).uses += 1;
         self.schedule_idle_close();
         result
+    }
+
+    /// A read outside a session is over: the helper stops watching the
+    /// apps' trees, unless a session needs them now.
+    async fn trees_done(&self, helper: &dyn InputHelper) {
+        if !self.session_active() {
+            let _ = helper.pap_end().await;
+        }
     }
 
     async fn dump_with(
@@ -994,6 +1007,7 @@ impl AppUndo for ComputerService {
             &self.session_pap(),
         )
         .await;
+        self.trees_done(&*helper).await;
         drop(helper);
         self.slot.lock().unwrap_or_else(|e| e.into_inner()).uses += 1;
         self.schedule_idle_close();
@@ -1331,6 +1345,18 @@ impl InputHelper for Tee {
     async fn pap_read(&self, req: PapRead) -> Result<PapUpdate, HelperError> {
         let _call = self.call();
         self.note(self.inner.pap_read(req).await)
+    }
+    async fn pap_read_lasting(
+        &self,
+        req: PapRead,
+        strings: pap_schema::StringTable,
+    ) -> Result<(PapUpdate, pap_schema::StringTable), HelperError> {
+        let _call = self.call();
+        self.note(self.inner.pap_read_lasting(req, strings).await)
+    }
+    async fn pap_end(&self) -> Result<(), HelperError> {
+        let _call = self.call();
+        self.note(self.inner.pap_end().await)
     }
     async fn pap_config(&self, c: PapConfig) -> Result<(), HelperError> {
         let _call = self.call();

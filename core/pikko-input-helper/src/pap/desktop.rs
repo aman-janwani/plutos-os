@@ -17,9 +17,12 @@
 //!   is read.
 //!
 //! Sources (Task 16). Each window is read from one source: its app's own
-//! tree (a native source, matched by pid and app id, `interim`), else the
+//! tree (a native source: from its ring, matched by the compositor's window
+//! id, or from the interim socket, matched by pid and app id), else the
 //! AT-SPI bridge, else it is hidden whole. A never-show window is hidden
-//! whole whatever its source. The shell's surfaces sit under the root
+//! whole whatever its source, and so is a window whose ring the compositor
+//! says is a never-show app's, whatever app id the window gives itself. The
+//! shell's surfaces sit under the root
 //! itself, after the protected panes, with key `shell.<surface>`, their own
 //! screen bounds and no actions (F15); only a read of the whole desktop has
 //! them. A native tree is the helper's to trust in nothing:
@@ -33,7 +36,8 @@
 //!   no bounds);
 //! - `HIDDEN` is cleared; a secure node (or a password field) has no value
 //!   and nothing under it, a field around one has no value, and with `see
-//!   text` off for its app no node has one;
+//!   text` off for its app no node has one (a scene without that right
+//!   has none from the bridge either);
 //! - each source's standard verbs (1-9) stay 1-9; its app verbs get fresh
 //!   desktop indices from 100 (`VerbAlloc`), and [`Desktop::action_source`]
 //!   and [`Desktop::node_source`] turn them back into the source's own (F16);
@@ -56,10 +60,13 @@ use super::bridge::{
 };
 use super::ids::{FIRST_APP_VERB, IdAlloc, KEEP_READS, SourceKey, VerbAlloc};
 pub use super::interim::SourceRef;
-use super::interim::{NativeSource, SharedSources, Sources, shell_sources, window_sources};
+use super::interim::{
+    NativeSource, SEE_TEXT, SharedSources, Sources, shell_sources, window_sources,
+};
 use crate::pikko::atspi::{AtspiRead, AtspiTree};
 use crate::pikko::read_plan::private;
 use crate::pikko::windows::CompWindow;
+use crate::walk::hidden_whole_app;
 use pap_tree::Action;
 
 /// How many sent trees are kept for diffs (the ids of the same reads are
@@ -162,6 +169,45 @@ struct Claims {
     windows: HashMap<u32, Claim>,
     /// Shell surfaces, by key (`shell.<surface>`).
     shell: Vec<(String, Claim)>,
+    scenes: Scenes,
+}
+
+/// Windows with a scene (with a tree or not): the app the compositor says
+/// they are, and whether its text may be read.
+#[derive(Default)]
+struct Scenes(HashMap<u32, (String, bool)>);
+
+impl Scenes {
+    fn of(sources: &Sources) -> Scenes {
+        let mut out = Scenes::default();
+        for s in sources.rings() {
+            let (Some(id), Some(rights)) = (s.window_id, s.rights) else {
+                continue;
+            };
+            let Ok(id) = u32::try_from(id) else { continue };
+            let text = rights & SEE_TEXT != 0;
+            out.0
+                .entry(id)
+                .and_modify(|(_, t)| *t &= text)
+                .or_insert_with(|| (s.app_id.clone(), text));
+        }
+        out
+    }
+
+    fn app(&self, window: u32) -> Option<&str> {
+        self.0.get(&window).map(|(app, _)| app.as_str())
+    }
+
+    /// Whether the window's text may be sent, at the end of a read that
+    /// began with these: the student may have said no meanwhile, and a
+    /// scene that went may have gone because of it.
+    fn see_text(&self, window: u32, now: &Scenes) -> bool {
+        let text = |s: &Scenes| s.0.get(&window).map(|(_, text)| *text);
+        match (text(self), text(now)) {
+            (Some(then), now) => then && now == Some(true),
+            (None, now) => now.unwrap_or(true),
+        }
+    }
 }
 
 impl Default for Desktop {
@@ -308,6 +354,7 @@ impl Desktop {
                 .collect();
             shell.sort_by(|a, b| a.0.cmp(&b.0));
             out.shell = shell;
+            out.scenes = Scenes::of(&sources);
         }
         let live = &self.live;
         self.ids.forget_native(|s| live.contains_key(&s));
@@ -400,7 +447,17 @@ impl Desktop {
                     ..Node::new(id, Role::Pane)
                 });
             }
-            let on_screen = front_to_back(view.windows);
+            let mut on_screen = front_to_back(view.windows);
+            for w in &mut on_screen {
+                // A window of a never-show app counts as that app's,
+                // whatever it calls itself: hidden whole, and not read.
+                if let Some(app) = claims.scenes.app(w.id)
+                    && hidden_whole_app(app, view.never_show)
+                {
+                    w.app_id = app.into();
+                }
+            }
+            let on_screen = on_screen;
             let chosen = choose(&on_screen, scope);
             // A never-show window is hidden whole whatever its source.
             let native: HashMap<u32, Claim> = claims
@@ -432,6 +489,8 @@ impl Desktop {
             // The sources are held from here to the end of the read only:
             // copying their trees is quick, the bridge's read was not.
             let sources = view.native.map(lock);
+            let scenes = sources.as_deref().map(Scenes::of).unwrap_or_default();
+            let text_of = |w: &CompWindow| claims.scenes.see_text(w.id, &scenes);
             let source = |c: &Claim| {
                 sources
                     .as_deref()
@@ -478,7 +537,7 @@ impl Desktop {
                         ids: &mut self.ids,
                         verbs: &mut self.verbs,
                         cx: &mut cx,
-                        see_text: !self.no_text.contains(&w.app_id),
+                        see_text: !self.no_text.contains(&w.app_id) && text_of(w),
                     };
                     match source(c).and_then(|s| nat.read(s, place, shape)) {
                         Some(read) => {
@@ -509,7 +568,7 @@ impl Desktop {
                             w,
                             shape,
                             keys.window_key(&w.app_id),
-                            !self.no_text.contains(&w.app_id),
+                            !self.no_text.contains(&w.app_id) && text_of(w),
                         ),
                         BridgeRead::HiddenWhole { reason } => {
                             if reason == Hidden::Unread {

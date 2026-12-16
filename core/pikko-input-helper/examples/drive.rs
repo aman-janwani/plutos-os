@@ -22,7 +22,7 @@
 //! `pap-dump` sends one `PapRead` (a snapshot; SCOPE is `focused`, `all`,
 //! the default, or `app:<app id>`) and prints each frame of the answer as
 //! one line of `pap_schema::frame_to_json`, its string refs resolved
-//! through the answer's own string table. With WAIT_MS the helper is
+//! through the snapshot's own strings. With WAIT_MS the helper is
 //! started first (a `PapConfig`) and the read waits that long (so apps can
 //! reach the helper's PAP socket meanwhile, `t_pap_interim.sh`).
 //!
@@ -128,7 +128,12 @@ async fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
-    let remote = RemoteHelper::new(Box::new(ChildLauncher::new(program).with_args(helper_args)));
+    let remote = RemoteHelper::new(Box::new(
+        // As agentd: the frames on fd 4, on Linux.
+        ChildLauncher::new(program)
+            .with_args(helper_args)
+            .with_pap_fd(cfg!(target_os = "linux")),
+    ));
     if let Some(scope) = dump {
         if let Some(ms) = wait {
             if let Err(e) = remote.pap_config(Default::default()).await {
@@ -249,7 +254,7 @@ async fn read_tree(
         "value": {
             "seq": m.seq(),
             "frames": update.frames.len(),
-            "lasting": false,
+            "lasting": update.lasting,
             "windows": windows,
         },
     }))
@@ -419,9 +424,12 @@ fn mirror_of(update: &PapUpdate) -> Result<pap_tree::Mirror, String> {
     Ok(m)
 }
 
-/// One answer's frames, onto `m`.
+/// One answer's frames, onto `m` (as `PapUpdate::apply_to`, saying what is
+/// wrong).
 fn apply(m: &mut pap_tree::Mirror, update: &PapUpdate) -> Result<(), String> {
-    m.clear_strings();
+    if !update.lasting {
+        m.clear_strings();
+    }
     for bytes in &update.frames {
         let f = pap_schema::decode_frame(bytes, usize::MAX)
             .map_err(|e| format!("The helper sent a frame I can't read: {e}"))?;
@@ -442,8 +450,8 @@ fn scope(arg: Option<&str>) -> Option<PapScope> {
     }
 }
 
-/// Each frame as one JSON line. The answer is self-contained: its table
-/// starts empty and each frame's new strings are added as it is read.
+/// Each frame as one JSON line. The answer is a whole snapshot: its table
+/// starts empty (on fd 4 too) and each frame's new strings are added as it is read.
 fn print_frames(update: &PapUpdate) -> std::process::ExitCode {
     use pap_schema::{Body, StringTable, decode_frame, frame_to_json};
     let mut strings = StringTable::default();

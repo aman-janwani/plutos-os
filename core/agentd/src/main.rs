@@ -203,7 +203,10 @@ fn with_computer(service: Service, args: &Args, config_file: &Path) -> std::io::
         service.events.clone(),
         vision,
         Arc::new(RemoteHelperFactory::new(
-            ChildLauncher::beside_this_program()?.with_pap(&PapSettings::load(config_file)),
+            ChildLauncher::beside_this_program()?
+                .with_pap(&PapSettings::load(config_file))
+                // App trees' frames on fd 4: the Linux helper's only.
+                .with_pap_fd(cfg!(target_os = "linux")),
             runtime,
         )),
         Arc::new(SystemClock),

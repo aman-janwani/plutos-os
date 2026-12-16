@@ -71,6 +71,64 @@ fn launch_with_env(
     (ours, child.expect("a real child"))
 }
 
+/// The frames' fd must be a socket of its own: without one, no helper.
+#[test]
+fn a_wrong_pap_fd_is_refused() {
+    let home = scratch_home("papfd");
+    for fd in ["3", "77", "x"] {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        let mut cmd = helper_cmd(&home, Some("/nonexistent/pikko-wl/wayland-0"));
+        let (_ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let raw = theirs.as_raw_fd();
+        // SAFETY: between fork and exec only dup2 and fcntl, which are
+        // async-signal-safe, on a socket this test owns.
+        unsafe {
+            cmd.pre_exec(move || {
+                let ok = if raw == 3 {
+                    libc::fcntl(3, libc::F_SETFD, 0) != -1
+                } else {
+                    libc::dup2(raw, 3) != -1
+                };
+                if ok {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::last_os_error())
+                }
+            });
+        }
+        let out = cmd.args(["--fd", "3", "--pap-fd", fd]).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{fd}: {}", text(&out));
+    }
+}
+
+/// agentd's way since Task 22: both pairs, and the line works as before.
+#[test]
+fn helper_with_fd4_answers_over_fd3() {
+    let home = scratch_home("fd4");
+    let (_ours, mut first) = launch_with_env(&home, "/nonexistent/pikko-wl/wayland-0");
+    let _ = first.kill();
+    let l = ChildLauncher::new(HELPER)
+        .with_pap_fd(true)
+        .launch_pap()
+        .unwrap();
+    let (mut line, mut child) = (l.line, l.child.expect("a real child"));
+    assert!(l.pap.is_some());
+    line.set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    line.write_all(b"{\"id\":7,\"op\":\"pap_end\"}\n").unwrap();
+    let mut answer = String::new();
+    BufReader::new(line.try_clone().unwrap())
+        .read_line(&mut answer)
+        .unwrap();
+    assert!(
+        answer.contains("\"id\":7") && answer.contains("done"),
+        "{answer}"
+    );
+    drop(line);
+    assert!(wait_for_exit(&mut child, Duration::from_secs(5)).is_some());
+}
+
 #[test]
 fn helper_starts_on_linux_and_answers_over_fd3() {
     let home = scratch_home("fd3");

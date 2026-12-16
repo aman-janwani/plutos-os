@@ -994,8 +994,11 @@ The deliverable: providers bind `plutos_agent_v1` on the apps' socket and hand o
 - Test: `core/pikko-agent/tests/computer_service.rs` (fd 4 launch), `desktop/docker/cc-tests/t_pap_consumer.sh`.
 
 **Interfaces:**
-- Produces: `NativeSource` (Task 12's shape) now filled from rings: `window_id` from `scene_added`, `pending` resolved by `invoke_result` frames read from the ring (F46). agentd's mirror is fed by fd 4 pushes; `pap_read` returns at once from it.
-- fd 4 has one reader (agentd) and keeps one string table across frames, cleared on resync (F5). A `pikko pap dump` during a session reads agentd's mirror and sends nothing to the helper.
+- Produces: `NativeSource` (Task 12's shape) now also filled from rings: `window_id` from `scene_added`, `pending` resolved by `invoke_result` frames read from the ring (F46), `rights` kept up to date. A window with a tree from both its ring and the interim carrier is read from its ring.
+- fd 4 is the transport of a read's frames, nothing is pushed unasked. Every `pap_read` still asks over fd 3, where the helper checks the lock and sharing; its answer there, `pap_streamed { first, count }`, names the frames on fd 4 that belong to it. A late, missing or extra frame is a resync with a fresh table, never a wrong tree.
+- fd 4 has one reader (agentd) and one writer (the helper), as `[u32 len][frame]` records, and keeps one string table across answers, cleared on resync (F5). At most one answer waits to be written; a newer one replaces it.
+- A `pikko pap dump` asks the helper too (`keep: false`), self-contained over fd 3: it never touches the stream's table, during a session or not.
+- The scenes are subscribed to at the first read of a session or dump. agentd ends it with the request `pap_end` on the helper's line (not a pikko-ipc line); then the helper unsubscribes and keeps nothing of them.
 
 - [ ] **Step 1: Failing tests:** `fd4_frames_reach_agentd_mirror`, `fd4_string_table_persists_until_resync` (a name interned in frame 1 resolves in frame 5 without being resent; after a resync snapshot the table starts again), `helper_without_fd4_still_works_over_fd3`, `native_source_has_window_id_from_scene` (cc), `resync_after_overflow_restores_tree` (cc: a provider floods 2 MB of diffs; the helper's tree equals the provider's at the end), `frames_after_commit_seq_wait_for_commit`, `interim_socket_is_gone` (the path doesn't exist in a session).
 - [ ] **Step 2: Run:** `MAC pikko-agent computer_service`, then `CC pap_consumer`. Expected: FAIL.

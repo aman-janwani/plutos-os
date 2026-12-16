@@ -3,7 +3,8 @@
 
 use std::os::fd::{FromRawFd, OwnedFd};
 
-use pikko_agent::computer::{InputHelper, serve_connection};
+use pikko_agent::computer::pap::PapOut;
+use pikko_agent::computer::{InputHelper, serve_connection_pap};
 
 /// Takes over `fd` if it is a socket. Called once, at start-up, with the
 /// fd number agentd passed.
@@ -26,15 +27,22 @@ pub fn take_socket(fd: i32) -> Option<std::os::unix::net::UnixStream> {
     Some(std::os::unix::net::UnixStream::from(owned))
 }
 
-/// Answers agentd until it closes its end (or exits), then returns.
-pub async fn run(stream: std::os::unix::net::UnixStream, helper: &dyn InputHelper) {
+/// Answers agentd until it closes its end (or exits), then returns. `pap` is
+/// the second pair (fd 4), where the frames of the trees it keeps go.
+pub async fn run(
+    stream: std::os::unix::net::UnixStream,
+    pap: Option<std::os::unix::net::UnixStream>,
+    helper: &dyn InputHelper,
+) {
     if stream.set_nonblocking(true).is_err() {
         return;
     }
     let Ok(stream) = tokio::net::UnixStream::from_std(stream) else {
         return;
     };
-    serve_connection(helper, stream).await;
+    // Without it (it can't be used) the frames go on the line itself.
+    let pap = pap.and_then(|s| PapOut::start(s).ok());
+    serve_connection_pap(helper, stream, pap).await;
 }
 
 #[cfg(test)]

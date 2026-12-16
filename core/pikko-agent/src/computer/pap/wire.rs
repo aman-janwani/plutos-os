@@ -1,7 +1,8 @@
 //! What agentd asks the helper for, and what it gets back (Task 4).
 //!
-//! Before stage 3 the frames travel inside the helper's JSON-lines channel
-//! (`Request::PapRead` → `Response::PapFrames`), each frame as base64 text.
+//! The frames travel inside the helper's JSON-lines channel
+//! (`Request::PapRead` → `Response::PapFrames`), each frame as base64 text,
+//! or, for a helper started with fd 4, on that stream (`stream`, Task 22).
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -59,16 +60,19 @@ pub enum PapScope {
 
 /// The helper's answer: frames of the merged desktop tree.
 ///
-/// Each answer is self-contained (F5): its string table starts empty, and
-/// its frames' `new_strings` carry every string it uses. So the reader
-/// clears its table (`pap_tree::Mirror::clear_strings`) before applying the
-/// first frame of each answer, and a second reader (`pikko pap dump`)
-/// never disturbs a session's reads.
+/// On fd 3 each answer is self-contained (F5): its string table starts
+/// empty, and its frames' `new_strings` carry every string it uses. So the
+/// reader clears its table (`pap_tree::Mirror::clear_strings`) before
+/// applying the first frame of each answer, and a second reader (`pikko pap
+/// dump`) never disturbs a session's reads. On fd 4 the table lasts until
+/// the next snapshot (`lasting`). `apply_to` does either.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PapUpdate {
     /// Whole frames (28-byte header plus body), in order: snapshot parts
     /// (base_seq 0 first), or one diff.
     pub frames: Vec<Vec<u8>>,
+    /// The frames go on from the strings of the answers before them (fd 4).
+    pub lasting: bool,
 }
 
 impl PapUpdate {
@@ -83,7 +87,10 @@ impl PapUpdate {
             .iter()
             .map(|f| STANDARD.decode(f).ok())
             .collect::<Option<Vec<_>>>()?;
-        Some(PapUpdate { frames })
+        Some(PapUpdate {
+            frames,
+            lasting: false,
+        })
     }
 }
 

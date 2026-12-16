@@ -3,6 +3,7 @@
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use pikko_agent::computer::NeverShow;
 
@@ -24,6 +25,56 @@ pub struct InterimExes {
     pub shell: PathBuf,
 }
 
+/// The limits on apps' rings (`pap::consumer`, `pap::scene`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RingLimits {
+    /// The most scenes the helper follows at once, and of one app.
+    pub max_scenes: usize,
+    pub max_scenes_per_app: usize,
+    /// What may wait for its picture, per ring.
+    pub waiting_frames: usize,
+    pub waiting_bytes: usize,
+    /// How long the app has to write the snapshot it owes (after it is
+    /// subscribed to, or after a dropped frame) before it is asked.
+    pub own_snapshot_within: Duration,
+    /// How often one app is asked for a snapshot: at first, and at the
+    /// slowest when asking doesn't help.
+    pub snapshot_every: Duration,
+    pub snapshot_at_most_every: Duration,
+    /// How long a tree that is out of step is still used.
+    pub stale_after: Duration,
+    /// After this many bytes of one ring, the others have their turn.
+    pub turn_bytes: usize,
+    /// The shortest time between two drains of one ring.
+    pub drain_gap: Duration,
+    /// How long the first read waits for the apps' first trees.
+    pub first_trees_within: Duration,
+    /// How long the compositor has to answer when the helper connects, and
+    /// how soon it is tried again after it didn't.
+    pub connect_within: Duration,
+    pub connect_again: Duration,
+}
+
+impl Default for RingLimits {
+    fn default() -> Self {
+        RingLimits {
+            max_scenes: 64,
+            max_scenes_per_app: 16,
+            waiting_frames: 256,
+            waiting_bytes: 1024 * 1024,
+            own_snapshot_within: Duration::from_millis(500),
+            snapshot_every: Duration::from_secs(1),
+            snapshot_at_most_every: Duration::from_secs(30),
+            stale_after: Duration::from_secs(3),
+            turn_bytes: 64 * 1024,
+            drain_gap: Duration::from_millis(2),
+            first_trees_within: Duration::from_millis(300),
+            connect_within: Duration::from_secs(2),
+            connect_again: Duration::from_secs(5),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PikkoConfig {
     pub never_show: NeverShow,
@@ -41,6 +92,8 @@ pub struct PikkoConfig {
     /// Who may connect to that socket: the installed `pikko-app` and
     /// `pikko-shell` (test builds may name others).
     pub interim_exes: InterimExes,
+    /// The limits on apps' rings.
+    pub rings: RingLimits,
 }
 
 impl PikkoConfig {
@@ -63,6 +116,7 @@ impl PikkoConfig {
                     .map(PathBuf::from)
                     .filter(|d| d.is_absolute()),
                 interim_exes: interim_exes(&env),
+                rings: RingLimits::default(),
             }),
             _ => Err(NEED_SESSION.into()),
         }

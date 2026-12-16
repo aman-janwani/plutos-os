@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
+use pap_schema::StringTable;
 use pikko_agent::computer::pap::{
     MAX_INVOKE_TIMEOUT_MS, PapConfig, PapFiles, PapFilesQuery, PapInvoke, PapInvokeOutcome,
     PapRead, PapUpdate,
@@ -25,10 +26,11 @@ use super::toplevels::LiveSource;
 use super::windows::{CompWindow, proc_scope_app_id};
 use super::wl::WlHandle;
 use super::xkb::XkbLookup;
+use crate::pap::consumer::Consumer;
 use crate::pap::desktop::{Desktop, SourceRef, View};
 use crate::pap::interim::{self, SharedSources};
 use crate::pap::invoke::{self, InvokeEnv, RequestIds};
-use crate::pap::serve::serve;
+use crate::pap::serve::{serve, serve_into};
 
 /// Says how many windows and shell surfaces have their app's own tree
 /// (counts only); `Desktop::build` reads those from it (Task 16). Only
@@ -67,6 +69,14 @@ struct Input {
     lookup: XkbLookup,
 }
 
+/// See `PikkoHelper::rings`.
+#[derive(Default)]
+struct Rings {
+    live: Option<Consumer>,
+    /// When connecting last failed. Reads go on without rings.
+    failed: Option<Instant>,
+}
+
 pub struct PikkoHelper {
     pub(super) config: PikkoConfig,
     /// Tripped by the pause latch (Task 22): a running `Type` or drag stops.
@@ -92,9 +102,13 @@ pub struct PikkoHelper {
     pap_config: std::sync::Mutex<PapConfig>,
     /// Invoke request ids (Task 17): each sent once, never again.
     request_ids: RequestIds,
-    /// Trees from Plutos's own apps and shell on the stage 2 socket
-    /// (`pap::interim`; empty while it is off).
+    /// Trees from the apps themselves: from their rings (`rings`), and from
+    /// Plutos's own apps and shell on the stage 2 socket (`pap::interim`;
+    /// none while it is off).
     native: SharedSources,
+    /// The connection that brings apps' rings, only while somebody reads
+    /// trees.
+    rings: tokio::sync::Mutex<Rings>,
     /// Wait between choosing the output and requesting the copy.
     #[cfg(feature = "test-hooks")]
     pub(super) delay_before_copy: Option<std::time::Duration>,
@@ -131,6 +145,7 @@ impl PikkoHelper {
             pap_config: std::sync::Mutex::new(PapConfig::default()),
             request_ids: RequestIds::new(),
             native: SharedSources::default(),
+            rings: tokio::sync::Mutex::default(),
             #[cfg(feature = "test-hooks")]
             delay_before_copy: std::env::var("PIKKO_HELPER_DELAY_BEFORE_COPY_MS")
                 .ok()
@@ -303,6 +318,71 @@ impl PikkoHelper {
         }
     }
 
+    /// Follows the apps' rings from now on, if it doesn't yet: the first
+    /// read of a session or a dump waits a moment for the apps' first
+    /// trees. Without rings (an older compositor, say) every window is read
+    /// as before.
+    async fn follow_rings(&self) {
+        let limits = &self.config.rings;
+        let mut rings = self.rings.lock().await;
+        if rings.live.as_ref().is_some_and(Consumer::alive) {
+            return;
+        }
+        rings.live = None;
+        if rings
+            .failed
+            .is_some_and(|t| t.elapsed() < limits.connect_again)
+        {
+            return;
+        }
+        match Consumer::start(
+            self.config.display.clone(),
+            limits.clone(),
+            self.native.clone(),
+        )
+        .await
+        {
+            Ok(c) => {
+                c.ready().await;
+                *rings = Rings {
+                    live: Some(c),
+                    failed: None,
+                };
+            }
+            Err(e) => {
+                // Once, not at every read.
+                if rings.failed.replace(Instant::now()).is_none() {
+                    eprintln!("pap rings: not followed: {e}");
+                }
+            }
+        }
+    }
+
+    /// One read of the desktop for PAP: what `f` makes of it.
+    async fn read_pap<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Desktop, Option<&mut AtspiTree<ZbusAtspi>>, &View) -> Result<T, HelperError>
+        + Send
+        + 'static,
+    ) -> Result<T, HelperError> {
+        if !self.display_reachable() {
+            return Err(HelperError::Unreachable);
+        }
+        // The shell is asked first (R5): a locked or shared screen is refused.
+        let state = elements::check(&*self.guard).await?;
+        // Nothing is read while a system prompt is open.
+        if !state.system_prompt {
+            self.follow_rings().await;
+        }
+        let screens = self.screens_now().await?;
+        let native = self.native.clone();
+        self.on_desktop(&state, screens, move |desktop, tree, view| {
+            log_native(&native, view);
+            f(desktop, tree, view)
+        })
+        .await?
+    }
+
     /// Whether the trusted display accepts a connection. Nothing is sent.
     pub fn display_reachable(&self) -> bool {
         std::os::unix::net::UnixStream::connect(&self.config.display).is_ok()
@@ -404,18 +484,27 @@ impl InputHelper for PikkoHelper {
         Ok(())
     }
     async fn pap_read(&self, req: PapRead) -> Result<PapUpdate, HelperError> {
-        if !self.display_reachable() {
-            return Err(HelperError::Unreachable);
-        }
-        // The shell is asked first (R5): a locked or shared screen is refused.
-        let state = elements::check(&*self.guard).await?;
-        let screens = self.screens_now().await?;
-        let native = self.native.clone();
-        self.on_desktop(&state, screens, move |desktop, tree, view| {
-            log_native(&native, view);
-            serve(desktop, tree, view, &req)
+        self.read_pap(move |desktop, tree, view| serve(desktop, tree, view, &req))
+            .await
+    }
+    async fn pap_read_lasting(
+        &self,
+        req: PapRead,
+        mut strings: StringTable,
+    ) -> Result<(PapUpdate, StringTable), HelperError> {
+        self.read_pap(move |desktop, tree, view| {
+            let mut update = serve_into(desktop, tree, view, &req, &mut strings)?;
+            update.lasting = true;
+            Ok((update, strings))
         })
-        .await?
+        .await
+    }
+    async fn pap_end(&self) -> Result<(), HelperError> {
+        let live = self.rings.lock().await.live.take();
+        if let Some(c) = live {
+            c.stop().await;
+        }
+        Ok(())
     }
     async fn pap_config(&self, c: PapConfig) -> Result<(), HelperError> {
         // Kept for the stages that use it (settle, canvas).

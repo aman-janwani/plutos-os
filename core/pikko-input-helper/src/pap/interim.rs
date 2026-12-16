@@ -1,6 +1,8 @@
 //! The stage 2 interim carrier, helper side (Task 12): Plutos's own apps
 //! and shell send their PAP trees to the helper on a Unix socket, until the
-//! compositor carries them (stage 3, Task 22 deletes this file).
+//! compositor carries them. Since Task 22 it carries any app's (`consumer`),
+//! into the same [`NativeSource`]s; a window with a tree from both is read
+//! from its ring. This carrier stays until every app has a ring.
 //!
 //! - The listener exists only when `PikkoConfig.pap_interim` is on
 //!   (`PIKKO_PAP_INTERIM=1`, which agentd sets from `[pap] interim`). With
@@ -37,7 +39,7 @@
 //!   window closed, or its view destroyed while the app is hidden), the
 //!   source and its tree are removed, and pending invokes end unanswered.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -51,7 +53,7 @@ use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::pikko::config::{InterimExes, PikkoConfig};
+use crate::pikko::config::{InterimExes, PikkoConfig, RingLimits};
 use crate::pikko::windows::CompWindow;
 
 /// The socket, under `$XDG_RUNTIME_DIR`.
@@ -493,20 +495,27 @@ fn valid_shell(s: &str) -> bool {
 // ---- sources ----------------------------------------------------------------
 
 /// One surface's tree from a native provider, as the helper holds it
-/// (F46). Task 16 merges it into the desktop tree; Task 22 fills it from
-/// rings instead.
+/// (F46), from the interim socket or from a ring (Task 22). Task 16 merges
+/// it into the desktop tree.
 pub struct NativeSource {
     /// This source's number, new for every source the helper takes (and
     /// never reused): the desktop tree's ids and verb indices for its nodes
     /// hang off it, so an app that connects again starts afresh (Task 16).
     pub serial: u64,
+    /// The peer's process; [`RING_PID`] for a ring, whose process the
+    /// compositor doesn't tell.
     pub pid: i32,
-    /// The app's id; empty for a shell surface.
+    /// The app's id; empty for a shell surface. From a ring it is the app's
+    /// real identity (its cgroup's), not what its window says.
     pub app_id: String,
     /// The compositor's window, from `scene_added` (stage 3); None on the
     /// interim carrier, which matches windows by pid and app id instead
     /// ([`window_sources`]).
     pub window_id: Option<u64>,
+    /// What the student lets agents do with the app, from a ring's scene
+    /// (`plutos_agent_v1` rights, kept up to date); None on the interim
+    /// carrier.
+    pub rights: Option<u32>,
     /// The shell surface's name (`dock`, …); None for an app window.
     pub shell_surface: Option<String>,
     pub mirror: Mirror,
@@ -514,7 +523,33 @@ pub struct NativeSource {
     pub invoke: mpsc::Sender<pb::Invoke>,
     /// Invokes sent and not yet answered, by request id.
     pub pending: HashMap<u64, oneshot::Sender<pb::InvokeResult>>,
+    /// Invokes the compositor refused, until the asker takes the reason.
+    refusals: HashMap<u64, Refusal>,
 }
+
+/// The pid of every source that comes from a ring (no process has it).
+pub const RING_PID: i32 = 0;
+/// `plutos_agent_v1` rights: the tree may be read, and the text in it.
+pub const SEE: u32 = 1;
+pub const SEE_TEXT: u32 = 2;
+/// The longest invoke the compositor passes on.
+pub const MAX_RING_INVOKE: usize = 4000;
+
+/// Why the compositor didn't pass an invoke on (`invoke_refused`): the app
+/// never saw it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// The app may not be told to do things.
+    NoAct,
+    Gone,
+    RateLimited,
+    /// The screen is locked.
+    Locked,
+}
+
+/// No place for another ring: there are too many, or too many of its app's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TooMany;
 
 /// What a frame from a source did.
 #[derive(Debug)]
@@ -535,6 +570,8 @@ pub enum InvokeError {
     Busy,
     /// The connection has gone.
     Gone,
+    /// It is over [`MAX_RING_INVOKE`] bytes.
+    TooLong,
 }
 
 impl NativeSource {
@@ -548,10 +585,26 @@ impl NativeSource {
             pid,
             app_id,
             window_id: None,
+            rights: None,
             shell_surface,
             mirror: Mirror::new(),
             invoke,
             pending: HashMap::new(),
+            refusals: HashMap::new(),
+        }
+    }
+
+    /// A scene's source (`scene_added`).
+    pub fn from_ring(
+        window_id: u64,
+        app_id: String,
+        rights: u32,
+        invoke: mpsc::Sender<pb::Invoke>,
+    ) -> NativeSource {
+        NativeSource {
+            window_id: Some(window_id),
+            rights: Some(rights),
+            ..NativeSource::new(RING_PID, SurfaceName::App(app_id), invoke)
         }
     }
 
@@ -564,16 +617,45 @@ impl NativeSource {
     /// request it names, once (an unknown or answered id is ignored); every
     /// frame then goes to the mirror, which keeps the seq chain.
     pub fn take(&mut self, f: &Frame) -> Taken {
-        if let Body::InvokeResult(r) = &f.body
-            && let Some(tx) = self.pending.remove(&r.request_id)
-        {
-            // The asker may have stopped waiting; nothing to do then.
-            let _ = tx.send(r.clone());
+        if let Body::InvokeResult(r) = &f.body {
+            self.answered(r);
         }
         match self.mirror.apply(f) {
             Ok(a) => Taken::Applied(a),
             Err(e) => Taken::OutOfStep(e),
         }
+    }
+
+    /// Completes the pending invoke `r` names, once.
+    pub fn answered(&mut self, r: &pb::InvokeResult) {
+        if let Some(tx) = self.pending.remove(&r.request_id) {
+            // The asker may have stopped waiting; nothing to do then.
+            let _ = tx.send(r.clone());
+        }
+    }
+
+    /// The compositor didn't pass invoke `id` on: its asker hears it as
+    /// refused, and the reason is there to take ([`Self::take_refusal`]).
+    pub fn refuse(&mut self, id: u64, why: Refusal) {
+        let Some(tx) = self.pending.remove(&id).filter(|tx| !tx.is_closed()) else {
+            return;
+        };
+        if self.refusals.len() >= MAX_PENDING {
+            // Nobody took them.
+            self.refusals.clear();
+        }
+        self.refusals.insert(id, why);
+        let _ = tx.send(pb::InvokeResult {
+            request_id: id,
+            status: pb::InvokeStatus::Refused as i32,
+            ..Default::default()
+        });
+    }
+
+    /// Why the compositor refused invoke `id`, once; None when it was the
+    /// app that did.
+    pub fn take_refusal(&mut self, id: u64) -> Option<Refusal> {
+        self.refusals.remove(&id)
     }
 
     /// Sends `inv` to the surface; its result arrives on the receiver (or
@@ -589,6 +671,9 @@ impl NativeSource {
         }
         if self.pending.len() >= MAX_PENDING {
             return Err(InvokeError::Busy);
+        }
+        if self.window_id.is_some() && inv.encoded_len() > MAX_RING_INVOKE {
+            return Err(InvokeError::TooLong);
         }
         let id = inv.request_id;
         match self.invoke.try_send(inv) {
@@ -630,13 +715,45 @@ pub type SharedSources = Arc<Mutex<Sources>>;
 
 impl Sources {
     /// Adds a source; false (and nothing added) when (pid, tag) is taken
-    /// or [`MAX_SOURCES`] are there.
+    /// or [`MAX_SOURCES`] are there (rings aside, which have their own
+    /// places).
     pub fn add(&mut self, pid: i32, tag: u32, s: NativeSource) -> bool {
-        if self.map.len() >= MAX_SOURCES || self.map.contains_key(&(pid, tag)) {
+        let here = self.map.len() - self.rings().count();
+        if here >= MAX_SOURCES || self.map.contains_key(&(pid, tag)) {
             return false;
         }
         self.map.insert((pid, tag), s);
         true
+    }
+
+    /// Adds a ring's source as (`RING_PID`, `tag`), unless there are too
+    /// many of them, or of this app's.
+    pub fn add_ring(
+        &mut self,
+        tag: u32,
+        s: NativeSource,
+        limits: &RingLimits,
+    ) -> Result<(), TooMany> {
+        let same_app = self.rings().filter(|r| r.app_id == s.app_id).count();
+        if self.rings().count() >= limits.max_scenes
+            || same_app >= limits.max_scenes_per_app
+            || self.map.contains_key(&(RING_PID, tag))
+        {
+            return Err(TooMany);
+        }
+        self.map.insert((RING_PID, tag), s);
+        Ok(())
+    }
+
+    /// The sources that come from rings.
+    pub fn rings(&self) -> impl Iterator<Item = &NativeSource> {
+        self.map.values().filter(|s| s.window_id.is_some())
+    }
+
+    /// Removes them all: nobody needs the trees now, or the compositor
+    /// went.
+    pub fn remove_rings(&mut self) {
+        self.map.retain(|_, s| s.window_id.is_none());
     }
 
     pub fn remove(&mut self, pid: i32, tag: u32) -> Option<NativeSource> {
@@ -672,15 +789,31 @@ impl Sources {
 }
 
 /// Which window each app source's tree is (F46), as window id ->
-/// (pid, tag). A source with a tree matches the compositor's window with
+/// (pid, tag).
+///
+/// A ring's source with a tree is the window the compositor says it is (its
+/// `window_id`), whatever the tree or the window says about itself. A window
+/// with one is never an interim source's; one with two is nobody's.
+///
+/// An interim source with a tree matches the compositor's window with
 /// its pid and app id; when that pid has several windows of the app, its
 /// root's name must equal exactly one of their titles. A source that
 /// matches no window, or several, is not used, and neither is a window two
 /// sources match: the bridge reads those windows.
 pub fn window_sources(sources: &Sources, windows: &[CompWindow]) -> HashMap<u32, (i32, u32)> {
     let mut claims: HashMap<u32, Vec<(i32, u32)>> = HashMap::new();
-    for (&key, s) in sources.iter() {
-        if s.shell_surface.is_some() || s.mirror.is_empty() {
+    let with_tree = || sources.iter().filter(|(_, s)| !s.mirror.is_empty());
+    for (&key, s) in with_tree() {
+        if let Some(w) = windows
+            .iter()
+            .find(|w| Some(u64::from(w.id)) == s.window_id)
+        {
+            claims.entry(w.id).or_default().push(key);
+        }
+    }
+    let by_ring: HashSet<u32> = claims.keys().copied().collect();
+    for (&key, s) in with_tree() {
+        if s.shell_surface.is_some() || s.window_id.is_some() {
             continue;
         }
         let mine: Vec<&CompWindow> = windows
@@ -699,7 +832,7 @@ pub fn window_sources(sources: &Sources, windows: &[CompWindow]) -> HashMap<u32,
                 }
             }
         };
-        if let Some(w) = chosen {
+        if let Some(w) = chosen.filter(|w| !by_ring.contains(&w.id)) {
             claims.entry(w.id).or_default().push(key);
         }
     }

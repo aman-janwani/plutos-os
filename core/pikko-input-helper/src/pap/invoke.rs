@@ -61,7 +61,7 @@ use serde_json::Value;
 use super::bridge::label;
 use super::desktop::{Desktop, NodeOrigin, SourceRef};
 use super::ids::{FIRST_ID_HIGH, FIRST_ID_LOW, MAX_ID, boot_random};
-use super::interim::{InvokeError, SharedSources, Sources, window_sources};
+use super::interim::{InvokeError, Refusal, SharedSources, Sources, window_sources};
 use crate::pikko::windows::CompWindow;
 
 /// What a change that wasn't answered in time says.
@@ -77,6 +77,9 @@ const NOT_FOUND: &str = "I can't find that on screen.";
 const MORE_THAN_ONE: &str = "More than one window can do that, so I didn't guess which.";
 const BAD_PARAMS: &str = "The action's details aren't written correctly.";
 const BUSY: &str = "The app is busy, so I didn't do it.";
+const NOT_ALLOWED: &str = "I'm not allowed to do things in that app.";
+const LOCKED: &str = "The screen is locked, so I didn't do it.";
+const TOO_LONG: &str = "That's too much to send to the app at once.";
 const APP_REFUSED: &str = "The app didn't do it.";
 const APP_FAILED: &str = "The app couldn't do it.";
 
@@ -535,8 +538,9 @@ pub async fn invoke(
         } => (src, node, action, params, risk, shortcut, press),
     };
     // `wait_for` stays here: the app never sees it.
+    let request_id = ids.take();
     let msg = pb::Invoke {
-        request_id: ids.take(),
+        request_id,
         node,
         action,
         params,
@@ -554,6 +558,9 @@ pub async fn invoke(
         Err(InvokeError::Busy | InvokeError::Again) => {
             return Ok(PapInvokeOutcome::Refused(BUSY.into()));
         }
+        Err(InvokeError::TooLong) => {
+            return Ok(PapInvokeOutcome::Refused(TOO_LONG.into()));
+        }
     };
     let wait = Duration::from_millis(u64::from(inv.timeout_ms));
     let answer_by = tokio::time::Instant::now() + wait;
@@ -563,7 +570,12 @@ pub async fn invoke(
                 result_seq: desktop_seq(desktop, native, &src, r.result_seq, answer_by).await,
                 undo_token: r.undo_token,
             },
-            Ok(pb::InvokeStatus::Refused) => PapInvokeOutcome::Refused(APP_REFUSED.into()),
+            Ok(pb::InvokeStatus::Refused) => {
+                let why = lock(native)
+                    .by_ref_mut(&src)
+                    .and_then(|s| s.take_refusal(request_id));
+                refusal(why)
+            }
             _ => PapInvokeOutcome::Failed(APP_FAILED.into()),
         }),
         // No answer in time, or the app went while it was asked: it may or
@@ -580,6 +592,19 @@ pub async fn invoke(
             fallback(env, began, to).await
         }
     }
+}
+
+/// What a refused invoke answers: the compositor's reason, or the app's no.
+/// Input never takes its place: who refused it meant it.
+fn refusal(why: Option<Refusal>) -> PapInvokeOutcome {
+    let words = match why {
+        Some(Refusal::Gone) => return PapInvokeOutcome::Gone,
+        Some(Refusal::NoAct) => NOT_ALLOWED,
+        Some(Refusal::Locked) => LOCKED,
+        Some(Refusal::RateLimited) => BUSY,
+        None => APP_REFUSED,
+    };
+    PapInvokeOutcome::Refused(words.into())
 }
 
 /// How often the helper looks whether an app's tree shows a result yet.

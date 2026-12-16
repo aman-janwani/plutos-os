@@ -19,9 +19,11 @@ pub use action::{
 pub use helper::{
     BarState, Capture, FakeHelper, HelperError, HelperEvent, InputHelper, Permission,
 };
-pub use helper_protocol::{Envelope, Request, Response, serve_connection};
+pub use helper_protocol::{Envelope, Request, Response, serve_connection, serve_connection_pap};
 pub use redact::{NOTIFICATION_OWNERS, is_notification_owner, must_hide, redact};
-pub use remote::{ChildLauncher, Launch, RemoteHelper, helper_launcher, trusted_launcher};
+pub use remote::{
+    ChildLauncher, Launch, Launched, RemoteHelper, helper_launcher, trusted_launcher,
+};
 pub use rules::{
     NeverShow, Verdict, is_system_prompt_owner, judge, judge_pap, plutos_risk, rule_regex_builds,
 };

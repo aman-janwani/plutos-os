@@ -2232,3 +2232,43 @@ fn a_never_show_app_is_hidden_by_its_real_identity() {
         assert!(reader.raw_calls.iter().all(|n| n.bus != ":fixture.0"));
     }
 }
+
+/// The student turns an app's text off while the helper is reading another
+/// window: the answer has none of it.
+#[test]
+fn see_text_taken_away_during_a_read_counts() {
+    for gone in [false, true] {
+        let native = ring(ring_source(APP, SEE | SEE_TEXT));
+        let asked = std::cell::Cell::new(0);
+        // Asked for when the bridge reads the other window.
+        let scope_of = |_: i32| {
+            asked.set(asked.get() + 1);
+            let mut sources = native.lock().unwrap();
+            if gone {
+                sources.remove_rings();
+            } else if let Some(s) = sources.get_mut(pap::interim::RING_PID, 1) {
+                s.rights = Some(SEE);
+            }
+            None
+        };
+        let mut other = win(7, 77, "org.example.Other", "Other", 1);
+        other.rect = r(700.0, 100.0, 400.0, 300.0);
+        let windows = [mail_window(), other];
+        let reader = FixtureAtspi::from_json(&fixture("practice-mail.json")).expect("fixture");
+        let mut tree = AtspiTree::new(reader, windows.to_vec());
+        let never_show = NeverShow::default();
+        let view = View {
+            windows: &windows,
+            screens: SCREENS,
+            never_show: &never_show,
+            scope_of: &scope_of,
+            system_prompt: false,
+            protected: &[],
+            native: Some(&native),
+        };
+        let r = req(None, PapScope::All);
+        let u = serve(&mut Desktop::new(), Some(&mut tree), &view, &r).expect("a read");
+        assert!(asked.get() > 0, "taken away during the read");
+        all_frames_lack(&u, &["my diary"]);
+    }
+}

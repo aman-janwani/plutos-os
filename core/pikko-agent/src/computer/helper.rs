@@ -174,6 +174,24 @@ pub trait InputHelper: Send + Sync {
         let _ = req;
         Err(HelperError::Failed(CANT_READ_TREES.into()))
     }
+    /// As `pap_read` for a read that keeps, its frames going on from
+    /// `strings`, the stream's string table (fd 4, `pap::stream`): a diff
+    /// extends it and a snapshot starts it again. Gives the table back as
+    /// the frames leave it, with `PapUpdate::lasting` set. A helper without
+    /// this answers as `pap_read` does.
+    async fn pap_read_lasting(
+        &self,
+        req: PapRead,
+        strings: pap_schema::StringTable,
+    ) -> Result<(PapUpdate, pap_schema::StringTable), HelperError> {
+        Ok((self.pap_read(req).await?, strings))
+    }
+    /// Nobody needs the apps' trees for now (a session or a dump has
+    /// ended): the helper stops watching them. The next `pap_read` starts
+    /// again by itself. A helper that watches nothing has nothing to do.
+    async fn pap_end(&self) -> Result<(), HelperError> {
+        Ok(())
+    }
     /// agentd's `[pap]` values, sent once at session start (F28).
     async fn pap_config(&self, c: PapConfig) -> Result<(), HelperError> {
         let _ = c;
@@ -230,6 +248,7 @@ struct State {
     no_looks: bool,
     pap_reads: Vec<PapRead>,
     pap_configs: Vec<PapConfig>,
+    pap_ends: usize,
     /// "config" and "read", in the order they came.
     pap_calls: Vec<&'static str>,
     invokes: Vec<PapInvoke>,
@@ -348,6 +367,10 @@ impl FakeHelper {
     /// What `pap_config` was told, in order.
     pub fn pap_configs(&self) -> Vec<PapConfig> {
         self.st().pap_configs.clone()
+    }
+    /// How many times it was told nobody needs the trees (`pap_end`).
+    pub fn pap_ends(&self) -> usize {
+        self.st().pap_ends
     }
     /// Queues what one `pap_invoke` answers. With none queued it answers
     /// done.
@@ -504,6 +527,7 @@ impl InputHelper for FakeHelper {
             if let Some(frames) = &s.pap_look_last {
                 return Ok(PapUpdate {
                     frames: frames.clone(),
+                    lasting: false,
                 });
             }
             return match &s.pap_tree {
@@ -512,6 +536,7 @@ impl InputHelper for FakeHelper {
                     let parts = m.to_snapshot(&mut strings);
                     Ok(PapUpdate {
                         frames: pap_schema::encode_parts(1, &parts),
+                        lasting: false,
                     })
                 }
                 None => Err(HelperError::Failed(CANT_READ_TREES.into())),
@@ -534,7 +559,15 @@ impl InputHelper for FakeHelper {
         if applied {
             s.pap_tree = Some(m);
         }
-        Ok(PapUpdate { frames })
+        Ok(PapUpdate {
+            frames,
+            lasting: false,
+        })
+    }
+    async fn pap_end(&self) -> Result<(), HelperError> {
+        self.check()?;
+        self.st().pap_ends += 1;
+        Ok(())
     }
     async fn pap_config(&self, c: PapConfig) -> Result<(), HelperError> {
         self.check()?;
