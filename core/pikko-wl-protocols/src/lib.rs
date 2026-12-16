@@ -213,6 +213,8 @@ mod tests {
         assert_eq!(u32::from(ProviderError::SceneExists), 0);
         assert_eq!(u32::from(SceneError::BadRing), 0);
         assert_eq!(u32::from(SceneError::RingAlreadySet), 1);
+        assert_eq!(u32::from(SceneError::NotAToplevel), 2);
+        assert_eq!(u32::from(SceneError::TooManyScenes), 3);
     }
 
     /// An exhaustive match: adding or removing an event breaks the build here.

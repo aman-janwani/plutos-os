@@ -9,24 +9,29 @@ without a security context (the trusted socket) can bind it.
 
 The compositor never maps a ring. set_ring checks it with the rules of
 core/pap-schema/src/ring.rs (seals, tmpfs, size, eventfd), and a ring that
-breaks one is the bad_ring protocol error. A ring is passed on only for a scene
-whose app has `see`. The rights table arrives with the next patch; until then
-the test-hooks build counts every scene as `see` and the shipped build passes
-no ring at all.
+breaks one is the bad_ring protocol error. A ring is accepted only on a surface
+with the xdg_toplevel role (not_a_toplevel), and one client holds at most 32
+(too_many_scenes), so an app cannot run the compositor out of fds. A scene is
+an addon of its surface (one per surface, found without a scan). A ring is
+passed on only for a scene whose app has `see`. The rights table arrives with
+the next patch; until then the test-hooks build counts every scene as `see`
+and the shipped build passes no ring at all.
 
-commit(seq) is double-buffered: it is latched on the surface's next commit,
-and only then do subscribed consumers get scene_committed. A provider is told
-observed when its first consumer subscribes and when its last one goes, never
-who that is. The view hooks are idempotent: a scene reaches consumers when its
-surface's view maps with a ring, and leaves them (scene_removed) on unmap or
-destroy.
+commit(seq) is double-buffered with wlr_surface_synced: the seq moves with
+the surface state it was committed with (also through cached states) and
+subscribed consumers get scene_committed when that state becomes current. A
+provider is told observed when its first consumer subscribes, again when the
+union of its subscribers' features changes, and when its last one goes, never
+who they are. The view hooks are idempotent: a scene reaches consumers when its
+surface's view maps with a ring, and leaves them (scene_removed, latched seq
+forgotten) on unmap or destroy.
 
 The protocol XML has one source, os/pikko-labwc/protocols/ in the Plutos
 tree; build.sh copies it to protocols/.
 
 --- a/include/protocols/plutos-agent.h
 +++ b/include/protocols/plutos-agent.h
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,34 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef LABWC_PLUTOS_AGENT_H
 +#define LABWC_PLUTOS_AGENT_H
@@ -50,6 +55,8 @@ tree; build.sh copies it to protocols/.
 + * - The compositor never maps a ring. It checks the ring's seals, file system,
 + *   size and wake fd with the rules of core/pap-schema/src/ring.rs, so a ring
 + *   that reaches the helper is one its RingConsumer accepts.
++ * - Limits: a ring only on a surface with the xdg_toplevel role, and at most
++ *   32 rings per client, so an app cannot run the compositor out of fds.
 + */
 +void plutos_agent_create(struct server *server);
 +
@@ -81,16 +88,22 @@ tree; build.sh copies it to protocols/.
  
 --- a/src/protocols/plutos-agent.c
 +++ b/src/protocols/plutos-agent.c
-@@ -0,0 +1,717 @@
+@@ -0,0 +1,943 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * plutos_agent_v1: scenes, ring hand-over, latched commits and `observed`.
 + * See include/protocols/plutos-agent.h for who may bind what.
 + *
-+ * A scene is one surface's tree. It is "live" while it has a ring and its
-+ * surface is a mapped view; a live scene with the `see` right has one handle
-+ * per consumer, made with scene_added. Everything an app sends is checked
-+ * here: the ring before it is kept, the rest by libwayland's typing.
++ * A scene is one surface's tree, attached to the surface as an addon (one per
++ * surface). It is "live" while it has a ring and its surface is a mapped
++ * view; a live scene with the `see` right has one handle per consumer, made
++ * with scene_added. Everything an app sends is checked here: the ring before
++ * it is kept, the rest by libwayland's typing.
++ *
++ * Limits: a ring is accepted only on a surface with the xdg_toplevel role,
++ * and one client holds at most PLUTOS_RINGS_PER_CLIENT rings (two fds each),
++ * so an app cannot run the compositor out of fds. Lookups are per surface
++ * (the addon) or over live scenes only.
 + */
 +#define _GNU_SOURCE
 +#include "protocols/plutos-agent.h"
@@ -108,6 +121,8 @@ tree; build.sh copies it to protocols/.
 +#include <unistd.h>
 +#include <wayland-server-core.h>
 +#include <wlr/types/wlr_compositor.h>
++#include <wlr/types/wlr_xdg_shell.h>
++#include <wlr/util/addon.h>
 +#include <wlr/util/log.h>
 +#include "common/mem.h"
 +#include "labwc.h"
@@ -134,36 +149,58 @@ tree; build.sh copies it to protocols/.
 +#define PLUTOS_RING_WRITE_SEALS F_SEAL_WRITE
 +#endif
 +
-+/* The longest feature list kept from set_features. */
++/* The most rings one client may hold (scenes without a ring don't count). */
++#define PLUTOS_RINGS_PER_CLIENT 32
++/* The longest feature list kept from set_features or hello. */
 +#define PLUTOS_FEATURES_MAX 255
++/* The longest union of consumers' features sent in observed. */
++#define PLUTOS_UNION_MAX 1023
 +
 +struct plutos_agent {
 +	struct server *server;
 +	struct wl_global *provider_global;
 +	struct wl_global *consumer_global;
-+	struct wl_list scenes;    /* struct plutos_scene.link */
++	struct wl_list live;      /* struct plutos_scene.live_link */
 +	struct wl_list consumers; /* struct plutos_consumer.link */
 +	struct wl_listener display_destroy;
 +};
 +
++/*
++ * The rings one client holds. It outlives its client until the client's
++ * scenes are gone (libwayland signals a client's destruction before it
++ * destroys the client's objects).
++ */
++struct plutos_client {
++	struct wl_client *client; /* NULL once the client is gone */
++	uint32_t rings;
++	struct wl_listener destroy;
++};
++
++/* The double-buffered part of a scene: the seq of a commit request. */
++struct plutos_seq_state {
++	bool set;
++	uint64_t seq;
++};
++
 +struct plutos_scene {
 +	struct plutos_agent *agent;
-+	struct wl_resource *resource;
-+	struct wlr_surface *surface; /* NULL once the surface is gone */
-+	struct wl_listener surface_commit;
-+	struct wl_listener surface_destroy;
++	struct wl_resource *resource; /* NULL while the scene is being freed */
++	struct wlr_surface *surface;  /* NULL once the surface is gone */
++	struct wlr_addon addon;       /* on surface->addons, owner agent */
++	struct wlr_surface_synced synced;
++	struct plutos_seq_state pending, current;
++	struct plutos_client *owner;  /* set while the scene holds a ring */
 +	int ring_fd; /* -1 until set_ring */
 +	int wake_fd;
 +	uint32_t size;
-+	bool pending_set;
-+	uint64_t pending_seq;
 +	bool committed_set;
 +	uint64_t committed_seq;
 +	char *hello;
-+	struct view *live; /* the mapped view while live, else NULL */
-+	uint32_t observers; /* subscribed handles */
-+	struct wl_list handles; /* struct plutos_handle.scene_link */
-+	struct wl_list link;
++	struct view *live;        /* the mapped view while live, else NULL */
++	struct wl_list live_link; /* struct plutos_agent.live while live */
++	bool observed_on;
++	char *observed_features;  /* what the last observed(1) carried */
++	struct wl_list handles;   /* struct plutos_handle.scene_link */
 +};
 +
 +struct plutos_consumer {
@@ -263,6 +300,68 @@ tree; build.sh copies it to protocols/.
 +	return NULL;
 +}
 +
++/* ---- feature lists */
++
++/* Keeps lower-case letters, digits, '_' and ',', up to PLUTOS_FEATURES_MAX. */
++static char *
++clean_features(const char *in)
++{
++	char kept[PLUTOS_FEATURES_MAX + 1];
++	size_t n = 0;
++	for (const char *c = in; *c && n < PLUTOS_FEATURES_MAX; c++) {
++		if ((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9')
++				|| *c == '_' || *c == ',') {
++			kept[n++] = *c;
++		}
++	}
++	kept[n] = '\0';
++	return xstrdup(kept);
++}
++
++static bool
++has_token(const char *list, const char *tok, size_t len)
++{
++	const char *p = list;
++	while (*p) {
++		const char *end = strchr(p, ',');
++		size_t l = end ? (size_t)(end - p) : strlen(p);
++		if (l == len && !strncmp(p, tok, len)) {
++			return true;
++		}
++		if (!end) {
++			break;
++		}
++		p = end + 1;
++	}
++	return false;
++}
++
++/* Appends the tokens of `features` not yet in `out` (length *n). */
++static void
++add_tokens(char *out, size_t *n, const char *features)
++{
++	const char *p = features;
++	while (*p) {
++		const char *end = strchr(p, ',');
++		size_t len = end ? (size_t)(end - p) : strlen(p);
++		if (len > 0 && !has_token(out, p, len)) {
++			size_t need = len + (*n > 0 ? 1 : 0);
++			if (*n + need <= PLUTOS_UNION_MAX) {
++				if (*n > 0) {
++					out[(*n)++] = ',';
++				}
++				memcpy(out + *n, p, len);
++				*n += len;
++				out[*n] = '\0';
++			}
++		}
++		if (!end) {
++			break;
++		}
++		p = end + 1;
++	}
++}
++
 +/* ---- rights */
 +
 +/*
@@ -283,12 +382,42 @@ tree; build.sh copies it to protocols/.
 +
 +/* ---- observed */
 +
++/*
++ * Tells the provider what changed: observed(1, union of the subscribers'
++ * features, in consumer order) when the first subscribes or the union
++ * changes, observed(0, "") when the last one goes.
++ */
 +static void
-+send_observed(struct plutos_scene *scene, bool on, const char *features)
++scene_update_observed(struct plutos_scene *scene)
 +{
++	char features[PLUTOS_UNION_MAX + 1] = "";
++	size_t n = 0;
++	bool any = false;
++	struct plutos_handle *h;
++	wl_list_for_each(h, &scene->handles, scene_link) {
++		if (h->subscribed && h->consumer) {
++			any = true;
++			add_tokens(features, &n, h->consumer->features);
++		}
++	}
++	if (!any) {
++		if (scene->observed_on) {
++			scene->observed_on = false;
++			zfree(scene->observed_features);
++			if (scene->resource) {
++				plutos_agent_scene_v1_send_observed(scene->resource, 0, "");
++			}
++		}
++		return;
++	}
++	if (scene->observed_on && !strcmp(scene->observed_features, features)) {
++		return;
++	}
++	scene->observed_on = true;
++	free(scene->observed_features);
++	scene->observed_features = xstrdup(features);
 +	if (scene->resource) {
-+		plutos_agent_scene_v1_send_observed(scene->resource, on ? 1 : 0,
-+			on && features ? features : "");
++		plutos_agent_scene_v1_send_observed(scene->resource, 1, features);
 +	}
 +}
 +
@@ -299,9 +428,8 @@ tree; build.sh copies it to protocols/.
 +		return;
 +	}
 +	h->subscribed = false;
-+	struct plutos_scene *scene = h->scene;
-+	if (scene && scene->observers > 0 && --scene->observers == 0) {
-+		send_observed(scene, false, NULL);
++	if (h->scene) {
++		scene_update_observed(h->scene);
 +	}
 +}
 +
@@ -310,10 +438,15 @@ tree; build.sh copies it to protocols/.
 +static void
 +handle_unlink_scene(struct plutos_handle *h)
 +{
-+	handle_unsubscribe(h);
++	struct plutos_scene *scene = h->scene;
++	bool was = h->subscribed;
++	h->subscribed = false;
 +	h->scene = NULL;
 +	wl_list_remove(&h->scene_link);
 +	wl_list_init(&h->scene_link);
++	if (scene && was) {
++		scene_update_observed(scene);
++	}
 +}
 +
 +static void
@@ -357,7 +490,15 @@ tree; build.sh copies it to protocols/.
 +	wl_list_insert(scene->handles.prev, &h->scene_link);
 +	wl_list_insert(consumer->handles.prev, &h->consumer_link);
 +	struct view *view = scene->live;
-+	/* libwayland sends duplicates of the fds; the scene keeps its own. */
++	/*
++	 * libwayland sends duplicates of the fds; the scene keeps its own. A
++	 * duplicate shares the app's open file description. For the memfd that
++	 * is safe: the consumer only maps it, and the seals fix its size and
++	 * keep it writable. For the wake eventfd it means the app can change
++	 * its flags or drain its counter at any time, so the consumer never
++	 * does a read that could block on it (ring.rs reads it with
++	 * RWF_NOWAIT, whatever its flags).
++	 */
 +	plutos_agent_consumer_v1_send_scene_added(consumer->resource, h->resource,
 +		(uint32_t)view->creation_id, view->app_id ? view->app_id : "",
 +		rights, scene->ring_fd, scene->wake_fd, scene->size);
@@ -375,10 +516,11 @@ tree; build.sh copies it to protocols/.
 +		return;
 +	}
 +	scene->live = view;
++	wl_list_insert(scene->agent->live.prev, &scene->live_link);
 +	uint32_t rights = scene_rights(scene);
 +	if (!(rights & PLUTOS_AGENT_CONSUMER_V1_RIGHTS_SEE)) {
-+		wlr_log(WLR_DEBUG, "plutos_agent: %s has no see right; its ring "
-+			"is not passed on", view->app_id ? view->app_id : "");
++		wlr_log(WLR_DEBUG, "plutos_agent: window %u has no see right; "
++			"its ring is not passed on", (uint32_t)view->creation_id);
 +		return;
 +	}
 +	struct plutos_consumer *consumer;
@@ -387,12 +529,24 @@ tree; build.sh copies it to protocols/.
 +	}
 +}
 +
-+/* Ends the scene's life: every handle gets scene_removed. Idempotent. */
++/*
++ * Ends the scene's life: every handle gets scene_removed, the provider is
++ * told it is no longer observed, and the latched seq is forgotten (a
++ * remapped window starts afresh). Idempotent.
++ */
 +static void
 +scene_unlive(struct plutos_scene *scene)
 +{
++	if (scene->live) {
++		wl_list_remove(&scene->live_link);
++		wl_list_init(&scene->live_link);
++	}
 +	scene->live = NULL;
++	scene->committed_set = false;
 +	struct plutos_handle *h, *tmp;
++	wl_list_for_each(h, &scene->handles, scene_link) {
++		h->subscribed = false;
++	}
 +	wl_list_for_each_safe(h, tmp, &scene->handles, scene_link) {
 +		struct plutos_consumer *consumer = h->consumer;
 +		handle_unlink_scene(h);
@@ -401,32 +555,33 @@ tree; build.sh copies it to protocols/.
 +				consumer->resource, h->resource);
 +		}
 +	}
++	scene_update_observed(scene);
 +}
 +
-+/* ---- the scene's surface */
++/* ---- the commit latch, synced with the surface state */
 +
 +static void
-+scene_detach_surface(struct plutos_scene *scene)
++seq_move_state(void *dst, void *src)
 +{
-+	if (!scene->surface) {
-+		return;
-+	}
-+	wl_list_remove(&scene->surface_commit.link);
-+	wl_list_remove(&scene->surface_destroy.link);
-+	scene->surface = NULL;
++	struct plutos_seq_state *d = dst, *s = src;
++	*d = *s;
++	s->set = false;
 +}
 +
++/*
++ * Runs when a surface state becomes current, so a seq goes out with exactly
++ * the frame its commit request was double-buffered with, also when wlroots
++ * holds that state back (cached states).
++ */
 +static void
-+handle_surface_commit(struct wl_listener *listener, void *data)
++seq_commit(struct wlr_surface_synced *synced)
 +{
-+	struct plutos_scene *scene =
-+		wl_container_of(listener, scene, surface_commit);
-+	if (!scene->pending_set) {
++	struct plutos_scene *scene = wl_container_of(synced, scene, synced);
++	if (!scene->current.set) {
 +		return;
 +	}
-+	scene->pending_set = false;
 +	scene->committed_set = true;
-+	scene->committed_seq = scene->pending_seq;
++	scene->committed_seq = scene->current.seq;
 +	uint32_t hi = (uint32_t)(scene->committed_seq >> 32);
 +	uint32_t lo = (uint32_t)scene->committed_seq;
 +	struct plutos_handle *h;
@@ -438,13 +593,88 @@ tree; build.sh copies it to protocols/.
 +	}
 +}
 +
++static const struct wlr_surface_synced_impl seq_synced_impl = {
++	.state_size = sizeof(struct plutos_seq_state),
++	.move_state = seq_move_state,
++	.commit = seq_commit,
++};
++
++/* ---- the scene's surface */
++
 +static void
-+handle_surface_destroy(struct wl_listener *listener, void *data)
++scene_detach_surface(struct plutos_scene *scene)
 +{
-+	struct plutos_scene *scene =
-+		wl_container_of(listener, scene, surface_destroy);
++	if (!scene->surface) {
++		return;
++	}
++	wlr_surface_synced_finish(&scene->synced);
++	wlr_addon_finish(&scene->addon);
++	scene->surface = NULL;
++}
++
++/* The surface is being destroyed: the scene goes inert. */
++static void
++scene_addon_destroy(struct wlr_addon *addon)
++{
++	struct plutos_scene *scene = wl_container_of(addon, scene, addon);
 +	scene_unlive(scene);
 +	scene_detach_surface(scene);
++}
++
++static const struct wlr_addon_interface scene_addon_impl = {
++	.name = "plutos_agent_scene_v1",
++	.destroy = scene_addon_destroy,
++};
++
++static struct plutos_scene *
++scene_of_surface(struct plutos_agent *agent, struct wlr_surface *surface)
++{
++	struct wlr_addon *addon =
++		wlr_addon_find(&surface->addons, agent, &scene_addon_impl);
++	if (!addon) {
++		return NULL;
++	}
++	struct plutos_scene *scene = wl_container_of(addon, scene, addon);
++	return scene;
++}
++
++/* ---- rings per client */
++
++static void
++handle_client_destroy(struct wl_listener *listener, void *data)
++{
++	struct plutos_client *pc = wl_container_of(listener, pc, destroy);
++	wl_list_remove(&pc->destroy.link);
++	pc->client = NULL;
++	if (pc->rings == 0) {
++		free(pc);
++	}
++}
++
++static struct plutos_client *
++client_record(struct wl_client *client)
++{
++	struct wl_listener *listener =
++		wl_client_get_destroy_listener(client, handle_client_destroy);
++	struct plutos_client *pc;
++	if (listener) {
++		pc = wl_container_of(listener, pc, destroy);
++		return pc;
++	}
++	pc = znew(*pc);
++	pc->client = client;
++	pc->destroy.notify = handle_client_destroy;
++	wl_client_add_destroy_listener(client, &pc->destroy);
++	return pc;
++}
++
++static void
++client_release_ring(struct plutos_client *pc)
++{
++	assert(pc->rings > 0);
++	if (--pc->rings == 0 && !pc->client) {
++		free(pc);
++	}
 +}
 +
 +/* ---- plutos_agent_scene_v1 */
@@ -462,8 +692,11 @@ tree; build.sh copies it to protocols/.
 +	if (scene->wake_fd >= 0) {
 +		close(scene->wake_fd);
 +	}
++	if (scene->owner) {
++		client_release_ring(scene->owner);
++	}
 +	free(scene->hello);
-+	wl_list_remove(&scene->link);
++	free(scene->observed_features);
 +	free(scene);
 +}
 +
@@ -484,28 +717,34 @@ tree; build.sh copies it to protocols/.
 +		int32_t ring, int32_t wake, uint32_t size)
 +{
 +	struct plutos_scene *scene = wl_resource_get_user_data(resource);
++	uint32_t code = 0;
++	const char *why = NULL;
++	struct plutos_client *pc = NULL;
 +	if (scene->ring_fd >= 0) {
-+		close(ring);
-+		close(wake);
-+		wl_resource_post_error(resource,
-+			PLUTOS_AGENT_SCENE_V1_ERROR_RING_ALREADY_SET,
-+			"set_ring was already sent");
-+		return;
-+	}
-+	const char *why = ring_refusal(ring, wake, size);
-+	if (why) {
-+		close(ring);
-+		close(wake);
-+		wl_resource_post_error(resource, PLUTOS_AGENT_SCENE_V1_ERROR_BAD_RING,
-+			"%s", why);
-+		return;
-+	}
-+	if (!scene->surface) {
++		code = PLUTOS_AGENT_SCENE_V1_ERROR_RING_ALREADY_SET;
++		why = "set_ring was already sent";
++	} else if (!scene->surface) {
 +		/* Inert: the surface is gone. */
 +		close(ring);
 +		close(wake);
 +		return;
++	} else if (!wlr_xdg_toplevel_try_from_wlr_surface(scene->surface)) {
++		code = PLUTOS_AGENT_SCENE_V1_ERROR_NOT_A_TOPLEVEL;
++		why = "the scene's surface is not an xdg_toplevel";
++	} else if ((pc = client_record(client))->rings >= PLUTOS_RINGS_PER_CLIENT) {
++		code = PLUTOS_AGENT_SCENE_V1_ERROR_TOO_MANY_SCENES;
++		why = "this client already holds the most rings it may";
++	} else if ((why = ring_refusal(ring, wake, size))) {
++		code = PLUTOS_AGENT_SCENE_V1_ERROR_BAD_RING;
 +	}
++	if (why) {
++		close(ring);
++		close(wake);
++		wl_resource_post_error(resource, code, "%s", why);
++		return;
++	}
++	pc->rings++;
++	scene->owner = pc;
 +	scene->ring_fd = ring;
 +	scene->wake_fd = wake;
 +	scene->size = size;
@@ -517,8 +756,9 @@ tree; build.sh copies it to protocols/.
 +		uint32_t seq_hi, uint32_t seq_lo)
 +{
 +	struct plutos_scene *scene = wl_resource_get_user_data(resource);
-+	scene->pending_seq = ((uint64_t)seq_hi << 32) | seq_lo;
-+	scene->pending_set = true;
++	/* Untrusted and not checked for order: the consumer judges it. */
++	scene->pending.seq = ((uint64_t)seq_hi << 32) | seq_lo;
++	scene->pending.set = true;
 +}
 +
 +static void
@@ -527,7 +767,7 @@ tree; build.sh copies it to protocols/.
 +{
 +	struct plutos_scene *scene = wl_resource_get_user_data(resource);
 +	free(scene->hello);
-+	scene->hello = xstrdup(features);
++	scene->hello = clean_features(features);
 +	wlr_log(WLR_DEBUG, "plutos_agent: provider features '%s'", scene->hello);
 +}
 +
@@ -552,14 +792,11 @@ tree; build.sh copies it to protocols/.
 +{
 +	struct plutos_agent *agent = wl_resource_get_user_data(resource);
 +	struct wlr_surface *surface = wlr_surface_from_resource(surface_resource);
-+	struct plutos_scene *other;
-+	wl_list_for_each(other, &agent->scenes, link) {
-+		if (other->surface == surface) {
-+			wl_resource_post_error(resource,
-+				PLUTOS_AGENT_PROVIDER_V1_ERROR_SCENE_EXISTS,
-+				"the surface already has a scene");
-+			return;
-+		}
++	if (scene_of_surface(agent, surface)) {
++		wl_resource_post_error(resource,
++			PLUTOS_AGENT_PROVIDER_V1_ERROR_SCENE_EXISTS,
++			"the surface already has a scene");
++		return;
 +	}
 +	struct plutos_scene *scene = znew(*scene);
 +	scene->resource = wl_resource_create(client,
@@ -570,16 +807,20 @@ tree; build.sh copies it to protocols/.
 +		wl_client_post_no_memory(client);
 +		return;
 +	}
++	if (!wlr_surface_synced_init(&scene->synced, surface, &seq_synced_impl,
++			&scene->pending, &scene->current)) {
++		wl_resource_destroy(scene->resource);
++		free(scene);
++		wl_client_post_no_memory(client);
++		return;
++	}
 +	scene->agent = agent;
 +	scene->surface = surface;
 +	scene->ring_fd = -1;
 +	scene->wake_fd = -1;
 +	wl_list_init(&scene->handles);
-+	wl_list_insert(&agent->scenes, &scene->link);
-+	scene->surface_commit.notify = handle_surface_commit;
-+	wl_signal_add(&surface->events.commit, &scene->surface_commit);
-+	scene->surface_destroy.notify = handle_surface_destroy;
-+	wl_signal_add(&surface->events.destroy, &scene->surface_destroy);
++	wl_list_init(&scene->live_link);
++	wlr_addon_init(&scene->addon, &surface->addons, agent, &scene_addon_impl);
 +	wl_resource_set_implementation(scene->resource, &scene_impl, scene,
 +		scene_resource_destroy);
 +}
@@ -632,9 +873,7 @@ tree; build.sh copies it to protocols/.
 +	}
 +	struct plutos_scene *scene = h->scene;
 +	h->subscribed = true;
-+	if (scene->observers++ == 0) {
-+		send_observed(scene, true, h->consumer->features);
-+	}
++	scene_update_observed(scene);
 +	if (scene->committed_set) {
 +		plutos_agent_consumer_v1_send_scene_committed(resource,
 +			h->resource, (uint32_t)(scene->committed_seq >> 32),
@@ -657,17 +896,15 @@ tree; build.sh copies it to protocols/.
 +		const char *features)
 +{
 +	struct plutos_consumer *consumer = wl_resource_get_user_data(resource);
-+	char kept[PLUTOS_FEATURES_MAX + 1];
-+	size_t n = 0;
-+	for (const char *c = features; *c && n < PLUTOS_FEATURES_MAX; c++) {
-+		if ((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9')
-+				|| *c == '_' || *c == ',') {
-+			kept[n++] = *c;
++	free(consumer->features);
++	consumer->features = clean_features(features);
++	/* Scenes it reads may now have a different union. */
++	struct plutos_handle *h;
++	wl_list_for_each(h, &consumer->handles, consumer_link) {
++		if (h->subscribed && h->scene) {
++			scene_update_observed(h->scene);
 +		}
 +	}
-+	kept[n] = '\0';
-+	free(consumer->features);
-+	consumer->features = xstrdup(kept);
 +}
 +
 +static const struct plutos_agent_consumer_v1_interface consumer_impl = {
@@ -716,10 +953,7 @@ tree; build.sh copies it to protocols/.
 +
 +	/* Every scene it may read now; later ones follow as they go live. */
 +	struct plutos_scene *scene;
-+	wl_list_for_each_reverse(scene, &agent->scenes, link) {
-+		if (!scene->live) {
-+			continue;
-+		}
++	wl_list_for_each(scene, &agent->live, live_link) {
 +		uint32_t rights = scene_rights(scene);
 +		if (rights & PLUTOS_AGENT_CONSUMER_V1_RIGHTS_SEE) {
 +			scene_add_to(scene, consumer, rights);
@@ -736,11 +970,9 @@ tree; build.sh copies it to protocols/.
 +	if (!agent || !view->surface) {
 +		return;
 +	}
-+	struct plutos_scene *scene;
-+	wl_list_for_each(scene, &agent->scenes, link) {
-+		if (scene->surface == view->surface) {
-+			scene_try_live(scene);
-+		}
++	struct plutos_scene *scene = scene_of_surface(agent, view->surface);
++	if (scene) {
++		scene_try_live(scene);
 +	}
 +}
 +
@@ -751,8 +983,9 @@ tree; build.sh copies it to protocols/.
 +	if (!agent) {
 +		return;
 +	}
-+	struct plutos_scene *scene;
-+	wl_list_for_each(scene, &agent->scenes, link) {
++	/* Live scenes only: one per mapped window that publishes. */
++	struct plutos_scene *scene, *tmp;
++	wl_list_for_each_safe(scene, tmp, &agent->live, live_link) {
 +		if (scene->live == view) {
 +			scene_unlive(scene);
 +		}
@@ -782,7 +1015,7 @@ tree; build.sh copies it to protocols/.
 +{
 +	struct plutos_agent *agent = znew(*agent);
 +	agent->server = server;
-+	wl_list_init(&agent->scenes);
++	wl_list_init(&agent->live);
 +	wl_list_init(&agent->consumers);
 +	agent->provider_global = wl_global_create(server->wl_display,
 +		&plutos_agent_provider_v1_interface, PLUTOS_AGENT_VERSION, agent,

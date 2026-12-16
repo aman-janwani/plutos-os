@@ -623,3 +623,66 @@ proptest! {
         prop_assert!(got.iter().all(|f| !f.is_empty() && f.len() <= MAX_FRAME_BYTES));
     }
 }
+
+/// The producer shares the wake's open file description: it clears
+/// `O_NONBLOCK` on its copy (so on the consumer's too) and drains the
+/// counter after the wake. The consumer's drain must still return at once,
+/// with the frame, and leave the counter reset when there is one to reset.
+#[test]
+fn a_producer_cannot_make_the_wake_block() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let (mut p, memfd, wake) = RingProducer::create(MIN_RING_BYTES).unwrap();
+    let mut theirs = File::from(wake.try_clone().unwrap());
+    let c = RingConsumer::open(memfd, wake).unwrap();
+
+    // SAFETY: plain fcntl calls on a descriptor the test owns.
+    let fl = unsafe { libc::fcntl(theirs.as_raw_fd(), libc::F_GETFL) };
+    assert!(fl >= 0);
+    // SAFETY: as above.
+    assert_eq!(
+        unsafe { libc::fcntl(theirs.as_raw_fd(), libc::F_SETFL, fl & !libc::O_NONBLOCK) },
+        0
+    );
+    // SAFETY: as above, on the consumer's own copy.
+    let ours = unsafe { libc::fcntl(c.wake_fd().as_raw_fd(), libc::F_GETFL) };
+    assert_eq!(
+        ours & libc::O_NONBLOCK,
+        0,
+        "the flags are shared, so the consumer's fd blocks now"
+    );
+
+    // The producer wakes, then drains the counter itself (it is 1, so this
+    // blocking read returns at once).
+    assert_eq!(p.write(&frame(1, 10)), WriteOutcome::Written);
+    let mut n = [0u8; 8];
+    theirs.read_exact(&mut n).unwrap();
+
+    // The consumer drains on another thread; a blocked read would never send.
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut c = c;
+        let frames = c.read();
+        tx.send((frames.len(), c)).ok();
+    });
+    let (got, mut c) = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the consumer's drain blocked on the wake fd");
+    assert_eq!(got, 1);
+
+    // A wake that is there is still reset: after a drain the fd is quiet.
+    assert_eq!(p.write(&frame(2, 10)), WriteOutcome::Written);
+    assert_eq!(c.read().len(), 1);
+    let mut pfd = libc::pollfd {
+        fd: c.wake_fd().as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `pfd` is one valid pollfd.
+    assert_eq!(
+        unsafe { libc::poll(&mut pfd, 1, 0) },
+        0,
+        "the drain reset the wake counter"
+    );
+}

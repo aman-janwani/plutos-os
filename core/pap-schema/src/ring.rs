@@ -50,7 +50,10 @@
 //!   area. (On a kernel with larger pages the read-write mapping of page 0
 //!   is rounded up over the start of the data area; the consumer still
 //!   never writes there.)
-//! - accepts only an eventfd as the wake fd, and makes it non-blocking;
+//! - accepts only an eventfd as the wake fd, and never does a read on it
+//!   that could block: the wake fd shares its open file description with
+//!   the producer, which can clear `O_NONBLOCK` or drain the counter at any
+//!   time, so it is read with `RWF_NOWAIT` (see `reset_wake`);
 //! - keeps its own tail, and never reads the shared `tail` after `open`;
 //! - reads `head` once per drain and checks it: not behind its tail, not
 //!   more than the data area ahead, a multiple of 8;
@@ -68,7 +71,7 @@
 use crate::{HEADER_LEN, MAX_PART_BYTES};
 use std::fmt;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -582,9 +585,9 @@ impl RingConsumer {
     /// this drain or a later one.
     pub fn read(&mut self) -> Vec<Vec<u8>> {
         // Reset the wake before reading the head, so a write after this
-        // drain wakes us again. Non-blocking: EAGAIN when nothing is there.
-        let mut counter = [0u8; 8];
-        let _ = (&self.wake).read(&mut counter);
+        // drain wakes us again. Never blocks, whatever the producer did to
+        // the file's flags.
+        reset_wake(self.wake.as_fd());
 
         let c = self.ctl.control();
         // The head once per drain. Acquire: the records before it are there.
@@ -693,6 +696,29 @@ impl RingConsumer {
         }
         v
     }
+}
+
+/// Resets the wake eventfd's counter without ever blocking.
+///
+/// The consumer's wake fd is a duplicate of the producer's: one open file
+/// description, so one set of flags and one counter. The producer can clear
+/// `O_NONBLOCK` (the consumer's `F_SETFL` at open is no protection) and drain
+/// the counter between the consumer's poll and its read, and a plain read
+/// would then block the helper for good. `preadv2(RWF_NOWAIT)` makes this
+/// one read non-blocking by itself, whatever the flags: eventfd honours
+/// `RWF_NOWAIT` since Linux 5.12 (Plutos targets 6.8 and later). If a kernel
+/// refuses the flag (`EOPNOTSUPP`), the counter is left as it is: a stale
+/// wake costs an empty drain, never a blocked thread.
+fn reset_wake(fd: BorrowedFd<'_>) {
+    let mut counter = [0u8; 8];
+    let iov = libc::iovec {
+        iov_base: counter.as_mut_ptr().cast(),
+        iov_len: counter.len(),
+    };
+    // SAFETY: `iov` points at `counter`, which is valid and writable for
+    // its whole length during the call. Offset -1 reads at the current
+    // position (an eventfd has none).
+    let _ = unsafe { libc::preadv2(fd.as_raw_fd(), &iov, 1, -1, libc::RWF_NOWAIT) };
 }
 
 /// Whether `fd` is an eventfd.

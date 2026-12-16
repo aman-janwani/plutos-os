@@ -36,11 +36,20 @@
 //!                            header). RING is `good` (default) or a broken
 //!                            one: `unsealed`, `growable`, `shrinkable`,
 //!                            `write-sealed`, `size-lie`, `odd-size`,
-//!                            `pipe-wake`. Prints JSON lines ({"mapped":true},
-//!                            {"observed":{...}}) or `protocol_error code=N
-//!                            interface=I`, and reads commands from stdin:
-//!                            `seq N` (scene commit), `surface-commit`,
-//!                            `unmap`; each is answered by a JSON line
+//!                            `pipe-wake`, or `no-role` (a good ring on a
+//!                            surface without the xdg_toplevel role). Prints
+//!                            JSON lines ({"mapped":true}, {"observed":{...}})
+//!                            or `protocol_error code=N interface=I`, and
+//!                            reads commands from stdin: `seq N` (scene
+//!                            commit), `surface-commit`, `seq-commit-seq A B`
+//!                            (commit A, surface commit, commit B, in one
+//!                            flush), `unmap`, `remap`; each is answered by
+//!                            a JSON line
+//!   probe pap-flood N [hold]  makes N toplevel surfaces, each with a scene
+//!                            and the same ring (one memfd and eventfd for
+//!                            all, as a hostile app would); prints
+//!                            {"rings":N}, or `protocol_error ...` then
+//!                            {"accepted":K}; with `hold` it then sleeps
 //!   probe pap-consumer       a plutos_agent_v1 consumer: one JSON line per
 //!                            event (scene_added opens the ring with
 //!                            pap-schema's RingConsumer and prints its first
@@ -1068,7 +1077,7 @@ mod linux {
             let size = DEFAULT_RING_BYTES as u64;
             let all = libc::F_SEAL_SEAL | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK;
             let ring = match kind {
-                "good" | "size-lie" | "pipe-wake" => {
+                "good" | "size-lie" | "pipe-wake" | "no-role" => {
                     let (mut p, memfd, wake) = RingProducer::create(DEFAULT_RING_BYTES)
                         .map_err(|e| format!("ring: {e}"))?;
                     let mut frame = vec![0u8; HEADER_LEN];
@@ -1145,7 +1154,10 @@ mod linux {
             let top = xdg.get_toplevel(&qh, ());
             top.set_app_id(app.to_string());
             top.set_title("PapProbe".to_string());
-            let scene = provider.get_scene(&surface, &qh, ());
+            // `no-role`: the scene is on a surface that is no window.
+            let bare = compositor.create_surface(&qh, ());
+            let scene =
+                provider.get_scene(if kind == "no-role" { &bare } else { &surface }, &qh, ());
             scene.hello("text_delta,snapshot_parts".to_string());
             // The producer stays alive so the memfd's frame stays there.
             let (_producer, ring, wake, size) = make_ring(kind, app)?;
@@ -1186,10 +1198,43 @@ mod linux {
                             surface.commit();
                             "{\"surface_committed\":true}".to_string()
                         }
+                        (Some("seq-commit-seq"), Some(a)) => {
+                            let a: u64 = a.parse().map_err(|_| format!("bad seq {a}"))?;
+                            let b: u64 = words
+                                .next()
+                                .and_then(|b| b.parse().ok())
+                                .ok_or("seq-commit-seq wants two seqs")?;
+                            // One flush: the second commit request reaches
+                            // the compositor before it has answered anything.
+                            scene.commit((a >> 32) as u32, a as u32);
+                            surface.commit();
+                            scene.commit((b >> 32) as u32, b as u32);
+                            format!("{{\"seq_commit_seq\":[{a},{b}]}}")
+                        }
                         (Some("unmap"), None) => {
                             surface.attach(None, 0, 0);
                             surface.commit();
                             "{\"unmapped\":true}".to_string()
+                        }
+                        (Some("remap"), None) => {
+                            // As at the start: an empty commit, the
+                            // configure, then the buffer.
+                            state.configure = None;
+                            surface.commit();
+                            loop {
+                                if !roundtrip(&mut queue, &mut state)? {
+                                    return Ok(());
+                                }
+                                if let Some(serial) = state.configure.take() {
+                                    xdg.ack_configure(serial);
+                                    break;
+                                }
+                                std::thread::sleep(Duration::from_millis(20));
+                            }
+                            surface.attach(Some(&buf), 0, 0);
+                            surface.damage_buffer(0, 0, WIDTH, HEIGHT);
+                            surface.commit();
+                            "{\"mapped\":true}".to_string()
                         }
                         _ => format!("{{\"unknown\":{}}}", esc(&cmd)),
                     };
@@ -1202,6 +1247,48 @@ mod linux {
                     return Ok(());
                 }
                 std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        pub fn flood(n: u32, hold: bool) -> Result<(), String> {
+            let conn = Connection::connect_to_env().map_err(|e| format!("cannot connect: {e}"))?;
+            let (globals, mut queue) =
+                registry_queue_init::<Pap>(&conn).map_err(|e| format!("registry: {e}"))?;
+            let qh = queue.handle();
+            let mut state = Pap::default();
+            let compositor: WlCompositor = globals
+                .bind(&qh, 1..=4, ())
+                .map_err(|_| "no wl_compositor".to_string())?;
+            let wm: XdgWmBase = globals
+                .bind(&qh, 1..=1, ())
+                .map_err(|_| "no xdg_wm_base".to_string())?;
+            let provider: PlutosAgentProviderV1 = globals.bind(&qh, 1..=1, ()).map_err(|_| {
+                "this compositor does not offer plutos_agent_provider_v1".to_string()
+            })?;
+            let (_producer, ring, wake) =
+                RingProducer::create(DEFAULT_RING_BYTES).map_err(|e| format!("ring: {e}"))?;
+            let mut keep = Vec::new();
+            for i in 0..n {
+                let surface = compositor.create_surface(&qh, ());
+                let xdg = wm.get_xdg_surface(&surface, &qh, ());
+                let top = xdg.get_toplevel(&qh, ());
+                let scene = provider.get_scene(&surface, &qh, ());
+                scene.set_ring(ring.as_fd(), wake.as_fd(), DEFAULT_RING_BYTES as u32);
+                if !roundtrip(&mut queue, &mut state)? {
+                    emit(&format!("{{\"accepted\":{i}}}"));
+                    return Ok(());
+                }
+                keep.push((surface, xdg, top, scene));
+            }
+            emit(&format!("{{\"rings\":{n}}}"));
+            if !hold {
+                return Ok(());
+            }
+            loop {
+                if !roundtrip(&mut queue, &mut state)? {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(200));
             }
         }
 
@@ -1283,7 +1370,9 @@ mod linux {
                 .ok_or_else(|| "APP_ID is missing".to_string())
                 .and_then(|a| pap::provider(a, args.get(2).map_or("good", String::as_str))),
             Some("pap-consumer") => pap::consumer(),
-            _ => Err("usage: probe toplevels | activity | last | vptr-move X Y [W H] | vptr-hold [clean MS] | vkbd-hold KEYCODE [clean MS] | shell-action APP_ID ACTION | shell-action-stale APP_ID ACTION | shell-action-not-window APP_ID ACTION | globals | sandbox-socket PATH | pap-provider APP_ID [RING] | pap-consumer".to_string()),
+            Some("pap-flood") => num(args.get(1), "N")
+                .and_then(|n| pap::flood(n, args.get(2).is_some_and(|a| a == "hold"))),
+            _ => Err("usage: probe toplevels | activity | last | vptr-move X Y [W H] | vptr-hold [clean MS] | vkbd-hold KEYCODE [clean MS] | shell-action APP_ID ACTION | shell-action-stale APP_ID ACTION | shell-action-not-window APP_ID ACTION | globals | sandbox-socket PATH | pap-provider APP_ID [RING] | pap-consumer | pap-flood N [hold]".to_string()),
         };
         if let Err(e) = result {
             eprintln!("probe: {e}");
