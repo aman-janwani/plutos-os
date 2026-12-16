@@ -107,6 +107,17 @@ pap() {
   "$DRIVE" --fake-guard "$RIG_RUNTIME/guard.json" "$(pap_request "$@")" | tail -n 1
 }
 
+# What a failure prints: the last answer, what the app said and refused, and
+# the keyed nodes, nodes with actions and notices the helper sees.
+explain() {
+  echo "the last answer: $out" >&2
+  echo "pages the window refused to load: $(app_json 's["refused_loads"]')" >&2
+  grep -E '(app|pap): ' "$RIG_OUT/app-office.log" | tail -n 20 >&2 || true
+  "$DRIVE" --fake-guard "$RIG_RUNTIME/guard.json" pap-dump all 3000 2>/dev/null |
+    jq -c '(.nodes // .upserts // [])[] | select(.key != null or ((.actions // []) | length) > 0 or .role == "Status" or .role == "Alert") | {role, key, name, actions}' 2>&1 |
+    head -n 60 >&2 || true
+}
+
 # The tab's editor registers its verbs once its page is up; asked until then.
 out=""
 insert_row() {
@@ -114,20 +125,17 @@ insert_row() {
   echo "$out" | grep -qi '"done"'
 }
 rig_wait insert_row 30 || {
-  echo "the last answer: $out" >&2
-  echo "pages the window refused to load: $(app_json 's["refused_loads"]')" >&2
-  tail -n 20 "$RIG_OUT/app-office.log" >&2 || true
-  echo "--- keyed nodes and nodes with actions the helper sees" >&2
-  "$DRIVE" --fake-guard "$RIG_RUNTIME/guard.json" pap-dump all 3000 2>/dev/null |
-    jq -c '(.nodes // .upserts // [])[] | select(.key != null or ((.actions // []) | length) > 0) | {role, key, name, actions}' 2>&1 |
-    head -n 40 >&2 || true
+  explain
   rig_assert_eq "no answer" "done" "sheet.insert_row runs by name"
 }
 rig_assert_eq "$(echo "$out" | python3 -I -c 'import json, sys; r = json.load(sys.stdin); print(bool(json.dumps(r).count("undo")))')" True "it gives an undo token"
 
-pap org.pikkoos.Office press '{}' save >/dev/null
+out="$(pap org.pikkoos.Office press '{}' save)"
 # Saved: the unsaved mark leaves the title.
-rig_wait '! app_title | grep -q "(not saved)"' 20 || rig_assert_eq "$(app_title)" "Marks - Office" "the save key saved it"
+rig_wait '! app_title | grep -q "(not saved)"' 20 || {
+  explain
+  rig_assert_eq "$(app_title)" "Marks - Office" "the save key saved it"
+}
 
 rig_assert_eq "$(saved_cells | tr '\n' ' ')" \
   "A1=Name B1=Mark A2=Asha B2=40 A4=Ravi B4=35 A5=Meena B5=38 A6=Total B6==SUM(B2:B5) " \

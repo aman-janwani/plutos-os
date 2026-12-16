@@ -398,15 +398,15 @@ fn main() {
         refusals(inner) == 2 && framed.uri().as_deref() == Some("pikko://shell/outer/index.html")
     });
     assert!(inner_runs(&framed), "and its frame is still there");
-    for uri in ["pikko://shell/testpage/index.html", "http://10.0.2.2/frame"] {
-        let before = refusals(uri);
-        js(
-            &framed,
-            "document.querySelector('iframe').src = m; return 1;",
-            uri,
-        );
-        wait_until("refused frame navigation", 10, || refusals(uri) > before);
-    }
+    // (The page's own policy stops any other scheme before it is asked for.)
+    let other = "pikko://shell/testpage/index.html";
+    let before = refusals(other);
+    js(
+        &framed,
+        "document.querySelector('iframe').src = m; return 1;",
+        other,
+    );
+    wait_until("refused frame navigation", 10, || refusals(other) > before);
     println!("ok frames");
 
     // --- no downloads ------------------------------------------------------
