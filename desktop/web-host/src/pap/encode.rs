@@ -1072,6 +1072,67 @@ mod tests {
     }
 
     #[test]
+    fn a_new_observer_never_gets_a_tabs_old_tree() {
+        let (mut s, rec, _) = surface(Layout::Tabs { tabs: 4 });
+        // Office's page (its root `root`) and a workbook's, with a Save key
+        // in focus; a page gives its nodes new ids each time it is observed.
+        let office = |seq: u64, root: u64| {
+            page(
+                json!({"kind": "snapshot", "seq": seq, "root": root, "more": false,
+                "nodes": [{"id": root, "role": "Main", "name": "Office"}]}),
+            )
+        };
+        let book = |seq: u64, root: u64| {
+            page(
+                json!({"kind": "snapshot", "seq": seq, "root": root, "more": false,
+                "focus": root + 1, "nodes": [
+                {"id": root, "role": "Document", "name": "Marks", "children": [root + 1],
+                 "actions": [100]},
+                {"id": root + 1, "key": "save", "role": "Button", "name": "Save",
+                 "actions": [1]},
+            ], "actions": [{"index": 100, "id": "sheet.insert_row", "label": "Insert row",
+                "params": [], "risk": "change", "undo": "app"}]}),
+            )
+        };
+        let observe = |on: bool| (rec.observed.borrow().as_ref().unwrap())(on);
+        observe(true);
+        s.source_frame(0, office(1, 1)).unwrap();
+        s.source_frame(1, book(1, 1)).unwrap();
+        s.source_frame(1, page(json!({"kind": "settle", "seq": 2, "busy": true})))
+            .unwrap();
+        rec.take();
+
+        // The helper goes and another comes: Office's page is the first to
+        // send its tree again. The workbook's old one is not sent with it:
+        // nothing has its ids any more.
+        observe(false);
+        observe(true);
+        s.source_frame(0, office(2, 7)).unwrap();
+        let m = consumer(&rec.take());
+        let keys: Vec<&str> = m.iter().filter_map(|n| n.key.as_deref()).collect();
+        assert_eq!(keys, [""; 0]);
+        assert!(m.actions().is_empty());
+        assert_eq!(m.focus(), None);
+
+        // The workbook's own new tree brings it back.
+        s.source_frame(1, book(3, 7)).unwrap();
+        let m = consumer(&rec.take());
+        let save = m.iter().find(|n| n.key.as_deref() == Some("save")).unwrap();
+        assert_eq!(save.id, (1 << 48) | 8);
+        assert_eq!(m.action((1 << 24) | 100).unwrap().id, "sheet.insert_row");
+        // It is as busy as it says it is now.
+        s.source_frame(1, page(json!({"kind": "settle", "seq": 4, "busy": true})))
+            .unwrap();
+        assert!(matches!(
+            rec.take()[..],
+            [Frame {
+                body: Body::Settle(pb::Settle { busy: true }),
+                ..
+            }]
+        ));
+    }
+
+    #[test]
     fn secure_values_never_leave_the_host() {
         let (mut s, rec, _) = surface(Layout::Single);
         s.page_frame(page(json!({"kind": "snapshot", "seq": 1, "root": 1, "more": false, "nodes": [

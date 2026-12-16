@@ -487,6 +487,18 @@ impl Inner {
 
     fn set_observed(&mut self, on: bool) {
         self.observed = on;
+        if on {
+            // Every page now sends its tree again, under new ids, and says
+            // again if it is busy. Until a source's comes, what the surface
+            // kept of it names nothing in the page: it must not go out with
+            // another source's snapshot.
+            for s in self.sources.values_mut() {
+                s.root = None;
+                s.documents.clear();
+                s.busy = false;
+            }
+            self.busy = false;
+        }
         let event = pap_observed_event(on);
         for &source in self.sources.keys() {
             self.emit_page_event(source, &event);
@@ -678,10 +690,12 @@ impl Inner {
                 .cloned(),
         );
         let new_focus = scratch.as_ref().and_then(|s| s.mirror.focus());
-        let old_focus = self
-            .mirror
-            .focus()
-            .filter(|&f| layout.merged() && layout.source_of_node(f).is_some_and(|s| s != source));
+        let old_focus = self.mirror.focus().filter(|&f| {
+            layout.merged()
+                && layout
+                    .source_of_node(f)
+                    .is_some_and(|s| s != source && live(&self.sources, s).is_some())
+        });
         let root = match layout {
             Layout::Single => new_root.unwrap_or(0),
             Layout::Tabs { .. } => {
