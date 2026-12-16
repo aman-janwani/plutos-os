@@ -1,6 +1,7 @@
 // The provider: while observed, it sends one snapshot, then per animation
 // frame a diff of what changed (a MutationObserver plus input, focus, scroll
-// and selection events mark the tree dirty), split into consecutive diff
+// and selection events mark the tree dirty; so does the page's frame, if it has
+// one, being shown, hidden or resized), split into consecutive diff
 // frames when it is big; a snapshot is sent only when observation starts or
 // the host asks for one. Text values change through text_delta frames, never
 // by resending the value. While not observed it listens to nothing and
@@ -22,7 +23,7 @@ import {
   type PapPageResult,
   type PapValueJson,
 } from "./types";
-import { onVerbRegistered, verbDescriptors } from "./verbs";
+import { onVerbsChanged, verbDescriptors } from "./verbs";
 
 export interface ProviderOptions {
   /** Takes each frame, in order (the host's carrier). */
@@ -84,6 +85,7 @@ class WebProvider implements Provider {
   private raf = 0;
   private timer = 0;
   private mo: MutationObserver | null = null;
+  private ro: ResizeObserver | null = null;
   private unverbs: (() => void) | null = null;
   /** Verbs registered since the host last got the descriptors. */
   private newVerbs: ActionDescriptorJson[] = [];
@@ -200,16 +202,35 @@ class WebProvider implements Provider {
     const doc = this.root.ownerDocument;
     for (const e of EVENTS) doc.addEventListener(e, this.schedule, { capture: true, passive: true });
     window.addEventListener("resize", this.schedule, { passive: true });
+    this.observeFrame();
     this.newVerbs = [];
-    this.unverbs = onVerbRegistered((d) => {
-      this.newVerbs.push(d);
+    this.unverbs = onVerbsChanged((d) => {
+      if (d) this.newVerbs.push(d);
       this.schedule();
     });
+  }
+
+  /** A page in a frame (an Office tab) is told nothing when the frame is
+   * hidden or shown: no event, no resize. The frame's own page sees it, so its
+   * observer is used. The diff goes at once, not on the next animation frame
+   * (a hidden page may get none): until it does, the host has this page's
+   * nodes where another page now shows. */
+  private observeFrame() {
+    const frame = window.frameElement;
+    const Observer = frame?.ownerDocument.defaultView?.ResizeObserver;
+    if (!frame || !Observer) return;
+    this.ro = new Observer(() => {
+      // Taken out of its page (the tab closed): there is no page to read.
+      if (frame.isConnected) this.flush();
+    });
+    this.ro.observe(frame);
   }
 
   private unlisten() {
     this.mo?.disconnect();
     this.mo = null;
+    this.ro?.disconnect();
+    this.ro = null;
     const doc = this.root.ownerDocument;
     for (const e of EVENTS) doc.removeEventListener(e, this.schedule, { capture: true });
     window.removeEventListener("resize", this.schedule);

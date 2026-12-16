@@ -27,6 +27,10 @@
 // Bounds are layout points (CSS px), relative to the surface's top-left
 // corner, whatever the screen's scale: the host's own rects are points too.
 // A page in a frame (an Office tab) adds where its frame is in the window.
+// While its frame isn't shown (another tab is), nothing in it is anywhere on
+// screen: every node is offscreen, has no bounds and no focus, whatever the
+// page's own layout says. Its root and verbs stay, so it can still be asked to
+// do things by name.
 import {
   LEAF,
   NAME_FROM_CONTENT,
@@ -184,6 +188,7 @@ class Walk {
   private readonly active: Element | null;
   private readonly sel: Selection | null;
   private readonly pending: [FullNode, RelationKind, Element[]][] = [];
+  /** Where the page is in the surface; null while its frame isn't shown. */
   private readonly origin = frameOrigin();
 
   constructor(
@@ -192,7 +197,7 @@ class Walk {
     private limits: Limits,
   ) {
     this.tree = { root: 0, order: [], byId: new Map(), parent: new Map(), els: new Map(), focus: 0 };
-    this.active = document.activeElement;
+    this.active = this.origin ? document.activeElement : null;
     this.sel = document.getSelection();
   }
 
@@ -297,6 +302,9 @@ class Walk {
     const role = nodeRole(info, ownText, secure);
     const focused = el === this.active;
     const name = nameOf(el, role, isRoot, secure);
+    // A framed page's root shows exactly when its frame does: that is how the
+    // host knows which tab is in front.
+    const shows = this.origin !== null && ((isRoot && window.frameElement !== null) || meets(rect, clip));
     const node: FullNode = {
       id,
       key: clean(el.getAttribute("data-pap-key") ?? ""),
@@ -304,8 +312,8 @@ class Walk {
       roleRaw: info.raw ?? "",
       name,
       description: descriptionOf(el, name),
-      states: statesOf(el, focused, secure, inert, meets(rect, clip)),
-      bounds: toRect(rect, this.origin),
+      states: statesOf(el, focused, secure, inert, shows),
+      bounds: this.origin ? toRect(rect, this.origin) : { x: 0, y: 0, w: 0, h: 0 },
       children: [],
       actions: actionsOf(el, role, secure, scrollable),
       relations: [],
@@ -701,10 +709,13 @@ const I32 = 2 ** 31 - 1;
 const i32 = (n: number) => Math.max(-I32, Math.min(I32, Math.round(n)));
 
 /** Where this page's viewport is in the surface: 0,0 unless the page is in a
- * frame, whose content box it then fills. */
-function frameOrigin(): { x: number; y: number } {
+ * frame, whose content box it then fills. Null while that frame has no box (a
+ * tab that isn't shown): inside it, the page's own rectangles and
+ * checkVisibility() still read as if it were. */
+function frameOrigin(): { x: number; y: number } | null {
   const frame = window.frameElement;
   if (!frame) return { x: 0, y: 0 };
+  if (frame.getClientRects().length === 0) return null;
   const r = frame.getBoundingClientRect();
   return { x: r.left + frame.clientLeft, y: r.top + frame.clientTop };
 }

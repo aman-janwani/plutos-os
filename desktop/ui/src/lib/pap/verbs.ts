@@ -70,7 +70,7 @@ export interface Registered {
 }
 
 const byIndex = new Map<number, Registered>();
-const listeners = new Set<(d: Readonly<ActionDescriptorJson>) => void>();
+const listeners = new Set<(d: Readonly<ActionDescriptorJson> | null) => void>();
 let nextIndex = FIRST_APP_VERB;
 
 /**
@@ -92,7 +92,9 @@ export function registerVerb(d: VerbDescriptor, run: VerbRun): () => void {
   byIndex.set(index, { index, descriptor: full, run });
   for (const l of listeners) l(full);
   return () => {
-    if (byIndex.get(index)?.run === run) byIndex.delete(index);
+    if (byIndex.get(index)?.run !== run) return;
+    byIndex.delete(index);
+    for (const l of listeners) l(null);
   };
 }
 
@@ -115,9 +117,10 @@ export function verbDescriptors(): ActionDescriptorJson[] {
   return [...byIndex.values()].sort((a, b) => a.index - b.index).map((r) => copy(r.descriptor));
 }
 
-/** Calls `l` with each verb registered from now on; returns the unsubscribe. */
-export function onVerbRegistered(l: (d: ActionDescriptorJson) => void): () => void {
-  const f = (d: Readonly<ActionDescriptorJson>) => l(copy(d));
+/** Calls `l` with each verb registered from now on, and with null when one is
+ * unregistered; returns the unsubscribe. */
+export function onVerbsChanged(l: (d: ActionDescriptorJson | null) => void): () => void {
+  const f = (d: Readonly<ActionDescriptorJson> | null) => l(d && copy(d));
   listeners.add(f);
   return () => listeners.delete(f);
 }

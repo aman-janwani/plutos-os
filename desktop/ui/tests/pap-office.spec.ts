@@ -241,6 +241,7 @@ test("a_hidden_tab_has_nothing_to_click_and_its_bounds_come_back_with_it", async
     const boxed = (n: PapPageNode) => n.bounds !== undefined && (n.bounds.w > 0 || n.bounds.h > 0);
     return {
       clickable: tree.filter((n) => boxed(n) || !((n.states ?? 0) & OFFSCREEN)).length,
+      focused: tree.filter((n) => (n.states ?? 0) & pap.STATE.FOCUSED).length,
       rootShows: !((tree[0]!.states ?? 0) & OFFSCREEN),
       verbs: (tree[0]!.actions ?? []).filter((a) => a >= 100).length,
       save: tree.find((n) => n.key === "save"),
@@ -256,6 +257,7 @@ test("a_hidden_tab_has_nothing_to_click_and_its_bounds_come_back_with_it", async
     await expect.poll(async () => (await look(tab)).clickable).toBe(0);
     const t = await look(tab);
     expect(t.rootShows).toBe(false);
+    expect(t.focused).toBe(0);
     expect(t.verbs).toBeGreaterThan(0);
     return t;
   };
