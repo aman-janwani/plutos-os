@@ -49,7 +49,10 @@ start_consumer() { # TAG
   mkfifo "$TMP/$1-consumer.in"
   # Read-write, so neither this open nor the probe's blocks on the other.
   exec 7<>"$TMP/$1-consumer.in"
-  rig_spawn "$PROBE" pap-consumer <"$TMP/$1-consumer.in" >"$CONS" 2>"$TMP/$1-consumer.err"
+  # Not rig_spawn: a background job's stdin is /dev/null unless the job
+  # itself redirects it.
+  "$PROBE" pap-consumer <"$TMP/$1-consumer.in" >"$CONS" 2>"$TMP/$1-consumer.err" &
+  RIG_PIDS+=("$!")
   rig_wait 'grep -q "\"bound\":true" "$CONS"' 15 || fail "the consumer did not bind"
 }
 
@@ -58,8 +61,9 @@ start_provider() { # TAG
   PROV="$TMP/$1-provider.out"
   mkfifo "$TMP/$1-provider.in"
   exec 8<>"$TMP/$1-provider.in"
-  rig_spawn env WAYLAND_DISPLAY="$APPS" "$PROBE" pap-provider "$APP" good \
-    <"$TMP/$1-provider.in" >"$PROV" 2>"$TMP/$1-provider.err"
+  WAYLAND_DISPLAY="$APPS" "$PROBE" pap-provider "$APP" good \
+    <"$TMP/$1-provider.in" >"$PROV" 2>"$TMP/$1-provider.err" &
+  RIG_PIDS+=("$!")
   rig_wait 'grep -q "\"mapped\":true" "$PROV"' 15 || fail "the provider's window did not map"
 }
 
