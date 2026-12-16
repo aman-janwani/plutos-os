@@ -37,8 +37,9 @@ fail() { echo "$*" >&2; exit 1; }
 start_session() { # TAG
   rig_up --trusted
   APPS="$RIG_RUNTIME/wayland-apps"
-  rig_spawn "$PROBE" sandbox-socket "$APPS" >"$TMP/$1-apps.out" 2>>"$TMP/$1-probe.err"
-  rig_wait 'grep -q "^ready" "$TMP/$1-apps.out"' 15 || fail "no apps socket"
+  local ready="$TMP/$1-apps.out"
+  rig_spawn "$PROBE" sandbox-socket "$APPS" >"$ready" 2>>"$TMP/$1-probe.err"
+  rig_wait "grep -q '^ready' '$ready'" 15 || fail "no apps socket"
   rig_spawn "$PROBE" toplevels >"$TMP/$1-toplevels.out" 2>>"$TMP/$1-probe.err"
 }
 
