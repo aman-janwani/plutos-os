@@ -47,7 +47,9 @@ pub const XML: &str = r#"<node>
 pub const HELPER_EXE: &str = "pikko-input-helper";
 pub const PARENT_COMM: &str = "agentd";
 
-/// The caller is the input helper, started by agentd.
+/// The caller is the input helper, started by agentd. pikko-labwc lets only
+/// the same program bind plutos_agent_consumer_v1 (`bind_rule` in
+/// os/pikko-labwc/patches/0012-plutos-agent.patch): keep the two in step.
 pub fn caller_ok(exe_name: &str, parent_comm: &str) -> bool {
     exe_name == HELPER_EXE && parent_comm == PARENT_COMM
 }

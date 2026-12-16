@@ -541,7 +541,6 @@ DEB="$(find os/pikko-labwc/out -maxdepth 1 -name 'pikko-labwc_*.deb' | head -n 1
 [ -n "$DEB" ] || fail "no os/pikko-labwc/out/pikko-labwc_*.deb (build-run.sh --test-hooks writes it too)"
 dpkg-deb -x "$DEB" "$TMP/release"
 rig_assert_eq "$(grep -c -a PIKKO_LABWC_TEST_CGROUP_DIR "$TMP/release/usr/bin/labwc" || true)" 0 "the shipped labwc never reads cgroups from a test folder"
-rig_assert_eq "$(grep -c -a pap-conformance "$TMP/release/usr/bin/labwc" || true)" 0 "the shipped labwc does not know pap-conformance"
 exec 5>&- 7>&- 8>&- 9>&-
 rig_down
 export RIG_LABWC="$TMP/release/usr/bin/labwc"

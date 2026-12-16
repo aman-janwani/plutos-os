@@ -145,8 +145,8 @@ fn listed_window_carries_the_compositor_fields() {
 /// build), so the two can't drift. This is the Rust half.
 #[test]
 fn scope_vectors_agree_in_rust_and_c() {
-    let doc: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/scope-ids.json")).expect("the vector file is JSON");
+    let doc: serde_json::Value = serde_json::from_str(include_str!("fixtures/scope-ids.json"))
+        .expect("the vector file is JSON");
     let vectors = doc["vectors"].as_array().expect("a vectors array");
     assert!(vectors.len() >= 40, "only {} vectors", vectors.len());
     for v in vectors {
@@ -156,7 +156,12 @@ fn scope_vectors_agree_in_rust_and_c() {
             serde_json::Value::String(s) => Some(s.as_str()),
             other => panic!("id is a string or null, not {other}"),
         };
-        assert_eq!(scope_app_id(cgroup).as_deref(), want, "{}: {cgroup:?}", v["why"]);
+        assert_eq!(
+            scope_app_id(cgroup).as_deref(),
+            want,
+            "{}: {cgroup:?}",
+            v["why"]
+        );
     }
 }
 
@@ -164,9 +169,8 @@ fn scope_vectors_agree_in_rust_and_c() {
 /// name: the identities the compositor's rights table is keyed by.
 #[test]
 fn flatpak_and_snap_scopes_give_their_ids() {
-    let at = |leaf: &str| {
-        format!("0::/user.slice/user-1000.slice/user@1000.service/app.slice/{leaf}\n")
-    };
+    let at =
+        |leaf: &str| format!("0::/user.slice/user-1000.slice/user@1000.service/app.slice/{leaf}\n");
     assert_eq!(
         scope_app_id(&at("app-flatpak-org.pikkoos.PapFlat-4242.scope")).as_deref(),
         Some("org.pikkoos.PapFlat")

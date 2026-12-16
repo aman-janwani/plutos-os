@@ -842,8 +842,6 @@ mod linux {
             Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle, delegate_noop,
             event_created_child,
         };
-        use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
-        use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
         use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1;
         use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_surface_v1::{
             self, ExtSessionLockSurfaceV1,
@@ -851,6 +849,8 @@ mod linux {
         use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::{
             self, ExtSessionLockV1,
         };
+        use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
+        use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
         use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
         use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::{
             self, ZwlrLayerShellV1,
@@ -1449,7 +1449,8 @@ mod linux {
                     let words: Vec<&str> = cmd.split_whitespace().collect();
                     let verb = match words.as_slice() {
                         ["set", app, rights, flags] => {
-                            let rights = rights.parse().map_err(|_| format!("bad rights {rights}"))?;
+                            let rights =
+                                rights.parse().map_err(|_| format!("bad rights {rights}"))?;
                             let flags = flags.parse().map_err(|_| format!("bad flags {flags}"))?;
                             admin.set_rights(app.to_string(), rights, flags);
                             "set"

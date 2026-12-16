@@ -50,6 +50,11 @@ impl CompWindow {
 ///
 /// Anything else, such as `session-3.scope` or `app-flatpak-x.service`, is
 /// `None`.
+///
+/// pikko-labwc names a window's app for its rights with this same rule in C
+/// (os/pikko-labwc/patches/0012-plutos-agent.patch, `scope_app_id` in
+/// plutos-agent.c). Both are checked against
+/// tests/fixtures/scope-ids.json: change the rule in both, then the file.
 pub fn scope_app_id(cgroup_text: &str) -> Option<String> {
     cgroup_text
         .lines()
