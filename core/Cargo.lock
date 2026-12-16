@@ -3277,6 +3277,9 @@ dependencies = [
 name = "pikko-wl-protocols"
 version = "0.4.0"
 dependencies = [
+ "bitflags",
+ "libc",
+ "pap-schema",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",

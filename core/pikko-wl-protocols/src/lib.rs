@@ -76,6 +76,32 @@ pub mod shell_control {
     }
 }
 
+/// `plutos_agent_v1`: the Plutos Agent Protocol's control plane. Apps bind the
+/// provider (offered on the apps' socket too) and hand over sealed memfd
+/// rings; the input helper binds the consumer (trusted socket only). Both
+/// sides are clients of pikko-labwc.
+pub mod plutos_agent {
+    /// Client side of the protocol (both the provider and the consumer).
+    pub mod client {
+        use wayland_client;
+        #[allow(unused_imports)]
+        use wayland_client::protocol::*;
+
+        pub mod __interfaces {
+            use wayland_client::backend as wayland_backend;
+            use wayland_client::protocol::__interfaces::*;
+            wayland_scanner::generate_interfaces!(
+                "../../os/pikko-labwc/protocols/plutos-agent-v1.xml"
+            );
+        }
+        use self::__interfaces::*;
+
+        wayland_scanner::generate_client_code!(
+            "../../os/pikko-labwc/protocols/plutos-agent-v1.xml"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::toplevel_info::client::pikko_toplevel_info_v1::Event;
@@ -169,5 +195,50 @@ mod tests {
         assert_eq!(u32::from(Action::PreviousOutput), 8);
         assert_eq!(u32::from(Error::InvalidAction), 0);
         assert_eq!(u32::from(Error::UnknownWindow), 1);
+    }
+
+    /// The rights bits and error codes are the protocol's: the compositor,
+    /// the helper and providers must agree on them.
+    #[test]
+    fn plutos_agent_numbers_are_the_protocols() {
+        use super::plutos_agent::client::{
+            plutos_agent_consumer_v1::Rights, plutos_agent_provider_v1::Error as ProviderError,
+            plutos_agent_scene_v1::Error as SceneError,
+        };
+        assert_eq!(Rights::See.bits(), 1);
+        assert_eq!(Rights::SeeText.bits(), 2);
+        assert_eq!(Rights::Act.bits(), 4);
+        assert_eq!(Rights::Pixels.bits(), 8);
+        assert_eq!(Rights::Teach.bits(), 16);
+        assert_eq!(u32::from(ProviderError::SceneExists), 0);
+        assert_eq!(u32::from(SceneError::BadRing), 0);
+        assert_eq!(u32::from(SceneError::RingAlreadySet), 1);
+    }
+
+    /// An exhaustive match: adding or removing an event breaks the build here.
+    #[test]
+    fn plutos_agent_scene_events_are_the_ones_the_compositor_sends() {
+        use super::plutos_agent::client::plutos_agent_scene_v1::Event as S;
+        let all = [
+            S::Observed {
+                on: 1,
+                features: String::new(),
+            },
+            S::Invoke { payload: vec![] },
+            S::TeachAnchor {
+                request: 0,
+                node_hi: 0,
+                node_lo: 0,
+            },
+        ];
+        let names: Vec<&str> = all
+            .iter()
+            .map(|e| match e {
+                S::Observed { .. } => "observed",
+                S::Invoke { .. } => "invoke",
+                S::TeachAnchor { .. } => "teach_anchor",
+            })
+            .collect();
+        assert_eq!(names, ["observed", "invoke", "teach_anchor"]);
     }
 }

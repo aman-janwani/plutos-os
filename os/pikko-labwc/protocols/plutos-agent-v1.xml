@@ -1,0 +1,224 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="plutos_agent_v1">
+  <copyright>
+    Copyright 2026 Plutos OS contributors.
+    Licensed under the GNU General Public License, version 2 only, as labwc is.
+  </copyright>
+
+  <description summary="apps hand the compositor their accessibility tree as PAP frames">
+    The Plutos Agent Protocol's control plane. An app (the provider) publishes
+    the tree of one window as PAP frames in a sealed memfd ring, and tells the
+    compositor which frames belong to which drawn frame. The compositor passes
+    the ring to a privileged reader (the consumer, Plutos's input helper) and
+    never reads it itself.
+
+    plutos_agent_provider_v1 is offered to every client, apps on the
+    restricted apps' socket included. plutos_agent_consumer_v1 is offered
+    only on the trusted socket: clients with a security context never see it.
+
+    Apps learn only whether someone observes them, never who.
+  </description>
+
+  <interface name="plutos_agent_provider_v1" version="1">
+    <description summary="makes scenes">
+      One scene per wl_surface. The scene goes to consumers while the surface
+      is a mapped window and the scene has a ring.
+    </description>
+
+    <enum name="error">
+      <entry name="scene_exists" value="0"
+        summary="the surface already has a scene"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the provider">
+        Scenes already made stay valid until they are destroyed.
+      </description>
+    </request>
+
+    <request name="get_scene">
+      <description summary="make the scene of a window's surface">
+        The surface is the window's own wl_surface (the one with the
+        xdg_toplevel role). A scene on any other surface is accepted but
+        never reaches a consumer.
+      </description>
+      <arg name="id" type="new_id" interface="plutos_agent_scene_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+  </interface>
+
+  <interface name="plutos_agent_scene_v1" version="1">
+    <description summary="one window's tree">
+      The provider writes PAP frames into the ring (the layout of pap-schema's
+      ring module) and wakes the reader with the eventfd. If the surface is
+      destroyed first, the scene goes inert: its requests are ignored and it
+      should be destroyed.
+    </description>
+
+    <enum name="error">
+      <entry name="bad_ring" value="0"
+        summary="the ring or its wake fd breaks the rules of set_ring"/>
+      <entry name="ring_already_set" value="1"
+        summary="set_ring was sent twice"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the scene">
+        Consumers get scene_removed.
+      </description>
+    </request>
+
+    <request name="set_ring">
+      <description summary="hand over the ring">
+        Sent once. The ring must be a memfd on tmpfs (not hugetlbfs) whose
+        seals include F_SEAL_SEAL, F_SEAL_GROW and F_SEAL_SHRINK and include
+        neither F_SEAL_WRITE nor F_SEAL_FUTURE_WRITE (the consumer writes the
+        ring's tail). Its size must be size, a power of two from 128 KiB to
+        4 MiB. wake must be an eventfd. Anything else is the bad_ring error.
+      </description>
+      <arg name="ring" type="fd"/>
+      <arg name="wake" type="fd"/>
+      <arg name="size" type="uint"/>
+    </request>
+
+    <request name="commit">
+      <description summary="the frames up to seq belong to the next drawn frame">
+        Double-buffered: seq takes effect on the surface's next
+        wl_surface.commit, and only then do consumers get scene_committed.
+        A later commit request before that surface commit replaces it.
+      </description>
+      <arg name="seq_hi" type="uint"/>
+      <arg name="seq_lo" type="uint"/>
+    </request>
+
+    <request name="hello">
+      <description summary="the provider's features">
+        The feature exchange: a comma-separated list such as
+        "text_delta,snapshot_parts". Rings never carry a Hello frame.
+      </description>
+      <arg name="features" type="string"/>
+    </request>
+
+    <event name="observed">
+      <description summary="whether a consumer reads this scene">
+        Sent with on = 1 when the first consumer subscribes, and with
+        on = 0 (and empty features) when the last one unsubscribes or goes.
+        features is the consumer's comma-separated feature list. Nothing
+        here says who the consumer is.
+      </description>
+      <arg name="on" type="uint"/>
+      <arg name="features" type="string"/>
+    </event>
+
+    <event name="invoke">
+      <description summary="run an action">
+        One encoded PAP Invoke. The provider answers with an invoke_result
+        frame on the ring.
+      </description>
+      <arg name="payload" type="array"/>
+    </event>
+
+    <event name="teach_anchor">
+      <description summary="point at a node while teaching">
+        request is the consumer's request number; the node is the provider's
+        node id.
+      </description>
+      <arg name="request" type="uint"/>
+      <arg name="node_hi" type="uint"/>
+      <arg name="node_lo" type="uint"/>
+    </event>
+  </interface>
+
+  <interface name="plutos_agent_consumer_v1" version="1">
+    <description summary="reads scenes">
+      Privileged: offered only to clients without a security context. Right
+      after binding, the consumer gets scene_added for every scene it may
+      read, then one for each later one.
+    </description>
+
+    <enum name="rights" bitfield="true">
+      <entry name="see" value="1" summary="the tree may be read"/>
+      <entry name="see_text" value="2" summary="values (text) may be read"/>
+      <entry name="act" value="4" summary="actions may be run"/>
+      <entry name="pixels" value="8" summary="the window may be captured"/>
+      <entry name="teach" value="16" summary="teaching marks may be shown"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the consumer">
+        Its subscriptions end. Its scene handles stay valid until they are
+        destroyed.
+      </description>
+    </request>
+
+    <request name="subscribe">
+      <description summary="start reading a scene">
+        The provider is told it is observed, and scene_committed follows each
+        latched commit. If the scene already has a latched seq, it is sent at
+        once. A second call does nothing; a removed scene is ignored.
+      </description>
+      <arg name="scene_handle" type="object" interface="plutos_agent_scene_handle_v1"/>
+    </request>
+
+    <request name="unsubscribe">
+      <description summary="stop reading a scene">
+        A scene that is not subscribed is ignored.
+      </description>
+      <arg name="scene_handle" type="object" interface="plutos_agent_scene_handle_v1"/>
+    </request>
+
+    <request name="set_features">
+      <description summary="the consumer's features">
+        A comma-separated list, passed to providers in observed from the next
+        subscription on. Only lower-case letters, digits, '_' and ',' are
+        kept, up to 255 bytes.
+      </description>
+      <arg name="features" type="string"/>
+    </request>
+
+    <event name="scene_added">
+      <description summary="a scene the consumer may read">
+        window_id is the compositor's window id (the id of
+        pikko_toplevel_info_v1). rights is a bitmask of the rights enum and
+        always includes see: a scene without it is never sent. ring and wake
+        are the provider's memfd and eventfd; size is the memfd's size.
+      </description>
+      <arg name="scene_handle" type="new_id" interface="plutos_agent_scene_handle_v1"/>
+      <arg name="window_id" type="uint"/>
+      <arg name="app_id" type="string"/>
+      <arg name="rights" type="uint"/>
+      <arg name="ring" type="fd"/>
+      <arg name="wake" type="fd"/>
+      <arg name="size" type="uint"/>
+    </event>
+
+    <event name="scene_committed">
+      <description summary="the frames up to seq are on screen">
+        Sent to subscribers when a seq from the provider's commit request
+        was latched by a surface commit.
+      </description>
+      <arg name="scene_handle" type="object" interface="plutos_agent_scene_handle_v1"/>
+      <arg name="seq_hi" type="uint"/>
+      <arg name="seq_lo" type="uint"/>
+    </event>
+
+    <event name="scene_removed">
+      <description summary="the scene is gone">
+        The window unmapped or closed, or the provider destroyed the scene.
+        The handle is inert from now on; destroy it. If the window maps
+        again, a new scene_added follows.
+      </description>
+      <arg name="scene_handle" type="object" interface="plutos_agent_scene_handle_v1"/>
+    </event>
+  </interface>
+
+  <interface name="plutos_agent_scene_handle_v1" version="1">
+    <description summary="a consumer's name for one scene"/>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the handle">
+        A subscription through it ends.
+      </description>
+    </request>
+  </interface>
+</protocol>
