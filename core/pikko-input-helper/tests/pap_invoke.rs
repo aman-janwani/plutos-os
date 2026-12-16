@@ -1038,6 +1038,111 @@ async fn a_tabs_verb_runs_only_in_the_tab_it_was_chosen_from() {
     env.no_input();
 }
 
+#[tokio::test]
+async fn a_hidden_tabs_node_is_never_clicked_but_takes_its_verbs() {
+    // Two workbooks, the second showing. The app sends a hidden page's nodes
+    // offscreen and with no bounds, so a click by position finds nothing to
+    // land on: not its Save, not a password field (whose offscreen state
+    // alone wouldn't stop it).
+    let hidden = States::ENABLED | States::OFFSCREEN;
+    let page = |n: u64, states: States, shows: bool| {
+        let at = |y| rect(10, y, 100, 30).filter(|_| shows);
+        let node = |id: u64, key: &str, role, states, y| Node {
+            name: key.into(),
+            key: Some(format!("{key}.{n}")),
+            states,
+            bounds: at(y),
+            actions: vec![1],
+            ..Node::new(id, role)
+        };
+        vec![
+            Node {
+                name: "Marks".into(),
+                key: Some(format!("tab.{n}")),
+                children: vec![n * 10 + 21],
+                ..Node::new(10 + n, Role::Tab)
+            },
+            Node {
+                name: "Marks".into(),
+                states,
+                bounds: rect(0, 40, 480, 320).filter(|_| shows),
+                children: vec![n * 10 + 22, n * 10 + 23],
+                ..Node::new(n * 10 + 21, Role::Document)
+            },
+            node(n * 10 + 22, "save", Role::Button, states, 50),
+            node(
+                n * 10 + 23,
+                "pin",
+                Role::PasswordInput,
+                states | States::SECURE,
+                90,
+            ),
+        ]
+    };
+    let mut nodes = vec![Node {
+        bounds: rect(0, 0, 480, 360),
+        children: vec![10, 11],
+        ..Node::new(1, Role::GenericContainer)
+    }];
+    nodes.extend(page(0, hidden, false));
+    nodes.extend(page(1, States::ENABLED, true));
+    let (tx, mut rx) = mpsc::channel(8);
+    let mut s = NativeSource::new(46, SurfaceName::App(APP.into()), tx);
+    let mut provider = Provider::new();
+    for f in provider.snapshot(nodes, vec![]) {
+        assert!(matches!(s.take(&f), Taken::Applied(_)));
+    }
+    let native = SharedSources::default();
+    assert!(native.lock().unwrap().add(46, 1, s));
+    let mut d = Desktop::new();
+    let windows = [mail_window()];
+    let seen = read(&mut d, &windows, Some(&native));
+
+    let never_show = NeverShow::default();
+    let view = View {
+        windows: &windows,
+        screens: SCREENS,
+        never_show: &never_show,
+        scope_of: &no_scope,
+        system_prompt: false,
+        protected: &[],
+        native: Some(&native),
+    };
+    let reader = FixtureAtspi::from_json(&mail_fixture()).expect("fixture");
+    let mut tree = AtspiTree::new(reader, windows.to_vec());
+    let save = keyed(&seen, "save.0");
+    for key in ["save.0", "pin.0"] {
+        for r in [key.to_string(), format!("#{}", keyed(&seen, key))] {
+            let e = d.ref_now(Some(&mut tree), &view, &r, Some(seen.seq()));
+            assert!(e.is_none(), "{r}: {e:?}");
+        }
+    }
+    let e = d.ref_now(Some(&mut tree), &view, "save.1", Some(seen.seq()));
+    assert_eq!(e.unwrap().frame, r(110.0, 100.0, 100.0, 30.0));
+
+    // Its Save is still pressed by name.
+    let desktop = Mutex::new(d);
+    let (env, ids) = (Env::default(), RequestIds::new());
+    let (out, ()) = tokio::join!(
+        invoke(
+            &desktop,
+            &native,
+            &ids,
+            &env,
+            judged(inv(&seen, Some(save), "press"), Risk::Change)
+        ),
+        answer_next(
+            &mut rx,
+            &mut provider,
+            &native,
+            pb::InvokeStatus::Done,
+            None
+        )
+    );
+    assert!(matches!(out.unwrap(), PapInvokeOutcome::Done { .. }));
+    env.no_input();
+}
+
 #[test]
 fn invoke_runs_on_any_thread() {
     // The helper's `pap_invoke` is an async-trait method: its future must

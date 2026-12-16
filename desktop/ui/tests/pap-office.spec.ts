@@ -7,6 +7,7 @@
 // src/lib/mock-appbridge.ts, with a small workbook for the Sheets calls.
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import { appCalls, emitApp, mountApp, type MockBook } from "./harness";
+import * as pap from "../src/lib/pap/types";
 import type { PapPageFrame, PapPageNode, PapPageResult } from "../src/lib/pap/types";
 import { hasRowRange, insertRowPlan, namesSheet, parseA1, sheetNamesIn, shiftRefs } from "../src/apps/sheets/pap";
 
@@ -132,9 +133,15 @@ async function verb(page: Page, tab: number, id: string): Promise<number> {
 let nextRequest = 1;
 
 /** Sends an invoke to the tab's editor, as the host does, and waits for its result. */
-async function invoke(page: Page, tab: number, action: number, params: Record<string, string | number | boolean>): Promise<PapPageResult> {
+async function invoke(
+  page: Page,
+  tab: number,
+  action: number,
+  params: Record<string, string | number | boolean>,
+  node?: number,
+): Promise<PapPageResult> {
   const requestId = nextRequest++;
-  await emitApp(page, { event: "pap_invoke", tab, data: { requestId, action, params, deadlineUnixMs: String(Date.now() + 20_000) } });
+  await emitApp(page, { event: "pap_invoke", tab, data: { requestId, node, action, params, deadlineUnixMs: String(Date.now() + 20_000) } });
   let result: PapPageResult | undefined;
   await expect
     .poll(async () => {
@@ -217,6 +224,85 @@ test("a_tabs_nodes_are_where_its_frame_shows_them_and_its_root_offers_its_verbs"
   // The tab's page offers its own verbs on its root; Office's page offers none.
   expect(treeOf(await framesOf(page, 0))[0]!.actions).toContain(insertRow);
   expect((treeOf(await framesOf(page, OFFICE))[0]!.actions ?? []).filter((a) => a >= 100)).toEqual([]);
+});
+
+test("a_hidden_tab_has_nothing_to_click_and_its_bounds_come_back_with_it", async ({ page }) => {
+  await mount(page);
+  await newTab(page, "spreadsheet");
+  await newTab(page, "spreadsheet");
+  await waitKeys(page, 0, ["save"]);
+  await waitKeys(page, 1, ["save"]);
+  const setCell = await verb(page, 0, "sheet.set_cell");
+  const press = 1;
+  const OFFSCREEN = pap.STATE.OFFSCREEN;
+  /** What the host has of a tab: nodes a click could land on, and its root. */
+  const look = async (tab: number) => {
+    const tree = treeOf(await framesOf(page, tab));
+    const boxed = (n: PapPageNode) => n.bounds !== undefined && (n.bounds.w > 0 || n.bounds.h > 0);
+    return {
+      clickable: tree.filter((n) => boxed(n) || !((n.states ?? 0) & OFFSCREEN)).length,
+      rootShows: !((tree[0]!.states ?? 0) & OFFSCREEN),
+      verbs: (tree[0]!.actions ?? []).filter((a) => a >= 100).length,
+      save: tree.find((n) => n.key === "save"),
+    };
+  };
+  const saveBox = async (tab: number) => {
+    const b = (await page.locator("iframe.editor").nth(tab).contentFrame().locator('[data-pap-key="save"]').boundingBox())!;
+    return { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height) };
+  };
+  // The second shows; the first, shown before it, has nothing to click but
+  // still offers its verbs.
+  const hidden = async (tab: number) => {
+    await expect.poll(async () => (await look(tab)).clickable).toBe(0);
+    const t = await look(tab);
+    expect(t.rootShows).toBe(false);
+    expect(t.verbs).toBeGreaterThan(0);
+    return t;
+  };
+  const shown = async (tab: number) => {
+    await expect.poll(async () => (await look(tab)).save?.bounds).toEqual(await saveBox(tab));
+    const t = await look(tab);
+    expect((t.save!.states ?? 0) & OFFSCREEN).toBe(0);
+    expect(t.rootShows).toBe(true);
+  };
+  const first = await hidden(0);
+  await shown(1);
+
+  // A verb runs in the hidden tab, and a key is pressed by name there; the
+  // frames that follow (the tab reads itself again) place nothing.
+  expect((await invoke(page, 0, setCell, { cell: "C1", value: "Grade" })).status).toBe("done");
+  expect((await book(page)).C1).toBe("Grade");
+  expect((await invoke(page, 0, press, {}, first.save!.id)).status).toBe("done");
+  await expect.poll(async () => (await appCalls(page)).some((c) => c.call === "sheets_save")).toBe(true);
+  await hidden(0);
+  // So does a new observer, whose snapshot is of a hidden page.
+  const from = (await framesOf(page, 0)).length;
+  for (const on of [false, true]) await emitApp(page, { event: "pap_observed", tab: 0, data: { on } });
+  await expect.poll(async () => (await framesOf(page, 0)).slice(from).some((f) => f.kind === "snapshot" && !f.more)).toBe(true);
+  await hidden(0);
+
+  // A password field in the hidden page, so its place is known when it shows.
+  const inFirst = page.locator("iframe.editor").nth(0).contentFrame();
+  await inFirst.locator("body").evaluate((b) => {
+    const i = document.createElement("input");
+    i.type = "password";
+    i.setAttribute("data-pap-key", "pin");
+    i.style.cssText = "position:fixed;left:40px;top:50px;width:120px;height:30px;z-index:99";
+    b.append(i);
+  });
+  await hidden(0);
+
+  // Shown again at the same size, with nothing else changing: each is where
+  // it is drawn, and the other tab has nothing to click now.
+  await page.getByRole("tab").nth(1).click();
+  await shown(0);
+  await hidden(1);
+  const pin = (await inFirst.locator('[data-pap-key="pin"]').boundingBox())!;
+  expect(treeOf(await framesOf(page, 0)).find((n) => n.key === "pin")?.bounds).toEqual({ x: pin.x, y: pin.y, w: pin.width, h: pin.height });
+  // Home shows: no tab has anything to click.
+  await page.getByRole("tab", { name: "Home" }).click();
+  await hidden(0);
+  await hidden(1);
 });
 
 test("insert_row_verb_inserts_and_returns_token", async ({ page }) => {

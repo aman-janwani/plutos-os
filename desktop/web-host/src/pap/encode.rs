@@ -539,10 +539,11 @@ pub(crate) fn held_cost(d: &PapDiffFrame) -> usize {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::collections::BTreeSet;
     use std::rc::Rc;
 
     use pap_schema::{Body, Frame, MAX_PART_BYTES, decode_frame, pb};
-    use pap_tree::{Mirror, Role};
+    use pap_tree::{Mirror, Role, States};
     use pikko_app_bridge::{
         AppCall, AppError, AppId, PapInvokeStatus, PapPageFrame, PapPageResult, decode,
     };
@@ -1130,6 +1131,95 @@ mod tests {
                 ..
             }]
         ));
+    }
+
+    #[test]
+    fn a_reused_tab_slot_never_repeats_an_id() {
+        let (mut s, rec, events) = surface(Layout::Tabs { tabs: 4 });
+        s.page_frame(page(
+            json!({"kind": "snapshot", "seq": 1, "root": 1, "more": false,
+            "nodes": [{"id": 1, "role": "Main", "name": "Office"}]}),
+        ))
+        .unwrap();
+        let mut ids = BTreeSet::new();
+        let mut verbs = BTreeSet::new();
+        let mut last = None;
+        // One slot, four pages one after the other, each numbering its nodes
+        // and verbs from the start: files opened and closed, and a page that
+        // loads again in its tab (it opens with no close before).
+        for closed in [true, true, false, true] {
+            s.source_open(1).unwrap();
+            s.source_frame(
+                1,
+                page(verb_snapshot("Marks", &[(100, "sheet.insert_row")])),
+            )
+            .unwrap();
+            let m = consumer(&rec.frames());
+            let tab = m
+                .iter()
+                .find(|n| n.key.as_deref() == Some("tab.0"))
+                .unwrap();
+            assert!(ids.insert(tab.id), "the Tab node's id is new");
+            assert!(ids.insert(tab.children[0]), "the page root's id is new");
+            assert!(verbs.insert(tab.actions[0]), "the verb's index is new");
+            let ask = |id: u64, action: u32| {
+                rec.invoke(pb::Invoke {
+                    request_id: id,
+                    node: None,
+                    action,
+                    deadline_unix_ms: 5,
+                    ..pb::Invoke::default()
+                });
+                events.borrow().len()
+            };
+            // The closed file's verb never runs in the new one.
+            let before = events.borrow().len();
+            if let Some(old) = last {
+                assert_eq!(ask(1, old), before);
+            }
+            assert_eq!(ask(2, tab.actions[0]), before + 1);
+            last = Some(tab.actions[0]);
+            if closed {
+                s.source_close(1);
+            }
+        }
+    }
+
+    #[test]
+    fn the_tab_that_shows_is_selected() {
+        let (mut s, rec, _) = surface(Layout::Tabs { tabs: 4 });
+        let offscreen = States::OFFSCREEN.bits();
+        let enabled = States::ENABLED.bits();
+        for (source, states) in [(1, enabled | offscreen), (2, enabled)] {
+            s.source_frame(
+                source,
+                page(
+                    json!({"kind": "snapshot", "seq": 1, "root": 1, "more": false,
+                    "nodes": [{"id": 1, "role": "Document", "name": "Marks", "states": states}]}),
+                ),
+            )
+            .unwrap();
+        }
+        let selected = || -> Vec<String> {
+            let m = consumer(&rec.frames());
+            m.iter()
+                .filter(|n| n.role == Role::Tab && n.states.contains(States::SELECTED))
+                .filter_map(|n| n.key.clone())
+                .collect()
+        };
+        assert_eq!(selected(), ["tab.1"]);
+        // The other one is shown: each page says so on its root.
+        for (source, states) in [(2, enabled | offscreen), (1, enabled)] {
+            s.source_frame(
+                source,
+                page(
+                    json!({"kind": "diff", "seq": 2, "more": false, "removed": [],
+                    "upserts": [{"id": 1, "states": states}]}),
+                ),
+            )
+            .unwrap();
+        }
+        assert_eq!(selected(), ["tab.0"]);
     }
 
     #[test]

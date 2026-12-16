@@ -6,12 +6,18 @@
 //!   cargo run -p pikko-input-helper --example drive -- [--fake-guard FILE] pap-dump [SCOPE [WAIT_MS]]
 //!
 //! A REQUEST_JSON of the form `{"PapInvoke": {"app_id": ID, "verb": VERB,
-//! "params": {...}, "timeout_ms": MS, "key": KEY}}` (`params`, `timeout_ms`
-//! and `key` may be left out) is one named action (Task 17): the helper is
-//! started, its tree read until the app's window (and the node keyed KEY,
-//! or the window's verb VERB) is there, for at most 5 s, then the action
-//! is invoked on that node (on the window without a key) and its answer
-//! printed as one JSON line (`{"kind":"pap_invoked","value":...}`).
+//! "params": {...}, "timeout_ms": MS, "key": KEY, "in": KEY2}}` (`params`,
+//! `timeout_ms`, `key` and `in` may be left out) is one named action (Task
+//! 17): the helper is started, its tree read until the app's window (and the
+//! node keyed KEY, under the node keyed KEY2 if one is named, or the window's
+//! verb VERB) is there, for at most 5 s, then the action is invoked on that
+//! node (on the window without a key) and its answer printed as one JSON line
+//! (`{"kind":"pap_invoked","value":...}`).
+//!
+//! `{"PapClick": {"app_id": ID, "key": KEY, "in": KEY2}}` finds the node the
+//! same way and clicks it by position, as the text loop does (a `Perform` of
+//! a click on its ref, with the seq of the tree it was found in). The node's
+//! states and bounds go to stderr.
 //!
 //! `pap-dump` sends one `PapRead` (a snapshot; SCOPE is `focused`, `all`,
 //! the default, or `app:<app id>`) and prints each frame of the answer as
@@ -27,7 +33,9 @@ use std::path::PathBuf;
 
 use pikko_agent::computer::helper_protocol::handle;
 use pikko_agent::computer::pap::{PapInvoke, PapRead, PapScope, PapUpdate};
-use pikko_agent::computer::{ChildLauncher, InputHelper, RemoteHelper, Request};
+use pikko_agent::computer::{
+    Button, ChildLauncher, ComputerAction, ElementId, InputHelper, RemoteHelper, Request, Target,
+};
 
 fn helper_binary() -> Result<PathBuf, String> {
     if let Some(p) = std::env::var_os("PIKKO_INPUT_HELPER") {
@@ -131,8 +139,8 @@ async fn main() -> std::process::ExitCode {
     for request in requests {
         let request = match request {
             Req::Plain(r) => r,
-            Req::Named(n) => match n.on(&remote).await {
-                Ok(invoke) => Request::PapInvoke { invoke },
+            Req::Named(n) => match n.request(&remote).await {
+                Ok(request) => request,
                 Err(e) => {
                     eprintln!("{e}");
                     return std::process::ExitCode::from(1);
@@ -160,23 +168,35 @@ enum Req {
 
 /// One named action, as `t_pap_office.sh` writes it.
 struct Named {
+    /// Clicked by position, not invoked.
+    click: bool,
     app_id: String,
     verb: String,
     params: serde_json::Value,
     timeout_ms: u32,
     key: Option<String>,
+    /// The key of a node around the one keyed `key`.
+    within: Option<String>,
 }
 
-/// `{"PapInvoke": {...}}`, if `text` is one (see the module docs).
+/// `{"PapInvoke": {...}}` or `{"PapClick": {...}}`, if `text` is one (see the
+/// module docs).
 fn named_action(text: &str) -> Option<Result<Named, String>> {
     use serde_json::Value;
     let v: Value = serde_json::from_str(text).ok()?;
-    let o = v.as_object()?.get("PapInvoke")?;
+    let v = v.as_object()?;
+    let click = v.contains_key("PapClick");
+    let o = v.get(if click { "PapClick" } else { "PapInvoke" })?;
     let str_of = |k: &str| o.get(k).and_then(Value::as_str).map(str::to_string);
     Some((|| {
         Ok(Named {
+            click,
             app_id: str_of("app_id").ok_or("it needs an app_id")?,
-            verb: str_of("verb").ok_or("it needs a verb")?,
+            verb: match str_of("verb") {
+                Some(v) => v,
+                None if click => "click".into(),
+                None => return Err("it needs a verb".into()),
+            },
             params: o.get("params").cloned().unwrap_or(Value::Null),
             timeout_ms: match o.get("timeout_ms") {
                 None => 2000,
@@ -186,15 +206,16 @@ fn named_action(text: &str) -> Option<Result<Named, String>> {
                     .ok_or("timeout_ms is a number of ms")?,
             },
             key: str_of("key"),
+            within: str_of("in"),
         })
     })())
 }
 
 impl Named {
-    /// The invoke, on the node it names in the helper's tree now: read
+    /// The request, on the node it names in the helper's tree now: read
     /// again every 200 ms, for at most 5 s, until it is there (an app
     /// reaches a new helper's PAP socket a moment after it starts).
-    async fn on(self, remote: &RemoteHelper) -> Result<PapInvoke, String> {
+    async fn request(self, remote: &RemoteHelper) -> Result<Request, String> {
         remote
             .pap_config(Default::default())
             .await
@@ -212,9 +233,21 @@ impl Named {
                 .await
                 .map_err(|e| format!("The helper couldn't read the trees: {e}"))?;
             let m = mirror_of(&update)?;
-            if let Some(node) = self.node_in(&m) {
+            let node = self.node_in(&m);
+            if let Some(n) = node.filter(|_| self.click).and_then(|id| m.node(id)) {
+                eprintln!("{} is {:?} at {:?}", n.name, n.states, n.bounds);
+                return Ok(Request::Perform {
+                    action: ComputerAction::Click {
+                        target: Target::Element(ElementId(format!("#{}", n.id))),
+                        button: Button::Left,
+                        count: 1,
+                    },
+                    pap_seq: Some(m.seq()),
+                });
+            }
+            if let Some(node) = node {
                 // Judged as agentd judges it: the same node, verb and risk.
-                let act = pikko_agent::computer::ComputerAction::Act {
+                let act = ComputerAction::Act {
                     node: format!("#{node}"),
                     action: self.verb.clone(),
                     params: self.params.clone(),
@@ -223,7 +256,7 @@ impl Named {
                 let never_show = pikko_agent::computer::NeverShow::default();
                 let plan = pikko_agent::computer::rules::plan_pap(&act, &m, &refs, &never_show)
                     .map_err(|v| format!("Not done: {v:?}"))?;
-                return Ok(PapInvoke {
+                let invoke = PapInvoke {
                     node: plan.node,
                     action: plan.verb,
                     params: plan.params,
@@ -232,7 +265,8 @@ impl Named {
                     risk: plan.risk,
                     wait_for: None,
                     timeout_ms: self.timeout_ms,
-                });
+                };
+                return Ok(Request::PapInvoke { invoke });
             }
             if std::time::Instant::now() >= until {
                 return Err(format!(
@@ -245,26 +279,19 @@ impl Named {
         }
     }
 
-    /// The node keyed `key` in the app's window, or the window when it
-    /// offers `verb`.
+    /// The node keyed `key` in the app's window (under the node keyed
+    /// `within`, if one is named), or the window when it offers `verb`.
     fn node_in(&self, m: &pap_tree::Mirror) -> Option<u64> {
         let window_key = format!("window.{}", self.app_id);
         let window = m.iter().find(|n| n.key.as_deref() == Some(&window_key))?;
         match &self.key {
             Some(k) => {
                 // Under that window only.
-                let mut stack = window.children.clone();
-                let mut seen = std::collections::HashSet::new();
-                while let Some(id) = stack.pop() {
-                    let Some(n) = m.node(id).filter(|_| seen.insert(id)) else {
-                        continue;
-                    };
-                    if n.key.as_deref() == Some(k.as_str()) {
-                        return Some(id);
-                    }
-                    stack.extend(n.children.iter().copied());
-                }
-                None
+                let top = match &self.within {
+                    Some(w) => under(m, window, w)?,
+                    None => window,
+                };
+                under(m, top, k).map(|n| n.id)
             }
             None => window
                 .actions
@@ -274,6 +301,26 @@ impl Named {
                 .then_some(window.id),
         }
     }
+}
+
+/// The node keyed `key` under `top`.
+fn under<'a>(
+    m: &'a pap_tree::Mirror,
+    top: &pap_tree::Node,
+    key: &str,
+) -> Option<&'a pap_tree::Node> {
+    let mut stack = top.children.clone();
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = stack.pop() {
+        let Some(n) = m.node(id).filter(|_| seen.insert(id)) else {
+            continue;
+        };
+        if n.key.as_deref() == Some(key) {
+            return Some(n);
+        }
+        stack.extend(n.children.iter().copied());
+    }
+    None
 }
 
 /// One answer's tree.

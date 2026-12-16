@@ -1011,6 +1011,14 @@ test("app_verb_runs_and_returns_undo_token", async ({ page }) => {
   const again = await firstSnapshot(page, at);
   expect(again.flatMap((f) => (f.kind === "snapshot" ? (f.actions ?? []) : [])).map((a) => a.index)).toEqual([100, 101]);
   expect(rootOffers(again)).toEqual([100, 101]);
+  // One taken away leaves the root at once, with nothing else changing.
+  await page.evaluate(() => {
+    const off = window.__papVerbs!.registerVerb({ id: "doc.gone", label: "Gone", params: [], risk: "read", undo: "none" }, async () => ({ status: "done" }));
+    (window as unknown as { __off: () => void }).__off = off;
+  });
+  await expect.poll(async () => rootOffers(await frames(page))).toEqual([100, 101, 102]);
+  await page.evaluate(() => (window as unknown as { __off: () => void }).__off());
+  await expect.poll(async () => rootOffers(await frames(page))).toEqual([100, 101]);
 
   // Called without a node; the same request sent twice runs once.
   const inv = { requestId: 777, action: 100, params: { text: "Hello" } };
@@ -1037,7 +1045,7 @@ test("app_verb_runs_and_returns_undo_token", async ({ page }) => {
   });
   await expect
     .poll(async () => (await frames(page)).slice(at2).flatMap((f) => (f.kind === "diff" ? (f.actions ?? []) : [])))
-    .toEqual([{ index: 102, id: "sheet.undo", label: "Undo", params: [{ name: "token", kind: "string" }], risk: "change", undo: "none" }]);
+    .toEqual([{ index: 103, id: "sheet.undo", label: "Undo", params: [{ name: "token", kind: "string" }], risk: "change", undo: "none" }]);
   // Its token is a string param: anything else is refused, never run.
   expect((await invoke(page, { action: 101, params: { token: 1 } })).status).toBe("refused");
   expect(await runs(page)).toEqual(["add Hello", "undo line-1"]);
