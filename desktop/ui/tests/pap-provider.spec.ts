@@ -1556,14 +1556,38 @@ test("save_reports_busy_then_idle", async ({ page }) => {
   await expect.poll(async () => (await tabFrames()).some((f) => f.kind === "snapshot" && !f.more)).toBe(true);
   // Opening may have been busy; it is over.
   await expect.poll(async () => settles(await tabFrames()).at(-1) ?? false).toBe(false);
+  const sheet = page.frameLocator('iframe[title^="Spreadsheet"]');
+  // A change, so there is something to save; then idle again.
+  await sheet.getByRole("grid").focus();
+  await page.keyboard.type("5");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await appCalls(page)).some((c) => c.call === "sheets_set_cell" || c.call === "sheets_apply")).toBe(true);
+  await expect.poll(async () => settles(await tabFrames()).at(-1) ?? false).toBe(false);
   const from = (await tabFrames()).length;
+  // The host's answer to the save waits until the test lets it go.
   await page.evaluate(() => {
-    window.__mockApp!.delays.sheets_save = 500;
+    type Pikko = { postMessage(m: string): Promise<unknown> };
+    const w = window as unknown as { webkit: { messageHandlers: { pikko: Pikko } }; __letGo?: () => void };
+    const pikko = w.webkit.messageHandlers.pikko;
+    const send = pikko.postMessage.bind(pikko);
+    pikko.postMessage = async (m) => {
+      const answer = await send(m);
+      if ((JSON.parse(m) as { body: { call: string } }).body.call === "sheets_save") {
+        pikko.postMessage = send;
+        await new Promise<void>((ok) => (w.__letGo = ok));
+      }
+      return answer;
+    };
   });
-  await page.frameLocator('iframe[title^="Spreadsheet"]').locator('[data-pap-key="save"]').click();
+  await sheet.getByRole("button", { name: "Save", exact: true }).click();
+  await page.waitForFunction(() => (window as unknown as { __letGo?: () => void }).__letGo !== undefined);
+  // Saving: busy, and nothing more while it lasts.
   await expect.poll(async () => settles((await tabFrames()).slice(from))).toEqual([true]);
+  await settled(page);
+  expect(settles((await tabFrames()).slice(from))).toEqual([true]);
+  await page.evaluate(() => (window as unknown as { __letGo: () => void }).__letGo());
+  // Saved: idle, once.
   await expect.poll(async () => settles((await tabFrames()).slice(from))).toEqual([true, false]);
-  // The save went to the host (as a save, or a save-as first).
-  expect((await appCalls(page)).some((c) => c.call.startsWith("sheets_save"))).toBe(true);
+  expect((await appCalls(page)).some((c) => c.call === "sheets_save")).toBe(true);
 });
 
