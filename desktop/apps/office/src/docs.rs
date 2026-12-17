@@ -107,6 +107,9 @@ struct Session {
     origin: Option<Origin>,
     /// What this window last read or saved of its file (agent mode only).
     watching: Option<Watching>,
+    /// The page was given its window's own kept text, and hasn't said anything
+    /// of it since: it may never have arrived.
+    resumed: bool,
     used: u64,
 }
 
@@ -126,6 +129,7 @@ impl Session {
             body: None,
             origin: None,
             watching: None,
+            resumed: false,
             used,
         }
     }
@@ -406,13 +410,29 @@ impl DocsModule {
     /// Starts window `win`'s session over for another document: it lets go of
     /// the file it had and of the text kept for it. That text is the last
     /// document's; a page that starts again would be given it as this one's.
+    /// Text the page may never have shown isn't given up: it is set aside.
     fn reset(&self, win: u32, s: &mut Session) {
         if let Some(w) = s.watching.take() {
             self.editors.close(win, &w);
         }
-        let _ = self.drafts.clear(&self.draft_key(win));
+        match self.own_draft(win) {
+            Some(d) if s.resumed => self.set_aside(win, &d),
+            _ => {
+                let _ = self.drafts.clear(&self.draft_key(win));
+            }
+        }
         let used = s.used;
         *s = Session::new(used);
+    }
+
+    /// Moves the window's kept text out of its slot, which the next document
+    /// takes. A later run offers it as any kept text.
+    fn set_aside(&self, win: u32, draft: &pikko_apps_core::drafts::Draft) {
+        let aside = format!("{}-unread", self.draft_key(win));
+        let moved = self.drafts.write(&aside, &draft.text, draft.saved_at);
+        if moved.is_ok() {
+            let _ = self.drafts.clear(&self.draft_key(win));
+        }
     }
 
     fn draft_key(&self, win: u32) -> String {
@@ -888,6 +908,7 @@ impl DocsModule {
             self.drafts
                 .write(&self.draft_key(win), &text, now_unix())
                 .map_err(|_| "I couldn't keep your changes just now.".to_owned())?;
+            s.resumed = false;
             Ok(Value::Null)
         })
     }
@@ -930,18 +951,10 @@ impl DocsModule {
     /// by a line saying so.
     pub fn recover_take(&self, win: u32) -> Result<Value, String> {
         if let Some(draft) = self.own_draft(win) {
-            return self.resume_own(win, &draft.text).inspect_err(|_| {
-                // Nothing may be lost: out of the window's slot, which the next
-                // document takes. A later run offers it as any kept text.
-                let aside = format!("{}-unread", self.draft_key(win));
-                if self
-                    .drafts
-                    .write(&aside, &draft.text, draft.saved_at)
-                    .is_ok()
-                {
-                    let _ = self.drafts.clear(&self.draft_key(win));
-                }
-            });
+            // Nothing may be lost, though it can't be read.
+            return self
+                .resume_own(win, &draft.text)
+                .inspect_err(|_| self.set_aside(win, &draft));
         }
         let Some(draft) = self.newest_orphan() else {
             return Err("There's no kept text to open.".to_owned());
@@ -983,6 +996,7 @@ impl DocsModule {
             let mut r = Self::hand_over(s, Self::script_of(&doc)?, &name, has_file);
             r["pictures_lost"] = json!(lost);
             r["resumed"] = json!(true);
+            s.resumed = true;
             Ok(r)
         })
     }

@@ -331,6 +331,39 @@ fn own_text_that_cannot_be_read_is_kept() {
     assert!(kept);
 }
 
+/// The host gave a page that started again its own text, and can't know whether
+/// it arrived. Until the page says something of it, it is not given up.
+#[test]
+fn own_text_the_page_never_showed_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (roots, export) = home(dir.path());
+    let m = docs(&roots, &export);
+    let kept = |what: &str| {
+        files(&roots)
+            .into_values()
+            .any(|b| String::from_utf8_lossy(&b).contains(what))
+    };
+    let doc = num(&m.new_doc(1).unwrap(), "doc");
+    send!(m, 1, doc, doc_text("mine"), |u| m.draft_end(1, doc, u)).unwrap();
+    m.recover_take(1).unwrap();
+    m.new_doc(1).unwrap();
+    assert!(kept("mine"));
+    assert_eq!(m.recover_find(1), serde_json::json!({ "found": false }));
+    // "Don't save" was said of it, or it was shown and changed since: it goes.
+    for said in ["drop", "change"] {
+        let doc = num(&m.new_doc(2).unwrap(), "doc");
+        send!(m, 2, doc, doc_text(said), |u| m.draft_end(2, doc, u)).unwrap();
+        m.recover_take(2).unwrap();
+        if said == "drop" {
+            m.draft_clear(2, doc).unwrap();
+        } else {
+            send!(m, 2, doc, doc_text(said), |u| m.draft_end(2, doc, u)).unwrap();
+        }
+        m.new_doc(2).unwrap();
+        assert!(!kept(said), "{said}");
+    }
+}
+
 /// A picture chosen for one document isn't put in the next.
 #[test]
 fn a_picture_goes_only_into_the_document_it_was_chosen_for() {
