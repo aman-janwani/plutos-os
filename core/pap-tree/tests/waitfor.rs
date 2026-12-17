@@ -169,9 +169,9 @@ fn bad_condition_is_refused_in_words() {
         "all(exists #1,)",
         "exists #1)",
         "any exists #1",
-        &too_deep,
-        &too_many,
-        &too_long,
+        too_deep.as_str(),
+        too_many.as_str(),
+        too_long.as_str(),
     ] {
         assert_eq!(parse(bad), Err(CANT_WAIT.to_string()), "{bad:?}");
     }

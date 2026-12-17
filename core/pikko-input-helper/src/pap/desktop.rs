@@ -273,6 +273,11 @@ impl Desktop {
         }
     }
 
+    /// Whether `app_id`'s values may be read (see [`Desktop::set_see_text`]).
+    pub fn sees_text(&self, app_id: &str) -> bool {
+        !self.no_text.contains(app_id)
+    }
+
     /// Node `id` as the newest tree sent that has it.
     pub fn sent_node(&self, id: u64) -> Option<&Node> {
         self.kept.iter().rev().find_map(|k| k.mirror.node(id))
@@ -1005,7 +1010,7 @@ fn node_extra(n: &Node) -> usize {
 /// `window.<app>`, `shell.<surface>`) or an empty one: a source's node
 /// never carries one, so a key ref can't take it for a window or a shell
 /// surface.
-fn helpers_key(k: &str) -> bool {
+pub(super) fn helpers_key(k: &str) -> bool {
     k.is_empty()
         || k == DESKTOP_KEY
         || k.starts_with(WINDOW_KEY)
@@ -1013,7 +1018,7 @@ fn helpers_key(k: &str) -> bool {
 }
 
 /// True when a node down to `depth` levels under `n` is secure.
-fn wraps_secure(m: &Mirror, n: &Node, depth: usize) -> bool {
+pub(super) fn wraps_secure(m: &Mirror, n: &Node, depth: usize) -> bool {
     depth > 0
         && n.children.iter().any(|c| {
             m.node(*c)

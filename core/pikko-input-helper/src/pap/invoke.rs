@@ -30,6 +30,12 @@
 //!   pressed ([`CHANGED`]); a tree the helper no longer keeps is `Gone`.
 //! - No input starts later than [`INVOKE_INPUT_BY`] after the request came,
 //!   well inside agentd's wait, so nothing is pressed after agentd gave up.
+//! - `wait_for` (Task 28) is read first: one the helper can't watch is
+//!   refused before anything is sent or pressed. Once the action is done
+//!   (by the app, or by input in its place) the answer waits until the
+//!   condition holds, for at most `timeout_ms` and never past
+//!   [`INVOKE_INPUT_BY`] after the request came; agentd's next read shows
+//!   what came of it.
 //!
 //! The risk is the higher of the app's and Plutos's own reading of the
 //! verb's words (`plutos_risk`, the same function agentd judged with, on
@@ -62,6 +68,7 @@ use super::bridge::label;
 use super::desktop::{Desktop, NodeOrigin, SourceRef};
 use super::ids::{FIRST_ID_HIGH, FIRST_ID_LOW, MAX_ID, boot_random};
 use super::sources::{InvokeError, Refusal, SharedSources, Sources, window_sources};
+use super::wait::{prepare, wait};
 use crate::pikko::windows::CompWindow;
 
 /// What a change that wasn't answered in time says.
@@ -498,8 +505,37 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Does `inv` (see the module docs).
+/// Does `inv` (see the module docs), then waits for its `wait_for`.
 pub async fn invoke(
+    desktop: &Mutex<Desktop>,
+    native: &SharedSources,
+    ids: &RequestIds,
+    env: &dyn InvokeEnv,
+    inv: PapInvoke,
+) -> Result<PapInvokeOutcome, HelperError> {
+    let wait_by = tokio::time::Instant::now() + INVOKE_INPUT_BY;
+    let cond = match inv.wait_for.as_deref().map(|c| prepare(&lock(desktop), c)) {
+        None => None,
+        Some(Ok(c)) => Some(c),
+        Some(Err(HelperError::Failed(w))) => return Ok(PapInvokeOutcome::Refused(w)),
+        Some(Err(e)) => return Err(e),
+    };
+    let wait_ms = Duration::from_millis(u64::from(inv.timeout_ms));
+    let out = invoke_once(desktop, native, ids, env, inv).await?;
+    if let Some(cond) = cond
+        && matches!(
+            out,
+            PapInvokeOutcome::Done { .. } | PapInvokeOutcome::FellBack(_)
+        )
+    {
+        let left = wait_by.saturating_duration_since(tokio::time::Instant::now());
+        wait(desktop, native, cond, wait_ms.min(left)).await;
+    }
+    Ok(out)
+}
+
+/// Does `inv`, its `wait_for` aside.
+async fn invoke_once(
     desktop: &Mutex<Desktop>,
     native: &SharedSources,
     ids: &RequestIds,

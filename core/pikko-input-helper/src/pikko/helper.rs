@@ -516,6 +516,24 @@ impl InputHelper for PikkoHelper {
         )
         .await
     }
+    async fn pap_wait(
+        &self,
+        cond: &str,
+        timeout: std::time::Duration,
+    ) -> Result<pap_tree::WaitOutcome, HelperError> {
+        if !self.display_reachable() {
+            return Err(HelperError::Unreachable);
+        }
+        // A locked or shared screen is refused, as for any read, and while
+        // a system prompt is open nothing is read.
+        let state = elements::check(&*self.guard).await?;
+        if state.system_prompt {
+            return Err(HelperError::Failed(SYSTEM_PROMPT_OPEN.into()));
+        }
+        // A wait before any read still watches the apps' own trees.
+        self.follow_rings().await;
+        crate::pap::serve::serve_wait(&self.desktop, &self.native, cond, timeout).await
+    }
     async fn pap_files(&self, q: PapFilesQuery) -> Result<PapFiles, HelperError> {
         if !self.display_reachable() {
             return Err(HelperError::Unreachable);

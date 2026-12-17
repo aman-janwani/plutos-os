@@ -433,16 +433,16 @@ async fn what_cant_be_watched_is_refused_in_words() {
         .expect("the bridge's To field")
         .id;
     let d = w.desktop.lock().unwrap();
-    let cant = Err(HelperError::Failed(CANT_WAIT.into()));
-    assert_eq!(prepare(&d, "wait a bit").map(|_| ()), cant);
+    let cant = || Err(HelperError::Failed(CANT_WAIT.into()));
+    assert_eq!(prepare(&d, "wait a bit").map(|_| ()), cant());
     assert_eq!(
         prepare(&d, &format!("exists #{bridge_node}")).map(|_| ()),
-        cant,
+        cant(),
         "a node the bridge read sends no frames"
     );
     assert_eq!(
         prepare(&d, &format!("settled 150 in #{}", mail.root_id())).map(|_| ()),
-        cant,
+        cant(),
         "the desktop is the helper's own"
     );
     assert!(prepare(&d, "node save enabled").is_ok());

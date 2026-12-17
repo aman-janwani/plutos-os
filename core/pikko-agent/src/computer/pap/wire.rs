@@ -229,3 +229,12 @@ pub struct PapFiles {
     #[serde(default)]
     pub tokens: Vec<Option<String>>,
 }
+
+/// What a helper that can't wait for a condition answers `pap_wait` with
+/// (an old helper, the Mac helper, a test stand-in) (Task 28).
+pub const CANT_WAIT_HERE: &str = "This helper can't wait for the screen.";
+
+/// The longest one `pap_wait` lasts: agentd asks for at most this, and the
+/// helper waits no longer whoever asks (Task 28). Config's `settle_max_ms`
+/// is at most this too.
+pub const MAX_WAIT_MS: u32 = 10_000;

@@ -1457,4 +1457,12 @@ impl InputHelper for Tee {
         let _call = self.call();
         self.note(self.inner.pap_files(q).await)
     }
+    async fn pap_wait(
+        &self,
+        cond: &str,
+        timeout: Duration,
+    ) -> Result<pap_tree::WaitOutcome, HelperError> {
+        let _call = self.call();
+        self.note(self.inner.pap_wait(cond, timeout).await)
+    }
 }

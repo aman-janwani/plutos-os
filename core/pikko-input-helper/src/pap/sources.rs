@@ -100,6 +100,8 @@ pub struct NativeSource {
     pub queued: usize,
     /// Invokes the compositor refused, until the asker takes the reason.
     refusals: HashMap<u64, Refusal>,
+    /// What the student pressed lately, for `pressed` waits (Task 28).
+    pub presses: super::wait::Presses,
 }
 
 /// `plutos_agent_v1` rights: the tree may be read, and the text in it.
@@ -168,6 +170,7 @@ impl NativeSource {
             unread: false,
             queued: 0,
             refusals: HashMap::new(),
+            presses: super::wait::Presses::default(),
         }
     }
 
@@ -193,10 +196,15 @@ impl NativeSource {
         if let Body::InvokeResult(r) = &f.body {
             self.answered(r);
         }
-        match self.mirror.apply(f) {
-            Ok(a) => Taken::Applied(a),
+        let taken = match self.mirror.apply(f) {
+            Ok(a) => {
+                self.presses.heard(&self.mirror, &a);
+                Taken::Applied(a)
+            }
             Err(e) => Taken::OutOfStep(e),
-        }
+        };
+        super::wait::applied();
+        taken
     }
 
     /// Completes the pending invoke `r` names, once.
@@ -221,6 +229,7 @@ impl NativeSource {
         self.queued = 0;
         self.pending.clear();
         self.invoke = mpsc::channel(1).0;
+        super::wait::applied();
     }
 
     /// About how much memory it takes.
@@ -372,7 +381,9 @@ impl Sources {
     }
 
     pub fn remove(&mut self, tag: u32) -> Option<NativeSource> {
-        self.map.remove(&tag)
+        let gone = self.map.remove(&tag);
+        super::wait::applied();
+        gone
     }
 
     pub fn get(&self, tag: u32) -> Option<&NativeSource> {
