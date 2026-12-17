@@ -57,7 +57,8 @@ pub struct Limits {
     /// Changes one run may make, not counting the folders it makes.
     pub per_run_entries: usize,
     pub per_run_trashed: usize,
-    /// Folders one run may make.
+    /// New folders one of the Mac app's runs may make. Agent runs share
+    /// `per_run_entries + per_run_folders` between folders and changes.
     pub per_run_folders: usize,
     /// The whole journal.
     pub total: u64,
@@ -85,7 +86,7 @@ pub enum JournalError {
     Full,
     #[error("That file is too big for me to change and keep a way back, so I left it alone.")]
     TooBig,
-    #[error("That is more changes than I make in one go, so I stopped.")]
+    #[error("That is more changes than I make in one go, so I left the rest as they were.")]
     TooMany,
     /// More new folders than one of the Mac app's runs may make.
     #[error("That is more new folders than I make in one go, so I left the rest as they were.")]
@@ -287,17 +288,39 @@ enum Rec {
     Ended {
         at: i64,
     },
+    /// An undo is about to put `from` back at `to` without a one-step
+    /// rename (a file system that can't). Its `Line` record follows; until
+    /// then the next open finishes or rolls it back. Never written where the
+    /// one-step rename works, so such run files read as before.
+    PutBack {
+        id: Uuid,
+        from: PathBuf,
+        to: PathBuf,
+    },
 }
 
 struct Run {
     meta: RunMeta,
     entries: Vec<Entry>,
+    /// Put-backs written down and not yet finished: entry -> (from, to).
+    pending: BTreeMap<Uuid, (PathBuf, PathBuf)>,
 }
 
 impl Run {
+    fn new(meta: RunMeta) -> Run {
+        Run {
+            meta,
+            entries: vec![],
+            pending: BTreeMap::new(),
+        }
+    }
+
     fn apply(&mut self, rec: Rec) {
         match rec {
             Rec::Run { meta } => self.meta = meta,
+            Rec::PutBack { id, from, to } => {
+                self.pending.insert(id, (from, to));
+            }
             Rec::Entry { entry } => self.entries.push(entry),
             Rec::State {
                 id,
@@ -318,6 +341,7 @@ impl Run {
                 undone_at,
                 retained,
             } => {
+                self.pending.remove(&id);
                 if let Some(e) = self.entries.iter_mut().find(|e| e.id == id) {
                     e.line = line;
                     e.reason = reason;
@@ -545,9 +569,17 @@ fn unsupported(e: &io::Error) -> bool {
     #[cfg(unix)]
     {
         let code = e.raw_os_error();
-        [libc::EINVAL, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP]
-            .iter()
-            .any(|c| code == Some(*c))
+        // EPERM: older seccomp profiles refuse renameat2 outright. A real
+        // permission problem fails the fallback the same way.
+        [
+            libc::EINVAL,
+            libc::ENOSYS,
+            libc::ENOTSUP,
+            libc::EOPNOTSUPP,
+            libc::EPERM,
+        ]
+        .iter()
+        .any(|c| code == Some(*c))
     }
     #[cfg(not(unix))]
     false
@@ -565,6 +597,52 @@ fn same_file(a: &Path, b: &Path) -> bool {
 #[cfg(not(unix))]
 fn same_file(_a: &Path, _b: &Path) -> bool {
     false
+}
+
+/// What a moved thing looked like, to tell at undo whether it changed. For
+/// a folder in an app run, `hash` sums up what is inside it (names, sizes,
+/// modified times), leaving out Finder's `.DS_Store`: the folder's own time
+/// changes whenever Finder shows it. `None` there when it couldn't be read.
+fn moved_print(p: &Path, kind: RunKind) -> io::Result<Fingerprint> {
+    let mut fp = fingerprint(p, false)?;
+    if kind == RunKind::App && fs::symlink_metadata(p)?.is_dir() {
+        fp.hash = folder_digest(p).ok();
+    }
+    Ok(fp)
+}
+
+fn folder_digest(dir: &Path) -> io::Result<String> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) -> io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            if entry.file_name() == ".DS_Store" {
+                continue;
+            }
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)?;
+            let rel = path
+                .strip_prefix(base)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .into_owned();
+            if meta.is_dir() {
+                out.push(format!("d {rel}"));
+                walk(base, &path, out)?;
+            } else {
+                out.push(format!("f {rel} {} {}", meta.len(), mtime_ns(&meta)));
+            }
+        }
+        Ok(())
+    }
+    let mut lines = Vec::new();
+    walk(dir, dir, &mut lines)?;
+    lines.sort();
+    let mut h = Sha256::new();
+    for l in &lines {
+        h.update(l.as_bytes());
+        h.update(b"\n");
+    }
+    Ok(hex(&h.finalize()))
 }
 
 /// The size of a file, or of everything in a folder.
@@ -976,12 +1054,7 @@ impl Journal {
             match serde_json::from_str::<Rec>(l) {
                 Ok(Rec::Run { meta }) => match run.as_mut() {
                     Some(r) => r.meta = meta,
-                    None => {
-                        run = Some(Run {
-                            meta,
-                            entries: vec![],
-                        })
-                    }
+                    None => run = Some(Run::new(meta)),
                 },
                 Ok(rec) => {
                     if let Some(r) = run.as_mut() {
@@ -1068,7 +1141,12 @@ impl Journal {
             else {
                 continue;
             };
-            let (state, after, size) = self.reconcile(&entry);
+            let kind = guard
+                .runs
+                .get(&run)
+                .map(|r| r.meta.kind)
+                .unwrap_or_default();
+            let (state, after, size) = self.reconcile(&entry, kind);
             let rec = Rec::State {
                 id,
                 state,
@@ -1080,10 +1158,56 @@ impl Journal {
                 r.apply(rec);
             }
         }
+        // Put-backs a crash cut short: two names for one file lose the new
+        // one; one that got there is recorded as put back.
+        let pending: Vec<(Uuid, Uuid, PathBuf, PathBuf)> = guard
+            .runs
+            .values()
+            .flat_map(|r| {
+                r.pending
+                    .iter()
+                    .map(|(id, (from, to))| (r.meta.run, *id, from.clone(), to.clone()))
+            })
+            .collect();
+        for (run, id, from, to) in pending {
+            let Some(e) = guard
+                .runs
+                .get(&run)
+                .and_then(|r| r.entries.iter().find(|e| e.id == id))
+                .cloned()
+            else {
+                continue;
+            };
+            let rec = if same_file(&from, &to) {
+                let _ = fs::remove_file(&to);
+                None
+            } else if exists(&to) && !exists(&from) {
+                Some(Rec::Line {
+                    id,
+                    line: LineState::Undone,
+                    reason: "Put back.".into(),
+                    undone_at: Some(self.now()),
+                    retained: None,
+                })
+            } else {
+                None
+            };
+            let rec = rec.unwrap_or(Rec::Line {
+                id,
+                line: e.line,
+                reason: e.reason.clone(),
+                undone_at: None,
+                retained: None,
+            });
+            let _ = self.append_line(&self.run_path(run), &rec);
+            if let Some(r) = guard.runs.get_mut(&run) {
+                r.apply(rec);
+            }
+        }
     }
 
     /// Looks at the disk and decides how a half-done entry ended.
-    fn reconcile(&self, e: &Entry) -> (EntryState, Option<Fingerprint>, u64) {
+    fn reconcile(&self, e: &Entry, kind: RunKind) -> (EntryState, Option<Fingerprint>, u64) {
         match &e.op {
             Op::Created { path, is_dir, tmp } => {
                 if let Some(t) = tmp {
@@ -1103,7 +1227,7 @@ impl Journal {
             }
             Op::Moved { from, to } => {
                 if exists(to) && !exists(from) {
-                    (EntryState::Done, fingerprint(to, false).ok(), 0)
+                    (EntryState::Done, moved_print(to, kind).ok(), 0)
                 } else {
                     // Linked in, and the old name not yet removed.
                     if same_file(from, to) {
@@ -1184,13 +1308,7 @@ impl Journal {
         private_dir(&self.trash_dir(ctx.run)).ok();
         let rec = Rec::Run { meta: meta.clone() };
         self.append_line(&self.run_path(ctx.run), &rec)?;
-        inner.runs.insert(
-            ctx.run,
-            Run {
-                meta,
-                entries: vec![],
-            },
-        );
+        inner.runs.insert(ctx.run, Run::new(meta));
         Ok(())
     }
 
@@ -1252,9 +1370,11 @@ impl Journal {
         Ok(())
     }
 
-    /// Whether the run may make one more change of this kind. Folders it
-    /// makes count towards their own limit, everything else towards the
-    /// changes; trashing also towards the trashed.
+    /// Whether the run may make one more change of this kind. Changes other
+    /// than new folders count towards `per_run_entries`, trashing also
+    /// towards `per_run_trashed`. New folders: in an app run up to
+    /// `per_run_folders`; in an agent run they share one count with the
+    /// changes, up to `per_run_entries + per_run_folders`.
     fn check_count(&self, inner: &Inner, run: Uuid, kind: Counted) -> Result<(), JournalError> {
         let Some(r) = inner.runs.get(&run) else {
             return Ok(());
@@ -1264,19 +1384,26 @@ impl Journal {
             .iter()
             .filter(|e| matches!(e.op, Op::Created { is_dir: true, .. }))
             .count();
-        let full = match kind {
-            Counted::Folder => folders >= self.limits.per_run_folders,
-            Counted::Change | Counted::Trash => {
-                r.entries.len() - folders >= self.limits.per_run_entries
+        let others = r.entries.len() - folders;
+        if r.meta.kind == RunKind::App {
+            // The Mac app: up to 300 changes, and 32 new folders besides.
+            if kind == Counted::Folder && folders >= self.limits.per_run_folders {
+                return Err(JournalError::TooManyFolders);
             }
-        };
-        let trash_full = kind == Counted::Trash
-            && r.entries
-                .iter()
-                .filter(|e| matches!(e.op, Op::Trashed { .. }))
-                .count()
-                >= self.limits.per_run_trashed;
-        if full || trash_full {
+        } else if r.entries.len() >= self.limits.per_run_entries + self.limits.per_run_folders {
+            // Agent runs: folders share the count with the changes, as
+            // before, and 300 changes still fit beside some folders.
+            return Err(JournalError::TooMany);
+        }
+        if kind != Counted::Folder && others >= self.limits.per_run_entries {
+            return Err(JournalError::TooMany);
+        }
+        let trashed = r
+            .entries
+            .iter()
+            .filter(|e| matches!(e.op, Op::Trashed { .. }))
+            .count();
+        if kind == Counted::Trash && trashed >= self.limits.per_run_trashed {
             return Err(JournalError::TooMany);
         }
         Ok(())
@@ -1509,6 +1636,11 @@ impl Journal {
             }
             // A name taken between the choice and the move is never
             // replaced: that try is rolled back and the next number tried.
+            let kind = g
+                .runs
+                .get(&ctx.run)
+                .map(|r| r.meta.kind)
+                .unwrap_or_default();
             let mut tries = 0;
             loop {
                 let to = unique_in(to_folder, &name);
@@ -1538,7 +1670,7 @@ impl Journal {
                         Err(e) => return Err(e.into()),
                     }
                     self.fp("after_apply")?;
-                    Ok(Some(fingerprint(&to, false)?))
+                    Ok(Some(moved_print(&to, kind)?))
                 })();
                 match result {
                     Ok(Some(fp)) => {
@@ -1774,7 +1906,7 @@ impl Journal {
             .get(&run)
             .map(|r| r.meta.kind)
             .unwrap_or_default();
-        let outcome = self.undo_op(&e, run, kind, choice);
+        let outcome = self.undo_op(inner, &e, run, kind, choice);
         let (line, reason, retained) = match outcome {
             Ok((line, reason, retained)) => (line, reason, retained),
             Err(JournalError::Injected(s)) => return Err(JournalError::Injected(s)),
@@ -1798,6 +1930,7 @@ impl Journal {
     #[allow(clippy::type_complexity)]
     fn undo_op(
         &self,
+        inner: &mut Inner,
         e: &Entry,
         run: Uuid,
         kind: RunKind,
@@ -1851,8 +1984,12 @@ impl Journal {
                 // The Mac app leaves a file the person saved since (or one
                 // still being saved). Agent runs keep their review's rule.
                 if kind == RunKind::App {
-                    let same = match (&e.after, fingerprint(to, false)) {
-                        (Some(a), Ok(now)) => a.size == now.size && a.mtime_ns == now.mtime_ns,
+                    let same = match (&e.after, fs::symlink_metadata(to)) {
+                        // A folder: what is inside, not its own time.
+                        (Some(a), Ok(m)) if m.is_dir() => {
+                            a.hash.is_some() && folder_digest(to).ok() == a.hash
+                        }
+                        (Some(a), Ok(m)) => a.size == m.len() && a.mtime_ns == mtime_ns(&m),
                         _ => false,
                     };
                     if !same {
@@ -1870,7 +2007,7 @@ impl Journal {
                     .into_owned();
                 let dir = from.parent().unwrap_or(Path::new("/"));
                 fs::create_dir_all(dir)?;
-                let dest = self.put_back(to, dir, &name, false)?;
+                let dest = self.put_back(inner, run, e.id, to, dir, &name, false)?;
                 let note = if dest == *from {
                     "Put back.".to_string()
                 } else {
@@ -1889,7 +2026,7 @@ impl Journal {
                     .into_owned();
                 let dir = path.parent().unwrap_or(Path::new("/"));
                 fs::create_dir_all(dir)?;
-                let dest = self.put_back(trash, dir, &name, true)?;
+                let dest = self.put_back(inner, run, e.id, trash, dir, &name, true)?;
                 let note = if dest == *path {
                     "Put back.".to_string()
                 } else {
@@ -1939,8 +2076,14 @@ impl Journal {
     /// taken, never replacing a file that appears at the last moment.
     /// `may_copy`: what the journal kept may be on another disk, and is then
     /// copied as before.
+    /// Without a one-step rename the put-back is written down first, so a
+    /// crash between its link and unlink is settled at the next open.
+    #[allow(clippy::too_many_arguments)]
     fn put_back(
         &self,
+        inner: &mut Inner,
+        run: Uuid,
+        id: Uuid,
         what: &Path,
         dir: &Path,
         name: &str,
@@ -1950,7 +2093,19 @@ impl Journal {
         loop {
             let dest = unique_in(dir, name);
             self.hook("before_put_back");
-            match self.rename_no_replace(what, &dest) {
+            let moved = match self.try_rename_excl(what, &dest) {
+                Some(r) => r,
+                None => {
+                    let rec = Rec::PutBack {
+                        id,
+                        from: what.to_path_buf(),
+                        to: dest.clone(),
+                    };
+                    self.append(inner, run, rec)?;
+                    self.rename_fallback(what, &dest)
+                }
+            };
+            match moved {
                 Ok(()) => return Ok(dest),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < MOVE_TRIES => {
                     tries += 1;

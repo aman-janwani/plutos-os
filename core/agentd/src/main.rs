@@ -236,7 +236,8 @@ fn agent_mode_on(config: &Path) -> bool {
 /// Opens the change journal under `dir`, with the notes it made reported.
 /// It is open in agent mode and whenever the Mac app's part is on; agent
 /// mode's tools, feature and review cards still need agent mode.
-fn open_journal(dir: PathBuf, home: &Path) -> Option<Arc<Journal>> {
+/// `agent_mode` and `app` say what stays off when it can't be opened.
+fn open_journal(dir: PathBuf, home: &Path, agent_mode: bool, app: bool) -> Option<Arc<Journal>> {
     match Journal::open(dir) {
         Ok(j) => {
             for note in j.open_notes.lock().unwrap().iter() {
@@ -245,9 +246,12 @@ fn open_journal(dir: PathBuf, home: &Path) -> Option<Arc<Journal>> {
             Some(Arc::new(j.with_home(home.to_path_buf())))
         }
         Err(e) => {
-            eprintln!(
-                "I couldn't open the undo journal, so agent mode and the app's changes stay off: {e}"
-            );
+            let off = match (agent_mode, app) {
+                (true, true) => "agent mode and the app's changes stay off",
+                (true, false) => "agent mode stays off",
+                (false, _) => "the app's changes stay off",
+            };
+            eprintln!("I couldn't open the undo journal, so {off}: {e}");
             None
         }
     }
@@ -289,7 +293,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
         let late = LateChooser::new();
         // The app's part is always on with the pretend system.
         let agent_mode = agent_mode_on(&base);
-        let journal = open_journal(base.join("journal"), &home);
+        let journal = open_journal(base.join("journal"), &home, agent_mode, true);
         if let Some(j) = journal.as_ref().filter(|_| agent_mode) {
             files_write::register(
                 &mut registry,
@@ -406,7 +410,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
             } else {
                 data.join("journal")
             };
-            open_journal(dir, &home)
+            open_journal(dir, &home, agent_mode, app_home.is_some())
         }
         _ => None,
     };
