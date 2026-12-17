@@ -24,6 +24,10 @@ prost = "~0.14"
 pikko-wl-protocols = { path = "../../core/pikko-wl-protocols" }
 gdk4-wayland = { version = "0.11", features = ["wayland_crate"] }
 wayland-client = "0.31"
+# Loads libwayland-client when it runs, never links it: linked, it would come
+# before gtk4-layer-shell, which then can't make the dock, the menu bar or the
+# lock screen's covers layer surfaces ("may have been linked after libwayland").
+wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }
 glib-unix = "0.22"
 # The interim carrier's check of who serves its socket.
 libc = "0.2"
