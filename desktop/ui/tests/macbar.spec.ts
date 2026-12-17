@@ -44,6 +44,8 @@ const RENTAL = [file("t1", "Rental contract 2026.docx", "Documents"), file("t2",
 const field = (page: Page) => page.getByRole("combobox", { name: "What do you need?" });
 const options = (page: Page) => page.getByRole("option");
 const selected = (page: Page) => page.locator('[role="option"][aria-selected="true"]');
+/** Words shown in the bar's body (the status line repeats some, for VoiceOver). */
+const shown = (page: Page, words: string) => page.locator(".body").getByText(words);
 
 async function open(page: Page, ...events: MacEvent[]) {
   await mountMac(page, events.length ? events : [state(), opened(1)]);
@@ -305,18 +307,18 @@ test("joiners stay in the words", async ({ page }) => {
 test("nothing found and still looking", async ({ page }) => {
   await open(page);
   await typeAndFind(page, "zzz", [], { ready: false });
-  await expect(page.getByText("Looking through your folders…")).toBeVisible();
+  await expect(shown(page, "Looking through your folders…")).toBeVisible();
   await macEmit(page, found(await lastSeq(page), []));
-  await expect(page.getByText("No file with that name in Downloads, Documents or Desktop.")).toBeVisible();
+  await expect(shown(page, "No file with that name in Downloads, Documents or Desktop.")).toBeVisible();
   // Only the folders Plutos may look in are named.
   await macEmit(page, state({ folders: ["downloads", "desktop"] }));
   await field(page).pressSequentially("z");
   await macEmit(page, found(await lastSeq(page), []));
-  await expect(page.getByText("No file with that name in Downloads or Desktop.")).toBeVisible();
+  await expect(shown(page, "No file with that name in Downloads or Desktop.")).toBeVisible();
   await macEmit(page, state({ folders: ["documents"] }));
   await field(page).pressSequentially("z");
   await macEmit(page, found(await lastSeq(page), []));
-  await expect(page.getByText("No file with that name in Documents.")).toBeVisible();
+  await expect(shown(page, "No file with that name in Documents.")).toBeVisible();
 });
 
 test("result counts are announced", async ({ page }) => {
@@ -335,7 +337,7 @@ test("refused folder, won't start, homebrew, another copy", async ({ page }) => 
   // macOS refused a folder: named, with the way to System Settings, and the
   // others still answer.
   await typeAndFind(page, "rental", [RENTAL[1]!], { refused: ["documents"] });
-  await expect(page.getByText("macOS won't let Plutos see your Documents folder.")).toBeVisible();
+  await expect(shown(page, "macOS won't let Plutos see your Documents folder.")).toBeVisible();
   await expect(options(page).filter({ hasText: "rental-contract-signed.pdf" })).toHaveCount(1);
   await page.getByRole("button", { name: "Open System Settings" }).click();
   expect(await named(page, "open_privacy")).toHaveLength(1);
@@ -343,7 +345,7 @@ test("refused folder, won't start, homebrew, another copy", async ({ page }) => 
 
   // agentd won't start.
   await macEmit(page, { event: "trouble", trouble: "wont_start" });
-  await expect(page.getByText("Plutos couldn't start")).toBeVisible();
+  await expect(shown(page, "Plutos couldn't start")).toBeVisible();
   await expect(page.getByRole("button", { name: "Save a report" })).toHaveCount(0);
   await page.getByRole("button", { name: "Try again" }).click();
   expect(await named(page, "try_again")).toHaveLength(1);
@@ -352,7 +354,8 @@ test("refused folder, won't start, homebrew, another copy", async ({ page }) => 
 
   await macEmit(page, { event: "trouble", trouble: "homebrew" });
   await expect(
-    page.getByText(
+    shown(
+      page,
       "The Homebrew version of the assistant is running. This app brings its own, and only one can run at a time. Your settings and history stay.",
     ),
   ).toBeVisible();
@@ -362,14 +365,14 @@ test("refused folder, won't start, homebrew, another copy", async ({ page }) => 
   expect(await named(page, "close")).toHaveLength(1);
 
   await macEmit(page, { event: "trouble", trouble: "another_copy" });
-  await expect(page.getByText("Another copy of the assistant is running. Quit it, then try again.")).toBeVisible();
-  await expect(page.getByText("Plutos couldn't start")).toHaveCount(0);
+  await expect(shown(page, "Another copy of the assistant is running. Quit it, then try again.")).toBeVisible();
+  await expect(shown(page, "Plutos couldn't start")).toHaveCount(0);
   await page.getByRole("button", { name: "Try again" }).click();
   expect(await named(page, "try_again")).toHaveLength(2);
 
   // agentd answers again: the trouble goes, and the bar is back.
   await macEmit(page, state());
-  await expect(page.getByText("Another copy of the assistant is running. Quit it, then try again.")).toHaveCount(0);
+  await expect(shown(page, "Another copy of the assistant is running. Quit it, then try again.")).toHaveCount(0);
   await expect(field(page)).toHaveValue("rental");
 });
 

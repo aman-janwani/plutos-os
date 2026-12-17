@@ -82,6 +82,8 @@ fn main() {
     files.retain(|f| f.parent() != Some(dist.as_path()));
     // The apps' pages (dist/apps) belong to pikko-app, never to the shell.
     files.retain(|f| !f.starts_with(dist.join("apps")));
+    // The Mac app's bar (dist/macbar) belongs to mac/app, never to the shell.
+    files.retain(|f| !f.starts_with(dist.join("macbar")));
     if env::var_os("CARGO_FEATURE_TEST_HOOKS").is_none() {
         files.retain(|f| !f.starts_with(dist.join("testpage")));
     }
