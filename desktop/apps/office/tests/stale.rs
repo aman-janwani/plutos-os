@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use pikko_app_bridge::roots::Roots;
 use pikko_app_bridge::{ExportFormat, SlideExportFormat};
+use pikko_apps_core::drafts::current_pid_start;
 use pikko_office::slides::PresentingHold;
 use pikko_office::{DocsModule, SlidesModule};
 use serde_json::Value;
@@ -46,7 +47,7 @@ fn docs(roots: &Roots, export: &Path) -> Arc<DocsModule> {
     DocsModule::new_with_agent_mode(
         roots.home.join("state/drafts"),
         std::process::id(),
-        0,
+        current_pid_start(),
         export.to_owned(),
         false,
     )
