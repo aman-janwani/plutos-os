@@ -69,6 +69,58 @@ mod v030 {
     }
 }
 
+/// The request names of the released 0.4.0 (protocol 4). Only the names
+/// matter here: an agentd refuses an unknown `type` before reading the rest,
+/// so the fields are left out (and ignored).
+mod v040 {
+    use serde::Deserialize;
+
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    pub enum Request {
+        Ask {},
+        Approve {},
+        Decline {},
+        Undo {},
+        History {},
+        Tiers {},
+        SetTier {},
+        ClearSafeMode {},
+        EmptyStaging {},
+        SetDeviceOnly {},
+        Status {},
+        Subscribe {},
+        SetCloudKey {},
+        Invoke {},
+        SetJobModel {},
+        MadeApps {},
+        SummarisePage {},
+        SuggestCommand {},
+        SetCloudCap {},
+        GetPrefs {},
+        SetPref {},
+        Spend {},
+        GroupWindows {},
+        Look {},
+        Do {},
+        Stop {},
+        Pending {},
+        JobCreate {},
+        JobList {},
+        JobPause {},
+        JobResume {},
+        JobDelete {},
+        JobRunNow {},
+        Snapshot {},
+        QuestionDetails {},
+        OnBehalf {},
+        ReviewOpen {},
+        ReviewUndo {},
+        ReviewAccept {},
+        StopAll {},
+    }
+}
+
 fn json<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap()
 }
@@ -766,10 +818,10 @@ fn features_list_left_out_when_empty() {
 }
 
 /// The version is bumped when the protocol gains something a client may want
-/// to detect (5: `pap_dump`). A stray bump shows up here.
+/// to detect (6: `app`). A stray bump shows up here.
 #[test]
 fn protocol_version_is_the_one_this_branch_set() {
-    assert_eq!(PROTOCOL_VERSION, 5);
+    assert_eq!(PROTOCOL_VERSION, 6);
 }
 
 // ------------------------------------------------------------ protocol 3
@@ -1297,11 +1349,11 @@ fn stop_all_round_trips_and_an_old_agentd_rejects_it() {
     assert!(serde_json::from_str::<v030::Response>(&text).is_err());
 }
 
-// ------------------------------------------------------------ protocol 5
+// ------------------------------------------------------------ protocol 5 and 6
 
 #[test]
-fn protocol_is_5_and_old_lines_are_byte_identical() {
-    assert_eq!(PROTOCOL_VERSION, 5);
+fn protocol_is_6_and_old_lines_are_byte_identical() {
+    assert_eq!(PROTOCOL_VERSION, 6);
     // Every request and reply from before protocol 5 serialises as it did.
     for (value, line) in [
         (json(&Request::Status), r#"{"type":"status"}"#),
@@ -1361,4 +1413,331 @@ fn pap_dump_round_trips() {
     assert!(
         serde_json::from_str::<v030::Request>(&json(&Request::PapDump { window: None })).is_err()
     );
+}
+
+// ------------------------------------------------------------ protocol 6: the Mac app
+
+const ID: &str = "11111111-2222-4333-8444-555555555555";
+const OTHER_ID: &str = "66666666-7777-4888-9999-aaaaaaaaaaaa";
+
+fn uuid(s: &str) -> Uuid {
+    s.parse().unwrap()
+}
+
+/// The line is exactly `line` (with ID and OTHER for the two ids), and reads
+/// back as the same value.
+fn pin<T>(value: T, line: &str)
+where
+    T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+{
+    let line = line.replace("OTHER", OTHER_ID).replace("ID", ID);
+    assert_eq!(json(&value), line);
+    assert_eq!(serde_json::from_str::<T>(&line).unwrap(), value);
+}
+
+#[test]
+fn app_request_round_trips() {
+    let id = uuid(ID);
+    for (op, line) in [
+        (AppRequest::State, r#"{"type":"app","op":"state"}"#),
+        (
+            AppRequest::SetFolders {
+                folders: vec![Folder::Downloads, Folder::Documents, Folder::Desktop],
+            },
+            r#"{"type":"app","op":"set_folders","folders":["downloads","documents","desktop"]}"#,
+        ),
+        (
+            AppRequest::Search {
+                seq: 7,
+                query: "rental".into(),
+            },
+            r#"{"type":"app","op":"search","seq":7,"query":"rental"}"#,
+        ),
+        (
+            AppRequest::Ask {
+                id,
+                job: AppJob::Tidy {
+                    folder: Folder::Downloads,
+                },
+            },
+            r#"{"type":"app","op":"ask","id":"ID","job":"tidy","folder":"downloads"}"#,
+        ),
+        (
+            AppRequest::Ask {
+                id,
+                job: AppJob::Write {
+                    text: "one page about our street party".into(),
+                    place: Where::Cloud,
+                },
+            },
+            r#"{"type":"app","op":"ask","id":"ID","job":"write","text":"one page about our street party","place":"cloud"}"#,
+        ),
+        (
+            AppRequest::Ask {
+                id,
+                job: AppJob::Question {
+                    text: "how long is a marathon".into(),
+                    place: Where::Device,
+                },
+            },
+            r#"{"type":"app","op":"ask","id":"ID","job":"question","text":"how long is a marathon","place":"device"}"#,
+        ),
+        (
+            AppRequest::Approve {
+                id,
+                approval: uuid(OTHER_ID),
+            },
+            r#"{"type":"app","op":"approve","id":"ID","approval":"OTHER"}"#,
+        ),
+        (
+            AppRequest::Cancel { id },
+            r#"{"type":"app","op":"cancel","id":"ID"}"#,
+        ),
+        (
+            AppRequest::List { approval: id },
+            r#"{"type":"app","op":"list","approval":"ID"}"#,
+        ),
+        (
+            AppRequest::RemoveData,
+            r#"{"type":"app","op":"remove_data"}"#,
+        ),
+    ] {
+        pin(Request::App(op), line);
+    }
+}
+
+#[test]
+fn app_reply_round_trips() {
+    let id = uuid(ID);
+    let approval = uuid(OTHER_ID);
+    let hit = FileHit {
+        path: "/Users/me/Documents/rental contract.pdf".into(),
+        size: Some(1200),
+        modified: None,
+    };
+    for (reply, data) in [
+        (
+            AppReply::State(AppState {
+                folders: None,
+                question: None,
+                write: None,
+                write_problem: Some(AppProblem::NoKey),
+                device_only: false,
+                cloud_key: false,
+                cap_usd_per_month: 5.0,
+                running: None,
+            }),
+            r#"{"reply":"state","folders":null,"question":null,"write":null,"write_problem":"no_key","device_only":false,"cloud_key":false,"cap_usd_per_month":5.0,"running":null}"#,
+        ),
+        (
+            // Chosen, but none: not the same as never chosen.
+            AppReply::State(AppState {
+                folders: Some(vec![]),
+                question: Some(Where::Device),
+                write: Some(Where::Cloud),
+                write_problem: None,
+                device_only: true,
+                cloud_key: true,
+                cap_usd_per_month: 12.5,
+                running: Some(id),
+            }),
+            r#"{"reply":"state","folders":[],"question":"device","write":"cloud","write_problem":null,"device_only":true,"cloud_key":true,"cap_usd_per_month":12.5,"running":"ID"}"#,
+        ),
+        (
+            AppReply::Found {
+                seq: 7,
+                files: vec![hit],
+                ready: true,
+                refused: vec![Folder::Desktop],
+                ask: Some(AskRow::Tidy {
+                    folder: Folder::Downloads,
+                }),
+            },
+            r#"{"reply":"found","seq":7,"files":[{"path":"/Users/me/Documents/rental contract.pdf","size":1200}],"ready":true,"refused":["desktop"],"ask":{"kind":"tidy","folder":"downloads"}}"#,
+        ),
+        (
+            AppReply::Found {
+                seq: 8,
+                files: vec![],
+                ready: false,
+                refused: vec![],
+                ask: Some(AskRow::Write {
+                    place: Some(Where::Cloud),
+                }),
+            },
+            r#"{"reply":"found","seq":8,"files":[],"ready":false,"refused":[],"ask":{"kind":"write","place":"cloud"}}"#,
+        ),
+        (
+            AppReply::Found {
+                seq: 9,
+                files: vec![],
+                ready: true,
+                refused: vec![],
+                ask: Some(AskRow::Question { place: None }),
+            },
+            r#"{"reply":"found","seq":9,"files":[],"ready":true,"refused":[],"ask":{"kind":"question","place":null}}"#,
+        ),
+        (
+            AppReply::Found {
+                seq: u64::MAX,
+                files: vec![],
+                ready: true,
+                refused: vec![],
+                ask: None,
+            },
+            r#"{"reply":"found","seq":18446744073709551615,"files":[],"ready":true,"refused":[],"ask":null}"#,
+        ),
+        (
+            AppReply::Step {
+                id,
+                steps: vec!["Looking".into(), "Sorting".into()],
+                now: 1,
+                place: Where::Device,
+            },
+            r#"{"reply":"step","id":"ID","steps":["Looking","Sorting"],"now":1,"place":"device"}"#,
+        ),
+        (
+            AppReply::Asking {
+                id,
+                approval,
+                summary: "Move 23 files?".into(),
+                button: "Move 23 files".into(),
+                groups: vec![ListGroup {
+                    folder: "Downloads/PDFs".into(),
+                    words: "23 PDFs".into(),
+                    count: 23,
+                }],
+                note: "".into(),
+            },
+            r#"{"reply":"asking","id":"ID","approval":"OTHER","summary":"Move 23 files?","button":"Move 23 files","groups":[{"folder":"Downloads/PDFs","words":"23 PDFs","count":23}],"note":""}"#,
+        ),
+        (
+            AppReply::List {
+                approval,
+                files: vec![ListFile {
+                    name: "rental contract.pdf".into(),
+                    group: 0,
+                }],
+            },
+            r#"{"reply":"list","approval":"OTHER","files":[{"name":"rental contract.pdf","group":0}]}"#,
+        ),
+        (
+            AppReply::Answer {
+                id,
+                text: "About 42 km.".into(),
+                place: Where::Cloud,
+            },
+            r#"{"reply":"answer","id":"ID","text":"About 42 km.","place":"cloud"}"#,
+        ),
+        (
+            AppReply::Done {
+                id,
+                message: "Saved".into(),
+                detail: "In Documents".into(),
+                change_id: Some(approval),
+                files: vec!["/Users/me/Documents/Street party.docx".into()],
+                place: Where::Cloud,
+            },
+            r#"{"reply":"done","id":"ID","message":"Saved","detail":"In Documents","change_id":"OTHER","files":["/Users/me/Documents/Street party.docx"],"place":"cloud"}"#,
+        ),
+        (
+            AppReply::Stopped {
+                id,
+                message: "Stopped".into(),
+                change_id: None,
+            },
+            r#"{"reply":"stopped","id":"ID","message":"Stopped","change_id":null}"#,
+        ),
+        (
+            AppReply::Problem {
+                id: Some(id),
+                problem: AppProblem::FolderRefused,
+                message: "I can't open Downloads.".into(),
+                folder: Some(Folder::Downloads),
+            },
+            r#"{"reply":"problem","id":"ID","problem":"folder_refused","message":"I can't open Downloads.","folder":"downloads"}"#,
+        ),
+        (AppReply::Ok, r#"{"reply":"ok"}"#),
+    ] {
+        pin(
+            Response::App(reply),
+            &format!(r#"{{"type":"app","data":{data}}}"#),
+        );
+    }
+}
+
+#[test]
+fn every_problem_has_its_own_word() {
+    for (problem, word) in [
+        (AppProblem::NoKey, "no_key"),
+        (AppProblem::KeyRefused, "key_refused"),
+        (AppProblem::MonthlyLimit, "monthly_limit"),
+        (AppProblem::Offline, "offline"),
+        (AppProblem::ThisMacOnly, "this_mac_only"),
+        (AppProblem::Keychain, "keychain"),
+        (AppProblem::OutOfCredit, "out_of_credit"),
+        (AppProblem::CloudBusy, "cloud_busy"),
+        (AppProblem::BadAnswer, "bad_answer"),
+        (AppProblem::NoLocalModel, "no_local_model"),
+        (AppProblem::PlaceChanged, "place_changed"),
+        (AppProblem::FolderRefused, "folder_refused"),
+        (AppProblem::DiskFull, "disk_full"),
+        (AppProblem::Busy, "busy"),
+        (AppProblem::ListExpired, "list_expired"),
+        (AppProblem::SaveFailed, "save_failed"),
+        (AppProblem::NotHere, "not_here"),
+        (AppProblem::Other, "other"),
+    ] {
+        pin(problem, &format!("\"{word}\""));
+    }
+}
+
+/// An agentd from 0.4.0 does not know `app`, so it answers with its plain
+/// error, which the app can read.
+#[test]
+fn an_older_agentd_rejects_app_as_unknown() {
+    // The 0.4.0 list reads a 0.4.0 line, whatever its fields are.
+    assert_eq!(
+        serde_json::from_str::<v040::Request>(r#"{"type":"look","window":"Notes"}"#).unwrap(),
+        v040::Request::Look {}
+    );
+    for op in [
+        AppRequest::State,
+        AppRequest::Search {
+            seq: 7,
+            query: "rental".into(),
+        },
+    ] {
+        let line = json(&Request::App(op));
+        let err = serde_json::from_str::<v040::Request>(&line).unwrap_err();
+        assert!(err.to_string().contains("unknown variant `app`"), "{err}");
+        assert!(serde_json::from_str::<v030::Request>(&line).is_err());
+    }
+    let old_reply = r#"{"type":"error","data":{"message":"I didn't understand that request."}}"#;
+    assert_eq!(
+        serde_json::from_str::<Response>(old_reply).unwrap(),
+        Response::Error {
+            message: "I didn't understand that request.".into()
+        }
+    );
+}
+
+/// A newer agentd may name a problem this app has no words for.
+#[test]
+fn an_unknown_problem_becomes_other() {
+    let reply = r#"{"type":"app","data":{"reply":"problem","id":null,"problem":"new_thing","message":"Something new went wrong.","folder":null}}"#;
+    assert_eq!(
+        serde_json::from_str::<Response>(reply).unwrap(),
+        Response::App(AppReply::Problem {
+            id: None,
+            problem: AppProblem::Other,
+            message: "Something new went wrong.".into(),
+            folder: None,
+        })
+    );
+    let state = r#"{"type":"app","data":{"reply":"state","folders":null,"question":null,"write":null,"write_problem":"new_thing","device_only":false,"cloud_key":false,"cap_usd_per_month":5.0,"running":null}}"#;
+    let Response::App(AppReply::State(state)) = serde_json::from_str(state).unwrap() else {
+        panic!("not a state");
+    };
+    assert_eq!(state.write_problem, Some(AppProblem::Other));
 }

@@ -101,6 +101,7 @@ pub struct Service {
 }
 
 const NO_LOCAL_MODEL: &str = "I can't sort windows without the on-device model.";
+const NO_APP_PART: &str = "I can't do that on this computer.";
 const SORTING_OFF: &str = "Window sorting is switched off in Settings.";
 /// The most recent cloud calls a `Spend` reply lists.
 const RECENT_CLOUD_CALLS: usize = 50;
@@ -789,6 +790,9 @@ impl Service {
             } => self.review_undo(run, line, confirm, choice).await,
             Request::ReviewAccept { run } => self.review_accept(run).await,
             Request::StopAll => self.stop_all(),
+            Request::App(_) => Response::Error {
+                message: NO_APP_PART.into(),
+            },
         }
     }
 

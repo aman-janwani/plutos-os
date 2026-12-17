@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use pikko_agent::ipc::{Request, Response, SecretString, Tier, Where};
+use pikko_agent::ipc::{AppRequest, Request, Response, SecretString, Tier, Where};
 use pikko_agent::lock::{
     FileLock, LOCKED_SAFE_TOOLS, LockWatch, LockedHintWatch, LogindLock, LogindSource, NeverLocked,
 };
@@ -398,7 +398,8 @@ fn allowed_while_locked(req: &Request) -> bool {
         | Request::ReviewOpen { .. }
         | Request::ReviewUndo { .. }
         | Request::ReviewAccept { .. }
-        | Request::StopAll => false,
+        | Request::StopAll
+        | Request::App(_) => false,
     }
 }
 
@@ -480,6 +481,8 @@ fn every_request() -> Vec<Request> {
             // Wrapped, the request is judged as itself.
             request: Box::new(Request::History),
         },
+        Request::App(AppRequest::State),
+        Request::App(AppRequest::RemoveData),
     ]
 }
 
@@ -526,6 +529,18 @@ async fn locked_mode_is_an_allow_list() {
             .find(|(a, _)| a == "display.brightness")
             .map(|t| t.1),
         None
+    );
+}
+
+/// An agentd without the app part has nothing to answer `app` with.
+#[tokio::test]
+async fn app_is_refused_in_plain_words_without_the_app_part() {
+    let e = env();
+    assert_eq!(
+        e.svc.handle(Request::App(AppRequest::State)).await,
+        Response::Error {
+            message: "I can't do that on this computer.".into()
+        }
     );
 }
 

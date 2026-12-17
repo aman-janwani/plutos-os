@@ -215,6 +215,8 @@ pub fn is_phone_request(r: &Request) -> bool {
         | Request::ReviewUndo { .. }
         | Request::ReviewAccept { .. }
         // Stop all jobs from a phone comes with the phone's own review work.
-        | Request::StopAll => false,
+        | Request::StopAll
+        // The Mac app's own messages, which carry file names and paths.
+        | Request::App(_) => false,
     }
 }

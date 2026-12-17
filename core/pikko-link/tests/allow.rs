@@ -1,7 +1,9 @@
 //! The allow-list: every request that is not on it stays refused, whatever
 //! the phone sends and whatever the level.
 
-use pikko_agent::ipc::{AiPref, Job, Request, SecretString, Tier, WindowBrief};
+use pikko_agent::ipc::{
+    AiPref, AppJob, AppRequest, Folder, Job, Request, SecretString, Tier, WindowBrief,
+};
 use pikko_link::allow::{
     ALLOWED, Level, NOT_AT_THIS_LEVEL, NOT_FOR_PHONES, Vetted, is_phone_request, vet,
 };
@@ -75,6 +77,7 @@ fn every_request() -> Vec<Request> {
             from: "x".into(),
             request: Box::new(Request::Status),
         },
+        Request::App(AppRequest::State),
     ]
 }
 
@@ -256,6 +259,34 @@ fn a_phone_cannot_ask_for_the_tree_dump() {
             json!({"type": "pap_dump", "window": "Notes"}),
         ] {
             assert_eq!(vet(level, &req).unwrap_err().0, NOT_FOR_PHONES);
+        }
+    }
+}
+
+#[test]
+fn a_phone_cannot_send_app() {
+    assert!(!ALLOWED.contains(&"app"));
+    let id = Uuid::new_v4();
+    for op in [
+        AppRequest::State,
+        AppRequest::Search {
+            seq: 7,
+            query: "rental".into(),
+        },
+        AppRequest::Ask {
+            id,
+            job: AppJob::Tidy {
+                folder: Folder::Downloads,
+            },
+        },
+        AppRequest::Approve { id, approval: id },
+        AppRequest::RemoveData,
+    ] {
+        let req = Request::App(op);
+        assert!(!is_phone_request(&req), "{req:?}");
+        let line = serde_json::to_value(&req).unwrap();
+        for level in [Level::ViewOnly, Level::ViewAndApprove] {
+            assert_eq!(vet(level, &line).unwrap_err().0, NOT_FOR_PHONES, "{line}");
         }
     }
 }

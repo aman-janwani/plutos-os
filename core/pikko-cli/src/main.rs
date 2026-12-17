@@ -304,6 +304,10 @@ fn show(resp: Response) -> u8 {
             println!("{json}");
             0
         }
+        Response::App(_) => {
+            eprintln!("This answer is for the Plutos app.");
+            1
+        }
         // Replies this command never asks for.
         Response::Working { .. }
         | Response::Status(_)
@@ -515,7 +519,13 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{NEEDS_UPDATE, Response, Tier, ago_at, dump_reply, parse_tier, tier_words};
+    use super::{NEEDS_UPDATE, Response, Tier, ago_at, dump_reply, parse_tier, show, tier_words};
+    use pikko_ipc::AppReply;
+
+    #[test]
+    fn an_answer_for_the_mac_app_is_an_error_here() {
+        assert_eq!(show(Response::App(AppReply::Ok)), 1);
+    }
 
     #[test]
     fn an_older_assistant_is_told_to_update_for_the_dump() {

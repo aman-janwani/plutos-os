@@ -8,13 +8,18 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod app;
+pub use app::*;
+
 /// Bumped whenever the protocol gains something a client may want to detect.
 ///
 /// 4: the `snapshot` request, `on_behalf` wrapper, `progress`, `question` and
 /// `question_closed` events, and `by` on history items (phone control).
 ///
 /// 5: `pap_dump` (Plutos Agent Protocol).
-pub const PROTOCOL_VERSION: u32 = 5;
+///
+/// 6: `app` (the Mac app's messages).
+pub const PROTOCOL_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -298,6 +303,9 @@ pub enum Request {
     /// on. Answered with `Response::AllStopped`. It undoes nothing. An older
     /// agentd answers `Error`.
     StopAll,
+    /// The Mac app's messages (feature `app`), answered with `Response::App`.
+    /// An older agentd answers `Error` to this unknown type.
+    App(AppRequest),
 }
 
 /// What the person chose for a change they edited after the run did.
@@ -913,4 +921,6 @@ pub enum Response {
     PapDump {
         json: String,
     },
+    /// The answer to `App`.
+    App(AppReply),
 }
