@@ -12,9 +12,7 @@ fn key_present() -> bool {
     let store = pikko_agent::secrets::MacKeychainStore;
     #[cfg(target_os = "linux")]
     let store = pikko_agent::secrets::KeyringStore;
-    store
-        .get(OPENROUTER_KEY)
-        .is_some_and(|k| !k.trim().is_empty())
+    store.has(OPENROUTER_KEY)
 }
 
 pub fn show() -> u8 {
