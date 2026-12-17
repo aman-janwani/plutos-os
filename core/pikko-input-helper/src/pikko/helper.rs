@@ -806,6 +806,14 @@ fn insert_into_focused(
     tree.reader_mut().insert_text(&node, text)
 }
 
+/// The middle of a rectangle.
+fn centre(r: &Rect) -> Point {
+    Point {
+        x: r.x + r.width / 2.0,
+        y: r.y + r.height / 2.0,
+    }
+}
+
 #[cfg(test)]
 mod log_tests {
     use super::native_line_due;
@@ -820,13 +828,5 @@ mod log_tests {
         }
         assert_eq!(native_line_due(&last, (3, 1)), Some((3, 1)));
         assert_eq!(native_line_due(&last, (0, 0)), Some((0, 0)), "all gone");
-    }
-}
-
-/// The middle of a rectangle.
-fn centre(r: &Rect) -> Point {
-    Point {
-        x: r.x + r.width / 2.0,
-        y: r.y + r.height / 2.0,
     }
 }
