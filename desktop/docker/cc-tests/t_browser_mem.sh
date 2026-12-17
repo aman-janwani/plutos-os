@@ -23,6 +23,13 @@
 #                                  one, never more than 6 awake; with 5 busy tabs
 #                                  pikko-mem's Browser group is under 1.5 GB PSS;
 #                                  the browser is never killed
+#
+# Measured 17 December 2026 on the Ubuntu test PC (--report, release build,
+# 8 GB container, WebKitGTK 2.52.6, software rendering): PSS per busy tab
+# p50 185 MB, max 582 MB (article 41, images 39, hold 150 MB: 185, hold
+# 300 MB: 334, a 20,000-row table: 582); network process 14 MB; the browser's
+# own process 64 MB. Five tabs holding 150 MB each: Browser group 1,045 to
+# 1,050 MB.
 # rig_wait takes its command in single quotes on purpose; it is eval'd later.
 # shellcheck disable=SC2016
 # shellcheck source-path=SCRIPTDIR
