@@ -877,6 +877,7 @@ impl Session {
     ///   acted on once: the events are read, and the outcome counts only
     ///   when its event didn't come.
     /// - An older helper that can't wait: a pause of `settle_ms`.
+    /// - A wait for the student's press: see [`Session::wait`].
     async fn settle(&mut self, deps: &SessionDeps) -> Result<(), HelperError> {
         let most = Duration::from_millis(u64::from(deps.pap.settle_max_ms));
         let settled = format!("settled {}", deps.pap.settle_ms);
@@ -922,47 +923,32 @@ impl Session {
     }
 
     /// One wait in the helper, timed for the benchmark. A wait for the
-    /// student's own press shows NeedsYou meanwhile, so their click is the
-    /// one asked for: it neither pauses the session after (`since` starts
-    /// again) nor, in the helper, trips the pause latch.
+    /// student's own press waits for a person: `press_wait_ms`, not
+    /// `settle_max_ms`. The helper shows NeedsYou meanwhile (after its wait
+    /// has begun, so a press as soon as the bar shows counts) and excuses
+    /// only the keys of the press it believed; agentd's own bar comes back
+    /// after it. `since` is left as it was: any other input still pauses.
     async fn wait(
         &mut self,
         deps: &SessionDeps,
         cond: &str,
         timeout: Duration,
     ) -> Result<WaitOutcome, HelperError> {
-        let theirs = pap_tree::parse(cond)
-            .ok()
-            .filter(|c| c.waits_for_the_student());
-        if let Some(c) = &theirs {
-            let want = BarState::NeedsYou(self.your_turn(c));
-            // The bar is best effort, as in `show_bar`.
-            let _ = deps.helper.bar(want.clone()).await;
-            self.bar = Some(want);
-        }
+        let theirs = pap_tree::parse(cond).is_ok_and(|c| c.waits_for_the_student());
+        let timeout = if theirs {
+            Duration::from_millis(u64::from(deps.pap.press_wait_ms))
+        } else {
+            timeout
+        };
         let t = Instant::now();
         let out = deps.helper.pap_wait(cond, timeout).await;
         self.lap.settle_reads += 1;
         self.lap.settle_read += t.elapsed();
-        if theirs.is_some() {
-            self.since = Some(deps.clock.now());
+        if theirs {
+            // The helper's NeedsYou is on the bar: agentd's goes up again.
+            self.bar = None;
         }
         out
-    }
-
-    /// The bar's words while the student's press is waited for: what to
-    /// press, by its name in the tree the model saw.
-    fn your_turn(&self, c: &pap_tree::Cond) -> String {
-        let name = c.pressed_refs().into_iter().find_map(|r| {
-            let v = self.pap.as_ref()?;
-            let n = v.mirror.node(v.refs.resolve(r)?)?;
-            let n = n.name.trim();
-            (!n.is_empty()).then(|| capped(n))
-        });
-        match name {
-            Some(n) => format!("Your turn: press \"{n}\"."),
-            None => YOUR_TURN.into(),
-        }
     }
 
     /// What follows the model's answer, on either loop: notes, the person's
@@ -1760,8 +1746,6 @@ const UNKNOWN_FIELD: &str = "I can't tell where this will be typed.";
 const NO_TREE: &str = "I can't use apps' named actions here.";
 /// What a step says when the helper's trees can't be read even afresh.
 pub(crate) const CANT_READ_SCREEN: &str = "I couldn't read the screen.";
-/// The bar while the student's press is waited for, when its name can't be told.
-const YOUR_TURN: &str = "Your turn: press it on the screen.";
 static DROP_DELETES: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b(?:trash|bin)\b").expect("fixed pattern"));
 const SPENT: &str = "I stopped because you've reached your spending limit for cloud AI.";

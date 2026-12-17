@@ -109,6 +109,30 @@ pub trait WaitWatch: Send + Sync {
     fn settle_ms(&self) -> u32 {
         pikko_agent::computer::pap::PapConfig::default().settle_ms
     }
+    /// A wait for the student's own press begins (Task 29 fix round 1):
+    /// from now only a key into the window of the node to press is
+    /// expected, and only while [`WaitWatch::keys_expected`] says so.
+    fn expect_press(&self) {}
+    /// Whether keys go to compositor window `window` now (it has the
+    /// focus); None when that can't be told.
+    async fn keys_go_to(&self, window: u64) -> Option<bool> {
+        let _ = window;
+        None
+    }
+    /// Keys are expected now, or not.
+    fn keys_expected(&self, on: bool) {
+        let _ = on;
+    }
+    /// The wait for the press is over: only the keys within `within` of a
+    /// press it believed (at `press`) stand as that press.
+    fn press_over(&self, press: Option<Instant>, within: Duration) {
+        let _ = (press, within);
+    }
+    /// Shows the student it is their turn (the bar's NeedsYou), naming the
+    /// node to press when it can.
+    async fn your_turn(&self, name: Option<&str>) {
+        let _ = name;
+    }
 }
 
 /// Watches nothing: nothing ends a wait early, and no press is doubted.
@@ -196,6 +220,7 @@ pub async fn wait(
 ) -> Result<WaitOutcome, HelperError> {
     let mut bumps = APPLIED.subscribe();
     let began = now();
+    let mut mark = PRESS_MARK.load(Ordering::Relaxed);
     let deadline = tokio::time::Instant::from_std(began) + timeout;
     let input_expected = cond.waits_for_the_student();
     let pressed_keys: Vec<String> = cond
@@ -204,10 +229,60 @@ pub async fn wait(
         .filter(|r| ref_id(r).is_none())
         .map(str::to_string)
         .collect();
+    // Each node to press must be there now, one node of an app's own tree;
+    // its window is where the student's keys are expected.
+    let mut press_windows: Vec<u64> = Vec::new();
+    let mut press_name: Option<String> = None;
+    {
+        let d = lock(desktop);
+        let s = lock(native);
+        let cache = RefCell::new(KeyCache::default());
+        let view = LiveView {
+            desktop: &d,
+            sources: &s,
+            cache: &cache,
+            bridge: None,
+        };
+        for r in cond.pressed_refs() {
+            let Located::One(_, src, own) = view.locate(r) else {
+                return Err(HelperError::Failed(CANT_WAIT.into()));
+            };
+            match src.window_id {
+                Some(w) => press_windows.push(w),
+                // A shell surface, say: no window to send keys to.
+                None => press_windows.push(u64::MAX),
+            }
+            if press_name.is_none() {
+                press_name = src
+                    .mirror
+                    .node(own)
+                    .map(|n| n.name.trim().to_string())
+                    .filter(|n| !n.is_empty());
+            }
+        }
+    }
+    trace(began, "wait begins");
+    // The student's press: expected from now (marks are read), then the
+    // bar says it is their turn, so a press as soon as it shows counts.
+    let mut press_wait = input_expected.then(|| PressWait {
+        watch,
+        within: limits.press_input_within,
+        believed: None,
+        done: false,
+    });
+    if let Some(pw) = &press_wait {
+        pw.watch.expect_press();
+        let _ = bounded(
+            deadline,
+            limits.watch_every,
+            watch.your_turn(press_name.as_deref()),
+        )
+        .await;
+        keys_follow_focus(watch, &press_windows, deadline, limits.watch_every).await;
+    }
     // The bridge's settle guess, for a wait on the whole screen settling.
     let mut guess = settles_anywhere(&cond).then(|| SettleGuess::new(watch.settle_ms()));
     let mut waiter = Waiter::new(cond, timeout, began);
-    let mut mark = PRESS_MARK.load(Ordering::Relaxed);
     let mut held: Vec<Held> = Vec::new();
     let cache = RefCell::new(KeyCache::default());
     // Each pressed key's one node at the last look.
@@ -221,6 +296,7 @@ pub async fn wait(
             // A look may be slow (the accessibility bus): the watch is
             // still looked at meanwhile, so Stop, Pause and input end the
             // wait at once.
+            trace(began, "look begins");
             let glance = watch.glance();
             tokio::pin!(glance);
             let glance = loop {
@@ -230,18 +306,14 @@ pub async fn wait(
                         if tokio::time::Instant::now() >= deadline {
                             break None;
                         }
-                        match bounded(deadline, every, watch.ended(began, input_expected)).await {
-                            Some(end) => {
-                                if let Some(end) = end? {
-                                    return Ok(end);
-                                }
-                            }
-                            None => return Ok(WaitOutcome::TimedOut),
+                        if let Some(end) = look_at(watch, began, input_expected, deadline, every).await? {
+                            return Ok(end);
                         }
                         next_look = tokio::time::Instant::now() + every;
                     }
                 }
             };
+            trace(began, "look ends");
             let Some(glance) = glance else {
                 return Ok(WaitOutcome::TimedOut);
             };
@@ -266,7 +338,11 @@ pub async fn wait(
                 within: limits.press_input_within,
             };
             let t = now();
-            mark = view.feed_presses(&mut waiter, mark, &mut held, &targets, &doubt, t);
+            let believed =
+                view.feed_presses(&mut waiter, &mut mark, &mut held, &targets, &doubt, t);
+            if let (Some(at), Some(pw)) = (believed, press_wait.as_mut()) {
+                pw.believed.get_or_insert(at);
+            }
             for r in &pressed_keys {
                 match view.locate(r) {
                     Located::One(tag, s, own) => {
@@ -285,12 +361,17 @@ pub async fn wait(
             }
         };
         if let Some(out) = out {
+            // The press's keys stand as the press; any other input heard
+            // meanwhile (all of it, with no press) counts again, and ends
+            // this wait as Interrupted below.
+            if let Some(pw) = press_wait.as_mut() {
+                pw.finish();
+            }
             // Asked again first: a lock, a prompt or a Stop since the last
             // look comes before anything about the trees.
-            return match bounded(deadline, every, watch.ended(began, input_expected)).await {
-                Some(end) => Ok(end?.unwrap_or(out)),
-                None => Ok(WaitOutcome::TimedOut),
-            };
+            let end = look_at(watch, began, input_expected, deadline, every).await?;
+            trace(began, "wait answers");
+            return Ok(end.unwrap_or(out));
         }
         let mut at = tokio::time::Instant::from_std(at).min(next_look);
         if let Some(n) = guess.as_ref().and_then(SettleGuess::next_at) {
@@ -306,13 +387,11 @@ pub async fn wait(
             () = tokio::time::sleep_until(at) => {}
         }
         if tokio::time::Instant::now() >= next_look {
-            match bounded(deadline, every, watch.ended(began, input_expected)).await {
-                Some(end) => {
-                    if let Some(end) = end? {
-                        return Ok(end);
-                    }
-                }
-                None => return Ok(WaitOutcome::TimedOut),
+            if let Some(end) = look_at(watch, began, input_expected, deadline, every).await? {
+                return Ok(end);
+            }
+            if press_wait.is_some() {
+                keys_follow_focus(watch, &press_windows, deadline, every).await;
             }
             next_look = tokio::time::Instant::now() + limits.watch_every;
         }
@@ -356,6 +435,84 @@ async fn bounded<T>(
         now + every
     };
     tokio::time::timeout_at(until, f).await.ok()
+}
+
+/// One look at the watch, bounded by the wait's deadline: why the wait
+/// ends now, if it does (a watch that doesn't answer in time: TimedOut).
+async fn look_at(
+    watch: &dyn WaitWatch,
+    began: Instant,
+    input_expected: bool,
+    deadline: tokio::time::Instant,
+    every: Duration,
+) -> Result<Option<WaitOutcome>, HelperError> {
+    let end = match bounded(deadline, every, watch.ended(began, input_expected)).await {
+        Some(end) => end?,
+        None => Some(WaitOutcome::TimedOut),
+    };
+    trace(began, &format!("ended() says {end:?}"));
+    Ok(end)
+}
+
+/// Keys are expected only while one window of the nodes to press has the
+/// focus; when that can't be told, not.
+async fn keys_follow_focus(
+    watch: &dyn WaitWatch,
+    windows: &[u64],
+    deadline: tokio::time::Instant,
+    every: Duration,
+) {
+    let mut on = false;
+    for w in windows.iter().filter(|w| **w != u64::MAX) {
+        if bounded(deadline, every, watch.keys_go_to(*w))
+            .await
+            .flatten()
+            == Some(true)
+        {
+            on = true;
+            break;
+        }
+    }
+    watch.keys_expected(on);
+}
+
+/// A wait for the student's press under way: over once, with the press it
+/// believed, when the wait ends however it ends.
+struct PressWait<'a> {
+    watch: &'a dyn WaitWatch,
+    within: Duration,
+    believed: Option<Instant>,
+    done: bool,
+}
+
+impl PressWait<'_> {
+    fn finish(&mut self) {
+        if !std::mem::replace(&mut self.done, true) {
+            self.watch.press_over(self.believed, self.within);
+        }
+    }
+}
+
+impl Drop for PressWait<'_> {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+/// In test-hooks builds, a line on stderr for the rig: `wait-trace`, the
+/// wall clock in ms (shared with the latch's lines) and the ms since the
+/// wait began.
+fn trace(began: Instant, what: &str) {
+    #[cfg(feature = "test-hooks")]
+    eprintln!(
+        "wait-trace {} (+{} ms): {what}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis()),
+        now().saturating_duration_since(began).as_millis()
+    );
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = (began, what);
 }
 
 /// Whether `c` waits for the whole screen to settle somewhere (a `settled`
@@ -442,45 +599,55 @@ impl LiveView<'_> {
     fn feed_presses(
         &self,
         w: &mut Waiter,
-        mark: u64,
+        mark: &mut u64,
         held: &mut Vec<Held>,
         targets: &HashMap<String, Target>,
         doubt: &Doubt,
         now: Instant,
-    ) -> u64 {
-        let mut newest = mark;
+    ) -> Option<Instant> {
+        let from = *mark;
         for (&tag, s) in self.sources.iter().filter(|(_, s)| readable(s)) {
-            for p in s.presses.0.iter().filter(|p| p.mark > mark) {
-                newest = newest.max(p.mark);
+            for p in s.presses.0.iter().filter(|p| p.mark > from) {
+                *mark = (*mark).max(p.mark);
                 held.push(Held {
                     target: (tag, s.serial, p.own),
                     at: p.at,
                 });
             }
         }
+        let mut believed = None;
         held.retain(|p| match doubt.belief(p.at, now) {
             Belief::Believed => {
-                self.press(w, p.target, targets);
+                if self.press(w, p.target, targets) {
+                    believed.get_or_insert(p.at);
+                }
                 false
             }
             Belief::Doubted => false,
             Belief::Undecided => true,
         });
-        newest
+        believed
     }
 
-    /// The press of `pressed` counts for each ref that names that node.
-    fn press(&self, w: &mut Waiter, pressed: Target, targets: &HashMap<String, Target>) {
+    /// The press of `pressed` counts for each ref that names that node;
+    /// whether one did.
+    fn press(&self, w: &mut Waiter, pressed: Target, targets: &HashMap<String, Target>) -> bool {
         let (tag, serial, own) = pressed;
         let src = SourceRef { tag, serial };
-        w.pressed_where(|r| match ref_id(r) {
-            Some(id) => self.desktop.node_source(id) == Some((src.clone(), own)),
-            None => match self.locate(r) {
-                Located::One(t, n, o) => (t, n.serial, o) == pressed,
-                Located::None => targets.get(r) == Some(&pressed),
-                Located::Many => false,
-            },
+        let hit = std::cell::Cell::new(false);
+        w.pressed_where(|r| {
+            let yes = match ref_id(r) {
+                Some(id) => self.desktop.node_source(id) == Some((src.clone(), own)),
+                None => match self.locate(r) {
+                    Located::One(t, n, o) => (t, n.serial, o) == pressed,
+                    Located::None => targets.get(r) == Some(&pressed),
+                    Located::Many => false,
+                },
+            };
+            hit.set(hit.get() || yes);
+            yes
         });
+        hit.get()
     }
 
     /// The readable sources a ref's window covers: every one for none, the

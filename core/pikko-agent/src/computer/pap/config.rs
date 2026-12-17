@@ -10,6 +10,7 @@
 //! thin_min_nodes = 5        # fewer named nodes than this: add a picture
 //! settle_ms = 150           # quiet this long after an action
 //! settle_max_ms = 1000      # but wait no longer than this
+//! press_wait_ms = 60000     # a wait for the student's own press, at most
 //! invoke_timeout_ms = 2000  # how long an app has to answer
 //! canvas_fps = 5            # the pixel cap (helper)
 //! tile_px = 64              # damage tiles (helper)
@@ -24,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use pap_tree::{DEFAULT_MAX_CHILDREN, DEFAULT_MAX_LINES, Shape};
 
-use super::wire::{MAX_INVOKE_TIMEOUT_MS, MAX_WAIT_MS, PapConfig};
+use super::wire::{MAX_INVOKE_TIMEOUT_MS, MAX_PRESS_WAIT_MS, MAX_WAIT_MS, PapConfig};
 
 /// The `[pap]` values. Tune values are config, never constants in logic.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +44,10 @@ pub struct PapSettings {
     pub settle_ms: u32,
     /// The longest a settle waits. 0 to `MAX_WAIT_MS` (10000).
     pub settle_max_ms: u32,
+    /// The longest a wait for the student's own press lasts (the model's
+    /// `pressed …`): it waits for a person. 1000 to `MAX_PRESS_WAIT_MS`
+    /// (300000); 60000 by default.
+    pub press_wait_ms: u32,
     /// `[pap] invoke_timeout_ms`: how long an app has to answer a named
     /// action (Task 17). 2000 by default; 100 to 10000 (the helper answers
     /// within its 15 s).
@@ -74,6 +79,7 @@ impl Default for PapSettings {
             thin_min_nodes: 5,
             settle_ms: 150,
             settle_max_ms: 1000,
+            press_wait_ms: 60_000,
             invoke_timeout_ms: 2000,
             canvas_fps: 5,
             tile_px: 64,
@@ -140,6 +146,9 @@ impl PapSettings {
         }
         if let Some(v) = int(pap, "settle_max_ms", 0..=i64::from(MAX_WAIT_MS)) {
             s.settle_max_ms = v;
+        }
+        if let Some(v) = int(pap, "press_wait_ms", 1000..=i64::from(MAX_PRESS_WAIT_MS)) {
+            s.press_wait_ms = v;
         }
         if let Some(v) = int(
             pap,

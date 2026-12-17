@@ -538,10 +538,6 @@ impl InputHelper for PikkoHelper {
         // the student's own input.
         self.follow_rings().await;
         self.ensure_activity();
-        // A wait for the student's own press: their input is what it waits
-        // for, so it doesn't pause the session meanwhile (Task 29).
-        let theirs = pap_tree::parse(cond).is_ok_and(|c| c.waits_for_the_student());
-        let _expecting = theirs.then(|| self.latch.expect_input());
         crate::pap::serve::serve_wait(
             &self.desktop,
             &self.native,
@@ -619,7 +615,10 @@ impl crate::pap::wait::WaitWatch for PikkoHelper {
                 return Ok(Some(WaitOutcome::Interrupted));
             }
         }
-        if !input_expected && self.latch.since(since) == Some(true) {
+        // The student's mouse or keyboard ends it, but for the keys a wait
+        // for their press expects (the latch doesn't count those).
+        let _ = input_expected;
+        if self.latch.since(since) == Some(true) {
             return Ok(Some(WaitOutcome::Interrupted));
         }
         Ok(None)
@@ -630,6 +629,16 @@ impl crate::pap::wait::WaitWatch for PikkoHelper {
     /// A look (`PapScope::Settle`: the focused window, the others by id
     /// only; nothing kept, no id aged), through the same guard as any read.
     async fn glance(&self) -> Option<crate::pap::bridge::Glance> {
+        // No window on screen without its own tree: nothing is bridge-read,
+        // and nothing is looked at.
+        let list = windows_now(self.windows.clone()).await.ok()?;
+        let native: std::collections::HashSet<u64> = {
+            let s = self.native.lock().unwrap_or_else(|e| e.into_inner());
+            s.iter().filter_map(|(_, src)| src.window_id).collect()
+        };
+        if list.iter().all(|w| native.contains(&u64::from(w.id))) {
+            return None;
+        }
         let req = PapRead {
             keep: false,
             since: None,
@@ -650,8 +659,36 @@ impl crate::pap::wait::WaitWatch for PikkoHelper {
             .unwrap_or_else(|e| e.into_inner())
             .settle_ms
     }
+    fn expect_press(&self) {
+        self.latch.expect_press();
+    }
+    async fn keys_go_to(&self, window: u64) -> Option<bool> {
+        let list = windows_now(self.windows.clone()).await.ok()?;
+        Some(
+            list.iter()
+                .any(|w| u64::from(w.id) == window && w.focused()),
+        )
+    }
+    fn keys_expected(&self, on: bool) {
+        self.latch.keys_expected(on);
+    }
+    fn press_over(&self, press: Option<Instant>, within: std::time::Duration) {
+        self.latch.press_over(press, within);
+    }
+    /// The bar says it is the student's turn. agentd shows its own bar
+    /// again after the wait.
+    async fn your_turn(&self, name: Option<&str>) {
+        let text = match name {
+            Some(n) => format!("Your turn: press \"{n}\"."),
+            None => YOUR_TURN.to_string(),
+        };
+        let _ = InputHelper::bar(self, BarState::NeedsYou(text)).await;
+    }
 }
 
+/// The bar while the student's press is waited for, when the node's name
+/// can't be told.
+const YOUR_TURN: &str = "Your turn: press it on the screen.";
 const SYSTEM_PROMPT_OPEN: &str = "This needs you: Your computer is asking you to prove it's you.";
 const CANT_LIST: &str = "I can't list the windows right now.";
 

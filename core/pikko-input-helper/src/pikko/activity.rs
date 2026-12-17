@@ -37,15 +37,21 @@ struct Inner {
     latched: bool,
     /// When the last hardware event arrived (or was seeded from `get_last`).
     last_hw: Option<Instant>,
-    /// When the recent ones arrived, oldest first (at most [`KEEP_HEARD`]),
-    /// for a wait that asks about the span around a press (Task 29).
-    heard: VecDeque<Instant>,
-    /// Waits for the student's own press under way: their input is what
-    /// is waited for, so it doesn't latch.
-    expecting: usize,
+    /// The recent ones, oldest first (at most [`KEEP_HEARD`]), for a wait
+    /// that asks about the span around a press (Task 29), and for `since`.
+    heard: VecDeque<Heard>,
+    /// A wait for the student's own press is under way ([`PauseLatch::expect_press`]).
+    expect: Option<Expect>,
     /// Whether the activity feed is connected. Until it is, nothing is known.
     watching: bool,
     queue: EventQueue,
+}
+
+/// The wall clock in ms, for the rig's trace lines (test-hooks builds).
+pub fn wall_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis())
 }
 
 /// How many hardware events the latch remembers the times of. The
@@ -53,6 +59,27 @@ struct Inner {
 /// 5 s of steady input, more than a wait looks back (twice
 /// `WaitLimits::press_input_within`).
 const KEEP_HEARD: usize = 512;
+
+/// `hardware_input`'s kind for a key (`pikko-input-activity-v1.xml`).
+pub const KIND_KEY: u32 = 1;
+/// A kind the latch can't tell (the compositor's `last`, a test's input).
+pub const KIND_UNKNOWN: u32 = 0;
+
+/// One hardware event, when the helper heard it.
+#[derive(Debug, Clone, Copy)]
+struct Heard {
+    t: Instant,
+    /// A key into the window of the press a wait expects: neither latched
+    /// nor counted by `since` while it stands as that press's.
+    expected: bool,
+}
+
+/// A wait for the student's press, as the latch knows it.
+#[derive(Debug, Clone, Copy, Default)]
+struct Expect {
+    /// Keys go to the window of the node to press (it has the focus).
+    keys: bool,
+}
 
 pub struct PauseLatch {
     inner: Mutex<Inner>,
@@ -86,7 +113,7 @@ impl PauseLatch {
             if i.last_hw.is_none_or(|l| l < t) {
                 i.last_hw = Some(t);
             }
-            i.hear(t);
+            i.hear(t, false);
         }
     }
 
@@ -96,7 +123,8 @@ impl PauseLatch {
         if !i.watching {
             return None;
         }
-        Some(i.last_hw.is_some_and(|l| l > t))
+        // A key that stands as the press a wait asked for isn't counted.
+        Some(i.heard.iter().any(|h| h.t > t && !h.expected))
     }
 
     /// Was there hardware input from `from` to `to` (both included)? None
@@ -106,14 +134,39 @@ impl PauseLatch {
         if !i.watching {
             return None;
         }
-        Some(i.heard.iter().any(|t| *t >= from && *t <= to))
+        Some(i.heard.iter().any(|h| h.t >= from && h.t <= to))
     }
 
-    /// A wait for the student's own press begins: until the guard drops,
-    /// their input is heard but doesn't latch (Task 29).
-    pub fn expect_input(&self) -> Expecting<'_> {
-        self.lock().expecting += 1;
-        Expecting(self)
+    /// A wait for the student's own press begins (Task 29, fix round 1).
+    /// Only a key into the window of the node to press is expected, and
+    /// only while [`PauseLatch::keys_expected`] says keys go there: the
+    /// input monitor can't tell where pointer input goes, so any pointer
+    /// input, and any key while another window has the focus, latches as
+    /// ever. [`PauseLatch::press_over`] ends it.
+    pub fn expect_press(&self) {
+        self.lock().expect = Some(Expect::default());
+    }
+
+    /// Whether keys go to the window of the node to press now.
+    pub fn keys_expected(&self, on: bool) {
+        if let Some(e) = self.lock().expect.as_mut() {
+            e.keys = on;
+        }
+    }
+
+    /// The wait for a press is over. The keys expected meanwhile stand as
+    /// the press only within `within` of a press the wait believed (at
+    /// `press`); every other one counts again for `since`, so the session
+    /// pauses for it.
+    pub fn press_over(&self, press: Option<Instant>, within: std::time::Duration) {
+        let mut i = self.lock();
+        i.expect = None;
+        for h in i.heard.iter_mut().filter(|h| h.expected) {
+            let near = press.is_some_and(|p| {
+                h.t <= p + within && p.checked_sub(within).is_none_or(|from| h.t >= from)
+            });
+            h.expected = near;
+        }
     }
 
     pub fn latched(&self) -> bool {
@@ -167,10 +220,19 @@ impl PauseLatch {
     /// `Bar(paused, ...)`: the latch is set, the running input loop stopped
     /// and a `Pause` queued, all before this returns. A burst latches once.
     pub fn note(&self, now: Instant) -> bool {
+        self.note_kind(now, KIND_UNKNOWN)
+    }
+
+    /// [`PauseLatch::note`] for an event of `kind`: a key into the window of
+    /// the press a wait expects is heard, and neither latches nor counts.
+    pub fn note_kind(&self, now: Instant, kind: u32) -> bool {
+        #[cfg(feature = "test-hooks")]
+        eprintln!("wait-trace {}: input heard, kind {kind}", wall_ms());
         let mut i = self.lock();
         i.last_hw = Some(now);
-        i.hear(now);
-        if i.expecting > 0 {
+        let expected = kind == KIND_KEY && i.expect.is_some_and(|e| e.keys);
+        i.hear(now, expected);
+        if expected {
             return false; // the press a wait asked the student for
         }
         if i.shown != Some(Shown::Session) || i.latched {
@@ -201,22 +263,12 @@ impl PauseLatch {
 
 impl Inner {
     /// Keeps `t` among the recent input times, in order.
-    fn hear(&mut self, t: Instant) {
-        let at = self.heard.partition_point(|h| *h <= t);
-        self.heard.insert(at, t);
+    fn hear(&mut self, t: Instant, expected: bool) {
+        let at = self.heard.partition_point(|h| h.t <= t);
+        self.heard.insert(at, Heard { t, expected });
         while self.heard.len() > KEEP_HEARD {
             self.heard.pop_front();
         }
-    }
-}
-
-/// While held, the student's input is expected ([`PauseLatch::expect_input`]).
-pub struct Expecting<'a>(&'a PauseLatch);
-
-impl Drop for Expecting<'_> {
-    fn drop(&mut self) {
-        let mut i = self.0.lock();
-        i.expecting = i.expecting.saturating_sub(1);
     }
 }
 
@@ -400,11 +452,11 @@ mod watcher {
                             .seed_last(Instant::now(), Some(Duration::from_millis(now - time)));
                     }
                 }
-                pikko_input_activity_v1::Event::HardwareInput { .. } => {
+                pikko_input_activity_v1::Event::HardwareInput { kind, .. } => {
                     let received = Instant::now();
                     // The latch is set and the running action stopped here, on
                     // this thread; only the call to the shell is async.
-                    if state.latch.note(received) {
+                    if state.latch.note_kind(received, kind) {
                         let (latch, shell) = (state.latch.clone(), state.shell.clone());
                         state
                             .rt
@@ -634,26 +686,78 @@ mod tests {
         assert_eq!(l.input_between(t0, t0 + ms(10)), None);
     }
 
-    /// Task 29: while a wait is for the student's own press, their input
-    /// is what is waited for: it doesn't latch, whatever the bar shows.
+    /// Task 29 fix round 1: during a wait for the student's press, only a
+    /// key into the window of the node to press is expected. Pointer input
+    /// (its window can't be told) and keys into another window pause as
+    /// ever.
     #[test]
-    fn expected_input_doesnt_latch() {
+    fn only_a_key_into_the_targets_window_is_expected() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
         for bar in [BarState::Working, BarState::NeedsYou("Press Save".into())] {
             let (l, flag) = latch();
-            let g = FakeGuard::default();
             l.bar_sent(&bar);
-            {
-                let _expecting = l.expect_input();
-                hw(&l, &g);
-                assert!(!l.latched() && !flag.is_tripped(), "{bar:?}");
-                assert!(l.take_events().is_empty(), "{bar:?}");
-                assert!(g.bars().is_empty(), "{bar:?}");
-                // Still heard, for the press it goes with.
-                assert_eq!(l.since(Instant::now() - Duration::from_secs(1)), Some(true));
-            }
-            // Once the wait is over, input pauses again.
-            hw(&l, &g);
-            assert!(l.latched(), "{bar:?}");
+            l.expect_press();
+            l.keys_expected(true);
+            assert!(!l.note_kind(t0 + ms(10), KIND_KEY), "{bar:?}");
+            assert!(!l.latched() && !flag.is_tripped(), "{bar:?}");
+            assert!(l.take_events().is_empty());
+            assert_eq!(
+                l.since(t0),
+                Some(false),
+                "the press's own key isn't counted"
+            );
+            assert_eq!(
+                l.input_between(t0, t0 + ms(20)),
+                Some(true),
+                "but it is heard"
+            );
+            // The pointer: where it went can't be told.
+            assert!(l.note_kind(t0 + ms(30), 3), "{bar:?}");
+            assert!(l.latched());
+            assert_eq!(l.take_events(), vec![HelperEvent::Pause]);
+            assert_eq!(l.since(t0 + ms(20)), Some(true));
         }
+        // A key while another window has the focus.
+        let (l, _) = latch();
+        l.bar_sent(&BarState::Working);
+        l.expect_press();
+        l.keys_expected(false);
+        assert!(l.note_kind(t0, KIND_KEY));
+        // No wait: a key pauses.
+        let (l, _) = latch();
+        l.bar_sent(&BarState::Working);
+        assert!(l.note_kind(t0, KIND_KEY));
+    }
+
+    /// Keys expected during the wait stand as the press only near a press
+    /// the wait believed; the rest count again, and with no press all do.
+    #[test]
+    fn press_over_counts_what_isnt_the_press() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let within = ms(1000);
+        let keys = |at: &[u64]| {
+            let (l, _) = latch();
+            l.bar_sent(&BarState::Working);
+            l.expect_press();
+            l.keys_expected(true);
+            for a in at {
+                l.note_kind(t0 + ms(*a), KIND_KEY);
+            }
+            l
+        };
+        let l = keys(&[1900, 2100, 2300]);
+        l.press_over(Some(t0 + ms(2000)), within);
+        assert_eq!(l.since(t0), Some(false), "the press's key and its release");
+        let l = keys(&[2100, 3500]);
+        l.press_over(Some(t0 + ms(2000)), within);
+        assert_eq!(l.since(t0), Some(true), "typing after the press");
+        assert_eq!(l.since(t0 + ms(3000)), Some(true));
+        let l = keys(&[100]);
+        l.press_over(None, within);
+        assert_eq!(l.since(t0), Some(true), "no press: every key counts");
+        // After it, a key pauses.
+        assert!(l.note_kind(t0 + ms(200), KIND_KEY));
     }
 }

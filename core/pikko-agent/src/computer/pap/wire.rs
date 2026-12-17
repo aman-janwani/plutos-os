@@ -238,3 +238,8 @@ pub const CANT_WAIT_HERE: &str = "This helper can't wait for the screen.";
 /// helper waits no longer whoever asks (Task 28). Config's `settle_max_ms`
 /// is at most this too.
 pub const MAX_WAIT_MS: u32 = 10_000;
+
+/// The longest a wait for the student's own press (`pressed …`) lasts: it
+/// waits for a person, not the screen (Task 29 fix round 1). Config's
+/// `press_wait_ms` is at most this.
+pub const MAX_PRESS_WAIT_MS: u32 = 300_000;
