@@ -87,6 +87,9 @@ pub enum JournalError {
     TooBig,
     #[error("That is more changes than I make in one go, so I stopped.")]
     TooMany,
+    /// More new folders than one of the Mac app's runs may make.
+    #[error("That is more new folders than I make in one go, so I left the rest as they were.")]
+    TooManyFolders,
     #[error("{0}")]
     Refused(String),
     #[error("{0}")]
@@ -384,7 +387,6 @@ pub struct Failpoint {
 
 struct Inner {
     runs: BTreeMap<Uuid, Run>,
-    hits: BTreeMap<String, u32>,
 }
 
 type Notify = Arc<dyn Fn(Uuid) + Send + Sync>;
@@ -400,11 +402,10 @@ pub struct Journal {
     clock: Clock,
     notify: Mutex<Option<Notify>>,
     failpoint: Mutex<Option<Failpoint>>,
-    env_failpoint: Option<Failpoint>,
+    env_failpoints: Vec<Failpoint>,
     hook: Mutex<Option<Hook>>,
-    /// How many lines were appended since the journal was opened (for the
-    /// `append_half` failpoint).
-    appends: Mutex<u32>,
+    /// How often each step was reached since the journal was opened.
+    hits: Mutex<BTreeMap<String, u32>>,
     /// Notes from the last open (a run file that was set aside).
     pub open_notes: Mutex<Vec<String>>,
 }
@@ -492,35 +493,6 @@ fn dir_is_empty(p: &Path) -> bool {
     fs::read_dir(p)
         .map(|mut d| d.all(|e| matches!(e, Ok(e) if e.file_name() == ".DS_Store")))
         .unwrap_or(false)
-}
-
-/// Renames `from` to `to` only if nothing is at `to`: the check and the
-/// move are one step, so a file that appears at the last moment is never
-/// replaced (`AlreadyExists`). Where the file system can't do that, a plain
-/// file is linked in (a link never replaces) and its old name removed, and
-/// a folder is moved after a last look.
-pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    match rename_excl(from, to) {
-        Err(e) if unsupported(&e) => {}
-        other => return other,
-    }
-    if exists(to) {
-        return Err(io::ErrorKind::AlreadyExists.into());
-    }
-    if fs::symlink_metadata(from)?.is_file() {
-        match fs::hard_link(from, to) {
-            Ok(()) => {
-                if let Err(e) = fs::remove_file(from) {
-                    let _ = fs::remove_file(to);
-                    return Err(e);
-                }
-                return Ok(());
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
-            Err(_) => {}
-        }
-    }
-    fs::rename(from, to)
 }
 
 #[cfg(target_os = "linux")]
@@ -705,31 +677,36 @@ impl Journal {
         for sub in ["runs", "blobs", "trash"] {
             private_dir(&dir.join(sub))?;
         }
-        let env_failpoint = if cfg!(debug_assertions) {
-            std::env::var("PIKKO_JOURNAL_FAILPOINT").ok().map(|v| {
-                let (name, nth) = v.split_once(':').unwrap_or((&v, "1"));
-                Failpoint {
-                    name: name.to_string(),
-                    nth: nth.parse().unwrap_or(1),
-                }
-            })
+        // `name[:n]`, or several joined with commas.
+        let env_failpoints = if cfg!(debug_assertions) {
+            std::env::var("PIKKO_JOURNAL_FAILPOINT")
+                .unwrap_or_default()
+                .split(',')
+                .filter(|v| !v.is_empty())
+                .map(|v| {
+                    let (name, nth) = v.split_once(':').unwrap_or((v, "1"));
+                    Failpoint {
+                        name: name.to_string(),
+                        nth: nth.parse().unwrap_or(1),
+                    }
+                })
+                .collect()
         } else {
-            None
+            Vec::new()
         };
         let j = Journal {
             dir,
             home: None,
             inner: Mutex::new(Inner {
                 runs: BTreeMap::new(),
-                hits: BTreeMap::new(),
             }),
             limits: Limits::default(),
             clock: Arc::new(unix_now),
             notify: Mutex::new(None),
             failpoint: Mutex::new(None),
-            env_failpoint,
+            env_failpoints,
             hook: Mutex::new(None),
-            appends: Mutex::new(0),
+            hits: Mutex::new(BTreeMap::new()),
             open_notes: Mutex::new(Vec::new()),
         };
         j.load()?;
@@ -801,44 +778,110 @@ impl Journal {
         }
     }
 
-    fn fp(&self, inner: &mut Inner, name: &str) -> Result<(), JournalError> {
+    /// Counts one more time step `name` was reached.
+    fn reached(&self, name: &str) -> u32 {
+        let mut hits = self.hits.lock().unwrap_or_else(|e| e.into_inner());
+        let c = hits.entry(name.to_string()).or_insert(0);
+        *c += 1;
+        *c
+    }
+
+    /// The environment's failpoints kill the process at their step.
+    fn env_kill(&self, name: &str, n: u32) {
+        if self
+            .env_failpoints
+            .iter()
+            .any(|f| f.name == name && f.nth == n)
+        {
+            std::process::abort();
+        }
+    }
+
+    fn fp(&self, name: &str) -> Result<(), JournalError> {
         self.hook(name);
-        let n = {
-            let c = inner.hits.entry(name.to_string()).or_insert(0);
-            *c += 1;
-            *c
-        };
+        let n = self.reached(name);
         if let Some(f) = self.failpoint.lock().unwrap().as_ref()
             && f.name == name
             && f.nth == n
         {
             return Err(JournalError::Injected(name.to_string()));
         }
-        if let Some(f) = &self.env_failpoint
-            && f.name == name
-            && f.nth == n
-        {
-            std::process::abort();
-        }
+        self.env_kill(name, n);
         Ok(())
+    }
+
+    /// A step inside a file operation: only the environment's failpoints
+    /// (a kill) and the hook apply.
+    fn kill_point(&self, name: &str) {
+        self.hook(name);
+        let n = self.reached(name);
+        self.env_kill(name, n);
+    }
+
+    /// Tests can make the journal act as on a file system that can't rename
+    /// without replacing (failpoint `no_rename_excl`, any count).
+    fn no_rename_excl(&self) -> bool {
+        let named = |f: &Failpoint| f.name == "no_rename_excl";
+        self.failpoint.lock().unwrap().as_ref().is_some_and(named)
+            || self.env_failpoints.iter().any(named)
     }
 
     /// Whether the `append_half` failpoint stops this append: `Some(true)`
     /// for a test's (an error), `Some(false)` for the environment's (a kill).
     fn append_fault(&self) -> Option<bool> {
-        let n = {
-            let mut c = self.appends.lock().unwrap_or_else(|e| e.into_inner());
-            *c += 1;
-            *c
-        };
+        let n = self.reached("append_half");
         let hit = |f: &Failpoint| f.name == "append_half" && f.nth == n;
         if self.failpoint.lock().unwrap().as_ref().is_some_and(hit) {
             return Some(true);
         }
-        self.env_failpoint
-            .as_ref()
-            .is_some_and(hit)
-            .then_some(false)
+        self.env_failpoints.iter().any(hit).then_some(false)
+    }
+
+    /// Renames `from` to `to` only if nothing is at `to`: the check and the
+    /// move are one step, so a file that appears at the last moment is never
+    /// replaced (`AlreadyExists`). Where the file system can't do that, see
+    /// [`Journal::rename_fallback`].
+    fn rename_no_replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        match self.try_rename_excl(from, to) {
+            Some(r) => r,
+            None => self.rename_fallback(from, to),
+        }
+    }
+
+    /// The one-step rename, or `None` where the file system can't do it.
+    fn try_rename_excl(&self, from: &Path, to: &Path) -> Option<io::Result<()>> {
+        if self.no_rename_excl() {
+            return None;
+        }
+        match rename_excl(from, to) {
+            Err(e) if unsupported(&e) => None,
+            other => Some(other),
+        }
+    }
+
+    /// Without a one-step rename: a plain file is linked in (a link never
+    /// replaces) and its old name removed. Where links can't be made (FAT
+    /// and exFAT disks, some network shares) and for a folder, it is renamed
+    /// after a last look, which a file appearing in that instant could beat.
+    fn rename_fallback(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if exists(to) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        if fs::symlink_metadata(from)?.is_file() {
+            match fs::hard_link(from, to) {
+                Ok(()) => {
+                    self.kill_point("after_link");
+                    if let Err(e) = fs::remove_file(from) {
+                        let _ = fs::remove_file(to);
+                        return Err(e);
+                    }
+                    return Ok(());
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
+                Err(_) => {}
+            }
+        }
+        fs::rename(from, to)
     }
 
     /// Appends one record to a run file and waits for it to be on disk.
@@ -1351,7 +1394,7 @@ impl Journal {
                 &label,
             )?;
             let result = (|| -> Result<Fingerprint, JournalError> {
-                self.fp(&mut g, "after_plan")?;
+                self.fp("after_plan")?;
                 match (&content, &tmp) {
                     (Content::Folder, _) => fs::create_dir(&path)?,
                     (Content::Text(bytes), Some(t)) => {
@@ -1377,7 +1420,7 @@ impl Journal {
                     }
                     _ => {}
                 }
-                self.fp(&mut g, "before_link")?;
+                self.fp("before_link")?;
                 if let Some(t) = &tmp {
                     // A hard link never replaces what is there.
                     match fs::hard_link(t, &path) {
@@ -1399,7 +1442,7 @@ impl Journal {
                         }
                     }
                 }
-                self.fp(&mut g, "after_apply")?;
+                self.fp("after_apply")?;
                 Ok(fingerprint(&path, !is_dir)?)
             })();
             match result {
@@ -1483,8 +1526,8 @@ impl Journal {
                     &label,
                 )?;
                 let result = (|| -> Result<Option<Fingerprint>, JournalError> {
-                    self.fp(&mut g, "after_plan")?;
-                    match rename_no_replace(from, &to) {
+                    self.fp("after_plan")?;
+                    match self.rename_no_replace(from, &to) {
                         Ok(()) => {}
                         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(None),
                         Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
@@ -1494,7 +1537,7 @@ impl Journal {
                         }
                         Err(e) => return Err(e.into()),
                     }
-                    self.fp(&mut g, "after_apply")?;
+                    self.fp("after_apply")?;
                     Ok(Some(fingerprint(&to, false)?))
                 })();
                 match result {
@@ -1556,13 +1599,13 @@ impl Journal {
                 &name,
             )?;
             let result = (|| -> Result<(), JournalError> {
-                self.fp(&mut g, "after_plan")?;
+                self.fp("after_plan")?;
                 if let Some(p) = trash.parent() {
                     private_dir(p)?;
                 }
                 crate::undo::move_path(path, &trash)
                     .map_err(|e| JournalError::Io(e.to_string()))?;
-                self.fp(&mut g, "after_apply")?;
+                self.fp("after_apply")?;
                 Ok(())
             })();
             match result {
@@ -1627,7 +1670,7 @@ impl Journal {
                 &label,
             )?;
             let result = (|| -> Result<Fingerprint, JournalError> {
-                self.fp(&mut g, "after_plan")?;
+                self.fp("after_plan")?;
                 if new_blob {
                     let part = blob.with_extension("part");
                     fs::copy(path, &part)?;
@@ -1635,7 +1678,7 @@ impl Journal {
                     fs::File::open(&part)?.sync_all()?;
                     fs::rename(&part, &blob)?;
                 }
-                self.fp(&mut g, "after_blob")?;
+                self.fp("after_blob")?;
                 {
                     let mut f = fs::OpenOptions::new()
                         .write(true)
@@ -1645,9 +1688,9 @@ impl Journal {
                     f.sync_all()?;
                 }
                 let _ = fs::set_permissions(&tmp, meta.permissions());
-                self.fp(&mut g, "before_rename")?;
+                self.fp("before_rename")?;
                 fs::rename(&tmp, path)?;
-                self.fp(&mut g, "after_apply")?;
+                self.fp("after_apply")?;
                 Ok(fingerprint(path, true)?)
             })();
             match result {
@@ -1907,7 +1950,7 @@ impl Journal {
         loop {
             let dest = unique_in(dir, name);
             self.hook("before_put_back");
-            match rename_no_replace(what, &dest) {
+            match self.rename_no_replace(what, &dest) {
                 Ok(()) => return Ok(dest),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < MOVE_TRIES => {
                     tries += 1;
@@ -1970,7 +2013,7 @@ impl Journal {
                 }
             }
             let r = self.undo_entry(&mut g, run, idx, choice);
-            self.fp(&mut g, "after_undo")?;
+            self.fp("after_undo")?;
             r?
         };
         self.fire(run);
@@ -2000,7 +2043,7 @@ impl Journal {
                     continue;
                 }
                 let r = self.undo_entry(&mut g, run, idx, None)?;
-                self.fp(&mut g, "after_undo")?;
+                self.fp("after_undo")?;
                 out.push((id, r));
             }
             let r = &g.runs[&run];
@@ -2389,4 +2432,20 @@ fn text_preview(p: &Path) -> Option<String> {
     };
     let text: String = text.lines().take(8).collect::<Vec<_>>().join("\n");
     (!text.trim().is_empty()).then_some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sandbox_refusing_the_one_step_rename_uses_the_fallback() {
+        // Older seccomp profiles answer renameat2 with EPERM.
+        for code in [libc::EPERM, libc::EINVAL, libc::ENOSYS, libc::ENOTSUP] {
+            assert!(unsupported(&io::Error::from_raw_os_error(code)), "{code}");
+        }
+        assert!(!unsupported(&io::Error::from_raw_os_error(libc::EEXIST)));
+        assert!(!unsupported(&io::Error::from_raw_os_error(libc::EXDEV)));
+    }
 }

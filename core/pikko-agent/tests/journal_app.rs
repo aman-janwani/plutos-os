@@ -205,19 +205,24 @@ async fn agent_mode_off_has_no_agent_tools_though_the_journal_is_open() {
 /// An app run with ten folders and 300 files moved into them.
 fn ten_folders_and_300_files(e: &Env, j: &Journal) -> RunCtx {
     let c = j.begin_app_run("Tidy Downloads").unwrap();
-    let folders: Vec<PathBuf> = (0..10)
+    fill(e, j, &c, 10, 300);
+    c
+}
+
+/// Makes `folders` folders in Documents and moves `files` files into them.
+fn fill(e: &Env, j: &Journal, c: &RunCtx, folders: usize, files: usize) {
+    let made: Vec<PathBuf> = (0..folders)
         .map(|i| {
-            j.create(&c, &e.documents(), &format!("Kind {i}"), Content::Folder)
-                .unwrap()
+            j.create(c, &e.documents(), &format!("Kind {i}"), Content::Folder)
+                .unwrap_or_else(|err| panic!("folder {i}: {err}"))
                 .path
         })
         .collect();
-    for i in 0..300 {
+    for i in 0..files {
         let f = e.file(&format!("Downloads/f{i}.txt"), b"x");
-        j.relocate(&c, &f, &folders[i % 10], None)
+        j.relocate(c, &f, &made[i % folders], None)
             .unwrap_or_else(|err| panic!("file {i}: {err}"));
     }
-    c
 }
 
 #[test]
@@ -253,13 +258,35 @@ fn the_33rd_folder_is_refused() {
         j.create(&c, &e.documents(), &format!("K{i}"), Content::Folder)
             .unwrap();
     }
-    assert_eq!(
-        j.create(&c, &e.documents(), "K32", Content::Folder),
-        Err(JournalError::TooMany)
-    );
+    let r = j.create(&c, &e.documents(), "K32", Content::Folder);
+    assert_eq!(r, Err(JournalError::TooManyFolders));
+    assert!(r.unwrap_err().to_string().contains("folders"));
     // Files still fit.
     let f = e.file("Downloads/a.pdf", b"A");
     j.relocate(&c, &f, &e.documents(), None).unwrap();
+}
+
+#[test]
+fn an_agent_run_may_make_36_folders_and_fill_them() {
+    // A job that sorts photos into month folders works as it did.
+    let e = Env::new();
+    let j = e.open();
+    let c = agent_ctx();
+    fill(&e, &j, &c, 36, 72);
+    assert_eq!(j.change_count(c.run), 108);
+}
+
+#[test]
+fn an_agent_run_fits_300_files_and_10_folders() {
+    let e = Env::new();
+    let j = e.open();
+    let c = agent_ctx();
+    fill(&e, &j, &c, 10, 300);
+    let f = e.file("Downloads/one-more.txt", b"x");
+    assert_eq!(
+        j.relocate(&c, &f, &e.documents(), None),
+        Err(JournalError::TooMany)
+    );
 }
 
 // ---------------------------------------------------- never replace a file
@@ -309,6 +336,35 @@ fn an_undo_does_not_replace_a_file_that_appears_at_the_last_moment() {
     assert_eq!(read(&f), "theirs");
     assert_eq!(read(&e.downloads().join("a (2).pdf")), "mine");
     assert!(!made.path.exists());
+}
+
+#[test]
+fn without_one_step_renames_nothing_is_replaced_either() {
+    // A disk that can't rename without replacing (exFAT, some shares).
+    let e = Env::new();
+    let j = e.open();
+    j.set_failpoint(Some(Failpoint {
+        name: "no_rename_excl".into(),
+        nth: 1,
+    }));
+    let f = e.file("Downloads/a.pdf", b"mine");
+    let (theirs, back) = (e.documents().join("a.pdf"), f.clone());
+    let (t, b) = (theirs.clone(), back.clone());
+    j.set_hook(Some(Arc::new(move |step: &str| {
+        if step == "after_plan" && !t.exists() {
+            fs::write(&t, b"theirs").unwrap();
+        }
+        if step == "before_put_back" && !b.exists() {
+            fs::write(&b, b"other").unwrap();
+        }
+    })));
+    let c = j.begin_app_run("Tidy Downloads").unwrap();
+    let made = j.relocate(&c, &f, &e.documents(), None).unwrap();
+    assert_eq!(read(&theirs), "theirs");
+    assert_eq!(read(&made.path), "mine");
+    j.undo_all(c.run).unwrap();
+    assert_eq!(read(&back), "other");
+    assert_eq!(read(&e.downloads().join("a (2).pdf")), "mine");
 }
 
 // ------------------------------------------ an undo leaves a changed file
@@ -363,6 +419,65 @@ fn an_agent_run_keeps_todays_rule_for_moves() {
     let r = j.undo_all(c.run).unwrap();
     assert_eq!(r[0].1.line, LineState::Undone);
     assert_eq!(read(&a), "AAAA and more");
+}
+
+/// A folder with a photo in it and one in a folder inside.
+fn trip_folder(e: &Env, name: &str) -> PathBuf {
+    e.file(&format!("Downloads/{name}/a.jpg"), b"AAAA");
+    e.file(&format!("Downloads/{name}/sub/b.jpg"), b"BBBB");
+    e.downloads().join(name)
+}
+
+fn later(p: &Path) {
+    let t = std::time::SystemTime::now() + std::time::Duration::from_secs(100);
+    fs::File::open(p).unwrap().set_modified(t).unwrap();
+}
+
+#[test]
+fn undoing_a_folder_move_ignores_finders_ds_store() {
+    let e = Env::new();
+    let j = e.open();
+    let c = j.begin_app_run("Tidy Downloads").unwrap();
+    let trip = trip_folder(&e, "Trip");
+    let moved = j.relocate(&c, &trip, &e.documents(), None).unwrap().path;
+    // Finder showed the folder and the one inside it.
+    fs::write(moved.join(".DS_Store"), b"\0\0\0\x01Bud1").unwrap();
+    fs::write(moved.join("sub/.DS_Store"), b"\0\0\0\x01Bud1").unwrap();
+    later(&moved);
+    later(&moved.join("sub"));
+    let r = j.undo_all(c.run).unwrap();
+    assert_eq!(r[0].1.line, LineState::Undone, "{r:?}");
+    assert_eq!(read(&trip.join("sub/b.jpg")), "BBBB");
+    assert!(!moved.exists());
+}
+
+#[test]
+fn undoing_a_folder_move_leaves_a_folder_with_a_new_or_changed_file() {
+    let e = Env::new();
+    let j = e.open();
+    let c = j.begin_app_run("Tidy Downloads").unwrap();
+    let (one, two, three) = (
+        trip_folder(&e, "One"),
+        trip_folder(&e, "Two"),
+        trip_folder(&e, "Three"),
+    );
+    let m1 = j.relocate(&c, &one, &e.documents(), None).unwrap().path;
+    let m2 = j.relocate(&c, &two, &e.documents(), None).unwrap().path;
+    let m3 = j.relocate(&c, &three, &e.documents(), None).unwrap().path;
+    // A new photo; a photo edited (bigger); a photo saved again, same size.
+    fs::write(m1.join("sub/c.jpg"), b"C").unwrap();
+    fs::write(m2.join("a.jpg"), b"AAAA, cropped").unwrap();
+    fs::write(m3.join("sub/b.jpg"), b"bbbb").unwrap();
+    later(&m3.join("sub/b.jpg"));
+    let r = j.undo_all(c.run).unwrap();
+    assert!(
+        r.iter().all(|(_, x)| x.line == LineState::Conflict),
+        "{r:?}"
+    );
+    for m in [&m1, &m2, &m3] {
+        assert!(m.exists(), "{m:?} stays where it is");
+    }
+    assert!(!one.exists() && !two.exists() && !three.exists());
 }
 
 // ---------------------------------------------------------------- .DS_Store
@@ -549,6 +664,71 @@ fn a_full_disk_stops_cleanly_on_a_small_disk_image() {
 }
 
 // ------------------------------------------------------------ crash safety
+
+/// Run in a child process by
+/// `a_crash_between_link_and_unlink_while_putting_back_leaves_one_name`:
+/// moves a file and puts it back on a disk without one-step renames.
+#[test]
+fn putback_child() {
+    let Some(root) = std::env::var_os("JOURNAL_APP_PUTBACK_CHILD") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let home = root.join("home").canonicalize().unwrap();
+    let j = Journal::open(root.join("journal"))
+        .unwrap()
+        .with_home(home.clone())
+        .with_limits(Limits {
+            free_tenth: false,
+            ..Limits::default()
+        });
+    let c = j.begin_app_run("Tidy Downloads").unwrap();
+    j.relocate(
+        &c,
+        &home.join("Downloads/a.pdf"),
+        &home.join("Documents"),
+        None,
+    )
+    .unwrap();
+    j.undo_all(c.run).unwrap();
+    fs::write(root.join("finished"), b"").unwrap();
+}
+
+#[test]
+fn a_crash_between_link_and_unlink_while_putting_back_leaves_one_name() {
+    let e = Env::new();
+    let a = e.file("Downloads/a.pdf", b"A");
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "putback_child",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("JOURNAL_APP_PUTBACK_CHILD", e.dir.path())
+        // The second link is the put-back's.
+        .env("PIKKO_JOURNAL_FAILPOINT", "no_rename_excl,after_link:2")
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "the child was stopped");
+    assert!(!e.dir.path().join("finished").exists());
+    let names = |e: &Env| -> Vec<PathBuf> {
+        [
+            a.clone(),
+            e.documents().join("a.pdf"),
+            e.downloads().join("a (2).pdf"),
+        ]
+        .into_iter()
+        .filter(|p| p.exists())
+        .collect()
+    };
+    let j = e.open();
+    assert_eq!(names(&e).len(), 1, "one name: {:?}", names(&e));
+    let run = j.app_runs()[0].run;
+    j.undo_all(run).unwrap();
+    assert_eq!(names(&e), [a.clone()]);
+    assert_eq!(read(&a), "A");
+}
 
 /// Run in a child process by `a_crash_after_each_step_recovers`: tidies
 /// three files into a new folder, then undoes it all. A failpoint from the
