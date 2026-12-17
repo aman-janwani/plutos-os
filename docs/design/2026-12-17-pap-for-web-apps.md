@@ -1,9 +1,9 @@
 # PAP for other people's web apps
 
-Status: **draft, waiting for the founder** · 17 December 2026
+Status: **approved by the founder, with every pick in section 11** · 17 December 2026
 Builds on: `2026-12-15-plutos-agent-protocol.md` (the spec) and its plan,
 `docs/superpowers/plans/2026-12-15-plutos-agent-protocol.md`. This proposes a
-new Task 44. Section 11 lists what only the founder can decide.
+new Task 44. Section 11 lists the decisions.
 
 Today `pap-web` (`desktop/ui/src/lib/pap`) serves Plutos's own pages. This is
 how any website could be read as a live, named list and acted on by name, when
@@ -391,9 +391,9 @@ attributes. Rights per site for every browser, through the bridge as well.
 as fast per step (my bar, to be argued with), or clearly better at finishing,
 keep the site rights and stop there.
 
-## 11. Decisions for the founder
+## 11. Decisions, approved 17 December 2026
 
-| # | Question | My pick |
+| # | Question | Decision |
 |---|---|---|
 | 1 | Is a yes given per exact site, per whole domain, or to the browser? | Per exact site. More questions, and no surprise. |
 | 2 | Does typing into an outside page ask each time? | Yes, unless the words are the person's own. |

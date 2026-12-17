@@ -101,7 +101,7 @@ Each of these changes what gets built. Until he answers, the plan takes the defa
 2. **Which cloud model and budget for the benchmark runs?** The runs are real paid calls on the 8 GB reference laptop with the founder present: 5 runs × 5 tasks × 2 paths, then again for stages 2-4. [Default: the model set in `cloud_vision_model` on that laptop. The cap is the existing monthly spend cap.]
 3. **Which on-device model does stage 7 use, and does this plan ship it?** No on-device model exists today. `pikko models set local_vision_model` answers "arrives in an update", and the SP6 image carries no model. [Default: stage 7 adds a `local_agent_model` setting for an OpenAI-compatible local server (the existing `DEFAULT_LOCAL_URL`). The founder installs the model on the reference laptop for the pass/fail run; packaging a model is left out.]
 4. **May the agent act on the dock, menu bar and app grid?** Today it never touches Plutos's own surfaces (`PIKKO_OWN`). [Default: the shell publishes see-only trees for dock, menu bar, app grid and home. Act stays off for every shell surface. Cards, banners, the bar and prompts are never published.]
-5. **Stage 8 GTK route.** GTK 4 has no loadable accessibility modules, so a GTK provider needs one of two things: a patched `gtk4` package (a second `os/` patch series like pikko-labwc, rebuilt on every Ubuntu GTK update), or waiting for upstream GTK. [Default: build the AccessKit-to-PAP adapter and test it on AccessKit's own test apps. The GTK packaging step waits for his pick.]
+5. **Stage 8 GTK route.** GTK 4 has no loadable accessibility modules, so a GTK provider needs one of two things: a patched `gtk4` package (a second `os/` patch series like pikko-labwc, rebuilt on every Ubuntu GTK update), or waiting for upstream GTK. [Default: build the AccessKit-to-PAP adapter and test it on AccessKit's own test apps. The GTK packaging step waits for his pick.] **Answered 17 December 2026: neither. Route C, better use of the AT-SPI tree apps already publish (Task 41).**
 6. **How does a student start "show me" mode (stage 5)?** [Default: a `show_me` flag on `Do`, so `pikko do --show-me "<goal>"` works. Any home or composer entry point is left to the conversation-home design.]
 7. **Does the stage 1-2 text-first loop reach users before stage 3?** [Default: a `[pap] text_loop` switch in agentd's `config.toml`, off by default and on in the rig and benchmark runs. The checkpoint (Task 18) asks him whether to turn it on by default.]
 
@@ -1313,7 +1313,7 @@ The deliverable: with "This device only" on, a full task in a built-in app finis
 
 ## Stage 8: Outside toolkits
 
-The deliverable: an AccessKit-to-PAP adapter that passes the conformance app, a Qt 6 provider plugin that passes it, the GTK route per Question 5, and the spec, schema and conformance app published in the repo.
+The deliverable: an AccessKit-to-PAP adapter that passes the conformance app, a Qt 6 provider plugin that passes it, better use of the tree other apps already publish (Question 5, route C), and the spec, schema and conformance app published in the repo.
 
 ### Task 40: `pap-accesskit` adapter
 
@@ -1336,16 +1336,22 @@ The deliverable: an AccessKit-to-PAP adapter that passes the conformance app, a 
 - [ ] **Step 4: Run** it, then `CC pap_conformance`. Expected: PASS.
 - [ ] **Step 5: Commit:** "pap-accesskit: AccessKit adapter for PAP".
 
-### Task 41: GTK 4 provider (route per Question 5)
+### Task 41: Better use of the AT-SPI tree (Question 5: route C, approved 17 December 2026)
 
-**Files:** set by Step 1's answer.
-- Route A (patched GTK): `os/pikko-gtk4/{build.sh,build-run.sh,UPSTREAM,patches/series,patches/0001-accesskit-pap-adapter.patch}` in the pikko-labwc style. `GTK_A11Y=pap` selects the PAP adapter in GTK's AccessKit backend.
-- Route B (upstream only): no packaging. Upstream patch notes go in `docs/design/pap/gtk.md`.
+Why, and what GTK really offers: `docs/design/pap/gtk.md`. Read it first. It helps GTK 3 and 4, Qt, LibreOffice, Firefox and Chromium, as packages or Flatpaks.
 
-- [ ] **Step 1: Check.** In the resolute `gtk4` source (4.22), check whether the AccessKit backend exists and how it picks its platform adapter. Write the answer into the commit message. Then ask the founder Question 5 with that answer, and continue only on his pick.
-- [ ] **Step 2: Failing test** (Route A): `t_pap_gtk.sh`. The practice app runs with `GTK_A11Y=pap` and passes `pap-conformance --provider practice-gtk`. The practice `mail` task runs through PAP with no AT-SPI calls (count the zbus calls in the helper's test log).
-- [ ] **Step 3:** Build and run (`os/pikko-gtk4/build-run.sh`, then `CC pap_gtk`). Expected: FAIL, then implement, then PASS.
-- [ ] **Step 4: Commit:** "GTK 4 provider through the AccessKit adapter".
+**Files:**
+- Modify: `core/pikko-input-helper/src/pikko/atspi/proxies.rs` (`Action`, `EditableText`, `Value`, `Component.GrabFocus`, `Cache`, change signals).
+- Modify: `core/pikko-input-helper/src/pap/{bridge.rs,invoke.rs}`.
+- Create: a patch in `os/pikko-labwc/patches/` that takes in `gtk_shell1.set_a11y_properties`, so a window is matched to its own tree and not by title.
+- Test: the helper's unit tests, and `desktop/docker/cc-tests/t_pap_bridge_actions.sh`.
+
+**Rules:** the spec, "Calling an action", step 6. The helper is the only gate for these actions. A change that timed out is never repeated by input. Send, delete and spend never fall back.
+
+- [ ] **Step 1: Failing tests:** `bridge_press_calls_do_action_not_the_pointer`, `bridge_set_value_uses_editable_text`, `bridge_node_without_action_falls_back_as_today`, `bridge_invoke_needs_act_and_an_unlocked_session`, `bridge_action_renamed_since_judged_is_refused`, `bridge_change_that_timed_out_is_never_clicked`, `bridge_send_never_falls_back`, `second_read_follows_signals_and_walks_nothing`, `missed_signal_is_caught_by_a_fresh_walk`, `gtk_window_is_matched_by_its_own_tree_not_its_title`, `password_shown_as_text_stays_secure`, `password_removed_and_added_again_stays_secure`.
+- [ ] **Step 2: Run.** Expected: FAIL. **Step 3: Implement.** **Step 4: Run.** Expected: PASS.
+- [ ] **Step 5:** The practice `mail` task end to end with the pointer never moving, and the benchmark (Task 7) before and after. Write the numbers into `gtk.md`.
+- [ ] **Step 6: Commit:** "Named actions and change signals for apps on the AT-SPI bridge".
 
 ### Task 42: Qt 6 provider plugin
 
@@ -1372,6 +1378,20 @@ The deliverable: an AccessKit-to-PAP adapter that passes the conformance app, a 
 - [ ] **Step 1:** Write the docs, then run `core/docker/no-attribution.sh "origin/main..HEAD"`. Expected: no output, exit 0.
 - [ ] **Step 2:** Push a draft PR only when the controller asks. The CI `pap` job must pass.
 - [ ] **Step 3: Commit:** "PAP: published spec, schema and conformance app".
+
+---
+
+## Stage 9: Other people's websites
+
+Added 17 December 2026, approved by the founder. The design, the decisions and the nine parts with their files, interfaces and tests are in `docs/design/2026-12-17-pap-for-web-apps.md` (section 12). Each part is one task with its own review.
+
+### Task 44: PAP for outside web apps (44a to 44i)
+
+- [ ] **44a: Rights per site, for every browser.** Right after Task 25. It closes a gap that exists either way: one yes to a browser would be a yes to every site.
+- [ ] **44b to 44g:** after Task 26, in order.
+- [ ] **44h: Measure, then decide.** If the add-on isn't at least twice as fast per step as the bridge, or clearly better at finishing, stop here, keep the site rights, and tell the founder.
+- [ ] **44i: The page for web developers.**
+- Until Task 36, send, delete and spend on a website are handed to the person.
 
 ---
 

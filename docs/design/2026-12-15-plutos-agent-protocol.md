@@ -284,8 +284,12 @@ actions by id; a click at a point is only the last resort.
 6. If the app doesn't answer within 2 seconds (estimate), or the node has no
    matching action, the helper may fall back to virtual input at the node's
    bounds or its shortcut, as today, within these limits:
-   - A node read through the AT-SPI bridge has no invoke. It goes straight
-     to the fallback, with no wait.
+   - A node read through the AT-SPI bridge has an invoke when the app offers
+     a matching AT-SPI action (`DoAction`, `SetTextContents`, `Value`,
+     `GrabFocus`). These don't pass through the compositor, so the helper
+     checks the app's `act` right, the lock, the rate limit and that the node
+     is still what was judged, before each one. Any other bridge node goes
+     straight to the fallback, with no wait.
    - An invoke that timed out may still have happened, so after a timeout
      only a read action falls back. A change action answers failed: "It
      didn't answer in time; it may or may not have happened."
@@ -583,7 +587,7 @@ The nine open questions from the first draft are settled as follows, decided
 | Question | Decision | Why |
 |---|---|---|
 | Own schema or AccessKit's? | AccessKit's role set, PAP's own frames. | Shared roles make a GTK adapter cheap; own frames keep field-level diffs and stable keys. |
-| Align with Newton? | Build the GTK provider on AccessKit now. If Newton merges upstream, the helper reads Newton trees as a source. | Toolkits shouldn't need a second protocol. Actions, risk, keys and wait-for stay in PAP either way. |
+| Align with Newton? | Changed 17 Dec 2026: GTK apps are read through the AT-SPI tree they already publish, used better (`pap/gtk.md`, route C), because Ubuntu builds GTK without AccessKit. `pap-accesskit` stays for apps that use AccessKit directly. If Newton merges upstream, the helper reads Newton trees as a source. | Toolkits shouldn't need a second protocol. Actions, risk, keys and wait-for stay in PAP either way. |
 | Apps that lie | For send, delete and spend actions, the approval card shows a crop of the real pixels at the node's bounds, and on-device text recognition checks the label where it is installed. | The student approves what is really on screen, not what the app claims. |
 | Chromium and Electron apps | AT-SPI bridge with viewport-only reads and a depth limit. | Covers them now without a per-app integration. |
 | XWayland apps | AT-SPI bridge where it answers, otherwise the pixel fallback with the pixels right. | No Wayland surface to attach a PAP scene to. |
@@ -602,7 +606,7 @@ the Plutos core team.
 |---|---|---|
 | pap-schema | The Protocol Buffers schema, generated Rust and C bindings, and `pikko pap dump` | Draft spec is published |
 | pap-conformance | A test app and checker that every provider must pass | pap-schema |
-| pap-gtk | GTK 4 provider through an AccessKit adapter | pap-schema |
+| pap-gtk | A library a GTK app can link to add its own verbs, risks and undo | pap-conformance |
 | pap-qt | Qt 6 provider | pap-schema |
 | pap-web | Provider library for web apps, building nodes from the DOM and ARIA labels; also used by Plutos's own apps | pap-schema |
 | pap-atspi-bridge | Faster AT-SPI bridge for Chromium, Electron and older apps, with viewport limits | Stage 1 |
