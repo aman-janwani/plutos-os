@@ -366,8 +366,8 @@ for (const e of EDITORS) {
     await held(page);
     // The file takes its time: nothing is typed into what is about to go, and the page says why.
     await typeOn(page, "+more");
-    await expect(e.frame(page).getByText("Opening…")).toBeVisible();
     await e.shows(page, "First, saved");
+    await expect(e.frame(page).getByText("Opening…")).toBeVisible();
     await letGo(page);
     await e.shows(page, "Second");
     await expect(e.frame(page).getByText("Opening…")).toHaveCount(0);
