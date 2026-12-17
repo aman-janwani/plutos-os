@@ -1,0 +1,10 @@
+{"e":"run","meta":{"run":"6f1c2a4e-8d3b-4c5e-9a7f-1b2c3d4e5f60","job":"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d","label":"Tidy my Downloads","started":1797000000,"review":"open","nudged":false,"damaged":false}}
+{"e":"entry","entry":{"id":"11111111-2222-4333-8444-555555555551","seq":0,"at":1797000001,"op":{"kind":"created","path":"/home/ana/Downloads/PDFs","is_dir":true},"label":"PDFs","app":"Files","state":"planned","line":"kept","reason":"","size":0}}
+{"e":"state","id":"11111111-2222-4333-8444-555555555551","state":"done","after":{"size":0,"mtime_ns":1797000001000000000},"size":0}
+{"e":"entry","entry":{"id":"11111111-2222-4333-8444-555555555552","seq":1,"at":1797000002,"op":{"kind":"moved","from":"/home/ana/Downloads/rental-contract.pdf","to":"/home/ana/Downloads/PDFs/rental-contract.pdf"},"label":"rental-contract.pdf","app":"Files","state":"planned","line":"kept","reason":"","size":0}}
+{"e":"state","id":"11111111-2222-4333-8444-555555555552","state":"done","after":{"size":48213,"mtime_ns":1796990000123456789},"size":0}
+{"e":"entry","entry":{"id":"11111111-2222-4333-8444-555555555553","seq":2,"at":1797000003,"op":{"kind":"moved","from":"/home/ana/Downloads/street-party.pdf","to":"/home/ana/Downloads/PDFs/street-party.pdf"},"label":"street-party.pdf","app":"Files","state":"planned","line":"kept","reason":"","size":0}}
+{"e":"state","id":"11111111-2222-4333-8444-555555555553","state":"done","after":{"size":20480,"mtime_ns":1796995000987654321},"size":0}
+{"e":"ended","at":1797000004}
+{"e":"line","id":"11111111-2222-4333-8444-555555555553","line":"undone","reason":"Put back.","undone_at":1797000100,"retained":null}
+{"e":"review","status":"partly_undone","accepted_at":1797000100}

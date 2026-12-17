@@ -98,6 +98,9 @@ pub struct Service {
     pub jobs: Arc<crate::standing::JobManager>,
     /// The change journal, when agent mode is on (feature `agent_mode`).
     pub journal: Option<Arc<crate::journal::Journal>>,
+    /// The change journal whenever it is open: in agent mode, and whenever
+    /// the Mac app's part is on. Opening it turns nothing of agent mode on.
+    pub change_journal: Option<Arc<crate::journal::Journal>>,
     /// The Mac app's part, where it is on (feature `app`).
     pub app: Option<Arc<crate::app::AppPart>>,
 }
@@ -330,6 +333,7 @@ impl Service {
             cap_path: None,
             jobs: crate::standing::JobManager::in_memory(),
             journal: None,
+            change_journal: None,
             app: None,
         }
     }
@@ -361,7 +365,16 @@ impl Service {
                 approval: None,
             });
         }));
+        self.change_journal = Some(journal.clone());
         self.journal = Some(journal);
+        self
+    }
+
+    /// Keeps the change journal open for the Mac app's changes without
+    /// turning agent mode on: no review requests, no `agent_mode` feature.
+    /// The daily sweep still tends it.
+    pub fn with_change_journal(mut self, journal: Arc<crate::journal::Journal>) -> Service {
+        self.change_journal = Some(journal);
         self
     }
 

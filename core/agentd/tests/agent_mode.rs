@@ -382,6 +382,50 @@ fn agent_mode_is_off_by_default() {
     assert_ne!(r["type"], "needs_approval", "{r}");
 }
 
+/// The Mac app's part is on (it always is with the pretend system), so the
+/// change journal opens though agent mode is off; nothing of agent mode does.
+#[test]
+fn the_journal_opens_for_the_app_though_agent_mode_is_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("agentd.sock");
+    let _d = Guard(
+        Command::new(env!("CARGO_BIN_EXE_agentd"))
+            .arg("--socket")
+            .arg(&socket)
+            .arg("--fake-system")
+            .env_remove("PIKKO_AGENT_MODE")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let end = Instant::now() + Duration::from_secs(10);
+    while UnixStream::connect(&socket).is_err() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let write = UnixStream::connect(&socket).unwrap();
+    write
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let mut c = Conn {
+        read: std::io::BufReader::new(write.try_clone().unwrap()),
+        write,
+    };
+    let s = c.ask(json!({"type": "status"}));
+    let features = s["data"]["features"].as_array().unwrap();
+    assert!(features.iter().any(|f| f == "app"), "{s}");
+    assert!(!features.iter().any(|f| f == "agent_mode"), "{s}");
+    assert!(
+        dir.path().join("journal/runs").is_dir(),
+        "the journal is open"
+    );
+    let r = c.ask(json!({"type": "review_open", "run": "00000000-0000-0000-0000-000000000001"}));
+    assert_eq!(r["type"], "error", "{r}");
+    let r = c.ask(json!({"type": "invoke", "tool": "files.trash", "args": {"paths": ["/x"]}}));
+    assert_ne!(r["type"], "needs_approval", "{r}");
+}
+
 /// Makes the tidy job with a grant over the two folders it works in.
 fn start_granted_run(rig: &Rig, sub: &mut Conn, c: &mut Conn) -> (String, String) {
     sub.send(json!({"type": "subscribe"}));

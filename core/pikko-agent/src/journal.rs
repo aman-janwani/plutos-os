@@ -49,8 +49,11 @@ pub struct Limits {
     pub per_file: u64,
     /// What one run may keep (before-copies and trashed files).
     pub per_run: u64,
+    /// Changes one run may make, not counting the folders it makes.
     pub per_run_entries: usize,
     pub per_run_trashed: usize,
+    /// Folders one run may make.
+    pub per_run_folders: usize,
     /// The whole journal.
     pub total: u64,
     /// Also never more than a tenth of the free space on the journal's disk.
@@ -64,6 +67,7 @@ impl Default for Limits {
             per_run: 200 * 1024 * 1024,
             per_run_entries: 300,
             per_run_trashed: 100,
+            per_run_folders: 32,
             total: 2 * 1024 * 1024 * 1024,
             free_tenth: true,
         }
@@ -197,9 +201,31 @@ pub struct Entry {
     pub retained: Option<PathBuf>,
 }
 
+/// Who a run worked for. Run files written before there were kinds are
+/// agent runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunKind {
+    /// A job in agent mode: its changes get a review card.
+    #[default]
+    Agent,
+    /// Something the person asked for in the Mac app. No review card, no
+    /// nudge; it keeps no copies, so its undo is never let go.
+    App,
+}
+
+impl RunKind {
+    fn is_agent(&self) -> bool {
+        *self == RunKind::Agent
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunMeta {
     pub run: Uuid,
+    /// Left out for agent runs, so their run files read as they always did.
+    #[serde(default, skip_serializing_if = "RunKind::is_agent")]
+    pub kind: RunKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<Uuid>,
     pub label: String,
@@ -357,6 +383,8 @@ struct Inner {
 }
 
 type Notify = Arc<dyn Fn(Uuid) + Send + Sync>;
+/// Called with the name of each step a change reaches (tests only).
+pub type Hook = Arc<dyn Fn(&str) + Send + Sync>;
 type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 pub struct Journal {
@@ -368,6 +396,10 @@ pub struct Journal {
     notify: Mutex<Option<Notify>>,
     failpoint: Mutex<Option<Failpoint>>,
     env_failpoint: Option<Failpoint>,
+    hook: Mutex<Option<Hook>>,
+    /// How many lines were appended since the journal was opened (for the
+    /// `append_half` failpoint).
+    appends: Mutex<u32>,
     /// Notes from the last open (a run file that was set aside).
     pub open_notes: Mutex<Vec<String>>,
 }
@@ -486,18 +518,6 @@ pub fn unique_in(dir: &Path, name: &str) -> PathBuf {
         .expect("an unused name")
 }
 
-fn append_line(path: &Path, rec: &Rec) -> io::Result<()> {
-    let mut f = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
-    private_file(path);
-    let mut line = serde_json::to_vec(rec).map_err(io::Error::other)?;
-    line.push(b'\n');
-    f.write_all(&line)?;
-    f.sync_all()
-}
-
 /// Writes `bytes` to `path` through a temporary name, so a reader (or a
 /// crash) sees the old file or the whole new one.
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -593,6 +613,8 @@ impl Journal {
             notify: Mutex::new(None),
             failpoint: Mutex::new(None),
             env_failpoint,
+            hook: Mutex::new(None),
+            appends: Mutex::new(0),
             open_notes: Mutex::new(Vec::new()),
         };
         j.load()?;
@@ -635,6 +657,20 @@ impl Journal {
         *self.failpoint.lock().unwrap() = fp;
     }
 
+    /// Calls `hook` with the name of each step a change reaches, before any
+    /// failpoint there. Tests use it to change the disk at that moment.
+    #[doc(hidden)]
+    pub fn set_hook(&self, hook: Option<Hook>) {
+        *self.hook.lock().unwrap() = hook;
+    }
+
+    fn hook(&self, name: &str) {
+        let h = self.hook.lock().unwrap().clone();
+        if let Some(h) = h {
+            h(name);
+        }
+    }
+
     fn now(&self) -> i64 {
         (self.clock)()
     }
@@ -651,6 +687,7 @@ impl Journal {
     }
 
     fn fp(&self, inner: &mut Inner, name: &str) -> Result<(), JournalError> {
+        self.hook(name);
         let n = {
             let c = inner.hits.entry(name.to_string()).or_insert(0);
             *c += 1;
@@ -669,6 +706,49 @@ impl Journal {
             std::process::abort();
         }
         Ok(())
+    }
+
+    /// Whether the `append_half` failpoint stops this append: `Some(true)`
+    /// for a test's (an error), `Some(false)` for the environment's (a kill).
+    fn append_fault(&self) -> Option<bool> {
+        let n = {
+            let mut c = self.appends.lock().unwrap_or_else(|e| e.into_inner());
+            *c += 1;
+            *c
+        };
+        let hit = |f: &Failpoint| f.name == "append_half" && f.nth == n;
+        if self.failpoint.lock().unwrap().as_ref().is_some_and(hit) {
+            return Some(true);
+        }
+        self.env_failpoint
+            .as_ref()
+            .is_some_and(hit)
+            .then_some(false)
+    }
+
+    /// Appends one record to a run file and waits for it to be on disk.
+    fn append_line(&self, path: &Path, rec: &Rec) -> io::Result<()> {
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?;
+        private_file(path);
+        let mut line = serde_json::to_vec(rec).map_err(io::Error::other)?;
+        line.push(b'\n');
+        if let Some(as_error) = self.append_fault() {
+            // A full disk: half the line reaches it.
+            f.write_all(&line[..line.len() / 2])?;
+            f.sync_all()?;
+            if !as_error {
+                std::process::abort();
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::StorageFull,
+                "stopped at append_half",
+            ));
+        }
+        f.write_all(&line)?;
+        f.sync_all()
     }
 
     fn run_path(&self, run: Uuid) -> PathBuf {
@@ -798,7 +878,7 @@ impl Journal {
                 after,
                 size,
             };
-            let _ = append_line(&self.run_path(run), &rec);
+            let _ = self.append_line(&self.run_path(run), &rec);
             if let Some(r) = guard.runs.get_mut(&run) {
                 r.apply(rec);
             }
@@ -866,7 +946,7 @@ impl Journal {
     // ------------------------------------------------------------ writing
 
     fn append(&self, inner: &mut Inner, run: Uuid, rec: Rec) -> Result<(), JournalError> {
-        append_line(&self.run_path(run), &rec)?;
+        self.append_line(&self.run_path(run), &rec)?;
         if let Some(r) = inner.runs.get_mut(&run) {
             r.apply(rec);
         }
@@ -879,8 +959,18 @@ impl Journal {
         if inner.runs.contains_key(&ctx.run) {
             return Ok(());
         }
+        self.start_run(inner, ctx, RunKind::Agent)
+    }
+
+    fn start_run(
+        &self,
+        inner: &mut Inner,
+        ctx: &RunCtx,
+        kind: RunKind,
+    ) -> Result<(), JournalError> {
         let meta = RunMeta {
             run: ctx.run,
+            kind,
             job: ctx.job,
             label: ctx.label.clone(),
             started: self.now(),
@@ -892,7 +982,7 @@ impl Journal {
         };
         private_dir(&self.trash_dir(ctx.run)).ok();
         let rec = Rec::Run { meta: meta.clone() };
-        append_line(&self.run_path(ctx.run), &rec)?;
+        self.append_line(&self.run_path(ctx.run), &rec)?;
         inner.runs.insert(
             ctx.run,
             Run {
@@ -901,6 +991,22 @@ impl Journal {
             },
         );
         Ok(())
+    }
+
+    /// Starts a run for something the person asked for in the Mac app. Its
+    /// changes are made with the returned context, like an agent run's.
+    pub fn begin_app_run(&self, label: &str) -> Result<RunCtx, JournalError> {
+        let ctx = RunCtx {
+            run: Uuid::new_v4(),
+            job: None,
+            label: label.to_string(),
+        };
+        {
+            let mut g = self.lock();
+            self.start_run(&mut g, &ctx, RunKind::App)?;
+        }
+        self.write_index();
+        Ok(ctx)
     }
 
     /// Bytes held by one entry (a blob once per hash, a trashed file, a file
@@ -1518,6 +1624,7 @@ impl Journal {
                 } else {
                     "Something is already at the old place, so I put it beside that.".to_string()
                 };
+                self.hook("before_put_back");
                 fs::rename(to, &dest)?;
                 Ok((LineState::Undone, note, None))
             }
@@ -1803,7 +1910,7 @@ impl Journal {
                     {
                         e.retained = None;
                     }
-                    let _ = append_line(&self.run_path(run), &rec);
+                    let _ = self.append_line(&self.run_path(run), &rec);
                 }
             }
             // Blobs no run needs any more.
@@ -1877,6 +1984,19 @@ impl Journal {
 
     pub fn run_ids(&self) -> Vec<Uuid> {
         self.lock().runs.keys().copied().collect()
+    }
+
+    /// The Mac app's runs, newest first.
+    pub fn app_runs(&self) -> Vec<RunMeta> {
+        let mut out: Vec<RunMeta> = self
+            .lock()
+            .runs
+            .values()
+            .filter(|r| r.meta.kind == RunKind::App)
+            .map(|r| r.meta.clone())
+            .collect();
+        out.sort_by(|a, b| b.started.cmp(&a.started).then(b.run.cmp(&a.run)));
+        out
     }
 
     pub fn meta(&self, run: Uuid) -> Option<RunMeta> {
