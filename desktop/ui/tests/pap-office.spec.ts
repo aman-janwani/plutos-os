@@ -368,7 +368,7 @@ test("export_pdf_verb_returns_done_and_file_exists", async ({ page }) => {
   expect(r.undoToken).toBeUndefined();
   // The host made the PDF beside the workbook.
   expect(await page.evaluate(() => window.__mockApp!.made)).toEqual(["Marks.pdf"]);
-  expect((await appCalls(page)).filter((c) => c.call === "sheets_export")).toEqual([{ call: "sheets_export", args: { format: "pdf" } }]);
+  expect((await appCalls(page)).filter((c) => c.call === "sheets_export")).toEqual([{ call: "sheets_export", args: { book: expect.any(Number), format: "pdf" } }]);
 });
 
 test("cells_outside_viewport_are_not_sent", async ({ page }) => {
