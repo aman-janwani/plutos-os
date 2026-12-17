@@ -91,8 +91,9 @@ pub enum SnapshotKind {
     /// A change an app made for the agent (Task 17a), taken back by the
     /// app itself: undo sends `token` back as `<namespace>.undo` in a
     /// window of `app` keyed `window_key`, or in its tab `tab` (see
-    /// `AppUndo`). `namespace` is the verb's (`doc`, `sheet`, `slides`, `notes`), `app` the app id
-    /// (F23). `label` is the app's own words for the change.
+    /// `AppUndo`). `namespace` is the verb's (`doc`, `sheet`, `slides`,
+    /// `notes`), `app` the app id (F23). `label` is the app's own words for
+    /// the change.
     AppToken {
         app: String,
         namespace: String,
