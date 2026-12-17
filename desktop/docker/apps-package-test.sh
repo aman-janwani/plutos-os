@@ -136,7 +136,18 @@ gst-launch-1.0 -q -e videotestsrc num-buffers=30 ! videoconvert ! vp8enc deadlin
 [ "$(head -c4 /tmp/cam.webm | xxd -p)" = 1a45dfa3 ] || fail "camera smoke: not a WebM"
 echo "camera: JPEG and WebM smoke OK"
 
-for b in /usr/bin/pikko-app /usr/bin/pikko-terminal /usr/bin/pikko-drafts /usr/bin/pikko-camera /usr/libexec/pikko/pikko-scan; do
+# Plutos Browser (Task 45a): only the binary, for `pikko-browser --doctor`; its
+# desktop entry comes with the image (Task 45l). The pikko-browser package is
+# the Firefox add-on's, so pikko-apps owns the binary.
+[ -x /usr/bin/pikko-browser ] || fail "/usr/bin/pikko-browser is missing or not executable"
+dpkg-query -L pikko-apps | grep -qx /usr/bin/pikko-browser || fail "pikko-apps does not own /usr/bin/pikko-browser"
+[ ! -e /usr/share/applications/org.pikkoos.Browser.desktop ] || fail "the browser has a desktop entry before Task 45l"
+# It removes the variable that would turn WebKit's sandbox off.
+strings /usr/bin/pikko-browser | grep -q WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS ||
+  fail "pikko-browser does not name the sandbox variable it must remove"
+echo "browser: binary OK"
+
+for b in /usr/bin/pikko-app /usr/bin/pikko-terminal /usr/bin/pikko-drafts /usr/bin/pikko-camera /usr/libexec/pikko/pikko-scan /usr/bin/pikko-browser; do
   out="$(ldd "$b" 2>&1)" || fail "ldd $b: $out"
   ! grep -q 'not found' <<<"$out" || fail "$b misses a library: $out"
 done
@@ -146,7 +157,7 @@ done
 # PIKKO_PAP_HELPER_EXE among them: a shipped app talks to the installed
 # helper only).
 HOOKS='AppTest1|TerminalTest1|PIKKO_APP_TEST|PIKKO_TERMINAL_DATA|PIKKO_NOTIFY_AFTER_S|PIKKO_TEST|PIKKO_TEST_APPS_DIR|PIKKO_HIDE_AFTER_S|PIKKO_UI_TESTPAGE|PIKKO_PAP_HELPER_EXE|Plutos test app'
-for b in /usr/bin/pikko-app /usr/bin/pikko-terminal /usr/bin/pikko-drafts; do
+for b in /usr/bin/pikko-app /usr/bin/pikko-terminal /usr/bin/pikko-drafts /usr/bin/pikko-browser; do
   n="$(strings "$b" | grep -cE -- "$HOOKS" || true)"
   [ "$n" = 0 ] || fail "$b contains $n test hook strings: $(strings "$b" | grep -oE -- "$HOOKS" | sort -u | tr '\n' ' ')"
 done

@@ -1,0 +1,15 @@
+Name:	systemd
+Umask:	0022
+State:	S (sleeping)
+Tgid:	1
+Ngid:	0
+Pid:	1
+PPid:	0
+NStgid:	1
+NSpid:	1
+NSpgid:	1
+NSsid:	1
+NoNewPrivs:	0
+Seccomp:	0
+Seccomp_filters:	0
+Cpus_allowed_list:	0-7

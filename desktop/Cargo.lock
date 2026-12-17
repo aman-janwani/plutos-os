@@ -2203,6 +2203,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pikko-browser"
+version = "0.1.0"
+dependencies = [
+ "gstreamer",
+ "gtk4",
+ "pikko-web-host",
+ "serde_json",
+ "webkit6",
+]
+
+[[package]]
 name = "pikko-calc"
 version = "0.4.1"
 dependencies = [

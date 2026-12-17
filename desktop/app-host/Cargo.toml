@@ -61,9 +61,10 @@ tempfile = "3"
 
 # The pikko-apps package (cargo-deb ~2.12): the app host and every built-in
 # app (Calculator, Notes, Files, Viewer, Settings, Terminal, App Store, Docs, Sheets,
-# Slides, Photos, Music, made apps; plus the separate pikko-camera window), for amd64 and arm64. Built from the
+# Slides, Photos, Music, made apps; plus the separate pikko-camera window and
+# pikko-browser), for amd64 and arm64. Built from the
 # shipped crates only: `cargo build --release --locked -p pikko-app-host -p
-# pikko-terminal -p pikko-camera-core` (never the test-hooks feature; the last
+# pikko-terminal -p pikko-camera-core -p pikko-browser` (never the test-hooks feature; pikko-camera-core
 # is for pikko-scan, pikko-camera is the Camera window), then `cargo deb -p pikko-app-host --no-build`. See
 # desktop/docker/apps-package.Dockerfile. No maintainer scripts: installing,
 # upgrading or removing it never touches a home folder or restarts a running
@@ -87,6 +88,10 @@ assets = [
   ["target/release/pikko-terminal", "usr/bin/", "755"],
   # The Camera is its own native window (GTK preview + web controls), not a pikko-app page.
   ["target/release/pikko-camera", "usr/bin/", "755"],
+  # Plutos Browser (Task 45a): only `pikko-browser --doctor` for now, so no
+  # desktop entry yet (45l installs it). The pikko-browser .deb is the Firefox
+  # add-on's package, so the browser ships here.
+  ["target/release/pikko-browser", "usr/bin/", "755"],
   # pikko-scan is a desktop-workspace binary (pikko-camera-core), so it ships
   # here: the core package cannot carry a binary from the other workspace.
   ["target/release/pikko-scan", "usr/libexec/pikko/", "755"],
