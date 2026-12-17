@@ -13,11 +13,14 @@ use serde_json::Value;
 use crate::restore;
 use crate::tabs::PageTabs;
 
+/// One listener for the chrome's events.
+type Listener = Rc<dyn Fn(&str, &Value)>;
+
 /// The events the chrome is sent (`browser_state`, `browser_first_run`,
 /// `browser_update`): to its view, and in test-hooks builds to the rig.
 #[derive(Default)]
 pub struct Chrome {
-    listeners: RefCell<Vec<Rc<dyn Fn(&str, &Value)>>>,
+    listeners: RefCell<Vec<Listener>>,
 }
 
 impl Chrome {

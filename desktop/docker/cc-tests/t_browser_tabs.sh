@@ -82,7 +82,9 @@ stop_browser() {
   wait "$BROWSER_PID" 2>/dev/null || true
 }
 call() { # JSON → the reply's JSON
-  SEQ=$((SEQ + 1))
+  # The count lives in a file: call runs in a subshell ($(...)).
+  SEQ=$(($(cat "$TMP/seq" 2>/dev/null || echo 0) + 1))
+  echo "$SEQ" >"$TMP/seq"
   local f
   f="$(printf '%s/%04d' "$CTL" "$SEQ")"
   printf '%s' "$1" >"$f.tmp"

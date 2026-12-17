@@ -454,12 +454,12 @@ impl PageTabs {
         let w = weak.clone();
         view.connect_load_changed(move |v, event| {
             let Some(t) = w.upgrade() else { return };
-            if event == LoadEvent::Finished {
-                if let (Some(h), Some(url)) = (&t.history, v.uri()) {
-                    let title = v.title().map(|s| s.to_string()).unwrap_or_default();
-                    if let Err(e) = h.visit(&url, &title, unix_ms()) {
-                        eprintln!("pikko-browser: history: {e}");
-                    }
+            if event == LoadEvent::Finished
+                && let (Some(h), Some(url)) = (&t.history, v.uri())
+            {
+                let title = v.title().map(|s| s.to_string()).unwrap_or_default();
+                if let Err(e) = h.visit(&url, &title, unix_ms()) {
+                    eprintln!("pikko-browser: history: {e}");
                 }
             }
             if matches!(event, LoadEvent::Committed | LoadEvent::Finished) {
@@ -469,10 +469,10 @@ impl PageTabs {
 
         let w = weak.clone();
         view.connect_is_playing_audio_notify(move |v| {
-            if let Some(t) = w.upgrade() {
-                if let Some(s) = t.tabs.borrow_mut().state_mut(id) {
-                    s.playing = v.is_playing_audio();
-                }
+            if let Some(t) = w.upgrade()
+                && let Some(s) = t.tabs.borrow_mut().state_mut(id)
+            {
+                s.playing = v.is_playing_audio();
             }
         });
 
@@ -507,12 +507,11 @@ fn security(url: &str, view: Option<&WebView>) -> Security {
     if url.starts_with("http://") {
         return Security::NotSecure;
     }
-    if url.starts_with("https://") {
-        if let Some((_, flags)) = view.and_then(|v| v.tls_info()) {
-            if !flags.is_empty() {
-                return Security::Error;
-            }
-        }
+    if url.starts_with("https://")
+        && let Some((_, flags)) = view.and_then(|v| v.tls_info())
+        && !flags.is_empty()
+    {
+        return Security::Error;
     }
     Security::Secure
 }

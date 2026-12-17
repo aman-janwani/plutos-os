@@ -106,10 +106,9 @@ fn build(app: &gtk4::Application) {
         if matches!(
             ev.event_type(),
             E::KeyPress | E::ButtonPress | E::MotionNotify | E::Scroll | E::TouchBegin
-        ) {
-            if let Some(t) = weak.upgrade() {
-                t.note_input();
-            }
+        ) && let Some(t) = weak.upgrade()
+        {
+            t.note_input();
         }
         glib::Propagation::Proceed
     });
