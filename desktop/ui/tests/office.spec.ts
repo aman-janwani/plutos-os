@@ -357,6 +357,50 @@ test("the tab bar is a roving tablist: arrow keys move between tabs", async ({ p
   await expect(tab(page, /March orders/)).toHaveAttribute("aria-selected", "true");
 });
 
+// The test above passes or fails with the page's timing, so these put the key
+// press at the moment that matters, from within the page.
+
+/** Where the keyboard is once everything the page still had to do is done. */
+const KEYBOARD = `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => {
+  const a = document.activeElement;
+  r(a.getAttribute("role") === "tab" ? "tab " + a.getAttribute("aria-label") : a.tagName);
+}, 50))))`;
+
+test("the keyboard stays on a tab it was put on just as the tab opened", async ({ page }) => {
+  await mount(page);
+  await page.evaluate(async (e) => {
+    window.__pikko!.onEvent(JSON.stringify(e));
+    const found = () => document.querySelector<HTMLElement>('[role="tab"][data-tab]');
+    for (let i = 0; i < 100 && !found(); i++) await Promise.resolve();
+    found()!.focus();
+  }, { event: "office_open", data: { open: [{ token: BUDGET, name: "March orders.pikkosheet", kind: "sheet" }], new: null } });
+  expect(await page.evaluate(KEYBOARD)).toMatch(/^tab March orders/);
+});
+
+test("arrow keys in quick succession leave the keyboard on the tabs", async ({ page }) => {
+  await mount(page);
+  await openFromHost(page, "sheet", BUDGET, "March orders.pikkosheet");
+  await started(page, "sheets_open");
+  await tab(page, /March orders/).focus();
+  await page.evaluate(async () => {
+    for (const key of ["ArrowLeft", "ArrowRight"]) {
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      await new Promise((r) => requestAnimationFrame(r));
+    }
+  });
+  await expect(tab(page, /March orders/)).toHaveAttribute("aria-selected", "true");
+  expect(await page.evaluate(KEYBOARD)).toMatch(/^tab March orders/);
+});
+
+test("an arrow key with one tab open doesn't keep the keyboard from the next file", async ({ page }) => {
+  await mount(page);
+  await tab(page, "Home").focus();
+  await page.keyboard.press("ArrowRight");
+  await openFromHost(page, "sheet", BUDGET, "March orders.pikkosheet");
+  await expect(tab(page, /March orders/)).toHaveAttribute("aria-selected", "true");
+  expect(await page.evaluate(KEYBOARD)).toBe("IFRAME");
+});
+
 test("a window that comes back keeps its tabs without opening its first files again", async ({ page }) => {
   const saved = JSON.stringify({
     tabs: [{ id: 3, kind: "sheet", token: BUDGET, title: "March orders.pikkosheet" }],

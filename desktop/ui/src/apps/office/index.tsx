@@ -14,7 +14,7 @@
 // keyed `tab.close`); each editor publishes its own tree and verbs from its
 // frame, and the host hangs them under their tabs. A tab that closes tells
 // the host its tree is gone (`pap_close`).
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { hostCall, onHostEvent } from "../../lib/appbridge";
 import type { AppCall } from "../../gen/apps/AppCall";
 import { type AppApi, startApp } from "../_shell";
@@ -146,14 +146,15 @@ function Office({ app }: { app: AppApi }) {
     );
   }, [st.active]);
 
-  // The keyboard goes to what shows (unless the arrow keys are moving along the tabs).
+  // The keyboard goes to what shows, or to its tab while the arrow keys move
+  // along the tabs. As it is drawn, not in an effect after it: that would take
+  // the keyboard back from where the person has put it in the meantime.
   const arrowing = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (arrowing.current) {
       arrowing.current = false;
-      return;
-    }
-    if (st.active === "home") homeRef.current?.querySelector<HTMLElement>("h1")?.focus();
+      document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+    } else if (st.active === "home") homeRef.current?.querySelector<HTMLElement>("h1")?.focus();
     else frames.current.get(st.active)?.contentWindow?.focus();
   }, [st.active]);
 
@@ -316,9 +317,9 @@ function Office({ app }: { app: AppApi }) {
     }
     if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
     e.preventDefault();
-    arrowing.current = true;
-    change((s) => M.cycle(s, e.key === "ArrowRight" ? 1 : -1));
-    requestAnimationFrame(() => document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus());
+    const was = stRef.current.active;
+    // With one tab open nothing is drawn, so nothing would end `arrowing`.
+    arrowing.current = change((s) => M.cycle(s, e.key === "ArrowRight" ? 1 : -1)).active !== was;
   };
 
   const asking = ask !== null;
