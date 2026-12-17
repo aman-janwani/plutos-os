@@ -92,8 +92,9 @@ struct Tab {
     /// The load just started is the browser's own error page.
     alternate: Cell<bool>,
     /// Test hooks: the links, buttons and fields on the page, counted in a
-    /// world of the test's own once it has loaded.
-    controls: Cell<Option<i32>>,
+    /// world of the test's own once it has loaded, with the document's own
+    /// address (a failed load finishes on the old document).
+    controls: RefCell<Option<(String, i32)>>,
 }
 
 /// The browser's one window.
@@ -255,7 +256,7 @@ impl Browser {
                     view,
                     failed: RefCell::new(None),
                     alternate: Cell::new(false),
-                    controls: Cell::new(None),
+                    controls: RefCell::new(None),
                 });
                 self.gate.set(Gate::Open);
                 if let Some(tab) = self.tab.get() {
@@ -445,7 +446,7 @@ impl Browser {
                 if !tab.alternate.replace(false) {
                     tab.failed.replace(None);
                 }
-                tab.controls.set(None);
+                tab.controls.replace(None);
             }
             if event == LoadEvent::Finished {
                 b.count_controls(v);
@@ -490,15 +491,16 @@ impl Browser {
         }
         let weak = Rc::downgrade(self);
         page.evaluate_javascript(
-            "document.querySelectorAll('a, button, input, select, textarea, form, [onclick], [role=button], [role=link]').length",
+            "JSON.stringify([location.href, document.querySelectorAll('a, button, input, select, textarea, form, [onclick], [role=button], [role=link]').length])",
             Some(TEST_WORLD),
             None,
             gio::Cancellable::NONE,
             move |result| {
-                if let (Ok(n), Some(b)) = (result, weak.upgrade())
+                if let (Ok(v), Some(b)) = (result, weak.upgrade())
                     && let Some(tab) = b.tab.get()
+                    && let Ok((href, n)) = serde_json::from_str::<(String, i32)>(&v.to_str())
                 {
-                    tab.controls.set(Some(n.to_int32()));
+                    tab.controls.replace(Some((href, n)));
                     b.changed();
                 }
             },
@@ -577,7 +579,12 @@ impl Browser {
         let line = json!({
             "page_views": usize::from(self.tab.get().is_some()),
             "page_rect": rect,
-            "controls": self.tab.get().and_then(|t| t.controls.get()),
+            // Counted on the document the tab now shows, once it has loaded.
+            "controls": self.tab.get().zip(state.tabs.first()).and_then(|(t, v)| {
+                let counted = t.controls.borrow();
+                let (href, n) = counted.as_ref()?;
+                (!v.loading && *href == v.url).then_some(*n)
+            }),
             "state": state,
         });
         let written = std::fs::OpenOptions::new()

@@ -214,7 +214,8 @@ if ! rig_wait 'ever "s[\"state\"][\"tabs\"][0][\"security\"] == \"error\" and s[
 fi
 rig_assert_eq "$(last 's["controls"]')" 0 "tls_error_has_no_continue: no link, button or field on the error page"
 # The site itself never finished loading (its page has a link; the error
-# page has none), and the lock never said secure. While the load is still
+# page has none; `controls` is counted on the document the tab shows at that
+# address), and the lock never said secure. While the load is still
 # provisional the old page's title shows beside the new address; that is
 # not the site.
 if ever "s['state']['tabs'][0]['url'].startswith('https:') and (s.get('controls') or 0) > 0"; then
