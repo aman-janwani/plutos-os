@@ -32,6 +32,8 @@ pub const NOT_UNDERSTOOD: &str = "I didn't understand that request.";
 pub const FULL_ADDRESS: &str = "Type a full web address, starting with https://.";
 /// Said to every page call while the sandbox check has failed.
 pub const REFUSED: &str = "This computer can't run web pages safely.";
+/// Said to a page call while the start-up sandbox check runs.
+pub const CHECKING: &str = "Plutos Browser is still checking that it can open pages safely.";
 /// The refusal screen's button, when there is no Firefox (Task 45j's words).
 pub const NO_FIREFOX: &str = "Firefox isn't installed.";
 

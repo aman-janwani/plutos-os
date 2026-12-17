@@ -131,37 +131,49 @@ fn status_of_parent(proc_root: &Path, pid: u32) -> Option<u32> {
 /// against the browser's (or, when a link can't be read, whether its `NSpid:`
 /// is deeper than the browser's), and its `Seccomp:` mode.
 pub fn probe(browser_pid: u32, proc_root: &Path) -> SandboxReport {
-    let none = SandboxReport {
-        web_process: None,
-        own_pid_namespace: false,
-        seccomp: None,
-    };
+    probe_all(browser_pid, proc_root)
+        .into_iter()
+        .next()
+        .unwrap_or(SandboxReport {
+            web_process: None,
+            own_pid_namespace: false,
+            seccomp: None,
+        })
+}
+
+/// Every `WebKitWebProcess` below `browser_pid`, lowest pid first, each
+/// checked as [`probe`] checks the first. The window uses it so that the
+/// page views' own web process is checked, not only the chrome's.
+pub fn probe_all(browser_pid: u32, proc_root: &Path) -> Vec<SandboxReport> {
     let Ok(entries) = fs::read_dir(proc_root) else {
-        return none;
+        return Vec::new();
     };
     let mut pids: Vec<u32> = entries
         .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
         .collect();
     pids.sort_unstable();
-    let found = pids.into_iter().find_map(|pid| {
-        let st = status(proc_root, pid)?;
-        (is_web_process(proc_root, pid, &st) && descends_from(proc_root, &st, browser_pid))
-            .then_some((pid, st))
-    });
-    let Some((pid, web)) = found else {
-        return none;
-    };
+    pids.into_iter()
+        .filter_map(|pid| {
+            let st = status(proc_root, pid)?;
+            (is_web_process(proc_root, pid, &st) && descends_from(proc_root, &st, browser_pid))
+                .then(|| check(browser_pid, proc_root, pid, &st))
+        })
+        .collect()
+}
+
+/// One web process's sandbox (`web` is its status text).
+fn check(browser_pid: u32, proc_root: &Path, pid: u32, web: &str) -> SandboxReport {
     let own_pid_namespace = match (pid_ns_link(proc_root, browser_pid), pid_ns_link(proc_root, pid)) {
         (Some(mine), Some(its)) => mine != its,
         _ => {
             let mine = status(proc_root, browser_pid).as_deref().and_then(pid_ns_depth);
-            matches!((mine, pid_ns_depth(&web)), (Some(m), Some(w)) if w > m)
+            matches!((mine, pid_ns_depth(web)), (Some(m), Some(w)) if w > m)
         }
     };
     SandboxReport {
         web_process: Some(pid),
         own_pid_namespace,
-        seccomp: field(&web, "Seccomp").and_then(|v| v.parse().ok()),
+        seccomp: field(web, "Seccomp").and_then(|v| v.parse().ok()),
     }
 }
 
@@ -171,14 +183,15 @@ pub struct Doctor {
     /// WebKitGTK's version (major, minor, micro), as loaded.
     pub webkit: (u32, u32, u32),
     pub sandbox: SandboxReport,
-    /// [`FEATURES`], each with whether it is on in a page view's settings.
+    /// [`FEATURES`], each with whether it is on in the window's page settings.
     pub features: Vec<(String, bool)>,
     /// [`CODECS`], each with whether a decoder for it is installed.
     pub codecs: Vec<(String, bool)>,
 }
 
 /// Loads `about:blank` in a hidden view of its own (its own context and an
-/// ephemeral session, so nothing is stored), waits for its web process, and
+/// ephemeral session, so nothing is stored, with the window's page settings,
+/// [`crate::views::web_settings`]), waits for its web process, and
 /// probes it. Needs a graphical session: without one it says so on stderr and
 /// reports the sandbox off (and WebKit's version as 0.0.0), since nothing
 /// could be checked.
@@ -200,9 +213,12 @@ pub fn run_doctor() -> Doctor {
     );
     let context = webkit6::WebContext::new();
     let session = webkit6::NetworkSession::new_ephemeral();
+    // The settings every page view of the window gets, so the features
+    // reported are the browser's own.
     let view = webkit6::WebView::builder()
         .web_context(&context)
         .network_session(&session)
+        .settings(&crate::views::web_settings())
         .build();
     // WidgetExt has a `settings` too (GTK's).
     let features = features(WebViewExt::settings(&view).as_ref());

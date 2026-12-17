@@ -3,14 +3,20 @@
 //!
 //! Until Task 45c there is one tab. The chrome's calls arrive through
 //! [`crate::bridge`]; the browser tells the chrome what changed with one
-//! event, `browser_state`. When the sandbox check refuses ([`PageGate`]), no
-//! page view, page context or page session is ever made, and the chrome shows
-//! the refusal.
+//! event, `browser_state`.
+//!
+//! "No sandbox, no web pages": at start the window loads `about:blank` in a
+//! check view of the pages' own context, session and settings, and probes
+//! every web process below it as `--doctor` does ([`doctor::probe_all`]).
+//! Until that says the sandbox is on, no page loads (an address typed
+//! meanwhile waits); if it is off, the pages' context and session are let go,
+//! no page view is ever made, and the chrome shows the refusal.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::OsString;
+use std::path::Path;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::FutureExt;
 use gtk4::prelude::*;
@@ -26,9 +32,10 @@ use webkit6::prelude::*;
 use webkit6::{LoadEvent, WebView};
 
 use crate::PageGate;
-use crate::assets;
 use crate::area::PageArea;
-use crate::bridge::{self, Command, FULL_ADDRESS, NO_FIREFOX, NOT_UNDERSTOOD, REFUSED};
+use crate::assets;
+use crate::doctor;
+use crate::bridge::{self, CHECKING, Command, FULL_ADDRESS, NO_FIREFOX, NOT_UNDERSTOOD, REFUSED};
 use crate::errors::{LoadError, error_page};
 use crate::views::PageViews;
 
@@ -49,15 +56,22 @@ fn test_hook(name: &str) -> Option<OsString> {
     }
 }
 
-/// Whether pages may load. Task 45a's check of the first web process
-/// decides it when the two branches meet; until then only the test hook
-/// `PIKKO_BROWSER_TEST_SANDBOX=off` refuses.
-fn page_gate() -> PageGate {
-    if test_hook("PIKKO_BROWSER_TEST_SANDBOX").is_some_and(|v| v == "off") {
-        PageGate::Refuse
-    } else {
-        PageGate::Allow
-    }
+/// How long the start-up check waits for its web process.
+const CHECK_WAIT: Duration = Duration::from_secs(20);
+
+/// Test hooks only: `PIKKO_BROWSER_TEST_SANDBOX=off` refuses pages at once,
+/// as a failed check would, without breaking the sandbox.
+fn refused_by_test_hook() -> bool {
+    test_hook("PIKKO_BROWSER_TEST_SANDBOX").is_some_and(|v| v == "off")
+}
+
+/// Where the page gate stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    /// The start-up check is running: nothing loads yet.
+    Checking,
+    Open,
+    Refused,
 }
 
 /// One tab: its view and what the browser knows about what it shows.
@@ -80,9 +94,13 @@ pub struct Browser {
     /// The chrome's context and session (pikko-web-host's), kept alive.
     _chrome_views: ShellViews,
     /// The pages' context and lasting session; `None` when pages are refused.
-    _pages: Option<PageViews>,
+    pages: RefCell<Option<PageViews>>,
+    gate: Cell<Gate>,
+    /// What was typed in the address bar while the check ran.
+    pending: RefCell<Option<String>>,
     area: PageArea,
-    tab: Option<Tab>,
+    /// Made only once the check has said the sandbox is on.
+    tab: OnceCell<Tab>,
     shown: Cell<bool>,
     emit_pending: Cell<bool>,
 }
@@ -103,7 +121,7 @@ pub fn build() -> gtk4::Application {
         };
         let dynamic: Dynamic = Rc::new(|_| None);
         scheme::register_with_csp(views.context(), assets::ASSETS, dynamic, scheme::CSP);
-        let _ = cell.set(Browser::new(app, views, page_gate()));
+        let _ = cell.set(Browser::new(app, views));
     });
 
     app.connect_activate(move |_| {
@@ -117,7 +135,7 @@ pub fn build() -> gtk4::Application {
 }
 
 impl Browser {
-    fn new(app: &gtk4::Application, mut views: ShellViews, gate: PageGate) -> Rc<Browser> {
+    fn new(app: &gtk4::Application, mut views: ShellViews) -> Rc<Browser> {
         let window = gtk4::ApplicationWindow::builder()
             .application(app)
             .title(TITLE)
@@ -134,41 +152,101 @@ impl Browser {
         window.set_child(Some(&overlay));
         let area = PageArea::new(&overlay);
 
-        // No sandbox, no web pages: when refused, nothing of the pages'
-        // (context, session, view, web process) is ever made.
-        let (pages, tab) = match gate {
+        let refused = refused_by_test_hook();
+        let b = Rc::new(Browser {
+            window,
+            chrome,
+            _chrome_views: views,
+            pages: RefCell::new(None),
+            gate: Cell::new(if refused { Gate::Refused } else { Gate::Checking }),
+            pending: RefCell::new(None),
+            area,
+            tab: OnceCell::new(),
+            shown: Cell::new(false),
+            emit_pending: Cell::new(false),
+        });
+        b.attach_chrome();
+        b.keys();
+        b.chrome.load_uri(&format!("{prefix}index.html"));
+        if !refused {
+            b.check_sandbox();
+        }
+        b
+    }
+
+    // ----- the sandbox check -----
+
+    /// Loads `about:blank` in a check view of the pages' own context,
+    /// session and settings, then probes every web process below the browser
+    /// with `--doctor`'s check. Never the doctor's result: this process's own.
+    fn check_sandbox(self: &Rc<Self>) {
+        let pages = PageViews::new(&Profile::default_dirs());
+        let view = pages.create();
+        *self.pages.borrow_mut() = Some(pages);
+        let finished = Rc::new(Cell::new(false));
+        let f = finished.clone();
+        view.connect_load_changed(move |_, event| {
+            if event == LoadEvent::Finished {
+                f.set(true);
+            }
+        });
+        view.load_uri("about:blank");
+        let deadline = Instant::now() + CHECK_WAIT;
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(Duration::from_millis(100), move || {
+            let Some(b) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let reports = doctor::probe_all(std::process::id(), Path::new("/proc"));
+            // The chrome's web process and the check view's, both seen.
+            let both = finished.get() && reports.len() >= 2;
+            if !both && Instant::now() < deadline {
+                return glib::ControlFlow::Continue;
+            }
+            let gate = if both {
+                PageGate::from_all(&reports)
+            } else {
+                PageGate::Refuse
+            };
+            view.terminate_web_process();
+            b.checked(gate, &reports);
+            glib::ControlFlow::Break
+        });
+    }
+
+    /// The check is done: open the first tab, or let every page thing go.
+    fn checked(self: &Rc<Self>, gate: PageGate, reports: &[doctor::SandboxReport]) {
+        match gate {
             PageGate::Allow => {
-                let pages = PageViews::new(&Profile::default_dirs());
-                let view = pages.create();
-                let tab = Tab {
+                let Some(view) = self.pages.borrow().as_ref().map(PageViews::create) else {
+                    return;
+                };
+                let _ = self.tab.set(Tab {
                     id: FIRST_TAB,
                     view,
                     failed: RefCell::new(None),
                     alternate: Cell::new(false),
                     controls: Cell::new(None),
-                };
-                (Some(pages), Some(tab))
+                });
+                self.gate.set(Gate::Open);
+                if let Some(tab) = self.tab.get() {
+                    self.watch(&tab.view);
+                }
+                if let Some(input) = self.pending.borrow_mut().take() {
+                    let _ = self.run(Command::Navigate(input));
+                }
             }
-            PageGate::Refuse => (None, None),
-        };
-
-        let b = Rc::new(Browser {
-            window,
-            chrome,
-            _chrome_views: views,
-            _pages: pages,
-            area,
-            tab,
-            shown: Cell::new(false),
-            emit_pending: Cell::new(false),
-        });
-        b.attach_chrome();
-        if let Some(tab) = &b.tab {
-            b.watch(&tab.view);
+            PageGate::Refuse => {
+                glib::g_warning!(
+                    "pikko-browser",
+                    "the web sandbox is off, so no page will load: {reports:?}"
+                );
+                self.gate.set(Gate::Refused);
+                self.pending.replace(None);
+                self.pages.replace(None);
+            }
         }
-        b.keys();
-        b.chrome.load_uri(&format!("{prefix}index.html"));
-        b
+        self.changed();
     }
 
     // ----- the chrome -----
@@ -221,6 +299,12 @@ impl Browser {
                 serde_json::to_value(state).map_err(|_| NOT_UNDERSTOOD.to_owned())
             }
             Command::Navigate(input) => {
+                if self.gate.get() == Gate::Checking {
+                    // Opened as soon as the check says the sandbox is on.
+                    full_web_address(&input).ok_or_else(|| FULL_ADDRESS.to_owned())?;
+                    self.pending.replace(Some(input));
+                    return Ok(Value::Null);
+                }
                 let tab = self.page()?;
                 let address = full_web_address(&input).ok_or_else(|| FULL_ADDRESS.to_owned())?;
                 self.area.show(&tab.view);
@@ -245,7 +329,7 @@ impl Browser {
                 Ok(Value::Null)
             }
             Command::PageArea(rect) => {
-                if self.tab.is_some() {
+                if self.gate.get() != Gate::Refused {
                     self.area.set_rect(rect);
                     self.changed_later();
                 }
@@ -271,9 +355,12 @@ impl Browser {
         }
     }
 
-    /// The front tab, or the refusal when pages may not load.
+    /// The front tab, or why there is none yet.
     fn page(&self) -> Result<&Tab, String> {
-        self.tab.as_ref().ok_or_else(|| REFUSED.to_owned())
+        self.tab.get().ok_or_else(|| match self.gate.get() {
+            Gate::Refused => REFUSED.to_owned(),
+            _ => CHECKING.to_owned(),
+        })
     }
 
     /// The window's own keys, ahead of the chrome and the page: the address
@@ -322,7 +409,7 @@ impl Browser {
         let weak = Rc::downgrade(self);
         page.connect_load_changed(move |v, event| {
             let Some(b) = weak.upgrade() else { return };
-            let Some(tab) = &b.tab else { return };
+            let Some(tab) = b.tab.get() else { return };
             if event == LoadEvent::Started {
                 // A new load forgets the last error, unless it is the
                 // browser's own error page for it.
@@ -339,7 +426,7 @@ impl Browser {
         let weak = Rc::downgrade(self);
         page.connect_load_failed_with_tls_errors(move |v, uri, _certificate, _errors| {
             if let Some(b) = weak.upgrade()
-                && let Some(tab) = &b.tab
+                && let Some(tab) = b.tab.get()
             {
                 tab.failed.replace(Some(uri.to_owned()));
                 tab.alternate.set(true);
@@ -380,7 +467,7 @@ impl Browser {
             gio::Cancellable::NONE,
             move |result| {
                 if let (Ok(n), Some(b)) = (result, weak.upgrade())
-                    && let Some(tab) = &b.tab
+                    && let Some(tab) = b.tab.get()
                 {
                     tab.controls.set(Some(n.to_int32()));
                     b.changed();
@@ -395,11 +482,11 @@ impl Browser {
     // ----- the state -----
 
     fn state(&self) -> BrowserState {
-        match &self.tab {
+        match self.tab.get() {
             None => BrowserState {
                 tabs: Vec::new(),
                 front: 0,
-                refused: true,
+                refused: self.gate.get() == Gate::Refused,
             },
             Some(tab) => BrowserState {
                 tabs: vec![tab_view(tab)],
@@ -459,9 +546,9 @@ impl Browser {
             .placed()
             .map(|r| json!([r.x, r.y, r.width, r.height]));
         let line = json!({
-            "page_views": usize::from(self.tab.is_some()),
+            "page_views": usize::from(self.tab.get().is_some()),
             "page_rect": rect,
-            "controls": self.tab.as_ref().and_then(|t| t.controls.get()),
+            "controls": self.tab.get().and_then(|t| t.controls.get()),
             "state": state,
         });
         let written = std::fs::OpenOptions::new()

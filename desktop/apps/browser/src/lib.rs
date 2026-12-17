@@ -50,3 +50,15 @@ impl From<&SandboxReport> for PageGate {
     }
 }
 
+impl PageGate {
+    /// The window's rule: pages load only when there is at least one web
+    /// process below the browser and every one of them is in the sandbox
+    /// (the chrome's and the page views' alike).
+    pub fn from_all(reports: &[SandboxReport]) -> PageGate {
+        if !reports.is_empty() && reports.iter().all(SandboxReport::safe) {
+            PageGate::Allow
+        } else {
+            PageGate::Refuse
+        }
+    }
+}
