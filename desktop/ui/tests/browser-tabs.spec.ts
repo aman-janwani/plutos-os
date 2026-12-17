@@ -53,7 +53,8 @@ test("the tab strip shows the host's tabs and sends every change", async ({ page
   await expect(tabs.nth(0)).toHaveAttribute("aria-selected", "false");
 
   await tabs.nth(0).click();
-  await page.getByRole("button", { name: "Close Weather" }).click();
+  // The close mark is for the pointer; the keyboard closes with Delete or Ctrl+W.
+  await page.getByTitle("Close Weather").click();
   await page.getByRole("button", { name: "New tab" }).click();
   expect(await tabCalls(page)).toEqual([
     { op: { op: "switch", id: 1 } },

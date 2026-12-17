@@ -74,7 +74,7 @@ function AddressBar({ url }: { url: string }) {
         aria-label="Address"
         aria-autocomplete="list"
         aria-expanded={open}
-        aria-controls={SUGGESTIONS_ID}
+        aria-controls={open ? SUGGESTIONS_ID : undefined}
         aria-activedescendant={open && active >= 0 ? optionId(active) : undefined}
         aria-keyshortcuts="Control+L"
         autocomplete="off"
