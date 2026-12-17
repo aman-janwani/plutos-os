@@ -1,0 +1,21 @@
+[package]
+name = "plutos-mac"
+description = "Plutos for Mac: the bar, and the app's own agentd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "plutos_mac"
+
+[dependencies]
+pikko-ipc = { path = "../../core/pikko-ipc" }
+libc = "~0.2"
+serde_json = "~1.0"
+tokio = { version = "~1.54", features = ["rt", "macros", "net", "io-util", "sync", "time", "process"] }
+
+[dev-dependencies]
+tempfile = "~3.27"
+uuid = { version = "~1.29", features = ["v4"] }
