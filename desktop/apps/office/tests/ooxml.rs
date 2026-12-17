@@ -230,12 +230,12 @@ fn an_excel_file_opens_edits_and_saves_back_as_excel() {
         "{notice}"
     );
     // No change, same file.
-    m.save(1, &roots).unwrap();
+    m.save(1, book_of(&info), &roots).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), original);
     // Change a number: the formulas that read it follow, and the file stays an Excel file.
     let r = m.set_cell(1, book_of(&info), 0, 1, 1, "20").unwrap();
     assert!(r["cells"].as_array().unwrap().len() > 1);
-    m.save(1, &roots).unwrap();
+    m.save(1, book_of(&info), &roots).unwrap();
     let backup = home.0.join("orig.xlsx");
     std::fs::write(&backup, &original).unwrap();
     assert_eq!(
@@ -255,8 +255,9 @@ fn an_excel_file_opens_edits_and_saves_back_as_excel() {
     let after = std::fs::read(&path).unwrap();
     m.set_cell(1, book_of(&info), 0, 3, 1, "9").unwrap();
     let plutos = home.0.join("budget.pikkosheet");
-    m.choose_target(1, plutos.clone()).unwrap();
-    m.save(1, &roots).expect("saves a Plutos workbook");
+    m.choose_target(1, book_of(&info), plutos.clone()).unwrap();
+    m.save(1, book_of(&info), &roots)
+        .expect("saves a Plutos workbook");
     assert_eq!(std::fs::read(&path).unwrap(), after);
     let c = pikko_doc::load(&std::fs::read(&plutos).unwrap()).unwrap();
     pikko_doc::validate(&c).unwrap();
@@ -277,7 +278,7 @@ fn a_macro_excel_file_opens_to_read_only() {
     let info = m.open(1, &path, &roots).unwrap();
     assert_eq!(info["read_only"], true);
     m.set_cell(1, book_of(&info), 0, 0, 0, "5").unwrap();
-    let err = m.save(1, &roots).unwrap_err();
+    let err = m.save(1, book_of(&info), &roots).unwrap_err();
     assert!(err.contains("macros"), "{err}");
     assert_eq!(std::fs::read(&path).unwrap(), original);
 }

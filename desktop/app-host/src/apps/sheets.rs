@@ -147,8 +147,9 @@ impl AppBackend for SheetsApp {
             } => self
                 .module
                 .chart_add(win, sheet, kind, &title, &values, labels.as_deref()),
-            AppCall::SheetsSave => self.blocking(move |m| m.save(win, &roots)).await,
-            AppCall::SheetsSaveAs => {
+            AppCall::SheetsSave { book } => self.blocking(move |m| m.save(win, book, &roots)).await,
+            AppCall::SheetsSaveAs { book } => {
+                self.module.still_open(win, book)?;
                 let chooser = GtkChooser {
                     parent: ctx.window.parent(),
                 };
@@ -164,7 +165,7 @@ impl AppBackend for SheetsApp {
                     None => Ok(json!({ "cancelled": true })),
                     Some(token) => {
                         let path = resolve_save_path(ctx, &token, EXTENSION)?;
-                        self.module.choose_target(win, path)
+                        self.module.choose_target(win, book, path)
                     }
                 }
             }
@@ -184,9 +185,9 @@ impl AppBackend for SheetsApp {
                 }
             }
             AppCall::SheetsLook => self.blocking(move |m| m.look(win, &roots)).await,
-            AppCall::SheetsKeepMine => self.module.keep_mine(win),
+            AppCall::SheetsKeepMine { book } => self.module.keep_mine(win, book),
             AppCall::SheetsTakeTheirs => self.blocking(move |m| m.take_theirs(win, &roots)).await,
-            AppCall::SheetsAutosave => self.blocking(move |m| m.autosave(win)).await,
+            AppCall::SheetsAutosave { book } => self.blocking(move |m| m.autosave(win, book)).await,
             AppCall::SheetsRecoverFind => self.blocking(|m| Ok(m.recover_find())).await,
             AppCall::SheetsRecoverTake => self.blocking(move |m| m.recover_take(win)).await,
             AppCall::SheetsRecoverDrop => self.blocking(|m| Ok(m.recover_drop())).await,
@@ -197,10 +198,10 @@ impl AppBackend for SheetsApp {
                     .await
                     .unwrap_or_else(|_| Err(INTERRUPTED.to_owned()))
             }
-            AppCall::SheetsExport { format } => {
+            AppCall::SheetsExport { book, format } => {
                 let module = self.module.clone();
                 self.rt()?
-                    .spawn(async move { module.export(win, format, &roots).await })
+                    .spawn(async move { module.export(win, book, format, &roots).await })
                     .await
                     .unwrap_or_else(|_| Err(INTERRUPTED.to_owned()))
             }

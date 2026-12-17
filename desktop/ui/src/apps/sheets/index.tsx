@@ -395,17 +395,18 @@ function Sheets({ app }: { app: AppApi }) {
   const save = async (asNew: boolean): Promise<boolean> => {
     if (cur.current.saving) return false;
     if (!(await commit())) return false;
+    const { book } = cur.current;
     cur.current.saving = true;
     setBusy(true);
     try {
       if (asNew || !cur.current.hasFile) {
-        const r = (await appCall({ call: "sheets_save_as" })) as { cancelled?: boolean };
+        const r = (await appCall({ call: "sheets_save_as", args: { book } })) as { cancelled?: boolean };
         if (r.cancelled) return false;
         // Another file now, whose token this page was never given.
         setFileToken(null);
       }
-      const { edits, book } = cur.current;
-      const r = (await appCall({ call: "sheets_save" })) as { name: string; dirty?: boolean };
+      const { edits } = cur.current;
+      const r = (await appCall({ call: "sheets_save", args: { book } })) as { name: string; dirty?: boolean };
       // Another workbook is shown by now: the name and file are the last one's.
       if (cur.current.book !== book) return true;
       cur.current.hasFile = true;
@@ -463,13 +464,14 @@ function Sheets({ app }: { app: AppApi }) {
   };
 
   const exportAs = async (format: "xlsx" | "pdf") => {
+    const { book } = cur.current;
     // The copy is made from the saved file, so save first.
     if (cur.current.dirty || !cur.current.hasFile) {
       if (!(await save(false))) return;
     }
     setBusy(true);
     try {
-      const r = (await appCall({ call: "sheets_export", args: { format } })) as { name: string };
+      const r = (await appCall({ call: "sheets_export", args: { book, format } })) as { name: string };
       setNotice({ text: `Made ${r.name} next to your workbook.`, bad: false });
     } catch (e) {
       report("sheets_export", e);
@@ -642,10 +644,11 @@ function Sheets({ app }: { app: AppApi }) {
     if (cur.current.draft !== null) return refused(BUSY_TYPING);
     // Without its token Plutos can't keep a copy of the file to undo with.
     if (!cur.current.hasFile || fileToken.current === null) return refused(NO_FILE_EXPORT);
+    const { book } = cur.current;
     if (cur.current.dirty && !(await save(false))) return failed("The workbook couldn't be saved, so it wasn't exported.");
     setBusy(true);
     try {
-      const r = (await appCall({ call: "sheets_export", args: { format: "pdf" } })) as { name: string };
+      const r = (await appCall({ call: "sheets_export", args: { book, format: "pdf" } })) as { name: string };
       setNotice({ text: `Made ${r.name} next to your workbook.`, bad: false });
       return done();
     } catch (e) {
@@ -728,14 +731,18 @@ function Sheets({ app }: { app: AppApi }) {
       if (!c.changed || c.drafting || c.saving) return;
       c.changed = false;
       c.drafting = true;
-      appCall({ call: "sheets_autosave" })
+      const { book } = c;
+      appCall({ call: "sheets_autosave", args: { book } })
         .then(() => {
+          if (c.book !== book) return;
           setAutosaveOff(null);
           setDraftAt(clock(new Date()));
         })
         .catch((e: unknown) => {
-          c.changed = true;
           report("sheets_autosave", e);
+          // Another workbook is shown by now: nothing in it was changed.
+          if (c.book !== book) return;
+          c.changed = true;
           setAutosaveOff(words(e));
         })
         .finally(() => {
@@ -788,7 +795,7 @@ function Sheets({ app }: { app: AppApi }) {
 
   const keepMine = async () => {
     try {
-      await appCall({ call: "sheets_keep_mine" });
+      await appCall({ call: "sheets_keep_mine", args: { book: cur.current.book } });
       setOutside(null);
       setNotice({ text: "Kept your version. Saving will replace the other one.", bad: false });
     } catch (e) {

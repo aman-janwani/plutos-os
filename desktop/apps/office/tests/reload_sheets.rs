@@ -50,9 +50,9 @@ impl Home {
         );
         let book = id_of(&other.new_book(9).unwrap());
         other.set_cell(9, book, 0, 0, 0, value).unwrap();
-        other.choose_target(9, f.clone()).unwrap();
+        other.choose_target(9, book, f.clone()).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
-        other.save(9, &self.roots()).unwrap();
+        other.save(9, book, &self.roots()).unwrap();
         f
     }
 }
@@ -111,7 +111,7 @@ fn a_change_from_outside_with_unsaved_edits_asks_and_blocks_saving() {
         LockState::Open { unsaved: true, .. }
     ));
     let before = std::fs::read(&f).unwrap();
-    let e = m.save(1, &h.roots()).unwrap_err();
+    let e = m.save(1, book, &h.roots()).unwrap_err();
     assert!(e.starts_with("changed_outside"), "{e}");
     assert_eq!(std::fs::read(&f).unwrap(), before);
 }
@@ -125,8 +125,8 @@ fn keeping_mine_lets_the_save_through_and_taking_theirs_loads_the_file() {
     m.set_cell(1, book, 0, 1, 0, "mine").unwrap();
     h.book("a.pikkosheet", "theirs");
     assert_eq!(m.look(1, &h.roots()).unwrap()["state"], "ask");
-    m.keep_mine(1).unwrap();
-    m.save(1, &h.roots()).unwrap();
+    m.keep_mine(1, book).unwrap();
+    m.save(1, book, &h.roots()).unwrap();
     assert_eq!(m.look(1, &h.roots()).unwrap()["state"], "same");
 
     m.set_cell(1, book, 0, 1, 0, "mine again").unwrap();
@@ -146,7 +146,7 @@ fn our_own_save_is_not_an_outside_change() {
     let m = h.sheets(true);
     let book = id_of(&m.open(1, &f, &h.roots()).unwrap());
     m.set_cell(1, book, 0, 1, 0, "mine").unwrap();
-    m.save(1, &h.roots()).unwrap();
+    m.save(1, book, &h.roots()).unwrap();
     assert_eq!(m.look(1, &h.roots()).unwrap()["state"], "same");
 }
 
@@ -165,11 +165,11 @@ fn with_agent_mode_off_nothing_is_watched_or_recorded() {
     let h = Home::new("off");
     let f = h.book("a.pikkosheet", "1");
     let m = h.sheets(false);
-    m.open(1, &f, &h.roots()).unwrap();
+    let book = id_of(&m.open(1, &f, &h.roots()).unwrap());
     assert_eq!(h.locks().status(&f, &alive), LockState::Free);
     h.book("a.pikkosheet", "theirs");
     assert_eq!(m.look(1, &h.roots()).unwrap()["state"], "off");
-    m.save(1, &h.roots()).unwrap();
+    m.save(1, book, &h.roots()).unwrap();
 }
 
 #[test]

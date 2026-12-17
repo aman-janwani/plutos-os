@@ -531,3 +531,22 @@ test("Docs: an autosave the next document cut short isn't tried again for that o
   await page.waitForTimeout(6000);
   expect(await count(page, "docs_save_begin")).toBe(1);
 });
+
+test("Sheets: a place chosen for one workbook isn't used for the next", async ({ page }) => {
+  await mountApp(page, "office", {
+    replies: { office_recent: { files: [] }, sheets_pick_open: { token: "tok-second" }, sheets_save_as: { name: "Elsewhere.pikkosheet" } },
+    book: { name: "Marks.pikkosheet", cells: { A1: "1" } },
+  });
+  await expect.poll(async () => (await appCalls(page)).some((c) => c.call === "office_dirty")).toBe(true);
+  await page.getByRole("button", { name: "New spreadsheet" }).click();
+  await expect(sheets(page).locator('[data-cell="A1"]')).toHaveText("1");
+  await hold(page, "sheets_save_as");
+  await sheets(page).getByRole("button", { name: "Save as", exact: true }).click();
+  await held(page);
+  await sheets(page).getByRole("button", { name: "Open", exact: true }).click();
+  await expect.poll(() => count(page, "sheets_open")).toBe(1);
+  await page.waitForTimeout(300);
+  await letGo(page);
+  await expect(sheets(page).getByText("Another workbook is open in this window now, so I left it as it is.")).toBeVisible();
+  await expect(sheets(page).getByText("Saved.")).toHaveCount(0);
+});

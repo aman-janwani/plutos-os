@@ -584,20 +584,28 @@ pub enum AppCall {
         cols: u32,
     },
     /// Sheets: write the workbook to its file (`SheetsSaveAs` chooses it the
-    /// first time).
-    SheetsSave,
+    /// first time). `book`, here and in the calls below, as in `SheetsSetCell`.
+    SheetsSave {
+        book: u32,
+    },
     /// Sheets: the native Save As dialog; `{ name }` or `{ cancelled }`.
-    SheetsSaveAs,
+    SheetsSaveAs {
+        book: u32,
+    },
     /// Sheets: the native open dialog; `{ token, name }` or `{ cancelled }`.
     SheetsPickOpen,
     /// Sheets: keep the unsaved workbook in this window's draft slot.
-    SheetsAutosave,
+    SheetsAutosave {
+        book: u32,
+    },
     /// Sheets: the page's turn to check its file against the disk (on focus and every two
     /// seconds while visible). The reply's `state` is `off`, `same`, `reloaded` (with the
     /// workbook, as `SheetsOpen`), `ask` or `gone` (agent mode design 3.3).
     SheetsLook,
     /// Sheets: the person chose to keep their edits over the file's change.
-    SheetsKeepMine,
+    SheetsKeepMine {
+        book: u32,
+    },
     /// Sheets: the person chose the file as it now is over their unsaved edits (the reply is
     /// as `SheetsOpen`).
     SheetsTakeTheirs,
@@ -610,6 +618,7 @@ pub enum AppCall {
     /// Sheets: write an Excel or PDF copy beside the saved workbook (never
     /// over another file). No assistant is involved.
     SheetsExport {
+        book: u32,
         #[ts(type = "\"xlsx\" | \"pdf\"")]
         format: SheetExportFormat,
     },
@@ -2041,12 +2050,12 @@ impl AppCall {
             | AppCall::SheetsSetCell { .. }
             | AppCall::SheetsSetFormat { .. }
             | AppCall::SheetsWindow { .. }
-            | AppCall::SheetsSave
-            | AppCall::SheetsSaveAs
+            | AppCall::SheetsSave { .. }
+            | AppCall::SheetsSaveAs { .. }
             | AppCall::SheetsPickOpen
-            | AppCall::SheetsAutosave
+            | AppCall::SheetsAutosave { .. }
             | AppCall::SheetsLook
-            | AppCall::SheetsKeepMine
+            | AppCall::SheetsKeepMine { .. }
             | AppCall::SheetsTakeTheirs
             | AppCall::SheetsRecoverFind
             | AppCall::SheetsRecoverTake
