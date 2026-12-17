@@ -73,6 +73,8 @@ pub struct AtspiTree<R: AtspiRead> {
     followed_last: bool,
     /// Objects the current (or last) detailed read asked the bus about.
     asked: usize,
+    /// Why the last detailed read walked afresh.
+    fresh_reason: Option<&'static str>,
     /// The accessibility object each window is, as the compositor says.
     refs: HashMap<u32, NodeRef>,
 }
@@ -94,6 +96,7 @@ impl<R: AtspiRead> AtspiTree<R> {
             gap: true,
             followed_last: false,
             asked: 0,
+            fresh_reason: None,
             refs: HashMap::new(),
         }
     }
@@ -125,6 +128,11 @@ impl<R: AtspiRead> AtspiTree<R> {
     /// The last detailed read used what was kept (it didn't walk afresh).
     pub fn followed_last(&self) -> bool {
         self.followed_last
+    }
+
+    /// Why the last detailed read walked afresh (None: it followed).
+    pub fn fresh_reason(&self) -> Option<&'static str> {
+        self.fresh_reason
     }
 
     /// How many objects the last detailed read asked the bus about.
@@ -174,9 +182,7 @@ impl<R: AtspiRead> AtspiTree<R> {
             .any(|(id, s)| self.sizes.get(id).is_some_and(|old| old != s));
         self.sizes = sizes;
         self.asked = 0;
-        let old = self
-            .walked
-            .is_none_or(|t| t.elapsed() >= self.fresh_every);
+        let old = self.walked.is_none_or(|t| t.elapsed() >= self.fresh_every);
         let fresh = match self.reader.changes() {
             Changes::Unknown => true,
             Changes::Since(dirty) => {
@@ -186,7 +192,20 @@ impl<R: AtspiRead> AtspiTree<R> {
                 false
             }
         };
-        if fresh || resized || old || std::mem::take(&mut self.gap) || self.kept.len() > KEPT_MAX {
+        // Every reason is taken, so a gap isn't left for the next read.
+        let gap = std::mem::take(&mut self.gap);
+        let full = self.kept.len() > KEPT_MAX;
+        self.fresh_reason = [
+            (fresh, "the reader may have missed a signal"),
+            (resized, "a window changed size"),
+            (old, "the last fresh walk is old"),
+            (gap, "the accessibility switch was off"),
+            (full, "too much is kept"),
+        ]
+        .iter()
+        .find(|(why, _)| *why)
+        .map(|(_, words)| *words);
+        if self.fresh_reason.is_some() {
             self.kept.clear();
             self.walked = Some(Instant::now());
             self.followed_last = false;

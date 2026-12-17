@@ -192,25 +192,32 @@ fn refused(w: &str) -> PapInvokeOutcome {
     PapInvokeOutcome::Refused(w.into())
 }
 
+/// A planned action's answer when nothing is to be done.
+type Answer = Box<PapInvokeOutcome>;
+
+fn no(w: &str) -> Answer {
+    Box::new(refused(w))
+}
+
 /// `params` of standard verb `verb`: none, or for `set_value` one `value`,
 /// text or a number (sent as text).
-fn text_param(verb: &str, params: &Value) -> Result<Option<String>, PapInvokeOutcome> {
+fn text_param(verb: &str, params: &Value) -> Result<Option<String>, Answer> {
     let map = match params {
         Value::Null => return Ok(None),
         Value::Object(m) => m,
-        _ => return Err(refused(BAD_PARAMS)),
+        _ => return Err(no(BAD_PARAMS)),
     };
     if verb != "set_value" {
         return if map.is_empty() {
             Ok(None)
         } else {
-            Err(refused(BAD_PARAMS))
+            Err(no(BAD_PARAMS))
         };
     }
     match (map.len(), map.get("value")) {
         (1, Some(Value::String(t))) => Ok(Some(t.clone())),
         (1, Some(Value::Number(n))) => Ok(Some(n.to_string())),
-        _ => Err(refused(BAD_PARAMS)),
+        _ => Err(no(BAD_PARAMS)),
     }
 }
 
@@ -221,24 +228,28 @@ pub fn plan(
     id: u64,
     was: &Node,
     inv: &PapInvoke,
-) -> Result<BridgePlan, PapInvokeOutcome> {
+) -> Result<BridgePlan, Answer> {
     let verb = inv.action.as_str();
     // The bridge's nodes have no app verbs.
     let Some(index) = standard_verb(verb) else {
-        return Err(refused(CANT_DO_THAT));
+        return Err(no(CANT_DO_THAT));
     };
+    // A password field is the student's, whatever it offers.
+    if index == VERB_SET_VALUE && was.is_secure() {
+        return Err(Box::new(PapInvokeOutcome::HandOver(PASSWORD.into())));
+    }
     if !was.actions.contains(&index) {
-        return Err(refused(CANT_DO_THAT));
+        return Err(no(CANT_DO_THAT));
     }
     let path = path_to(seen, id);
     if window_app(&path) == Some(SETTINGS_APP) {
-        return Err(refused(SETTINGS_WORDS));
+        return Err(no(SETTINGS_WORDS));
     }
     if path
         .iter()
         .any(|n| n.states.contains(pap_tree::States::SEE_ONLY))
     {
-        return Err(refused(SEE_ONLY_WORDS));
+        return Err(no(SEE_ONLY_WORDS));
     }
     let text = text_param(verb, &inv.params)?;
     let call = match (index, text) {
@@ -247,12 +258,9 @@ pub fn plan(
         (VERB_EXPAND, None) => Call::Expand,
         (VERB_COLLAPSE, None) => Call::Collapse,
         (VERB_SET_VALUE, Some(t)) => Call::SetText(t),
-        (VERB_SET_VALUE, None) => return Err(refused(BAD_PARAMS)),
-        _ => return Err(refused(CANT_DO_THAT)),
+        (VERB_SET_VALUE, None) => return Err(no(BAD_PARAMS)),
+        _ => return Err(no(CANT_DO_THAT)),
     };
-    if matches!(call, Call::SetText(_)) && was.is_secure() {
-        return Err(PapInvokeOutcome::HandOver(PASSWORD.into()));
-    }
     let window = path.get(1).and_then(|w| desktop.window_of_node(w.id));
     let job = desktop
         .atspi_object(id)

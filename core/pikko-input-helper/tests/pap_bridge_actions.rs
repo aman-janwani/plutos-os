@@ -92,11 +92,21 @@ fn mail_json() -> String {
     let mut send = node("button", "Send", BUTTON, 90);
     send["actions"] = json!(["click"]);
     send["accessible_id"] = json!("send-btn");
-    let mut volume = node("slider", "Volume", &["focusable", "sensitive", "showing"], 130);
+    let mut volume = node(
+        "slider",
+        "Volume",
+        &["focusable", "sensitive", "showing"],
+        130,
+    );
     volume["value"] = json!(30.0);
     let mut password = node("password text", "Password", FIELD, 170);
     password["value"] = json!("hunter2");
-    let mut more = node("button", "More", &["expandable", "sensitive", "showing"], 210);
+    let mut more = node(
+        "button",
+        "More",
+        &["expandable", "sensitive", "showing"],
+        210,
+    );
     more["actions"] = json!(["expand or contract"]);
     json!({"apps": [{"name": "mail", "pid": 46, "root": {
         "role": "application", "name": "mail", "states": [], "extents": null,
@@ -364,7 +374,10 @@ async fn bridge_set_value_uses_editable_text() {
     let env = Env::with_bus(&w);
     let seen = w.read();
     let to = named(&seen, "To");
-    assert!(to.actions.contains(&3), "a field that takes text: set_value");
+    assert!(
+        to.actions.contains(&3),
+        "a field that takes text: set_value"
+    );
     assert!(to.actions.contains(&2), "and focus");
 
     let value = json!({"value": "teacher@example.org"});
@@ -372,11 +385,7 @@ async fn bridge_set_value_uses_editable_text() {
     assert_eq!(out, done());
     assert_eq!(
         w.acted(),
-        vec![(
-            "SetTextContents",
-            at(TO),
-            "teacher@example.org".to_string()
-        )]
+        vec![("SetTextContents", at(TO), "teacher@example.org".to_string())]
     );
     assert!(
         w.bus().reader_mut().inserted.is_empty(),
@@ -387,9 +396,17 @@ async fn bridge_set_value_uses_editable_text() {
     // A slider takes a number.
     let volume = named(&seen, "Volume");
     assert!(volume.actions.contains(&3));
-    let out = run(&w, &env, inv(&seen, volume, "set_value", json!({"value": 55}), Risk::Read)).await;
+    let out = run(
+        &w,
+        &env,
+        inv(&seen, volume, "set_value", json!({"value": 55}), Risk::Read),
+    )
+    .await;
     assert_eq!(out, done());
-    assert_eq!(w.acted()[1], ("SetCurrentValue", at(VOLUME), "55".to_string()));
+    assert_eq!(
+        w.acted()[1],
+        ("SetCurrentValue", at(VOLUME), "55".to_string())
+    );
     // Focus on a field without a focus action: GrabFocus.
     let out = run(&w, &env, inv(&seen, to, "focus", json!({}), Risk::Read)).await;
     assert_eq!(out, done());
@@ -428,8 +445,16 @@ async fn bridge_node_without_action_falls_back_as_today() {
     let to = named(&seen, "To");
     w.answer(TO, FixtureAnswer::No);
     let env = Env::with_bus(&w);
-    let out = run(&w, &env, inv(&seen, to, "set_value", json!({"value": "x"}), Risk::Read)).await;
-    assert_eq!(out, PapInvokeOutcome::Refused("The app couldn't do it.".into()));
+    let out = run(
+        &w,
+        &env,
+        inv(&seen, to, "set_value", json!({"value": "x"}), Risk::Read),
+    )
+    .await;
+    assert_eq!(
+        out,
+        PapInvokeOutcome::Refused("The app couldn't do it.".into())
+    );
     env.pointer_never_moved();
 }
 
@@ -494,19 +519,28 @@ async fn bridge_action_renamed_since_judged_is_refused() {
 
     // Its action is another one now.
     w.edit(SAVE, true, |raw| raw.actions = vec!["send message".into()]);
-    assert_eq!(run(&w, &env, press()).await, PapInvokeOutcome::Refused(CHANGED.into()));
+    assert_eq!(
+        run(&w, &env, press()).await,
+        PapInvokeOutcome::Refused(CHANGED.into())
+    );
     // Its name.
     w.edit(SAVE, true, |raw| {
         raw.actions = vec!["click".into()];
         raw.name = "Send now".into();
     });
-    assert_eq!(run(&w, &env, press()).await, PapInvokeOutcome::Refused(CHANGED.into()));
+    assert_eq!(
+        run(&w, &env, press()).await,
+        PapInvokeOutcome::Refused(CHANGED.into())
+    );
     // Its role.
     w.edit(SAVE, true, |raw| {
         raw.name = "Save draft".into();
         raw.role = "link".into();
     });
-    assert_eq!(run(&w, &env, press()).await, PapInvokeOutcome::Refused(CHANGED.into()));
+    assert_eq!(
+        run(&w, &env, press()).await,
+        PapInvokeOutcome::Refused(CHANGED.into())
+    );
     // An expander that is expanded now has no "expand" left.
     let more = named(&seen, "More");
     w.edit("/0/0/0/5", true, |raw| raw.states.push("expanded".into()));
@@ -591,7 +625,11 @@ fn second_read_follows_signals_and_walks_nothing() {
     assert!(!w.bus().followed_last());
 
     let second = w.read();
-    assert_eq!(w.raw_calls(), Vec::<NodeRef>::new(), "nothing asked of the bus");
+    assert_eq!(
+        w.raw_calls(),
+        Vec::<NodeRef>::new(),
+        "nothing asked of the bus"
+    );
     assert!(w.bus().followed_last());
     let names = |m: &Mirror| m.iter().map(|n| n.name.clone()).collect::<Vec<_>>();
     assert_eq!(names(&first), names(&second));
@@ -701,7 +739,8 @@ fn gtk_window_is_matched_by_its_own_tree_not_its_title() {
     let mut titled = windows.clone();
     titled[1].title = "Inbox".into();
     let w = World::new(&json, titled);
-    w.bus().set_window_refs(HashMap::from([(1, at("/0/0")), (2, at("/0/1"))]));
+    w.bus()
+        .set_window_refs(HashMap::from([(1, at("/0/0")), (2, at("/0/1"))]));
     let m = w.read();
     let under = |name: &str| {
         let id = named(&m, name).id;
@@ -776,7 +815,10 @@ async fn password_shown_as_text_stays_secure() {
     w.edit(PASSWORD_FIELD, true, |raw| raw.role = "text".into());
     let m = w.read();
     assert_secure(&m, "Password");
-    assert!(!text_read_of(&w, PASSWORD_FIELD), "its text is never asked for");
+    assert!(
+        !text_read_of(&w, PASSWORD_FIELD),
+        "its text is never asked for"
+    );
 
     // The same with a reader that walks afresh.
     w.bus().reader_mut().miss_signals();
@@ -787,7 +829,12 @@ async fn password_shown_as_text_stays_secure() {
     // And nothing is written into it, judged or not.
     let env = Env::with_bus(&w);
     let field = named(&m, "Password");
-    let out = run(&w, &env, inv(&m, field, "set_value", json!({"value": "x"}), Risk::Read)).await;
+    let out = run(
+        &w,
+        &env,
+        inv(&m, field, "set_value", json!({"value": "x"}), Risk::Read),
+    )
+    .await;
     assert_eq!(out, PapInvokeOutcome::HandOver(PASSWORD.into()));
     let job = BridgeJob {
         node: at(PASSWORD_FIELD),

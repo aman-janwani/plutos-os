@@ -606,14 +606,18 @@ impl AtspiRead for FixtureAtspi {
     }
 
     fn set_text(&mut self, n: &NodeRef, text: &str, _wait: Duration) -> Result<bool, CallMiss> {
-        if !self.nodes.get(n).is_some_and(|f| f.raw.editable_text) {
+        if self.nodes.get(n).is_none_or(|f| !f.raw.editable_text) {
             return Err(CallMiss::Error);
         }
         self.act("SetTextContents", n, text.to_string())
     }
 
     fn set_number(&mut self, n: &NodeRef, v: f64, _wait: Duration) -> Result<bool, CallMiss> {
-        if !self.nodes.get(n).is_some_and(|f| f.raw.current_value.is_some()) {
+        if self
+            .nodes
+            .get(n)
+            .is_none_or(|f| f.raw.current_value.is_none())
+        {
             return Err(CallMiss::Error);
         }
         self.act("SetCurrentValue", n, v.to_string())

@@ -33,9 +33,7 @@ use std::time::{Duration, Instant};
 use pikko_agent::computer::{HelperError, Rect};
 use zbus::{Connection, Message, OwnedObjectPath, OwnedVariant, Variant};
 
-use super::{
-    AtspiApp, AtspiRead, CallMiss, Changes, NodeRef, Raw, SecureMemory, may_read_text,
-};
+use super::{AtspiApp, AtspiRead, CallMiss, Changes, NodeRef, Raw, SecureMemory, may_read_text};
 
 pub const CALL_TIMEOUT: Duration = Duration::from_millis(300);
 pub const READ_BUDGET: Duration = Duration::from_secs(3);
@@ -360,7 +358,15 @@ async fn act_call(
     body: &impl serde_like::Body,
     wait: Duration,
 ) -> Result<bool, CallMiss> {
-    let m = call_within(conn, (n.bus.as_str(), n.path.as_str()), iface, member, body, wait).await?;
+    let m = call_within(
+        conn,
+        (n.bus.as_str(), n.path.as_str()),
+        iface,
+        member,
+        body,
+        wait,
+    )
+    .await?;
     if member == "Set" {
         return Ok(true);
     }
@@ -734,11 +740,18 @@ async fn read_now(
         .await
         .ok()
         .filter(|s| !s.is_empty());
-    let interfaces: Vec<String> = call(conn, &n.bus, &n.path, IFACE_ACCESSIBLE, "GetInterfaces", &())
-        .await?
-        .body()
-        .deserialize()
-        .unwrap_or_default();
+    let interfaces: Vec<String> = call(
+        conn,
+        &n.bus,
+        &n.path,
+        IFACE_ACCESSIBLE,
+        "GetInterfaces",
+        &(),
+    )
+    .await?
+    .body()
+    .deserialize()
+    .unwrap_or_default();
     let has = |i: &str| interfaces.iter().any(|x| x == i);
     raw.editable_text = has(IFACE_EDITABLE);
     if has(IFACE_ACTION) {
@@ -789,16 +802,22 @@ async fn follow(
         return;
     };
     let Ok(stream) =
-        zbus::MessageStream::for_match_rule(rule, &conn, std::num::NonZeroUsize::new(65_536))
-            .await
+        zbus::MessageStream::for_match_rule(rule, &conn, std::num::NonZeroUsize::new(65_536)).await
     else {
         return;
     };
     // Toolkits that ask the registry who listens emit only what someone
     // registered for. GTK 4 emits all the same.
     for event in FOLLOWED_EVENTS {
-        let _ = call(&conn, REGISTRY_BUS, REGISTRY_PATH, IFACE_REGISTRY, "RegisterEvent", &(event,))
-            .await;
+        let _ = call(
+            &conn,
+            REGISTRY_BUS,
+            REGISTRY_PATH,
+            IFACE_REGISTRY,
+            "RegisterEvent",
+            &(event,),
+        )
+        .await;
     }
     {
         let mut s = lock(&seen);
@@ -823,9 +842,11 @@ async fn follow(
         };
         // The caret and selection move as people type; they change nothing
         // the bridge reads.
-        let member = h.member().map(|m| m.as_str().to_string()).unwrap_or_default();
-        if kind == "Object"
-            && matches!(member.as_str(), "TextCaretMoved" | "TextSelectionChanged")
+        let member = h
+            .member()
+            .map(|m| m.as_str().to_string())
+            .unwrap_or_default();
+        if kind == "Object" && matches!(member.as_str(), "TextCaretMoved" | "TextSelectionChanged")
         {
             continue;
         }
@@ -867,7 +888,8 @@ impl AtspiRead for ZbusAtspi {
             return None;
         }
         let conn = self.conn.clone();
-        self.rt.block_on(read_raw(&conn, n, self.detail, &mut self.secure))
+        self.rt
+            .block_on(read_raw(&conn, n, self.detail, &mut self.secure))
     }
 
     fn app_roots(&mut self) -> Option<Vec<AtspiApp>> {
@@ -958,11 +980,15 @@ impl AtspiRead for ZbusAtspi {
                 ..Followed::default()
             }));
             let (ready, started) = tokio::sync::oneshot::channel();
-            let task = self.rt.spawn(follow(self.conn.clone(), seen.clone(), ready));
+            let task = self
+                .rt
+                .spawn(follow(self.conn.clone(), seen.clone(), ready));
             // Subscribed before the walk, so nothing it reads can change
             // unseen; a follower slower than this is caught by the next
             // read's fresh walk (it says it missed).
-            let _ = self.rt.block_on(tokio::time::timeout(CALL_TIMEOUT, started));
+            let _ = self
+                .rt
+                .block_on(tokio::time::timeout(CALL_TIMEOUT, started));
             self.follower = Some(Follower { seen, task });
         }
     }
@@ -974,8 +1000,14 @@ impl AtspiRead for ZbusAtspi {
 
     fn do_action(&mut self, n: &NodeRef, index: i32, wait: Duration) -> Result<bool, CallMiss> {
         let conn = self.conn.clone();
-        self.rt
-            .block_on(act_call(&conn, n, IFACE_ACTION, "DoAction", &(index,), wait))
+        self.rt.block_on(act_call(
+            &conn,
+            n,
+            IFACE_ACTION,
+            "DoAction",
+            &(index,),
+            wait,
+        ))
     }
 
     fn set_text(&mut self, n: &NodeRef, text: &str, wait: Duration) -> Result<bool, CallMiss> {

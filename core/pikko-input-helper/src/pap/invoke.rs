@@ -335,7 +335,7 @@ fn plan_now(desktop: &Desktop, sources: &Sources, inv: &PapInvoke) -> Plan {
                 press: b.press.then_some(Press { id, name: b.name }),
                 job: b.job,
             },
-            Err(o) => Plan::Answer(o),
+            Err(o) => Plan::Answer(*o),
         },
         NodeOrigin::Native(src, own) => {
             let Some(s) = sources.by_ref(&src) else {

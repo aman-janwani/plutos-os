@@ -276,10 +276,9 @@ impl PikkoHelper {
                 eprintln!(
                     "pap follow: {} object(s) asked of the bus, {}",
                     tree.asked_last(),
-                    if tree.followed_last() {
-                        "following change signals"
-                    } else {
-                        "walked afresh"
+                    match tree.fresh_reason() {
+                        None => "following change signals".to_string(),
+                        Some(why) => format!("walked afresh ({why})"),
                     }
                 );
             }
