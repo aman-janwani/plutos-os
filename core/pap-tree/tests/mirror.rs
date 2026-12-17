@@ -1061,3 +1061,117 @@ fn a_dropped_batch_leaves_the_string_table_as_before() {
     m.apply(&frame(6, 5, Body::Diff(d))).unwrap();
     assert_eq!(m.root().unwrap().name, "next");
 }
+
+// ---- what a frame costs, and what a mirror holds ------------------------------
+
+/// A root with `n` buttons under a pane each, 2 nodes a row.
+fn rows(n: u64) -> Mirror {
+    let mut nodes = vec![with_children(
+        node(1, Role::Window, "Rows"),
+        &(0..n).map(|i| 2 + 2 * i).collect::<Vec<_>>(),
+    )];
+    for i in 0..n {
+        let id = 2 + 2 * i;
+        nodes.push(with_children(node(id, Role::Pane, "row"), &[id + 1]));
+        nodes.push(node(id + 1, Role::Button, "Open"));
+    }
+    Mirror::from_tree(1, 1, nodes, None)
+}
+
+#[test]
+fn a_focus_only_diff_costs_the_same_on_a_big_tree() {
+    let mut m = rows(10_000);
+    let mut run = |d: &dyn Fn(u64) -> pb::Diff| {
+        let began = std::time::Instant::now();
+        for i in 0..20 {
+            let seq = m.seq();
+            m.apply(&frame(seq + 1, seq, Body::Diff(d(i)))).unwrap();
+        }
+        began.elapsed()
+    };
+    let focus = run(&|i| pb::Diff {
+        focus: Some(2 + i),
+        ..Default::default()
+    });
+    // The same number of changes that do need the whole tree checked.
+    let structural = run(&|i| pb::Diff {
+        removed: vec![3 + 2 * i],
+        ..Default::default()
+    });
+    // Thousands of times, really; a busy machine can't hide that.
+    assert!(focus * 10 < structural, "{focus:?} against {structural:?}");
+}
+
+#[test]
+fn a_focus_only_diff_keeps_the_rules_for_focus() {
+    let mut m = form(1, States::ENABLED);
+    let mut focus = |seq, f| {
+        let d = pb::Diff {
+            focus: Some(f),
+            ..Default::default()
+        };
+        m.apply(&frame(seq, seq - 1, Body::Diff(d))).unwrap();
+        m.focus()
+    };
+    assert_eq!(focus(2, 3), Some(3));
+    assert_eq!(focus(3, 99), None, "no such node");
+    assert_eq!(focus(4, 2), Some(2));
+    assert_eq!(focus(5, 0), None, "cleared");
+}
+
+#[test]
+fn memory_counts_the_tree_the_strings_and_what_is_held() {
+    let p = rows(5000);
+    let mut strings = StringTable::default();
+    let parts = encode_parts(1, &p.to_snapshot(&mut strings));
+    let parts: Vec<Frame> = parts
+        .iter()
+        .map(|f| decode_frame(f, MAX_PART_BYTES).unwrap())
+        .collect();
+    let mut m = Mirror::new();
+    let empty = m.memory();
+    for f in &parts {
+        m.apply(f).unwrap();
+    }
+    let whole = m.memory();
+    assert!(whole - empty > 10_000 * 320, "{whole}");
+    // The next snapshot's parts are held beside the tree.
+    let again = encode_parts(100, &p.to_snapshot(&mut strings));
+    for f in &again[..again.len() - 1] {
+        m.apply(&decode_frame(f, MAX_PART_BYTES).unwrap()).unwrap();
+    }
+    assert!(m.memory() > whole + whole / 2, "{}", m.memory());
+    let last = decode_frame(&again[again.len() - 1], MAX_PART_BYTES).unwrap();
+    m.apply(&last).unwrap();
+    assert!(m.memory() < whole + whole / 10, "{}", m.memory());
+    // A split change's frames too.
+    let d = pb::Diff {
+        removed: (0..1000).map(|i| 3 + 2 * i).collect(),
+        more: true,
+        ..Default::default()
+    };
+    let (before, seq) = (m.memory(), m.seq());
+    m.apply(&frame(seq + 1, seq, Body::Diff(d))).unwrap();
+    assert!(m.memory() >= before + 8000);
+}
+
+#[test]
+fn forgetting_the_tree_keeps_a_snapshot_under_way() {
+    let p = rows(5000);
+    let mut strings = StringTable::default();
+    let mut m = form(50, States::ENABLED);
+    let parts = encode_parts(100, &p.to_snapshot(&mut strings));
+    assert!(parts.len() > 2);
+    let (last, first) = parts.split_last().unwrap();
+    for f in first {
+        m.apply(&decode_frame(f, MAX_PART_BYTES).unwrap()).unwrap();
+    }
+    m.forget_tree();
+    assert!(m.is_empty() && m.focus().is_none() && m.actions().is_empty());
+    let seq = m.seq();
+    let d = frame(seq + 1, seq, Body::Diff(pb::Diff::default()));
+    assert!(m.clone().apply(&d).is_err(), "only a snapshot applies");
+    let last = decode_frame(last, MAX_PART_BYTES).unwrap();
+    assert!(m.apply(&last).unwrap().complete);
+    assert_eq!(m.len(), p.len());
+}

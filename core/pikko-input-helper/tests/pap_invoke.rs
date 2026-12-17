@@ -803,24 +803,41 @@ async fn what_the_compositor_refuses_is_never_done_another_way() {
     env.no_input();
 }
 
-/// A scene that goes while its app is being asked.
-#[tokio::test]
-async fn a_scene_removed_during_an_invoke_is_never_replaced_by_input() {
-    let mut w = ring_world();
-    let env = Env::default();
-    let ids = RequestIds::new();
-    let new_note = keyed(&w.seen, "notes.new");
-    let i = judged(inv(&w.seen, Some(new_note), "press"), Risk::Change);
-    let (out, ()) = tokio::join!(invoke(&w.desktop, &w.native, &ids, &env, i), async {
-        w.rx.recv().await.expect("an invoke");
-        w.native.lock().unwrap().remove(RING_PID, 1);
-    });
-    let out = out.unwrap();
-    assert!(
-        !matches!(out, PapInvokeOutcome::FellBack(_)),
-        "it may have run: {out:?}"
-    );
-    env.no_input();
+/// A scene that goes, or whose app may not be seen any more, while the app
+/// is being asked: the asker doesn't wait on, it is asked once, and no change
+/// is done another way.
+#[tokio::test(start_paused = true)]
+async fn losing_a_ring_during_an_invoke_ends_it_at_once_and_unrepeated() {
+    for lost in ["removed", "rights"] {
+        let mut w = ring_world();
+        let env = Env::default();
+        let ids = RequestIds::new();
+        let new_note = keyed(&w.seen, "notes.new");
+        let i = judged(inv(&w.seen, Some(new_note), "press"), Risk::Change);
+        let began = tokio::time::Instant::now();
+        let (out, ()) = tokio::join!(invoke(&w.desktop, &w.native, &ids, &env, i), async {
+            w.rx.recv().await.expect("an invoke");
+            let mut all = w.native.lock().unwrap();
+            if lost == "removed" {
+                all.remove(RING_PID, 1);
+            } else {
+                all.get_mut(RING_PID, 1).unwrap().stop_reading();
+            }
+        });
+        assert_eq!(
+            out.unwrap(),
+            PapInvokeOutcome::Failed(TIMED_OUT.into()),
+            "{lost}: it may have happened"
+        );
+        assert!(began.elapsed() < std::time::Duration::from_millis(2000));
+        assert!(sent(&mut w.rx).is_empty(), "{lost}: asked once");
+        env.no_input();
+        // What was seen before names nothing now.
+        let again = judged(inv(&w.seen, Some(new_note), "press"), Risk::Change);
+        let out = run(&w, &env, &ids, again).await;
+        assert_eq!(out, PapInvokeOutcome::Gone, "{lost}");
+        env.no_input();
+    }
 }
 
 #[tokio::test]

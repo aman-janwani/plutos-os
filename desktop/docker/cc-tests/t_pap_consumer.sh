@@ -17,7 +17,10 @@
 #   a_press_goes_through_the_ring (and is answered from it)
 #   a_press_without_act_is_refused_at_once
 #   see_text_off_sends_no_value
+#   a_never_show_app_is_not_even_asked
+#   losing_sight_ends_a_pending_invoke
 #   a_refusal_comes_before_its_sync
+#   a_window_that_goes_ends_a_pending_invoke
 # shellcheck disable=SC2016
 # shellcheck source-path=SCRIPTDIR
 set -euo pipefail
@@ -212,6 +215,43 @@ rig_assert_eq "$(node blind 1 "Twin A" body value)" null "but not what is in it"
 grep -q "the text of" "$TMP/blind.out" && fail "a value left the helper"
 echo "ok: see_text_off_sends_no_value"
 
+# ---- a_never_show_app_is_not_even_asked
+# The list names the app's real identity; its windows call themselves XDG.
+grant 31
+mkdir -p "$HOME/.config/pikko"
+echo "bundle_ids = [\"$ID\"]" >"$HOME/.config/pikko/never-show.toml"
+OBSERVED="$(count "$B" 'select(.observed)')"
+session never pap-tree || fail "the read failed"
+rig_assert_eq "$(trees never | jq -c '[.windows[] | [.hidden, (.nodes | length)]]')" '[[true,0],[true,0]]' "both windows are hidden whole"
+rig_assert_eq "$(count "$B" 'select(.observed)')" "$OBSERVED" "and the app never heard that anybody looks"
+rm "$HOME/.config/pikko/never-show.toml"
+echo "ok: a_never_show_app_is_not_even_asked"
+
+# ---- losing_sight_ends_a_pending_invoke
+# The apps take the press and say nothing. Whatever took the ring away, the
+# asker doesn't wait its 8 s out, and the app isn't asked again.
+cmd 8 "$A" mute 'select(.done == "mute")'
+cmd 9 "$B" mute 'select(.done == "mute")'
+pending_press() { # NAME: a press in the background, until the app has it
+  BEFORE="$(pressed)"
+  START="$(date +%s%N)"
+  session_bg "$1" "{\"PapInvoke\":{\"app_id\":\"$XDG\",\"verb\":\"press\",\"key\":\"notes.new\",\"timeout_ms\":8000}}"
+  rig_wait '[ "$(pressed)" -gt "$BEFORE" ]' 15 || fail "the app never got the press"
+}
+ended() { # NAME: how that press ended
+  wait "$SESSION_PID" || true
+  local took=$((($(date +%s%N) - START) / 1000000)) how
+  how="$(jq -r 'select(.kind == "pap_invoked") | .value | if type == "object" then keys[0] else . end' "$TMP/$1.out")"
+  echo "$1: $how after $took ms"
+  [ "$took" -lt 7000 ] || fail "it waited for an app that couldn't answer"
+  case "$how" in gone | failed | refused) ;; *) fail "it says '$how'" ;; esac
+  rig_assert_eq "$(pressed)" "$((BEFORE + 1))" "the app was asked once"
+}
+pending_press blinded
+grant 0
+ended blinded
+echo "ok: losing_sight_ends_a_pending_invoke"
+
 # ---- a_refusal_comes_before_its_sync
 # What the helper's pairing rests on: 70 invokes at once, each followed by a
 # sync, with 64 let through. Each refusal must come after the sync of the
@@ -221,7 +261,8 @@ grant 31
 mkfifo "$TMP/cons.in"
 exec 7<>"$TMP/cons.in"
 "$BIN/pap-conformance" pap-consumer <"$TMP/cons.in" >"$TMP/cons.out" 2>"$TMP/cons.err" &
-RIG_PIDS+=("$!")
+CONSUMER="$!"
+RIG_PIDS+=("$CONSUMER")
 rig_wait '[ "$(count "$TMP/cons.out" "select(.scene_added)")" -ge 2 ]' 15 || fail "the consumer got no scenes"
 kill "$(pgrep -f "pap-tree-provider $XDG Twin B" | head -n 1)" 2>/dev/null || true
 rig_wait '[ "$(count "$TMP/cons.out" "select(.scene_removed)")" -ge 1 ]' 15 || fail "Twin B did not close"
@@ -240,5 +281,12 @@ refused = {int(n) for n in sys.argv[1].split(",")}
 print("\n".join(str(i) for i in range(70) if i not in refused))' "$REFUSED")"
 rig_assert_eq "$GOT" "$EXPECTED" "the app got exactly the invokes not refused (refused: $REFUSED)"
 echo "ok: a_refusal_comes_before_its_sync ($REFUSED refused)"
+
+# ---- a_window_that_goes_ends_a_pending_invoke
+kill "$CONSUMER"
+pending_press closed
+kill "$(pgrep -f "pap-tree-provider $XDG Twin A" | head -n 1)"
+ended closed
+echo "ok: a_window_that_goes_ends_a_pending_invoke"
 
 echo "pap consumer OK"

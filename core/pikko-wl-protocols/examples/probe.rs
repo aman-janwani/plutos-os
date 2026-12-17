@@ -59,7 +59,8 @@
 //!                            many bytes of diffs as fast as they go;
 //!                            {"flooded":{"bytes":N,"dropped":D,
 //!                            "snapshots":S}}), `names` ({"names":[...]}, its
-//!                            tree now, in order). A press (action 1) renames
+//!                            tree now, in order), `mute` (presses are
+//!                            printed, not done or answered). A press (action 1) renames
 //!                            the status `pressed N` and is answered done;
 //!                            prints {"pressed":{"node":ID,"request":ID}}
 //!   probe pap-flood N [hold]  makes N toplevel surfaces, each with a scene
@@ -1847,6 +1848,7 @@ mod linux {
 
             let mut t = TreeApp::new(ring, says);
             let mut presses = 0;
+            let mut mute = false;
             let rx = commands();
             let commit = |t: &TreeApp| scene.commit((t.seq >> 32) as u32, t.seq as u32);
             loop {
@@ -1868,6 +1870,9 @@ mod linux {
                         inv.node.unwrap_or(0),
                         inv.request_id
                     ));
+                    if mute {
+                        continue;
+                    }
                     presses += 1;
                     t.status(&format!("pressed {presses}"));
                     t.frame(&Body::InvokeResult(pb::InvokeResult {
@@ -1890,6 +1895,7 @@ mod linux {
                             commit(&t);
                         }
                         "show" => show = true,
+                        "mute" => mute = true,
                         "flood" => {
                             let want: usize = rest.parse().map_err(|_| "flood BYTES")?;
                             (t.bytes, t.dropped, t.snapshots) = (0, 0, 0);
