@@ -1155,9 +1155,10 @@ fn run(words: &str) -> Node {
     n
 }
 
-/// A node that says the secret in every way AccessKit has but its label,
-/// and a password field's author id: that is its key, which is sent
-/// (a_password_field_keeps_its_key_and_nothing_else_of_a_secret_does).
+/// A node that says the secret in every way AccessKit has but its label and
+/// its author id. A node that was a password field keeps its author id as
+/// its key (a_password_field_keeps_its_key_and_nothing_else_of_a_secret_does),
+/// so here the run inside the field says it there.
 fn telling(role: Role, children: &[u64]) -> Node {
     let mut n = parent(role, children);
     n.set_value(SECRET);
@@ -1166,9 +1167,14 @@ fn telling(role: Role, children: &[u64]) -> Node {
     n.set_tooltip(SECRET);
     n.set_role_description(SECRET);
     n.set_class_name(SECRET);
-    if role != Role::PasswordInput {
-        n.set_author_id(SECRET);
-    }
+    n
+}
+
+/// The text run inside a field, saying the secret as its value and its
+/// author id.
+fn secret_run() -> Node {
+    let mut n = run(SECRET);
+    n.set_author_id(SECRET);
     n
 }
 
@@ -1184,7 +1190,7 @@ fn login(field: Node, more: &[u64]) -> Vec<(u64, Node)> {
         (0, parent(Role::Window, &[1, 4, 5])),
         (1, form),
         (2, field),
-        (3, run(SECRET)),
+        (3, secret_run()),
         (4, nosy),
         (5, parent(Role::Group, more)),
     ]
@@ -1219,8 +1225,8 @@ fn a_password_field_keeps_its_key_and_nothing_else_of_a_secret_does() {
     assert_eq!(n.key.as_deref(), Some("login.password"));
     r.keeps_the_secret("a password field with a key");
     assert!(!r.leaked("login.password.text"), "what is inside has none");
-    // Shown, it is no password field any more: a secret all the same, it
-    // keeps nothing but its label.
+    // Shown, it is a secret all the same, with its label and its key: the
+    // reader's name for it doesn't change with the show toggle.
     let mut shown = parent(Role::TextInput, &[3]);
     shown.set_label("Password");
     shown.set_author_id("login.password");
@@ -1228,8 +1234,22 @@ fn a_password_field_keeps_its_key_and_nothing_else_of_a_secret_does() {
     r.update(part(vec![(2, shown)], 0));
     let n = r.named("Password");
     assert!(n.is_secure());
-    assert_eq!(n.key, None);
+    assert_eq!(n.key.as_deref(), Some("login.password"));
     r.keeps_the_secret("shown");
+    // A node that was only inside one has none, wherever it goes.
+    let mut moved = Node::new(Role::Label);
+    moved.set_author_id("login.password.text");
+    moved.set_label("Moved");
+    r.update(part(
+        vec![
+            (0, parent(Role::Window, &[2, 3])),
+            (2, parent(Role::TextInput, &[])),
+            (3, moved),
+        ],
+        0,
+    ));
+    assert_eq!(r.named("Moved").key, None);
+    assert!(!r.leaked("login.password.text"));
 }
 
 #[test]
@@ -1507,6 +1527,9 @@ struct Shuffler {
     nodes: BTreeMap<u64, (Role, Vec<u64>)>,
     /// Ids that were ever a password or inside one.
     marked: BTreeSet<u64>,
+    /// Ids that were ever a password field themselves: their author id is
+    /// their key, which is sent.
+    passwords: BTreeSet<u64>,
     last: BTreeMap<u64, Node>,
     words: usize,
 }
@@ -1599,6 +1622,10 @@ impl Shuffler {
     /// The node as the app makes it now.
     fn node(&mut self, id: u64) -> Node {
         let (role, children) = self.nodes[&id].clone();
+        if role == Role::PasswordInput {
+            self.passwords.insert(id);
+        }
+        let was_password = self.passwords.contains(&id);
         let shows = |c: &u64| self.marked.contains(c) && self.nodes[c].0 == Role::TextRun;
         // A field's value says its runs again.
         let repeats = children.iter().any(shows)
@@ -1632,8 +1659,7 @@ impl Shuffler {
         sometimes(|n, w| n.set_placeholder(w));
         sometimes(|n, w| n.set_role_description(w));
         sometimes(|n, w| n.set_class_name(w));
-        if role != Role::PasswordInput {
-            // A password field's author id is its key, which is sent.
+        if !was_password {
             sometimes(|n, w| n.set_author_id(w));
         }
         sometimes(|n, w| n.set_state_description(w));
@@ -1699,6 +1725,7 @@ fn no_shuffle_of_the_tree_lets_a_secret_out() {
             dice: Dice(0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(seed)),
             nodes: BTreeMap::from([(0, (Role::Window, vec![]))]),
             marked: BTreeSet::new(),
+            passwords: BTreeSet::new(),
             last: BTreeMap::new(),
             words: 0,
         };

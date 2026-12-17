@@ -2,7 +2,7 @@
 //! that shows them, the app's own verbs, and frames marked with how they may
 //! travel.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use accesskit::{
@@ -21,12 +21,18 @@ type Sent = Vec<(Vec<u8>, Carry)>;
 #[derive(Clone, Default)]
 struct Wire {
     sent: Rc<RefCell<Sent>>,
+    /// Frames wait in it: a change sent now would wait behind them.
+    busy: Rc<Cell<bool>>,
 }
 
 impl Transport for Wire {
     fn send(&mut self, frame: Vec<u8>, carry: Carry) -> Delivery {
         self.sent.borrow_mut().push((frame, carry));
         Delivery::Taken
+    }
+
+    fn ready(&self) -> bool {
+        !self.busy.get()
     }
 }
 
@@ -410,4 +416,212 @@ fn only_dotted_verbs_from_100_on_are_taken() {
     r.read();
     let ids: Vec<&str> = r.mirror.actions().iter().map(|a| a.id.as_str()).collect();
     assert_eq!(ids, ["note.good"]);
+}
+
+// ---- requests the app takes in its own time (PapAdapter) --------------------
+
+/// A provider whose requests wait for the app to take them.
+fn deferred() -> Rig {
+    let mut r = Rig::new();
+    r.p.set_deferred(true);
+    r
+}
+
+fn diff_seq(frames: &[(Frame, Carry)]) -> Option<u64> {
+    frames
+        .iter()
+        .find(|(f, _)| matches!(f.body, Body::Diff(_)))
+        .map(|(f, _)| f.header.seq)
+}
+
+fn answers_in(frames: &[(Frame, Carry)]) -> Vec<pb::InvokeResult> {
+    frames
+        .iter()
+        .filter_map(|(f, _)| match &f.body {
+            Body::InvokeResult(r) => Some(r.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_update_before_the_app_took_the_request_does_not_answer_it() {
+    let mut r = deferred();
+    let save = r.save();
+    r.call(&press(1, save));
+    assert!(
+        r.app.asked.is_empty(),
+        "the app is not asked on the adapter's thread"
+    );
+    // The app's clock ticks before it gets to the request.
+    let mut ticked = window("Save");
+    ticked.nodes[1].1.set_description("12:01");
+    r.p.update_if_active(|| ticked).unwrap();
+    let frames = r.read();
+    assert!(diff_seq(&frames).is_some());
+    assert!(
+        answers_in(&frames).is_empty(),
+        "answered with a frame that shows nothing"
+    );
+    // Now it takes it, and its next tree shows what it did.
+    r.p.deliver(NOW + 5, &mut r.app, &mut r.verbs);
+    assert_eq!(r.app.asked.len(), 1);
+    r.p.update_if_active(|| window("Saved")).unwrap();
+    let frames = r.read();
+    let got = answers_in(&frames);
+    assert_eq!(got.len(), 1);
+    assert_eq!(status(&got[0]), pb::InvokeStatus::Done);
+    assert_eq!(Some(got[0].result_seq), diff_seq(&frames));
+}
+
+#[test]
+fn a_request_taken_that_changes_nothing_names_no_frame() {
+    let mut r = deferred();
+    let save = r.save();
+    r.call(&press(1, save));
+    r.p.deliver(NOW + 5, &mut r.app, &mut r.verbs);
+    r.p.update_if_active(|| window("Save")).unwrap();
+    let got = r.answers();
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        (status(&got[0]), got[0].result_seq),
+        (pb::InvokeStatus::Done, 0)
+    );
+}
+
+#[test]
+fn a_request_the_app_never_takes_is_refused_late_and_never_runs() {
+    let mut r = deferred();
+    let save = r.save();
+    r.call(&press(1, save));
+    assert_eq!(
+        r.p.poll(NOW + 1),
+        Some(NOW + 2_000),
+        "it waits up to its deadline"
+    );
+    assert!(r.answers().is_empty());
+    r.p.poll(NOW + 2_000);
+    let got = r.answers();
+    assert_eq!(got.len(), 1);
+    assert_eq!(status(&got[0]), pb::InvokeStatus::Refused);
+    assert_eq!(got[0].message.as_deref(), Some("late"));
+    r.p.deliver(NOW + 2_001, &mut r.app, &mut r.verbs);
+    assert!(r.app.asked.is_empty());
+}
+
+#[test]
+fn a_request_taken_past_its_deadline_is_refused_late() {
+    let mut r = deferred();
+    let save = r.save();
+    r.call(&press(1, save));
+    r.p.deliver(NOW + 2_001, &mut r.app, &mut r.verbs);
+    assert!(r.app.asked.is_empty());
+    let got = r.answers();
+    assert_eq!(got[0].message.as_deref(), Some("late"));
+}
+
+// ---- changes wait while a whole tree does -----------------------------------
+
+#[test]
+fn changes_wait_while_a_whole_tree_waits_and_then_go_as_one() {
+    let mut r = Rig::new();
+    r.wire.busy.set(true);
+    for name in ["Save 1", "Save 2", "Save 3"] {
+        r.p.update_if_active(|| window(name)).unwrap();
+    }
+    assert!(r.read().is_empty(), "nothing queued behind the tree");
+    r.wire.busy.set(false);
+    r.p.catch_up().unwrap();
+    let frames = r.read();
+    assert_eq!(frames.len(), 1, "one diff to where the app is now");
+    assert!(r.mirror.iter().any(|n| n.name == "Save 3"));
+}
+
+#[test]
+fn an_answer_waits_with_the_change_that_shows_it() {
+    let mut r = deferred();
+    let save = r.save();
+    r.call(&press(1, save));
+    r.wire.busy.set(true);
+    r.p.deliver(NOW + 5, &mut r.app, &mut r.verbs);
+    r.p.update_if_active(|| window("Saved")).unwrap();
+    assert!(r.read().is_empty());
+    r.wire.busy.set(false);
+    r.p.catch_up().unwrap();
+    let frames = r.read();
+    let got = answers_in(&frames);
+    assert_eq!(got.len(), 1);
+    assert_eq!(Some(got[0].result_seq), diff_seq(&frames));
+}
+
+#[test]
+fn an_answer_due_while_changes_wait_goes_with_them_anyway() {
+    let mut r = deferred();
+    let save = r.save();
+    r.call(&press(1, save));
+    r.wire.busy.set(true);
+    r.p.deliver(NOW + 5, &mut r.app, &mut r.verbs);
+    r.p.update_if_active(|| window("Saved")).unwrap();
+    // The deadline comes first: the change goes behind what waits, and the
+    // answer names it.
+    r.p.poll(NOW + 2_000);
+    let frames = r.read();
+    let got = answers_in(&frames);
+    assert_eq!(got.len(), 1);
+    assert_eq!(status(&got[0]), pb::InvokeStatus::Done);
+    assert_eq!(Some(got[0].result_seq), diff_seq(&frames));
+}
+
+#[test]
+fn a_whole_tree_goes_however_busy_the_transport() {
+    let mut r = Rig::new();
+    r.wire.busy.set(true);
+    assert!(!r.p.needs_whole());
+    r.p.resync().unwrap();
+    assert!(!r.read().is_empty());
+}
+
+// ---- the app's own verbs: more checks ---------------------------------------
+
+#[test]
+fn app_verbs_never_run_while_nobody_reads() {
+    let mut r = Rig::new();
+    r.p.set_verbs(vec![verb(100, "note.clear", &[])]).unwrap();
+    r.read();
+    r.p.deactivate();
+    r.call(&call_verb(1, 100, Vec::new()));
+    assert!(r.verbs.asked.is_empty());
+    let got = r.answers();
+    assert_eq!(status(&got[0]), pb::InvokeStatus::Refused);
+}
+
+#[test]
+fn verbs_with_one_index_or_undo_on_a_send_are_left_out() {
+    let mut r = Rig::new();
+    let mut send = verb(102, "mail.send", &[]);
+    send.risk = Risk::Send;
+    send.undo = UndoKind::App;
+    let mut spend = verb(103, "shop.buy", &[]);
+    spend.risk = Risk::Spend;
+    spend.undo = UndoKind::None;
+    r.p.set_verbs(vec![
+        verb(100, "note.a", &[]),
+        verb(100, "note.b", &[]),
+        verb(101, "note.c", &[]),
+        send,
+        spend,
+    ])
+    .unwrap();
+    r.read();
+    let ids: Vec<&str> = r.mirror.actions().iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(ids, ["note.c", "shop.buy"]);
+}
+
+#[test]
+fn the_answer_hold_stays_within_bounds() {
+    let mut r = Rig::new();
+    let save = r.save();
+    r.p.set_answer_hold(0);
+    r.call(&press(1, save));
+    assert_eq!(r.p.poll(NOW), Some(NOW + pap_accesskit::MIN_ANSWER_HOLD_MS));
 }
