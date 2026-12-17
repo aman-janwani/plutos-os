@@ -52,8 +52,7 @@ pub use apps::{
 };
 pub use bluetooth::{BtDeviceView, BtKind, BtListReply, BtPromptKind, BtPromptView};
 pub use browser::{
-    BrowserState, MAX_BROWSER_INPUT_BYTES, MAX_PAGE_AREA_PX, Security, TabView,
-    browser_state_event,
+    BrowserState, MAX_BROWSER_INPUT_BYTES, MAX_PAGE_AREA_PX, Security, TabView, browser_state_event,
 };
 pub use call::{
     Angle, AppAgentReply, AppCall, AppEnvelope, AppId, AppNs, CalcEvalReply, CalcGroupingReply,

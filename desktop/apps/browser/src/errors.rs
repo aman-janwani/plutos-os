@@ -74,7 +74,15 @@ mod tests {
     use super::*;
 
     const CONTROLS: [&str; 9] = [
-        "<a", "<button", "<input", "<form", "<select", "<textarea", "<script", "href", "onclick",
+        "<a",
+        "<button",
+        "<input",
+        "<form",
+        "<select",
+        "<textarea",
+        "<script",
+        "href",
+        "onclick",
     ];
 
     #[test]

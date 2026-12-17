@@ -162,10 +162,15 @@ pub fn probe_all(browser_pid: u32, proc_root: &Path) -> Vec<SandboxReport> {
 
 /// One web process's sandbox (`web` is its status text).
 fn check(browser_pid: u32, proc_root: &Path, pid: u32, web: &str) -> SandboxReport {
-    let own_pid_namespace = match (pid_ns_link(proc_root, browser_pid), pid_ns_link(proc_root, pid)) {
+    let own_pid_namespace = match (
+        pid_ns_link(proc_root, browser_pid),
+        pid_ns_link(proc_root, pid),
+    ) {
         (Some(mine), Some(its)) => mine != its,
         _ => {
-            let mine = status(proc_root, browser_pid).as_deref().and_then(pid_ns_depth);
+            let mine = status(proc_root, browser_pid)
+                .as_deref()
+                .and_then(pid_ns_depth);
             matches!((mine, pid_ns_depth(web)), (Some(m), Some(w)) if w > m)
         }
     };
@@ -236,7 +241,9 @@ pub fn probe_in_child() -> SandboxReport {
             .output()
     });
     match child {
-        Ok(out) if out.status.success() => parse_probe_output(&String::from_utf8_lossy(&out.stdout)),
+        Ok(out) if out.status.success() => {
+            parse_probe_output(&String::from_utf8_lossy(&out.stdout))
+        }
         Ok(out) => {
             eprintln!(
                 "pikko-browser: the check's web process could not start ({}), so the sandbox is off",
@@ -370,7 +377,10 @@ fn live_probe(view: &webkit6::WebView) -> SandboxReport {
         }
         if Instant::now() >= deadline {
             if !finished.get() {
-                eprintln!("pikko-browser: the check page didn't load in {}s", WAIT.as_secs());
+                eprintln!(
+                    "pikko-browser: the check page didn't load in {}s",
+                    WAIT.as_secs()
+                );
             }
             break probe(me, proc_root);
         }
@@ -455,7 +465,9 @@ pub fn render(doctor: &Doctor, json: bool) -> String {
                 "the browser's pid namespace"
             };
             let word = if on { "on" } else { "off" };
-            out.push_str(&format!("Sandbox: {word} (web process {pid}: {ns}, {seccomp})\n"));
+            out.push_str(&format!(
+                "Sandbox: {word} (web process {pid}: {ns}, {seccomp})\n"
+            ));
         }
     }
     if !on {
@@ -467,7 +479,10 @@ pub fn render(doctor: &Doctor, json: bool) -> String {
     }
     out.push_str("Codecs:\n");
     for (name, v) in &doctor.codecs {
-        out.push_str(&format!("  {name}: {}\n", if *v { "yes" } else { "missing" }));
+        out.push_str(&format!(
+            "  {name}: {}\n",
+            if *v { "yes" } else { "missing" }
+        ));
     }
     out
 }

@@ -118,7 +118,10 @@ fn main() {
         "a network session of its own"
     );
     assert_eq!(page.context().as_ref(), Some(pages.context()));
-    assert_eq!(page.network_session().as_ref(), Some(pages.network_session()));
+    assert_eq!(
+        page.network_session().as_ref(),
+        Some(pages.network_session())
+    );
     assert_ne!(page.context(), chrome_view.context());
     assert_ne!(page.network_session(), chrome_view.network_session());
     // Lasting (cookies and sign-ins survive a restart), in the profile's folders.
@@ -131,7 +134,10 @@ fn main() {
     // A second tab shares the pages' context and session, never the chrome's.
     let page2 = pages.create();
     assert_eq!(page2.context().as_ref(), Some(pages.context()));
-    assert_eq!(page2.network_session().as_ref(), Some(pages.network_session()));
+    assert_eq!(
+        page2.network_session().as_ref(),
+        Some(pages.network_session())
+    );
     drop(page2);
     println!("ok pages_never_share_the_chrome_context");
 
@@ -172,7 +178,7 @@ fn main() {
     println!("ok page_cannot_load_pikko_scheme");
 
     // --- inspector_and_automation_off -------------------------------------
-    let s = page.settings().expect("the page view's settings");
+    let s = WebViewExt::settings(&page).expect("the page view's settings");
     assert_eq!(
         s.enables_developer_extras(),
         cfg!(feature = "test-hooks"),
@@ -184,11 +190,17 @@ fn main() {
     assert!(!s.allows_file_access_from_file_urls());
     assert!(!s.allows_universal_access_from_file_urls());
     assert!(!s.is_javascript_can_open_windows_automatically());
-    assert!(s.enables_site_specific_quirks(), "site quirks are on for pages");
+    assert!(
+        s.enables_site_specific_quirks(),
+        "site quirks are on for pages"
+    );
     assert!(s.enables_webgl());
     // The same settings, fresh.
     let fresh = web_settings();
-    assert_eq!(fresh.enables_developer_extras(), s.enables_developer_extras());
+    assert_eq!(
+        fresh.enables_developer_extras(),
+        s.enables_developer_extras()
+    );
     println!("ok inspector_and_automation_off");
 
     // --- file_page_cannot_read_other_files ---------------------------------

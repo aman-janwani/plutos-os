@@ -40,11 +40,11 @@ use webkit6::{LoadEvent, WebView};
 use crate::PageGate;
 use crate::area::PageArea;
 use crate::assets;
-use crate::doctor;
 use crate::bridge::{
     self, CHECKING, Command, FULL_ADDRESS, NO_FIREFOX, NOT_UNDERSTOOD, OPEN_FIREFOX, REFUSED,
     REFUSED_WHY,
 };
+use crate::doctor;
 use crate::errors::{LoadError, error_page};
 use crate::views::PageViews;
 
@@ -183,7 +183,11 @@ impl Browser {
             chrome,
             _chrome_views: views,
             pages: RefCell::new(None),
-            gate: Cell::new(if refused { Gate::Refused } else { Gate::Checking }),
+            gate: Cell::new(if refused {
+                Gate::Refused
+            } else {
+                Gate::Checking
+            }),
             pending: RefCell::new(None),
             area,
             tab: OnceCell::new(),

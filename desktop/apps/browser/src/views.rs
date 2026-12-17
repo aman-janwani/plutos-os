@@ -95,8 +95,7 @@ pub fn web_settings() -> Settings {
     // WebKit's fixes for sites that refuse browsers they don't know.
     s.set_enable_site_specific_quirks(true);
     s.set_enable_webgl(true);
-    if let Some(policy) = acceleration_policy(std::env::var("PIKKO_WEBKIT_ACCEL").ok().as_deref())
-    {
+    if let Some(policy) = acceleration_policy(std::env::var("PIKKO_WEBKIT_ACCEL").ok().as_deref()) {
         s.set_hardware_acceleration_policy(policy);
     }
     s
@@ -134,9 +133,7 @@ fn page_rules(view: &WebView) {
 /// Whether a page view may navigate to `uri`.
 pub fn page_may_open(uri: &str) -> bool {
     let scheme = uri.split_once(':').map(|(s, _)| s).unwrap_or_default();
-    PAGE_SCHEMES
-        .iter()
-        .any(|s| scheme.eq_ignore_ascii_case(s))
+    PAGE_SCHEMES.iter().any(|s| scheme.eq_ignore_ascii_case(s))
 }
 
 #[cfg(test)]
