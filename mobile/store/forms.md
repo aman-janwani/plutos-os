@@ -88,4 +88,4 @@ OPEN: the legal answer is the founder's. See the plan, section 4. `Info.plist` d
 | Support address | OPEN: a page with a way to reach a person |
 | Website | https://plutos-operating-system.github.io |
 | Copyright | OPEN |
-| Feature graphic (Google, 1024 × 500) | OPEN: not made |
+| Feature graphic (Google, 1024 × 500) | `play-feature-1024x500.png`: the logo on the app's dark colour |

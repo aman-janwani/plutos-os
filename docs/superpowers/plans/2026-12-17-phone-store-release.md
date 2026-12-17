@@ -26,7 +26,7 @@ Test tracks with invited people don't need the review, so they come first.
 | Android release signing from the environment. With no key, a release build is unsigned; before this, it was signed with the public debug key | `android/app/build.gradle` |
 | A screen that fails to draw shows "Something went wrong" and a way back, instead of closing the app | `src/ui/Crash.tsx` |
 | Everyday demo tasks (Downloads, bills, holiday budget) and a sample picture with nobody's name | `src/demo/` |
-| The store icon for Google Play, 512 px | `mobile/store/play-icon-512.png` |
+| Google Play's icon and feature graphic | `mobile/store/play-*.png` |
 | Tests for all of this, and for the store text's length limits | `__tests__/release/` |
 
 ### Already right
@@ -151,6 +151,6 @@ No dates are given. Steps 2, 9, 10 and 11 depend on other people, and nothing in
 
 ## 7. Screenshots
 
-- **Google Play** takes 2 to 8 pictures, each side from 320 to 3,840 px, the long side at most 2.3 times the short one ([rules](https://support.google.com/googleplay/android-developer/answer/9866151?hl=en)). The emulator's 1080 × 2400 fits. To be featured, Play also wants four of at least 1080 × 1920 in a 9:16 shape. A feature graphic of 1024 × 500 is needed and isn't made yet.
+- **Google Play** takes 2 to 8 pictures, each side from 320 to 3,840 px, the long side at most 2.3 times the short one ([rules](https://support.google.com/googleplay/android-developer/answer/9866151?hl=en)). The emulator's 1080 × 2400 fits. To be featured, Play also wants four of at least 1080 × 1920 in a 9:16 shape. The feature graphic (1024 × 500) is `mobile/store/play-feature-1024x500.png`.
 - **Apple** needs iPhone pictures at [1206 × 2622 or 1179 × 2556, plus a large size](https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications) such as 1320 × 2868, with no transparency. They have to come from an iPhone simulator: Apple doesn't accept another phone's look ([2.3.10](https://developer.apple.com/app-store/review/guidelines/#2.3.10)).
 - Use the app in use, not the welcome screen ([2.3.3](https://developer.apple.com/app-store/review/guidelines/#2.3.3)). The demo label shows in demo pictures, which is honest; pictures from a paired app don't have it.

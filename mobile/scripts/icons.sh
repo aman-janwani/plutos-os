@@ -51,3 +51,13 @@ done
 # PNG with an alpha channel, so one corner pixel is a hair short of opaque.
 sed "s|^<rect .*|<path d=\"M2 0H1024V1024H0V2H2Z\" fill=\"$RUST\"/><rect width=\"2\" height=\"2\" fill=\"$RUST\" fill-opacity=\".99\"/>|" "$tmp/full.svg" >"$tmp/play.svg"
 png "$tmp/play.svg" 512 "$here/store/play-icon-512.png"
+
+# Google Play's feature graphic: 1024 x 500, the brand's lockup on boot black.
+# (rsvg-convert only loads pictures beside the drawing; x makes up for the empty
+# space at the right of the lockup.)
+cp "$here/../brand/png/plutos-lockup-on-dark.png" "$tmp/lockup.png"
+cat >"$tmp/feature.svg" <<SVG
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 500"><rect width="1024" height="500" fill="#16141A"/>
+<image href="lockup.png" x="196" y="162" width="760" height="176"/></svg>
+SVG
+rsvg-convert -w 1024 -h 500 "$tmp/feature.svg" -o "$here/store/play-feature-1024x500.png"
