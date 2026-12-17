@@ -56,6 +56,20 @@ pub enum Folder {
     Desktop,
 }
 
+impl Folder {
+    /// Every folder, in the order they are shown.
+    pub const ALL: [Folder; 3] = [Folder::Downloads, Folder::Documents, Folder::Desktop];
+
+    /// Its name in the home folder, which is also what people call it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Folder::Downloads => "Downloads",
+            Folder::Documents => "Documents",
+            Folder::Desktop => "Desktop",
+        }
+    }
+}
+
 /// A job for the assistant. `place` is where the person was told it would
 /// run; agentd refuses with `PlaceChanged` if it would now run elsewhere.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

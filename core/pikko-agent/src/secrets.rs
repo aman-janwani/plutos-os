@@ -10,6 +10,11 @@ pub struct SecretError(pub String);
 pub trait SecretStore: Send + Sync {
     fn get(&self, name: &str) -> Option<String>;
     fn set(&self, name: &str, value: &str) -> Result<(), SecretError>;
+    /// Whether a secret is stored. A store that can tell without reading the
+    /// secret does so.
+    fn has(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
 }
 
 /// Keeps secrets in memory only. For tests.
@@ -74,35 +79,76 @@ impl SecretStore for KeyringStore {
     }
 }
 
-/// The login Keychain on macOS: service `pikko`, account = the secret's name.
+/// The login Keychain on macOS: one service name, account = the secret's name.
+#[cfg(target_os = "macos")]
+pub struct KeychainService(String);
+
+#[cfg(target_os = "macos")]
+impl KeychainService {
+    /// A service name of its own keeps a practice copy away from the real key.
+    pub fn new(service: impl Into<String>) -> KeychainService {
+        KeychainService(service.into())
+    }
+
+    /// Removes a stored secret. A missing one is fine.
+    pub fn delete(&self, name: &str) {
+        let _ = security_framework::passwords::delete_generic_password(&self.0, name);
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl SecretStore for KeychainService {
+    fn get(&self, name: &str) -> Option<String> {
+        let bytes = security_framework::passwords::get_generic_password(&self.0, name).ok()?;
+        String::from_utf8(bytes).ok()
+    }
+
+    fn set(&self, name: &str, value: &str) -> Result<(), SecretError> {
+        security_framework::passwords::set_generic_password(&self.0, name, value.as_bytes())
+            .map_err(|e| SecretError(e.to_string()))
+    }
+
+    /// Looks at the item's attributes only. macOS asks for permission when a
+    /// program wants the secret itself, so this never makes it ask.
+    fn has(&self, name: &str) -> bool {
+        use security_framework::item::{ItemClass, ItemSearchOptions};
+        ItemSearchOptions::new()
+            .class(ItemClass::generic_password())
+            .service(&self.0)
+            .account(name)
+            .load_attributes(true)
+            .search()
+            .is_ok_and(|found| !found.is_empty())
+    }
+}
+
+/// The real key's place in the login Keychain: the service `pikko`.
 #[cfg(target_os = "macos")]
 pub struct MacKeychainStore;
 
 #[cfg(target_os = "macos")]
-const KEYCHAIN_SERVICE: &str = "pikko";
-
-#[cfg(target_os = "macos")]
 impl MacKeychainStore {
+    fn service() -> KeychainService {
+        KeychainService::new("pikko")
+    }
+
     /// Removes a stored secret. A missing one is fine.
     pub fn delete(name: &str) {
-        let _ = security_framework::passwords::delete_generic_password(KEYCHAIN_SERVICE, name);
+        Self::service().delete(name);
     }
 }
 
 #[cfg(target_os = "macos")]
 impl SecretStore for MacKeychainStore {
     fn get(&self, name: &str) -> Option<String> {
-        let bytes =
-            security_framework::passwords::get_generic_password(KEYCHAIN_SERVICE, name).ok()?;
-        String::from_utf8(bytes).ok()
+        Self::service().get(name)
     }
 
     fn set(&self, name: &str, value: &str) -> Result<(), SecretError> {
-        security_framework::passwords::set_generic_password(
-            KEYCHAIN_SERVICE,
-            name,
-            value.as_bytes(),
-        )
-        .map_err(|e| SecretError(e.to_string()))
+        Self::service().set(name, value)
+    }
+
+    fn has(&self, name: &str) -> bool {
+        Self::service().has(name)
     }
 }

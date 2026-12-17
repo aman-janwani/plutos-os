@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
+use pikko_agent::app::{AppPart, Practice};
 use pikko_agent::computer::consent::GsettingsAccess;
 use pikko_agent::computer::pap::PapSettings;
 use pikko_agent::computer::service::{
@@ -53,6 +54,10 @@ struct Args {
     /// Never use the cloud.
     #[arg(long)]
     device_only: bool,
+    /// Started by the Mac app, which holds the other end of stdin: when that
+    /// closes, finish what is under way and exit.
+    #[arg(long)]
+    with_app: bool,
     /// With --fake-system: cloud requests get a canned answer from a pretend
     /// cloud in this process (test builds only; nothing goes over the network).
     #[arg(long, requires = "fake_system", hide = !cfg!(debug_assertions))]
@@ -114,14 +119,20 @@ fn base_dir(var: &str, fallback: &str) -> PathBuf {
     home.join(fallback).join("pikko")
 }
 
-fn secret_store() -> Arc<dyn SecretStore> {
+/// The person's keyring. On a Mac, a practice copy keeps its key under a
+/// name of its own.
+fn secret_store(practice: &Practice) -> Arc<dyn SecretStore> {
+    let _ = practice;
     #[cfg(target_os = "linux")]
     {
         Arc::new(pikko_agent::secrets::KeyringStore)
     }
     #[cfg(target_os = "macos")]
     {
-        Arc::new(pikko_agent::secrets::MacKeychainStore)
+        match &practice.keychain_service {
+            Some(name) => Arc::new(pikko_agent::secrets::KeychainService::new(name)),
+            None => Arc::new(pikko_agent::secrets::MacKeychainStore),
+        }
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
@@ -250,6 +261,8 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
         .parse()
         .unwrap_or(pikko_agent::model::DEFAULT_FALLBACK_USD_PER_TOKEN);
 
+    let practice = Practice::read(cfg!(debug_assertions), &|name| std::env::var_os(name));
+
     if args.fake_system {
         let base = socket
             .parent()
@@ -258,6 +271,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
         let home = base.join("fake-home");
         let staging = base.join("staging");
         fake::seed_home(&home)?;
+        let files_home = practice.files_home.unwrap_or_else(|| home.clone());
         let runner: Arc<dyn CommandRunner> = Arc::new(fake::FakeSystem);
         let fake_home = home.clone();
         let home_for_files = home.clone();
@@ -283,7 +297,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
         pikko_agent::tools::docs::register(
             &mut registry,
             Arc::new(ModelGenerator::new(late.clone())),
-            home,
+            files_home.clone(),
             runner.clone(),
         );
         pikko_agent::tools::media::register(&mut registry, Arc::new(fake::FakeMedia));
@@ -340,7 +354,8 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
                 Arc::new(pikko_agent::standing::SystemClock),
             ))
             .with_prefs_file(prefs_path)
-            .with_cloud_log(CloudLog::load(&base.join("cloud-log.json")));
+            .with_cloud_log(CloudLog::load(&base.join("cloud-log.json")))
+            .with_app(AppPart::new(files_home, base.clone()));
         service.files_home = Some(home_for_files);
         if let Some(j) = journal {
             service = service.with_journal(j);
@@ -371,6 +386,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
     let staging = data.join("staging");
     let mut registry = default_registry(Arc::new(SystemRunner), staging.clone());
     let home_dir = std::env::var_os("HOME").map(PathBuf::from);
+    let files_home = practice.files_home.clone().or_else(|| home_dir.clone());
     let late = LateChooser::new();
     let journal = match (agent_mode_on(&config), home_dir.clone()) {
         (true, Some(home)) => {
@@ -409,7 +425,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
     let app_sources: Arc<dyn pikko_agent::appsrc_runner::AppSourceRunner> =
         Arc::new(pikko_agent::appsrc_runner::HelperRunner::new());
     pikko_agent::tools::apps_install::register(&mut registry, app_sources.clone());
-    if let Some(home) = home_dir.clone() {
+    if let Some(home) = files_home.clone() {
         pikko_agent::tools::docs::register(
             &mut registry,
             Arc::new(ModelGenerator::new(late.clone())),
@@ -447,7 +463,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
         local,
         cloud_url,
         prefs.cloud_model.clone(),
-        secret_store(),
+        secret_store(&practice),
         Arc::new(SpendTracker::with_file(
             prefs.spend_cap_usd,
             data.join("spend.json"),
@@ -485,6 +501,12 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
     let service = match journal {
         Some(j) => service.with_journal(j),
         None => service,
+    };
+    let service = match files_home.filter(|h| !h.as_os_str().is_empty()) {
+        Some(home) if Platform::current() == Platform::Mac => {
+            service.with_app(AppPart::new(home, config.clone()))
+        }
+        _ => service,
     };
     late.set(service.chooser.clone());
     Ok((
@@ -717,6 +739,32 @@ fn bind_private(socket: &Path) -> std::io::Result<UnixListener> {
     result
 }
 
+/// Ready once the app's end of stdin is closed, which macOS does even when
+/// the app crashes. What arrives before that is ignored. Reading blocks, so
+/// it has a thread of its own; that one ends with the process.
+fn app_gone() -> tokio::sync::oneshot::Receiver<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        let _ = tx.send(());
+    });
+    rx
+}
+
+/// How long requests under way may go on after the app has gone.
+const FINISH_WITHIN: Duration = Duration::from_secs(10);
+
+/// Waits until no request is being answered, at most `limit`, so a change
+/// isn't cut off between two files.
+async fn finish_requests(in_flight: &AtomicUsize, limit: Duration) {
+    let idle = async {
+        while in_flight.load(SeqCst) > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let _ = tokio::time::timeout(limit, idle).await;
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::process::ExitCode {
     // Note the program file before the socket exists: anything that sees the
@@ -785,6 +833,8 @@ async fn main() -> std::process::ExitCode {
     // Approvals nobody answered are announced as expired once their time is up.
     let mut expiry = tokio::time::interval(Duration::from_secs(30));
     let mut exit = std::process::ExitCode::SUCCESS;
+    let mut gone = args.with_app.then(app_gone);
+    let mut finish = false;
     loop {
         tokio::select! {
             _ = expiry.tick() => {
@@ -827,8 +877,26 @@ async fn main() -> std::process::ExitCode {
                     break;
                 }
             }
+            _ = async {
+                match &mut gone {
+                    Some(closed) => drop(closed.await),
+                    None => std::future::pending().await,
+                }
+            } => {
+                finish = true;
+                break;
+            }
             _ = tokio::signal::ctrl_c() => break,
             _ = terminate.recv() => break,
+        }
+    }
+    if finish {
+        // The socket stays until the end, so no second agentd starts beside
+        // this one. Being told to stop still works.
+        tokio::select! {
+            _ = finish_requests(&in_flight, FINISH_WITHIN) => {}
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
         }
     }
     let _ = std::fs::remove_file(&socket);
@@ -929,6 +997,29 @@ mod tests {
         reader.get_mut().zeros = true;
         let got = reader.fill_buf().await.unwrap().to_vec();
         assert_eq!(got, vec![0u8; 64]);
+    }
+
+    #[tokio::test]
+    async fn the_app_going_lets_a_request_finish_but_not_for_ever() {
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let long = Duration::from_secs(30);
+        let started = Instant::now();
+        finish_requests(&in_flight, long).await;
+        assert!(started.elapsed() < Duration::from_secs(5), "nothing to do");
+
+        let busy = InFlight::enter(&in_flight);
+        let done = Arc::new(AtomicBool::new(false));
+        let says = done.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            says.store(true, SeqCst);
+            drop(busy);
+        });
+        finish_requests(&in_flight, long).await;
+        assert!(done.load(SeqCst), "the request was cut off");
+
+        let _stuck = InFlight::enter(&in_flight);
+        finish_requests(&in_flight, Duration::from_millis(100)).await;
     }
 
     #[tokio::test]

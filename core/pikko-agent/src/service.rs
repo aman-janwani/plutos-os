@@ -98,6 +98,8 @@ pub struct Service {
     pub jobs: Arc<crate::standing::JobManager>,
     /// The change journal, when agent mode is on (feature `agent_mode`).
     pub journal: Option<Arc<crate::journal::Journal>>,
+    /// The Mac app's part, where it is on (feature `app`).
+    pub app: Option<Arc<crate::app::AppPart>>,
 }
 
 const NO_LOCAL_MODEL: &str = "I can't sort windows without the on-device model.";
@@ -328,6 +330,7 @@ impl Service {
             cap_path: None,
             jobs: crate::standing::JobManager::in_memory(),
             journal: None,
+            app: None,
         }
     }
 
@@ -359,6 +362,12 @@ impl Service {
             });
         }));
         self.journal = Some(journal);
+        self
+    }
+
+    /// Answers the Mac app, and lists `app` as a feature.
+    pub fn with_app(mut self, app: crate::app::AppPart) -> Service {
+        self.app = Some(Arc::new(app));
         self
     }
 
@@ -504,6 +513,9 @@ impl Service {
         }
         if self.journal.is_some() {
             f.push("agent_mode".into());
+        }
+        if self.app.is_some() {
+            f.push("app".into());
         }
         f
     }
@@ -790,8 +802,11 @@ impl Service {
             } => self.review_undo(run, line, confirm, choice).await,
             Request::ReviewAccept { run } => self.review_accept(run).await,
             Request::StopAll => self.stop_all(),
-            Request::App(_) => Response::Error {
-                message: NO_APP_PART.into(),
+            Request::App(op) => match &self.app {
+                Some(app) => Response::App(app.answer(self, op).await),
+                None => Response::Error {
+                    message: NO_APP_PART.into(),
+                },
             },
         }
     }

@@ -1039,6 +1039,15 @@ impl ModelChooser {
         matches!(self.lookup_key().await, Ok(Some(_)))
     }
 
+    /// True when a cloud key is saved, without reading it, so macOS never
+    /// asks the person for permission. False when the store says nothing
+    /// within `wait`.
+    pub async fn has_cloud_key(&self, wait: Duration) -> bool {
+        let secrets = self.secrets.clone();
+        let look = tokio::task::spawn_blocking(move || secrets.has(OPENROUTER_KEY));
+        matches!(tokio::time::timeout(wait, look).await, Ok(Ok(true)))
+    }
+
     async fn ask_local(&self, msgs: &[Msg], tools: &[Value]) -> Result<Reply, ModelError> {
         self.local
             .chat(msgs, tools)
