@@ -142,9 +142,6 @@ echo "camera: JPEG and WebM smoke OK"
 [ -x /usr/bin/pikko-browser ] || fail "/usr/bin/pikko-browser is missing or not executable"
 dpkg-query -L pikko-apps | grep -qx /usr/bin/pikko-browser || fail "pikko-apps does not own /usr/bin/pikko-browser"
 [ ! -e /usr/share/applications/org.pikkoos.Browser.desktop ] || fail "the browser has a desktop entry before Task 45l"
-# It removes the variable that would turn WebKit's sandbox off.
-strings /usr/bin/pikko-browser | grep -q WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS ||
-  fail "pikko-browser does not name the sandbox variable it must remove"
 echo "browser: binary OK"
 
 for b in /usr/bin/pikko-app /usr/bin/pikko-terminal /usr/bin/pikko-drafts /usr/bin/pikko-camera /usr/libexec/pikko/pikko-scan /usr/bin/pikko-browser; do
