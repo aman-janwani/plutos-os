@@ -70,6 +70,8 @@ XML
 
 export GTK_A11Y=atspi
 rig_up --trusted --outputs 1 --labwc-config "$TMP/cfg"
+# These tests are of the screenshot loop; the text loop is on by default.
+cc_screenshot_loop
 export XDG_SESSION_TYPE=wayland HOME="$TMP/home"
 mkdir -p "$HOME"
 PW_FIXTURE="$TMP/pw-dump.json"

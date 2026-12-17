@@ -60,6 +60,8 @@ AGENTD_BIN="$PWD/core/target/debug/agentd"
 export PIKKO_LABWC_TEST_SOCK="$TMP/hook.sock"
 export GTK_A11Y=atspi
 rig_up --trusted --outputs 1
+# These tests are of the screenshot loop; the text loop is on by default.
+cc_screenshot_loop
 rig_wait '[ -S "$PIKKO_LABWC_TEST_SOCK" ]' 10 || { echo "no test socket" >&2; exit 1; }
 export XDG_SESSION_TYPE=wayland HOME="$TMP/home"
 mkdir -p "$HOME"

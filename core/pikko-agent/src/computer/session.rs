@@ -200,7 +200,12 @@ impl SessionDeps {
             limits: Limits::default(),
             clock: Arc::new(SystemClock),
             budget: Arc::new(NoBudget),
-            pap: PapSettings::default(),
+            // agentd's sessions take `[pap]` from its config (on by
+            // default); a bare session's loop is today's until one says.
+            pap: PapSettings {
+                text_loop: false,
+                ..PapSettings::default()
+            },
             policy: Policy::defaults(),
             bench: Arc::new(NoBench),
             changes: Arc::new(NoChanges),

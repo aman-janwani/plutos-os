@@ -280,13 +280,19 @@ impl ComputerService {
         *self.policy.lock().unwrap_or_else(|e| e.into_inner()) = Some(policy);
     }
 
+    /// The `[pap]` values of agentd's config file (a missing file or key
+    /// is the default: the text loop on). A service given no config file
+    /// (tests of other things) keeps today's loop.
     fn session_pap(&self) -> PapSettings {
         self.pap_config
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_deref()
             .map(PapSettings::load)
-            .unwrap_or_default()
+            .unwrap_or_else(|| PapSettings {
+                text_loop: false,
+                ..PapSettings::default()
+            })
     }
 
     fn session_policy(&self) -> Policy {

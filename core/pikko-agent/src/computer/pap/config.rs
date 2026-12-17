@@ -5,7 +5,7 @@
 //!
 //! ```toml
 //! [pap]
-//! text_loop = true          # the text-first loop (off by default)
+//! text_loop = false         # the text-first loop (on by default)
 //! fresh_outline_every = 5   # a whole outline every 5th step
 //! thin_min_nodes = 5        # fewer named nodes than this: add a picture
 //! settle_ms = 150           # quiet this long after an action
@@ -30,8 +30,11 @@ use super::wire::{MAX_INVOKE_TIMEOUT_MS, PapConfig};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PapSettings {
     /// `[pap] text_loop`: the model reads the desktop's outline instead of
-    /// a screenshot, when the helper can read app trees. Off by default
-    /// (founder question 7); on in the rig and the benchmark runs.
+    /// a screenshot, when the helper can read app trees. On by default on
+    /// the PAP branch (the founder, 2026-12-17; it reaches releases with
+    /// stage 3 and the apps' rights); `text_loop = false` in a person's
+    /// config turns it off. A helper that can't read trees (the Mac's)
+    /// keeps today's loop either way.
     pub text_loop: bool,
     /// A whole outline (not a diff) every this many steps. 1 to 40.
     pub fresh_outline_every: u32,
@@ -69,7 +72,7 @@ pub struct PapSettings {
 impl Default for PapSettings {
     fn default() -> Self {
         PapSettings {
-            text_loop: false,
+            text_loop: true,
             fresh_outline_every: 5,
             thin_min_nodes: 5,
             settle_ms: 150,

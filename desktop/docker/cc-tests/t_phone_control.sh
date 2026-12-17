@@ -31,6 +31,10 @@ AGENTD_BIN="$PWD/core/target/debug/agentd"
 
 export GTK_A11Y=atspi
 rig_up --trusted --outputs 1
+# The phone's job runs on the screenshot loop here; the text loop is on by
+# default (agentd --fake-system reads its config beside its socket).
+mkdir -p "$XDG_RUNTIME_DIR/pikko"
+printf '[pap]\ntext_loop = false\n' >"$XDG_RUNTIME_DIR/pikko/config.toml"
 export XDG_SESSION_TYPE=wayland HOME="$TMP/home"
 mkdir -p "$HOME"
 echo '[]' >"$TMP/pw-dump.json"

@@ -72,6 +72,8 @@ XML
 
 export GTK_A11Y=atspi
 rig_up --trusted --outputs 1 --labwc-config "$TMP/cfg"
+# These tests are of the screenshot loop; the text loop is on by default.
+cc_screenshot_loop
 # NetworkManager (a secret prompt on a Wi-Fi connect) and logind (the lock).
 rig_mock_start networkmanager
 gdbus call --system -d org.freedesktop.NetworkManager -o /org/freedesktop \
