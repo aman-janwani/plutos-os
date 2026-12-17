@@ -1,9 +1,11 @@
 <!doctype html>
 <!-- Test page (Task 45f): plays a quiet tone in a loop (a WAV made here, so
-     nothing is fetched). Its title says "sound playing" once it plays. -->
+     nothing is fetched). WebKit lets a page play sound only after the person
+     uses it, so it starts on the first key (or click). Its title says
+     "sound playing" once it plays. -->
 <meta charset="utf-8">
 <title>sound</title>
-<audio id="a" loop autoplay></audio>
+<audio id="a" loop></audio>
 <script>
   const rate = 8000, seconds = 2, n = rate * seconds;
   const buf = new DataView(new ArrayBuffer(44 + n * 2));
@@ -19,5 +21,8 @@
   const a = document.getElementById("a");
   a.src = URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
   a.addEventListener("playing", () => { document.title = "sound playing"; });
-  a.play().catch((e) => { document.title = "sound refused " + e.name; });
+  const start = () => a.play().catch((e) => { document.title = "sound refused " + e.name; });
+  addEventListener("keydown", start, { once: true });
+  addEventListener("click", start, { once: true });
+  document.title = "sound waiting";
 </script>

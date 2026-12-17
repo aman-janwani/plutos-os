@@ -271,6 +271,9 @@ echo "PASS typed_text_stays_awake"
 # A tab playing sound stays awake, when the rig can play sound at all.
 start_app SLEEP_RIG_TICK_MS=3600000
 cmd open "$(url 6 sound.html)"
+rig_wait '[ "$(tab 1 .title)" = "sound waiting" ]' 30 || fail "sound_tab_stays_awake: page"
+sleep 2
+rig_type "s"
 if rig_wait '[ "$(tab 1 .playing)" = true ]' 20; then
   cmd open "$(url 7 article.html)"
   cmd advance 700000
