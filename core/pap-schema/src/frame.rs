@@ -10,8 +10,8 @@ use crate::pb;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u16)]
 pub enum FrameKind {
-    /// Used only on the stage 2 interim carrier; on Wayland the `hello`
-    /// request is the exchange.
+    /// Not sent: `plutos_agent_v1`'s `hello` request is the exchange. The
+    /// number stays taken.
     Hello = 1,
     Snapshot = 2,
     Diff = 3,

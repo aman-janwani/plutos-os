@@ -18,14 +18,13 @@
 //!
 //! Sources (Task 16). Each window is read from one source: its app's own
 //! tree (a native source: from its ring, matched by the compositor's window
-//! id, or from the interim socket, matched by pid and app id), else the
-//! AT-SPI bridge, else it is hidden whole. A never-show window is hidden
-//! whole whatever its source, and so is a window whose ring the compositor
-//! says is a never-show app's, whatever app id the window gives itself. The
-//! shell's surfaces sit under the root
-//! itself, after the protected panes, with key `shell.<surface>`, their own
-//! screen bounds and no actions (F15); only a read of the whole desktop has
-//! them. A native tree is the helper's to trust in nothing:
+//! id), else the AT-SPI bridge, else it is hidden whole. A never-show window
+//! is hidden whole whatever its source, and so is a window whose ring the
+//! compositor says is a never-show app's, whatever app id the window gives
+//! itself. The shell's surfaces sit under the root itself, after the
+//! protected panes, with key `shell.<surface>`, the screen bounds the
+//! compositor gives and no actions (F15); only a read of the whole desktop
+//! has them. A native tree is the helper's to trust in nothing:
 //! - its window node is the compositor's window (title, key, rectangle);
 //! - its ids are the helper's (`SourceKey::Native`, one serial per
 //!   connection), so a provider can't name or reuse another node, and when
@@ -59,8 +58,8 @@ use super::bridge::{
     bridge_windows, label, rect_i,
 };
 use super::ids::{FIRST_APP_VERB, IdAlloc, KEEP_READS, SourceKey, VerbAlloc};
-pub use super::interim::SourceRef;
-use super::interim::{
+pub use super::sources::SourceRef;
+use super::sources::{
     NativeSource, SEE_TEXT, SharedSources, Sources, shell_sources, window_sources,
 };
 use crate::pikko::atspi::{AtspiRead, AtspiTree};
@@ -96,8 +95,8 @@ pub struct View<'a> {
     pub system_prompt: bool,
     /// The shell's guard: Plutos's own surfaces, in screen points.
     pub protected: &'a [Rect],
-    /// Trees from Plutos's own apps and shell (`interim`, stage 2); None
-    /// reads every window through the bridge.
+    /// Trees from the apps and the shell themselves; None reads every
+    /// window through the bridge.
     pub native: Option<&'a SharedSources>,
 }
 
@@ -123,8 +122,8 @@ pub struct Desktop {
     ids: IdAlloc,
     /// Native sources' app verbs, as desktop indices.
     verbs: VerbAlloc,
-    /// The native sources at the last read: serial -> (pid, tag).
-    live: HashMap<u64, (i32, u32)>,
+    /// The native sources at the last read: serial -> tag.
+    live: HashMap<u64, u32>,
     /// Apps whose `see text` right is off: no value of theirs is sent.
     no_text: HashSet<String>,
     kept: VecDeque<Kept>,
@@ -180,12 +179,11 @@ struct Scenes(HashMap<u32, (String, bool)>);
 impl Scenes {
     fn of(sources: &Sources) -> Scenes {
         let mut out = Scenes::default();
-        for s in sources.rings() {
-            let (Some(id), Some(rights)) = (s.window_id, s.rights) else {
+        for (_, s) in sources.iter() {
+            let Some(id) = s.window_id.and_then(|id| u32::try_from(id).ok()) else {
                 continue;
             };
-            let Ok(id) = u32::try_from(id) else { continue };
-            let text = rights & SEE_TEXT != 0;
+            let text = s.rights & SEE_TEXT != 0;
             out.0
                 .entry(id)
                 .and_modify(|(_, t)| *t &= text)
@@ -304,15 +302,13 @@ impl Desktop {
     /// at that index is the same verb. What an invoke sends to.
     pub fn live_verb(&self, index: u32, sources: &Sources) -> Option<VerbRoute> {
         let r = self.action_source(index)?;
-        let s = sources
-            .get(r.source.pid, r.source.tag)
-            .filter(|s| s.serial == r.source.serial)?;
+        let s = sources.by_ref(&r.source)?;
         (s.mirror.action(r.index)?.id == r.id).then_some(r)
     }
 
     fn source_ref(&self, serial: u64) -> Option<SourceRef> {
-        let (pid, tag) = *self.live.get(&serial)?;
-        Some(SourceRef { pid, tag, serial })
+        let tag = *self.live.get(&serial)?;
+        Some(SourceRef { tag, serial })
     }
 
     /// Which windows and shell surfaces have a native tree now (the sources
@@ -323,14 +319,10 @@ impl Desktop {
         self.live.clear();
         if let Some(shared) = view.native {
             let sources = lock(shared);
-            self.live = sources
-                .iter()
-                .map(|(&(pid, tag), s)| (s.serial, (pid, tag)))
-                .collect();
-            let claim = |(pid, tag): (i32, u32)| {
-                sources.get(pid, tag).map(|s| Claim {
+            self.live = sources.iter().map(|(&tag, s)| (s.serial, tag)).collect();
+            let claim = |tag: u32| {
+                sources.get(tag).map(|s| Claim {
                     src: SourceRef {
-                        pid,
                         tag,
                         serial: s.serial,
                     },
@@ -339,7 +331,7 @@ impl Desktop {
             };
             out.windows = window_sources(&sources, view.windows)
                 .into_iter()
-                .filter_map(|(w, key)| Some((w, claim(key)?)))
+                .filter_map(|(w, tag)| Some((w, claim(tag)?)))
                 .collect();
             // A surface two sources claim is neither's.
             let all = shell_sources(&sources);
@@ -350,7 +342,7 @@ impl Desktop {
             let mut shell: Vec<(String, Claim)> = all
                 .iter()
                 .filter(|(key, _)| count[key.as_str()] == 1)
-                .filter_map(|(key, src)| Some((key.clone(), claim(*src)?)))
+                .filter_map(|(key, tag)| Some((key.clone(), claim(*tag)?)))
                 .collect();
             shell.sort_by(|a, b| a.0.cmp(&b.0));
             out.shell = shell;
@@ -491,12 +483,7 @@ impl Desktop {
             let sources = view.native.map(lock);
             let scenes = sources.as_deref().map(Scenes::of).unwrap_or_default();
             let text_of = |w: &CompWindow| claims.scenes.see_text(w.id, &scenes);
-            let source = |c: &Claim| {
-                sources
-                    .as_deref()
-                    .and_then(|s| s.get(c.src.pid, c.src.tag))
-                    .filter(|s| s.serial == c.src.serial)
-            };
+            let source = |c: &Claim| sources.as_deref().and_then(|s| s.by_ref(&c.src));
             if matches!(scope, PapScope::All) {
                 let screen_rect = screen;
                 for (key, c) in &claims.shell {
@@ -798,10 +785,9 @@ impl Native<'_, '_> {
                 title = Some(label(&w.title));
                 (r, (r.x, r.y), key)
             }
-            // The compositor says where a shell surface is (F15); on the
-            // interim carrier its root does.
+            // The compositor says where a shell surface is (F15).
             Place::Shell { key, screen } => {
-                let b = s.place.or(root.bounds).or(screen)?;
+                let b = s.place?;
                 let clip = match screen {
                     Some(sc) => place_rect(b, (0, 0), sc)?,
                     None => b,
@@ -1023,7 +1009,7 @@ fn helpers_key(k: &str) -> bool {
     k.is_empty()
         || k == DESKTOP_KEY
         || k.starts_with(WINDOW_KEY)
-        || k.starts_with(super::interim::SHELL_KEY)
+        || k.starts_with(super::sources::SHELL_KEY)
 }
 
 /// True when a node down to `depth` levels under `n` is secure.

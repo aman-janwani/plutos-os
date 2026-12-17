@@ -17,12 +17,12 @@ mod walk;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pap::interim::{
-    InvokeError, MAX_RING_INVOKE, NativeSource, RING_PID, Refusal, SharedSources, Sources,
-    SurfaceName, window_sources,
-};
 use pap::pace::{Ask, Feed, Share, Shown, Turns, Worked};
 use pap::scene::{SceneStream, Unanswered};
+use pap::sources::{
+    InvokeError, LOG_EVERY, LogGate, MAX_RING_INVOKE, NativeSource, Refusal, SharedSources,
+    Sources, Taken, frame_of, shell_sources, window_sources,
+};
 use pap_schema::{Body, StringTable, encode_frame, encode_parts, pb};
 use pap_tree::{Mirror, Node, NodeValue, RectI, Role, diff};
 use pikko::config::RingLimits;
@@ -34,7 +34,7 @@ const NOTES: &str = "org.pikkoos.Notes";
 
 fn source() -> (NativeSource, mpsc::Receiver<pb::Invoke>) {
     let (tx, rx) = mpsc::channel(8);
-    (NativeSource::from_ring(7, NOTES.into(), 0b11111, tx), rx)
+    (NativeSource::window(7, NOTES.into(), 0b11111, tx), rx)
 }
 
 fn tree(names: &[String]) -> Mirror {
@@ -404,13 +404,13 @@ fn window(id: u32, pid: i32, app: &str, title: &str) -> CompWindow {
 
 fn with_tree(mut s: NativeSource) -> NativeSource {
     for f in Provider::new(&["New note"]).snapshot() {
-        s.take(&pap::interim::frame_of(&f).unwrap());
+        s.take(&frame_of(&f).unwrap());
     }
     s
 }
 
 #[test]
-fn a_ring_is_matched_by_window_id_and_wins() {
+fn a_ring_is_matched_by_window_id() {
     let windows = [
         window(7, 50, NOTES, "Notes"),
         window(8, 50, NOTES, "Homework"),
@@ -418,19 +418,11 @@ fn a_ring_is_matched_by_window_id_and_wins() {
     let mut all = Sources::default();
     // By the compositor's id alone: not the pid, the xdg app id or a title.
     assert_eq!(all.add_ring(1, with_tree(source().0), &limits()), Ok(()));
-    let ring = (RING_PID, 1);
-    assert_eq!(window_sources(&all, &windows)[&7], ring);
-    // The app's interim surface claims the same window: the ring wins.
-    let (tx, _rx) = mpsc::channel(1);
-    let old = with_tree(NativeSource::new(50, SurfaceName::App(NOTES.into()), tx));
-    assert!(all.add(50, 1, old));
-    let m = window_sources(&all, &windows[..1]);
-    assert_eq!((m.len(), m[&7]), (1, ring));
-    // A ring with no tree yet claims nothing: the interim tree is used.
-    all.get_mut(ring.0, ring.1).unwrap().mirror = Mirror::new();
-    assert_eq!(window_sources(&all, &windows[..1])[&7], (50, 1));
+    assert_eq!(window_sources(&all, &windows), [(7, 1)].into());
+    // With no tree yet it claims nothing: the bridge reads the window.
+    all.get_mut(1).unwrap().mirror = Mirror::new();
+    assert!(window_sources(&all, &windows).is_empty());
     // Its window isn't listed (minimised, another workspace): no match.
-    all.remove(50, 1);
     let mut far = with_tree(source().0);
     far.window_id = Some(99);
     assert_eq!(all.add_ring(2, far, &limits()), Ok(()));
@@ -446,7 +438,7 @@ fn rings_have_their_own_places_and_one_app_cant_take_them_all() {
     };
     let other = || {
         let (tx, _rx) = mpsc::channel(1);
-        NativeSource::from_ring(9, "org.example.Other".into(), 1, tx)
+        NativeSource::window(9, "org.example.Other".into(), 1, tx)
     };
     let mut all = Sources::default();
     assert!(all.add_ring(1, source().0, &l).is_ok());
@@ -454,19 +446,10 @@ fn rings_have_their_own_places_and_one_app_cant_take_them_all() {
     assert!(all.add_ring(3, source().0, &l).is_err(), "its share");
     assert!(all.add_ring(4, other(), &l).is_ok());
     assert!(all.add_ring(5, other(), &l).is_err(), "full");
-    let (tx, _rx) = mpsc::channel(1);
-    assert!(
-        all.add(
-            50,
-            1,
-            NativeSource::new(50, SurfaceName::App(NOTES.into()), tx)
-        ),
-        "the interim carrier's places aren't the rings'"
-    );
     // One that isn't read is still known: its window's rights count.
-    assert_eq!(all.rings().count(), 5);
-    assert_eq!(all.rings().filter(|r| r.unread).count(), 2);
-    all.remove(RING_PID, 1);
+    assert_eq!(all.len(), 5);
+    assert_eq!(all.iter().filter(|(_, r)| r.unread).count(), 2);
+    all.remove(1);
     assert!(all.add_ring(6, source().0, &l).is_ok(), "a place again");
 }
 
@@ -613,7 +596,7 @@ fn ring_feed(
 ) -> (Feed, watch::Sender<Shown>, mpsc::UnboundedReceiver<Ask>) {
     let (tx, rx) = mpsc::channel(8);
     std::mem::forget(rx);
-    let s = NativeSource::from_ring(u64::from(tag), app.into(), 3, tx);
+    let s = NativeSource::window(u64::from(tag), app.into(), 3, tx);
     all.lock().unwrap().add_ring(tag, s, l).unwrap();
     let (committed, commits) = watch::channel(Shown::default());
     let (asks, asked) = mpsc::unbounded_channel();
@@ -630,10 +613,7 @@ fn ring_feed(
 }
 
 fn seq_of(all: &SharedSources, tag: u32) -> u64 {
-    all.lock()
-        .unwrap()
-        .get(RING_PID, tag)
-        .map_or(0, |s| s.mirror.seq())
+    all.lock().unwrap().get(tag).map_or(0, |s| s.mirror.seq())
 }
 
 /// All the share there is: these tests are about the turns.
@@ -691,11 +671,7 @@ async fn a_flood_of_small_diffs_on_a_big_tree_lets_other_work_through() {
         assert!(at < N / 4, "{at} of {N} went first (waiting: {waiting})");
 
         // The student says no: it counts at once, and the flood ends there.
-        all.lock()
-            .unwrap()
-            .get_mut(RING_PID, 1)
-            .unwrap()
-            .stop_reading();
+        all.lock().unwrap().get_mut(1).unwrap().stop_reading();
         assert!(matches!(flood.await.unwrap(), Worked::Gone));
         assert_eq!(seq_of(&all, 1), 0, "nothing of it is left");
     }
@@ -725,7 +701,7 @@ async fn an_app_over_its_share_of_time_is_dropped_and_rests() {
     let at = seq_of(&all, 1) - start;
     assert!(at < 20_000, "it stopped part way: {at}");
     let all = all.lock().unwrap();
-    let s = all.get(RING_PID, 1).unwrap();
+    let s = all.get(1).unwrap();
     assert!(!s.mirror.is_empty(), "the last good tree, for now");
     assert_eq!(s.queued, 0, "the rest is dropped");
 }
@@ -816,16 +792,13 @@ fn the_largest_built_in_document_fits_the_budget_even_while_it_is_sent_again() {
     let mut most = 0;
     for _ in 0..2 {
         for f in p.snapshot() {
-            let s = all.get_mut(RING_PID, 1).unwrap();
-            assert!(matches!(
-                s.take(&pap::interim::frame_of(&f).unwrap()),
-                pap::interim::Taken::Applied(_)
-            ));
+            let s = all.get_mut(1).unwrap();
+            assert!(matches!(s.take(&frame_of(&f).unwrap()), Taken::Applied(_)));
             assert!(all.keep_within(&l).is_empty());
-            most = most.max(all.get(RING_PID, 1).unwrap().memory());
+            most = most.max(all.get(1).unwrap().memory());
         }
     }
-    assert_eq!(all.get(RING_PID, 1).unwrap().mirror.len(), 50_000);
+    assert_eq!(all.get(1).unwrap().mirror.len(), 50_000);
     println!("the most it took: {most} of {}", l.app_bytes);
 }
 
@@ -833,11 +806,11 @@ fn the_largest_built_in_document_fits_the_budget_even_while_it_is_sent_again() {
 fn over_a_budget_the_biggest_goes_unread() {
     let (tx, _rx) = mpsc::channel(1);
     let add = |all: &mut Sources, tag: u32, app: &str, rows: usize, l: &RingLimits| {
-        let mut s = NativeSource::from_ring(u64::from(tag), app.into(), 3, tx.clone());
+        let mut s = NativeSource::window(u64::from(tag), app.into(), 3, tx.clone());
         let mut p = Provider::new(&[]);
         p.tree = tree(&(0..rows).map(|i| format!("{i}")).collect::<Vec<_>>());
         for f in p.snapshot() {
-            s.take(&pap::interim::frame_of(&f).unwrap());
+            s.take(&frame_of(&f).unwrap());
         }
         all.add_ring(tag, s, l).unwrap();
     };
@@ -853,18 +826,18 @@ fn over_a_budget_the_biggest_goes_unread() {
     // One app's windows together: its biggest goes, the other app's stay.
     add(&mut all, 3, "org.a.A", 2000, &l);
     assert_eq!(all.keep_within(&l), [3]);
-    let s = all.get(RING_PID, 3).unwrap();
+    let s = all.get(3).unwrap();
     assert!(s.unread && s.mirror.is_empty());
-    assert!(!all.get(RING_PID, 1).unwrap().unread);
+    assert!(!all.get(1).unwrap().unread);
     // Everybody together: the app that takes the most pays.
     add(&mut all, 4, "org.c.C", 2000, &l);
     assert!(all.keep_within(&l).is_empty());
     add(&mut all, 5, "org.d.D", 900, &l);
     assert_eq!(all.keep_within(&l), [4]);
     // What waits to be taken counts too.
-    all.get_mut(RING_PID, 2).unwrap().queued = 2_000_000;
+    all.get_mut(2).unwrap().queued = 2_000_000;
     assert_eq!(all.keep_within(&l), [2]);
-    assert_eq!(all.get(RING_PID, 2).unwrap().queued, 0);
+    assert_eq!(all.get(2).unwrap().queued, 0);
 }
 
 /// Found over while its frames come in: the ring ends, and the connection's
@@ -881,7 +854,7 @@ async fn a_ring_over_its_budget_is_stopped() {
     committed.send_replace(seen(u64::MAX));
     let first = Big::new(2000).first;
     assert!(matches!(f.work(|| (first, false)).await, Worked::Gone));
-    assert!(all.lock().unwrap().get(RING_PID, 9).unwrap().unread);
+    assert!(all.lock().unwrap().get(9).unwrap().unread);
     assert!(matches!(asked.try_recv(), Ok(Ask::Stop(9))));
 }
 
@@ -924,8 +897,8 @@ async fn a_shell_surfaces_place_goes_with_its_picture() {
         })
     };
     let (tx, _invokes) = mpsc::channel(8);
-    let s = NativeSource::from_shell_ring("dock".into(), at(0).unwrap(), 3, tx);
-    assert!(s.is_ring() && s.window_id.is_none());
+    let s = NativeSource::shell("dock".into(), at(0).unwrap(), 3, tx);
+    assert!(s.window_id.is_none());
     all.lock().unwrap().add_ring(1, s, &l).unwrap();
     let (shown, now) = watch::channel(Shown {
         seq: 0,
@@ -933,7 +906,7 @@ async fn a_shell_surfaces_place_goes_with_its_picture() {
     });
     let (asks, _asked) = mpsc::unbounded_channel();
     let mut f = Feed::new(1, "shell.dock".into(), all.clone(), turns, now, asks, l);
-    let place = || all.lock().unwrap().get(RING_PID, 1).unwrap().place;
+    let place = || all.lock().unwrap().get(1).unwrap().place;
     let mut p = Provider::new(&["Files"]);
     let first = p.snapshot();
     shown.send_replace(Shown {
@@ -1038,7 +1011,7 @@ async fn a_stale_tree_goes_while_its_ring_waits_for_a_turn() {
     assert!(matches!(a.work(|| (Vec::new(), true)).await, Worked::Done));
     let empty = || {
         let all = all.lock().unwrap();
-        all.get(RING_PID, 1).unwrap().mirror.is_empty()
+        all.get(1).unwrap().mirror.is_empty()
     };
     assert!(!empty(), "the last good tree, for now");
 
@@ -1082,7 +1055,7 @@ async fn a_stale_tree_goes_while_its_ring_is_worked_through() {
     assert!(matches!(f.work(read).await, Worked::Done));
     // `resync` counts from the start of the read, 25 ms ago.
     let all = all.lock().unwrap();
-    assert!(all.get(RING_PID, 1).unwrap().mirror.is_empty());
+    assert!(all.get(1).unwrap().mirror.is_empty());
 }
 
 /// What was read counts before the rest that may come right after it.
@@ -1099,7 +1072,7 @@ async fn what_was_read_counts_at_once() {
     let work = tokio::spawn(async move { f.work(slowly(frames)).await });
     let stopped = soon(|| matches!(asked.try_recv(), Ok(Ask::Stop(9)))).await;
     assert!(stopped, "it is let hold too much for the length of a rest");
-    assert!(all.lock().unwrap().get(RING_PID, 9).unwrap().unread);
+    assert!(all.lock().unwrap().get(9).unwrap().unread);
     work.abort();
 }
 
@@ -1117,7 +1090,7 @@ async fn an_answer_is_heard_from_an_app_over_its_share() {
     let (mut f, _shown, _asked) = ring_feed(&all, 1, NOTES, &turns, &l);
     let mut heard = {
         let mut all = all.lock().unwrap();
-        let s = all.get_mut(RING_PID, 1).unwrap();
+        let s = all.get_mut(1).unwrap();
         let inv = pb::Invoke {
             request_id: 5,
             action: 1,
@@ -1134,4 +1107,104 @@ async fn an_answer_is_heard_from_an_app_over_its_share() {
     let worked = f.work(slowly(frames)).await;
     assert!(matches!(worked, Worked::RestUntil(_)));
     assert_eq!(heard.try_recv().map(|r| r.request_id), Ok(5));
+}
+
+#[test]
+fn a_window_two_rings_claim_is_the_bridges() {
+    let mut all = Sources::default();
+    for tag in [1, 2] {
+        assert!(all.add_ring(tag, with_tree(source().0), &limits()).is_ok());
+    }
+    let windows = [window(7, 50, NOTES, "Notes")];
+    assert!(window_sources(&all, &windows).is_empty());
+}
+
+#[test]
+fn a_shell_source_is_keyed_by_its_surface_and_has_no_window() {
+    let (tx, _rx) = mpsc::channel(1);
+    let place = RectI {
+        x: 0,
+        y: 0,
+        w: 800,
+        h: 60,
+    };
+    let dock = with_tree(NativeSource::shell("dock".into(), place, 3, tx));
+    let mut all = Sources::default();
+    all.add_ring(1, dock, &limits()).unwrap();
+    assert_eq!(shell_sources(&all), [("shell.dock".to_owned(), 1)]);
+    assert!(window_sources(&all, &[window(0, 50, "", "Dock")]).is_empty());
+}
+
+#[test]
+fn the_same_is_logged_once_a_minute() {
+    let gate = LogGate::default();
+    let t = std::time::Instant::now();
+    let py = std::path::Path::new("/usr/bin/python3");
+    assert!(gate.allow(py, t));
+    assert!(!gate.allow(py, t + Duration::from_secs(5)));
+    assert!(gate.allow(
+        std::path::Path::new("/tmp/other"),
+        t + Duration::from_secs(5)
+    ));
+    assert!(!gate.allow(py, t + LOG_EVERY - Duration::from_millis(1)));
+    assert!(gate.allow(py, t + LOG_EVERY));
+}
+
+#[tokio::test]
+async fn invoke_result_resolves_pending() {
+    let (tx, mut out) = mpsc::channel(4);
+    let mut s = with_tree(NativeSource::window(7, NOTES.into(), 7, tx));
+    let inv = |id| pb::Invoke {
+        request_id: id,
+        action: 1,
+        ..Default::default()
+    };
+    let mut r7 = s.send_invoke(inv(7)).unwrap();
+    let mut r8 = s.send_invoke(inv(8)).unwrap();
+    assert_eq!(out.recv().await.unwrap().request_id, 7);
+    assert_eq!(out.recv().await.unwrap().request_id, 8);
+    // An id that is waiting is never sent again.
+    assert_eq!(s.send_invoke(inv(7)).unwrap_err(), InvokeError::Again);
+
+    let result = |seq, id| {
+        encode_frame(
+            seq,
+            seq - 1,
+            &Body::InvokeResult(pb::InvokeResult {
+                request_id: id,
+                status: pb::InvokeStatus::Done as i32,
+                result_seq: 1,
+                ..Default::default()
+            }),
+        )
+    };
+    let seq = s.mirror.seq();
+    assert!(matches!(
+        s.take(&frame_of(&result(seq + 1, 7)).unwrap()),
+        Taken::Applied(_)
+    ));
+    assert_eq!(r7.try_recv().unwrap().request_id, 7);
+    assert!(
+        matches!(
+            r8.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ),
+        "8 is still waiting"
+    );
+    // A second answer for 7, and one for an id never sent, change nothing.
+    s.take(&frame_of(&result(seq + 2, 7)).unwrap());
+    s.take(&frame_of(&result(seq + 3, 99)).unwrap());
+    assert_eq!(s.pending.len(), 1);
+    assert!(s.pending.contains_key(&8));
+    assert!(matches!(
+        r8.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
+
+    // When the source goes, what still waits ends unanswered.
+    drop(s);
+    assert!(matches!(
+        r8.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+    ));
 }

@@ -10,7 +10,7 @@
 //! - Over a longer time each app has a [`Share`]. A ring of an app that used
 //!   it up is dropped and rests ([`SceneStream::overworked`]).
 //! - Memory has budgets for an app and for all
-//!   ([`Sources::keep_within`](super::interim::Sources::keep_within)); a ring
+//!   ([`Sources::keep_within`](super::sources::Sources::keep_within)); a ring
 //!   that goes over isn't read any more.
 //!
 //! Every platform tests it; `consumer` gives it the real rings.
@@ -23,8 +23,8 @@ use pap_schema::pb;
 use pap_tree::RectI;
 use tokio::sync::{Mutex, MutexGuard, mpsc, watch};
 
-use super::interim::{SharedSources, Sources};
 use super::scene::{self, SceneStream};
+use super::sources::{SharedSources, Sources};
 use crate::pikko::config::RingLimits;
 
 /// What a ring's tasks ask of the connection's.

@@ -20,12 +20,12 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use pap::desktop::{Desktop, SourceRef, View};
-use pap::interim::{NativeSource, RING_PID, Refusal, SharedSources, SurfaceName, Taken};
 use pap::invoke::{
     InvokeEnv, RequestIds, SETTINGS_WORDS, TIMED_OUT, files, input_refusal, invoke,
     source_window_focused,
 };
 use pap::serve::serve;
+use pap::sources::{NativeSource, Refusal, SharedSources, Taken};
 use pap_schema::{Body, Frame, StringTable, decode_frame, encode_frame, encode_parts, pb};
 use pap_tree::{Action, Mirror, Node, RectI, Risk, Role, Shape, States, UndoKind, diff};
 use pikko::atspi::{AtspiTree, FixtureAtspi};
@@ -282,10 +282,15 @@ fn mail_nodes() -> (Vec<Node>, Vec<Action>) {
     (nodes, actions)
 }
 
+fn add(native: &SharedSources, tag: u32, s: NativeSource) {
+    let limits = RingLimits::default();
+    assert!(native.lock().unwrap().add_ring(tag, s, &limits).is_ok());
+}
+
 /// The mail window's source, and where its invokes arrive.
 fn mail_source() -> (NativeSource, mpsc::Receiver<pb::Invoke>, Provider) {
     let (tx, rx) = mpsc::channel(8);
-    let mut s = NativeSource::new(46, SurfaceName::App(APP.into()), tx);
+    let mut s = NativeSource::window(1, APP.into(), 1 | 2 | 4, tx);
     let mut p = Provider::new();
     let (nodes, actions) = mail_nodes();
     for f in p.snapshot(nodes, actions) {
@@ -309,7 +314,7 @@ fn world() -> World {
     let native = SharedSources::default();
     let (s, rx, provider) = mail_source();
     let serial = s.serial;
-    assert!(native.lock().unwrap().add(46, 1, s));
+    add(&native, 1, s);
     let mut d = Desktop::new();
     let seen = read(&mut d, &[mail_window()], Some(&native));
     World {
@@ -318,11 +323,7 @@ fn world() -> World {
         rx,
         provider,
         seen,
-        src: SourceRef {
-            pid: 46,
-            tag: 1,
-            serial,
-        },
+        src: SourceRef { tag: 1, serial },
     }
 }
 
@@ -451,7 +452,7 @@ async fn answer_next(
         message: None,
     }));
     let mut sources = native.lock().unwrap();
-    let s = sources.get_mut(46, 1).expect("the source");
+    let s = sources.get_mut(1).expect("the source");
     assert!(matches!(s.take(&f), Taken::Applied(_)));
 }
 
@@ -573,7 +574,7 @@ async fn invoke_carries_unix_deadline_and_no_wait_for() {
         }));
         let mut sources = w.native.lock().unwrap();
         assert!(matches!(
-            sources.get_mut(46, 1).unwrap().take(&f),
+            sources.get_mut(1).unwrap().take(&f),
             Taken::Applied(_)
         ));
     });
@@ -736,38 +737,9 @@ async fn an_answered_invoke_is_done_refused_or_failed() {
     env.no_input();
 }
 
-/// The mail window from its ring (Task 22), read once.
-fn ring_world() -> World {
-    let mut w = world();
-    let (tx, rx) = mpsc::channel(8);
-    let window = u64::from(mail_window().id);
-    let mut s = NativeSource::from_ring(window, APP.into(), 1 | 2 | 4, tx);
-    let mut p = Provider::new();
-    let (nodes, actions) = mail_nodes();
-    for f in p.snapshot(nodes, actions) {
-        assert!(matches!(s.take(&f), Taken::Applied(_)));
-    }
-    let serial = s.serial;
-    let native = SharedSources::default();
-    native
-        .lock()
-        .unwrap()
-        .add_ring(1, s, &RingLimits::default())
-        .unwrap();
-    let mut d = Desktop::new();
-    w.seen = read(&mut d, &[mail_window()], Some(&native));
-    (w.desktop, w.native, w.rx, w.provider) = (Mutex::new(d), native, rx, p);
-    w.src = SourceRef {
-        pid: RING_PID,
-        tag: 1,
-        serial,
-    };
-    w
-}
-
 #[tokio::test]
 async fn what_the_compositor_refuses_is_never_done_another_way() {
-    let mut w = ring_world();
+    let mut w = world();
     let env = Env::default();
     let ids = RequestIds::new();
     let new_note = keyed(&w.seen, "notes.new");
@@ -786,7 +758,7 @@ async fn what_the_compositor_refuses_is_never_done_another_way() {
         let (out, ()) = tokio::join!(invoke(&w.desktop, &w.native, &ids, &env, i), async {
             let i = w.rx.recv().await.expect("an invoke");
             let mut sources = w.native.lock().unwrap();
-            let s = sources.get_mut(RING_PID, 1).expect("the source");
+            let s = sources.get_mut(1).expect("the source");
             s.refuse(i.request_id, why);
         });
         assert_eq!(out.unwrap(), want);
@@ -795,7 +767,7 @@ async fn what_the_compositor_refuses_is_never_done_another_way() {
     let (out, ()) = tokio::join!(invoke(&w.desktop, &w.native, &ids, &env, i), async {
         let i = w.rx.recv().await.expect("an invoke");
         let mut sources = w.native.lock().unwrap();
-        let s = sources.get_mut(RING_PID, 1).expect("the source");
+        let s = sources.get_mut(1).expect("the source");
         s.refuse(i.request_id, Refusal::RateLimited);
     });
     assert!(matches!(out.unwrap(), PapInvokeOutcome::Refused(_)));
@@ -809,7 +781,7 @@ async fn what_the_compositor_refuses_is_never_done_another_way() {
 #[tokio::test(start_paused = true)]
 async fn losing_a_ring_during_an_invoke_ends_it_at_once_and_unrepeated() {
     for lost in ["removed", "rights"] {
-        let mut w = ring_world();
+        let mut w = world();
         let env = Env::default();
         let ids = RequestIds::new();
         let new_note = keyed(&w.seen, "notes.new");
@@ -819,9 +791,9 @@ async fn losing_a_ring_during_an_invoke_ends_it_at_once_and_unrepeated() {
             w.rx.recv().await.expect("an invoke");
             let mut all = w.native.lock().unwrap();
             if lost == "removed" {
-                all.remove(RING_PID, 1);
+                all.remove(1);
             } else {
-                all.get_mut(RING_PID, 1).unwrap().stop_reading();
+                all.get_mut(1).unwrap().stop_reading();
             }
         });
         assert_eq!(
@@ -845,14 +817,14 @@ async fn a_gone_node_is_gone_never_a_bridge_node_with_its_key() {
     // The provider's button carries the key the bridge's Send has.
     let native = SharedSources::default();
     let (tx, mut rx) = mpsc::channel(8);
-    let mut s = NativeSource::new(46, SurfaceName::App(APP.into()), tx);
+    let mut s = NativeSource::window(1, APP.into(), 1 | 2 | 4, tx);
     let (mut nodes, actions) = mail_nodes();
     nodes[1].key = Some("send-btn".into());
     nodes[1].name = "Draft".into();
     for f in Provider::new().snapshot(nodes, actions) {
         assert!(matches!(s.take(&f), Taken::Applied(_)));
     }
-    assert!(native.lock().unwrap().add(46, 1, s));
+    add(&native, 1, s);
     let mut d = Desktop::new();
     let seen = read(&mut d, &[mail_window()], Some(&native));
     let old = keyed(&seen, "send-btn");
@@ -861,7 +833,7 @@ async fn a_gone_node_is_gone_never_a_bridge_node_with_its_key() {
     let ids = RequestIds::new();
 
     // The app goes: its node is gone at once, before any read.
-    assert!(native.lock().unwrap().remove(46, 1).is_some());
+    assert!(native.lock().unwrap().remove(1).is_some());
     let out = invoke(
         &desktop,
         &native,
@@ -918,7 +890,7 @@ async fn a_node_the_provider_dropped_is_gone() {
     w.provider.tree = new;
     let f = w.provider.frame(Body::Diff(d));
     assert!(matches!(
-        w.native.lock().unwrap().get_mut(46, 1).unwrap().take(&f),
+        w.native.lock().unwrap().get_mut(1).unwrap().take(&f),
         Taken::Applied(_)
     ));
     let out = run(&w, &env, &ids, inv(&w.seen, Some(new_note), "press")).await;
@@ -963,7 +935,7 @@ fn input_never_lands_in_see_only_or_settings() {
     let native = SharedSources::default();
     let (s, _rx, _p) = mail_source();
     let serial = s.serial;
-    assert!(native.lock().unwrap().add(46, 1, s));
+    add(&native, 1, s);
     let sources = native.lock().unwrap();
     let windows = [mail_window(), settings_window()];
     let at = |x, y| Some(Point { x, y });
@@ -1004,11 +976,7 @@ fn input_never_lands_in_see_only_or_settings() {
         Some(SETTINGS_WORDS)
     );
     // The source's window has focus; with Settings in front it hasn't.
-    let me = SourceRef {
-        pid: 46,
-        tag: 1,
-        serial,
-    };
+    let me = SourceRef { tag: 1, serial };
     assert!(source_window_focused(&windows, &sources, &me));
     let mut back = mail_window();
     back.state = 0;
@@ -1101,13 +1069,13 @@ async fn a_tabs_verb_runs_only_in_the_tab_it_was_chosen_from() {
         shortcut: None,
     });
     let (tx, mut rx) = mpsc::channel(8);
-    let mut s = NativeSource::new(46, SurfaceName::App(APP.into()), tx);
+    let mut s = NativeSource::window(1, APP.into(), 1 | 2 | 4, tx);
     let mut provider = Provider::new();
     for f in provider.snapshot(nodes, actions.to_vec()) {
         assert!(matches!(s.take(&f), Taken::Applied(_)));
     }
     let native = SharedSources::default();
-    assert!(native.lock().unwrap().add(46, 1, s));
+    add(&native, 1, s);
     let mut d = Desktop::new();
     let seen = read(&mut d, &[mail_window()], Some(&native));
     let desktop = Mutex::new(d);
@@ -1126,7 +1094,7 @@ async fn a_tabs_verb_runs_only_in_the_tab_it_was_chosen_from() {
                     undo_token: None,
                     message: None,
                 }));
-                native.lock().unwrap().get_mut(46, 1).unwrap().take(&f);
+                native.lock().unwrap().get_mut(1).unwrap().take(&f);
                 i.action
             }
         );
@@ -1192,13 +1160,13 @@ async fn a_hidden_tabs_node_is_never_clicked_but_takes_its_verbs() {
     nodes.extend(page(0, hidden, false));
     nodes.extend(page(1, States::ENABLED, true));
     let (tx, mut rx) = mpsc::channel(8);
-    let mut s = NativeSource::new(46, SurfaceName::App(APP.into()), tx);
+    let mut s = NativeSource::window(1, APP.into(), 1 | 2 | 4, tx);
     let mut provider = Provider::new();
     for f in provider.snapshot(nodes, vec![]) {
         assert!(matches!(s.take(&f), Taken::Applied(_)));
     }
     let native = SharedSources::default();
-    assert!(native.lock().unwrap().add(46, 1, s));
+    add(&native, 1, s);
     let mut d = Desktop::new();
     let windows = [mail_window()];
     let seen = read(&mut d, &windows, Some(&native));
@@ -1281,7 +1249,7 @@ fn change_tree(w: &mut World, edit: impl FnOnce(&mut Vec<Node>, &mut Vec<Action>
     w.provider.tree = new;
     let f = w.provider.frame(Body::Diff(d));
     assert!(matches!(
-        w.native.lock().unwrap().get_mut(46, 1).unwrap().take(&f),
+        w.native.lock().unwrap().get_mut(1).unwrap().take(&f),
         Taken::Applied(_)
     ));
 }
@@ -1399,13 +1367,13 @@ async fn a_tree_the_helper_no_longer_keeps_is_gone() {
 async fn a_settings_window_takes_no_named_action_but_scrolling() {
     let native = SharedSources::default();
     let (tx, mut rx) = mpsc::channel(8);
-    let mut s = NativeSource::new(47, SurfaceName::App(SETTINGS.into()), tx);
+    let mut s = NativeSource::window(2, SETTINGS.into(), 1 | 2 | 4, tx);
     let mut provider = Provider::new();
     let (nodes, actions) = mail_nodes();
     for f in provider.snapshot(nodes, actions) {
         assert!(matches!(s.take(&f), Taken::Applied(_)));
     }
-    assert!(native.lock().unwrap().add(47, 1, s));
+    add(&native, 2, s);
     let mut d = Desktop::new();
     let seen = read(&mut d, &[settings_window()], Some(&native));
     let desktop = Mutex::new(d);
@@ -1437,7 +1405,7 @@ async fn a_settings_window_takes_no_named_action_but_scrolling() {
         }));
         let mut sources = native.lock().unwrap();
         assert!(matches!(
-            sources.get_mut(47, 1).unwrap().take(&f),
+            sources.get_mut(2).unwrap().take(&f),
             Taken::Applied(_)
         ));
     };
@@ -1575,13 +1543,13 @@ async fn done_waits_until_the_apps_tree_shows_it() {
             message: None,
         }));
         assert!(matches!(
-            native.lock().unwrap().get_mut(46, 1).unwrap().take(&result),
+            native.lock().unwrap().get_mut(1).unwrap().take(&result),
             Taken::Applied(_)
         ));
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         let f = w.provider.frame(Body::Settle(pb::Settle { busy: false }));
         assert!(matches!(
-            native.lock().unwrap().get_mut(46, 1).unwrap().take(&f),
+            native.lock().unwrap().get_mut(1).unwrap().take(&f),
             Taken::Applied(_)
         ));
     });
@@ -1605,7 +1573,7 @@ async fn done_waits_until_the_apps_tree_shows_it() {
             message: None,
         }));
         assert!(matches!(
-            native.lock().unwrap().get_mut(46, 1).unwrap().take(&result),
+            native.lock().unwrap().get_mut(1).unwrap().take(&result),
             Taken::Applied(_)
         ));
     });
@@ -1630,7 +1598,7 @@ fn files_are_the_windows_own_documents_and_tokens_stay_unknown() {
         .snapshot_with(nodes, actions, vec!["/home/s/Marks.xlsx".into()]);
     {
         let mut n = w.native.lock().unwrap();
-        let s = n.get_mut(46, 1).unwrap();
+        let s = n.get_mut(1).unwrap();
         for f in &frames {
             assert!(matches!(s.take(f), Taken::Applied(_)));
         }
@@ -1695,13 +1663,13 @@ fn the_files_of_a_window_with_several_tabs_are_shared() {
             });
         }
         let (tx, _rx) = mpsc::channel(8);
-        let mut s = NativeSource::new(46, SurfaceName::App(APP.into()), tx);
+        let mut s = NativeSource::window(1, APP.into(), 1 | 2 | 4, tx);
         let mut provider = Provider::new();
         for f in provider.snapshot_with(nodes, vec![], vec!["/home/s/Marks.xlsx".into()]) {
             assert!(matches!(s.take(&f), Taken::Applied(_)));
         }
         let native = SharedSources::default();
-        assert!(native.lock().unwrap().add(46, 1, s));
+        add(&native, 1, s);
         let mut d = Desktop::new();
         let seen = read(&mut d, &[mail_window()], Some(&native));
         let ask = |key: &str| {

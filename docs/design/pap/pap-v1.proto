@@ -23,9 +23,9 @@
 //
 // Frame kinds and their body message:
 //
-//   1 hello          Hello          (only on the stage 2 interim carrier; on
-//                                    Wayland the hello request is the
-//                                    exchange)
+//   1 hello          Hello          (not sent: plutos_agent_v1's hello
+//                                    request is the exchange; the number
+//                                    stays taken)
 //   2 snapshot       Snapshot
 //   3 diff           Diff
 //   4 text_delta     TextDelta
@@ -38,7 +38,7 @@
 // consumer's copy is dropped and triggers a resync (a fresh snapshot).
 //
 // Invoke is not a frame: it travels consumer -> compositor -> provider through
-// the control plane (or the interim carrier), never on a ring.
+// the control plane, never on a ring.
 //
 // SNAPSHOT PARTS
 //
@@ -498,8 +498,8 @@ message Settle {
   bool busy = 1;
 }
 
-// Frame kind 1, the stage 2 interim carrier only. Feature names the sender
-// supports: "text_delta", "wait_for", "teach", "canvas", "snapshot_parts".
+// Frame kind 1, for a carrier with no hello of its own (plutos_agent_v1 has
+// one, so nothing sends this today). Feature names the sender supports: "text_delta", "wait_for", "teach", "canvas", "snapshot_parts".
 // Each side uses only what both list; unknown names are ignored.
 message Hello {
   repeated string features = 1;
@@ -588,8 +588,7 @@ enum ParamKind {
   PARAM_KIND_FILE_TOKEN = 5;
 }
 
-// Consumer -> provider (through the compositor or the interim carrier): run
-// an action.
+// Consumer -> provider (through the compositor): run an action.
 message Invoke {
   // Set by the sender; echoed in InvokeResult.request_id.
   uint64 request_id = 1;

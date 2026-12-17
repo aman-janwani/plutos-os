@@ -651,8 +651,8 @@ tree; build.sh copies it to protocols/.
 + * (SO_PEERPIDFD), both of the process that connected, taken by the kernel at
 + * connect time. What is read from /proc/<pid>/ counts only if the pidfd
 + * still says the process is alive afterwards: until it is reaped its pid
-+ * cannot go to another process. This is the input helper's own check
-+ * (core/pikko-input-helper/src/pap/interim.rs, proc_peer). Without
++ * cannot go to another process, so nobody is taken for a program that has
++ * ended and whose pid went to another. Without
 + * SO_PEERPIDFD (Linux before 6.5) nothing is pinned and every check fails
 + * closed.
 + */

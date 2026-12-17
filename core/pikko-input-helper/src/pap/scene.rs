@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use pap_schema::{Body, FrameKind, Header};
 use pap_tree::Mirror;
 
-use super::interim::{NativeSource, Taken, frame_of};
+use super::sources::{NativeSource, Taken, frame_of};
 use crate::pikko::config::RingLimits;
 
 /// See the module docs.

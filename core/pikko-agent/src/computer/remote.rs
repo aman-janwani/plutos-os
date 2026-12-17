@@ -25,7 +25,7 @@ use super::helper_protocol::{
 use super::pap::stream::{FrameReader, NotTaken};
 use super::pap::{
     CANT_INVOKE, CANT_NAME_FILES, CANT_READ_TREES, INVOKE_ANSWER_WITHIN, PapConfig, PapFiles,
-    PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead, PapSettings, PapUpdate,
+    PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead, PapUpdate,
 };
 
 const SLOW: &str = "The screen helper took too long to answer.";
@@ -119,21 +119,6 @@ impl ChildLauncher {
             remove_env: remove,
             ..self
         }
-    }
-
-    /// Sets what `[pap]` asks of the helper's environment: with `interim`
-    /// on, `PIKKO_PAP_INTERIM=1` (the stage 2 PAP socket); off, the variable
-    /// is removed, whatever this program's own environment says.
-    pub fn with_pap(mut self, pap: &PapSettings) -> Self {
-        const INTERIM: &str = "PIKKO_PAP_INTERIM";
-        self.env.retain(|(k, _)| k != INTERIM);
-        self.remove_env.retain(|k| k != INTERIM);
-        if pap.interim {
-            self.env.push((INTERIM.into(), "1".into()));
-        } else {
-            self.remove_env.push(INTERIM.into());
-        }
-        self
     }
 
     pub fn program(&self) -> &Path {

@@ -9,6 +9,8 @@
 #   notes_tree_arrives_over_ring, and follows what is typed
 #   a_window_without_its_tree_is_the_bridges (its rights taken away), and
 #     given back it is its own again
+#   interim_socket_is_gone: no way around the compositor is left, whatever an
+#     old setting says
 #   ring_size_env_override_applies (PLUTOS_PAP_RING_BYTES)
 #   sheets_tree_arrives_over_ring, through the smallest ring there is
 #   the_tree_goes_with_the_window
@@ -132,6 +134,19 @@ pap_grant org.pikkoos.Notes 7
 dump back
 rig_assert_eq "$(by_key back notes.new | jq -r .role)" Button "its own tree again"
 echo "ok: a_window_without_its_tree_is_the_bridges"
+
+# ---- interim_socket_is_gone
+# Stage 2 had a socket of the helper's own, turned on by this variable.
+PIKKO_PAP_INTERIM=1 "$DRIVE" --fake-guard "$TMP/guard.json" pap-tree "wait:$TMP/looked" >"$TMP/old.jsonl" 2>"$TMP/old.err" &
+OLD_PID=$!
+helper_pid() { pgrep -P "$OLD_PID" -x pikko-input-hel; }
+rig_wait 'grep -q "\"kind\":\"tree\"" "$TMP/old.jsonl"' 15 || fail "the helper read nothing: $(cat "$TMP/old.err")"
+helper_pid >/dev/null || fail "the helper is gone already, so this shows nothing"
+rig_assert_eq "$(find "$XDG_RUNTIME_DIR/pikko" -path '*pap*')" "" "the helper makes no socket"
+rig_assert_eq "$(grep -c 'pikko/pap' /proc/net/unix || true)" 0 "and nobody listens on one"
+touch "$TMP/looked"
+wait "$OLD_PID" || fail "the read failed: $(cat "$TMP/old.err")"
+echo "ok: interim_socket_is_gone"
 
 # ---- ring_size_env_override_applies
 pap_sizes() {

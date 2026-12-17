@@ -3,10 +3,9 @@
 //! A page's provider (`desktop/ui/src/lib/pap`) sends JSON frames through its
 //! bridge. A [`PapSurface`] takes them, checks them, interns their strings,
 //! encodes them as PAP protobuf frames with `pap-schema` and hands them to its
-//! [`Carrier`] (the interim socket in stage 2, [`InterimCarrier`]; the ring
-//! in stage 3). Invokes
-//! come back the other way and reach the page as `pap_invoke` events. It
-//! lives here, in web-host, because both the app host and the shell use it.
+//! [`Carrier`] (a ring the helper reads, [`WaylandCarrier`]). Invokes come
+//! back the other way and reach the page as `pap_invoke` events. It lives
+//! here, in web-host, because both the app host and the shell use it.
 //!
 //! A page is untrusted, so the surface trusts nothing it says beyond the page
 //! itself:
@@ -50,13 +49,11 @@ use pikko_app_bridge::{
 };
 
 mod encode;
-pub mod interim;
 mod outbox;
 pub mod wayland;
 
 pub use encode::{Layout, MERGED_ROOT};
 use encode::{Secrecy, action_pb, cut_diff, diff_parts, drop_secrets, held_cost, node_pb, status};
-pub use interim::{InterimCarrier, InterimSurface};
 pub use wayland::WaylandCarrier;
 
 /// Where a surface's frames go and its invokes come from. There is one

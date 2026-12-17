@@ -260,8 +260,8 @@ pub struct Settle {
     #[prost(bool, tag = "1")]
     pub busy: bool,
 }
-/// Frame kind 1, the stage 2 interim carrier only. Feature names the sender
-/// supports: "text_delta", "wait_for", "teach", "canvas", "snapshot_parts".
+/// Frame kind 1, for a carrier with no hello of its own (plutos_agent_v1 has
+/// one, so nothing sends this today). Feature names the sender supports: "text_delta", "wait_for", "teach", "canvas", "snapshot_parts".
 /// Each side uses only what both list; unknown names are ignored.
 #[derive(serde::Serialize)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -328,8 +328,7 @@ pub struct ParamSpec {
     #[prost(string, repeated, tag = "3")]
     pub choices: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }
-/// Consumer -> provider (through the compositor or the interim carrier): run
-/// an action.
+/// Consumer -> provider (through the compositor): run an action.
 #[derive(serde::Serialize)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Invoke {

@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 
 use clap::Parser;
 use pikko_agent::computer::consent::GsettingsAccess;
-use pikko_agent::computer::pap::PapSettings;
 use pikko_agent::computer::service::{
     ChooserVision, ComputerService, DEFAULT_IDLE_CLOSE, RemoteHelperFactory, VisionSource,
 };
@@ -204,7 +203,6 @@ fn with_computer(service: Service, args: &Args, config_file: &Path) -> std::io::
         vision,
         Arc::new(RemoteHelperFactory::new(
             ChildLauncher::beside_this_program()?
-                .with_pap(&PapSettings::load(config_file))
                 // App trees' frames on fd 4: the Linux helper's only.
                 .with_pap_fd(cfg!(target_os = "linux")),
             runtime,

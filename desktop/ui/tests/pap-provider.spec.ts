@@ -107,7 +107,7 @@ const TWINS: Record<string, string> = {
 };
 /** Proto messages with no JSON twin of their own: list wrappers (sent as
  * plain arrays), ParamValue (PapPageInvoke.params is a record) and Hello
- * (the interim carrier's, between host and helper). */
+ * (the compositor's hello request says it instead). */
 const NO_TWIN = new Set(["IdList", "U32List", "RelationList", "ParamValue", "Hello"]);
 /** Proto fields with no JSON twin: the page sends strings inline, so the
  * string table (new_strings) is the host's alone. */

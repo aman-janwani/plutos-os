@@ -656,9 +656,15 @@ fn bad_pap_value_falls_back_per_key() {
         },
         s
     );
-    let s = load_pap_settings("[pap]\nbench_log = \"/tmp/bench.jsonl\"\ninterim = true\n");
-    assert_eq!(s.bench_log, Some("/tmp/bench.jsonl".into()));
-    assert!(s.interim);
+    let s = load_pap_settings("[pap]\ninterim = true\nbench_log = \"/tmp/bench.jsonl\"\n");
+    // `interim` was stage 2's; an old file that still has it loads as before.
+    assert_eq!(
+        s,
+        PapSettings {
+            bench_log: Some("/tmp/bench.jsonl".into()),
+            ..PapSettings::default()
+        }
+    );
     // A file that isn't TOML gives the defaults.
     assert_eq!(load_pap_settings("[pap"), PapSettings::default());
 }

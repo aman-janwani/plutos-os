@@ -20,8 +20,8 @@ use pap::desktop::{
     Desktop, PROTECTED_NAME, SYSTEM_PROMPT_NAME, SourceRef, VerbRoute, View, ref_element,
     strings_fit,
 };
-use pap::interim::{NativeSource, SharedSources, SurfaceName, Taken};
 use pap::serve::serve;
+use pap::sources::{NativeSource, SharedSources, Taken};
 use pap_schema::{
     Body, Frame, MAX_STRING_TABLE_BYTES, MAX_STRINGS, StringTable, decode_frame, encode_frame,
     encode_parts, pb,
@@ -1159,25 +1159,35 @@ fn feed(s: &mut NativeSource, frames: &[Frame]) {
 }
 
 /// An app's surface with `nodes` (the first is the root) and `actions`.
-fn app_source(pid: i32, app: &str, nodes: Vec<Node>, actions: Vec<Action>) -> NativeSource {
+fn app_source(window: u64, app: &str, nodes: Vec<Node>, actions: Vec<Action>) -> NativeSource {
     let (tx, _rx) = tokio::sync::mpsc::channel(4);
-    let mut s = NativeSource::new(pid, SurfaceName::App(app.into()), tx);
+    let mut s = NativeSource::window(window, app.into(), SEE | SEE_TEXT | ACT, tx);
     feed(&mut s, &Provider::new().snapshot(nodes, actions));
     s
 }
 
-fn shared(list: Vec<(u32, NativeSource)>) -> SharedSources {
+const SEE: u32 = 1;
+const SEE_TEXT: u32 = 2;
+const ACT: u32 = 4;
+
+/// Each under its window's id as its tag (a shell surface from 20 on).
+fn shared(list: Vec<NativeSource>) -> SharedSources {
     let sources = SharedSources::default();
-    for (tag, s) in list {
-        let pid = s.pid;
-        assert!(sources.lock().unwrap().add(pid, tag, s));
+    for (i, s) in list.into_iter().enumerate() {
+        let tag = s.window_id.unwrap_or(20 + i as u64);
+        add(&sources, tag as u32, s);
     }
     sources
 }
 
-fn source_ref(sources: &SharedSources, pid: i32, tag: u32) -> SourceRef {
-    let serial = sources.lock().unwrap().get(pid, tag).unwrap().serial;
-    SourceRef { pid, tag, serial }
+fn add(sources: &SharedSources, tag: u32, s: NativeSource) {
+    let limits = pikko::config::RingLimits::default();
+    assert!(sources.lock().unwrap().add_ring(tag, s, &limits).is_ok());
+}
+
+fn source_ref(sources: &SharedSources, tag: u32) -> SourceRef {
+    let serial = sources.lock().unwrap().get(tag).unwrap().serial;
+    SourceRef { tag, serial }
 }
 
 fn rect(x: i32, y: i32, w: i32, h: i32) -> Option<RectI> {
@@ -1209,7 +1219,7 @@ fn new_note(id: u64, actions: Vec<u32>) -> Node {
 /// The practice mail window's tree, from its own provider.
 fn mail_source() -> NativeSource {
     app_source(
-        46,
+        1,
         APP,
         vec![root("Practice Mail", vec![2]), new_note(2, vec![1])],
         vec![],
@@ -1265,7 +1275,7 @@ fn has_key(m: &Mirror, key: &str) -> bool {
 #[test]
 fn native_tree_wins_over_atspi() {
     let mut d = Desktop::new();
-    let native = shared(vec![(1, mail_source())]);
+    let native = shared(vec![mail_source()]);
     let (u, reader) = read_native(&mut d, &[mail_window()], &native, &req(None, PapScope::All));
     let m = mirror_of(&u);
     let w = root_children(&m)[0];
@@ -1342,7 +1352,7 @@ fn secure_value_from_provider_is_dropped() {
             ..Node::new(5, Role::PasswordInput)
         },
     ];
-    let native = shared(vec![(1, app_source(46, APP, nodes, vec![]))]);
+    let native = shared(vec![app_source(1, APP, nodes, vec![])]);
     let (u, _) = read_native(&mut d, &[mail_window()], &native, &req(None, PapScope::All));
     let m = mirror_of(&u);
     for name in ["Password", "PIN", "Wrapped", "Inner"] {
@@ -1371,7 +1381,7 @@ fn text_delta_on_secure_node_is_dropped() {
         ..Node::new(3, Role::TextInput)
     };
     let (tx, _rx) = tokio::sync::mpsc::channel(4);
-    let mut s = NativeSource::new(46, SurfaceName::App(APP.into()), tx);
+    let mut s = NativeSource::window(1, APP.into(), SEE | SEE_TEXT | ACT, tx);
     feed(
         &mut s,
         &p.snapshot(
@@ -1398,7 +1408,7 @@ fn text_delta_on_secure_node_is_dropped() {
         })),
     ];
     feed(&mut s, &deltas);
-    let native = shared(vec![(1, s)]);
+    let native = shared(vec![s]);
     let (first, _) = read_native(&mut d, &[mail_window()], &native, &req(None, PapScope::All));
     let mut m = mirror_of(&first);
     assert_eq!(m.iter().find(|n| n.name == "Password").unwrap().value, None);
@@ -1418,7 +1428,7 @@ fn text_delta_on_secure_node_is_dropped() {
         vec![],
     );
     feed(
-        native.lock().unwrap().get_mut(46, 1).unwrap(),
+        native.lock().unwrap().get_mut(1).unwrap(),
         std::slice::from_ref(&change),
     );
     let (second, _) = read_native(
@@ -1437,7 +1447,7 @@ fn text_delta_on_secure_node_is_dropped() {
 #[test]
 fn provider_gone_falls_back_to_bridge() {
     let mut d = Desktop::new();
-    let native = shared(vec![(1, mail_source())]);
+    let native = shared(vec![mail_source()]);
     let json = fixture("practice-mail.json");
     let windows = [mail_window()];
     let (first, _) = read_native(&mut d, &windows, &native, &req(None, PapScope::All));
@@ -1445,11 +1455,11 @@ fn provider_gone_falls_back_to_bridge() {
     let mut m = mirror_of(&first);
     let window = root_children(&m)[0].id;
     let button = keyed(&m, "notes.new").id;
-    let me = source_ref(&native, 46, 1);
+    let me = source_ref(&native, 1);
     assert_eq!(d.node_source(button), Some((me.clone(), 2)));
 
     // The app closes its socket: the source goes.
-    assert!(native.lock().unwrap().remove(46, 1).is_some());
+    assert!(native.lock().unwrap().remove(1).is_some());
     let (second, _) = read_native(&mut d, &windows, &native, &req(Some(s1), PapScope::All));
     apply(&mut m, &second);
     let w = root_children(&m)[0];
@@ -1524,8 +1534,8 @@ fn native_ids_are_renumbered_and_never_reused() {
         ]
     };
     let native = shared(vec![
-        (1, app_source(10, NOTES, tree("Notes"), vec![])),
-        (1, app_source(11, SHEETS, tree("Marks"), vec![])),
+        app_source(5, NOTES, tree("Notes"), vec![]),
+        app_source(6, SHEETS, tree("Marks"), vec![]),
     ]);
     let windows = [notes_window(), sheets_window()];
     let (u, _) = read_native(&mut d, &windows, &native, &req(None, PapScope::All));
@@ -1538,7 +1548,7 @@ fn native_ids_are_renumbered_and_never_reused() {
         1 + 2 * 3,
         "the desktop, two windows of three nodes"
     );
-    let (notes, sheets) = (source_ref(&native, 10, 1), source_ref(&native, 11, 1));
+    let (notes, sheets) = (source_ref(&native, 5), source_ref(&native, 6));
     let buttons: Vec<u64> = m
         .iter()
         .filter(|n| n.key.as_deref() == Some("notes.new"))
@@ -1563,22 +1573,23 @@ fn native_ids_are_renumbered_and_never_reused() {
     // helper, with ids never used before.
     {
         let mut s = native.lock().unwrap();
-        s.remove(10, 1);
-        assert!(s.add(10, 1, app_source(10, NOTES, tree("Notes"), vec![])));
+        s.remove(5);
+        let again = app_source(5, NOTES, tree("Notes"), vec![]);
+        assert!(s.add_ring(5, again, &Default::default()).is_ok());
     }
     let (third, _) = read_native(&mut d, &windows, &native, &req(None, PapScope::All));
     let m3 = mirror_of(&third);
     let notes_now: Vec<u64> = m3
         .iter()
         .filter(|n| matches!(n.name.as_str(), "New note" | "Title"))
-        .filter(|n| d.node_source(n.id).is_some_and(|(s, _)| s.pid == 10))
+        .filter(|n| d.node_source(n.id).is_some_and(|(s, _)| s.tag == 5))
         .map(|n| n.id)
         .collect();
     assert_eq!(notes_now.len(), 2);
     for id in &notes_now {
         assert!(!unique.contains(id), "id {id} was used before");
     }
-    assert_ne!(source_ref(&native, 10, 1), notes, "a new source");
+    assert_ne!(source_ref(&native, 5), notes, "a new source");
     assert_eq!(
         d.node_source(buttons[0]),
         None,
@@ -1601,23 +1612,17 @@ fn app_verb_indices_are_remapped_and_route_back() {
         },
     ];
     let native = shared(vec![
-        (
-            1,
-            app_source(
-                10,
-                NOTES,
-                notes_tree.clone(),
-                vec![verb(100, "notes.new", "New note")],
-            ),
+        app_source(
+            5,
+            NOTES,
+            notes_tree.clone(),
+            vec![verb(100, "notes.new", "New note")],
         ),
-        (
-            1,
-            app_source(
-                11,
-                SHEETS,
-                sheets_tree,
-                vec![verb(100, "sheet.insert_row", "Insert row")],
-            ),
+        app_source(
+            6,
+            SHEETS,
+            sheets_tree,
+            vec![verb(100, "sheet.insert_row", "Insert row")],
         ),
     ]);
     let windows = [notes_window(), sheets_window()];
@@ -1633,7 +1638,7 @@ fn app_verb_indices_are_remapped_and_route_back() {
     assert_eq!(m.action(dn).unwrap().id, "notes.new");
     assert_eq!(m.action(ds).unwrap().id, "sheet.insert_row");
     assert_eq!(m.action(ds).unwrap().label, "Insert row");
-    let (notes, sheets) = (source_ref(&native, 10, 1), source_ref(&native, 11, 1));
+    let (notes, sheets) = (source_ref(&native, 5), source_ref(&native, 6));
     assert_eq!(d.action_source(dn), Some(route(&notes, 100, "notes.new")));
     assert_eq!(
         d.action_source(ds),
@@ -1654,7 +1659,7 @@ fn app_verb_indices_are_remapped_and_route_back() {
     // a model holding `dn` never runs the new verb with it.
     let mut p = Provider::new();
     let (tx, _rx) = tokio::sync::mpsc::channel(4);
-    let mut s = NativeSource::new(10, SurfaceName::App(NOTES.into()), tx);
+    let mut s = NativeSource::window(5, NOTES.into(), SEE | SEE_TEXT | ACT, tx);
     feed(
         &mut s,
         &p.snapshot(notes_tree.clone(), vec![verb(100, "notes.new", "New note")]),
@@ -1665,8 +1670,8 @@ fn app_verb_indices_are_remapped_and_route_back() {
     );
     {
         let mut all = native.lock().unwrap();
-        all.remove(10, 1);
-        assert!(all.add(10, 1, s));
+        all.remove(5);
+        assert!(all.add_ring(5, s, &Default::default()).is_ok());
     }
     let (third, _) = read_native(&mut d, &windows, &native, &req(None, PapScope::All));
     let m3 = mirror_of(&third);
@@ -1681,7 +1686,7 @@ fn app_verb_indices_are_remapped_and_route_back() {
     );
     assert_eq!(
         d.action_source(now),
-        Some(route(&source_ref(&native, 10, 1), 100, "notes.delete"))
+        Some(route(&source_ref(&native, 5), 100, "notes.delete"))
     );
 }
 
@@ -1699,16 +1704,16 @@ fn a_redescribed_verb_index_never_routes_to_the_new_verb() {
     let tree = vec![root("Notes", vec![2]), new_note(2, vec![100])];
     let mut p = Provider::new();
     let (tx, _rx) = tokio::sync::mpsc::channel(4);
-    let mut s = NativeSource::new(10, SurfaceName::App(NOTES.into()), tx);
+    let mut s = NativeSource::window(5, NOTES.into(), SEE | SEE_TEXT | ACT, tx);
     feed(
         &mut s,
         &p.snapshot(tree.clone(), vec![verb(100, "notes.new", "New note")]),
     );
-    let native = shared(vec![(1, s)]);
+    let native = shared(vec![s]);
     let windows = [notes_window()];
     let (u, _) = read_native(&mut d, &windows, &native, &req(None, PapScope::All));
     let old = keyed(&mirror_of(&u), "notes.new").actions[0];
-    let me = source_ref(&native, 10, 1);
+    let me = source_ref(&native, 5);
     assert_eq!(
         d.live_verb(old, &native.lock().unwrap()),
         Some(route(&me, 100, "notes.new"))
@@ -1717,7 +1722,7 @@ fn a_redescribed_verb_index_never_routes_to_the_new_verb() {
     // The same source says its 100 is "delete note" now.
     let change = p.change(tree, vec![verb(100, "notes.delete", "Delete note")]);
     feed(
-        native.lock().unwrap().get_mut(10, 1).unwrap(),
+        native.lock().unwrap().get_mut(5).unwrap(),
         std::slice::from_ref(&change),
     );
     // Before the next read the old index still names "new note", and an
@@ -1738,7 +1743,7 @@ fn a_redescribed_verb_index_never_routes_to_the_new_verb() {
         Some(route(&me, 100, "notes.delete"))
     );
     // A source that went answers nothing.
-    native.lock().unwrap().remove(10, 1);
+    native.lock().unwrap().remove(5);
     assert_eq!(d.live_verb(new, &native.lock().unwrap()), None);
 }
 
@@ -1757,23 +1762,17 @@ fn a_root_that_doesnt_fit_takes_no_verb_room() {
     let mut d = Desktop::new().with_caps(caps);
     let long = "L".repeat(1_500);
     let native = shared(vec![
-        (
-            1,
-            app_source(
-                10,
-                NOTES,
-                vec![root("Notes", vec![])],
-                vec![verb(100, "notes.new", &format!("{long}n"))],
-            ),
+        app_source(
+            5,
+            NOTES,
+            vec![root("Notes", vec![])],
+            vec![verb(100, "notes.new", &format!("{long}n"))],
         ),
-        (
-            1,
-            app_source(
-                11,
-                SHEETS,
-                vec![root("Marks", vec![])],
-                vec![verb(100, "sheet.insert_row", &format!("{long}s"))],
-            ),
+        app_source(
+            6,
+            SHEETS,
+            vec![root("Marks", vec![])],
+            vec![verb(100, "sheet.insert_row", &format!("{long}s"))],
         ),
     ]);
     let mut notes = notes_window();
@@ -1795,7 +1794,7 @@ fn hidden_bit_from_provider_is_cleared() {
     top.states = States::HIDDEN;
     let mut button = new_note(2, vec![1]);
     button.states |= States::HIDDEN;
-    let native = shared(vec![(1, app_source(46, APP, vec![top, button], vec![]))]);
+    let native = shared(vec![app_source(1, APP, vec![top, button], vec![])]);
     let (u, _) = read_native(&mut d, &[mail_window()], &native, &req(None, PapScope::All));
     let m = mirror_of(&u);
     assert!(
@@ -1808,10 +1807,7 @@ fn hidden_bit_from_provider_is_cleared() {
 
     // The window's name is the compositor's title, whatever the app calls
     // its root.
-    let renamed = shared(vec![(
-        1,
-        app_source(46, APP, vec![root("Bank", vec![])], vec![]),
-    )]);
+    let renamed = shared(vec![app_source(1, APP, vec![root("Bank", vec![])], vec![])]);
     let (u, _) = read_native(
         &mut d,
         &[mail_window()],
@@ -1828,14 +1824,14 @@ fn hidden_bit_from_provider_is_cleared() {
 fn shell_source_is_a_child_of_the_desktop_root() {
     let mut d = Desktop::new();
     let (tx, _rx) = tokio::sync::mpsc::channel(4);
-    let mut dock = NativeSource::new(20, SurfaceName::Shell("dock".into()), tx);
+    let mut dock = NativeSource::shell("dock".into(), rect(0, 850, 1440, 50).unwrap(), 3, tx);
     feed(
         &mut dock,
         &Provider::new().snapshot(
             vec![
                 Node {
                     name: "Dock".into(),
-                    bounds: rect(0, 850, 1440, 50),
+                    bounds: rect(0, 0, 1440, 50),
                     children: vec![2],
                     actions: vec![1],
                     ..Node::new(1, Role::Toolbar)
@@ -1850,7 +1846,7 @@ fn shell_source_is_a_child_of_the_desktop_root() {
             vec![verb(100, "dock.open", "Open")],
         ),
     );
-    let native = shared(vec![(1, mail_source()), (1, dock)]);
+    let native = shared(vec![mail_source(), dock]);
     let (u, _) = read_native(&mut d, &[mail_window()], &native, &req(None, PapScope::All));
     let m = mirror_of(&u);
     let kids = root_children(&m);
@@ -1918,7 +1914,7 @@ fn provider_nodes_stay_inside_their_window() {
             ..Node::new(4, Role::Button)
         },
     ];
-    let native = shared(vec![(1, app_source(46, APP, nodes, vec![]))]);
+    let native = shared(vec![app_source(1, APP, nodes, vec![])]);
     let (u, _) = read_native(&mut d, &[mail_window()], &native, &req(None, PapScope::All));
     let m = mirror_of(&u);
     let window = rect(100, 50, 480, 360).unwrap();
@@ -1960,17 +1956,14 @@ fn a_provider_cant_take_the_desktops_keys_or_verb_names() {
         fake(3, "shell.dock"),
         fake(4, "desktop"),
     ];
-    let native = shared(vec![(
-        1,
-        app_source(
-            10,
-            NOTES,
-            nodes,
-            vec![
-                verb(100, "press", "Press"),
-                verb(101, "notes.new", "New note"),
-            ],
-        ),
+    let native = shared(vec![app_source(
+        5,
+        NOTES,
+        nodes,
+        vec![
+            verb(100, "press", "Press"),
+            verb(101, "notes.new", "New note"),
+        ],
     )]);
     let (u, _) = read_native(
         &mut d,
@@ -2002,7 +1995,7 @@ fn never_show_window_stays_hidden_with_a_native_source() {
             ..Node::new(2, Role::Button)
         },
     ];
-    let native = shared(vec![(1, app_source(99, KEEPASS, nodes, vec![]))]);
+    let native = shared(vec![app_source(3, KEEPASS, nodes, vec![])]);
     let (u, _) = read_native(
         &mut d,
         &[mail_window(), keepass_window()],
@@ -2021,13 +2014,13 @@ fn two_sources_claiming_one_shell_surface_are_both_left_out() {
     let mut d = Desktop::new();
     let dock = || {
         let (tx, _rx) = tokio::sync::mpsc::channel(4);
-        let mut s = NativeSource::new(20, SurfaceName::Shell("dock".into()), tx);
+        let mut s = NativeSource::shell("dock".into(), rect(0, 850, 1440, 50).unwrap(), 3, tx);
         feed(
             &mut s,
             &Provider::new().snapshot(
                 vec![Node {
                     name: "Dock".into(),
-                    bounds: rect(0, 850, 1440, 50),
+                    bounds: rect(0, 0, 1440, 50),
                     ..Node::new(1, Role::Toolbar)
                 }],
                 vec![],
@@ -2035,7 +2028,7 @@ fn two_sources_claiming_one_shell_surface_are_both_left_out() {
         );
         s
     };
-    let native = shared(vec![(1, dock()), (2, dock())]);
+    let native = shared(vec![dock(), dock()]);
     let (u, _) = read_native(&mut d, &[mail_window()], &native, &req(None, PapScope::All));
     assert!(!has_key(&mirror_of(&u), "shell.dock"));
 }
@@ -2058,7 +2051,7 @@ fn native_trees_keep_to_the_response_caps() {
             ..Node::new(i, Role::ListItem)
         });
     }
-    let native = shared(vec![(1, app_source(10, NOTES, nodes, vec![]))]);
+    let native = shared(vec![app_source(5, NOTES, nodes, vec![])]);
     let (u, _) = read_native(
         &mut d,
         &[notes_window()],
@@ -2085,7 +2078,7 @@ fn see_text_off_drops_every_value_of_that_app() {
             ..Node::new(2, Role::MultilineTextInput)
         },
     ];
-    let native = shared(vec![(1, app_source(10, NOTES, nodes, vec![]))]);
+    let native = shared(vec![app_source(5, NOTES, nodes, vec![])]);
     let (u, _) = read_native(
         &mut d,
         &[notes_window()],
@@ -2150,7 +2143,7 @@ fn pure_looks_never_evict_what_a_read_kept() {
 fn ring_source(app: &str, rights: u32) -> NativeSource {
     let (tx, _rx) = tokio::sync::mpsc::channel(4);
     let window = u64::from(mail_window().id);
-    let mut s = NativeSource::from_ring(window, app.into(), rights, tx);
+    let mut s = NativeSource::window(window, app.into(), rights, tx);
     let nodes = vec![
         root("A page's own title", vec![2, 3]),
         new_note(2, vec![1]),
@@ -2165,20 +2158,10 @@ fn ring_source(app: &str, rights: u32) -> NativeSource {
     s
 }
 
-fn ring(s: NativeSource) -> SharedSources {
-    let sources = SharedSources::default();
-    let limits = pikko::config::RingLimits::default();
-    assert!(sources.lock().unwrap().add_ring(1, s, &limits).is_ok());
-    sources
-}
-
-const SEE: u32 = 1;
-const SEE_TEXT: u32 = 2;
-
 #[test]
 fn a_rings_tree_is_its_windows_whatever_the_page_says() {
     let mut d = Desktop::new();
-    let native = ring(ring_source(APP, SEE | SEE_TEXT));
+    let native = shared(vec![ring_source(APP, SEE | SEE_TEXT)]);
     let (u, reader) = read_native(&mut d, &[mail_window()], &native, &req(None, PapScope::All));
     let m = mirror_of(&u);
     let w = root_children(&m)[0];
@@ -2194,18 +2177,13 @@ fn a_rings_tree_is_its_windows_whatever_the_page_says() {
 #[test]
 fn a_scene_without_see_text_sends_no_value_from_either_source() {
     let mut d = Desktop::new();
-    let native = ring(ring_source(APP, SEE));
+    let native = shared(vec![ring_source(APP, SEE)]);
     let (u, _) = read_native(&mut d, &[mail_window()], &native, &req(None, PapScope::All));
     assert!(has_key(&mirror_of(&u), "notes.new"));
     all_frames_lack(&u, &["my diary"]);
     // Its ring has no tree now: the bridge reads the window, still with no
     // values.
-    native
-        .lock()
-        .unwrap()
-        .get_mut(pap::interim::RING_PID, 1)
-        .unwrap()
-        .mirror = Mirror::new();
+    native.lock().unwrap().get_mut(1).unwrap().mirror = Mirror::new();
     let (u, _) = read_native(&mut d, &[mail_window()], &native, &req(None, PapScope::All));
     let m = mirror_of(&u);
     assert!(named(&m, Role::Button, "Send").id > 0, "the bridge's tree");
@@ -2245,7 +2223,7 @@ fn a_never_show_app_is_hidden_by_its_real_identity() {
         if !with_tree {
             s.mirror = Mirror::new();
         }
-        let native = ring(s);
+        let native = shared(vec![s]);
         let (u, reader) = read_native(&mut d, &[mail_window()], &native, &req(None, PapScope::All));
         let m = mirror_of(&u);
         let w = root_children(&m)[0];
@@ -2261,16 +2239,16 @@ fn a_never_show_app_is_hidden_by_its_real_identity() {
 #[test]
 fn see_text_taken_away_during_a_read_counts() {
     for gone in [false, true] {
-        let native = ring(ring_source(APP, SEE | SEE_TEXT));
+        let native = shared(vec![ring_source(APP, SEE | SEE_TEXT)]);
         let asked = std::cell::Cell::new(0);
         // Asked for when the bridge reads the other window.
         let scope_of = |_: i32| {
             asked.set(asked.get() + 1);
             let mut sources = native.lock().unwrap();
             if gone {
-                sources.remove(pap::interim::RING_PID, 1);
-            } else if let Some(s) = sources.get_mut(pap::interim::RING_PID, 1) {
-                s.rights = Some(SEE);
+                sources.remove(1);
+            } else if let Some(s) = sources.get_mut(1) {
+                s.rights = SEE;
             }
             None
         };
@@ -2303,7 +2281,7 @@ fn a_shell_ring_is_where_the_compositor_says() {
     let mut d = Desktop::new();
     let (tx, _rx) = tokio::sync::mpsc::channel(4);
     let at = rect(0, 850, 1440, 50).unwrap();
-    let mut dock = NativeSource::from_shell_ring("dock".into(), at, SEE | 2, tx);
+    let mut dock = NativeSource::shell("dock".into(), at, SEE | 2, tx);
     let nodes = vec![
         Node {
             name: "Dock".into(),
@@ -2319,7 +2297,7 @@ fn a_shell_ring_is_where_the_compositor_says() {
         },
     ];
     feed(&mut dock, &Provider::new().snapshot(nodes, vec![]));
-    let native = ring(dock);
+    let native = shared(vec![dock]);
     let (u, _) = read_native(&mut d, &[mail_window()], &native, &req(None, PapScope::All));
     let m = mirror_of(&u);
     let shell = keyed(&m, "shell.dock");

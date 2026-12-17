@@ -52,12 +52,12 @@ use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop, event_created_child,
 };
 
-use super::interim::{
-    INVOKE_QUEUE, LogGate, NativeSource, RING_PID, Refusal, SEE, SHELL_KEY, SharedSources, Sources,
-    valid_shell,
-};
 use super::pace::{Ask, Feed, Shown, Turns, Worked};
 use super::scene::Unanswered;
+use super::sources::{
+    INVOKE_QUEUE, LogGate, NativeSource, Refusal, SEE, SHELL_KEY, SharedSources, Sources,
+    valid_shell,
+};
 use crate::pikko::config::RingLimits;
 use crate::walk::hidden_whole_app;
 
@@ -365,8 +365,8 @@ impl Consumer {
     pub async fn ready(&self) {
         let until = tokio::time::Instant::now() + self.limits.first_trees_within;
         while lock(&self.sources)
-            .rings()
-            .any(|s| !s.unread && s.mirror.is_empty())
+            .iter()
+            .any(|(_, s)| !s.unread && s.mirror.is_empty())
             && tokio::time::Instant::now() < until
         {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -466,7 +466,7 @@ impl Drop for Link {
     fn drop(&mut self) {
         let mut sources = lock(&self.sources);
         for tag in self.scenes.keys() {
-            sources.remove(RING_PID, *tag);
+            sources.remove(*tag);
         }
     }
 }
@@ -484,7 +484,7 @@ impl Link {
                 size,
             } => {
                 let (tx, invokes) = mpsc::channel(INVOKE_QUEUE);
-                let source = NativeSource::from_ring(window_id, app_id.clone(), rights, tx);
+                let source = NativeSource::window(window_id, app_id.clone(), rights, tx);
                 self.add(handle, source, &app_id, invokes, (ring, wake, size));
             }
             Event::ShellAdded {
@@ -503,7 +503,7 @@ impl Link {
                 };
                 let name = format!("{SHELL_KEY}{surface}");
                 let (tx, invokes) = mpsc::channel(INVOKE_QUEUE);
-                let source = NativeSource::from_shell_ring(surface, place, rights, tx);
+                let source = NativeSource::shell(surface, place, rights, tx);
                 self.add(handle, source, &name, invokes, (ring, wake, size));
             }
             Event::Place(id, place) => {
@@ -521,7 +521,7 @@ impl Link {
                     if let Some(ring) = self.scenes.remove(&tag).and_then(|s| s.ring) {
                         ring.abort();
                     }
-                    lock(&self.sources).remove(RING_PID, tag);
+                    lock(&self.sources).remove(tag);
                 }
                 handle.destroy();
             }
@@ -529,8 +529,8 @@ impl Link {
                 let Some(&tag) = self.tags.get(&id) else {
                     return;
                 };
-                if let Some(s) = lock(&self.sources).get_mut(RING_PID, tag) {
-                    s.rights = Some(rights);
+                if let Some(s) = lock(&self.sources).get_mut(tag) {
+                    s.rights = rights;
                 }
                 if rights & SEE == 0 {
                     // The compositor takes the scene back too; what was read
@@ -547,7 +547,7 @@ impl Link {
                     .get_mut(&tag)
                     .and_then(|s| s.unanswered.refused());
                 if let Some(request) = request
-                    && let Some(s) = lock(&self.sources).get_mut(RING_PID, tag)
+                    && let Some(s) = lock(&self.sources).get_mut(tag)
                 {
                     s.refuse(request, why);
                 }
@@ -683,7 +683,7 @@ impl Link {
     /// Doesn't read ring `tag` any more: its task ends and the app is told
     /// nobody looks. The scene stays, for its window's identity and rights.
     fn stop(&mut self, tag: u32) {
-        if let Some(s) = lock(&self.sources).get_mut(RING_PID, tag) {
+        if let Some(s) = lock(&self.sources).get_mut(tag) {
             s.stop_reading();
         }
         if let Some(s) = self.scenes.get_mut(&tag)
@@ -704,9 +704,7 @@ impl Link {
             }
             Ask::Stop(tag) => {
                 self.stop(tag);
-                let app = lock(&self.sources)
-                    .get(RING_PID, tag)
-                    .map(|s| s.app_id.clone());
+                let app = lock(&self.sources).get(tag).map(|s| s.app_id.clone());
                 if let Some(app) = app {
                     self.say(&app, "it takes too much memory");
                 }
@@ -715,7 +713,7 @@ impl Link {
                 // Nobody waits for it any more: the asker gave up (and may
                 // have done it another way), or the source went.
                 let wanted = lock(&self.sources)
-                    .get(RING_PID, tag)
+                    .get(tag)
                     .is_some_and(|s| s.awaits(inv.request_id));
                 if wanted && let Some(s) = self.scenes.get_mut(&tag) {
                     self.consumer.invoke(&s.handle, inv.encode_to_vec());

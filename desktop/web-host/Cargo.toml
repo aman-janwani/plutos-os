@@ -29,8 +29,6 @@ wayland-client = "0.31"
 # lock screen's covers layer surfaces ("may have been linked after libwayland").
 wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }
 glib-unix = "0.22"
-# The interim carrier's check of who serves its socket.
-libc = "0.2"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 gtk4.workspace = true
 gtk4-layer-shell.workspace = true

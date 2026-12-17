@@ -138,7 +138,18 @@ agentd.
 - **Provider requests:** `get_scene(wl_surface)` returns a scene object for
   that surface. `scene.set_ring(fd, size)` hands over a sealed memfd.
   `scene.commit(seq)` is sent before `wl_surface.commit`, so tree state N
-  belongs to frame N, as in Newton.
+  belongs to frame N, as in Newton. A provider sends it only with a frame
+  whose picture already shows that state: for a web page, once the page says
+  it has drawn it. A tree may be a few frames late, never early, so a click
+  never lands on something the student hasn't seen.
+- **The shell's own surfaces:** windows are toplevels, but the dock, the menu
+  bar, the app grid and the home screen are layer surfaces. Only
+  `pikko-shell` gets a scene for these four, by the same program check as the
+  admin side, and for no other layer surface. The consumer hears the
+  surface's name and its place on screen, before the commit it belongs to;
+  the scene goes when the surface is not shown. Their rights are fixed at see
+  and see text, so nothing can press them this way. What goes wrong with one
+  of them ends that scene, never the shell's connection.
 - **Provider events:** `observed(bool)` says someone is subscribed, so apps
   build trees only when needed. It never says who. `invoke(...)` delivers an
   action; `teach_anchor(...)` asks where a node is now.

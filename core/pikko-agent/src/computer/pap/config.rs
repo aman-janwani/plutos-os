@@ -18,7 +18,6 @@
 //! bench_log = "/path/to/bench.jsonl"
 //! bench_task = "mail-send"  # the bench's labels for its lines (Task 7)
 //! bench_run = 3
-//! interim = false           # the stage 2 PAP socket
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -30,11 +29,6 @@ use super::wire::{MAX_INVOKE_TIMEOUT_MS, PapConfig};
 /// The `[pap]` values. Tune values are config, never constants in logic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PapSettings {
-    /// `[pap] interim`: start the helper with the stage 2 PAP socket on
-    /// (`PIKKO_PAP_INTERIM=1`), so Plutos's own apps can send it their
-    /// trees. Off by default; on in the rig, the benchmark runs and the
-    /// reference laptop (F43).
-    pub interim: bool,
     /// `[pap] text_loop`: the model reads the desktop's outline instead of
     /// a screenshot, when the helper can read app trees. Off by default
     /// (founder question 7); on in the rig and the benchmark runs.
@@ -75,7 +69,6 @@ pub struct PapSettings {
 impl Default for PapSettings {
     fn default() -> Self {
         PapSettings {
-            interim: false,
             text_loop: false,
             fresh_outline_every: 5,
             thin_min_nodes: 5,
@@ -133,9 +126,6 @@ impl PapSettings {
             return s;
         };
         let flag = |key: &str| pap.get(key).and_then(toml::Value::as_bool);
-        if let Some(v) = flag("interim") {
-            s.interim = v;
-        }
         if let Some(v) = flag("text_loop") {
             s.text_loop = v;
         }

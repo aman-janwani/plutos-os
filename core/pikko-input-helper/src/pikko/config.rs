@@ -11,20 +11,6 @@ use pikko_agent::computer::NeverShow;
 /// trusted socket.
 pub const NEED_SESSION: &str = "I need the Plutos desktop session.";
 
-/// Turns the stage 2 PAP socket on (`1`); agentd sets it from `[pap]
-/// interim`.
-pub const PAP_INTERIM_ENV: &str = "PIKKO_PAP_INTERIM";
-/// The installed programs that may send trees on that socket.
-pub const APP_EXE: &str = "/usr/bin/pikko-app";
-pub const SHELL_EXE: &str = "/usr/bin/pikko-shell";
-
-/// The programs the PAP socket accepts (`pap::interim`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InterimExes {
-    pub app: PathBuf,
-    pub shell: PathBuf,
-}
-
 /// The limits on apps' rings (`pap::consumer`, `pap::scene`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RingLimits {
@@ -104,14 +90,6 @@ pub struct PikkoConfig {
     /// Capture through `wlr-screencopy` even where `ext-image-copy-capture`
     /// exists (a test seam; `false` in every shipped build).
     pub force_screencopy: bool,
-    /// Listen for Plutos's own apps' PAP trees (stage 2's interim socket):
-    /// `PIKKO_PAP_INTERIM=1`, nothing else.
-    pub pap_interim: bool,
-    /// `XDG_RUNTIME_DIR`, when it is an absolute path.
-    pub runtime_dir: Option<PathBuf>,
-    /// Who may connect to that socket: the installed `pikko-app` and
-    /// `pikko-shell` (test builds may name others).
-    pub interim_exes: InterimExes,
     /// The limits on apps' rings.
     pub rings: RingLimits,
 }
@@ -131,39 +109,11 @@ impl PikkoConfig {
                 never_show,
                 display,
                 force_screencopy: force_screencopy(&env),
-                pap_interim: env(PAP_INTERIM_ENV).is_some_and(|v| v == "1"),
-                runtime_dir: env("XDG_RUNTIME_DIR")
-                    .map(PathBuf::from)
-                    .filter(|d| d.is_absolute()),
-                interim_exes: interim_exes(&env),
                 rings: RingLimits::default(),
             }),
             _ => Err(NEED_SESSION.into()),
         }
     }
-}
-
-/// The installed programs; test builds take others from
-/// `PIKKO_PAP_INTERIM_APP_EXE` and `PIKKO_PAP_INTERIM_SHELL_EXE` (absolute
-/// paths), so the rig can run its own builds.
-fn interim_exes(env: &impl Fn(&str) -> Option<OsString>) -> InterimExes {
-    let _ = env;
-    #[allow(unused_mut)]
-    let mut exes = InterimExes {
-        app: APP_EXE.into(),
-        shell: SHELL_EXE.into(),
-    };
-    #[cfg(feature = "test-hooks")]
-    {
-        let path = |k| env(k).map(PathBuf::from).filter(|p| p.is_absolute());
-        if let Some(p) = path("PIKKO_PAP_INTERIM_APP_EXE") {
-            exes.app = p;
-        }
-        if let Some(p) = path("PIKKO_PAP_INTERIM_SHELL_EXE") {
-            exes.shell = p;
-        }
-    }
-    exes
 }
 
 #[cfg(feature = "test-hooks")]
@@ -204,27 +154,6 @@ mod tests {
             PathBuf::from("/run/user/1000/pikko-wl/wayland-0")
         );
         assert!(!c.force_screencopy);
-        assert!(!c.pap_interim);
-        assert_eq!(c.runtime_dir, None);
-        assert_eq!(c.interim_exes.app, PathBuf::from(APP_EXE));
-        assert_eq!(c.interim_exes.shell, PathBuf::from(SHELL_EXE));
-    }
-
-    #[test]
-    fn the_pap_socket_is_on_only_for_one() {
-        let base = [
-            ("XDG_SESSION_TYPE", "wayland"),
-            ("WAYLAND_DISPLAY", "/run/user/1000/pikko-wl/wayland-0"),
-            ("XDG_RUNTIME_DIR", "/run/user/1000"),
-        ];
-        for (v, on) in [("1", true), ("0", false), ("", false), ("true", false)] {
-            let pairs: Vec<(&'static str, &'static str)> =
-                base.iter().copied().chain([(PAP_INTERIM_ENV, v)]).collect();
-            let pairs: &'static [(&str, &str)] = Box::leak(pairs.into_boxed_slice());
-            let c = PikkoConfig::from_env(env(pairs), NeverShow::default()).unwrap();
-            assert_eq!(c.pap_interim, on, "{v:?}");
-            assert_eq!(c.runtime_dir, Some(PathBuf::from("/run/user/1000")));
-        }
     }
 
     #[test]

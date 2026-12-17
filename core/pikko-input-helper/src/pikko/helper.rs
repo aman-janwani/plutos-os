@@ -28,9 +28,9 @@ use super::wl::WlHandle;
 use super::xkb::XkbLookup;
 use crate::pap::consumer::Consumer;
 use crate::pap::desktop::{Desktop, SourceRef, View};
-use crate::pap::interim::{self, SharedSources};
 use crate::pap::invoke::{self, InvokeEnv, RequestIds};
 use crate::pap::serve::{serve, serve_into};
+use crate::pap::sources::{self, SharedSources};
 
 /// Says how many windows and shell surfaces have their app's own tree
 /// (counts only); `Desktop::build` reads those from it (Task 16). Only
@@ -38,10 +38,10 @@ use crate::pap::serve::{serve, serve_into};
 fn log_native(native: &SharedSources, view: &View) {
     static LAST: std::sync::Mutex<Option<(usize, usize)>> = std::sync::Mutex::new(None);
     let counts = {
-        let sources = native.lock().unwrap_or_else(|e| e.into_inner());
+        let all = native.lock().unwrap_or_else(|e| e.into_inner());
         (
-            interim::window_sources(&sources, view.windows).len(),
-            interim::shell_sources(&sources).len(),
+            sources::window_sources(&all, view.windows).len(),
+            sources::shell_sources(&all).len(),
         )
     };
     if let Some((windows, shell)) = native_line_due(&LAST, counts) {
@@ -102,9 +102,7 @@ pub struct PikkoHelper {
     pap_config: std::sync::Mutex<PapConfig>,
     /// Invoke request ids (Task 17): each sent once, never again.
     request_ids: RequestIds,
-    /// Trees from the apps themselves: from their rings (`rings`), and from
-    /// Plutos's own apps and shell on the stage 2 socket (`pap::interim`;
-    /// none while it is off).
+    /// Trees from the apps themselves, from their rings (`rings`).
     native: SharedSources,
     /// The connection that brings apps' rings, only while somebody reads
     /// trees.
@@ -300,22 +298,6 @@ impl PikkoHelper {
 
     pub fn config(&self) -> &PikkoConfig {
         &self.config
-    }
-
-    /// Starts the stage 2 PAP socket if the config turns it on (inside the
-    /// runtime). None when it is off or can't start (said on stderr).
-    pub fn start_interim(&self) -> Option<interim::Listener> {
-        match interim::listen(
-            &self.config,
-            self.native.clone(),
-            Arc::new(interim::ProcPeers),
-        ) {
-            Ok(l) => l,
-            Err(e) => {
-                eprintln!("pap interim: the socket didn't start: {e}");
-                None
-            }
-        }
     }
 
     /// Follows the apps' rings from now on, if it doesn't yet: the first

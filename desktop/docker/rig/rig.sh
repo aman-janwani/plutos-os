@@ -167,14 +167,6 @@ rig_up() {
   export GSETTINGS_BACKEND=keyfile
   export XDG_CONFIG_HOME="$RIG_RUNTIME/config"
   mkdir -p "$XDG_CONFIG_HOME"
-  # agentd's [pap] (F43): the helper it starts listens for Plutos's own apps'
-  # trees on stage 2's interim socket, as on the bench runs.
-  mkdir -p "$XDG_CONFIG_HOME/pikko"
-  printf '[pap]\ninterim = true\n' >"$XDG_CONFIG_HOME/pikko/config.toml"
-  # Test builds of the apps and the shell talk only to the helper built
-  # here (the installed one in a real session).
-  PIKKO_PAP_HELPER_EXE="$(cd "$RIG_DIR/../../.." && pwd)/core/target/debug/pikko-input-helper"
-  export PIKKO_PAP_HELPER_EXE
   local schemas="$RIG_DIR/../../session/data/schemas"
   if [ -d "$schemas" ]; then
     mkdir -p "$RIG_RUNTIME/schemas"

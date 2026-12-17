@@ -61,7 +61,7 @@ use serde_json::Value;
 use super::bridge::label;
 use super::desktop::{Desktop, NodeOrigin, SourceRef};
 use super::ids::{FIRST_ID_HIGH, FIRST_ID_LOW, MAX_ID, boot_random};
-use super::interim::{InvokeError, Refusal, SharedSources, Sources, window_sources};
+use super::sources::{InvokeError, Refusal, SharedSources, Sources, window_sources};
 use crate::pikko::windows::CompWindow;
 
 /// What a change that wasn't answered in time says.
@@ -260,11 +260,9 @@ fn route(
     if let Some(r) = desktop.live_verb(desc.index, sources) {
         return Ok(r);
     }
-    let connected = desktop.action_source(desc.index).is_some_and(|r| {
-        sources
-            .get(r.source.pid, r.source.tag)
-            .is_some_and(|s| s.serial == r.source.serial)
-    });
+    let connected = desktop
+        .action_source(desc.index)
+        .is_some_and(|r| sources.by_ref(&r.source).is_some());
     Err(if connected { refused(CHANGED) } else { gone() })
 }
 
@@ -295,7 +293,7 @@ fn plan_now(desktop: &Desktop, sources: &Sources, inv: &PapInvoke) -> Plan {
             Ok(r) => r,
             Err(p) => return p,
         };
-        let Some(s) = sources.get(r.source.pid, r.source.tag) else {
+        let Some(s) = sources.by_ref(&r.source) else {
             return gone();
         };
         if s.app_id == SETTINGS_APP && !only_scrolls(verb) {
@@ -342,10 +340,7 @@ fn plan_now(desktop: &Desktop, sources: &Sources, inv: &PapInvoke) -> Plan {
             }
         }
         NodeOrigin::Native(src, own) => {
-            let Some(s) = sources
-                .get(src.pid, src.tag)
-                .filter(|s| s.serial == src.serial)
-            else {
+            let Some(s) = sources.by_ref(&src) else {
                 return gone();
             };
             let m = &s.mirror;
@@ -473,16 +468,13 @@ fn native(
 /// tokens it issued). A node the bridge read has none. They are the whole
 /// window's: for a node in one of several tabs the answer says so (`shared`).
 ///
-/// A file token is the app host's to resolve, and the interim carrier
-/// has no way to ask it, so every token is unknown here: agentd then asks
+/// A file token is the app host's to resolve, and the protocol has no way
+/// to ask it, so every token is unknown here: agentd then asks
 /// first and says undo is limited.
 pub fn files(desktop: &Desktop, sources: &Sources, q: &PapFilesQuery) -> PapFiles {
-    let source = desktop.node_source(q.node).and_then(|(src, own)| {
-        sources
-            .get(src.pid, src.tag)
-            .filter(|s| s.serial == src.serial)
-            .map(|s| (&s.mirror, own))
-    });
+    let source = desktop
+        .node_source(q.node)
+        .and_then(|(src, own)| sources.by_ref(&src).map(|s| (&s.mirror, own)));
     PapFiles {
         documents: source.map_or_else(Vec::new, |(m, _)| m.documents().to_vec()),
         shared: source.is_some_and(|(m, own)| one_of_tabs(m, own)),
@@ -638,10 +630,7 @@ async fn desktop_seq(
         {
             let d = lock(desktop);
             let s = lock(native);
-            let shown = s
-                .get(src.pid, src.tag)
-                .filter(|s| s.serial == src.serial)
-                .map(|s| s.mirror.seq() >= app_seq);
+            let shown = s.by_ref(src).map(|s| s.mirror.seq() >= app_seq);
             match shown {
                 Some(true) => return d.next_seq(),
                 None => return 0,
@@ -749,8 +738,8 @@ pub fn input_refusal(
     if w.app_id == SETTINGS_APP {
         return Some(SETTINGS_WORDS);
     }
-    let (pid, tag) = *window_sources(sources, windows).get(&w.id)?;
-    let m = &sources.get(pid, tag)?.mirror;
+    let tag = *window_sources(sources, windows).get(&w.id)?;
+    let m = &sources.get(tag)?.mirror;
     let covered = see_only_nodes(m);
     if covered.is_empty() {
         return None;
@@ -804,10 +793,5 @@ pub fn source_window_focused(windows: &[CompWindow], sources: &Sources, src: &So
     };
     window_sources(sources, windows)
         .get(&focused.id)
-        .is_some_and(|&(pid, tag)| {
-            (pid, tag) == (src.pid, src.tag)
-                && sources
-                    .get(pid, tag)
-                    .is_some_and(|s| s.serial == src.serial)
-        })
+        .is_some_and(|&tag| tag == src.tag && sources.by_ref(src).is_some())
 }

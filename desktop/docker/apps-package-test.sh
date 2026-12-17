@@ -142,10 +142,8 @@ for b in /usr/bin/pikko-app /usr/bin/pikko-terminal /usr/bin/pikko-drafts /usr/b
 done
 
 # No test hook in any shipped binary (AppTest1 and TerminalTest1 are the
-# test interfaces; the others are switches that only a test build reads,
-# PIKKO_PAP_HELPER_EXE among them: a shipped app talks to the installed
-# helper only).
-HOOKS='AppTest1|TerminalTest1|PIKKO_APP_TEST|PIKKO_TERMINAL_DATA|PIKKO_NOTIFY_AFTER_S|PIKKO_TEST|PIKKO_TEST_APPS_DIR|PIKKO_HIDE_AFTER_S|PIKKO_UI_TESTPAGE|PIKKO_PAP_HELPER_EXE|Plutos test app'
+# test interfaces; the others are switches that only a test build reads).
+HOOKS='AppTest1|TerminalTest1|PIKKO_APP_TEST|PIKKO_TERMINAL_DATA|PIKKO_NOTIFY_AFTER_S|PIKKO_TEST|PIKKO_TEST_APPS_DIR|PIKKO_HIDE_AFTER_S|PIKKO_UI_TESTPAGE|Plutos test app'
 for b in /usr/bin/pikko-app /usr/bin/pikko-terminal /usr/bin/pikko-drafts; do
   n="$(strings "$b" | grep -cE -- "$HOOKS" || true)"
   [ "$n" = 0 ] || fail "$b contains $n test hook strings: $(strings "$b" | grep -oE -- "$HOOKS" | sort -u | tr '\n' ' ')"
@@ -157,7 +155,7 @@ for b in /usr/bin/pikko-camera /usr/libexec/pikko/pikko-scan; do
   n="$(strings "$b" | grep -cE -- 'PIKKO_CAMERA_TEST_SOURCE|PIKKO_SCAN_BIN' || true)"
   [ "$n" = 0 ] || fail "$b contains camera test hook strings"
 done
-for s in AppTest1 TerminalTest1 PIKKO_APP_TEST_PAGE PIKKO_TERMINAL_DATA PIKKO_TEST_APPS_DIR PIKKO_HIDE_AFTER_S PIKKO_PAP_HELPER_EXE; do
+for s in AppTest1 TerminalTest1 PIKKO_APP_TEST_PAGE PIKKO_TERMINAL_DATA PIKKO_TEST_APPS_DIR PIKKO_HIDE_AFTER_S; do
   grep -qE -- "$HOOKS" <<<"$s" || fail "the hook pattern misses $s"
 done
 # The shell (pikko-desktop) never reads the hide wait from the environment.

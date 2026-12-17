@@ -12,14 +12,11 @@
 //! - [`slots`] and [`password`]: native widgets (the password and key fields)
 //!   placed over a web view; secrets are typed into these, never into web code.
 //! - [`stats`]: what was refused, for the test hooks.
-//! - [`pap`]: a page's PAP tree, checked, encoded and handed to its carrier.
-//! - [`pap_interim`]: the stage 2 carrier on the main loop (connects, watches
-//!   the connection, and waits on a folder watch, not a timer, while the
-//!   helper's socket is away).
+//! - [`pap`]: a page's PAP tree, checked, encoded and handed to its carrier
+//!   ([`pap::wayland`]: a ring per window, over GDK's Wayland connection).
 
 pub mod layer;
 pub mod pap;
-pub mod pap_interim;
 pub mod password;
 pub mod scheme;
 pub mod slots;
