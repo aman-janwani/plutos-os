@@ -826,9 +826,12 @@ impl Service {
 
     /// The daily sweep of the journal: lets go of originals 30 days after
     /// accept, closes reviews left 60 days as kept, and tells the thread once
-    /// at 14 days that a review is still waiting.
+    /// at 14 days that a review is still waiting. It runs whenever the
+    /// journal is open, agent mode or not; only agent runs have reviews.
     pub fn sweep_journal(&self) {
-        let Some(j) = &self.journal else { return };
+        let Some(j) = &self.change_journal else {
+            return;
+        };
         let report = j.sweep();
         for (run, job, n) in report.nudges {
             let Some(job) = job else { continue };

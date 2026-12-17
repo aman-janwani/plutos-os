@@ -1,7 +1,8 @@
 //! The change journal (agent mode, docs/design/2026-12-13-agent-mode.md,
 //! section 2): every change an agent run makes is written down before it
 //! happens, so it can be reviewed, put back, or accepted, and so a crash
-//! never leaves a file half changed.
+//! never leaves a file half changed. The Mac app's changes are kept here too,
+//! as runs of kind [`RunKind::App`], with no review card.
 //!
 //! Layout, under one folder (0700, files 0600):
 //!
@@ -16,7 +17,9 @@
 //! any before-copy (fsync), do the change with one atomic step (a rename),
 //! mark the entry `done` (fsync). If the process dies in between, the next
 //! [`Journal::open`] looks at the disk and either completes the entry or
-//! rolls it back, so each file is fully changed or not changed at all.
+//! rolls it back, so each file is fully changed or not changed at all. A move
+//! never replaces a file that appears at the last moment, and a run file is
+//! never left with half a line for the next record to join.
 //!
 //! Nothing here is ever sent anywhere, and nothing is ever deleted except by
 //! the 30-day sweep ([`Journal::sweep`]).
@@ -41,6 +44,8 @@ pub const NUDGE_DAYS: i64 = 14;
 /// Days after which an unanswered review is closed as kept.
 pub const UNREVIEWED_DAYS: i64 = 60;
 const DAY: i64 = 86_400;
+/// How often a move tries the next name when the one it chose was just taken.
+const MOVE_TRIES: u32 = 20;
 
 /// How much the journal may hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -482,10 +487,112 @@ fn exists(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok()
 }
 
+/// Nothing in it but what Finder leaves in every folder it shows.
 fn dir_is_empty(p: &Path) -> bool {
     fs::read_dir(p)
-        .map(|mut d| d.next().is_none())
+        .map(|mut d| d.all(|e| matches!(e, Ok(e) if e.file_name() == ".DS_Store")))
         .unwrap_or(false)
+}
+
+/// Renames `from` to `to` only if nothing is at `to`: the check and the
+/// move are one step, so a file that appears at the last moment is never
+/// replaced (`AlreadyExists`). Where the file system can't do that, a plain
+/// file is linked in (a link never replaces) and its old name removed, and
+/// a folder is moved after a last look.
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    match rename_excl(from, to) {
+        Err(e) if unsupported(&e) => {}
+        other => return other,
+    }
+    if exists(to) {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    if fs::symlink_metadata(from)?.is_file() {
+        match fs::hard_link(from, to) {
+            Ok(()) => {
+                if let Err(e) = fs::remove_file(from) {
+                    let _ = fs::remove_file(to);
+                    return Err(e);
+                }
+                return Ok(());
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
+            Err(_) => {}
+        }
+    }
+    fs::rename(from, to)
+}
+
+#[cfg(target_os = "linux")]
+fn rename_excl(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let f = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let t = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: both are valid C strings that outlive the call.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            f.as_ptr(),
+            libc::AT_FDCWD,
+            t.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn rename_excl(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let f = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let t = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: both are valid C strings that outlive the call.
+    let rc = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn rename_excl(_from: &Path, _to: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// The file system (or the system) can't rename without replacing.
+fn unsupported(e: &io::Error) -> bool {
+    if e.kind() == io::ErrorKind::Unsupported {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        let code = e.raw_os_error();
+        [libc::EINVAL, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP]
+            .iter()
+            .any(|c| code == Some(*c))
+    }
+    #[cfg(not(unix))]
+    false
+}
+
+/// Two names for one file: a no-replace move cut short after the link.
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
+        (Ok(x), Ok(y)) => x.is_file() && x.dev() == y.dev() && x.ino() == y.ino(),
+        _ => false,
+    }
+}
+#[cfg(not(unix))]
+fn same_file(_a: &Path, _b: &Path) -> bool {
+    false
 }
 
 /// The size of a file, or of everything in a folder.
@@ -558,6 +665,14 @@ pub fn is_runnable_ext(name: &str) -> bool {
         .and_then(|e| e.to_str())
         .map(|e| RUNNABLE.contains(&e.to_lowercase().as_str()))
         .unwrap_or(false)
+}
+
+/// What a change counts towards in [`Limits`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Counted {
+    Change,
+    Trash,
+    Folder,
 }
 
 /// What a piece of new content is.
@@ -735,20 +850,30 @@ impl Journal {
         private_file(path);
         let mut line = serde_json::to_vec(rec).map_err(io::Error::other)?;
         line.push(b'\n');
-        if let Some(as_error) = self.append_fault() {
-            // A full disk: half the line reaches it.
-            f.write_all(&line[..line.len() / 2])?;
-            f.sync_all()?;
-            if !as_error {
-                std::process::abort();
+        let start = f.metadata()?.len();
+        let written = (|| -> io::Result<()> {
+            if let Some(as_error) = self.append_fault() {
+                // A full disk: half the line reaches it.
+                f.write_all(&line[..line.len() / 2])?;
+                f.sync_all()?;
+                if !as_error {
+                    std::process::abort();
+                }
+                return Err(io::Error::new(
+                    io::ErrorKind::StorageFull,
+                    "stopped at append_half",
+                ));
             }
-            return Err(io::Error::new(
-                io::ErrorKind::StorageFull,
-                "stopped at append_half",
-            ));
+            f.write_all(&line)?;
+            f.sync_all()
+        })();
+        if let Err(e) = written {
+            // Never leave part of a line for the next one to join.
+            let _ = f.set_len(start);
+            let _ = f.sync_all();
+            return Err(e);
         }
-        f.write_all(&line)?;
-        f.sync_all()
+        Ok(())
     }
 
     fn run_path(&self, run: Uuid) -> PathBuf {
@@ -795,7 +920,9 @@ impl Journal {
     /// Reads one run file. Unreadable lines are skipped; a file with any (but
     /// a torn last line) is copied aside as `.bad` and the run says so.
     fn read_run(&self, path: &Path) -> Option<Run> {
-        let text = fs::read_to_string(path).ok()?;
+        let bytes = fs::read(path).ok()?;
+        let whole = Self::mend_last_line(path, &bytes);
+        let text = String::from_utf8_lossy(&bytes[..whole]);
         let lines: Vec<&str> = text.lines().collect();
         let mut run: Option<Run> = None;
         let mut bad = false;
@@ -837,6 +964,33 @@ impl Journal {
             run.meta.damaged = true;
         }
         Some(run)
+    }
+
+    /// A crash or a full disk can leave the last line of a run file half
+    /// written. A complete record only lacks its line end, which is added;
+    /// anything else is cut off, so the next record starts on a line of its
+    /// own. Returns how many of `bytes` are whole lines.
+    fn mend_last_line(path: &Path, bytes: &[u8]) -> usize {
+        if bytes.is_empty() || bytes.ends_with(b"\n") {
+            return bytes.len();
+        }
+        let cut = bytes
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let Ok(mut f) = fs::OpenOptions::new().append(true).open(path) else {
+            return cut;
+        };
+        if serde_json::from_slice::<Rec>(&bytes[cut..]).is_ok() {
+            if f.write_all(b"\n").and_then(|()| f.sync_all()).is_ok() {
+                return bytes.len();
+            }
+            return cut;
+        }
+        let _ = f.set_len(cut as u64);
+        let _ = f.sync_all();
+        cut
     }
 
     fn write_index(&self) {
@@ -908,6 +1062,10 @@ impl Journal {
                 if exists(to) && !exists(from) {
                     (EntryState::Done, fingerprint(to, false).ok(), 0)
                 } else {
+                    // Linked in, and the old name not yet removed.
+                    if same_file(from, to) {
+                        let _ = fs::remove_file(to);
+                    }
                     (EntryState::RolledBack, None, 0)
                 }
             }
@@ -1051,20 +1209,31 @@ impl Journal {
         Ok(())
     }
 
-    fn check_count(&self, inner: &Inner, run: Uuid, trashing: bool) -> Result<(), JournalError> {
+    /// Whether the run may make one more change of this kind. Folders it
+    /// makes count towards their own limit, everything else towards the
+    /// changes; trashing also towards the trashed.
+    fn check_count(&self, inner: &Inner, run: Uuid, kind: Counted) -> Result<(), JournalError> {
         let Some(r) = inner.runs.get(&run) else {
             return Ok(());
         };
-        if r.entries.len() >= self.limits.per_run_entries {
-            return Err(JournalError::TooMany);
-        }
-        if trashing
+        let folders = r
+            .entries
+            .iter()
+            .filter(|e| matches!(e.op, Op::Created { is_dir: true, .. }))
+            .count();
+        let full = match kind {
+            Counted::Folder => folders >= self.limits.per_run_folders,
+            Counted::Change | Counted::Trash => {
+                r.entries.len() - folders >= self.limits.per_run_entries
+            }
+        };
+        let trash_full = kind == Counted::Trash
             && r.entries
                 .iter()
                 .filter(|e| matches!(e.op, Op::Trashed { .. }))
                 .count()
-                >= self.limits.per_run_trashed
-        {
+                >= self.limits.per_run_trashed;
+        if full || trash_full {
             return Err(JournalError::TooMany);
         }
         Ok(())
@@ -1154,11 +1323,16 @@ impl Journal {
         let made = {
             let mut g = self.lock();
             self.ensure_run(&mut g, ctx)?;
-            self.check_count(&g, ctx.run, false)?;
+            let is_dir = matches!(content, Content::Folder);
+            let counted = if is_dir {
+                Counted::Folder
+            } else {
+                Counted::Change
+            };
+            self.check_count(&g, ctx.run, counted)?;
             if !fs::symlink_metadata(folder)?.is_dir() {
                 return Err(JournalError::Refused("That folder isn't there.".into()));
             }
-            let is_dir = matches!(content, Content::Folder);
             let path = unique_in(folder, name);
             let tmp =
                 (!is_dir).then(|| folder.join(format!(".pikko-{}.tmp", Uuid::new_v4().simple())));
@@ -1264,7 +1438,7 @@ impl Journal {
         let made = {
             let mut g = self.lock();
             self.ensure_run(&mut g, ctx)?;
-            self.check_count(&g, ctx.run, false)?;
+            self.check_count(&g, ctx.run, Counted::Change)?;
             let meta = fs::symlink_metadata(from)
                 .map_err(|_| JournalError::Refused("I couldn't find that file.".into()))?;
             if meta.file_type().is_symlink() {
@@ -1290,47 +1464,61 @@ impl Journal {
                     "A folder can't go inside itself.".into(),
                 ));
             }
-            let to = unique_in(to_folder, &name);
-            let label = to
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let id = self.plan_entry(
-                &mut g,
-                ctx,
-                Op::Moved {
-                    from: from.to_path_buf(),
-                    to: to.clone(),
-                },
-                &label,
-            )?;
-            let result = (|| -> Result<Fingerprint, JournalError> {
-                self.fp(&mut g, "after_plan")?;
-                match fs::rename(from, &to) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
-                        return Err(JournalError::Refused(
-                            "I can only move things within one disk for now.".into(),
-                        ));
+            // A name taken between the choice and the move is never
+            // replaced: that try is rolled back and the next number tried.
+            let mut tries = 0;
+            loop {
+                let to = unique_in(to_folder, &name);
+                let label = to
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let id = self.plan_entry(
+                    &mut g,
+                    ctx,
+                    Op::Moved {
+                        from: from.to_path_buf(),
+                        to: to.clone(),
+                    },
+                    &label,
+                )?;
+                let result = (|| -> Result<Option<Fingerprint>, JournalError> {
+                    self.fp(&mut g, "after_plan")?;
+                    match rename_no_replace(from, &to) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(None),
+                        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+                            return Err(JournalError::Refused(
+                                "I can only move things within one disk for now.".into(),
+                            ));
+                        }
+                        Err(e) => return Err(e.into()),
                     }
-                    Err(e) => return Err(e.into()),
-                }
-                self.fp(&mut g, "after_apply")?;
-                Ok(fingerprint(&to, false)?)
-            })();
-            match result {
-                Ok(fp) => {
-                    self.finish_entry(&mut g, ctx.run, id, EntryState::Done, Some(fp), 0)?;
-                    Made {
-                        entry: id,
-                        run: ctx.run,
-                        path: to,
+                    self.fp(&mut g, "after_apply")?;
+                    Ok(Some(fingerprint(&to, false)?))
+                })();
+                match result {
+                    Ok(Some(fp)) => {
+                        self.finish_entry(&mut g, ctx.run, id, EntryState::Done, Some(fp), 0)?;
+                        break Made {
+                            entry: id,
+                            run: ctx.run,
+                            path: to,
+                        };
                     }
-                }
-                Err(JournalError::Injected(s)) => return Err(JournalError::Injected(s)),
-                Err(e) => {
-                    self.finish_entry(&mut g, ctx.run, id, EntryState::Failed, None, 0)?;
-                    return Err(e);
+                    Ok(None) if tries < MOVE_TRIES => {
+                        self.finish_entry(&mut g, ctx.run, id, EntryState::RolledBack, None, 0)?;
+                        tries += 1;
+                    }
+                    Ok(None) => {
+                        self.finish_entry(&mut g, ctx.run, id, EntryState::RolledBack, None, 0)?;
+                        return Err(JournalError::Refused("That name was just taken.".into()));
+                    }
+                    Err(JournalError::Injected(s)) => return Err(JournalError::Injected(s)),
+                    Err(e) => {
+                        self.finish_entry(&mut g, ctx.run, id, EntryState::Failed, None, 0)?;
+                        return Err(e);
+                    }
                 }
             }
         };
@@ -1344,7 +1532,7 @@ impl Journal {
         let made = {
             let mut g = self.lock();
             self.ensure_run(&mut g, ctx)?;
-            self.check_count(&g, ctx.run, true)?;
+            self.check_count(&g, ctx.run, Counted::Trash)?;
             let meta = fs::symlink_metadata(path)
                 .map_err(|_| JournalError::Refused("I couldn't find that file.".into()))?;
             if meta.file_type().is_symlink() {
@@ -1405,7 +1593,7 @@ impl Journal {
         let made = {
             let mut g = self.lock();
             self.ensure_run(&mut g, ctx)?;
-            self.check_count(&g, ctx.run, false)?;
+            self.check_count(&g, ctx.run, Counted::Change)?;
             let meta = fs::symlink_metadata(path)
                 .map_err(|_| JournalError::Refused("I couldn't find that file.".into()))?;
             if !meta.is_file() {
@@ -1538,7 +1726,12 @@ impl Journal {
                 reason: "That change never finished, so there is nothing to put back.".into(),
             });
         }
-        let outcome = self.undo_op(&e, run, choice);
+        let kind = inner
+            .runs
+            .get(&run)
+            .map(|r| r.meta.kind)
+            .unwrap_or_default();
+        let outcome = self.undo_op(&e, run, kind, choice);
         let (line, reason, retained) = match outcome {
             Ok((line, reason, retained)) => (line, reason, retained),
             Err(JournalError::Injected(s)) => return Err(JournalError::Injected(s)),
@@ -1564,6 +1757,7 @@ impl Journal {
         &self,
         e: &Entry,
         run: Uuid,
+        kind: RunKind,
         choice: Option<ConflictChoice>,
     ) -> Result<(LineState, String, Option<PathBuf>), JournalError> {
         let gone = || {
@@ -1611,6 +1805,21 @@ impl Journal {
                 if !exists(to) {
                     return gone();
                 }
+                // The Mac app leaves a file the person saved since (or one
+                // still being saved). Agent runs keep their review's rule.
+                if kind == RunKind::App {
+                    let same = match (&e.after, fingerprint(to, false)) {
+                        (Some(a), Ok(now)) => a.size == now.size && a.mtime_ns == now.mtime_ns,
+                        _ => false,
+                    };
+                    if !same {
+                        match choice {
+                            None => return conflict(),
+                            Some(ConflictChoice::KeepMine) => return kept(),
+                            Some(ConflictChoice::PutOriginalBack) => {}
+                        }
+                    }
+                }
                 let name = from
                     .file_name()
                     .unwrap_or_default()
@@ -1618,14 +1827,12 @@ impl Journal {
                     .into_owned();
                 let dir = from.parent().unwrap_or(Path::new("/"));
                 fs::create_dir_all(dir)?;
-                let dest = unique_in(dir, &name);
+                let dest = self.put_back(to, dir, &name, false)?;
                 let note = if dest == *from {
                     "Put back.".to_string()
                 } else {
                     "Something is already at the old place, so I put it beside that.".to_string()
                 };
-                self.hook("before_put_back");
-                fs::rename(to, &dest)?;
                 Ok((LineState::Undone, note, None))
             }
             Op::Trashed { path, trash } => {
@@ -1639,14 +1846,12 @@ impl Journal {
                     .into_owned();
                 let dir = path.parent().unwrap_or(Path::new("/"));
                 fs::create_dir_all(dir)?;
-                let dest = unique_in(dir, &name);
+                let dest = self.put_back(trash, dir, &name, true)?;
                 let note = if dest == *path {
                     "Put back.".to_string()
                 } else {
                     "Something is already at the old place, so I put it beside that.".to_string()
                 };
-                crate::undo::move_path(trash, &dest)
-                    .map_err(|e| JournalError::Io(e.to_string()))?;
                 Ok((LineState::Undone, note, None))
             }
             Op::Edited { path, before, .. } => {
@@ -1683,6 +1888,36 @@ impl Journal {
                 fs::File::open(&tmp)?.sync_all()?;
                 fs::rename(&tmp, path)?;
                 Ok((LineState::Undone, "Put back.".into(), retained))
+            }
+        }
+    }
+
+    /// Moves `what` back into `dir` as `name`, or `name (2)`... when that is
+    /// taken, never replacing a file that appears at the last moment.
+    /// `may_copy`: what the journal kept may be on another disk, and is then
+    /// copied as before.
+    fn put_back(
+        &self,
+        what: &Path,
+        dir: &Path,
+        name: &str,
+        may_copy: bool,
+    ) -> Result<PathBuf, JournalError> {
+        let mut tries = 0;
+        loop {
+            let dest = unique_in(dir, name);
+            self.hook("before_put_back");
+            match rename_no_replace(what, &dest) {
+                Ok(()) => return Ok(dest),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < MOVE_TRIES => {
+                    tries += 1;
+                }
+                Err(e) if may_copy && e.kind() == io::ErrorKind::CrossesDevices => {
+                    crate::undo::move_path(what, &dest)
+                        .map_err(|e| JournalError::Io(e.to_string()))?;
+                    return Ok(dest);
+                }
+                Err(e) => return Err(e.into()),
             }
         }
     }
@@ -1838,7 +2073,8 @@ impl Journal {
     /// The daily sweep: lets go of originals 30 days after accept (or after a
     /// line was put back), closes reviews unanswered for 60 days as kept, and
     /// lists the ones due their one nudge at 14 days. Never touches a blob an
-    /// open review needs.
+    /// open review needs. For the Mac app's runs it only lets go of what an
+    /// undo set aside, 30 days after.
     pub fn sweep(&self) -> SweepReport {
         let now = self.now();
         let mut report = SweepReport::default();
@@ -1847,9 +2083,10 @@ impl Journal {
             let mut g = self.lock();
             let ids: Vec<Uuid> = g.runs.keys().copied().collect();
             for run in ids {
-                let (review, accepted_at, started, nudged, job, n) = {
+                let (kind, review, accepted_at, started, nudged, job, n) = {
                     let r = &g.runs[&run];
                     (
+                        r.meta.kind,
                         r.meta.review,
                         r.meta.accepted_at,
                         r.meta.started,
@@ -1858,7 +2095,10 @@ impl Journal {
                         r.entries.len(),
                     )
                 };
-                if review == ReviewStatus::Open {
+                // The Mac app's runs have no review, and hold no copies, so
+                // only what an undo set aside is let go.
+                let agent = kind == RunKind::Agent;
+                if agent && review == ReviewStatus::Open {
                     let age = now - started;
                     if age >= UNREVIEWED_DAYS * DAY {
                         let _ = self.append(
@@ -1877,7 +2117,8 @@ impl Journal {
                     }
                     continue;
                 }
-                if let Some(at) = accepted_at
+                if agent
+                    && let Some(at) = accepted_at
                     && now - at >= KEEP_DAYS * DAY
                 {
                     report.freed_bytes += self.purge_run(&mut g, run);
@@ -1957,14 +2198,15 @@ impl Journal {
     }
 
     /// Everything the person can clear: removes every answered run's originals
-    /// now (Settings, "Clear undo history"). Open reviews are kept.
+    /// now (Settings, "Clear undo history"). Open reviews are kept, and so are
+    /// the Mac app's runs, which hold no originals.
     pub fn clear_answered(&self) -> u64 {
         let mut freed = 0;
         let mut g = self.lock();
         let ids: Vec<Uuid> = g
             .runs
             .values()
-            .filter(|r| r.meta.review != ReviewStatus::Open)
+            .filter(|r| r.meta.kind == RunKind::Agent && r.meta.review != ReviewStatus::Open)
             .map(|r| r.meta.run)
             .collect();
         for run in ids {

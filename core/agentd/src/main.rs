@@ -234,6 +234,8 @@ fn agent_mode_on(config: &Path) -> bool {
 }
 
 /// Opens the change journal under `dir`, with the notes it made reported.
+/// It is open in agent mode and whenever the Mac app's part is on; agent
+/// mode's tools, feature and review cards still need agent mode.
 fn open_journal(dir: PathBuf, home: &Path) -> Option<Arc<Journal>> {
     match Journal::open(dir) {
         Ok(j) => {
@@ -243,7 +245,9 @@ fn open_journal(dir: PathBuf, home: &Path) -> Option<Arc<Journal>> {
             Some(Arc::new(j.with_home(home.to_path_buf())))
         }
         Err(e) => {
-            eprintln!("I couldn't open the undo journal, so agent mode stays off: {e}");
+            eprintln!(
+                "I couldn't open the undo journal, so agent mode and the app's changes stay off: {e}"
+            );
             None
         }
     }
@@ -283,12 +287,10 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
             Some(home.clone()),
         );
         let late = LateChooser::new();
-        let journal = if agent_mode_on(&base) {
-            open_journal(base.join("journal"), &home)
-        } else {
-            None
-        };
-        if let Some(j) = &journal {
+        // The app's part is always on with the pretend system.
+        let agent_mode = agent_mode_on(&base);
+        let journal = open_journal(base.join("journal"), &home);
+        if let Some(j) = journal.as_ref().filter(|_| agent_mode) {
             files_write::register(
                 &mut registry,
                 j.clone(),
@@ -358,8 +360,10 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
             .with_cloud_log(CloudLog::load(&base.join("cloud-log.json")))
             .with_app(AppPart::new(files_home, base.clone()));
         service.files_home = Some(home_for_files);
-        if let Some(j) = journal {
-            service = service.with_journal(j);
+        match journal {
+            Some(j) if agent_mode => service = service.with_journal(j),
+            Some(j) => service = service.with_change_journal(j),
+            None => {}
         }
         late.set(service.chooser.clone());
         if let Some(file) = args
@@ -389,7 +393,12 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
     let home_dir = std::env::var_os("HOME").map(PathBuf::from);
     let files_home = practice.files_home.clone().or_else(|| home_dir.clone());
     let late = LateChooser::new();
-    let journal = match (agent_mode_on(&config), home_dir.clone()) {
+    let agent_mode = agent_mode_on(&config);
+    // The Mac app's part: on a Mac with a home folder.
+    let app_home = files_home
+        .clone()
+        .filter(|h| !h.as_os_str().is_empty() && Platform::current() == Platform::Mac);
+    let journal = match (agent_mode || app_home.is_some(), home_dir.clone()) {
         (true, Some(home)) => {
             // Mac: under Application Support, as the design says.
             let dir = if cfg!(target_os = "macos") && std::env::var_os("XDG_DATA_HOME").is_none() {
@@ -401,7 +410,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
         }
         _ => None,
     };
-    if let (Some(j), Some(home)) = (&journal, home_dir.as_deref()) {
+    if let (Some(j), Some(home), true) = (&journal, home_dir.as_deref(), agent_mode) {
         files_write::register(
             &mut registry,
             j.clone(),
@@ -500,14 +509,13 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
     .with_prefs(prefs, Some(prefs_path))
     .with_cloud_log(CloudLog::load(&data.join("cloud-log.json")));
     let service = match journal {
-        Some(j) => service.with_journal(j),
+        Some(j) if agent_mode => service.with_journal(j),
+        Some(j) => service.with_change_journal(j),
         None => service,
     };
-    let service = match files_home.filter(|h| !h.as_os_str().is_empty()) {
-        Some(home) if Platform::current() == Platform::Mac => {
-            service.with_app(AppPart::new(home, config.clone()))
-        }
-        _ => service,
+    let service = match app_home {
+        Some(home) => service.with_app(AppPart::new(home, config.clone())),
+        None => service,
     };
     late.set(service.chooser.clone());
     Ok((
@@ -937,7 +945,7 @@ async fn run() -> Ending {
                 }
             }
             _ = daily.tick() => {
-                if service.journal.is_some() {
+                if service.change_journal.is_some() {
                     let svc = service.clone();
                     tokio::task::spawn_blocking(move || svc.sweep_journal());
                 }
