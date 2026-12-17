@@ -214,7 +214,8 @@ impl pikko_agent::computer::VisionModel for FakeVision {
 /// same-named things) is turned into `"element": <id>` from the outline the
 /// session showed the model. `repeat` plays a step N times; with
 /// `"until": "Item 150"` it stops early, once something by that name is in
-/// what the model was shown (a scroll until a row shows). Looks are answered
+/// what the model was shown (a scroll until a row shows; in the text loop,
+/// its newest line must not say `offscreen`). Looks are answered
 /// by the plain pretend model; the picture each step was shown is dumped like
 /// a look's (`--fake-vision-dump`).
 ///
@@ -344,6 +345,8 @@ struct OutlineNode<'a> {
     reference: &'a str,
     role: &'a str,
     name: String,
+    /// Its state words say `offscreen` (a row scrolled away).
+    offscreen: bool,
 }
 
 /// An outline or diff line, or `None` for an elision line or anything
@@ -368,6 +371,7 @@ fn outline_node(line: &str) -> Option<OutlineNode<'_>> {
             reference,
             role: "",
             name: String::new(),
+            offscreen: false,
         });
     }
     let (role, quoted) = rest.split_once(" \"")?;
@@ -381,12 +385,49 @@ fn outline_node(line: &str) -> Option<OutlineNode<'_>> {
             c => name.push(c),
         }
     }
+    // The state words come before any ` = "value"`.
+    let rest: String = chars.collect();
+    let words = rest.split(" = ").next().unwrap_or_default();
+    let offscreen = words.split_whitespace().any(|w| w == "offscreen");
     Some(OutlineNode {
         removed,
         reference,
         role,
         name,
+        offscreen,
     })
+}
+
+/// True when the text loop showed a node called `name` on screen: its
+/// newest line (the diffs since the last whole outline, newest first, then
+/// that outline) doesn't say `offscreen`, and no later turn removed it.
+#[cfg(feature = "test-hooks")]
+fn turns_show(turns: &[Turn], name: &str) -> bool {
+    let last = turns
+        .iter()
+        .rposition(|t| matches!(t, Turn::Outline(_)))
+        .unwrap_or(0);
+    let mut gone: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for t in turns[last..].iter().rev() {
+        let text = match t {
+            Turn::Outline(o) => o,
+            Turn::Step { diff, .. } => diff,
+        };
+        let lines: Vec<OutlineNode> = text.lines().filter_map(outline_node).collect();
+        if let Some(n) = lines
+            .iter()
+            .find(|n| !n.removed && !gone.contains(n.reference) && n.name == name)
+        {
+            return !n.offscreen;
+        }
+        gone.extend(
+            lines
+                .iter()
+                .filter(|n| n.removed)
+                .map(|n| n.reference.to_string()),
+        );
+    }
+    false
 }
 
 /// The ref of the node called `name` (with one of `roles`, when given) in
@@ -504,9 +545,7 @@ impl pikko_agent::computer::VisionModel for ScriptedVision {
             self.looks.dump_picture(png);
         }
         self.looks.dump_outline(&turns_text(goal, turns));
-        let (tool, mut args) = self
-            .next_step(|name| turns_ref(turns, name, None).is_some())
-            .await?;
+        let (tool, mut args) = self.next_step(|name| turns_show(turns, name)).await?;
         match resolve_turn_names(&mut args, turns) {
             Ok(()) => Ok((tool, args)),
             Err(reason) => Ok((

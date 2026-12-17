@@ -26,11 +26,11 @@ pub use node::{
     TextInfo, UndoKind,
 };
 pub use outline::{
-    Change, DEFAULT_MAX_CHILDREN, DEFAULT_MAX_LINES, Refs, Shape, compact_outline, is_element_id,
-    outline_diff, outline_line,
+    Change, DEFAULT_MAX_CHILDREN, DEFAULT_MAX_LINES, Refs, Shape, compact_outline,
+    compact_outline_finding, is_element_id, outline_diff, outline_line,
 };
 pub use risk::{plutos_risk, risk_name, wire_text};
-pub use roles::role_name;
+pub use roles::{is_control, role_name};
 
 /// A mirror (or a pending snapshot) holds at most this many nodes. A frame
 /// that would pass it is refused.

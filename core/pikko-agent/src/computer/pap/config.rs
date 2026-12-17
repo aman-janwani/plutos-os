@@ -7,7 +7,7 @@
 //! [pap]
 //! text_loop = false         # the text-first loop (on by default)
 //! fresh_outline_every = 5   # a whole outline every 5th step
-//! thin_min_nodes = 5        # fewer named nodes than this: add a picture
+//! thin_min_nodes = 5        # fewer named nodes, and a control without a name: add a picture
 //! settle_ms = 150           # quiet this long after an action
 //! settle_max_ms = 1000      # but wait no longer than this
 //! invoke_timeout_ms = 2000  # how long an app has to answer
@@ -39,7 +39,8 @@ pub struct PapSettings {
     /// A whole outline (not a diff) every this many steps. 1 to 40.
     pub fresh_outline_every: u32,
     /// The focused window is thin, and a picture goes too, with fewer nodes
-    /// with a name or an action than this.
+    /// with a name or an action than this, unless its controls are all
+    /// named (`is_thin`: a small page that reads fully as text is not thin).
     pub thin_min_nodes: u16,
     /// After an action, the screen is settled once two reads this far apart
     /// are the same. 0 to 5000.
