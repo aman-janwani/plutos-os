@@ -607,6 +607,7 @@ mod tests {
         taken: RefCell<usize>,
         invoke: Hook<pb::Invoke>,
         observed: Hook<bool>,
+        lost: Hook<()>,
     }
 
     impl Carrier for Rec {
@@ -619,9 +620,18 @@ mod tests {
         fn on_observed(&self, f: Box<dyn Fn(bool)>) {
             *self.observed.borrow_mut() = Some(f);
         }
+        fn on_lost(&self, f: Box<dyn Fn(())>) {
+            *self.lost.borrow_mut() = Some(f);
+        }
     }
 
     impl Rec {
+        /// The last frame sent never reached the helper.
+        fn lose(&self) {
+            self.sent.borrow_mut().pop();
+            self.take();
+            (self.lost.borrow().as_ref().unwrap())(());
+        }
         fn frames(&self) -> Vec<Frame> {
             self.sent
                 .borrow()
@@ -1427,7 +1437,7 @@ mod tests {
         );
         assert!(rec.frames().len() > before);
         let m = consumer(&rec.frames());
-        assert_eq!(name_of(&m, 2), "Save");
+        assert_eq!(buttons(&m), 0, "a refused page's tree goes");
         // A split change that never ends is cut off, not held forever.
         s.page_open();
         s.page_frame(page(save_snapshot(20))).unwrap();
@@ -1443,8 +1453,7 @@ mod tests {
             }
         }
         assert!(refused);
-        let m = consumer(&rec.frames());
-        assert_eq!(name_of(&m, 2), "Save");
+        assert_eq!(buttons(&consumer(&rec.frames())), 0);
         // A snapshot whose root is not among its nodes.
         s.page_open();
         assert!(
@@ -1454,8 +1463,172 @@ mod tests {
             ))
             .is_err()
         );
+        assert_eq!(buttons(&consumer(&rec.frames())), 0);
+        // And the page's next good snapshot brings it back.
+        s.page_open();
+        s.page_frame(page(save_snapshot(30))).unwrap();
+        assert_eq!(name_of(&consumer(&rec.frames()), 2), "Save");
+    }
+
+    fn buttons(m: &Mirror) -> usize {
+        m.iter().filter(|n| n.role == Role::Button).count()
+    }
+
+    /// A page that can't go on leaves nothing to click, and takes no other
+    /// page's tree with it.
+    #[test]
+    fn a_source_that_cant_go_on_loses_its_tree() {
+        // Alone in its window: what is left is an empty page with no place.
+        let (mut s, rec, _) = surface(Layout::Single);
+        s.page_frame(page(
+            json!({"kind": "snapshot", "seq": 1, "root": 1, "more": false, "focus": 2,
+            "actions": [{"index": 100, "id": "a.b", "label": "B", "params": [],
+                         "risk": "change", "undo": "app"}],
+            "nodes": [
+            {"id": 1, "role": "Window", "name": "Notes", "children": [2], "actions": [100],
+             "bounds": {"x": 0, "y": 0, "w": 500, "h": 400}},
+            {"id": 2, "role": "Button", "name": "Save", "actions": [1],
+             "bounds": {"x": 10, "y": 10, "w": 50, "h": 20}}]}),
+        ))
+        .unwrap();
+        assert!(
+            s.page_frame(page(json!({"kind": "diff", "seq": 9, "more": false,
+                "removed": [], "upserts": []})))
+                .is_err()
+        );
         let m = consumer(&rec.frames());
-        assert_eq!(name_of(&m, 2), "Save");
+        assert_eq!(m.iter().count(), 1);
+        assert!(m.iter().all(|n| n.bounds.is_none() && n.actions.is_empty()));
+        assert!(m.actions().is_empty());
+        assert_eq!(m.focus(), None);
+
+        // One of Office's: the others stay as they were.
+        let (mut s, rec, _) = surface(Layout::Tabs { tabs: 4 });
+        s.source_frame(1, page(tab_snapshot("Essay", 100))).unwrap();
+        s.source_frame(2, page(tab_snapshot("Marks", 100))).unwrap();
+        assert!(
+            s.source_frame(
+                1,
+                page(json!({"kind": "text_delta", "seq": 2, "node": 99,
+                "start": 0, "deleteLen": 0, "insert": "x"}))
+            )
+            .is_err()
+        );
+        let m = consumer(&rec.frames());
+        let tabs: Vec<&str> = m
+            .iter()
+            .filter_map(|n| n.key.as_deref())
+            .filter(|k| k.starts_with("tab."))
+            .collect();
+        assert_eq!(tabs, ["tab.1"]);
+        assert_eq!(buttons(&m), 1);
+        // The one that stayed goes on.
+        s.source_frame(
+            2,
+            page(json!({"kind": "diff", "seq": 2, "more": false,
+            "removed": [], "upserts": [{"id": 2, "name": "Save all"}]})),
+        )
+        .unwrap();
+        let m = consumer(&rec.frames());
+        assert_eq!(
+            m.iter().find(|n| n.role == Role::Button).unwrap().name,
+            "Save all"
+        );
+    }
+
+    #[test]
+    fn a_change_never_finished_takes_its_pages_tree_along() {
+        let (s, rec, events) = surface(Layout::Single);
+        let (mut s, now) = clocked(s, 1_000);
+        s.page_frame(page(save_snapshot(1))).unwrap();
+        s.page_frame(page(
+            json!({"kind": "diff", "seq": 2, "more": true, "removed": [],
+            "upserts": [{"id": 2, "name": "Saving"}]}),
+        ))
+        .unwrap();
+        now.set(T0 + 1_000);
+        s.tick();
+        assert_eq!(buttons(&consumer(&rec.frames())), 0);
+        assert_eq!(
+            events.borrow().last().unwrap().1,
+            json!({"event": "pap_resync"})
+        );
+    }
+
+    /// The last page a tab slot has a number for: the next one is refused,
+    /// and what the slot showed goes.
+    #[test]
+    fn a_slot_with_no_number_left_loses_its_tree() {
+        let tabs = u8::MAX;
+        let (mut s, rec, _) = surface(Layout::Tabs { tabs });
+        s.source_frame(2, page(tab_snapshot("Marks", 100))).unwrap();
+        let mut opened = 0;
+        while s.source_open(1).is_ok() {
+            s.source_frame(1, page(tab_snapshot("Essay", 100))).unwrap();
+            opened += 1;
+            assert!(opened < 1_000);
+        }
+        assert!(opened > 100);
+        let m = consumer(&rec.take());
+        let tabs: Vec<&str> = m
+            .iter()
+            .filter_map(|n| n.key.as_deref())
+            .filter(|k| k.starts_with("tab."))
+            .collect();
+        assert_eq!(tabs, ["tab.1"]);
+        // It stays refused, and quiet.
+        assert!(s.source_open(1).is_err());
+        s.source_frame(1, page(tab_snapshot("Essay", 100))).unwrap();
+        assert!(rec.take().is_empty());
+    }
+
+    /// The ring had no room for a frame: the helper gets the whole tree
+    /// again, and whether the app is busy.
+    #[test]
+    fn a_lost_frame_brings_the_whole_tree_again() {
+        for layout in [Layout::Single, Layout::Tabs { tabs: 4 }] {
+            let (mut s, rec, events) = surface(layout);
+            s.page_frame(page(save_snapshot(1))).unwrap();
+            s.page_frame(page(json!({"kind": "settle", "seq": 2, "busy": true})))
+                .unwrap();
+            s.page_frame(page(json!({"kind": "diff", "seq": 3, "more": false,
+                "removed": [], "upserts": [{"id": 2, "name": "Save 3"}]})))
+                .unwrap();
+            let asked = events.borrow().len();
+            rec.lose();
+            let again = rec.take();
+            assert_eq!(again[0].header.base_seq, 0);
+            let m = consumer(&again);
+            assert_eq!(
+                m.iter().find(|n| n.role == Role::Button).unwrap().name,
+                "Save 3"
+            );
+            assert!(m.busy());
+            // The page isn't asked: the surface has its tree.
+            assert_eq!(events.borrow().len(), asked);
+            // It goes on from there.
+            s.page_frame(page(json!({"kind": "diff", "seq": 4, "more": false,
+                "removed": [], "upserts": [{"id": 2, "name": "Save 4"}]})))
+                .unwrap();
+            let m = consumer(&[again, rec.take()].concat());
+            assert_eq!(
+                m.iter().find(|n| n.role == Role::Button).unwrap().name,
+                "Save 4"
+            );
+        }
+    }
+
+    /// A new helper's pages are still to send their trees: a frame lost then
+    /// never brings the old ones back.
+    #[test]
+    fn a_lost_frame_never_brings_an_old_tree() {
+        let (mut s, rec, _) = surface(Layout::Single);
+        s.page_frame(page(save_snapshot(1))).unwrap();
+        (rec.observed.borrow().as_ref().unwrap())(false);
+        (rec.observed.borrow().as_ref().unwrap())(true);
+        rec.take();
+        (rec.lost.borrow().as_ref().unwrap())(());
+        assert!(rec.take().is_empty());
     }
 
     #[test]
@@ -1660,8 +1833,7 @@ mod tests {
         ))
         .unwrap();
         assert!(rec.take().is_empty());
-        let m = consumer(&rec.frames());
-        assert_eq!(name_of(&m, 2), "Save");
+        assert_eq!(buttons(&consumer(&rec.frames())), 0);
         s.page_open();
         s.page_frame(page(save_snapshot(1))).unwrap();
         assert_eq!(rec.take().len(), 1);

@@ -16,9 +16,9 @@
 //!   frames it becomes apply cleanly to the surface's own copy of what the
 //!   helper holds (a `pap_tree::Mirror`, with the helper's rules and limits).
 //!   A frame that fails is refused (the page starts over with `pap_open` and
-//!   a snapshot) and nothing of it is sent; if strings were interned for it
-//!   the surface resends its last good tree, so the helper and the surface
-//!   never disagree about the string table.
+//!   a snapshot), nothing of it is sent, and the page's tree goes: what it
+//!   showed no longer follows what is in the window, so none of it may be
+//!   clicked. Another page's tree in the same window stays.
 //! - A secure node's value never leaves: it is dropped from upserts and text
 //!   deltas, whatever the page sends.
 //! - A page's snapshot parts are held until the last one; the tree goes out
@@ -66,6 +66,11 @@ pub trait Carrier {
     /// Calls `f` when the surface starts or stops being observed. The
     /// default never does: nobody observes.
     fn on_observed(&self, f: Box<dyn Fn(bool)>) {
+        let _ = f;
+    }
+    /// Calls `f` when a frame was lost on its way (the ring had no room): the
+    /// helper waits for a whole tree now. The default never does.
+    fn on_lost(&self, f: Box<dyn Fn(())>) {
         let _ = f;
     }
 }
@@ -201,6 +206,9 @@ struct Inner {
     generations: BTreeMap<u16, u32>,
     observed: bool,
     busy: bool,
+    /// The string table or the mirror is ahead of what was sent
+    /// ([`Inner::spoil`]).
+    spoiled: bool,
     sink: Option<Sink>,
     documents: Option<Resolver>,
     /// Invokes sent to a page and not yet answered.
@@ -243,6 +251,27 @@ fn system_ms() -> u64 {
 enum Queued {
     Invoke(pb::Invoke),
     Observed(bool),
+    /// The carrier lost a frame.
+    Lost,
+}
+
+/// What a fresh snapshot of the surface's tree changes.
+enum Change {
+    /// The source's tree is this one now.
+    Put(u16, Scratch),
+    /// The source's tree goes.
+    Drop(u16),
+    /// Nothing: every tree goes again as it is.
+    Keep,
+}
+
+impl Change {
+    fn source(&self) -> Option<u16> {
+        match self {
+            Change::Put(s, _) | Change::Drop(s) => Some(*s),
+            Change::Keep => None,
+        }
+    }
 }
 
 /// The host side of one surface's PAP tree: one window of an app (one page,
@@ -277,6 +306,7 @@ impl PapSurface {
             generations: BTreeMap::new(),
             observed: false,
             busy: false,
+            spoiled: false,
             sink: None,
             documents: None,
             outstanding: VecDeque::new(),
@@ -301,6 +331,8 @@ impl PapSurface {
         carrier.on_invoke(Box::new(move |inv| on(Queued::Invoke(inv))));
         let on = hook(Rc::downgrade(&inner), Rc::downgrade(&queue));
         carrier.on_observed(Box::new(move |b| on(Queued::Observed(b))));
+        let on = hook(Rc::downgrade(&inner), Rc::downgrade(&queue));
+        carrier.on_lost(Box::new(move |()| on(Queued::Lost)));
         PapSurface { inner, queue }
     }
 
@@ -387,7 +419,10 @@ impl PapSurface {
         self.run(|i| {
             i.check_source(source)?;
             i.renumber(source);
-            i.number(source).map_err(AppError::Malformed)?;
+            if let Err(why) = i.number(source) {
+                i.break_source(source, &why);
+                return Err(AppError::Malformed(why));
+            }
             let old = i.sources.remove(&source).unwrap_or_default();
             i.sources.insert(
                 source,
@@ -475,6 +510,7 @@ fn drain(inner: &Rc<RefCell<Inner>>, queue: &Rc<RefCell<VecDeque<Queued>>>) {
         match q {
             Queued::Invoke(inv) => i.invoke(inv),
             Queued::Observed(on) => i.set_observed(on),
+            Queued::Lost => i.resend(),
         }
     }
 }
@@ -596,18 +632,52 @@ impl Inner {
             }
         });
         if let Err(why) = &result {
-            eprintln!("pap: {} refused a frame: {why}", self.app_id);
-            let src = self.source_mut(source);
-            src.phase = Phase::Broken;
-            src.scratch = None;
-            src.held.clear();
-            src.held_cost = 0;
-            src.held_since = None;
-            self.fail_waiting(source);
+            self.break_source(source, why);
         } else {
             self.release_waiting(source);
         }
         result
+    }
+
+    /// `source` can't go on (a frame refused, a change never finished, no
+    /// number left for its page): nothing more is taken from it until it
+    /// opens again, and its tree goes, so that none of its old places can be
+    /// clicked.
+    fn break_source(&mut self, source: u16, why: &str) {
+        eprintln!(
+            "pap: {} dropped the tree of page {source}: {why}",
+            self.app_id
+        );
+        let src = self.source_mut(source);
+        src.phase = Phase::Broken;
+        src.scratch = None;
+        src.held.clear();
+        src.held_cost = 0;
+        src.held_since = None;
+        let had_tree = src.root.is_some();
+        self.fail_waiting(source);
+        if (had_tree || std::mem::take(&mut self.spoiled))
+            && let Err(e) = self.rebuild(Change::Drop(source))
+        {
+            eprintln!("pap: {} could not drop a tree: {e}", self.app_id);
+        }
+        self.spoiled = false;
+    }
+
+    /// The helper lost a frame: every page's tree goes to it again, and
+    /// whether the app is busy (that frame may be the lost one). A page whose
+    /// tree isn't out yet sends it itself.
+    fn resend(&mut self) {
+        if self.sources.values().all(|s| s.root.is_none()) {
+            return;
+        }
+        let busy = Body::Settle(pb::Settle { busy: self.busy });
+        if let Err(e) = self
+            .rebuild(Change::Keep)
+            .and_then(|()| self.send_checked(vec![busy], None).map(|_| ()))
+        {
+            eprintln!("pap: {} could not send its tree again: {e}", self.app_id);
+        }
     }
 
     fn in_snapshot(&self, source: u16) -> bool {
@@ -664,7 +734,7 @@ impl Inner {
         let Some(scratch) = src.scratch.take() else {
             return Err("no snapshot in progress".into());
         };
-        self.rebuild(source, Some(scratch))
+        self.rebuild(Change::Put(source, scratch))
     }
 
     fn scratch_delta(
@@ -685,34 +755,32 @@ impl Inner {
         }))
     }
 
-    /// The surface's tree with source `source`'s subtree replaced by
-    /// `scratch`'s tree (or removed, for `None`), sent as a fresh snapshot.
-    fn rebuild(&mut self, source: u16, scratch: Option<Scratch>) -> Result<(), String> {
+    /// The surface's tree after `change`, sent as a fresh snapshot.
+    fn rebuild(&mut self, change: Change) -> Result<(), String> {
         let layout = self.layout;
-        let new_root = scratch.as_ref().map(|s| s.mirror.root_id());
+        let changed = change.source();
+        let scratch = match &change {
+            Change::Put(_, s) => Some(s),
+            Change::Drop(_) | Change::Keep => None,
+        };
+        let new_root = scratch.map(|s| s.mirror.root_id());
         let live = |sources: &BTreeMap<u16, Source>, s: u16| {
-            if s == source {
+            if changed == Some(s) {
                 new_root
             } else {
                 sources.get(&s).and_then(|x| x.root)
             }
         };
-        // Other sources' nodes as the helper has them now.
-        let mut nodes: Vec<Node> = match layout {
-            Layout::Single => Vec::new(),
-            Layout::Tabs { .. } => self
-                .mirror
-                .iter()
-                .filter(|n| {
-                    layout
-                        .source_of_node(n.id)
-                        .is_some_and(|s| s != source && live(&self.sources, s).is_some())
-                })
-                .cloned()
-                .collect(),
-        };
+        // The nodes, verbs and focus that stay, as the helper has them now.
+        let stays = |s: u16| changed != Some(s) && live(&self.sources, s).is_some();
+        let mut nodes: Vec<Node> = self
+            .mirror
+            .iter()
+            .filter(|n| layout.source_of_node(n.id).is_some_and(stays))
+            .cloned()
+            .collect();
         let mut actions: Vec<Action> = Vec::new();
-        if let Some(s) = &scratch {
+        if let Some(s) = scratch {
             nodes.extend(s.mirror.iter().cloned());
             actions.extend(s.mirror.actions().iter().cloned());
         }
@@ -720,23 +788,27 @@ impl Inner {
             self.mirror
                 .actions()
                 .iter()
-                .filter(|a| {
-                    layout.merged()
-                        && layout
-                            .source_of_action(a.index)
-                            .is_none_or(|s| s != source && live(&self.sources, s).is_some())
-                })
+                .filter(|a| layout.source_of_action(a.index).is_none_or(stays))
                 .cloned(),
         );
-        let new_focus = scratch.as_ref().and_then(|s| s.mirror.focus());
-        let old_focus = self.mirror.focus().filter(|&f| {
-            layout.merged()
-                && layout
-                    .source_of_node(f)
-                    .is_some_and(|s| s != source && live(&self.sources, s).is_some())
-        });
+        let new_focus = scratch.and_then(|s| s.mirror.focus());
+        let old_focus = self
+            .mirror
+            .focus()
+            .filter(|&f| layout.source_of_node(f).is_some_and(stays));
         let root = match layout {
-            Layout::Single => new_root.unwrap_or(0),
+            Layout::Single => match live(&self.sources, 0) {
+                Some(r) => r,
+                // The window's only page has no tree: an empty one, with no
+                // place of its own.
+                None => {
+                    let r = self.sources.get(&0).and_then(|s| s.root);
+                    let root = Node::new(r.unwrap_or(1), Role::GenericContainer);
+                    let id = root.id;
+                    nodes.push(root);
+                    id
+                }
+            },
             Layout::Tabs { .. } => {
                 let mut children = Vec::new();
                 for s in 0..layout.sources() {
@@ -767,11 +839,11 @@ impl Inner {
         };
         let mut documents: Vec<String> = Vec::new();
         for (&s, src) in &self.sources {
-            if s != source && layout.merged() && src.root.is_some() {
+            if changed != Some(s) && src.root.is_some() {
                 documents.extend(src.documents.iter().cloned());
             }
         }
-        if let Some(sc) = &scratch {
+        if let Some(sc) = scratch {
             documents.extend(sc.documents.iter().cloned());
         }
         let mut tree = Mirror::from_tree(0, root, nodes, new_focus.or(old_focus));
@@ -783,9 +855,9 @@ impl Inner {
         let last = self.send_checked(bodies, Some(&mut fresh))?;
         self.mirror = fresh;
         self.strings = strings;
-        let src = self.source_mut(source);
-        match scratch {
-            Some(sc) => {
+        match change {
+            Change::Put(source, sc) => {
+                let src = self.source_mut(source);
                 src.root = new_root;
                 src.used = true;
                 src.documents = sc.documents;
@@ -794,10 +866,12 @@ impl Inner {
                     remember(src, p, last);
                 }
             }
-            None => {
+            Change::Drop(source) => {
+                let src = self.source_mut(source);
                 src.root = None;
                 src.documents.clear();
             }
+            Change::Keep => {}
         }
         Ok(())
     }
@@ -827,7 +901,7 @@ impl Inner {
         for d in &batch {
             let parts = match diff_parts(d, layout, number, &mut self.strings) {
                 Ok(p) => p,
-                Err(e) => return Err(self.recover(e)),
+                Err(e) => return Err(self.spoil(e)),
             };
             converted.push((parts, d.focus));
         }
@@ -910,7 +984,7 @@ impl Inner {
                 }
                 Some(f) => Some(match layout.node_out(number, f) {
                     Ok(f) => f,
-                    Err(e) => return Err(self.recover(e)),
+                    Err(e) => return Err(self.spoil(e)),
                 }),
                 None => None,
             };
@@ -923,7 +997,7 @@ impl Inner {
             );
             match cut {
                 Ok(c) => bodies.extend(c.into_iter().map(Body::Diff)),
-                Err(e) => return Err(self.recover(e)),
+                Err(e) => return Err(self.spoil(e)),
             }
         }
         if let Some(Body::Diff(last)) = bodies.last_mut() {
@@ -937,7 +1011,7 @@ impl Inner {
                 }
                 Ok(())
             }
-            Err(e) => Err(self.recover(e)),
+            Err(e) => Err(self.spoil(e)),
         }
     }
 
@@ -971,7 +1045,7 @@ impl Inner {
                 insert: d.insert,
             }),
         )
-        .map_err(|e| self.recover(e))
+        .map_err(|e| self.spoil(e))
     }
 
     fn settle(&mut self, source: u16, seq: u64, busy: bool) -> Result<(), String> {
@@ -1028,25 +1102,12 @@ impl Inner {
         Ok(base)
     }
 
-    /// After a frame failed part way: strings may have been interned for
-    /// frames never sent, and the mirror may want a snapshot. Resend the last
-    /// good tree with a fresh string table, so the helper and the surface
-    /// agree again. Returns `why`, for the refusal.
-    fn recover(&mut self, why: String) -> String {
-        let mut strings = StringTable::default();
-        let bodies = self.mirror.to_snapshot(&mut strings);
-        let mut fresh = Mirror::new();
-        match self.send_checked(bodies, Some(&mut fresh)) {
-            Ok(_) => {
-                self.mirror = fresh;
-                self.strings = strings;
-            }
-            Err(_) => {
-                // Nothing good to resend (no tree yet): start empty.
-                self.mirror = Mirror::new();
-                self.strings.clear();
-            }
-        }
+    /// A frame failed part way: strings may have been interned for frames
+    /// never sent, and the mirror may want a snapshot, so the surface's tree
+    /// goes again with a fresh string table ([`Self::break_source`] sends it).
+    /// Returns `why`, for the refusal.
+    fn spoil(&mut self, why: String) -> String {
+        self.spoiled = true;
         why
     }
 
@@ -1059,7 +1120,7 @@ impl Inner {
         let had_tree = self.sources.get(&source).is_some_and(|s| s.root.is_some());
         if had_tree
             && self.layout.merged()
-            && let Err(e) = self.rebuild(source, None)
+            && let Err(e) = self.rebuild(Change::Drop(source))
         {
             eprintln!("pap: {} could not drop a closed tab: {e}", self.app_id);
         }
@@ -1288,13 +1349,7 @@ impl Inner {
             .map(|(&source, _)| source)
             .collect();
         for source in stuck {
-            eprintln!("pap: {} dropped a change it never finished", self.app_id);
-            let src = self.source_mut(source);
-            src.held.clear();
-            src.held_cost = 0;
-            src.held_since = None;
-            src.phase = Phase::Broken;
-            self.fail_waiting(source);
+            self.break_source(source, "a change it never finished");
             self.emit_page_event(source, &pap_resync_event());
         }
     }
