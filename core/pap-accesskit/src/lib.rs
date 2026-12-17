@@ -10,13 +10,19 @@
 //!
 //! - **Ids.** PAP ids are the provider's own, from 1 on, and none is used
 //!   twice, whatever the app does with its AccessKit ids.
-//! - **Passwords.** A `PasswordInput` is sent as secure, with no value, no
-//!   caret and nothing that is inside it, and no other node gets its words.
-//!   A field that was one stays secure when the app shows its password.
+//! - **Passwords.** A `PasswordInput` is secret, and so is everything inside
+//!   it. A secret node is sent as secure, without what is in it, and the one
+//!   text it has is its name: its own label, or that of a node which is not
+//!   secret. No other node gets its words. That is so for the provider's
+//!   life, by AccessKit id: when the app shows the password, moves the text
+//!   elsewhere, or uses the id again for something harmless. After 100,000
+//!   such nodes every node the provider hasn't seen before is secret. A
+//!   password the app puts in a node that was never a password field or
+//!   inside one can't be told from other text.
 //! - **Risk.** AccessKit has none, and none is sent: PAP reads that as "not
 //!   declared", and Plutos judges by its own rules alone, from the node's
-//!   name. So a node that can be pressed is always named by the words on it
-//!   when it has no label.
+//!   name. So a node that can be pressed is named by the words on it when it
+//!   has no label; with a label, the label alone counts.
 //! - **Broken updates.** Where AccessKit would panic, an update is an
 //!   [`UpdateError`], the reader's tree becomes empty (what it showed no
 //!   longer follows the app, so none of it may be pressed) and the next
@@ -40,6 +46,22 @@ pub use roles::{ROLES, role};
 pub use update::UpdateError;
 
 /// Where a provider's frames go.
+///
+/// A provider has no clock and no thread: it sends only inside a call. So
+/// when a frame is lost, it is the transport's side that has to act, or the
+/// reader of an app that goes idle waits for good:
+///
+/// 1. **Hold what can wait.** A frame that is kept to be written later, in
+///    order, is [`Taken`](Delivery::Taken). A snapshot's parts may be more
+///    than a ring holds, so they have to wait for room rather than be lost.
+/// 2. **Never lose an answer.** A `Body::InvokeResult` is sent once, and a
+///    whole tree doesn't say it again: hold it, also when the frames around
+///    it are dropped. (Were it lost, the reader could only ask again with the
+///    same request id before the deadline: it then gets the same answer, and
+///    the action doesn't run twice.)
+/// 3. **After [`Lost`](Delivery::Lost), call [`Provider::resync`]** once there
+///    is room, whether or not the app has anything new, and after `send` has
+///    returned. If a frame of that is lost too, do it again.
 pub trait Transport {
     /// Takes one encoded frame (header and body). Frames come in order.
     fn send(&mut self, frame: Vec<u8>) -> Delivery;
@@ -48,10 +70,11 @@ pub trait Transport {
 /// What became of a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Delivery {
-    /// The reader gets it.
+    /// The reader gets it, now or later.
     Taken,
-    /// It is lost (the ring had no room): the reader needs a whole tree, and
-    /// the provider sends one next.
+    /// It is gone. The provider drops the rest of what it was sending and
+    /// makes the next tree it sends a whole one, but it sends none by itself:
+    /// that takes the app's next update or [`Provider::resync`].
     Lost,
 }
 

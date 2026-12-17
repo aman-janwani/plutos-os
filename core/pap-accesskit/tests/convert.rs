@@ -4,8 +4,9 @@
 //! helper does, so each test reads what a consumer would hold.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use accesskit::{
     Action, ActionData, ActionHandler, ActionRequest, ActivationHandler, Affine, CustomAction,
@@ -1101,4 +1102,631 @@ fn the_model_reads_the_spec_line() {
         outline_line(pap_tree::Change::Changed, r.named("Save"), "[save]"),
         r#"~ [save] button "Save" enabled"#
     );
+}
+
+// ---- a secret stays one -----------------------------------------------------
+
+const SECRET: &str = "hunter2";
+
+fn run(words: &str) -> Node {
+    let mut n = Node::new(Role::TextRun);
+    n.set_value(words);
+    n.set_character_lengths(vec![1; words.len()]);
+    n
+}
+
+/// A node that says the secret in every way AccessKit has but its label.
+fn telling(role: Role, children: &[u64]) -> Node {
+    let mut n = parent(role, children);
+    n.set_value(SECRET);
+    n.set_description(SECRET);
+    n.set_placeholder(SECRET);
+    n.set_tooltip(SECRET);
+    n.set_role_description(SECRET);
+    n.set_class_name(SECRET);
+    n.set_author_id(SECRET);
+    n
+}
+
+/// A window with a form (1) around a password (2) whose text is a run (3),
+/// a button (4) that takes its words from both, and a place (5) for more.
+fn login(field: Node, more: &[u64]) -> Vec<(u64, Node)> {
+    let mut form = parent(Role::Form, &[2]);
+    form.add_action(Action::Click);
+    let mut nosy = Node::new(Role::Button);
+    nosy.set_labelled_by(vec![NodeId(2), NodeId(3)]);
+    nosy.set_described_by(vec![NodeId(3), NodeId(2)]);
+    vec![
+        (0, parent(Role::Window, &[1, 4, 5])),
+        (1, form),
+        (2, field),
+        (3, run(SECRET)),
+        (4, nosy),
+        (5, parent(Role::Group, more)),
+    ]
+}
+
+impl Rig {
+    fn keeps_the_secret(&self, what: &str) {
+        assert!(!self.leaked(SECRET), "{what}: in a frame");
+        let held = format!("{:?}", self.mirror);
+        assert!(!held.contains(SECRET), "{what}: in the mirror: {held}");
+    }
+}
+
+#[test]
+fn a_password_stays_secret_whatever_role_it_takes() {
+    for &role in ROLES {
+        let what = format!("{role:?}");
+        let mut r = Rig::new(full(login(telling(Role::PasswordInput, &[3]), &[])));
+        r.keeps_the_secret(&what);
+        r.update(full(login(telling(role, &[3]), &[])));
+        r.keeps_the_secret(&what);
+        // Its own label names it, and goes no further.
+        let mut named = telling(role, &[3]);
+        named.set_label("Code");
+        r.update(part(vec![(2, named)], 2));
+        r.keeps_the_secret(&what);
+        assert_eq!(
+            r.mirror.iter().filter(|n| n.name == "Code").count(),
+            1,
+            "{what}"
+        );
+        let field = r.named("Code");
+        assert!(field.is_secure(), "{what}");
+        assert_eq!((&field.value, &field.text), (&None, &None), "{what}");
+        assert!(field.children.is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn a_secret_is_named_by_a_label_that_is_not_one() {
+    let mut field = telling(Role::PasswordInput, &[3]);
+    field.set_labelled_by(vec![NodeId(3), NodeId(6)]);
+    let mut nodes = login(field.clone(), &[6]);
+    nodes.push((6, label("Code")));
+    let mut r = Rig::new(full(nodes));
+    let secure = |r: &Rig| {
+        let n = r.mirror.iter().find(|n| n.is_secure()).unwrap();
+        (n.name.clone(), n.description.clone())
+    };
+    assert_eq!(secure(&r), ("Code".into(), String::new()));
+    field.set_role(Role::Label);
+    r.update(part(vec![(2, field)], 0));
+    assert_eq!(secure(&r), ("Code".into(), String::new()));
+    r.keeps_the_secret("labelled by a plain label");
+}
+
+#[test]
+fn a_password_that_leaves_and_comes_back_is_still_one() {
+    for role in [Role::TextInput, Role::Label, Role::TextRun, Role::Button] {
+        let what = format!("{role:?}");
+        let mut r = Rig::new(full(login(telling(Role::PasswordInput, &[3]), &[])));
+        r.update(part(vec![(1, parent(Role::Form, &[]))], 0));
+        r.update(full(login(telling(role, &[3]), &[])));
+        r.keeps_the_secret(&what);
+        // The run alone, too.
+        r.update(part(vec![(1, parent(Role::Form, &[]))], 0));
+        r.update(part(
+            vec![(5, parent(Role::Label, &[3])), (3, run(SECRET))],
+            0,
+        ));
+        r.keeps_the_secret(&what);
+    }
+}
+
+#[test]
+fn what_was_inside_a_password_is_secret_wherever_it_goes() {
+    // (the new place, what is in it: the run, or a node around the run)
+    let mut pressable = parent(Role::GenericContainer, &[3]);
+    pressable.add_action(Action::Click);
+    let cases = [
+        parent(Role::TextInput, &[3]),
+        parent(Role::Label, &[3]),
+        parent(Role::Document, &[3]),
+        parent(Role::Paragraph, &[3]),
+        parent(Role::Button, &[3]),
+        pressable,
+        // Its own text is the run's again.
+        {
+            let mut n = parent(Role::TextInput, &[3]);
+            n.set_value(SECRET);
+            n
+        },
+        {
+            let mut n = parent(Role::Label, &[3]);
+            n.set_value(SECRET);
+            n
+        },
+    ];
+    for place in cases {
+        let what = format!("{place:?}");
+        let mut r = Rig::new(full(login(telling(Role::PasswordInput, &[3]), &[])));
+        let mut nodes = login(telling(Role::PasswordInput, &[]), &[6]);
+        nodes.retain(|(i, _)| *i != 3);
+        nodes.push((6, place));
+        r.update(part(nodes, 0));
+        r.keeps_the_secret(&what);
+        // As it was sent again.
+        r.update(part(vec![(3, run(SECRET))], 0));
+        r.keeps_the_secret(&what);
+    }
+}
+
+#[test]
+fn what_a_shown_password_takes_in_is_secret_too() {
+    // The field shows its password in a new run (6), deep inside, and the
+    // run then goes elsewhere.
+    let mut r = Rig::new(full(login(telling(Role::PasswordInput, &[3]), &[])));
+    r.update(part(
+        vec![
+            (2, telling(Role::TextInput, &[7])),
+            (7, parent(Role::GenericContainer, &[8])),
+            (8, parent(Role::GenericContainer, &[6])),
+            (6, run(SECRET)),
+        ],
+        0,
+    ));
+    r.keeps_the_secret("inside");
+    r.update(part(
+        vec![
+            (8, parent(Role::GenericContainer, &[])),
+            (5, parent(Role::TextInput, &[6])),
+        ],
+        0,
+    ));
+    r.keeps_the_secret("outside");
+}
+
+#[test]
+fn a_broken_update_still_marks_its_passwords() {
+    let mut r = Rig::new(two_buttons());
+    let mut bad = full(login(telling(Role::PasswordInput, &[3]), &[]));
+    bad.focus = NodeId(99);
+    assert_eq!(
+        r.p.update_if_active(|| bad),
+        Err(UpdateError::MissingFocus(NodeId(99)))
+    );
+    r.read();
+    let mut nodes = login(telling(Role::TextInput, &[]), &[6]);
+    nodes.push((6, parent(Role::TextInput, &[3])));
+    r.update(full(nodes));
+    r.keeps_the_secret("after a broken update");
+    // And one that is refused because there is no tree for it.
+    let wire = Wire::default();
+    r.p = Provider::new(wire.clone());
+    r.wire = wire;
+    r.p.activate(&mut r.app).unwrap();
+    let early = part(login(telling(Role::PasswordInput, &[3]), &[]), 0);
+    assert_eq!(r.p.update_if_active(|| early), Err(UpdateError::NoTree));
+    r.update(full(login(telling(Role::TextInput, &[3]), &[])));
+    r.keeps_the_secret("after a part without a tree");
+}
+
+#[test]
+fn past_the_marks_limit_every_new_node_is_secret() {
+    // The provider remembers 100,000 secret nodes. Two trees of passwords
+    // are more.
+    let many = 60_000;
+    let first = 1_000_000;
+    let vault = |from: u64, role| {
+        let ids: Vec<u64> = (from..from + many).collect();
+        let mut nodes = vec![
+            (0, parent(Role::Window, &[1, 2])),
+            (1, label("Known")),
+            (2, parent(Role::Group, &ids)),
+        ];
+        nodes.extend(ids.iter().map(|&i| {
+            let mut n = Node::new(role);
+            n.set_value(SECRET);
+            (i, n)
+        }));
+        nodes
+    };
+    let mut r = Rig::new(full(vault(first, Role::PasswordInput)));
+    r.update(full(vault(first + many, Role::PasswordInput)));
+    r.keeps_the_secret("passwords");
+    // No mark was dropped, not the first and not the last.
+    r.update(full(vault(first, Role::TextInput)));
+    r.update(full(vault(first + many, Role::TextInput)));
+    r.keeps_the_secret("after the limit");
+    // What was there before is still read; what is new is not, because
+    // nothing can be remembered about it.
+    let mut known = label("Known still");
+    known.set_description("Read");
+    let mut new = label("New words");
+    new.set_label("A label");
+    r.update(full(vec![
+        (0, parent(Role::Window, &[1, 5])),
+        (1, known),
+        (5, new),
+    ]));
+    assert_eq!(r.named("Known still").description, "Read");
+    assert!(r.named("A label").is_secure());
+    assert!(!r.leaked("New words"));
+    // Nor can a known node that becomes a password be forgotten.
+    let mut field = label(SECRET);
+    field.set_role(Role::PasswordInput);
+    r.update(part(vec![(1, field)], 0));
+    r.update(part(vec![(1, label(SECRET))], 0));
+    r.keeps_the_secret("a known node");
+}
+
+/// A small generator (xorshift), so that a failure comes again.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 16) as usize % sides
+    }
+
+    fn one_in(&mut self, n: usize) -> bool {
+        self.roll(n) == 0
+    }
+}
+
+/// An app that moves, removes, brings back and re-roles its nodes, and puts
+/// the secret in every text but the label of each node that is or ever was a
+/// password or inside one.
+struct Shuffler {
+    dice: Dice,
+    /// By id: the role and children of the nodes in the tree.
+    nodes: BTreeMap<u64, (Role, Vec<u64>)>,
+    /// Ids that were ever a password or inside one.
+    marked: BTreeSet<u64>,
+    last: BTreeMap<u64, Node>,
+    words: usize,
+}
+
+const SHUFFLED: u64 = 16;
+
+impl Shuffler {
+    fn role(&mut self) -> Role {
+        // Those that take part in text, more often than the rest.
+        const OFTEN: [Role; 9] = [
+            Role::PasswordInput,
+            Role::TextInput,
+            Role::Label,
+            Role::TextRun,
+            Role::TextRun,
+            Role::Button,
+            Role::GenericContainer,
+            Role::Document,
+            Role::Unknown,
+        ];
+        match self.dice.roll(12) {
+            i if i < OFTEN.len() => OFTEN[i],
+            _ => ROLES[self.dice.roll(ROLES.len())],
+        }
+    }
+
+    fn inside(&self, id: u64) -> Vec<u64> {
+        let mut out = vec![id];
+        let mut i = 0;
+        while i < out.len() {
+            out.extend(&self.nodes[&out[i]].1);
+            i += 1;
+        }
+        out
+    }
+
+    fn unlist(&mut self, id: u64) {
+        for (_, children) in self.nodes.values_mut() {
+            children.retain(|&c| c != id);
+        }
+    }
+
+    /// Puts `id` under a node of the tree that isn't inside it.
+    fn list(&mut self, id: u64) {
+        let own = self.inside(id);
+        let places: Vec<u64> = (self.nodes.keys().copied())
+            .filter(|i| !own.contains(i))
+            .collect();
+        let to = places[self.dice.roll(places.len())];
+        let children = self.nodes[&to].1.len();
+        let at = self.dice.roll(children + 1);
+        self.nodes.get_mut(&to).unwrap().1.insert(at, id);
+    }
+
+    fn shuffle(&mut self) {
+        for _ in 0..=self.dice.roll(3) {
+            let id = 1 + self.dice.roll(SHUFFLED as usize - 1) as u64;
+            if !self.nodes.contains_key(&id) {
+                let role = self.role();
+                self.nodes.insert(id, (role, vec![]));
+                self.list(id);
+                continue;
+            }
+            match self.dice.roll(4) {
+                0 => {
+                    let gone = self.inside(id);
+                    self.unlist(id);
+                    self.nodes.retain(|i, _| !gone.contains(i));
+                }
+                1 => {
+                    self.unlist(id);
+                    self.list(id);
+                }
+                _ => {
+                    let role = self.role();
+                    self.nodes.get_mut(&id).unwrap().0 = role;
+                }
+            }
+        }
+        let roots: Vec<u64> = (self.nodes.iter())
+            .filter(|(id, (role, _))| *role == Role::PasswordInput || self.marked.contains(id))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in roots {
+            let inside = self.inside(id);
+            self.marked.extend(inside);
+        }
+    }
+
+    /// The node as the app makes it now.
+    fn node(&mut self, id: u64) -> Node {
+        let (role, children) = self.nodes[&id].clone();
+        let shows = |c: &u64| self.marked.contains(c) && self.nodes[c].0 == Role::TextRun;
+        // A field's value says its runs again.
+        let repeats = children.iter().any(shows)
+            && matches!(role, Role::TextInput | Role::Label | Role::Document);
+        self.words += 1;
+        let words = if self.marked.contains(&id) {
+            format!("{SECRET} {}", self.words)
+        } else {
+            format!("plain {}", self.words)
+        };
+        let mut n = parent(role, &children);
+        if self.dice.one_in(4) {
+            n.set_label(format!("label {id}"));
+        }
+        if self.dice.one_in(4) {
+            n.add_action(Action::Click);
+        }
+        if repeats {
+            n.set_value(format!("{SECRET} again"));
+        } else if !self.dice.one_in(4) {
+            n.set_value(words.as_str());
+        }
+        n.set_character_lengths(vec![1; words.len()]);
+        let mut sometimes = |set: fn(&mut Node, String)| {
+            if self.dice.one_in(3) {
+                set(&mut n, words.clone());
+            }
+        };
+        sometimes(|n, w| n.set_description(w));
+        sometimes(|n, w| n.set_tooltip(w));
+        sometimes(|n, w| n.set_placeholder(w));
+        sometimes(|n, w| n.set_role_description(w));
+        sometimes(|n, w| n.set_class_name(w));
+        sometimes(|n, w| n.set_author_id(w));
+        sometimes(|n, w| n.set_state_description(w));
+        sometimes(|n, w| n.set_html_tag(w));
+        let mut other = || NodeId(self.dice.roll(SHUFFLED as usize) as u64);
+        n.set_labelled_by(vec![other(), other()]);
+        n.set_described_by(vec![other()]);
+        n.set_error_message(other());
+        let at = |node| TextPosition {
+            node,
+            character_index: 1,
+        };
+        n.set_text_selection(TextSelection {
+            anchor: at(other()),
+            focus: at(other()),
+        });
+        n
+    }
+
+    /// What changed, or all of it.
+    fn update(&mut self, whole: bool) -> TreeUpdate {
+        let ids: Vec<u64> = self.nodes.keys().copied().collect();
+        self.last.retain(|id, _| self.nodes.contains_key(id));
+        let mut nodes = Vec::new();
+        for id in ids {
+            let (role, children) = &self.nodes[&id];
+            let same = self.last.get(&id).is_some_and(|n| {
+                n.role() == *role
+                    && n.children()
+                        .iter()
+                        .map(|c| c.0)
+                        .eq(children.iter().copied())
+            });
+            // What a node's runs say is in its own value: both go together.
+            let runs = children.iter().any(|c| self.nodes[c].0 == Role::TextRun);
+            let was = self.last.get(&id).is_some_and(|n| {
+                n.value().is_some_and(|v| v.contains(SECRET)) && !self.marked.contains(&id)
+            });
+            if whole || !same || runs || was || self.dice.one_in(6) {
+                let n = self.node(id);
+                self.last.insert(id, n.clone());
+                nodes.push((id, n));
+            }
+        }
+        let in_tree: Vec<u64> = self.nodes.keys().copied().collect();
+        let focus = in_tree[self.dice.roll(in_tree.len())];
+        if whole {
+            TreeUpdate {
+                focus: NodeId(focus),
+                ..full(nodes)
+            }
+        } else {
+            part(nodes, focus)
+        }
+    }
+}
+
+#[test]
+fn no_shuffle_of_the_tree_lets_a_secret_out() {
+    let (mut plain, mut secure, mut errors) = (0, 0, 0);
+    for seed in 1..=60 {
+        let mut s = Shuffler {
+            dice: Dice(0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(seed)),
+            nodes: BTreeMap::from([(0, (Role::Window, vec![]))]),
+            marked: BTreeSet::new(),
+            last: BTreeMap::new(),
+            words: 0,
+        };
+        let mut r = Rig::new(s.update(true));
+        for step in 0..150 {
+            let what = format!("seed {seed}, step {step}");
+            s.shuffle();
+            let whole = s.dice.one_in(10);
+            let mut u = s.update(whole);
+            match s.dice.roll(20) {
+                // The update is broken, and the app starts over.
+                0 => {
+                    u.focus = NodeId(99);
+                    let e = r.p.update_if_active(|| u).unwrap_err();
+                    assert!(!format!("{e:?} {e}").contains(SECRET), "{what}: {e}");
+                    errors += 1;
+                    r.read();
+                    r.update(s.update(true));
+                }
+                // Another reader.
+                1 => {
+                    r.p.deactivate();
+                    r.app.first = Some(s.update(true));
+                    r.p.activate(&mut r.app).unwrap();
+                    r.read();
+                }
+                _ => {
+                    r.update(u);
+                }
+            }
+            let id = 1 + s.dice.roll(40) as u64;
+            let verb = [1, 2, 3][s.dice.roll(3)];
+            let result = r.invoke(ask(1_000 * seed + step, id, verb));
+            assert!(!format!("{result:?}").contains(SECRET), "{what}");
+            let held = format!("{:?}", r.mirror);
+            assert!(!held.contains(SECRET), "{what}: {held}");
+            assert!(!r.leaked(SECRET), "{what}: in a frame");
+            r.all.clear();
+            plain += r.mirror.iter().filter(|n| n.name.contains("plain")).count();
+            secure += r.mirror.iter().filter(|n| n.is_secure()).count();
+            // The whole tree says the same as the changes did.
+            if s.dice.one_in(10) {
+                let before: Vec<_> = r.mirror.iter().cloned().collect();
+                r.p.resync().unwrap();
+                r.read();
+                assert!(before.iter().eq(r.mirror.iter()), "{what}");
+            }
+        }
+    }
+    // The test is worth something only if both kinds were there.
+    assert!(
+        plain > 1_000 && secure > 1_000 && errors > 100,
+        "{plain} {secure} {errors}"
+    );
+}
+
+// ---- cost -------------------------------------------------------------------
+
+/// Far more than a linear pass needs in a debug build, far less than a
+/// quadratic one.
+const SOON: Duration = Duration::from_secs(10);
+
+#[test]
+fn naming_nested_buttons_is_linear() {
+    let deep = 20_000;
+    let mut nodes: Vec<(u64, Node)> = (0..deep)
+        .map(|i| (i, parent(Role::Button, &[i + 1])))
+        .collect();
+    nodes.push((deep, Node::new(Role::Image)));
+    let start = Instant::now();
+    let r = Rig::new(full(nodes));
+    let took = start.elapsed();
+    assert_eq!(r.mirror.len() as u64, deep + 1);
+    assert!(took < SOON, "{took:?}");
+}
+
+#[test]
+fn naming_cells_by_their_group_is_linear() {
+    let many = 20_000;
+    let cells: Vec<u64> = (2..many).collect();
+    let mut nodes = vec![
+        (0, parent(Role::Window, &[1])),
+        (1, parent(Role::Group, &cells)),
+    ];
+    nodes.extend(cells.iter().map(|&i| {
+        let mut n = Node::new(Role::Cell);
+        n.set_labelled_by(vec![NodeId(1)]);
+        (i, n)
+    }));
+    let start = Instant::now();
+    let r = Rig::new(full(nodes));
+    let took = start.elapsed();
+    assert!(r.mirror.len() > 1_000);
+    assert!(took < SOON, "{took:?}");
+}
+
+#[test]
+fn naming_many_nodes_by_one_long_text_is_linear() {
+    let many = 12_000;
+    let cells: Vec<u64> = (3..many).collect();
+    let mut nodes = vec![
+        (0, parent(Role::Window, &[1, 2])),
+        (1, label(&"word ".repeat(800_000))),
+        (2, parent(Role::Group, &cells)),
+    ];
+    nodes.extend(cells.iter().map(|&i| {
+        let mut n = Node::new(Role::Cell);
+        n.set_labelled_by(vec![NodeId(1); 10]);
+        (i, n)
+    }));
+    let start = Instant::now();
+    let r = Rig::new(full(nodes));
+    let took = start.elapsed();
+    let cell = r.mirror.iter().last().unwrap();
+    assert_eq!(cell.name.len(), pap_schema::MAX_STRING_BYTES);
+    assert!(took < SOON, "{took:?}");
+}
+
+#[test]
+fn nodes_are_counted_before_anything_is_built() {
+    // None of these would be sent, so only a count of the app's own nodes
+    // can stop them.
+    let many = 100_000;
+    let ids: Vec<u64> = (2..2 + many).collect();
+    let mut hidden = parent(Role::Group, &ids);
+    hidden.set_hidden();
+    let mut nodes = vec![(0, parent(Role::Window, &[1])), (1, hidden)];
+    nodes.extend(ids.iter().map(|&i| (i, Node::new(Role::Cell))));
+    let mut r = Rig::new(two_buttons());
+    let got = r.p.update_if_active(|| part(nodes, 0));
+    assert!(matches!(got, Err(UpdateError::TooBig(_))), "{got:?}");
+    r.read();
+    assert_eq!(r.mirror.len(), 1);
+}
+
+#[test]
+fn words_are_gathered_in_reading_order_by_whoever_needs_them() {
+    let press = |role, children: &[u64]| {
+        let mut n = parent(role, children);
+        n.add_action(Action::Click);
+        n
+    };
+    let mut aside = Node::new(Role::Cell);
+    aside.set_labelled_by(vec![NodeId(3), NodeId(5)]);
+    let mut group = parent(Role::Group, &[8]);
+    group.set_label("group");
+    let r = Rig::new(full(vec![
+        (0, parent(Role::Window, &[1, 10])),
+        (1, press(Role::ListItem, &[2, 3, 5, 7, 9])),
+        (2, label(" one ")),
+        (3, parent(Role::Paragraph, &[4])),
+        (4, run("two")),
+        (5, press(Role::Link, &[6])),
+        (6, label("link")),
+        (7, group),
+        (8, label("in the group")),
+        (9, label("last")),
+        (10, aside),
+    ]));
+    let names: Vec<&str> = r.mirror.iter().map(|n| n.name.as_str()).collect();
+    assert!(names.contains(&"one two group last"), "{names:?}");
+    assert!(names.contains(&"link"), "{names:?}");
+    assert!(names.contains(&"two link"), "{names:?}");
 }

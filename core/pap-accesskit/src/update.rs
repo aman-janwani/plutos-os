@@ -5,13 +5,15 @@
 //! [`Tree::mirror`] converts what the root reaches, so that `pap_tree::diff`
 //! finds the fields that changed whatever the toolkit sent again.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use accesskit::{Action, Affine, Node, NodeId, Rect, Role, Toggled, TreeId, TreeUpdate};
 use pap_schema::MAX_STRING_BYTES;
 use pap_tree::{
-    MAX_VALUE_BYTES, Mirror, NodeValue, RectI, Relation, RelationKind, States, TextInfo, wire_text,
+    MAX_NODES, MAX_VALUE_BYTES, Mirror, NodeValue, RectI, Relation, RelationKind, States, TextInfo,
+    wire_text,
 };
 
 use crate::actions;
@@ -37,7 +39,8 @@ pub enum UpdateError {
     Unattached(NodeId),
     /// The focused node is not in the tree.
     MissingFocus(NodeId),
-    /// The tree breaks one of PAP's limits (100,000 nodes, 64 MB).
+    /// The tree breaks one of PAP's limits: 64 MB, or 100,000 nodes, where
+    /// the app's own count, sent or not.
     TooBig(String),
 }
 
@@ -58,6 +61,43 @@ impl fmt::Display for UpdateError {
 
 impl std::error::Error for UpdateError {}
 
+/// The most secret nodes remembered one by one (about 2 MB).
+const MAX_SECRETS: usize = 100_000;
+
+/// Which nodes are secret: each that is or was a password field, and each
+/// that is or was inside one. By AccessKit's id and for good: a node that
+/// leaves and comes back, or another one under its id, is still secret.
+enum Secrets {
+    /// These.
+    These(HashSet<NodeId>),
+    /// More than [`MAX_SECRETS`]: every node but these, which were there when
+    /// the marks ran out and have never been secret. It only gets smaller.
+    AllBut(HashSet<NodeId>),
+}
+
+impl Secrets {
+    fn has(&self, id: NodeId) -> bool {
+        match self {
+            Secrets::These(ids) => ids.contains(&id),
+            Secrets::AllBut(plain) => !plain.contains(&id),
+        }
+    }
+
+    /// Marks a node of the tree `nodes`. False when it was marked already.
+    fn mark(&mut self, id: NodeId, nodes: &HashMap<NodeId, Node>) -> bool {
+        match self {
+            Secrets::These(ids) if ids.len() < MAX_SECRETS => ids.insert(id),
+            Secrets::These(ids) if ids.contains(&id) => false,
+            Secrets::These(ids) => {
+                let plain = nodes.keys().filter(|&n| *n != id && !ids.contains(n));
+                *self = Secrets::AllBut(plain.copied().collect());
+                true
+            }
+            Secrets::AllBut(plain) => plain.remove(&id),
+        }
+    }
+}
+
 /// The app's tree as AccessKit describes it.
 pub(crate) struct Tree {
     nodes: HashMap<NodeId, Node>,
@@ -67,9 +107,9 @@ pub(crate) struct Tree {
     /// that comes back under an AccessKit id used before.
     ids: HashMap<NodeId, u64>,
     next_id: u64,
-    /// Nodes that were password fields once. A field stays secure when the
-    /// app shows its password (AccessKit says to change the role then).
-    secret: HashSet<NodeId>,
+    /// A field stays secret when the app shows its password (AccessKit says
+    /// to change the role then).
+    secrets: Secrets,
     /// AccessKit's pixels per surface point.
     pub scale: f64,
 }
@@ -82,7 +122,7 @@ impl Tree {
             focus: NodeId(0),
             ids: HashMap::new(),
             next_id: 1,
-            secret: HashSet::new(),
+            secrets: Secrets::These(HashSet::new()),
             scale: 1.0,
         }
     }
@@ -96,24 +136,29 @@ impl Tree {
 
     /// Takes one update. After an error the tree is not to be used before
     /// [`clear`](Self::clear), except after `OtherTree` and `NoTree`, which
-    /// change nothing.
+    /// change nothing. Whatever the error, but for `OtherTree`, the update's
+    /// secrets are marked.
     pub fn apply(&mut self, u: TreeUpdate) -> Result<(), UpdateError> {
         if u.tree_id != TreeId::ROOT {
             return Err(UpdateError::OtherTree);
         }
-        let root = match &u.tree {
-            Some(t) => t.root,
-            None => self.root.ok_or(UpdateError::NoTree)?,
-        };
-        let mut new = Vec::new();
+        let root = u.tree.as_ref().map(|t| t.root).or(self.root);
+        let (mut new, mut secret) = (Vec::new(), Vec::new());
+        let mut came = Vec::with_capacity(u.nodes.len());
         for (id, node) in u.nodes {
             if node.role() == Role::PasswordInput {
-                self.secret.insert(id);
+                secret.push(id);
             }
+            came.push(id);
             if self.nodes.insert(id, node).is_none() {
                 new.push(id);
             }
         }
+        self.mark(secret, &came);
+        let Some(root) = root else {
+            self.clear();
+            return Err(UpdateError::NoTree);
+        };
         self.root = Some(root);
         self.focus = u.focus;
 
@@ -126,7 +171,6 @@ impl Tree {
         }
         self.nodes.retain(|id, _| kept.contains(id));
         self.ids.retain(|id, _| kept.contains(id));
-        self.secret.retain(|id| kept.contains(id));
         for id in new {
             self.ids.insert(id, self.next_id);
             self.next_id += 1;
@@ -134,16 +178,37 @@ impl Tree {
         Ok(())
     }
 
+    /// Marks `secret`, and what is inside any secret node. Only the nodes that
+    /// `came` can have put something new there.
+    fn mark(&mut self, secret: Vec<NodeId>, came: &[NodeId]) {
+        for id in secret {
+            self.secrets.mark(id, &self.nodes);
+        }
+        let mut look: Vec<NodeId> = came.to_vec();
+        look.retain(|&id| self.secrets.has(id));
+        while let Some(id) = look.pop() {
+            for &c in self.nodes.get(&id).map_or(&[][..], Node::children) {
+                if self.secrets.mark(c, &self.nodes) {
+                    look.push(c);
+                }
+            }
+        }
+    }
+
     /// The nodes in reading order, each with its parent's place in the list.
+    /// No more than the reader takes: nothing is built for a tree over that.
     fn order(&self, root: NodeId) -> Result<Vec<(NodeId, Option<usize>)>, UpdateError> {
         if !self.nodes.contains_key(&root) {
             return Err(UpdateError::MissingRoot(root));
         }
-        let mut out = Vec::with_capacity(self.nodes.len());
+        let mut out = Vec::with_capacity(self.nodes.len().min(MAX_NODES));
         let mut seen = HashSet::from([root]);
         let mut stack = vec![(root, None)];
         while let Some((id, parent)) = stack.pop() {
             let at = out.len();
+            if at == MAX_NODES {
+                return Err(UpdateError::TooBig(format!("over {MAX_NODES} nodes")));
+            }
             out.push((id, parent));
             let children = self.nodes[&id].children();
             for c in children {
@@ -197,10 +262,14 @@ struct Seen<'a> {
     id: NodeId,
     node: &'a Node,
     parent: Option<usize>,
-    /// A password field, now or once.
-    secure: bool,
-    /// Inside one: nothing of it is sent, and nobody takes its words.
-    concealed: bool,
+    /// See [`Secrets`]. Its words are read through [`View::words`] only,
+    /// which has none.
+    secret: bool,
+    /// Inside a secret node, which is sent without what is in it.
+    inside: bool,
+    /// One of its text runs is secret, so its own value, which says the runs
+    /// again, is not read.
+    withheld: bool,
     hidden: bool,
     disabled: bool,
     offscreen: bool,
@@ -211,6 +280,16 @@ struct Seen<'a> {
     owner: Option<usize>,
     /// The actions its children take because it says so ([`bit`]s).
     gives: u32,
+    /// What it says to those it labels, once someone asks.
+    says: OnceCell<String>,
+}
+
+/// Where the words inside a node are: in a text it shares with the nodes
+/// around it, so that each word is copied once however deep it is.
+struct Inner {
+    text: usize,
+    start: usize,
+    end: usize,
 }
 
 /// `a` in a set of actions.
@@ -223,8 +302,12 @@ struct View<'a> {
     /// In reading order, a parent before its children.
     seen: Vec<Seen<'a>>,
     at: HashMap<NodeId, usize>,
-    /// The text runs of each node that has some, in order.
-    runs: HashMap<usize, Vec<usize>>,
+    /// The text runs of each node that has some, in order, and their text.
+    /// Secret ones are not among them.
+    runs: HashMap<usize, (Vec<usize>, String)>,
+    texts: Vec<String>,
+    /// By node: its part of `texts`.
+    inner: Vec<Inner>,
 }
 
 impl<'a> View<'a> {
@@ -234,6 +317,8 @@ impl<'a> View<'a> {
             seen: Vec::with_capacity(order.len()),
             at: HashMap::with_capacity(order.len()),
             runs: HashMap::new(),
+            texts: Vec::new(),
+            inner: Vec::new(),
         };
         for (i, &(id, parent)) in order.iter().enumerate() {
             let node = &tree.nodes[&id];
@@ -264,12 +349,15 @@ impl<'a> View<'a> {
                     gives |= bit(a);
                 }
             }
+            let inside = up.is_some_and(|u| u.secret);
+            let secret = inside || tree.secrets.has(id);
             let seen = Seen {
                 id,
                 node,
                 parent,
-                secure: tree.secret.contains(&id),
-                concealed: up.is_some_and(|u| u.secure || u.concealed),
+                secret,
+                inside,
+                withheld: false,
                 hidden: node.is_hidden() || up.is_some_and(|u| u.hidden),
                 disabled: node.is_disabled() || up.is_some_and(|u| u.disabled),
                 offscreen,
@@ -277,24 +365,77 @@ impl<'a> View<'a> {
                 clip,
                 owner,
                 gives,
+                says: OnceCell::new(),
             };
-            if let Some(o) = owner
-                && node.role() == Role::TextRun
-                && !seen.concealed
-            {
-                v.runs.entry(o).or_default().push(i);
-            }
             v.at.insert(id, i);
             v.seen.push(seen);
+            if let Some(o) = owner
+                && node.role() == Role::TextRun
+            {
+                match v.words(i) {
+                    Some(n) => {
+                        let (runs, text) = v.runs.entry(o).or_default();
+                        runs.push(i);
+                        text.push_str(n.value().unwrap_or_default());
+                    }
+                    None => v.seen[o].withheld = true,
+                }
+            }
         }
+        v.gather();
         v
+    }
+
+    /// Collects the words inside every node, in one pass. A node whose
+    /// parent says what is inside it goes on in its parent's text; any other
+    /// starts one of its own.
+    fn gather(&mut self) {
+        let mut texts: Vec<String> = Vec::new();
+        let mut inner: Vec<Inner> = Vec::with_capacity(self.seen.len());
+        // The nodes around the one looked at.
+        let mut open: Vec<usize> = Vec::new();
+        let close = |inner: &mut Vec<Inner>, texts: &[String], i: usize| {
+            inner[i].end = texts[inner[i].text].len();
+        };
+        for (i, s) in self.seen.iter().enumerate() {
+            while let Some(&o) = open.last()
+                && s.parent != Some(o)
+            {
+                close(&mut inner, &texts, o);
+                open.pop();
+            }
+            let around = s.parent.map(|p| inner[p].text);
+            let shared = match (around, self.part(i)) {
+                (Some(t), Part::Inside) => Some(t),
+                (Some(t), Part::Words(w)) => {
+                    join(&mut texts[t], w);
+                    None
+                }
+                _ => None,
+            };
+            let text = shared.unwrap_or_else(|| {
+                texts.push(String::new());
+                texts.len() - 1
+            });
+            let start = texts[text].len();
+            inner.push(Inner {
+                text,
+                start,
+                end: start,
+            });
+            open.push(i);
+        }
+        for o in open {
+            close(&mut inner, &texts, o);
+        }
+        (self.texts, self.inner) = (texts, inner);
     }
 
     /// Whether node `i` is a node of the PAP tree. The root always is.
     fn sent(&self, i: usize) -> bool {
         let s = &self.seen[i];
         s.parent.is_none()
-            || !(s.concealed || s.hidden || (s.node.role() == Role::TextRun && s.owner.is_some()))
+            || !(s.inside || s.hidden || (s.node.role() == Role::TextRun && s.owner.is_some()))
     }
 
     /// The focused node, or the nearest one around it that is sent.
@@ -311,12 +452,14 @@ impl<'a> View<'a> {
         let s = &self.seen[i];
         let n = s.node;
         let mut out = pap_tree::Node::new(self.tree.ids[&s.id], role(n.role()));
-        out.key = n.author_id().map(|k| wire_text(k).to_owned());
-        if n.role() == Role::Unknown {
-            out.role_raw = n
-                .role_description()
-                .or(n.class_name())
-                .map(|r| wire_text(r).to_owned());
+        if let Some(n) = self.words(i) {
+            out.key = n.author_id().map(|k| wire_text(k).to_owned());
+            if n.role() == Role::Unknown {
+                out.role_raw = n
+                    .role_description()
+                    .or(n.class_name())
+                    .map(|r| wire_text(r).to_owned());
+            }
         }
         let name = self.name(i);
         out.description = self.description(i, &name);
@@ -331,7 +474,7 @@ impl<'a> View<'a> {
                 h: px(b.height()).max(0),
             }
         });
-        if !s.secure {
+        if !s.secret {
             out.children = (n.children().iter())
                 .filter(|c| self.sent(self.at[c]))
                 .map(|c| self.tree.ids[c])
@@ -341,7 +484,7 @@ impl<'a> View<'a> {
             out.text = text;
         }
         out.actions = actions::offered(|a| self.supports(i, a))
-            .filter(|&a| a != actions::SET_VALUE || !(s.secure || n.is_read_only()))
+            .filter(|&a| a != actions::SET_VALUE || !(s.secret || n.is_read_only()))
             .collect();
         out.relations = [
             (RelationKind::LabelledBy, n.labelled_by().to_vec()),
@@ -366,7 +509,7 @@ impl<'a> View<'a> {
             .row_count()
             .or(n.size_of_set())
             .map(|c| u32::try_from(c).unwrap_or(u32::MAX));
-        out.name = wire_text(&name).to_owned();
+        out.name = name;
         out
     }
 
@@ -379,138 +522,151 @@ impl<'a> View<'a> {
 
     // ---- words --------------------------------------------------------------
 
-    /// The label a screen reader would say. What the student reads on a node
-    /// that can be pressed is always in it when the app gave any: Plutos
-    /// judges a press by these words.
+    /// The node to read words from, which a secret one is not. All the text
+    /// that is sent comes from here, but for a node's own label
+    /// ([`name`](Self::name)).
+    fn words(&self, i: usize) -> Option<&'a Node> {
+        let s = &self.seen[i];
+        (!s.secret).then_some(s.node)
+    }
+
+    /// The label a screen reader would say. A node that can be pressed and
+    /// has no label gets the words on it: Plutos judges a press by its name.
+    /// A label the app did set is taken as it is, also when the words on the
+    /// node say something else.
+    ///
+    /// A secret node has its own label, or that of a node which is not one.
     fn name(&self, i: usize) -> String {
         let n = self.seen[i].node;
-        let some = |s: String| (!s.trim().is_empty()).then_some(s);
-        let set = |s: Option<&str>| s.and_then(|s| some(s.to_owned()));
-        set(n.label())
-            .or_else(|| some(self.words_of(n.labelled_by())))
-            .or_else(|| self.own_text(i).and_then(some))
-            .or_else(|| {
-                let by_content = matches!(
-                    n.role(),
-                    Role::Button
-                        | Role::CheckBox
-                        | Role::DefaultButton
-                        | Role::Link
-                        | Role::MenuItem
-                        | Role::MenuItemCheckBox
-                        | Role::MenuItemRadio
-                        | Role::RadioButton
-                );
-                // Not the root: its words are the whole window's.
-                let named = i != 0 && (by_content || self.supports(i, Action::Click));
-                named.then(|| self.words_in(i)).and_then(some)
-            })
-            .or_else(|| set(n.tooltip()))
-            .or_else(|| set(n.placeholder()))
-            .unwrap_or_default()
+        let some = |s: &&str| !s.trim().is_empty();
+        if let Some(l) = n.label().filter(some) {
+            return wire_text(l).to_owned();
+        }
+        let label = self.words_of(n.labelled_by());
+        if !label.is_empty() {
+            return label;
+        }
+        let Some(n) = self.words(i) else {
+            return String::new();
+        };
+        let by_content = matches!(
+            n.role(),
+            Role::Button
+                | Role::CheckBox
+                | Role::DefaultButton
+                | Role::Link
+                | Role::MenuItem
+                | Role::MenuItemCheckBox
+                | Role::MenuItemRadio
+                | Role::RadioButton
+        );
+        // Not the root: its words are the whole window's.
+        let named = i != 0 && (by_content || self.supports(i, Action::Click));
+        let name = (self.own_text(i).filter(some))
+            .or_else(|| named.then(|| self.words_in(i)).filter(some))
+            .or_else(|| n.tooltip().filter(some))
+            .or_else(|| n.placeholder().filter(some));
+        wire_text(name.unwrap_or_default()).to_owned()
     }
 
     fn description(&self, i: usize, name: &str) -> String {
-        let n = self.seen[i].node;
-        let d = match n.description() {
-            Some(d) => d.to_owned(),
-            None => self.words_of(n.described_by()),
+        let own = self.words(i);
+        let d = match own.and_then(Node::description) {
+            Some(d) => wire_text(d).to_owned(),
+            None => self.words_of(self.seen[i].node.described_by()),
         };
-        let d = match n.tooltip() {
-            Some(t) if d.is_empty() && t != name => t,
-            _ => &d,
-        };
-        wire_text(d).to_owned()
+        match own.and_then(Node::tooltip).map(wire_text) {
+            Some(t) if d.is_empty() && t != name => t.to_owned(),
+            _ => d,
+        }
+    }
+
+    /// The value the app gives the node itself.
+    fn own_value(&self, i: usize) -> Option<&'a str> {
+        self.words(i)
+            .filter(|_| !self.seen[i].withheld)
+            .and_then(Node::value)
     }
 
     /// The text of a node that is nothing but text.
-    fn own_text(&self, i: usize) -> Option<String> {
-        let n = self.seen[i].node;
-        match n.role() {
-            Role::Label => n
-                .value()
-                .map(str::to_owned)
-                .or_else(|| Some(self.run_text(i))),
-            Role::TextRun => n.value().map(str::to_owned),
+    fn own_text(&self, i: usize) -> Option<&str> {
+        match self.words(i)?.role() {
+            Role::Label => self.own_value(i).or_else(|| Some(self.run_text(i))),
+            Role::TextRun => self.own_value(i),
             _ => None,
         }
     }
 
-    /// The words of other nodes, named by a relation. None of a password's.
+    /// The words of other nodes, named by a relation.
     fn words_of(&self, ids: &[NodeId]) -> String {
         let mut out = String::new();
         for &i in ids.iter().filter_map(|id| self.at.get(id)) {
-            let s = &self.seen[i];
-            if s.concealed {
-                continue;
-            }
-            let own = self.own_text(i).or(s.node.label().map(str::to_owned));
-            join(&mut out, &own.unwrap_or_else(|| self.words_in(i)));
-        }
-        out
-    }
-
-    /// The words inside node `i`, but for what speaks for itself there: a
-    /// part that can be pressed on its own, and what the student typed.
-    fn words_in(&self, i: usize) -> String {
-        let mut out = String::new();
-        let children = |i: usize| {
-            self.seen[i]
-                .node
-                .children()
-                .iter()
-                .rev()
-                .map(|c| self.at[c])
-        };
-        let mut stack: Vec<usize> = children(i).collect();
-        while let Some(i) = stack.pop() {
             // Longer words are cut on the wire anyway.
             if out.len() >= MAX_STRING_BYTES {
                 break;
             }
-            let s = &self.seen[i];
-            if s.secure || s.concealed || s.hidden || self.supports(i, Action::Click) {
-                continue;
-            }
-            match (s.node.label(), self.own_text(i)) {
-                (Some(l), _) if !l.trim().is_empty() => join(&mut out, l),
-                (_, Some(t)) => join(&mut out, &t),
-                _ if is_text_input(s.node.role()) => {}
-                _ => stack.extend(children(i)),
-            }
+            let Some(n) = self.words(i) else { continue };
+            // Kept: many nodes may have the same label.
+            let says = self.seen[i].says.get_or_init(|| {
+                let own = self.own_text(i).or(n.label());
+                head(own.unwrap_or_else(|| self.words_in(i))).to_owned()
+            });
+            join(&mut out, says);
         }
-        out
+        wire_text(&out).to_owned()
+    }
+
+    /// The words inside node `i`.
+    fn words_in(&self, i: usize) -> &str {
+        let Inner { text, start, end } = self.inner[i];
+        head(&self.texts[text][start..end])
+    }
+
+    /// What node `i` adds to the words inside its parent. A part that can be
+    /// pressed on its own speaks for itself, and so does what the student
+    /// typed.
+    fn part(&self, i: usize) -> Part<'_> {
+        let Some(n) = self.words(i) else {
+            return Part::Nothing;
+        };
+        if self.seen[i].hidden || self.supports(i, Action::Click) {
+            return Part::Nothing;
+        }
+        match (n.label(), self.own_text(i)) {
+            (Some(l), _) if !l.trim().is_empty() => Part::Words(l),
+            (_, Some(t)) => Part::Words(t),
+            _ if is_text_input(n.role()) => Part::Nothing,
+            _ => Part::Inside,
+        }
     }
 
     /// The text of the runs that belong to node `i`.
-    fn run_text(&self, i: usize) -> String {
-        self.runs.get(&i).map_or(String::new(), |runs| {
-            runs.iter()
-                .filter_map(|&r| self.seen[r].node.value())
-                .collect()
-        })
+    fn run_text(&self, i: usize) -> &str {
+        self.runs.get(&i).map_or("", |(_, text)| text)
     }
 
-    /// The value of a node that isn't secure, and the caret in it.
+    /// The value, and the caret in it.
     fn value(&self, i: usize, name: &str) -> (Option<NodeValue>, Option<TextInfo>) {
-        let n = self.seen[i].node;
-        if let Some(x) = n.numeric_value().filter(|x| x.is_finite()) {
+        let Some(n) = self.words(i) else {
+            return (None, None);
+        };
+        let number = n.numeric_value().filter(|x| x.is_finite());
+        if let Some(x) = number.filter(|_| !self.seen[i].withheld) {
             return (Some(NodeValue::Number(x)), None);
         }
         if let Some(t) = self.own_text(i) {
             // Its name says it, unless the name is other words or cut.
-            let said = t == name && t.len() <= MAX_STRING_BYTES;
-            let value = (!said && !t.is_empty()).then(|| NodeValue::Text(cut(t)));
+            let value = (t != name && !t.is_empty()).then(|| NodeValue::Text(cut(t)));
             return (value, None);
         }
-        let has_runs = self.runs.contains_key(&i);
-        match n.value() {
-            Some(v) => {
-                let text = (has_runs && v == self.run_text(i)).then(|| self.caret(i));
-                (Some(NodeValue::Text(cut(v.to_owned()))), text.flatten())
+        let runs = self.runs.contains_key(&i).then(|| self.run_text(i));
+        match (self.own_value(i), runs) {
+            (Some(v), runs) => {
+                let text = (runs == Some(v)).then(|| self.caret(i));
+                (Some(NodeValue::Text(cut(v))), text.flatten())
             }
-            None if has_runs => (Some(NodeValue::Text(cut(self.run_text(i)))), self.caret(i)),
-            None => (None, None),
+            (None, Some(v)) => (Some(NodeValue::Text(cut(v))), self.caret(i)),
+            (None, None) => (None, None),
         }
     }
 
@@ -534,7 +690,7 @@ impl<'a> View<'a> {
     fn offset(&self, i: usize, p: accesskit::TextPosition) -> Option<u32> {
         let run = *self.at.get(&p.node)?;
         let mut before = 0;
-        for &r in self.runs.get(&i)? {
+        for &r in &self.runs.get(&i)?.0 {
             let n = self.seen[r].node;
             let text = n.value().unwrap_or_default();
             if r != run {
@@ -561,7 +717,7 @@ fn states(s: &Seen, focused: bool) -> States {
     out.set(States::EXPANDED, n.is_expanded() == Some(true));
     out.set(States::BUSY, n.is_busy());
     out.set(States::OFFSCREEN, s.offscreen);
-    out.set(States::SECURE, s.secure);
+    out.set(States::SECURE, s.secret);
     out.set(States::REQUIRED, n.is_required());
     out.set(States::INVALID, n.invalid().is_some());
     out
@@ -572,21 +728,37 @@ fn meets(a: Rect, b: Rect) -> bool {
     a.x1 > b.x0 && a.x0 < b.x1 && a.y1 > b.y0 && a.y0 < b.y1
 }
 
+/// What a node adds to the words inside its parent.
+enum Part<'a> {
+    Nothing,
+    Words(&'a str),
+    /// What is inside it.
+    Inside,
+}
+
 /// Adds `words` to `out`, a space between.
 fn join(out: &mut String, words: &str) {
-    let words = words.trim();
+    let words = head(words);
     if !out.is_empty() && !words.is_empty() {
         out.push(' ');
     }
     out.push_str(words);
 }
 
-/// `s`, cut to what one value may hold.
-fn cut(mut s: String) -> String {
-    if s.len() > MAX_VALUE_BYTES {
-        s.truncate(s.floor_char_boundary(MAX_VALUE_BYTES));
+/// As much of `words` as can be read on the wire, without the space around
+/// them. Words that are cut fill a whole string, so none after them show.
+fn head(words: &str) -> &str {
+    let words = words.trim_start();
+    if words.len() > MAX_STRING_BYTES {
+        &words[..words.ceil_char_boundary(MAX_STRING_BYTES)]
+    } else {
+        words.trim_end()
     }
-    s
+}
+
+/// `s`, cut to what one value may hold.
+fn cut(s: &str) -> String {
+    s[..s.floor_char_boundary(MAX_VALUE_BYTES)].to_owned()
 }
 
 /// The nodes AccessKit gives text runs as their text.
