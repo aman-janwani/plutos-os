@@ -404,4 +404,16 @@ fn wait_outcome_wire_shape_is_fixed() {
         serde_json::to_string(&WaitOutcome::TimedOut).unwrap(),
         r#""timed_out""#
     );
+    // Ended early by the student: Stop, or their own mouse or keyboard.
+    assert_eq!(
+        serde_json::to_string(&WaitOutcome::Stopped).unwrap(),
+        r#""stopped""#
+    );
+    assert_eq!(
+        serde_json::to_string(&WaitOutcome::Interrupted).unwrap(),
+        r#""interrupted""#
+    );
+    assert!(Cond::Pressed("save".into()).waits_for_the_student());
+    assert!(cond("any(settled 150, all(pressed export.pdf))").waits_for_the_student());
+    assert!(!cond("all(node save enabled, settled 150)").waits_for_the_student());
 }

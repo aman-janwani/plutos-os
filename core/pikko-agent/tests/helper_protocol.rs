@@ -1606,3 +1606,12 @@ async fn default_pap_wait_says_it_cant() {
         Err(HelperError::Failed(CANT_WAIT_HERE.into()))
     );
 }
+
+#[test]
+fn the_longest_wait_is_one_number() {
+    use pikko_agent::computer::pap::load_pap_settings;
+    use pikko_agent::computer::pap::wire::MAX_WAIT_MS;
+    let at = |v: u64| load_pap_settings(&format!("[pap]\nsettle_max_ms = {v}\n")).settle_max_ms;
+    assert_eq!(at(u64::from(MAX_WAIT_MS)), MAX_WAIT_MS);
+    assert_eq!(at(u64::from(MAX_WAIT_MS) + 1), 1000, "past it: the default");
+}

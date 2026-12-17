@@ -14,12 +14,14 @@ mod pikko;
 mod walk;
 
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
 
 use pap::desktop::{Desktop, View};
 use pap::serve::{serve, serve_wait};
 use pap::sources::{NativeSource, SharedSources, Taken};
-use pap::wait::{CANT_WAIT, prepare, wait};
+use pap::wait::{CANT_WAIT, NoWatch, WaitLimits, WaitWatch, prepare, wait};
 use pap_schema::{Body, Frame, StringTable, decode_frame, encode_frame, encode_parts, pb};
 use pap_tree::{Mirror, Node, NodeValue, RectI, Role, Shape, States, WaitOutcome, diff};
 use pikko::atspi::{AtspiTree, FixtureAtspi};
@@ -272,7 +274,103 @@ fn world() -> World {
 }
 
 async fn wait_for(w: &World, cond: &str, timeout: Duration) -> Result<WaitOutcome, HelperError> {
-    serve_wait(&w.desktop, &w.native, cond, timeout).await
+    serve_wait(
+        &w.desktop,
+        &w.native,
+        cond,
+        timeout,
+        &NoWatch,
+        &WaitLimits::default(),
+    )
+    .await
+}
+
+/// As [`wait_for`], watched by `watch`, which is looked at every `every`.
+async fn wait_watched(
+    w: &World,
+    cond: &str,
+    timeout: Duration,
+    watch: &FakeWatch,
+    every: Duration,
+) -> Result<WaitOutcome, HelperError> {
+    let limits = WaitLimits {
+        watch_every: every,
+        ..WaitLimits::default()
+    };
+    serve_wait(&w.desktop, &w.native, cond, timeout, watch, &limits).await
+}
+
+/// What the helper knows besides the trees: the student's own input, the
+/// bar's Stop and Pause, and the shell's guard.
+#[derive(Default)]
+struct FakeWatch {
+    /// What the input monitor says since any time (None: it can't tell).
+    input: Mutex<Option<bool>>,
+    /// From now on: stopped, paused, or a screen that may not be read.
+    end: Mutex<Option<Result<WaitOutcome, HelperError>>>,
+}
+
+impl FakeWatch {
+    fn input(&self, i: Option<bool>) {
+        *self.input.lock().unwrap() = i;
+    }
+    fn end(&self, e: Result<WaitOutcome, HelperError>) {
+        *self.end.lock().unwrap() = Some(e);
+    }
+}
+
+#[async_trait]
+impl WaitWatch for FakeWatch {
+    async fn ended(
+        &self,
+        _since: Instant,
+        input_expected: bool,
+    ) -> Result<Option<WaitOutcome>, HelperError> {
+        if let Some(e) = self.end.lock().unwrap().clone() {
+            return e.map(Some);
+        }
+        if !input_expected && *self.input.lock().unwrap() == Some(true) {
+            return Ok(Some(WaitOutcome::Interrupted));
+        }
+        Ok(None)
+    }
+    fn input_since(&self, _t: Instant) -> Option<bool> {
+        *self.input.lock().unwrap()
+    }
+}
+
+/// Notes with no Save button: it went with the press.
+fn notes_without_save() -> Vec<Node> {
+    let mut nodes = notes_nodes(States::empty(), "Saved");
+    nodes.retain(|n| n.id != 2);
+    nodes[0].children.retain(|c| *c != 2);
+    nodes
+}
+
+/// Another app (ring 2), whose own node 2 has the key `save`.
+fn add_other_app(w: &World) -> Provider {
+    let (tx, _rx) = mpsc::channel(8);
+    let mut s = NativeSource::window(3, "org.example.Other".into(), 1 | 2 | 4, tx);
+    let mut p = Provider::new();
+    let nodes = vec![
+        Node {
+            name: "Other".into(),
+            children: vec![2],
+            ..Node::new(1, Role::Window)
+        },
+        Node {
+            key: Some("save".into()),
+            name: "Save".into(),
+            states: States::ENABLED,
+            ..Node::new(2, Role::Button)
+        },
+    ];
+    for f in p.snapshot(nodes) {
+        assert!(matches!(s.take(&f), Taken::Applied(_)));
+    }
+    let limits = RingLimits::default();
+    assert!(w.native.lock().unwrap().add_ring(2, s, &limits).is_ok());
+    p
 }
 
 #[tokio::test(start_paused = true)]
@@ -453,4 +551,155 @@ async fn what_cant_be_watched_is_refused_in_words() {
         prepare(&d, "gone #999999999").is_ok(),
         "a node gone is gone"
     );
+}
+
+// ---- fix round 1 ------------------------------------------------------------
+
+#[tokio::test(start_paused = true)]
+async fn another_app_cant_end_a_pressed_wait() {
+    let w = world();
+    let watch = FakeWatch::default();
+    watch.input(Some(true));
+    let (out, ()) = tokio::join!(
+        wait_watched(&w, "pressed save", ms(200), &watch, ms(10)),
+        async {
+            tokio::time::sleep(ms(10)).await;
+            // App B gives its own node the key and says the student pressed it.
+            let mut other = add_other_app(&w);
+            tokio::time::sleep(ms(10)).await;
+            let f = other.frame(Body::Activated(pb::Activated {
+                node: 2,
+                by_user: true,
+            }));
+            let mut s = w.native.lock().unwrap();
+            assert!(matches!(s.get_mut(2).unwrap().take(&f), Taken::Applied(_)));
+        }
+    );
+    assert_eq!(out, Ok(WaitOutcome::TimedOut), "B's press isn't A's Save");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_press_on_a_node_that_goes_with_it_still_counts() {
+    let w = world();
+    let (out, ()) = tokio::join!(wait_for(&w, "pressed save", ms(2000)), async {
+        tokio::time::sleep(ms(20)).await;
+        // The press and the tree without the button, before the wait looks.
+        w.frame(Body::Activated(pb::Activated {
+            node: 2,
+            by_user: true,
+        }));
+        let f = w.notes.lock().unwrap().change(notes_without_save());
+        w.take(&f);
+    });
+    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 20 }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_press_needs_the_students_own_input() {
+    let w = world();
+    let press = || {
+        w.frame(Body::Activated(pb::Activated {
+            node: 2,
+            by_user: true,
+        }))
+    };
+    // The input monitor saw no mouse or keyboard: the app's word isn't enough.
+    let watch = FakeWatch::default();
+    watch.input(Some(false));
+    let (out, ()) = tokio::join!(
+        wait_watched(&w, "pressed save", ms(200), &watch, ms(50)),
+        async {
+            tokio::time::sleep(ms(20)).await;
+            press();
+        }
+    );
+    assert_eq!(out, Ok(WaitOutcome::TimedOut));
+    // It saw some: the press counts, and the input doesn't end this wait.
+    watch.input(Some(true));
+    let (out, ()) = tokio::join!(
+        wait_watched(&w, "pressed save", ms(200), &watch, ms(50)),
+        async {
+            tokio::time::sleep(ms(20)).await;
+            press();
+        }
+    );
+    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 20 }));
+    // A monitor that can't tell doesn't stop it.
+    watch.input(None);
+    let (out, ()) = tokio::join!(
+        wait_watched(&w, "pressed save", ms(200), &watch, ms(50)),
+        async {
+            tokio::time::sleep(ms(20)).await;
+            press();
+        }
+    );
+    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 20 }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_or_the_students_input_ends_a_wait_at_once() {
+    let w = world();
+    let start = tokio::time::Instant::now();
+    let watch = FakeWatch::default();
+    let (out, ()) = tokio::join!(
+        wait_watched(&w, "node save enabled", ms(5000), &watch, ms(10)),
+        async {
+            tokio::time::sleep(ms(30)).await;
+            watch.end(Ok(WaitOutcome::Stopped));
+        }
+    );
+    assert_eq!(out, Ok(WaitOutcome::Stopped));
+    assert!(start.elapsed() <= ms(40), "{:?}", start.elapsed());
+
+    let start = tokio::time::Instant::now();
+    let watch = FakeWatch::default();
+    let (out, ()) = tokio::join!(
+        wait_watched(&w, "settled 1000", ms(5000), &watch, ms(10)),
+        async {
+            tokio::time::sleep(ms(30)).await;
+            watch.input(Some(true));
+        }
+    );
+    assert_eq!(out, Ok(WaitOutcome::Interrupted));
+    assert!(start.elapsed() <= ms(40), "{:?}", start.elapsed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lock_or_prompt_during_a_wait_ends_it_and_says_nothing_of_the_trees() {
+    let w = world();
+    let locked = || Err(HelperError::Failed("The screen is locked.".into()));
+    // Looked at seldom: the answer still asks first.
+    let watch = FakeWatch::default();
+    let start = tokio::time::Instant::now();
+    let (out, ()) = tokio::join!(
+        wait_watched(&w, "node save enabled", ms(5000), &watch, ms(1000)),
+        async {
+            tokio::time::sleep(ms(30)).await;
+            watch.end(locked());
+            tokio::time::sleep(ms(5)).await;
+            w.change(States::ENABLED, "Saved");
+        }
+    );
+    assert_eq!(out, locked(), "nothing about the tree under the lock");
+    assert_eq!(start.elapsed(), ms(35));
+    w.change(States::empty(), "Saving");
+
+    // With nothing changing, it ends at the next look.
+    let watch = FakeWatch::default();
+    let start = tokio::time::Instant::now();
+    let (out, ()) = tokio::join!(
+        wait_watched(&w, "node save enabled", ms(5000), &watch, ms(10)),
+        async {
+            tokio::time::sleep(ms(30)).await;
+            watch.end(locked());
+        }
+    );
+    assert_eq!(out, locked());
+    assert!(start.elapsed() <= ms(40), "{:?}", start.elapsed());
+    // A timeout says nothing either once it is locked.
+    let (out, ()) = tokio::join!(
+        wait_watched(&w, "node save enabled", ms(100), &watch, ms(1000)),
+        async {}
+    );
+    assert_eq!(out, locked());
 }
