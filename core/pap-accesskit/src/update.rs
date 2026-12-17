@@ -117,6 +117,10 @@ pub(crate) struct Tree {
     /// A field stays secret when the app shows its password (AccessKit says
     /// to change the role then).
     secrets: Secrets,
+    /// The nodes that were a password field themselves (not those inside
+    /// one), by AccessKit id: their author id is their key. At most
+    /// [`MAX_SECRETS`]; past that a new password field has no key.
+    passwords: HashSet<NodeId>,
     /// AccessKit's pixels per surface point.
     pub scale: f64,
 }
@@ -130,6 +134,7 @@ impl Tree {
             ids: HashMap::new(),
             next_id: 1,
             secrets: Secrets::These(HashSet::new()),
+            passwords: HashSet::new(),
             scale: 1.0,
         }
     }
@@ -195,6 +200,9 @@ impl Tree {
     fn mark(&mut self, secret: Vec<NodeId>, came: &[NodeId]) {
         for id in secret {
             self.secrets.mark(id, &self.nodes);
+            if self.passwords.len() < MAX_SECRETS {
+                self.passwords.insert(id);
+            }
         }
         let mut look: Vec<NodeId> = came.to_vec();
         look.retain(|&id| self.secrets.has(id));
@@ -487,9 +495,10 @@ impl<'a> View<'a> {
             }
             // A password field's author id is the app's name for the field
             // (PAP's key: "stable meaning set by the app"), never what is
-            // typed in it, and the reader finds the field by it. A node that
-            // is secret for any other reason has none.
-            None if n.role() == Role::PasswordInput => {
+            // typed in it, and the reader finds the field by it, also while
+            // it is shown. A node that is secret for any other reason (inside
+            // one) has none.
+            None if self.tree.passwords.contains(&s.id) => {
                 out.key = n.author_id().map(|k| wire_text(k).to_owned());
             }
             None => {}

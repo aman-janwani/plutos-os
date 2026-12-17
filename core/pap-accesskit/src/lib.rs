@@ -15,10 +15,16 @@
 //!   field made and then shown while nobody read would come to the first
 //!   reader as a plain field. What it costs the app is building the updates;
 //!   the provider's part is a walk of the tree per update.
-//! - **Answers.** An action asked of an AccessKit app happens in the app's
-//!   own time, and its next update shows it. So an answer waits for that
-//!   update (at most [`ANSWER_HOLD_MS`], and never past the invoke's
-//!   deadline), and then names the frame that shows it (`result_seq`).
+//! - **Answers.** An answer names the frame that shows what the request did
+//!   (`result_seq`), so it goes with the app's first update after the app
+//!   took the request. A provider runs the request at once and waits for
+//!   that update (at most [`ANSWER_HOLD_MS`], never past the deadline); one
+//!   that is [deferred](Provider::set_deferred), as `PapAdapter`'s are,
+//!   keeps the request until the app takes it on its own thread
+//!   ([`Provider::deliver`]), and refuses it `late` if the app never does.
+//! - **A busy transport.** While a whole tree waits for room, changes are
+//!   not queued behind it: the provider waits, and then sends one change to
+//!   where the app is ([`Provider::catch_up`]).
 //! - **The app's own verbs.** AccessKit has no word for them: an app that
 //!   wants PAP's dotted verbs describes them with [`Provider::set_verbs`]
 //!   and runs them in a [`VerbHandler`].
@@ -27,7 +33,7 @@
 //! - **Passwords.** A `PasswordInput` is secret, and so is everything inside
 //!   it. A secret node is sent as secure, without what is in it, and the one
 //!   text it has is its name: its own label, or that of a node which is not
-//!   secret. A node that is a password field now also has its key (its
+//!   secret. A node that was a password field itself also has its key (its
 //!   author id, the app's name for it). No other node gets its words. That is so for the provider's
 //!   life, by AccessKit id: when the app shows the password, moves the text
 //!   elsewhere, or uses the id again for something harmless. After 100,000
@@ -69,7 +75,7 @@ pub use ring::RingTransport;
 pub use roles::{ROLES, role};
 pub use update::{MAX_APP_NODES, UpdateError};
 #[cfg(target_os = "linux")]
-pub use wayland::{PapAdapter, RING_BYTES_VAR};
+pub use wayland::{MAX_RETRY, MIN_RETRY, PapAdapter, RETRY, RING_BYTES_VAR};
 
 /// Where a provider's frames go.
 ///
@@ -95,6 +101,13 @@ pub use wayland::{PapAdapter, RING_BYTES_VAR};
 pub trait Transport {
     /// Takes one encoded frame (header and body). Frames come in order.
     fn send(&mut self, frame: Vec<u8>, carry: Carry) -> Delivery;
+
+    /// Whether a change sent now would go without waiting behind earlier
+    /// frames. While it would not, the provider holds its changes back
+    /// (see [`Provider::catch_up`]).
+    fn ready(&self) -> bool {
+        true
+    }
 }
 
 /// How a frame may travel.
@@ -129,6 +142,11 @@ impl VerbHandler for NoVerbs {
 /// that draws at all updates within a frame or two of doing what it was
 /// asked; an action that changes nothing is answered after this time.
 pub const ANSWER_HOLD_MS: u64 = 250;
+/// The least [`Provider::set_answer_hold`] takes (ms).
+pub const MIN_ANSWER_HOLD_MS: u64 = 10;
+/// The most [`Provider::set_answer_hold`] takes (ms): an invoke's deadline is
+/// about 2 s.
+pub const MAX_ANSWER_HOLD_MS: u64 = 2_000;
 
 /// What became of a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,14 +162,19 @@ pub enum Delivery {
 /// Answered invokes remembered, so that one that comes twice runs once.
 const MAX_ANSWERED: usize = 256;
 
-/// An invoke that ran, its answer waiting for the tree that shows it.
+/// An invoke whose answer waits: for the app to take it, then for the tree
+/// that shows what it did.
 struct Held {
     result: pb::InvokeResult,
     deadline: u64,
-    /// When it goes without that tree.
+    /// When it goes without that tree (or, not taken, is refused).
     until: u64,
-    /// `tree_seq` when it ran.
+    /// `tree_seq` when the app took it.
     since: u64,
+    /// The request, until the app takes it (a deferred provider's).
+    run: Option<Run>,
+    /// An update came after the app took it; its changes wait for room.
+    updated: bool,
 }
 
 /// One surface's tree, from an AccessKit app to its reader.
@@ -180,6 +203,10 @@ pub struct Provider<T> {
     hold_ms: u64,
     /// The app's own verbs.
     verbs: Vec<pap_tree::Action>,
+    /// Requests wait for [`Provider::deliver`].
+    deferred: bool,
+    /// Changes wait for the transport (see [`Provider::catch_up`]).
+    dirty: bool,
 }
 
 impl<T: Transport> Provider<T> {
@@ -199,7 +226,71 @@ impl<T: Transport> Provider<T> {
             held: Vec::new(),
             hold_ms: ANSWER_HOLD_MS,
             verbs: Vec::new(),
+            deferred: false,
+            dirty: false,
         }
+    }
+
+    /// Whether requests wait for the app to take them on its own thread
+    /// ([`deliver`](Self::deliver)) instead of going to its handlers at once,
+    /// from inside [`invoke_with`](Self::invoke_with).
+    pub fn set_deferred(&mut self, on: bool) {
+        self.deferred = on;
+    }
+
+    /// Hands the app the requests that wait for it, and asks nothing for
+    /// those past their deadline: they are refused `late`. Call it on the
+    /// app's thread just before [`update_if_active`](Self::update_if_active):
+    /// what the handlers do there is what that update shows, and the
+    /// answers go with it.
+    pub fn deliver(
+        &mut self,
+        now_unix_ms: u64,
+        app: &mut (impl ActionHandler + ?Sized),
+        verbs: &mut (impl VerbHandler + ?Sized),
+    ) {
+        let mut late = Vec::new();
+        for h in &mut self.held {
+            let Some(run) = h.run.take() else {
+                continue;
+            };
+            if now_unix_ms > h.deadline {
+                late.push(h.result.request_id);
+                continue;
+            }
+            run_request(run, &mut *app, &mut *verbs);
+            h.since = self.tree_seq;
+        }
+        for id in late {
+            self.refuse_held(id, "late");
+        }
+    }
+
+    /// Sends the changes that waited while the transport was busy, once it
+    /// is not, and the answers that wait for them. Call it when the
+    /// transport has made room.
+    pub fn catch_up(&mut self) -> Result<(), UpdateError> {
+        if !self.dirty || !self.transport.ready() {
+            return Ok(());
+        }
+        let done = self.publish();
+        let done = self.checked(done);
+        if !self.dirty {
+            self.release(|h| h.updated);
+        }
+        done
+    }
+
+    /// Whether the next thing sent is a whole tree: the reader has none it
+    /// can follow.
+    pub fn needs_whole(&self) -> bool {
+        self.fresh
+    }
+
+    /// Whether requests wait for the app to take them
+    /// ([`deliver`](Self::deliver)).
+    pub fn has_requests(&self) -> bool {
+        self.held.iter().any(|h| h.run.is_some())
     }
 
     /// Asks the app for its whole tree now, if the provider has none, before
@@ -243,6 +334,7 @@ impl<T: Transport> Provider<T> {
         self.active = false;
         self.sent = Mirror::new();
         self.fresh = true;
+        self.dirty = false;
         self.held.clear();
     }
 
@@ -257,7 +349,12 @@ impl<T: Transport> Provider<T> {
     pub fn update_if_active(&mut self, f: impl FnOnce() -> TreeUpdate) -> Result<(), UpdateError> {
         let done = self.update(f());
         // What the app did when asked shows now, if at all.
-        self.release(|_| true);
+        for h in self.held.iter_mut().filter(|h| h.run.is_none()) {
+            h.updated = true;
+        }
+        if !self.dirty {
+            self.release(|h| h.updated);
+        }
         done
     }
 
@@ -267,15 +364,22 @@ impl<T: Transport> Provider<T> {
     /// left out. An invoke of one goes to the [`VerbHandler`] given to
     /// [`invoke_with`](Self::invoke_with), without a node.
     pub fn set_verbs(&mut self, verbs: Vec<pap_tree::Action>) -> Result<(), UpdateError> {
-        self.verbs = verbs.into_iter().filter(actions::verb_ok).collect();
+        let ok: Vec<pap_tree::Action> = verbs.into_iter().filter(actions::verb_ok).collect();
+        // An index two verbs claim names neither.
+        self.verbs = ok
+            .iter()
+            .filter(|a| ok.iter().filter(|b| b.index == a.index).count() == 1)
+            .cloned()
+            .collect();
         let done = self.publish();
         self.checked(done)
     }
 
     /// How long an answer waits for the app's next update, at most, in ms
-    /// ([`ANSWER_HOLD_MS`] unless set).
+    /// ([`ANSWER_HOLD_MS`] unless set, from [`MIN_ANSWER_HOLD_MS`] to
+    /// [`MAX_ANSWER_HOLD_MS`]).
     pub fn set_answer_hold(&mut self, ms: u64) {
-        self.hold_ms = ms;
+        self.hold_ms = ms.clamp(MIN_ANSWER_HOLD_MS, MAX_ANSWER_HOLD_MS);
     }
 
     /// How many of AccessKit's pixels one surface point has. AccessKit
@@ -328,10 +432,11 @@ impl<T: Transport> Provider<T> {
     /// which the invoke's deadline is in.
     ///
     /// AccessKit doesn't say whether an action worked: `DONE` means the app
-    /// was asked. The answer waits for the app's next update, and its
-    /// `result_seq` is the last frame that update sent, or 0 if it sent none
-    /// or none came in time (see [`poll`](Self::poll)). A refusal goes at
-    /// once.
+    /// was asked. The answer waits for the app's next update after it took
+    /// the request, and its `result_seq` is the last frame that update sent,
+    /// or 0 if it sent none or none came in time (see [`poll`](Self::poll)).
+    /// A deferred provider's handlers are not called here but in
+    /// [`deliver`](Self::deliver). A refusal goes at once.
     pub fn invoke_with(
         &mut self,
         inv: &pb::Invoke,
@@ -363,7 +468,13 @@ impl<T: Transport> Provider<T> {
         } else if now_unix_ms > inv.deadline_unix_ms {
             Err("late")
         } else if inv.action >= actions::FIRST_APP_VERB {
-            actions::verb(inv, &self.verbs).map(|id| Run::Verb(id.to_owned()))
+            // Like a node's verbs, the app's run only for a reader.
+            if self.active {
+                actions::verb(inv, &self.verbs)
+                    .map(|id| Run::Verb(id.to_owned(), inv.params.clone()))
+            } else {
+                Err("It can't do that.")
+            }
         } else {
             let target = inv.node.filter(|_| self.active).and_then(|id| {
                 let (key, node) = self.tree.find(id)?;
@@ -377,18 +488,24 @@ impl<T: Transport> Provider<T> {
         };
         match asked {
             Ok(run) => {
-                match run {
-                    Run::Action(request) => app.do_action(request),
-                    Run::Verb(id) => verbs.do_verb(&id, &inv.params),
-                }
                 result.status = pb::InvokeStatus::Done as i32;
+                let (run, until) = if self.deferred {
+                    // It waits for the app up to its deadline.
+                    (Some(run), inv.deadline_unix_ms)
+                } else {
+                    run_request(run, app, verbs);
+                    let until = now_unix_ms
+                        .saturating_add(self.hold_ms)
+                        .min(inv.deadline_unix_ms);
+                    (None, until)
+                };
                 self.held.push(Held {
                     result,
                     deadline: inv.deadline_unix_ms,
-                    until: now_unix_ms
-                        .saturating_add(self.hold_ms)
-                        .min(inv.deadline_unix_ms),
+                    until,
                     since: self.tree_seq,
+                    run,
+                    updated: false,
                 });
             }
             Err(why) => {
@@ -403,9 +520,26 @@ impl<T: Transport> Provider<T> {
     }
 
     /// Answers the invokes whose answer has waited its time for the app's
-    /// next update. Returns when to call again (Unix ms), while one waits.
+    /// next update, and refuses `late` those the app never took. Changes
+    /// that wait for the transport go first, behind what waits there, so
+    /// that an answer can name them. Returns when to call again (Unix ms),
+    /// while one waits.
     pub fn poll(&mut self, now_unix_ms: u64) -> Option<u64> {
-        self.release(|h| h.until <= now_unix_ms);
+        let due = |h: &Held| h.until <= now_unix_ms;
+        let never: Vec<u64> = self
+            .held
+            .iter()
+            .filter(|&h| h.run.is_some() && due(h))
+            .map(|h| h.result.request_id)
+            .collect();
+        for id in never {
+            self.refuse_held(id, "late");
+        }
+        if self.dirty && self.held.iter().any(due) {
+            let done = self.publish_now();
+            let _ = self.checked(done);
+        }
+        self.release(due);
         self.held.iter().map(|h| h.until).min()
     }
 
@@ -422,13 +556,32 @@ impl<T: Transport> Provider<T> {
         self.answer(r);
     }
 
-    /// Answers the waiting invokes `due` picks.
+    /// Refuses a waiting invoke the app never took.
+    fn refuse_held(&mut self, request_id: u64, why: &str) {
+        let Some(i) = self
+            .held
+            .iter()
+            .position(|h| h.result.request_id == request_id)
+        else {
+            return;
+        };
+        let h = self.held.remove(i);
+        let mut r = h.result;
+        r.status = pb::InvokeStatus::Refused as i32;
+        r.message = Some(why.to_owned());
+        r.result_seq = 0;
+        self.remember(h.deadline, r.clone());
+        self.answer(r);
+    }
+
+    /// Answers the waiting invokes the app took that `due` picks.
     fn release(&mut self, due: impl Fn(&Held) -> bool) {
         if self.held.is_empty() {
             return;
         }
-        let (go, keep): (Vec<Held>, Vec<Held>) =
-            std::mem::take(&mut self.held).into_iter().partition(due);
+        let (go, keep): (Vec<Held>, Vec<Held>) = std::mem::take(&mut self.held)
+            .into_iter()
+            .partition(|h| h.run.is_none() && due(h));
         self.held = keep;
         for mut h in go {
             if self.tree_seq > h.since {
@@ -476,8 +629,20 @@ impl<T: Transport> Provider<T> {
         done
     }
 
-    /// Sends the tree as it is now: what changed, or all of it.
+    /// Sends the tree as it is now: what changed, or all of it. Changes wait
+    /// while the transport is busy (see [`catch_up`](Self::catch_up)); a
+    /// whole tree never does.
     fn publish(&mut self) -> Result<(), UpdateError> {
+        if self.active && !self.fresh && !self.transport.ready() {
+            self.dirty = true;
+            return Ok(());
+        }
+        self.publish_now()
+    }
+
+    /// [`publish`](Self::publish), busy transport or not.
+    fn publish_now(&mut self) -> Result<(), UpdateError> {
+        self.dirty = false;
         if !self.active {
             return Ok(());
         }
@@ -584,7 +749,18 @@ impl<T: Transport> Provider<T> {
 /// What an invoke runs.
 enum Run {
     Action(accesskit::ActionRequest),
-    Verb(String),
+    Verb(String, Vec<pb::ParamValue>),
+}
+
+fn run_request(
+    run: Run,
+    app: &mut (impl ActionHandler + ?Sized),
+    verbs: &mut (impl VerbHandler + ?Sized),
+) {
+    match run {
+        Run::Action(request) => app.do_action(request),
+        Run::Verb(id, params) => verbs.do_verb(&id, &params),
+    }
 }
 
 /// The edit that makes `from` into `to`, what they share at both ends left

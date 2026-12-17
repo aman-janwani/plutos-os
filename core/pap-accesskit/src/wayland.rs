@@ -5,29 +5,35 @@
 //! makes one per window and gives it every [`TreeUpdate`]. It makes the
 //! window's scene and ring on the app's own Wayland connection, and hears
 //! whether someone reads, and invokes, on a queue of its own, from a thread
-//! of its own (`pap-accesskit`). The app's handlers are called from that
-//! thread, as AccessKit's adapters do on other platforms, so they must not
-//! wait for the app's own thread: they hand the request over and return.
+//! of its own (`pap-accesskit`).
 //!
-//! That thread never reads the socket: the app's own loop does, and what it
-//! reads for the adapter's queue wakes the thread. (A second reader would
-//! take replies the app waits for, such as a roundtrip's, and leave the app
-//! asleep on a socket with nothing more to read.)
+//! # The app's part
 //!
-//! # Which picture a tree belongs to
+//! The adapter never touches the app's surface and never calls the app's
+//! action handlers from its own thread. When it needs the app, it calls the
+//! callback given to [`PapAdapter::set_needs_app`] (from its thread), and the
+//! app answers on its own thread with its next turn:
+//! [`update_if_active`](PapAdapter::update_if_active), then its normal
+//! surface commit. It needs the app when a reader's request waits (it is
+//! handed to the app's handlers inside `update_if_active`, before the app's
+//! update is asked for, so the update shows what the request did and the
+//! answer names it), and when frames wait for a surface commit to carry
+//! them (`plutos_agent_scene_v1.commit(seq)` takes effect on the surface's
+//! next commit). An app that doesn't answer leaves its requests to be
+//! refused `late` at their deadline, and its last frames uncommitted: the
+//! reader then takes the window as quiet.
 //!
-//! `plutos_agent_scene_v1.commit(seq)` says "the frames up to seq are what
-//! the surface's next commit shows". The adapter sends it as soon as frames
-//! are written, and an app updates its tree before it draws what changed,
-//! so the app's own next surface commit carries it, with the picture that
-//! goes with it. An app that draws nothing (an action that changed what
-//! nobody sees, or the whole tree sent again to a new reader) would leave the
-//! reader waiting, so [`COMMIT_AFTER`] after frames were written the adapter
-//! commits the surface itself, with nothing of its own on it. That commit
-//! assumes what toolkits do: they set a frame's buffer, damage and the rest
-//! and commit it at once, so nothing the app set is pending between its
-//! commits. A tree may then be ahead of its picture when the app takes
-//! longer than [`COMMIT_AFTER`] to draw.
+//! # Reading the socket
+//!
+//! The adapter's thread never reads the socket: the app's own loop does, and
+//! what it reads for the adapter's queue wakes the thread. (A second reader
+//! would take replies the app waits for, such as a roundtrip's, and leave
+//! the app asleep on a socket with nothing more to read.) That waking is
+//! wayland-client's Rust backend's. With libwayland's (wayland-client's
+//! `system` feature, which winit's `wayland-dlopen` and toolkits that hand
+//! EGL a `wl_display` use), events reach the adapter's queue only when it
+//! dispatches it: such an app calls [`PapAdapter::after_read`] after each
+//! read of its socket.
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -36,7 +42,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use accesskit::{ActionHandler, ActivationHandler, TreeUpdate};
 use pap_schema::ring::{MAX_RING_BYTES, MIN_RING_BYTES};
@@ -58,11 +64,13 @@ use crate::{NoVerbs, Provider, VerbHandler};
 pub const RING_BYTES_VAR: &str = "PLUTOS_PAP_RING_BYTES";
 /// What this provider sends (the scene's `hello`).
 const FEATURES: &str = "text_delta,snapshot_parts";
-/// How soon frames that found no room are tried again: about a frame.
-const RETRY: Duration = Duration::from_millis(16);
-/// How long after frames were written the adapter commits the surface
-/// itself (see the module docs).
-pub const COMMIT_AFTER: Duration = Duration::from_millis(100);
+/// How soon frames that found no room are tried again, unless set: about a
+/// frame.
+pub const RETRY: Duration = Duration::from_millis(16);
+/// The least [`PapAdapter::set_retry`] takes.
+pub const MIN_RETRY: Duration = Duration::from_millis(4);
+/// The most [`PapAdapter::set_retry`] takes.
+pub const MAX_RETRY: Duration = Duration::from_secs(1);
 
 /// The size of the ring, given what [`RING_BYTES_VAR`] holds.
 fn ring_bytes(var: Option<&str>) -> usize {
@@ -77,6 +85,9 @@ fn unix_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// The app's answer to "the adapter needs you" (see the module docs).
+type NeedsApp = Arc<dyn Fn() + Send + Sync>;
+
 /// One window's tree, from an AccessKit app to Plutos's reader. See the
 /// module docs.
 pub struct PapAdapter {
@@ -87,7 +98,9 @@ impl PapAdapter {
     /// The adapter of the window whose `wl_surface` is `surface`, on the
     /// app's connection `conn`. The surface must have its `xdg_toplevel`
     /// role already. The app is asked for its whole tree at once
-    /// (`activation`); `actions` runs what a reader asks.
+    /// (`activation`, here and, from the adapter's thread, when a reader
+    /// comes); `actions` runs what a reader asks, on the app's thread inside
+    /// [`update_if_active`](Self::update_if_active).
     ///
     /// Where the compositor has no `plutos_agent_provider_v1` (not Plutos),
     /// or the ring can't be made, the adapter does nothing, and never asks
@@ -108,19 +121,40 @@ impl PapAdapter {
         self.live.is_some()
     }
 
-    /// Asks `f` for an update and sends what it changes to the reader, if
-    /// there is one. `f` is asked whether or not someone reads (the crate
-    /// docs say why). A broken update takes the reader's tree away until a
-    /// whole one comes, as [`Provider`] says.
+    /// What the adapter calls, from its own thread, when it needs the app's
+    /// next turn: [`update_if_active`](Self::update_if_active) and then the
+    /// app's normal surface commit. It should only ask for that turn (wake
+    /// the app's loop, ask for a redraw) and return; it must not call into
+    /// the adapter.
+    pub fn set_needs_app(&mut self, f: impl Fn() + Send + Sync + 'static) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        live.lock().needs_app = Some(Arc::new(f));
+        live.wake.ring();
+    }
+
+    /// Hands the app the requests that wait for it (to `actions` and the
+    /// verbs' handler, on this thread), then asks `f` for an update and
+    /// sends what it changes to the reader, if there is one, with the
+    /// answers to those requests. A handler does what it is asked there and
+    /// then, so that `f`'s tree shows it. `f` is asked whether or not
+    /// someone reads (the crate docs say why). The app's next surface
+    /// commit carries what this sends.
     pub fn update_if_active(&mut self, f: impl FnOnce() -> TreeUpdate) {
         let Some(live) = &self.live else {
             return;
         };
-        let mut s = live.lock();
+        let mut guard = live.lock();
+        let s = &mut *guard;
+        match &mut s.verbs {
+            Some(v) => s.provider.deliver(unix_ms(), &mut *s.actions, &mut **v),
+            None => s.provider.deliver(unix_ms(), &mut *s.actions, &mut NoVerbs),
+        }
         let _ = s.provider.update_if_active(f);
-        s.settle(Instant::now());
-        let busy = s.commit_at.is_some() || s.provider.transport().waiting();
-        drop(s);
+        s.settle();
+        let busy = s.lost || s.provider.transport().waiting();
+        drop(guard);
         let _ = live.conn.flush();
         if busy {
             live.wake.ring();
@@ -128,8 +162,8 @@ impl PapAdapter {
     }
 
     /// The app's own verbs, and what runs them: see
-    /// [`Provider::set_verbs`]. The handler is called from the adapter's
-    /// thread.
+    /// [`Provider::set_verbs`]. The handler is called on the app's thread,
+    /// inside [`update_if_active`](Self::update_if_active).
     pub fn set_verbs(
         &mut self,
         verbs: Vec<pap_tree::Action>,
@@ -141,7 +175,7 @@ impl PapAdapter {
         let mut s = live.lock();
         s.verbs = Some(Box::new(handler));
         let _ = s.provider.set_verbs(verbs);
-        s.settle(Instant::now());
+        s.settle();
         drop(s);
         let _ = live.conn.flush();
         live.wake.ring();
@@ -155,10 +189,29 @@ impl PapAdapter {
         };
         let mut s = live.lock();
         let _ = s.provider.set_scale(scale);
-        s.settle(Instant::now());
+        s.settle();
         drop(s);
         let _ = live.conn.flush();
         live.wake.ring();
+    }
+
+    /// How soon frames that found no room in the ring are tried again
+    /// ([`RETRY`] unless set, from [`MIN_RETRY`] to [`MAX_RETRY`]).
+    pub fn set_retry(&mut self, every: Duration) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        live.lock().retry = every.clamp(MIN_RETRY, MAX_RETRY);
+        live.wake.ring();
+    }
+
+    /// For an app on libwayland's backend (see the module docs): call it
+    /// after each read of the app's socket, so that the adapter's thread
+    /// dispatches its queue.
+    pub fn after_read(&self) {
+        if let Some(live) = &self.live {
+            live.wake.ring();
+        }
     }
 }
 
@@ -212,6 +265,8 @@ impl Live {
         let _ = conn.flush();
 
         let mut provider = Provider::new(transport);
+        // Requests wait for the app's own thread.
+        provider.set_deferred(true);
         // Nobody reads yet: this only keeps the tree.
         let _ = provider.start(&mut *activation);
         let shared = Arc::new(Mutex::new(Shared {
@@ -220,9 +275,11 @@ impl Live {
             actions,
             verbs: None,
             scene,
-            surface,
             committed: 0,
-            commit_at: None,
+            lost: false,
+            lost_answers: Vec::new(),
+            needs_app: None,
+            retry: RETRY,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let thread = std::thread::Builder::new()
@@ -261,27 +318,41 @@ struct Shared {
     actions: Box<dyn ActionHandler + Send>,
     verbs: Option<Box<dyn VerbHandler + Send>>,
     scene: PlutosAgentSceneV1,
-    surface: WlSurface,
     /// The last seq given to `scene.commit`.
     committed: u64,
-    /// When the adapter commits the surface itself, if it is to.
-    commit_at: Option<Instant>,
+    /// The ring lost a frame: the adapter's thread sends the whole tree and
+    /// these answers again, on its next turn.
+    lost: bool,
+    lost_answers: Vec<pb::InvokeResult>,
+    needs_app: Option<NeedsApp>,
+    retry: Duration,
+}
+
+/// What the adapter's thread does after a turn.
+struct Next {
+    /// How long it may wait before it looks again.
+    wait: Option<Duration>,
+    /// The app's next turn is needed, and this asks for it.
+    ask: Option<NeedsApp>,
 }
 
 impl Shared {
-    /// Acts on what the compositor said. Returns how long the adapter's
-    /// thread may wait before it has to look again.
-    fn heard(&mut self, heard: &mut Heard) -> Option<Duration> {
+    /// Acts on what the compositor said, and on what waits.
+    fn heard(&mut self, heard: &mut Heard) -> Next {
         let now = unix_ms();
         for on in heard.observed.drain(..) {
             match (on, self.provider.is_active()) {
                 (true, false) => {
                     self.provider.transport_mut().clear();
+                    self.lost = false;
+                    self.lost_answers.clear();
                     let _ = self.provider.activate(&mut *self.activation);
                 }
                 (false, true) => {
                     self.provider.deactivate();
                     self.provider.transport_mut().clear();
+                    self.lost = false;
+                    self.lost_answers.clear();
                 }
                 // The readers' features changed; none of them is the
                 // provider's business.
@@ -292,59 +363,58 @@ impl Shared {
             let Ok(inv) = pb::Invoke::decode(payload.as_slice()) else {
                 continue;
             };
-            match &mut self.verbs {
-                Some(v) => self
-                    .provider
-                    .invoke_with(&inv, now, &mut *self.actions, &mut **v),
-                None => self
-                    .provider
-                    .invoke_with(&inv, now, &mut *self.actions, &mut NoVerbs),
-            }
+            // Deferred: no handler is called here.
+            self.provider
+                .invoke_with(&inv, now, &mut *self.actions, &mut NoVerbs);
         }
         let answer_due = self.provider.poll(unix_ms());
         self.provider.transport_mut().flush();
-        let at = Instant::now();
-        self.settle(at);
-
-        let mut next: Option<Duration> = None;
-        let mut sooner = |d: Duration| next = Some(next.map_or(d, |n| n.min(d)));
-        if let Some(due) = answer_due {
-            sooner(Duration::from_millis(due.saturating_sub(unix_ms())));
-        }
-        if self.provider.transport().waiting() {
-            sooner(RETRY);
-        }
-        if let Some(c) = self.commit_at {
-            sooner(c.saturating_duration_since(at));
-        }
-        next
-    }
-
-    /// After frames went to the ring: what it lost goes again, and what it
-    /// wrote is committed.
-    fn settle(&mut self, now: Instant) {
-        // A whole tree waits for room rather than be lost, so one round
-        // does it; more is only a guard.
-        for _ in 0..4 {
-            if !self.provider.transport_mut().take_lost() {
-                break;
+        let _ = self.provider.catch_up();
+        // A lost frame is answered with the whole tree, once a turn: its
+        // parts wait for room, so it isn't lost again.
+        let mut wrote = self.settle();
+        if std::mem::take(&mut self.lost) {
+            if self.provider.is_active() && self.provider.needs_whole() {
+                let _ = self.provider.resync();
             }
-            let answers = self.provider.transport_mut().take_lost_answers();
-            let _ = self.provider.resync();
-            for a in answers {
+            for a in std::mem::take(&mut self.lost_answers) {
                 self.provider.resend_answer(a);
             }
         }
+        wrote |= self.settle();
+
+        let mut wait: Option<Duration> = None;
+        let mut sooner = |d: Duration| wait = Some(wait.map_or(d, |w| w.min(d)));
+        if let Some(due) = answer_due {
+            sooner(Duration::from_millis(due.saturating_sub(unix_ms())));
+        }
+        if self.lost || self.provider.transport().waiting() {
+            sooner(self.retry);
+        }
+        let wanted = wrote || self.provider.has_requests();
+        Next {
+            wait,
+            ask: self.needs_app.clone().filter(|_| wanted),
+        }
+    }
+
+    /// After frames went to the ring: what it lost is noted for the
+    /// adapter's thread, and what it wrote goes to the surface's next
+    /// commit. True when there is something new for that commit.
+    fn settle(&mut self) -> bool {
+        let t = self.provider.transport_mut();
+        if t.take_lost() {
+            self.lost = true;
+            let answers = t.take_lost_answers();
+            self.lost_answers.extend(answers);
+        }
         let written = self.provider.transport().written();
-        if written > self.committed {
-            self.committed = written;
-            self.scene.commit((written >> 32) as u32, written as u32);
-            self.commit_at.get_or_insert(now + COMMIT_AFTER);
+        if written <= self.committed {
+            return false;
         }
-        if self.commit_at.is_some_and(|at| at <= now) {
-            self.commit_at = None;
-            self.surface.commit();
-        }
+        self.committed = written;
+        self.scene.commit((written >> 32) as u32, written as u32);
+        true
     }
 }
 
@@ -367,8 +437,13 @@ fn serve(
         if stop.load(Ordering::Acquire) {
             return;
         }
-        timeout = lock(shared).heard(&mut heard);
+        let next = lock(shared).heard(&mut heard);
         let _ = conn.flush();
+        timeout = next.wait;
+        // Outside the lock: the app answers in its own turn.
+        if let Some(ask) = next.ask {
+            ask();
+        }
     }
 }
 

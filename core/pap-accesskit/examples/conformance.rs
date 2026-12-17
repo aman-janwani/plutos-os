@@ -2,7 +2,11 @@
 //! through `PapAdapter`: the target the PAP conformance app checks
 //! (`core/pap-conformance/README.md`, "The target"). Its nodes are AccessKit
 //! nodes (keys are AccessKit's author ids); the target's verbs are the app's
-//! own verbs (`PapAdapter::set_verbs`), since AccessKit has none.
+//! own verbs (`PapAdapter::set_verbs`), since AccessKit has none. It plays
+//! its part as the adapter asks (src/wayland.rs, "The app's part"): its
+//! handlers do what they are asked on its own thread, inside
+//! `update_if_active`, and when the adapter needs it, its loop takes a turn
+//! (an update, then a surface commit).
 //!
 //!     conformance [APP_ID]
 //!
@@ -27,7 +31,7 @@ mod linux {
     use std::fs::File;
     use std::io::Write;
     use std::os::fd::{AsFd, FromRawFd, OwnedFd};
-    use std::sync::mpsc::{self, Sender};
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
     use std::time::{Duration, Instant};
 
     use accesskit::{
@@ -78,24 +82,25 @@ mod linux {
         pub const FIRST_ITEM: u64 = 1000;
     }
 
-    /// What a reader asked for, handed from the adapter's thread to the
-    /// app's.
-    enum Asked {
-        Action(ActionRequest),
-        Verb(String, Vec<pb::ParamValue>),
+    fn lock(app: &Mutex<App>) -> MutexGuard<'_, App> {
+        app.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    struct Hand(Sender<Asked>);
+    /// The app's handlers. The adapter calls them on the app's thread, inside
+    /// `update_if_active`, so they do what they are asked there and then.
+    struct Hand(Arc<Mutex<App>>);
 
     impl ActionHandler for Hand {
         fn do_action(&mut self, request: ActionRequest) {
-            let _ = self.0.send(Asked::Action(request));
+            if request.action == Action::Click && request.target_node == NodeId(id::COUNTER) {
+                lock(&self.0).count += 1;
+            }
         }
     }
 
     impl VerbHandler for Hand {
         fn do_verb(&mut self, verb: &str, params: &[pb::ParamValue]) {
-            let _ = self.0.send(Asked::Verb(verb.to_owned(), params.to_vec()));
+            lock(&self.0).verb(verb, params);
         }
     }
 
@@ -203,49 +208,33 @@ mod linux {
             }
         }
 
-        /// Does what a reader asked. True when the tree changed.
-        fn ask(&mut self, asked: Asked) -> bool {
+        /// Runs one of its verbs.
+        fn verb(&mut self, verb: &str, params: &[pb::ParamValue]) {
             use pb::param_value::Value as V;
-            let (verb, params) = match asked {
-                Asked::Action(r) => {
-                    let press = r.action == Action::Click && r.target_node == NodeId(id::COUNTER);
-                    self.count += u64::from(press);
-                    return press;
-                }
-                Asked::Verb(verb, params) => (verb, params),
-            };
             let param = |name: &str| {
                 params
                     .iter()
                     .find(|p| p.name == name)
                     .and_then(|p| p.value.clone())
             };
-            match verb.as_str() {
+            match verb {
                 "conf.type" => {
-                    let (Some(V::Text(t)), Some(V::Number(at))) = (param("text"), param("at"))
-                    else {
-                        return false;
-                    };
-                    let at = (at.max(0.0) as usize).min(self.text.chars().count());
-                    let byte = self
-                        .text
-                        .char_indices()
-                        .nth(at)
-                        .map_or(self.text.len(), |(b, _)| b);
-                    self.text.insert_str(byte, &t);
-                    true
-                }
-                "conf.rename" => match param("name") {
-                    Some(V::Text(n)) => {
-                        self.label = n;
-                        true
+                    if let (Some(V::Text(t)), Some(V::Number(at))) = (param("text"), param("at")) {
+                        let at = (at.max(0.0) as usize).min(self.text.chars().count());
+                        let byte = self
+                            .text
+                            .char_indices()
+                            .nth(at)
+                            .map_or(self.text.len(), |(b, _)| b);
+                        self.text.insert_str(byte, &t);
                     }
-                    _ => false,
-                },
-                "conf.replace" => {
-                    self.item += 1;
-                    true
                 }
+                "conf.rename" => {
+                    if let Some(V::Text(n)) = param("name") {
+                        self.label = n;
+                    }
+                }
+                "conf.replace" => self.item += 1,
                 "conf.flood" => {
                     if let (Some(V::Number(b)), Some(V::Text(token))) =
                         (param("bytes"), param("token"))
@@ -253,48 +242,45 @@ mod linux {
                         let rounds = (b.max(0.0) / FLOOD_ROUND).ceil().max(1.0) as u64;
                         self.flood = Some((rounds, token));
                     }
-                    false
                 }
                 "conf.tick" => {
                     if let Some(V::Flag(on)) = param("on") {
                         self.ticking = on.then(Instant::now);
                     }
-                    false
+                }
+                _ => {}
+            }
+        }
+
+        /// Whether the tick moved on (every TICK_EVERY while it runs).
+        fn tick_due(&mut self) -> bool {
+            match self.ticking {
+                Some(t) if t.elapsed() >= TICK_EVERY => {
+                    self.ticking = Some(Instant::now());
+                    self.tick += 1;
+                    true
                 }
                 _ => false,
             }
         }
 
-        /// What the app does on its own: the tick, and a flood's rounds,
-        /// each its own update. True when the tree changed since the last
-        /// update.
-        fn work(&mut self, adapter: &mut PapAdapter) -> bool {
-            let mut changed = false;
-            if let Some(t) = self.ticking
-                && t.elapsed() >= TICK_EVERY
-            {
-                self.ticking = Some(Instant::now());
-                self.tick += 1;
-                changed = true;
+        /// One round of a flood under way: every row renamed. False when
+        /// none is under way.
+        fn flood_round(&mut self) -> bool {
+            let Some((left, token)) = self.flood.take() else {
+                return false;
+            };
+            self.round += 1;
+            let round = self.round;
+            self.rows = (1..=ROWS)
+                .map(|i| format!("row {i} {round:08} {}", "x".repeat(70)))
+                .collect();
+            if left > 1 {
+                self.flood = Some((left - 1, token));
+            } else {
+                self.status = format!("flooded {token}");
             }
-            if let Some((left, token)) = self.flood.take() {
-                let n = left.min(FLOOD_ROUNDS_PER_TURN);
-                for _ in 0..n {
-                    self.round += 1;
-                    let round = self.round;
-                    self.rows = (1..=ROWS)
-                        .map(|i| format!("row {i} {round:08} {}", "x".repeat(70)))
-                        .collect();
-                    adapter.update_if_active(|| self.tree());
-                }
-                if left > n {
-                    self.flood = Some((left - n, token));
-                } else {
-                    self.status = format!("flooded {token}");
-                    changed = true;
-                }
-            }
-            changed
+            true
         }
     }
 
@@ -449,12 +435,17 @@ mod linux {
         top.set_title("PAP AccessKit".to_string());
 
         // The surface has its role: the adapter can make its scene.
-        let (tx, rx) = mpsc::channel();
-        let mut adapter = PapAdapter::new(surface.clone(), &conn, NoTreeHere, Hand(tx.clone()));
+        let app = Arc::new(Mutex::new(App::new()));
+        let mut adapter = PapAdapter::new(surface.clone(), &conn, NoTreeHere, Hand(app.clone()));
         if !adapter.is_live() {
             return Err("this compositor offers no plutos_agent_provider_v1".to_string());
         }
-        adapter.set_verbs(verbs(), Hand(tx));
+        adapter.set_verbs(verbs(), Hand(app.clone()));
+        // When the adapter needs a turn, the loop takes one.
+        let (turn_tx, turns) = mpsc::channel::<()>();
+        adapter.set_needs_app(move || {
+            let _ = turn_tx.send(());
+        });
 
         let mut win = Win::default();
         surface.commit();
@@ -471,8 +462,8 @@ mod linux {
         surface.damage_buffer(0, 0, WIDTH, HEIGHT);
         surface.commit();
 
-        let mut app = App::new();
-        adapter.update_if_active(|| app.tree());
+        adapter.update_if_active(|| lock(&app).tree());
+        surface.commit();
         loop {
             roundtrip(&mut queue, &mut win)?;
             if win.closed {
@@ -481,15 +472,23 @@ mod linux {
             if let Some(serial) = win.configure.take() {
                 xdg.ack_configure(serial);
             }
-            let mut changed = false;
-            while let Ok(asked) = rx.try_recv() {
-                changed |= app.ask(asked);
+            let mut turn = false;
+            while turns.try_recv().is_ok() {
+                turn = true;
             }
-            changed |= app.work(&mut adapter);
-            if changed {
-                // The tree first, then the picture that shows it, whose
-                // commit carries the tree's seq.
-                adapter.update_if_active(|| app.tree());
+            turn |= lock(&app).tick_due();
+            // A flood's rounds, each an update of its own.
+            for _ in 0..FLOOD_ROUNDS_PER_TURN {
+                if !lock(&app).flood_round() {
+                    break;
+                }
+                adapter.update_if_active(|| lock(&app).tree());
+                turn = true;
+            }
+            if turn {
+                // The tree first (and what the reader asked, done), then the
+                // picture that shows it, whose commit carries the tree's seq.
+                adapter.update_if_active(|| lock(&app).tree());
                 surface.damage_buffer(0, 0, 1, 1);
                 surface.commit();
             }

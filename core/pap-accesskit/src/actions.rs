@@ -91,7 +91,13 @@ pub(crate) const FIRST_APP_VERB: u32 = 100;
 pub(crate) fn verb_ok(a: &pap_tree::Action) -> bool {
     let known =
         |kind: i32| pb::ParamKind::try_from(kind).is_ok_and(|k| k != pb::ParamKind::Unspecified);
-    a.index >= FIRST_APP_VERB && a.id.contains('.') && a.params.iter().all(|p| known(p.kind))
+    // Send and spend can't be undone, whatever an app says.
+    let undo_on_send = matches!(a.risk, pap_tree::Risk::Send | pap_tree::Risk::Spend)
+        && a.undo != pap_tree::UndoKind::None;
+    a.index >= FIRST_APP_VERB
+        && a.id.contains('.')
+        && a.params.iter().all(|p| known(p.kind))
+        && !undo_on_send
 }
 
 /// The id of the app verb `inv` calls, among `verbs`. `Err` says why not, in
