@@ -1,0 +1,26 @@
+[package]
+name = "pikko-browser"
+description = "Plutos Browser: Plutos's own web browser on Ubuntu's WebKitGTK (never patched), with WebKit's sandbox always on. Linux only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+# Test rig only, never packaged (Task 45f): tabs that sleep, driven by a test
+# script, until the browser's own tabs (Task 45c) take sleep.rs in.
+[[example]]
+name = "sleep-rig"
+path = "examples/sleep-rig.rs"
+
+[dependencies]
+pikko-browser-core = { path = "../browser-core" }
+gtk4.workspace = true
+webkit6.workspace = true
+
+[dev-dependencies]
+libc = "0.2"
+serde_json = "1"

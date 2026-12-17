@@ -1,0 +1,13 @@
+[package]
+name = "pikko-browser-core"
+description = "Plutos Browser: what needs no display (tabs and when they sleep). GTK-free, so it builds on every platform."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,14 @@
+<!doctype html>
+<!-- Test page (Task 45f): grows without end, 32 MB every 100 ms, until
+     WebKit's memory limit stops it. -->
+<meta charset="utf-8">
+<title>grow</title>
+<p>Growing.</p>
+<script>
+  const held = [];
+  window.held = held;
+  setInterval(() => {
+    held.push(new Uint8Array(32 * 1024 * 1024).fill(held.length % 250 + 1));
+    document.title = "grow " + held.length * 32;
+  }, 100);
+</script>

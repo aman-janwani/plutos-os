@@ -43,16 +43,18 @@ pub enum Group {
     WebPages,
     WebNetwork,
     Assistant,
+    Browser,
     Other,
 }
 
 impl Group {
-    pub const ALL: [Group; 6] = [
+    pub const ALL: [Group; 7] = [
         Group::Compositor,
         Group::Shell,
         Group::WebPages,
         Group::WebNetwork,
         Group::Assistant,
+        Group::Browser,
         Group::Other,
     ];
 
@@ -64,6 +66,7 @@ impl Group {
             Group::WebPages => "web_pages",
             Group::WebNetwork => "web_network",
             Group::Assistant => "assistant",
+            Group::Browser => "browser",
             Group::Other => "other",
         }
     }
