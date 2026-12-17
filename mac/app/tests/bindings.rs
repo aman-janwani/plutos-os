@@ -355,6 +355,31 @@ fn page_state_is_app_state_and_the_apps_own() {
     assert!(c.undoable);
 }
 
+/// `PageState` is agentd's `AppState` with the app's own four fields: read
+/// from a real `AppState`, it says the same, and it has no other field.
+#[test]
+fn page_state_mirrors_app_state() {
+    let app = pikko_ipc::AppState {
+        folders: Some(vec![pikko_ipc::Folder::Downloads, pikko_ipc::Folder::Desktop]),
+        question: Some(pikko_ipc::Where::Device),
+        write: None,
+        write_problem: Some(pikko_ipc::AppProblem::NoKey),
+        device_only: true,
+        cloud_key: false,
+        cap_usd_per_month: 7.5,
+        running: Some(Uuid::from_u128(3)),
+    };
+    let mut v = serde_json::to_value(&app).unwrap();
+    let ours = json!({"hotkey": "alt+space", "login": true, "features": ["app"], "updates": false});
+    for (k, x) in ours.as_object().unwrap() {
+        assert!(v.get(k).is_none(), "AppState now has {k}");
+        v[k] = x.clone();
+    }
+    let page: PageState = serde_json::from_value(v.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&page).unwrap(), v);
+    assert_eq!(page.running, Some(Uuid::from_u128(3)));
+}
+
 // ------------------------------------------------------ generated types
 
 fn committed_gen_dir() -> PathBuf {

@@ -102,11 +102,24 @@ test("empty bar offers the three jobs", async ({ page }) => {
     await page.keyboard.press(key);
     await expect(selected(page)).toHaveText(label);
     await expect(field(page)).toHaveValue("");
+    // Backspace takes the letter back: it won't come back with the next key.
+    await page.keyboard.press("Backspace");
   }
+  await page.keyboard.press("h");
+  await expect(field(page)).toHaveValue("h");
+  await field(page).fill("");
   // A letter that chose a job and then more typing: it was a word after all
   // ("where is my lease" keeps its "w").
+  await page.keyboard.press("t");
+  await expect(selected(page)).toHaveText("Tidy my Downloads folder");
   await page.keyboard.press("h");
   await expect(field(page)).toHaveValue("th");
+  // ... also when the next letter is another job's: "two", "twitter", "wt".
+  for (const word of ["tw", "wt", "two", "twitter", "ft"]) {
+    await field(page).fill("");
+    await field(page).pressSequentially(word);
+    await expect(field(page)).toHaveValue(word);
+  }
   await field(page).fill("");
   await page.keyboard.press("w");
   await page.keyboard.press("ArrowDown");
@@ -128,6 +141,10 @@ test("choosing a job: tidy starts on return, write and find ask for words", asyn
   await page.keyboard.press("Enter");
   await expect(field(page)).toHaveAttribute("placeholder", "Type a file name");
   expect(await named(page, "start")).toEqual([]);
+  // Clearing the field brings back the jobs, and their question.
+  await page.keyboard.press("x");
+  await page.keyboard.press("Backspace");
+  await expect(field(page)).toHaveAttribute("placeholder", "What do you need?");
   await page.keyboard.press("w");
   await page.keyboard.press("Enter");
   await expect(field(page)).toHaveAttribute("placeholder", "What should I write?");
@@ -284,21 +301,31 @@ test("losing focus keeps the words", async ({ page }) => {
 });
 
 test("a name with markup or direction marks is shown as text", async ({ page }) => {
-  const tricky = ["<img src=x onerror=alert(1)>.pdf", "invoice‮fdp.exe", "\u{1F469}‍\u{1F469}‍\u{1F467} street party.docx"];
+  const tricky = [
+    "<img src=x onerror=alert(1)>.pdf",
+    "invoice\u202Efdp.exe",
+    "photo\u2067gpj.scr",
+    "\u{1F469}\u200D\u{1F469}\u200D\u{1F467} street party.docx",
+  ];
   await open(page);
   await typeAndFind(page, "x", tricky.map((n, i) => file(`k${i}`, n, "Downloads")));
-  await expect(options(page)).toHaveCount(3);
+  await expect(options(page)).toHaveCount(4);
   expect(await page.locator(".bar img").count()).toBe(0);
   const names = await page.locator('[role="option"] bdi.name').allTextContents();
-  expect(names).toEqual(tricky);
-  // The folder is isolated too.
-  expect(await page.locator('[role="option"] bdi.folder').allTextContents()).toEqual(["Downloads", "Downloads", "Downloads"]);
+  // A mark that turns text around is shown, not obeyed, so "invoice<RLO>fdp.exe"
+  // can't pass for a PDF; joiners stay.
+  expect(names).toEqual([tricky[0], "invoice\uFFFDfdp.exe", "photo\uFFFDgpj.scr", tricky[3]]);
+  // The folder is isolated, and shown the same way.
+  expect(await page.locator('[role="option"] bdi.folder').allTextContents()).toEqual(["Downloads", "Downloads", "Downloads", "Downloads"]);
+  await field(page).fill("y");
+  await macEmit(page, found(await lastSeq(page), [file("m", "notes.txt", "Documents/\u202Ebad")]));
+  await expect(page.locator('[role="option"] bdi.folder')).toHaveText(["Documents/\uFFFDbad"]);
 });
 
 test("joiners stay in the words", async ({ page }) => {
   await open(page);
   // Tamil with a zero-width non-joiner, and a family emoji with joiners.
-  const words = "க்‌ஷ \u{1F469}‍\u{1F467}";
+  const words = "க்\u200Cஷ \u{1F469}\u200D\u{1F467}";
   await field(page).fill(words);
   expect((await named(page, "search")).at(-1)!.query).toBe(words);
   await expect(field(page)).toHaveValue(words);
@@ -319,6 +346,12 @@ test("nothing found and still looking", async ({ page }) => {
   await field(page).pressSequentially("z");
   await macEmit(page, found(await lastSeq(page), []));
   await expect(shown(page, "No file with that name in Documents.")).toBeVisible();
+  // No folder allowed: said and shown the same.
+  await macEmit(page, state({ folders: [] }));
+  await field(page).pressSequentially("z");
+  await macEmit(page, found(await lastSeq(page), []));
+  await expect(shown(page, "Plutos may not look in any folder.")).toBeVisible();
+  await expect(page.getByRole("status")).toHaveText("Plutos may not look in any folder.");
 });
 
 test("result counts are announced", async ({ page }) => {
@@ -330,6 +363,9 @@ test("result counts are announced", async ({ page }) => {
   await expect(status).toHaveText("1 file");
   await typeAndFind(page, "x", []);
   await expect(status).toHaveText("No file with that name in Downloads, Documents or Desktop.");
+  // A refused folder is said too, with the count.
+  await typeAndFind(page, "y", [RENTAL[1]!], { refused: ["documents"] });
+  await expect(status).toHaveText("1 file. macOS won't let Plutos see your Documents folder.");
 });
 
 test("refused folder, won't start, homebrew, another copy", async ({ page }) => {
