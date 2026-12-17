@@ -170,7 +170,11 @@ rig_wait 'ever "s[\"page_rect\"] is not None and s[\"page_rect\"][1] > 0 and s[\
   rig_assert_eq "$(last 's.get("page_rect")')" "below the buttons" "page_loads_in_the_page_area: the page sits in the page area"
 rig_assert_eq "$(last 's["state"]["tabs"][0]["url"]')" "http://127.0.0.1:$PORT/" "the address is the page's"
 rig_assert_eq "$(last 's["state"]["tabs"][0]["security"]')" "not_secure" "an http page is not secure"
-rig_assert_eq "$(web_processes "$BROWSER_PID")" 2 "the chrome's web process and the page's"
+# The chrome's web process and at least the page's (WebKit may keep one more
+# for the next site).
+n_web="$(web_processes "$BROWSER_PID")"
+echo "web processes with a page: $n_web"
+[ "$n_web" -ge 2 ] || rig_assert_eq "$n_web" "2 or more" "the page has a web process of its own"
 rig_shot browser-page
 echo "ok page_loads_in_the_page_area"
 
