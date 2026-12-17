@@ -252,7 +252,8 @@ echo "PASS woken_tab_keeps_history"
 start_app SLEEP_RIG_TICK_MS=3600000
 cmd open "$(url 4 leave.html)"
 rig_wait '[ "$(tab 1 .title)" = leave ]' 30 || fail "typed_text_stays_awake: page"
-sleep 1
+# The window is mapped and focused before the keys come.
+sleep 2
 rig_type "unsent words"
 rig_wait '[ "$(tab 1 .title)" = "leave unsent words" ]' 20 || fail "typed_text_stays_awake: typing"
 cmd open "$(url 5 article.html)"

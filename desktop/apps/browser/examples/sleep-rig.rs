@@ -268,6 +268,8 @@ fn show_front(rig: &Shared, id: u32) {
         .and_then(|t| t.view.clone());
     if let Some(v) = view {
         r.stack.set_visible_child(&v);
+        // Keys go to the front page, as in the browser.
+        v.grab_focus();
     }
     r.show_note();
 }
