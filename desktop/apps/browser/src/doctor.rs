@@ -213,8 +213,9 @@ pub fn run_doctor() -> Doctor {
         webkit6::functions::minor_version(),
         webkit6::functions::micro_version(),
     );
-    // A new view's settings are these defaults.
-    let features = features(Some(&webkit6::Settings::new()));
+    // The settings every page view of the window gets, so the features
+    // reported are the browser's own.
+    let features = features(Some(&crate::views::web_settings()));
     Doctor {
         webkit,
         sandbox: probe_in_child(),
@@ -225,7 +226,8 @@ pub fn run_doctor() -> Doctor {
 
 /// Runs this program with [`PROBE_ARG`] and reads its one line of output.
 /// A child that dies (WebKit's abort) or says nothing reports the sandbox off.
-fn probe_in_child() -> SandboxReport {
+/// The window runs it too, before it makes any web view.
+pub fn probe_in_child() -> SandboxReport {
     let child = std::env::current_exe().and_then(|exe| {
         std::process::Command::new(exe)
             .arg(PROBE_ARG)
@@ -308,6 +310,25 @@ pub fn parse_probe_output(out: &str) -> SandboxReport {
 pub fn probe_child_main() -> std::process::ExitCode {
     if gtk4::init().is_err() {
         return std::process::ExitCode::from(1);
+    }
+    // Test hooks only: `PIKKO_BROWSER_TEST_PROBE=abort` dies as WebKit does
+    // when bwrap is blocked; `=off` reports a web process outside the sandbox.
+    if cfg!(feature = "test-hooks") {
+        match std::env::var("PIKKO_BROWSER_TEST_PROBE").as_deref() {
+            Ok("abort") => std::process::abort(),
+            Ok("off") => {
+                print!(
+                    "{}",
+                    probe_output(&SandboxReport {
+                        web_process: Some(std::process::id()),
+                        own_pid_namespace: false,
+                        seccomp: Some(0),
+                    })
+                );
+                return std::process::ExitCode::SUCCESS;
+            }
+            _ => {}
+        }
     }
     let context = webkit6::WebContext::new();
     let session = webkit6::NetworkSession::new_ephemeral();

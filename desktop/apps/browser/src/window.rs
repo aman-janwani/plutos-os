@@ -5,7 +5,13 @@
 //! [`crate::bridge`]; the browser tells the chrome what changed with one
 //! event, `browser_state`.
 //!
-//! "No sandbox, no web pages": at start the window loads `about:blank` in a
+//! "No sandbox, no web pages", in two steps. First, before any web view
+//! exists, the window runs `--doctor`'s check in a child process
+//! ([`doctor::probe_in_child`]): when Ubuntu's user-namespace limit blocks
+//! bubblewrap, WebKit aborts the whole process instead of running without
+//! the sandbox, so only a child can find that out. If the child dies or says
+//! anything but "on", the window is plain GTK with the refusal and no web
+//! view at all. Then the window loads `about:blank` in a
 //! check view of the pages' own context, session and settings, and probes
 //! every web process below it as `--doctor` does ([`doctor::probe_all`]).
 //! Until that says the sandbox is on, no page loads (an address typed
@@ -35,7 +41,10 @@ use crate::PageGate;
 use crate::area::PageArea;
 use crate::assets;
 use crate::doctor;
-use crate::bridge::{self, CHECKING, Command, FULL_ADDRESS, NO_FIREFOX, NOT_UNDERSTOOD, REFUSED};
+use crate::bridge::{
+    self, CHECKING, Command, FULL_ADDRESS, NO_FIREFOX, NOT_UNDERSTOOD, OPEN_FIREFOX, REFUSED,
+    REFUSED_WHY,
+};
 use crate::errors::{LoadError, error_page};
 use crate::views::PageViews;
 
@@ -114,6 +123,17 @@ pub fn build() -> gtk4::Application {
 
     let cell = browser.clone();
     app.connect_startup(move |app| {
+        // Before any web view: the sandbox check in a child, which WebKit
+        // may abort without taking this process with it.
+        let report = doctor::probe_in_child();
+        if PageGate::from(&report) == PageGate::Refuse {
+            glib::g_warning!(
+                "pikko-browser",
+                "the web sandbox can't start, so no page will load: {report:?}"
+            );
+            plain_refusal(app);
+            return;
+        }
         let views = match ShellViews::new() {
             Ok(v) => v,
             // pikko-web-host has logged why (an inspector variable is set).
@@ -124,11 +144,16 @@ pub fn build() -> gtk4::Application {
         let _ = cell.set(Browser::new(app, views));
     });
 
-    app.connect_activate(move |_| {
-        if let Some(b) = browser.get()
-            && b.shown.get()
-        {
-            b.window.present();
+    app.connect_activate(move |app| {
+        match browser.get() {
+            Some(b) if b.shown.get() => b.window.present(),
+            Some(_) => {}
+            // The plain refusal window.
+            None => {
+                if let Some(w) = app.windows().first() {
+                    w.present();
+                }
+            }
         }
     });
     app
@@ -563,6 +588,68 @@ impl Browser {
             glib::g_warning!("pikko-browser", "test state not written: {e}");
         }
     }
+}
+
+/// The window when WebKit's sandbox can't start: plain GTK, no web view and
+/// so no web process, with the refusal and the way to Firefox.
+fn plain_refusal(app: &gtk4::Application) -> gtk4::ApplicationWindow {
+    let window = gtk4::ApplicationWindow::builder()
+        .application(app)
+        .title(TITLE)
+        .decorated(false)
+        .default_width(720)
+        .default_height(420)
+        .build();
+    let column = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    column.set_halign(gtk4::Align::Center);
+    column.set_valign(gtk4::Align::Center);
+    column.set_margin_start(32);
+    column.set_margin_end(32);
+    let heading = gtk4::Label::new(Some(REFUSED));
+    heading.add_css_class("title-2");
+    heading.set_wrap(true);
+    heading.set_xalign(0.0);
+    let why = gtk4::Label::new(Some(REFUSED_WHY));
+    why.set_wrap(true);
+    why.set_max_width_chars(60);
+    why.set_xalign(0.0);
+    let button = gtk4::Button::with_label(OPEN_FIREFOX);
+    button.add_css_class("suggested-action");
+    button.set_halign(gtk4::Align::Start);
+    let note = gtk4::Label::new(None);
+    note.set_xalign(0.0);
+    let n = note.clone();
+    button.connect_clicked(move |_| match open_firefox() {
+        Ok(_) => n.set_text(""),
+        Err(words) => n.set_text(&words),
+    });
+    column.append(&heading);
+    column.append(&why);
+    column.append(&button);
+    column.append(&note);
+    window.set_child(Some(&column));
+    window.present();
+    button.grab_focus();
+    if let Some(path) = test_hook("PIKKO_BROWSER_TEST_STATE") {
+        let state = BrowserState {
+            tabs: Vec::new(),
+            front: 0,
+            refused: true,
+        };
+        let line = json!({ "plain_refusal": true, "page_views": 0, "state": state });
+        let written = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|mut f| {
+                use std::io::Write as _;
+                writeln!(f, "{line}")
+            });
+        if let Err(e) = written {
+            glib::g_warning!("pikko-browser", "test state not written: {e}");
+        }
+    }
+    window
 }
 
 /// What the chrome shows of one tab.

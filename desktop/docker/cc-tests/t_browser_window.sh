@@ -12,8 +12,14 @@
 #     is the browser's error page with no link, button or field (the chrome's
 #     Back is the way out), and the lock says "error".
 #   - refusal_screen_when_sandbox_off: PIKKO_BROWSER_TEST_SANDBOX=off (test
-#     hooks only): no page view is ever made, no web process but the
-#     chrome's runs, and the chrome shows the refusal.
+#     hooks only): the window's own check of its web processes fails; no page
+#     view is ever made, no web process but the chrome's runs, and the chrome
+#     shows the refusal.
+#   - plain_refusal_when_probe_child_dies / _says_off: the check that runs
+#     in a child before any web view (PIKKO_BROWSER_TEST_PROBE=abort dies as
+#     WebKit does when bwrap is blocked; =off reports a web process outside
+#     the sandbox): the browser lives on, makes no web view and no web
+#     process at all, and shows the plain refusal.
 # The browser's test hooks write every browser_state it sends, with what the
 # test needs to see (page views, the page's rectangle, the page's controls),
 # as JSON lines to $PIKKO_BROWSER_TEST_STATE.
@@ -232,3 +238,20 @@ rig_assert_eq "$(web_processes "$BROWSER_PID")" 1 "still only the chrome"
 rig_shot browser-refused
 echo "ok refusal_screen_when_sandbox_off"
 browser_stop
+
+# --- plain_refusal_when_probe_child_dies / plain_refusal_when_probe_says_off --
+for how in abort off; do
+  browser_start "probe-$how" env PIKKO_BROWSER_TEST_PROBE="$how"
+  if ! rig_wait 'ever "s.get(\"plain_refusal\") is True"' 40; then
+    cat "$RIG_OUT/browser-probe-$how.log" >&2 || true
+    rig_assert_eq "$(cat "$STATE")" "the plain refusal" "plain refusal when the probe child says $how"
+  fi
+  sleep 2
+  kill -0 "$BROWSER_PID" 2>/dev/null || rig_assert_eq "exited" "running" "the browser outlives its probe child ($how)"
+  rig_assert_eq "$(web_processes "$BROWSER_PID")" 0 "no web process at all ($how)"
+  rig_assert_eq "$(last 's["page_views"]')" 0 "no page view ($how)"
+  rig_shot "browser-plain-refusal-$how"
+  browser_stop
+done
+echo "ok plain_refusal_when_probe_child_dies"
+echo "ok plain_refusal_when_probe_says_off"
