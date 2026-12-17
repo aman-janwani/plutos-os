@@ -155,7 +155,10 @@ fn a_tab_opened_with_a_target_shares_its_openers_process() {
     let z = t.open("https://z.example/", Some(a));
     let child = t.open_related("https://a.example/child", a);
     // Right after its opener, and marked.
-    assert_eq!(t.list().iter().map(|s| s.id).collect::<Vec<_>>(), [a, child, z]);
+    assert_eq!(
+        t.list().iter().map(|s| s.id).collect::<Vec<_>>(),
+        [a, child, z]
+    );
     assert_eq!(t.page(child).unwrap().shares_process_with, Some(a));
     // Both share: ending either process would end the other's page.
     assert!(t.shares_process(child));

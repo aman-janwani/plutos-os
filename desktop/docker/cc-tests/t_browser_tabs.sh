@@ -125,7 +125,7 @@ shape() { jq -c '.front as $f | {urls: [.tabs[].url], back: [.tabs[].back], fron
 rig_assert_eq "$(state '.front')" "$SECOND" "the second tab is in front"
 want="$(shape)"
 # The session file is written on every tab change; wait for the last one.
-rig_wait '[ "$(jq -r ".front" "$SESSION")" = 1 ] && [ "$(jq -r ".tabs | length" "$SESSION")" = 3 ]' 10 \
+rig_wait '[ "$(jq -r ".windows[0].front" "$SESSION")" = 1 ] && [ "$(jq -r ".windows[0].tabs | length" "$SESSION")" = 3 ]' 10 \
   || { echo "session.json never caught up" >&2; exit 1; }
 kill -9 "$BROWSER_PID"
 wait "$BROWSER_PID" 2>/dev/null || true
