@@ -198,6 +198,15 @@ impl<R: AtspiRead> AtspiTree<R> {
             self.dead.insert(n.bus.clone());
         }
         self.raws.insert(n.clone(), r.clone());
+        // Whatever walks the tree next (the default-button search, the
+        // focus search or the walker) finds the children read already. An
+        // app's root lists its windows, which are read one at a time (a
+        // window that doesn't answer stops the app's read).
+        if let Some(raw) = &r
+            && raw.role != "application"
+        {
+            self.prefetch(n, raw.children.clone());
+        }
         r
     }
 
@@ -257,11 +266,6 @@ impl<R: AtspiRead> Tree for AtspiTree<R> {
         };
         for k in &raw.children {
             self.origin.insert(k.clone(), origin);
-        }
-        // An app's root lists its windows, which the walker takes one at a
-        // time (a window that doesn't answer stops the app's read).
-        if raw.role != "application" {
-            self.prefetch(n, raw.children.clone());
         }
         let frame = origin
             .zip(raw.rel_extents)

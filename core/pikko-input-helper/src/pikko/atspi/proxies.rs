@@ -232,8 +232,9 @@ impl ZbusAtspi {
         let fail = |what: &str, e: &dyn std::fmt::Display| {
             HelperError::Failed(format!("AT-SPI: {what}: {e}"))
         };
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
+        // On the calling thread: a reply wakes only the thread waiting for
+        // it, not a worker that then wakes it.
+        let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|e| fail("runtime", &e))?;
