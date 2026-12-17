@@ -1492,8 +1492,10 @@ test("app_call_in_flight_is_busy", async ({ page }) => {
   });
   await expect.poll(async () => sentFrames(await bridgeCalls(page)).some((f) => f.kind === "snapshot" && !f.more)).toBe(true);
   await page.waitForFunction(() => window.__papAppCall !== undefined);
+  // The page may have been busy loading when observed; that is over.
+  await expect.poll(async () => settles(sentFrames(await bridgeCalls(page))).at(-1) ?? false).toBe(false);
   await settled(page);
-  expect(settles(sentFrames(await bridgeCalls(page)))).toEqual([]);
+  const from = settles(sentFrames(await bridgeCalls(page))).length;
 
   // A call to the host: busy until its answer, then idle. Two at once:
   // idle only once the last has its answer.
@@ -1511,8 +1513,8 @@ test("app_call_in_flight_is_busy", async ({ page }) => {
     await b;
     return first;
   });
-  expect(mid).toEqual([true]);
-  await expect.poll(async () => settles(sentFrames(await bridgeCalls(page)))).toEqual([true, false]);
+  expect(mid.slice(from)).toEqual([true]);
+  await expect.poll(async () => settles(sentFrames(await bridgeCalls(page))).slice(from)).toEqual([true, false]);
 });
 
 test("busy_sources_combine_and_idle_comes_after_the_last", async ({ page }) => {
@@ -1561,6 +1563,7 @@ test("save_reports_busy_then_idle", async ({ page }) => {
   await page.frameLocator('iframe[title^="Spreadsheet"]').locator('[data-pap-key="save"]').click();
   await expect.poll(async () => settles((await tabFrames()).slice(from))).toEqual([true]);
   await expect.poll(async () => settles((await tabFrames()).slice(from))).toEqual([true, false]);
-  expect((await appCalls(page)).some((c) => c.call === "sheets_save")).toBe(true);
+  // The save went to the host (as a save, or a save-as first).
+  expect((await appCalls(page)).some((c) => c.call.startsWith("sheets_save"))).toBe(true);
 });
 

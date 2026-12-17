@@ -156,8 +156,14 @@ wait_send() { printf '{"op":"pap_wait","cond":"%s","timeout_ms":%s}\n' "$1" "$2"
 wait_answer() { IFS= read -r -t 30 ANSWER <&8; printf '%s' "$ANSWER"; }
 now_ms() { date +%s%3N; }
 
+# The first wait that needs the screen settled starts the accessibility bus
+# (the bridge's first look): timed here, then waits are measured warm.
 bar working
 sleep 0.2
+t0="$(now_ms)"
+wait_send "settled 100" 3000
+got="$(wait_answer)"
+echo "first settle wait (cold): $(( $(now_ms) - t0 )) ms: $got"
 events >/dev/null
 t0="$(now_ms)"
 wait_send "settled 1000" 3000
