@@ -78,7 +78,7 @@ pub const KEPT_BYTES: usize = 96 * 1024 * 1024;
 pub const DESKTOP_KEY: &str = "desktop";
 pub const SYSTEM_PROMPT_NAME: &str = "A system prompt is open";
 pub const PROTECTED_NAME: &str = "Plutos";
-const WINDOW_KEY: &str = "window.";
+pub(super) const WINDOW_KEY: &str = "window.";
 
 /// What a mirror node costs in memory: about `pap_tree`'s own estimate.
 const NODE_COST: usize = 320 + 8;

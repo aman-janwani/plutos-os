@@ -81,6 +81,29 @@ impl Default for RingLimits {
     }
 }
 
+/// How a wait for a condition (`pap::wait`, Task 28) watches besides the
+/// trees.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitLimits {
+    /// How often it asks whether the screen locked, a system prompt opened
+    /// or the screen is shared, and whether the student pressed Stop or
+    /// Pause or used the mouse or keyboard. It asks again before it
+    /// answers, whenever that is.
+    pub watch_every: Duration,
+    /// A press the app says the student made counts only with the
+    /// student's own mouse or keyboard input this soon before it.
+    pub press_input_within: Duration,
+}
+
+impl Default for WaitLimits {
+    fn default() -> Self {
+        WaitLimits {
+            watch_every: Duration::from_millis(100),
+            press_input_within: Duration::from_secs(1),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PikkoConfig {
     pub never_show: NeverShow,
@@ -92,6 +115,8 @@ pub struct PikkoConfig {
     pub force_screencopy: bool,
     /// The limits on apps' rings.
     pub rings: RingLimits,
+    /// How waits for a condition watch the student and the screen.
+    pub waits: WaitLimits,
 }
 
 impl PikkoConfig {
@@ -110,6 +135,7 @@ impl PikkoConfig {
                 display,
                 force_screencopy: force_screencopy(&env),
                 rings: RingLimits::default(),
+                waits: WaitLimits::default(),
             }),
             _ => Err(NEED_SESSION.into()),
         }

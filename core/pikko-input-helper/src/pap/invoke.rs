@@ -68,7 +68,7 @@ use super::bridge::label;
 use super::desktop::{Desktop, NodeOrigin, SourceRef};
 use super::ids::{FIRST_ID_HIGH, FIRST_ID_LOW, MAX_ID, boot_random};
 use super::sources::{InvokeError, Refusal, SharedSources, Sources, window_sources};
-use super::wait::{prepare, wait};
+use super::wait::{NoWatch, WaitLimits, WaitWatch, prepare, wait};
 use crate::pikko::windows::CompWindow;
 
 /// What a change that wasn't answered in time says.
@@ -106,6 +106,14 @@ pub trait InvokeEnv: Send + Sync {
     /// Presses `combo` for `src`'s window, through `perform`. False, with
     /// nothing pressed, when that window doesn't have the keyboard.
     async fn shortcut(&self, src: &SourceRef, combo: &str) -> Result<bool, HelperError>;
+    /// What ends a `wait_for` early (Task 28); nothing by default.
+    fn watch(&self) -> &dyn WaitWatch {
+        &NoWatch
+    }
+    /// How a `wait_for` watches.
+    fn wait_limits(&self) -> WaitLimits {
+        WaitLimits::default()
+    }
 }
 
 /// Invoke request ids: one counter for the helper's life, from a random
@@ -501,7 +509,7 @@ fn one_of_tabs(m: &Mirror, own: u64) -> bool {
     tabs > 1 && path_to(m, own).get(1).is_some_and(|n| is_tab(n))
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(super) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -529,7 +537,17 @@ pub async fn invoke(
         )
     {
         let left = wait_by.saturating_duration_since(tokio::time::Instant::now());
-        wait(desktop, native, cond, wait_ms.min(left)).await;
+        // The action is done whatever ends the wait (a lock, a Stop): the
+        // answer is the action's, and agentd's next read shows the rest.
+        let _ = wait(
+            desktop,
+            native,
+            cond,
+            wait_ms.min(left),
+            env.watch(),
+            &env.wait_limits(),
+        )
+        .await;
     }
     Ok(out)
 }

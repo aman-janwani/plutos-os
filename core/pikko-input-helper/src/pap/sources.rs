@@ -198,7 +198,7 @@ impl NativeSource {
         }
         let taken = match self.mirror.apply(f) {
             Ok(a) => {
-                self.presses.heard(&self.mirror, &a);
+                self.presses.heard(&a);
                 Taken::Applied(a)
             }
             Err(e) => Taken::OutOfStep(e),

@@ -128,6 +128,23 @@ pub enum Cond {
 }
 
 impl Cond {
+    /// True when it waits for the student's own action (a `pressed` part):
+    /// their mouse and keyboard are then expected, not an interruption.
+    pub fn waits_for_the_student(&self) -> bool {
+        match self {
+            Cond::Pressed(_) => true,
+            Cond::All(cs) | Cond::Any(cs) => cs.iter().any(Cond::waits_for_the_student),
+            _ => false,
+        }
+    }
+
+    /// Every `pressed` ref.
+    pub fn pressed_refs(&self) -> Vec<&str> {
+        let mut out = Vec::new();
+        collect_pressed(self, &mut |r| out.push(r));
+        out
+    }
+
     /// Every ref the condition names, windows included.
     pub fn refs(&self) -> Vec<&str> {
         let mut out = Vec::new();
@@ -166,6 +183,11 @@ pub enum WaitOutcome {
         after_ms: u32,
     },
     TimedOut,
+    /// The student pressed Stop (the helper's bar) during the wait.
+    Stopped,
+    /// The student paused, or used the mouse or keyboard, during a wait
+    /// that wasn't waiting for them.
+    Interrupted,
 }
 
 // ---- the grammar ------------------------------------------------------------
@@ -581,7 +603,7 @@ fn collect_settles(c: &Cond, f: &mut impl FnMut(u32)) {
     }
 }
 
-fn collect_pressed(c: &Cond, f: &mut impl FnMut(&str)) {
+fn collect_pressed<'a>(c: &'a Cond, f: &mut impl FnMut(&'a str)) {
     match c {
         Cond::Pressed(r) => f(r),
         Cond::All(cs) | Cond::Any(cs) => cs.iter().for_each(|c| collect_pressed(c, f)),

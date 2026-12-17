@@ -135,18 +135,21 @@ pub fn frames(
 }
 
 /// `PapWait` (Task 28): waits for `cond` on the apps' own trees for at most
-/// `timeout` (never past [`MAX_WAIT_MS`]), and answers once. A condition it
-/// can't watch is refused before it waits (`wait::prepare`).
+/// `timeout` (never past [`MAX_WAIT_MS`]), watched by `watch`, and answers
+/// once. A condition it can't watch is refused before it waits
+/// (`wait::prepare`).
 pub async fn serve_wait(
     desktop: &std::sync::Mutex<Desktop>,
     native: &super::sources::SharedSources,
     cond: &str,
     timeout: std::time::Duration,
+    watch: &dyn super::wait::WaitWatch,
+    limits: &super::wait::WaitLimits,
 ) -> Result<pap_tree::WaitOutcome, HelperError> {
     let cond = {
         let d = desktop.lock().unwrap_or_else(|e| e.into_inner());
         super::wait::prepare(&d, cond)?
     };
     let most = std::time::Duration::from_millis(u64::from(MAX_WAIT_MS));
-    Ok(super::wait::wait(desktop, native, cond, timeout.min(most)).await)
+    super::wait::wait(desktop, native, cond, timeout.min(most), watch, limits).await
 }
