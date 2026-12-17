@@ -7,11 +7,16 @@
 //! - Any other frame that finds no room is lost, and the helper is told so
 //!   by the ring itself: the surface then sends its whole tree again.
 //! - The answer to an invoke is never lost: it waits, and outlives the
-//!   snapshot it waited behind.
+//!   snapshot it waited behind, and a time when nobody reads (the helper
+//!   asks for a whole tree by stopping and starting to read): it goes once
+//!   somebody reads again.
+//! - Nothing else goes while nobody reads: whoever comes starts at a whole
+//!   tree.
 //! - At most [`MAX_BEHIND`] bytes wait behind a snapshot. Past that the tree
 //!   as it is now is smaller than its history, so it is sent again instead.
 
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 use pap_schema::ring::{RingProducer, WriteOutcome};
 use pap_schema::{Body, FrameKind, Header, MAX_PART_BYTES, decode_frame};
@@ -46,6 +51,8 @@ pub struct Outbox {
     open: bool,
     /// The newest seq in the ring.
     written: u64,
+    /// Somebody reads the ring.
+    observed: bool,
 }
 
 impl Outbox {
@@ -56,7 +63,17 @@ impl Outbox {
             behind: 0,
             open: false,
             written: 0,
+            observed: false,
         }
+    }
+
+    /// Somebody reads the ring from now on, or nobody does. Either way what
+    /// waits goes but the answers: a reader that comes starts at a whole
+    /// tree, which the surface sends.
+    pub fn observe(&mut self, on: bool) -> Next {
+        self.observed = on;
+        self.forget();
+        self.flush()
     }
 
     /// The newest seq that is in the ring.
@@ -69,6 +86,16 @@ impl Outbox {
         let Ok(h) = Header::decode(&frame) else {
             return self.lost();
         };
+        if !self.observed {
+            if h.kind == FrameKind::InvokeResult as u16 {
+                self.waiting.push_back(Waiting {
+                    seq: h.seq,
+                    kind: h.kind,
+                    frame,
+                });
+            }
+            return Next::Nothing;
+        }
         if h.kind == FrameKind::Snapshot as u16 {
             if h.base_seq == 0 {
                 // It replaces all that waits but the answers.
@@ -109,6 +136,9 @@ impl Outbox {
 
     /// Writes what waits, as far as there is room.
     pub fn flush(&mut self) -> Next {
+        if !self.observed {
+            return Next::Nothing;
+        }
         while let Some(w) = self.waiting.front() {
             match self.ring.write_part(&w.frame) {
                 WriteOutcome::Written => {
@@ -127,13 +157,6 @@ impl Outbox {
         Next::Nothing
     }
 
-    /// Nobody reads any more: nothing waits.
-    pub fn clear(&mut self) {
-        self.waiting.clear();
-        self.behind = 0;
-        self.open = false;
-    }
-
     fn forget(&mut self) {
         self.waiting
             .retain(|w| w.kind == FrameKind::InvokeResult as u16);
@@ -149,31 +172,71 @@ impl Outbox {
 
 /// Which frames' picture is on screen. One question at a time: "is
 /// everything up to seq N drawn?", asked of the page
-/// ([`super::wayland`] says how).
-#[derive(Debug, Default)]
+/// ([`super::wayland`] says how). A question with no answer within
+/// `within` (the page went somewhere else, or hangs) counts as a no, so the
+/// page is asked again and the tree goes on being committed once it draws.
+#[derive(Debug)]
 pub struct Drawn {
-    asked: Option<u64>,
+    /// The question out: its number, the seq it is about, when it went.
+    asked: Option<(u64, u64, Instant)>,
+    questions: u64,
     shown: u64,
     committed: u64,
+    within: Duration,
 }
 
 impl Drawn {
-    /// The seq to ask about now, if there is one; it counts as asked.
-    pub fn ask(&mut self, written: u64) -> bool {
-        if self.asked.is_some() || written <= self.shown {
-            return false;
+    pub fn new(within: Duration) -> Drawn {
+        Drawn {
+            asked: None,
+            questions: 0,
+            shown: 0,
+            committed: 0,
+            within,
         }
-        self.asked = Some(written);
-        true
     }
 
-    /// The answer: yes, or the page is gone and never says.
-    pub fn answer(&mut self, yes: bool) {
-        if let Some(seq) = self.asked.take()
-            && yes
-        {
+    /// The question to ask now, if there is one: its number for the answer.
+    pub fn ask(&mut self, written: u64, now: Instant) -> Option<u64> {
+        if self.asked.is_some() || written <= self.shown {
+            return None;
+        }
+        self.questions += 1;
+        self.asked = Some((self.questions, written, now));
+        Some(self.questions)
+    }
+
+    /// The answer to question `q`: yes, or the page is gone and never says.
+    /// An answer to a question given up on counts for nothing: what it says
+    /// is drawn may be older than the question out now.
+    pub fn answer(&mut self, q: u64, yes: bool) {
+        let Some((out, seq, _)) = self.asked else {
+            return;
+        };
+        if out != q {
+            return;
+        }
+        self.asked = None;
+        if yes {
             self.shown = self.shown.max(seq);
         }
+    }
+
+    /// Whether question `q` is still out after its time: then it is given
+    /// up on, as a no.
+    pub fn overdue(&mut self, q: u64, now: Instant) -> bool {
+        match self.asked {
+            Some((out, _, at)) if out == q && now.saturating_duration_since(at) >= self.within => {
+                self.asked = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// How long the page has for an answer.
+    pub fn within(&self) -> Duration {
+        self.within
     }
 
     /// The seq to commit now, once.
@@ -196,7 +259,9 @@ mod tests {
 
     fn outbox() -> (Outbox, RingConsumer) {
         let (p, ring, wake): (_, OwnedFd, OwnedFd) = RingProducer::create(MIN_RING_BYTES).unwrap();
-        (Outbox::new(p), RingConsumer::open(ring, wake).unwrap())
+        let mut o = Outbox::new(p);
+        assert_eq!(o.observe(true), Next::Nothing);
+        (o, RingConsumer::open(ring, wake).unwrap())
     }
 
     fn part(seq: u64, base: u64, more: bool, kb: usize) -> Vec<u8> {
@@ -289,6 +354,40 @@ mod tests {
     }
 
     #[test]
+    fn a_resubscribe_keeps_an_answer_that_waits() {
+        let (mut o, mut c) = outbox();
+        // A snapshot bigger than the ring, and an answer behind it.
+        for i in 1..=4 {
+            o.send(part(i, i - 1, i < 4, 40));
+        }
+        assert_eq!(o.send(result(5)), Next::Retry);
+        // The helper asks for a whole tree again: nobody reads, then somebody does.
+        o.observe(false);
+        let mut got = seqs(&mut c);
+        o.observe(true);
+        o.send(part(6, 0, false, 1));
+        o.flush();
+        got.extend(seqs(&mut c));
+        assert!(got.contains(&5), "the answer is lost: {got:?}");
+        assert!(!got.contains(&4), "nothing else of the old tree: {got:?}");
+    }
+
+    #[test]
+    fn an_answer_made_while_nobody_reads_goes_when_somebody_does() {
+        let (mut o, mut c) = outbox();
+        o.observe(false);
+        assert_eq!(o.send(diff(1, 1)), Next::Nothing);
+        assert_eq!(o.send(result(2)), Next::Nothing);
+        assert_eq!(
+            seqs(&mut c),
+            Vec::<u64>::new(),
+            "nothing goes while nobody reads"
+        );
+        assert_eq!(o.observe(true), Next::Nothing);
+        assert_eq!(seqs(&mut c), [2]);
+    }
+
+    #[test]
     fn too_much_behind_a_snapshot_brings_the_tree_as_it_is() {
         let (mut o, mut c) = outbox();
         for i in 1..=4 {
@@ -309,21 +408,40 @@ mod tests {
 
     #[test]
     fn a_seq_is_committed_once_and_only_when_drawn() {
-        let mut d = Drawn::default();
-        assert!(!d.ask(0));
-        assert!(d.ask(3));
-        assert!(!d.ask(5), "one question at a time");
+        let t = Instant::now();
+        let mut d = Drawn::new(Duration::from_secs(2));
+        assert_eq!(d.ask(0, t), None);
+        let q = d.ask(3, t).unwrap();
+        assert_eq!(d.ask(5, t), None, "one question at a time");
         assert_eq!(d.commit(), None);
-        d.answer(true);
+        d.answer(q, true);
         assert_eq!(d.commit(), Some(3));
         assert_eq!(d.commit(), None);
-        assert!(d.ask(5));
-        d.answer(false);
+        let q = d.ask(5, t).unwrap();
+        d.answer(q, false);
         assert_eq!(d.commit(), None);
-        assert!(d.ask(5), "asked again after a page that went");
-        assert!(!d.ask(5));
-        d.answer(true);
+        let q = d.ask(5, t).expect("asked again after a page that went");
+        assert_eq!(d.ask(5, t), None);
+        d.answer(q, true);
         assert_eq!(d.commit(), Some(5));
-        assert!(!d.ask(5));
+        assert_eq!(d.ask(5, t), None);
+    }
+
+    #[test]
+    fn a_question_without_an_answer_is_asked_again() {
+        let t = Instant::now();
+        let s = Duration::from_secs(2);
+        let mut d = Drawn::new(s);
+        let first = d.ask(3, t).unwrap();
+        assert!(!d.overdue(first, t + s / 2), "not yet");
+        assert_eq!(d.ask(4, t + s / 2), None);
+        assert!(d.overdue(first, t + s));
+        assert!(!d.overdue(first, t + s), "once");
+        let second = d.ask(4, t + s).expect("asked again");
+        // The first answer comes after all: it was about 3 and must not say 4 is drawn.
+        d.answer(first, true);
+        assert_eq!(d.commit(), None);
+        d.answer(second, true);
+        assert_eq!(d.commit(), Some(4));
     }
 }
