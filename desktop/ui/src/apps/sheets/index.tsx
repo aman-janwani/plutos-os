@@ -277,8 +277,22 @@ function Sheets({ app }: { app: AppApi }) {
     view.current = { ...view.current };
     void fetchBlocks(view.current);
     if (panel === "charts") void refreshCharts(0);
-    gridRef.current?.focus();
+    takeKeyboard();
     return true;
+  };
+
+  /** A book that has opened takes the keyboard. Within Office (a frame) only if the keyboard is
+   * in this tab: opening takes a while, and the person may be on the tab bar by now. Then the
+   * grid has it once they come here. */
+  const takeKeyboard = () => {
+    if (window.parent === window || document.hasFocus()) {
+      gridRef.current?.focus();
+      return;
+    }
+    const here = () => {
+      if (document.activeElement === document.body) gridRef.current?.focus();
+    };
+    window.addEventListener("focus", here, { once: true });
   };
 
   /** Shows the file's newer version, which a look at it has opened. */

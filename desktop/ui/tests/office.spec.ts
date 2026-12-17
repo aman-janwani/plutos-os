@@ -366,7 +366,7 @@ const KEYBOARD = `new Promise((r) => requestAnimationFrame(() => requestAnimatio
   r(a.getAttribute("role") === "tab" ? "tab " + a.getAttribute("aria-label") : a.tagName);
 }, 50))))`;
 
-test("the keyboard stays on a tab it was put on just as the tab opened", async ({ page }) => {
+test("the keyboard stays on a tab it was put on while the file opened", async ({ page }) => {
   await mount(page);
   await page.evaluate(async (e) => {
     window.__pikko!.onEvent(JSON.stringify(e));
@@ -374,7 +374,13 @@ test("the keyboard stays on a tab it was put on just as the tab opened", async (
     for (let i = 0; i < 100 && !found(); i++) await Promise.resolve();
     found()!.focus();
   }, { event: "office_open", data: { open: [{ token: BUDGET, name: "March orders.pikkosheet", kind: "sheet" }], new: null } });
+  // Neither the tab as it shows nor the sheet in it, once it has opened, takes it away.
+  // (It asks about a draft last.)
+  await started(page, "sheets_recover_find");
   expect(await page.evaluate(KEYBOARD)).toMatch(/^tab March orders/);
+  // The grid has it as soon as the person goes there.
+  await page.evaluate(() => document.querySelector("iframe")!.contentWindow!.focus());
+  await expect(sheetFrame(page).getByRole("grid")).toBeFocused();
 });
 
 test("arrow keys in quick succession leave the keyboard on the tabs", async ({ page }) => {
