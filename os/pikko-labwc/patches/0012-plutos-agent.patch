@@ -209,7 +209,7 @@ tree; build.sh copies it to protocols/.
  
 --- a/src/protocols/plutos-agent.c
 +++ b/src/protocols/plutos-agent.c
-@@ -0,0 +1,2401 @@
+@@ -0,0 +1,2403 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * plutos_agent_v1: scenes, ring hand-over, latched commits, `observed`, app
@@ -1633,6 +1633,8 @@ tree; build.sh copies it to protocols/.
 +		}
 +	}
 +	if (!scene->commit_due && scene->committed_set) {
++		/* The seq on screen, held back by a lock too: nothing is held now. */
++		scene->held = false;
 +		scene_send_committed(scene);
 +	}
 +}

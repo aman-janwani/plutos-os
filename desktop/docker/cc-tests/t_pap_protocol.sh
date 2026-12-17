@@ -798,6 +798,8 @@ cmd 4 "$TMP/lock2.out" unlock 'select(.unlocked)'
 exec 4>&-
 wait_n "$CONS" "$COMMITTED" "$((c + 1))" "no scene_committed on unlock"
 rig_assert_eq "$(tail_places 2)" '{"place":[30,40,300,80]} {"seq":12} ' "on unlock the place comes before its seq"
+sleep 1
+rig_assert_eq "$(count "$CONS" "$COMMITTED")" "$((c + 1))" "and the seq comes once"
 echo "ok: the_lock_holds_a_shell_scenes_place"
 
 # the_shells_mistakes_are_inert_scenes: none of them costs its connection,
