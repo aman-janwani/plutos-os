@@ -262,3 +262,182 @@ fn with_a_log_the_words_before_exit_are_kept() {
     let text = std::fs::read_to_string(&log).unwrap();
     assert!(text.contains("I couldn't start listening"), "{text:?}");
 }
+
+/// One connection that stays open: send lines, read lines back as they are.
+struct Conn {
+    write: UnixStream,
+    read: BufReader<UnixStream>,
+}
+
+impl Conn {
+    fn open(socket: &Path) -> Conn {
+        let write = UnixStream::connect(socket).unwrap();
+        write
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        let read = BufReader::new(write.try_clone().unwrap());
+        Conn { write, read }
+    }
+
+    fn send(&mut self, line: &Value) {
+        self.write
+            .write_all(format!("{line}\n").as_bytes())
+            .unwrap();
+    }
+
+    fn raw(&mut self) -> String {
+        let mut s = String::new();
+        self.read.read_line(&mut s).unwrap();
+        s
+    }
+
+    fn line(&mut self) -> Value {
+        let s = self.raw();
+        serde_json::from_str(&s).unwrap_or_else(|e| panic!("{e}: {s:?}"))
+    }
+}
+
+fn tidy(id: &str) -> Value {
+    json!({"type": "app", "op": "ask", "id": id, "job": "tidy", "folder": "downloads"})
+}
+
+fn running(socket: &Path) -> Value {
+    ask(socket, &json!({"type": "app", "op": "state"}))["data"]["running"].clone()
+}
+
+/// The pretend app jobs (debug builds): three steps of `ms` each.
+fn steps_of(ms: &str) -> [(&'static str, &Path); 1] {
+    [("PIKKO_TEST_APP_STEP_MS", Path::new(ms))]
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn cancel_reaches_a_run_on_another_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("agentd.sock");
+    let _d = start(&socket, &[], &steps_of("600000"));
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut run = Conn::open(&socket);
+    run.send(&tidy(&id));
+    let first = run.line();
+    assert_eq!(first["data"]["reply"], "step", "{first}");
+    let cancel = json!({"type": "app", "op": "cancel", "id": id});
+    assert_eq!(
+        ask(&socket, &cancel),
+        json!({"type": "app", "data": {"reply": "ok"}})
+    );
+    let last = run.line();
+    assert_eq!(last["data"]["reply"], "stopped", "{last}");
+    assert_eq!(last["data"]["id"], id.as_str(), "{last}");
+    assert_eq!(running(&socket), Value::Null);
+    // Now it has finished, a cancel is told there is nothing to stop.
+    let again = ask(&socket, &cancel);
+    assert_eq!(again["data"]["problem"], "not_here", "{again}");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn steps_arrive_before_the_answer_and_only_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("agentd.sock");
+    let _d = start(&socket, &[], &steps_of("100"));
+    let mut events = Conn::open(&socket);
+    events.send(&json!({"type": "subscribe"}));
+    assert_eq!(events.line()["type"], "status");
+
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut run = Conn::open(&socket);
+    run.send(&tidy(&id));
+    let mut nows = vec![];
+    let last = loop {
+        let line = run.line();
+        assert_eq!(line["type"], "app", "{line}");
+        if line["data"]["reply"] != "step" {
+            break line;
+        }
+        assert_eq!(line["data"]["id"], id.as_str(), "{line}");
+        nows.push(line["data"]["now"].as_u64().unwrap());
+    };
+    assert_eq!(last["data"]["reply"], "done", "{last}");
+    assert_eq!(nows, [0, 1, 2]);
+
+    // The other connection heard nothing of it.
+    events
+        .write
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    let mut heard = String::new();
+    while events.read.read_line(&mut heard).is_ok_and(|n| n > 0) {}
+    assert!(!heard.contains(&id), "{heard}");
+    assert!(!heard.contains("step"), "{heard}");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn the_run_goes_on_when_the_client_leaves() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("agentd.sock");
+    let _d = start(&socket, &[], &steps_of("400"));
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut run = Conn::open(&socket);
+    run.send(&tidy(&id));
+    assert_eq!(run.line()["data"]["reply"], "step");
+    drop(run);
+    let left = Instant::now();
+    assert_eq!(running(&socket), json!(id), "State names it");
+    while running(&socket) != Value::Null {
+        assert!(left.elapsed() < Duration::from_secs(10), "it never ended");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        left.elapsed() >= Duration::from_millis(600),
+        "it was cut short: {:?}",
+        left.elapsed()
+    );
+    // It finished, so the same id isn't run again.
+    let again = ask(&socket, &tidy(&id));
+    assert_eq!(again["data"]["reply"], "problem", "{again}");
+}
+
+/// When the app has gone, its runs stop after what they are doing, and
+/// agentd doesn't wait for the whole job.
+#[cfg(debug_assertions)]
+#[test]
+fn a_run_stops_when_the_app_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("agentd.sock");
+    let env = [
+        ("PIKKO_TEST_APP_STEP_MS", Path::new("600000")),
+        ("PIKKO_APP_GONE_MS", Path::new("60000")),
+    ];
+    let mut d = start(&socket, &["--with-app"], &env);
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut run = Conn::open(&socket);
+    run.send(&tidy(&id));
+    assert_eq!(run.line()["data"]["reply"], "step");
+    drop(d.0.stdin.take());
+    let last = run.line();
+    assert_eq!(last["data"]["reply"], "stopped", "{last}");
+    let status = exit_within(&mut d.0, Duration::from_secs(5)).expect("agentd stayed");
+    assert_eq!(status.code(), Some(0), "{status}");
+}
+
+/// What `pikko` reads from a streamed ask is exactly what it was.
+#[cfg(debug_assertions)]
+#[test]
+fn old_ask_streaming_is_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("agentd.sock");
+    let _d = start(&socket, &["--fake-cloud"], &[]);
+    let mut c = Conn::open(&socket);
+    c.send(&json!({"type": "ask", "text": "make 3 slides about my bakery", "stream": true}));
+    let lines = [c.raw(), c.raw(), c.raw()];
+    assert_eq!(
+        lines,
+        [
+            "{\"type\":\"working\",\"data\":{}}\n",
+            "{\"type\":\"working\",\"data\":{\"where\":\"cloud\"}}\n",
+            "{\"type\":\"done\",\"data\":{\"message\":\"(pretend cloud reply)\",\"where\":\"cloud\"}}\n",
+        ]
+    );
+}
