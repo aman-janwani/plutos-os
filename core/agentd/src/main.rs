@@ -1,5 +1,6 @@
 //! agentd: serves the assistant over a Unix socket, one JSON line per message.
 
+mod applog;
 mod fake;
 
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -58,6 +59,10 @@ struct Args {
     /// closes, finish what is under way and exit.
     #[arg(long)]
     with_app: bool,
+    /// Write what agentd says (its stdout and stderr) to FILE, which agentd
+    /// keeps to 1 MB. The Mac app gives it ~/Library/Logs/Plutos/agentd.log.
+    #[arg(long, value_name = "FILE")]
+    log: Option<PathBuf>,
     /// With --fake-system: cloud requests get a canned answer from a pretend
     /// cloud in this process (test builds only; nothing goes over the network).
     #[arg(long, requires = "fake_system", hide = !cfg!(debug_assertions))]
@@ -788,7 +793,8 @@ struct Ending {
     /// connections on this socket that nobody will ever answer: a client
     /// that connects then sees its request go unanswered until the process
     /// ends and the connection closes.
-    socket: Option<(SocketFile, std::os::unix::net::UnixListener)>,
+    /// The file is `None` when it couldn't be noted: then it is left there.
+    socket: Option<(Option<SocketFile>, std::os::unix::net::UnixListener)>,
 }
 
 /// The socket file this agentd made, known by its device and inode, so it
@@ -835,11 +841,26 @@ impl From<u8> for Ending {
 }
 
 fn main() -> std::process::ExitCode {
+    // Note the program file before the socket exists: anything that sees the
+    // socket may already be replacing the file (an upgrade, or the restart
+    // test), and a stamp taken after that would never see a change.
+    let exe_watch = ExeWatch::current();
+    let args = Args::parse();
+    let log = match &args.log {
+        Some(file) => match applog::redirect(file) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                eprintln!("I couldn't write to the log, so I'm writing here instead: {e}");
+                None
+            }
+        },
+        None => None,
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("the runtime starts");
-    let ending = runtime.block_on(run());
+    let ending = runtime.block_on(run(args, exe_watch));
     match ending.until {
         Some(until) => {
             let left = until.saturating_duration_since(Instant::now());
@@ -849,21 +870,26 @@ fn main() -> std::process::ExitCode {
         None => drop(runtime),
     }
     if let Some((file, listener)) = ending.socket {
-        // In this order: once nobody listens, another agentd may put its own
-        // socket at this path. Before that, one may already have (it found
-        // the file gone, or replaced it), so only this agentd's own file goes.
-        file.remove();
-        drop(listener);
+        release(file, listener);
+    }
+    if let Some(log) = log {
+        log.finish();
     }
     ending.code
 }
 
-async fn run() -> Ending {
-    // Note the program file before the socket exists: anything that sees the
-    // socket may already be replacing the file (an upgrade, or the restart
-    // test), and a stamp taken after that would never see a change.
-    let mut exe_watch = ExeWatch::current();
-    let args = Args::parse();
+/// Stops listening. In this order: once nobody listens, another agentd may
+/// put its own socket at this path. Before that, one may already have (it
+/// found the file gone, or replaced it), so only this agentd's own file goes,
+/// and nothing when it couldn't be noted.
+fn release(file: Option<SocketFile>, listener: std::os::unix::net::UnixListener) {
+    if let Some(file) = file {
+        file.remove();
+    }
+    drop(listener);
+}
+
+async fn run(args: Args, mut exe_watch: Option<ExeWatch>) -> Ending {
     if args.fake_cloud && !cfg!(debug_assertions) {
         eprintln!("--fake-cloud is only available in test builds.");
         return Ending::from(2);
@@ -995,10 +1021,7 @@ async fn run() -> Ending {
     Ending {
         code: exit,
         until,
-        socket: listener
-            .into_std()
-            .ok()
-            .and_then(|l| socket_file.map(|f| (f, l))),
+        socket: listener.into_std().ok().map(|l| (socket_file, l)),
     }
 }
 
@@ -1139,6 +1162,25 @@ mod tests {
         let theirs = SocketFile::of(&socket).unwrap();
         theirs.remove();
         assert!(!socket.exists(), "its own socket stays behind");
+    }
+
+    /// Task 5 review: when the socket file couldn't be noted, the listener
+    /// is still kept to the end and nothing at the path is removed.
+    #[test]
+    fn without_a_noted_file_the_socket_is_kept_and_not_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        release(None, listener);
+        assert!(
+            socket.exists(),
+            "a file this agentd can't vouch for was removed"
+        );
+
+        std::fs::remove_file(&socket).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        release(SocketFile::of(&socket), listener);
+        assert!(!socket.exists());
     }
 
     #[tokio::test]

@@ -210,3 +210,55 @@ fn a_practice_copy_saves_documents_in_the_practice_folder() {
         .count();
     assert_eq!(after, before, "nothing in the usual home");
 }
+
+fn wait_for_text(file: &Path, words: &str, within: Duration) -> String {
+    let end = Instant::now() + within;
+    loop {
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        if text.contains(words) {
+            return text;
+        }
+        assert!(
+            Instant::now() < end,
+            "{words:?} never reached the log: {text:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// `--log`: what agentd says goes to the file, which agentd keeps to 1 MB
+/// itself, an old big one too.
+#[test]
+fn with_a_log_what_agentd_says_goes_to_a_file_of_at_most_1_mb() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("agentd.sock");
+    let log = dir.path().join("logs/agentd.log");
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, "an old line\n".repeat(200_000)).unwrap();
+    // A damaged folder file makes agentd say so.
+    std::fs::write(dir.path().join("app.json"), "{not json").unwrap();
+    let log_arg = log.to_str().unwrap();
+    let _d = start(&socket, &["--with-app", "--log", log_arg], &[]);
+    ask(&socket, &json!({"type": "app", "op": "state"}));
+    let text = wait_for_text(
+        &log,
+        "I couldn't read which folders the app may use",
+        Duration::from_secs(5),
+    );
+    assert!(text.len() <= 1024 * 1024, "{}", text.len());
+    assert!(text.starts_with("an old line\n"), "{:?}", &text[..20]);
+}
+
+/// The last words before agentd ends reach the log.
+#[test]
+fn with_a_log_the_words_before_exit_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("agentd.sock");
+    std::fs::write(&socket, "not a socket").unwrap();
+    let log = dir.path().join("agentd.log");
+    let mut child = launch(&socket, &["--log", log.to_str().unwrap()], &[]);
+    let status = exit_within(&mut child, Duration::from_secs(10)).expect("agentd stayed");
+    assert_eq!(status.code(), Some(1), "{status}");
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains("I couldn't start listening"), "{text:?}");
+}
