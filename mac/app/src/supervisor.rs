@@ -12,14 +12,18 @@
 //!
 //! It never removes a socket file it thinks is stale: agentd's own start
 //! does that, and only when nobody answers there.
+//!
+//! agentd keeps its own log (`--log`), to 1 MB, so the log is looked after
+//! even while the app isn't there.
 
+use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use pikko_ipc::{Request, Response};
 use tokio::process::{Child, ChildStdin, Command};
@@ -45,6 +49,19 @@ pub const STOP_WAIT: Duration = Duration::from_secs(15);
 /// agentd's exit code when it ends to start its new version.
 pub const RESTART_EXIT_CODE: i32 = 75;
 
+/// Restarts allowed within [`RESTART_WINDOW`]; each one more counts as a
+/// failed start, so an agentd that always asks to restart ends in `WontStart`.
+pub const RESTARTS_PER_MINUTE: usize = 3;
+const RESTART_WINDOW: Duration = Duration::from_secs(60);
+
+/// Only an agentd that was Ready this long before it ended starts again
+/// with a clean count; one that ends sooner (on the app's first request,
+/// say) counts as a failed start.
+pub const READY_LONG_ENOUGH: Duration = Duration::from_secs(60);
+
+/// The only Homebrews "Stop it" runs, and only when there.
+pub const HOMEBREW_BREWS: [&str; 2] = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"];
+
 /// A start that hasn't answered a request by then has failed.
 const READY_WITHIN: Duration = Duration::from_secs(20);
 
@@ -57,17 +74,19 @@ const LOOK_AGAIN: Duration = Duration::from_secs(2);
 /// How long `brew services stop` may take.
 const BREW_WITHIN: Duration = Duration::from_secs(60);
 
-/// The log is kept to this size...
+/// The log is kept to this size (agentd does it, `--log`; the app only
+/// before it starts one and when it adds a line of its own)...
 pub const LOG_LIMIT: u64 = 1024 * 1024;
-/// ...by keeping the newest this many bytes when it grows past it...
+/// ...by keeping the newest this many bytes when it grows past it.
 const LOG_KEEP: u64 = 512 * 1024;
-/// ...looked at this often while agentd runs.
-const LOG_EVERY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Trouble {
     /// Homebrew's agentd has the socket. `brew` is the Homebrew that runs it.
     Homebrew { brew: PathBuf },
+    /// "Stop it" didn't work: `brew` isn't in a usual place, couldn't be
+    /// run, failed or took too long. Homebrew's agentd still has the socket.
+    HomebrewWontStop { brew: PathBuf },
     /// Some other program has the socket.
     AnotherCopy,
     /// agentd failed to start, and was tried again 3 times.
@@ -94,14 +113,12 @@ pub enum Who {
 }
 
 /// Decides who answers, from the program at the other end (`None`: it
-/// can't be told) and the app's own agentd.
+/// can't be told) and the app's own agentd. A program in Homebrew's Cellar is
+/// Homebrew's whatever else is true, so it is never ended as the app's own.
 pub fn who_answers(peer: Option<&Path>, own: &Path) -> Who {
     let Some(peer) = peer else {
         return Who::Another;
     };
-    if same_file(peer, own) {
-        return Who::OwnLeftover;
-    }
     let text = peer.to_string_lossy();
     if let Some(at) = text.find("/Cellar/pikko/") {
         let prefix = match &text[..at] {
@@ -112,31 +129,35 @@ pub fn who_answers(peer: Option<&Path>, own: &Path) -> Who {
             brew: Path::new(prefix).join("bin/brew"),
         };
     }
+    if same_file(peer, own) {
+        return Who::OwnLeftover;
+    }
     Who::Another
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
-    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    real(a) == real(b)
+/// Whether `program` is the file `own` (device and inode), links not
+/// followed: an `own` that is a link to another program is not that program.
+/// When `own` isn't there to look at, the paths are compared.
+fn same_file(program: &Path, own: &Path) -> bool {
+    let id = |p: &Path| {
+        std::fs::symlink_metadata(p)
+            .ok()
+            .map(|m| (m.dev(), m.ino()))
+    };
+    match (id(program), id(own)) {
+        (Some(a), Some(b)) => a == b,
+        (_, None) => program == own,
+        (None, Some(_)) => false,
+    }
 }
 
-/// Ends process `pid` if it runs `own`, and waits until it is gone: asked
-/// first, made to after [`STOP_WAIT`]. False when it isn't `own` (it is left
-/// alone) or couldn't be ended. Blocks.
-pub fn end_leftover(pid: i32, own: &Path) -> bool {
-    let is_own = |pid| program_of(pid).is_some_and(|p| same_file(&p, own));
-    if !is_own(pid) {
-        return false;
-    }
-    // SAFETY: kill only sends a signal.
-    unsafe { libc::kill(pid, libc::SIGTERM) };
-    if wait_gone(pid, STOP_WAIT) {
-        return true;
-    }
-    if is_own(pid) {
-        unsafe { libc::kill(pid, libc::SIGKILL) };
-    }
-    wait_gone(pid, Duration::from_secs(2))
+/// How a wait for a process ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Waited {
+    Gone,
+    StillThere,
+    /// The app is quitting.
+    Quit,
 }
 
 fn gone(pid: i32) -> bool {
@@ -145,15 +166,72 @@ fn gone(pid: i32) -> bool {
     r == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
-fn wait_gone(pid: i32, within: Duration) -> bool {
-    let end = Instant::now() + within;
-    while !gone(pid) {
-        if Instant::now() >= end {
-            return false;
+async fn wait_gone(
+    pid: i32,
+    within: Duration,
+    commands: &mut mpsc::UnboundedReceiver<Order>,
+) -> Waited {
+    let end = tokio::time::Instant::now() + within;
+    loop {
+        if gone(pid) {
+            return Waited::Gone;
         }
-        std::thread::sleep(Duration::from_millis(20));
+        if tokio::time::Instant::now() >= end {
+            return Waited::StillThere;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+            c = commands.recv() => if c.is_none() { return Waited::Quit },
+        }
     }
-    true
+}
+
+/// Ends process `pid` if it runs `own`, and waits until it is gone. One that
+/// is `finishing` (it no longer answers: its app went and it finishes what
+/// was under way) first gets [`STOP_WAIT`] to end by itself. Then it is
+/// asked, and made to [`STOP_WAIT`] later. `StillThere` when it isn't `own`
+/// (it is left alone) or couldn't be ended. Every wait ends when the app quits.
+async fn end_own(
+    pid: i32,
+    own: &Path,
+    finishing: bool,
+    commands: &mut mpsc::UnboundedReceiver<Order>,
+) -> Waited {
+    let is_own = |pid| program_of(pid).is_some_and(|p| same_file(&p, own));
+    if !is_own(pid) {
+        return Waited::StillThere;
+    }
+    if finishing {
+        match wait_gone(pid, STOP_WAIT, commands).await {
+            Waited::StillThere => {}
+            done => return done,
+        }
+        if !is_own(pid) {
+            return Waited::StillThere;
+        }
+    }
+    // SAFETY: kill only sends a signal.
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    match wait_gone(pid, STOP_WAIT, commands).await {
+        Waited::StillThere => {}
+        done => return done,
+    }
+    if is_own(pid) {
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    wait_gone(pid, Duration::from_secs(2), commands).await
+}
+
+/// Ends process `pid` if it runs `own` (see `end_own`): asked first, made to
+/// after [`STOP_WAIT`]. False when it isn't `own` (it is left alone) or
+/// couldn't be ended. Blocks.
+pub fn end_leftover(pid: i32, own: &Path) -> bool {
+    let (_keep, mut never) = mpsc::unbounded_channel();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("the runtime starts");
+    runtime.block_on(end_own(pid, own, false, &mut never)) == Waited::Gone
 }
 
 /// Keeps agentd's log to [`LOG_LIMIT`]: when it is larger, only the newest
@@ -187,6 +265,7 @@ fn open_log(path: &Path) -> std::io::Result<File> {
 
 /// A line of the app's own in agentd's log.
 fn note(log: &Path, words: &str) {
+    let _ = trim_log(log);
     if let Ok(mut f) = open_log(log) {
         let _ = writeln!(f, "Plutos: {words}");
     }
@@ -199,6 +278,24 @@ enum Order {
 
 type See = Box<dyn Fn(&StdUnixStream) -> Option<PathBuf> + Send>;
 
+/// What the supervisor takes from the system, which tests replace.
+#[doc(hidden)]
+pub struct Hooks {
+    /// Which program answers on a connection.
+    pub see: See,
+    /// The Homebrews "Stop it" may run.
+    pub brews: Vec<PathBuf>,
+}
+
+impl Default for Hooks {
+    fn default() -> Hooks {
+        Hooks {
+            see: Box::new(peer_program::<StdUnixStream>),
+            brews: HOMEBREW_BREWS.iter().map(PathBuf::from).collect(),
+        }
+    }
+}
+
 /// Runs the app's agentd on a thread of its own, with its own tokio runtime;
 /// the main thread stays free for macOS. Dropping it is [`Supervisor::shutdown`].
 pub struct Supervisor {
@@ -208,19 +305,15 @@ pub struct Supervisor {
 
 impl Supervisor {
     pub fn start(paths: Paths) -> (Supervisor, watch::Receiver<AgentHealth>) {
-        Self::start_seeing(paths, peer_program::<StdUnixStream>)
+        Self::start_with(paths, Hooks::default())
     }
 
-    /// `start`, with `see` telling which program answers on a connection
-    /// (tests use it to play other programs).
+    /// `start`, with what it takes from the system replaced (tests use it to
+    /// play other programs).
     #[doc(hidden)]
-    pub fn start_seeing(
-        paths: Paths,
-        see: impl Fn(&StdUnixStream) -> Option<PathBuf> + Send + 'static,
-    ) -> (Supervisor, watch::Receiver<AgentHealth>) {
+    pub fn start_with(paths: Paths, hooks: Hooks) -> (Supervisor, watch::Receiver<AgentHealth>) {
         let (health, rx) = watch::channel(AgentHealth::Starting);
         let (commands, received) = mpsc::unbounded_channel();
-        let see: See = Box::new(see);
         let thread = std::thread::Builder::new()
             .name("agentd".into())
             .spawn(move || {
@@ -228,7 +321,7 @@ impl Supervisor {
                     .enable_all()
                     .build()
                     .expect("the runtime starts");
-                runtime.block_on(supervise(paths, see, received, health));
+                runtime.block_on(supervise(paths, hooks, received, health));
             })
             .expect("the thread starts");
         (
@@ -246,7 +339,9 @@ impl Supervisor {
     }
 
     /// The person pressed "Stop it": `brew services stop pikko`, then start
-    /// ours once Homebrew's is gone. Only while `Trouble::Homebrew`.
+    /// ours once Homebrew's is gone. Only while `Trouble::Homebrew` (or
+    /// `HomebrewWontStop`, to try again), and only with a brew in
+    /// [`HOMEBREW_BREWS`].
     pub fn stop_homebrew(&self) {
         self.send(Order::StopHomebrew);
     }
@@ -341,14 +436,28 @@ async fn pause(d: Duration, commands: &mut mpsc::UnboundedReceiver<Order>) -> bo
 
 async fn supervise(
     paths: Paths,
-    see: See,
+    hooks: Hooks,
     mut commands: mpsc::UnboundedReceiver<Order>,
     health: watch::Sender<AgentHealth>,
 ) {
     let own = paths.agentd();
     let mut failures = 0usize;
+    let mut restarts: VecDeque<tokio::time::Instant> = VecDeque::new();
+    // Set when "Stop it" didn't work, until Homebrew's agentd is gone or the
+    // person tries again.
+    let mut brew_failed = false;
     loop {
-        match look(&paths.socket, &own, &see) {
+        let found = look(&paths.socket, &own, &hooks.see);
+        if !matches!(
+            found,
+            Found::Someone {
+                who: Who::Homebrew { .. },
+                ..
+            }
+        ) {
+            brew_failed = false;
+        }
+        match found {
             Found::Nobody => {}
             Found::Someone {
                 who: Who::OwnLeftover,
@@ -363,17 +472,16 @@ async fn supervise(
                 // is asked to end only after that. One that still answers is
                 // asked at once.
                 let finishing = !answers(&paths.socket, Some(pid)).await;
-                let own = own.clone();
-                let ended = tokio::task::spawn_blocking(move || {
-                    (finishing && wait_gone(pid, STOP_WAIT)) || end_leftover(pid, &own)
-                })
-                .await
-                .unwrap_or(false);
-                if !ended {
-                    set(&health, AgentHealth::Trouble(Trouble::AnotherCopy));
-                    if let Woken::Shutdown = wait_for_person(&mut commands, Some(LOOK_AGAIN)).await
-                    {
-                        return;
+                match end_own(pid, &own, finishing, &mut commands).await {
+                    Waited::Quit => return,
+                    Waited::Gone => {}
+                    Waited::StillThere => {
+                        set(&health, AgentHealth::Trouble(Trouble::AnotherCopy));
+                        if let Woken::Shutdown =
+                            wait_for_person(&mut commands, Some(LOOK_AGAIN)).await
+                        {
+                            return;
+                        }
                     }
                 }
                 continue;
@@ -382,18 +490,23 @@ async fn supervise(
                 who: Who::Homebrew { brew },
                 ..
             } => {
-                set(
-                    &health,
-                    AgentHealth::Trouble(Trouble::Homebrew { brew: brew.clone() }),
-                );
+                let trouble = if brew_failed {
+                    Trouble::HomebrewWontStop { brew: brew.clone() }
+                } else {
+                    Trouble::Homebrew { brew: brew.clone() }
+                };
+                set(&health, AgentHealth::Trouble(trouble));
                 match wait_for_person(&mut commands, Some(LOOK_AGAIN)).await {
                     Woken::Shutdown => return,
                     Woken::StopHomebrew => {
-                        if !stop_homebrew(&brew, &paths.log, &mut commands).await {
-                            return;
+                        match stop_homebrew(&brew, &hooks.brews, &paths.log, &mut commands).await {
+                            Brew::Quit => return,
+                            Brew::Stopped => brew_failed = false,
+                            Brew::Failed => brew_failed = true,
                         }
                     }
-                    Woken::TryAgain | Woken::Timeout => {}
+                    Woken::TryAgain => brew_failed = false,
+                    Woken::Timeout => {}
                 }
                 continue;
             }
@@ -407,48 +520,76 @@ async fn supervise(
         }
 
         set(&health, AgentHealth::Starting);
-        match run_child(&paths, &mut commands, &health).await {
+        let ready_for = match run_child(&paths, &mut commands, &health).await {
             Ended::Shutdown => return,
             Ended::Restart => {
-                // Not a failure; the short wait only keeps a broken agentd
-                // that always asks for this from starting in a tight loop.
-                if !pause(RETRY_WAITS[0], &mut commands).await {
-                    return;
+                let now = tokio::time::Instant::now();
+                while restarts.front().is_some_and(|t| now - *t > RESTART_WINDOW) {
+                    restarts.pop_front();
                 }
-            }
-            Ended::Failed { was_ready } => {
-                if was_ready {
-                    failures = 0;
-                }
-                failures += 1;
-                if failures > RETRY_WAITS.len() {
-                    set(&health, AgentHealth::Trouble(Trouble::WontStart));
-                    loop {
-                        match wait_for_person(&mut commands, None).await {
-                            Woken::Shutdown => return,
-                            Woken::TryAgain => break,
-                            _ => {}
-                        }
+                restarts.push_back(now);
+                if restarts.len() <= RESTARTS_PER_MINUTE {
+                    // Not a failure; the short wait only keeps one that
+                    // asks for this at once from starting in a tight loop.
+                    if !pause(RETRY_WAITS[0], &mut commands).await {
+                        return;
                     }
-                    failures = 0;
                     continue;
                 }
-                if !pause(RETRY_WAITS[failures - 1], &mut commands).await {
-                    return;
+                note(
+                    &paths.log,
+                    "agentd restarted too often; counting it as a failure",
+                );
+                None
+            }
+            Ended::Failed { ready_for } => ready_for,
+        };
+        if ready_for.is_some_and(|d| d >= READY_LONG_ENOUGH) {
+            failures = 0;
+        }
+        failures += 1;
+        if failures > RETRY_WAITS.len() {
+            set(&health, AgentHealth::Trouble(Trouble::WontStart));
+            loop {
+                match wait_for_person(&mut commands, None).await {
+                    Woken::Shutdown => return,
+                    Woken::TryAgain => break,
+                    _ => {}
                 }
             }
+            failures = 0;
+            restarts.clear();
+            continue;
+        }
+        if !pause(RETRY_WAITS[failures - 1], &mut commands).await {
+            return;
         }
     }
 }
 
+/// How "Stop it" went.
+enum Brew {
+    Stopped,
+    Failed,
+    Quit,
+}
+
 /// Runs `brew services stop pikko` and waits for it, at most
-/// [`BREW_WITHIN`]. False when the app quits meanwhile; brew is then left to
-/// finish on its own.
+/// [`BREW_WITHIN`]. Only a brew in `allowed` that is there is run. `Quit`
+/// when the app quits meanwhile; brew is then left to finish on its own.
 async fn stop_homebrew(
     brew: &Path,
+    allowed: &[PathBuf],
     log: &Path,
     commands: &mut mpsc::UnboundedReceiver<Order>,
-) -> bool {
+) -> Brew {
+    if !allowed.iter().any(|a| a == brew) || !brew.is_file() {
+        note(
+            log,
+            "Homebrew's agentd isn't run by a Homebrew in a usual place, so I didn't stop it",
+        );
+        return Brew::Failed;
+    }
     note(log, "stopping Homebrew's agentd: brew services stop pikko");
     let mut command = Command::new(brew);
     command
@@ -463,18 +604,30 @@ async fn stop_homebrew(
         Ok(c) => c,
         Err(e) => {
             note(log, &format!("I couldn't run brew: {e}"));
-            return true;
+            return Brew::Failed;
         }
     };
     let end = tokio::time::Instant::now() + BREW_WITHIN;
     loop {
         tokio::select! {
-            _ = child.wait() => return true,
+            status = child.wait() => {
+                return match status {
+                    Ok(s) if s.success() => Brew::Stopped,
+                    Ok(s) => {
+                        note(log, &format!("brew couldn't stop it ({s})"));
+                        Brew::Failed
+                    }
+                    Err(e) => {
+                        note(log, &format!("I lost track of brew: {e}"));
+                        Brew::Failed
+                    }
+                };
+            }
             _ = tokio::time::sleep_until(end) => {
                 note(log, "brew took too long");
-                return true;
+                return Brew::Failed;
             }
-            c = commands.recv() => if c.is_none() { return false },
+            c = commands.recv() => if c.is_none() { return Brew::Quit },
         }
     }
 }
@@ -485,20 +638,21 @@ enum Ended {
     /// agentd ended to start its new version.
     Restart,
     Failed {
-        was_ready: bool,
+        /// How long it had been Ready, if it was.
+        ready_for: Option<Duration>,
     },
 }
 
-fn ended(status: std::io::Result<ExitStatus>, was_ready: bool, log: &Path) -> Ended {
+fn ended(status: std::io::Result<ExitStatus>, ready_for: Option<Duration>, log: &Path) -> Ended {
     match status {
         Ok(s) if s.code() == Some(RESTART_EXIT_CODE) => Ended::Restart,
         Ok(s) => {
             note(log, &format!("agentd ended ({s})"));
-            Ended::Failed { was_ready }
+            Ended::Failed { ready_for }
         }
         Err(e) => {
             note(log, &format!("I lost track of agentd: {e}"));
-            Ended::Failed { was_ready }
+            Ended::Failed { ready_for }
         }
     }
 }
@@ -515,6 +669,8 @@ async fn run_child(
         .arg("--with-app")
         .arg("--socket")
         .arg(&paths.socket)
+        .arg("--log")
+        .arg(&paths.log)
         .stdin(Stdio::piped())
         .kill_on_drop(false);
     let (set_env, clear_env) = paths.agentd_env();
@@ -522,8 +678,9 @@ async fn run_child(
     for name in clear_env {
         command.env_remove(name);
     }
-    // agentd writes to the log itself, so its output never depends on the
-    // app being there to pass it on (it goes on for a while after the app).
+    // agentd keeps the log itself (`--log`), so its output never depends on
+    // the app being there to pass it on (it goes on for a while after the
+    // app). What comes before it has opened it goes to the same file.
     match open_log(&paths.log).and_then(|f| Ok((f.try_clone()?, f))) {
         Ok((o, e)) => command.stdout(o).stderr(e),
         Err(_) => command.stdout(Stdio::null()).stderr(Stdio::null()),
@@ -532,7 +689,7 @@ async fn run_child(
         Ok(c) => c,
         Err(e) => {
             note(&paths.log, &format!("I couldn't start agentd: {e}"));
-            return Ended::Failed { was_ready: false };
+            return Ended::Failed { ready_for: None };
         }
     };
     let pid = child.id().map(|p| p as i32);
@@ -542,7 +699,7 @@ async fn run_child(
     let deadline = tokio::time::Instant::now() + READY_WITHIN;
     loop {
         tokio::select! {
-            status = child.wait() => return ended(status, false, &paths.log),
+            status = child.wait() => return ended(status, None, &paths.log),
             c = commands.recv() => {
                 if c.is_none() {
                     stop(child, stdin, &paths.log).await;
@@ -559,23 +716,19 @@ async fn run_child(
             note(&paths.log, "agentd didn't answer in time");
             let _ = child.start_kill();
             let _ = child.wait().await;
-            return Ended::Failed { was_ready: false };
+            return Ended::Failed { ready_for: None };
         }
     }
     set(health, AgentHealth::Ready);
-    let _ = trim_log(&paths.log);
-    let mut tidy_log = tokio::time::interval(LOG_EVERY);
+    let ready_at = tokio::time::Instant::now();
     loop {
         tokio::select! {
-            status = child.wait() => return ended(status, true, &paths.log),
+            status = child.wait() => return ended(status, Some(ready_at.elapsed()), &paths.log),
             c = commands.recv() => {
                 if c.is_none() {
                     stop(child, stdin, &paths.log).await;
                     return Ended::Shutdown;
                 }
-            }
-            _ = tidy_log.tick() => {
-                let _ = trim_log(&paths.log);
             }
         }
     }

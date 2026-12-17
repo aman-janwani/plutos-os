@@ -29,21 +29,31 @@ pub enum ClientError {
     BadLine(String),
 }
 
+/// Words a person may read. The details (an OS error, the answer that came)
+/// stay in the value and its `source`, never in these words.
 impl std::fmt::Display for ClientError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ClientError::NotRunning(e) => write!(f, "the assistant isn't running: {e}"),
-            ClientError::Io(e) => write!(f, "talking to the assistant failed: {e}"),
-            ClientError::Closed => write!(f, "the assistant stopped before it answered"),
-            ClientError::TooOld => write!(f, "the assistant is older than this app"),
-            ClientError::Agent(m) => write!(f, "{m}"),
-            ClientError::Unexpected(r) => write!(f, "an answer I didn't expect: {r:?}"),
-            ClientError::BadLine(e) => write!(f, "an answer I couldn't read: {e}"),
-        }
+        f.write_str(match self {
+            ClientError::NotRunning(_) => "The assistant isn't running.",
+            ClientError::Io(_) => "The assistant couldn't be reached.",
+            ClientError::Closed => "The assistant stopped before it answered.",
+            ClientError::TooOld => "The assistant is older than this app.",
+            ClientError::Agent(_) => "The assistant couldn't do that.",
+            ClientError::Unexpected(_) | ClientError::BadLine(_) => {
+                "The assistant gave an answer this app doesn't understand."
+            }
+        })
     }
 }
 
-impl std::error::Error for ClientError {}
+impl std::error::Error for ClientError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ClientError::NotRunning(e) | ClientError::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
 /// Whether `reply` is the last one to a request. Steps and questions waiting
 /// for a yes come before it.

@@ -166,3 +166,25 @@ async fn nobody_listening_is_not_running() {
         .await;
     assert!(matches!(got, Err(ClientError::NotRunning(_))), "{got:?}");
 }
+
+#[test]
+fn what_people_may_read_is_plain_words() {
+    let errors = [
+        ClientError::NotRunning(std::io::Error::other("os error 2")),
+        ClientError::Io(std::io::Error::other("os error 32")),
+        ClientError::Closed,
+        ClientError::TooOld,
+        ClientError::Agent("I can't do that on this computer.".into()),
+        ClientError::Unexpected(Box::new(Response::Tiers(vec![]))),
+        ClientError::BadLine("expected value at line 1 column 1".into()),
+    ];
+    for e in errors {
+        let text = e.to_string();
+        let first = text.chars().next().unwrap();
+        assert!(first.is_uppercase(), "{text:?}");
+        assert!(text.ends_with('.'), "{text:?}");
+        for inside in ["{", "(", "os error", "Tiers", "column", "Response"] {
+            assert!(!text.contains(inside), "{text:?}");
+        }
+    }
+}
