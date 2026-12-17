@@ -332,7 +332,162 @@ for (const e of EDITORS) {
     await expect.poll(() => saves(page)).toBe(2);
     expect(await sent(page, `${e.ns}_save_chunk`)).toContain("Third");
   });
+
+  /** "First, saved" in its file and unchanged, with "Second" to open next. */
+  const saved = async (page: Page, extra: Record<string, unknown> = {}) => {
+    await page.route("**/__fixture/first.js", (r) => r.fulfill({ contentType: "text/javascript", body: e.body("First") }));
+    await page.route("**/__fixture/second.js", (r) => r.fulfill({ contentType: "text/javascript", body: e.body("Second") }));
+    await mount(page, e.kind, {
+      ...e.first,
+      [`${e.ns}_pick_open`]: { token: "tok-second" },
+      [`${e.ns}_open`]: { name: "Second", saved: true, body_url: "/__fixture/second.js" },
+      [`${e.ns}_save_as`]: { name: `First.${e.ending}` },
+      [`${e.ns}_save_end`]: { name: `First.${e.ending}`, saved: true },
+      [`${e.ns}_save_begin`]: { upload: 1 },
+      ...extra,
+    });
+    await e.shows(page, "First");
+    await e.editor(page).fill("First, saved");
+    await press(page, "Save");
+    await expect(tab(page, "First")).toBeVisible();
+  };
+  const press = (page: Page, name: string) => e.frame(page).getByRole("button", { name, exact: true }).click();
+  /** Types at the end of the editor, as a person does: whether it lets them or not. */
+  const typeOn = async (page: Page, text: string) => {
+    await e.editor(page).click({ force: true });
+    await page.keyboard.press("End");
+    await page.keyboard.type(text);
+  };
+
+  test(`${e.ns}: what is typed while the host opens a file never goes unsaid`, async ({ page }) => {
+    await saved(page);
+    await hold(page, `${e.ns}_open`);
+    await press(page, "Open");
+    await held(page);
+    // The file takes its time: nothing is typed into what is about to go, and the page says why.
+    await typeOn(page, "+more");
+    await expect(e.frame(page).getByText("Opening…")).toBeVisible();
+    await e.shows(page, "First, saved");
+    await letGo(page);
+    await e.shows(page, "Second");
+    await expect(e.frame(page).getByText("Opening…")).toHaveCount(0);
+    await typeOn(page, "+more");
+    await e.shows(page, "Second+more");
+  });
+
+  test(`${e.ns}: the file shown can be typed in again when the next one doesn't open`, async ({ page }) => {
+    await saved(page, { [`${e.ns}_open`]: { err: "That file isn't available any more." } });
+    await hold(page, `${e.ns}_open`);
+    await press(page, "Open");
+    await held(page);
+    await letGo(page);
+    await expect(e.frame(page).getByText("That file isn't available any more.")).toBeVisible();
+    await typeOn(page, "+more");
+    await e.shows(page, "First, saved+more");
+    await expect(tab(page, "First (not saved)")).toBeVisible();
+  });
+
+  test(`${e.ns}: what is typed while a file is being chosen is asked about`, async ({ page }) => {
+    await saved(page);
+    await e.editor(page).fill("First, changed");
+    await hold(page, `${e.ns}_pick_open`);
+    await press(page, "Open");
+    await press(page, "Don't save");
+    await held(page);
+    await typeOn(page, "+again");
+    await letGo(page);
+    // "Don't save" was said of less than this.
+    await press(page, "Cancel");
+    expect(await count(page, `${e.ns}_open`)).toBe(0);
+    await e.shows(page, "First, changed+again");
+    await expect(tab(page, "First (not saved)")).toBeVisible();
+  });
+
+  test(`${e.ns}: "Don't save" counts for one time only`, async ({ page }) => {
+    await saved(page, { [`${e.ns}_pick_open`]: { cancelled: true } });
+    await e.editor(page).fill("First, changed");
+    for (let i = 1; i <= 2; i++) {
+      await press(page, "Open");
+      await press(page, "Don't save");
+      await expect.poll(() => count(page, `${e.ns}_pick_open`)).toBe(i);
+    }
+  });
+
+  test(`${e.ns}: a file the host no longer knows is asked for at the next save`, async ({ page }) => {
+    await saved(page);
+    await page.evaluate((call) => (window.__mockApp!.replies[call] = { err: "Choose where to save first." }), `${e.ns}_save_end`);
+    await e.editor(page).fill("First, changed");
+    await press(page, "Save");
+    await expect(e.frame(page).getByText("Choose where to save first.")).toBeVisible();
+    expect(await count(page, `${e.ns}_save_as`)).toBe(1);
+    await page.evaluate((call) => (window.__mockApp!.replies[call] = { name: "Elsewhere", saved: true }), `${e.ns}_save_end`);
+    await press(page, "Save");
+    await expect(tab(page, "Elsewhere")).toBeVisible();
+    expect(await count(page, `${e.ns}_save_as`)).toBe(2);
+  });
+
+  test(`${e.ns}: a picture chosen for one file isn't put in the next`, async ({ page }) => {
+    await saved(page, { [`${e.ns}_add_image`]: { asset: "a".repeat(64), url: "/__fixture/none.png" } });
+    if (e.ns === "slides") {
+      await slides(page).getByLabel("Layout").selectOption("Picture");
+      await press(page, "Save");
+      await expect(tab(page, "First")).toBeVisible();
+    }
+    await hold(page, `${e.ns}_add_image`);
+    await press(page, e.ns === "docs" ? "Insert picture" : "Add a picture");
+    await held(page);
+    await press(page, "Open");
+    await e.shows(page, "Second");
+    await letGo(page);
+    await expect(e.frame(page).getByText(`Another ${e.ns === "docs" ? "document" : "deck"} is open here now, so the picture wasn't added.`)).toBeVisible();
+    await expect(tab(page, "Second")).toBeVisible();
+  });
 }
+
+test("Docs: text the person said not to save isn't kept while they choose the next file", async ({ page }) => {
+  await mount(page, "document", { ...EDITORS[0].first, docs_pick_open: { cancelled: true } });
+  await page.route("**/__fixture/first.js", (r) => r.fulfill({ contentType: "text/javascript", body: EDITORS[0].body("First") }));
+  await docs(page).locator(".ProseMirror").fill("Changed");
+  await hold(page, "docs_pick_open");
+  await docs(page).getByRole("button", { name: "Open", exact: true }).click();
+  await docs(page).getByRole("button", { name: "Don't save" }).click();
+  await held(page);
+  const kept = await count(page, "docs_draft_end");
+  await page.waitForTimeout(6000);
+  expect(await count(page, "docs_draft_end")).toBe(kept);
+  // They stay after all: it is kept again.
+  await letGo(page);
+  await expect.poll(() => count(page, "docs_draft_end"), { timeout: 8000 }).toBeGreaterThan(kept);
+});
+
+test("Docs: text a reload took is said to be gone", async ({ page }) => {
+  await page.route("**/__fixture/second.js", (r) => r.fulfill({ contentType: "text/javascript", body: EDITORS[0].body("Second") }));
+  await mount(page, "document", { docs_look: { state: "same" } });
+  await hold(page, "docs_look");
+  await page.evaluate(() => {
+    window.__mockApp!.replies.docs_look = { state: "reloaded", name: "Plan", saved: true, body_url: "/__fixture/second.js" };
+  });
+  await held(page);
+  await docs(page).locator(".ProseMirror").fill("Typed just then");
+  await page.evaluate(() => (window.__mockApp!.replies.docs_look = { state: "same" }));
+  await letGo(page);
+  await EDITORS[0].shows(page, "Second");
+  await expect(docs(page).getByText("What you typed just now wasn't kept.")).toBeVisible();
+});
+
+test("Docs: with no document open nothing is said of its file", async ({ page }) => {
+  await page.route("**/__fixture/second.js", (r) => r.fulfill({ status: 404, contentType: "text/plain", body: "" }));
+  await mount(page, "document", {
+    docs_look: { state: "gone" },
+    docs_pick_open: { token: "tok-second" },
+    docs_open: { name: "Second", saved: true, body_url: "/__fixture/second.js" },
+  });
+  await docs(page).getByRole("button", { name: "Open", exact: true }).click();
+  await expect(docs(page).getByText("No document is open")).toBeVisible();
+  const looks = await count(page, "docs_look");
+  await expect.poll(() => count(page, "docs_look"), { timeout: 6000 }).toBeGreaterThan(looks + 1);
+  await expect(docs(page).getByText("What you see stays here")).toHaveCount(0);
+});
 
 test("Sheets: what is typed while another workbook opens never lands in it", async ({ page }) => {
   await mountApp(page, "office", {

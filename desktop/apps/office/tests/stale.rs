@@ -329,3 +329,40 @@ fn own_text_that_cannot_be_read_is_kept() {
         .any(|b| String::from_utf8_lossy(&b).contains(&text));
     assert!(kept);
 }
+
+/// A picture chosen for one document isn't put in the next.
+#[test]
+fn a_picture_goes_only_into_the_document_it_was_chosen_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let (roots, export) = home(dir.path());
+    let m = docs(&roots, &export);
+    let deck = SlidesModule::new(m.clone(), export, Arc::new(NoHold));
+    let picture = roots.home.join("dot.png");
+    std::fs::write(&picture, DOT).unwrap();
+
+    let old = num(&m.new_doc(1).unwrap(), "doc");
+    let now = num(&m.new_doc(1).unwrap(), "doc");
+    assert_eq!(
+        m.add_image(1, old, &picture, &roots).unwrap_err(),
+        "Another document is open here now, so the picture wasn't added."
+    );
+    let r = m.add_image(1, now, &picture, &roots).unwrap();
+    assert!(r["asset"].is_string());
+
+    let old = num(&deck.new_deck(1).unwrap(), "doc");
+    let now = num(&deck.new_deck(1).unwrap(), "doc");
+    assert_eq!(
+        deck.add_image(1, old, &picture, &roots).unwrap_err(),
+        "Another deck is open here now, so the picture wasn't added."
+    );
+    let r = deck.add_image(1, now, &picture, &roots).unwrap();
+    assert!(r["asset"].is_string());
+}
+
+/// A PNG of one dot.
+const DOT: &[u8] = &[
+    0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, b'I', b'H', b'D', b'R', 0, 0, 0,
+    1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 0x0d, b'I', b'D', b'A', b'T',
+    0x78, 0x9c, 0x63, 0xf8, 0xff, 0xff, 0xff, 0x7f, 0, 0x09, 0xfb, 0x03, 0xfd, 0x05, 0x43, 0x45,
+    0xca, 0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
+];

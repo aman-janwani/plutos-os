@@ -71,6 +71,7 @@ pub(crate) const SAVE_FIRST: &str = "Save the document first.";
 pub(crate) const CHOOSE_FIRST: &str = "Choose where to save first.";
 /// Said to a call for a document this window no longer holds: nothing was written.
 const ANOTHER_DOC: &str = "Another document is open here now, so nothing was saved.";
+const NOT_ITS_PICTURE: &str = "Another document is open here now, so the picture wasn't added.";
 const TOO_BIG_TO_SAVE: &str = "This document is too big to save. The limit is 5 MB of text, so remove some of it or split it into two documents.";
 pub(crate) const NOT_UNDERSTOOD: &str =
     "That document couldn't be understood, so nothing was saved.";
@@ -462,6 +463,17 @@ impl DocsModule {
         doc: u32,
         f: impl FnOnce(&mut Session) -> Result<T, String>,
     ) -> Result<T, String> {
+        self.with_doc_or(win, doc, ANOTHER_DOC, f)
+    }
+
+    /// [`DocsModule::with_doc`], refusing with `words`.
+    fn with_doc_or<T>(
+        &self,
+        win: u32,
+        doc: u32,
+        words: &str,
+        f: impl FnOnce(&mut Session) -> Result<T, String>,
+    ) -> Result<T, String> {
         self.with(win, |s| {
             // Its session was dropped: the page still has the document, and Save
             // As can still keep it (there is no file to write over).
@@ -469,7 +481,7 @@ impl DocsModule {
                 s.id = doc;
             }
             if s.id != doc {
-                return Err(ANOTHER_DOC.to_owned());
+                return Err(words.to_owned());
             }
             f(s)
         })
@@ -697,9 +709,10 @@ impl DocsModule {
         }
     }
 
-    /// The person chose to keep their edits over the file's change.
-    pub fn keep_mine(&self, win: u32) -> Result<Value, String> {
-        self.with(win, |s| {
+    /// The person chose to keep their edits of the document `doc` names over
+    /// its file's change.
+    pub fn keep_mine(&self, win: u32, doc: u32) -> Result<Value, String> {
+        self.with_doc(win, doc, |s| {
             if let Some(w) = s.watching.as_mut() {
                 self.editors.keep_mine(win, w);
             }
@@ -980,9 +993,16 @@ impl DocsModule {
 
     // ------------------------------------------------------------ pictures
 
-    /// Keeps a PNG or JPEG the person chose. `path` came from a token the
-    /// host resolved. The picture is checked the way a save would check it.
-    pub fn add_image(&self, win: u32, path: &Path, roots: &Roots) -> Result<Value, String> {
+    /// Keeps a PNG or JPEG the person chose for the document `doc` names.
+    /// `path` came from a token the host resolved. The picture is checked the
+    /// way a save would check it.
+    pub fn add_image(
+        &self,
+        win: u32,
+        doc: u32,
+        path: &Path,
+        roots: &Roots,
+    ) -> Result<Value, String> {
         let path = existing_file(roots, path)?;
         let len = std::fs::metadata(&path)
             .map_err(|_| "That file isn't available any more.".to_owned())?
@@ -1012,7 +1032,7 @@ impl DocsModule {
         }
         probe.assets.insert(id.clone(), bytes.clone());
         validate(&probe).map_err(|e| e.to_string())?;
-        self.with(win, |s| {
+        self.with_doc_or(win, doc, NOT_ITS_PICTURE, |s| {
             if !s.assets.contains_key(&id) && s.picture_bytes() + bytes.len() > MAX_PICTURE_BYTES {
                 return Err("This document already holds as many pictures as it can.".to_owned());
             }

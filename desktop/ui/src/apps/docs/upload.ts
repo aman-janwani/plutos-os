@@ -56,6 +56,9 @@ export function splitChunks(text: string): string[] {
   return out;
 }
 
+/** The host's refusal to save a document or deck whose file it doesn't know (any more). */
+export const CHOOSE_FIRST = "Choose where to save first.";
+
 /**
  * Opens an upload of `text` for the document `doc` names, sends every chunk in order and then makes the
  * closing call (`docs_save_end` or `docs_draft_end`) with the upload's number.

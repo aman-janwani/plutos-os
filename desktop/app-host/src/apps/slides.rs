@@ -303,7 +303,7 @@ impl AppBackend for SlidesApp {
                     }
                 }
             }
-            AppCall::SlidesAddImage => {
+            AppCall::SlidesAddImage { doc } => {
                 let chooser = GtkChooser {
                     parent: ctx.window.parent(),
                 };
@@ -311,7 +311,7 @@ impl AppBackend for SlidesApp {
                     None => Ok(json!({ "cancelled": true })),
                     Some(token) => {
                         let path = resolve_path(ctx, &token)?;
-                        self.blocking(move |m| m.add_image(win, &path, &roots))
+                        self.blocking(move |m| m.add_image(win, doc, &path, &roots))
                             .await
                     }
                 }

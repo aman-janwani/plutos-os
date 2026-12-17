@@ -155,9 +155,28 @@ fn keeping_mine_lets_the_next_save_through() {
     let doc = id_of(&m.open(1, &f, &h.roots()).unwrap());
     outside_edit(&f, "two");
     assert_eq!(m.look(1, true, &h.roots()).unwrap()["state"], "ask");
-    m.keep_mine(1).unwrap();
+    m.keep_mine(1, doc).unwrap();
     save_text(&m, &h, doc, "mine").unwrap();
     assert_eq!(m.look(1, false, &h.roots()).unwrap()["state"], "same");
+}
+
+#[test]
+fn keeping_mine_is_said_of_the_document_it_was_asked_for() {
+    let h = Home::new("keep-other");
+    let (a, b) = (h.0.join("a.pikkodoc"), h.0.join("b.pikkodoc"));
+    plutos_file(&a, "one");
+    plutos_file(&b, "one");
+    let m = h.docs(true);
+    let old = id_of(&m.open(1, &a, &h.roots()).unwrap());
+    let now = id_of(&m.open(1, &b, &h.roots()).unwrap());
+    outside_edit(&b, "two");
+    assert_eq!(
+        m.keep_mine(1, old).unwrap_err(),
+        "Another document is open here now, so nothing was saved."
+    );
+    // The change to B is still to be answered.
+    assert_eq!(m.look(1, true, &h.roots()).unwrap()["state"], "ask");
+    save_text(&m, &h, now, "mine").unwrap_err();
 }
 
 #[test]

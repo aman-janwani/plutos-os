@@ -487,7 +487,9 @@ pub enum AppCall {
         unsaved: bool,
     },
     /// Docs: the person chose to keep their edits over the file's change.
-    DocsKeepMine,
+    DocsKeepMine {
+        doc: u32,
+    },
     /// Docs: the person chose the file as it now is over their unsaved edits (the reply is
     /// as `DocsOpen`).
     DocsTakeTheirs,
@@ -498,7 +500,9 @@ pub enum AppCall {
     },
     /// Docs: the native open dialog for a picture. The module sniffs PNG or
     /// JPEG, keeps it and answers `{ asset, url }`.
-    DocsAddImage,
+    DocsAddImage {
+        doc: u32,
+    },
     /// Docs: the native open dialog for a document to open (Pikko's own, or an
     /// Office file, which `DocsOpen` then answers with the hand-off). The reply
     /// is `{ token, name }` for `DocsOpen`, or `{ cancelled }`.
@@ -696,7 +700,9 @@ pub enum AppCall {
     SlidesPickOpen,
     /// Slides: the native open dialog for a picture (PNG or JPEG); the module
     /// keeps it and answers `{ asset, url }`.
-    SlidesAddImage,
+    SlidesAddImage {
+        doc: u32,
+    },
     /// Slides: the native open dialog for the document a deck is made from;
     /// the reply is `{ token, name }` for `SlidesFromDocument`.
     SlidesPickDocument,
@@ -2015,13 +2021,13 @@ impl AppCall {
             | AppCall::DocsDraftEnd { .. }
             | AppCall::DocsDraftClear { .. }
             | AppCall::DocsLook { .. }
-            | AppCall::DocsKeepMine
+            | AppCall::DocsKeepMine { .. }
             | AppCall::DocsTakeTheirs
             | AppCall::DocsRecoverFind
             | AppCall::DocsRecoverTake
             | AppCall::DocsRecoverDrop
             | AppCall::DocsSaveAs { .. }
-            | AppCall::DocsAddImage
+            | AppCall::DocsAddImage { .. }
             | AppCall::DocsPickOpen
             | AppCall::DocsPickSource
             | AppCall::DocsExport { .. }
@@ -2059,7 +2065,7 @@ impl AppCall {
             | AppCall::SlidesSaveEnd { .. }
             | AppCall::SlidesSaveAs { .. }
             | AppCall::SlidesPickOpen
-            | AppCall::SlidesAddImage
+            | AppCall::SlidesAddImage { .. }
             | AppCall::SlidesPickDocument
             | AppCall::SlidesExport { .. }
             | AppCall::SlidesEditInOnlyOffice { .. }

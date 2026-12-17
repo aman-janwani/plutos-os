@@ -63,6 +63,7 @@ const MAX_EXPORT_NAMES: u32 = 99;
 
 /// Said to a call for a deck this window no longer holds: nothing was written.
 const ANOTHER_DECK: &str = "Another deck is open here now, so nothing was saved.";
+const NOT_ITS_PICTURE: &str = "Another deck is open here now, so the picture wasn't added.";
 const TOO_BIG_TO_SAVE: &str = "This deck is too big to save. The limit is 5 MB of text, so remove some slides or split it into two decks.";
 const SAVE_FIRST: &str = "Save the deck first.";
 const CHOOSE_FIRST: &str = "Choose where to save first.";
@@ -259,6 +260,17 @@ impl SlidesModule {
         doc: u32,
         f: impl FnOnce(&mut Session) -> Result<T, String>,
     ) -> Result<T, String> {
+        self.with_doc_or(win, doc, ANOTHER_DECK, f)
+    }
+
+    /// [`SlidesModule::with_doc`], refusing with `words`.
+    fn with_doc_or<T>(
+        &self,
+        win: u32,
+        doc: u32,
+        words: &str,
+        f: impl FnOnce(&mut Session) -> Result<T, String>,
+    ) -> Result<T, String> {
         self.with(win, |s| {
             // Its session was dropped: the page still has the deck, and Save
             // As can still keep it (there is no file to write over).
@@ -266,7 +278,7 @@ impl SlidesModule {
                 s.id = doc;
             }
             if s.id != doc {
-                return Err(ANOTHER_DECK.to_owned());
+                return Err(words.to_owned());
             }
             f(s)
         })
@@ -488,9 +500,16 @@ impl SlidesModule {
 
     // ------------------------------------------------------------ pictures
 
-    /// Keeps a PNG or JPEG the person chose. `path` came from a token the
-    /// host resolved. The picture is checked the way a save would check it.
-    pub fn add_image(&self, win: u32, path: &Path, roots: &Roots) -> Result<Value, String> {
+    /// Keeps a PNG or JPEG the person chose for the deck `doc` names. `path`
+    /// came from a token the host resolved. The picture is checked the way a
+    /// save would check it.
+    pub fn add_image(
+        &self,
+        win: u32,
+        doc: u32,
+        path: &Path,
+        roots: &Roots,
+    ) -> Result<Value, String> {
         let path = existing_file(roots, path)?;
         let len = std::fs::metadata(&path)
             .map_err(|_| "That file isn't available any more.".to_owned())?
@@ -525,7 +544,7 @@ impl SlidesModule {
         };
         probe.assets.insert(id.clone(), bytes.clone());
         validate(&probe).map_err(|e| e.to_string())?;
-        self.with(win, |s| {
+        self.with_doc_or(win, doc, NOT_ITS_PICTURE, |s| {
             if !s.assets.contains_key(&id) && s.picture_bytes() + bytes.len() > MAX_PICTURE_BYTES {
                 return Err("This deck already holds as many pictures as it can.".to_owned());
             }

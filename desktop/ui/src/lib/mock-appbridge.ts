@@ -460,7 +460,8 @@ function answerDoc(body: AppCall): unknown {
   const args: object = "args" in body ? body.args : {};
   if (/^(docs|slides)_/.test(body.call) && "doc" in args && args.doc !== (docIds.get(tab) ?? 0)) {
     const kind = body.call.startsWith("docs") ? "document" : "deck";
-    throw new HostErr(`Another ${kind} is open here now, so nothing was saved.`);
+    const what = body.call.endsWith("_add_image") ? "the picture wasn't added" : "nothing was saved";
+    throw new HostErr(`Another ${kind} is open here now, so ${what}.`);
   }
   const r = answer(body);
   if (/^(docs|slides)_/.test(body.call) && r && typeof r === "object" && "body_url" in r) {

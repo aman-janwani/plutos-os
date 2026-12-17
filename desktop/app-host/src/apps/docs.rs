@@ -214,7 +214,7 @@ impl AppBackend for DocsApp {
             AppCall::DocsLook { unsaved } => {
                 self.blocking(move |m| m.look(win, unsaved, &roots)).await
             }
-            AppCall::DocsKeepMine => self.module.keep_mine(win),
+            AppCall::DocsKeepMine { doc } => self.module.keep_mine(win, doc),
             AppCall::DocsTakeTheirs => self.blocking(move |m| m.take_theirs(win, &roots)).await,
             AppCall::DocsDraftClear { doc } => self.module.draft_clear(win, doc),
             AppCall::DocsRecoverFind => self.blocking(move |m| Ok(m.recover_find(win))).await,
@@ -241,7 +241,7 @@ impl AppBackend for DocsApp {
                     }
                 }
             }
-            AppCall::DocsAddImage => {
+            AppCall::DocsAddImage { doc } => {
                 let chooser = GtkChooser {
                     parent: ctx.window.parent(),
                 };
@@ -249,7 +249,7 @@ impl AppBackend for DocsApp {
                     None => Ok(json!({ "cancelled": true })),
                     Some(token) => {
                         let path = resolve_path(ctx, &token)?;
-                        self.blocking(move |m| m.add_image(win, &path, &roots))
+                        self.blocking(move |m| m.add_image(win, doc, &path, &roots))
                             .await
                     }
                 }
