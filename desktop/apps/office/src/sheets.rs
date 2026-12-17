@@ -740,6 +740,13 @@ impl SheetsModule {
         })
     }
 
+    /// The file the workbook `book` names is in, when it has one and that is
+    /// still there.
+    pub fn file_of(&self, win: u32, book: u32, roots: &Roots) -> Option<PathBuf> {
+        let file = self.with_book(win, book, |s| Ok(s.target.clone())).ok()??;
+        existing_file(roots, &file).ok()
+    }
+
     // ------------------------------------------------------------- editing
 
     /// Sets one cell of the workbook `book` names. The reply is `{ cells: [...] }` (the cell first, then

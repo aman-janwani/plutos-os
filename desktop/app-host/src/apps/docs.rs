@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
 use crate::apps::notes::drafts_dir;
-use crate::backend::{AppBackend, AppCtx, TokenTarget};
+use crate::backend::{AppBackend, AppCtx, TokenTarget, id_in, name_file};
 
 const FAILED: &str = "Docs couldn't start.";
 const INTERRUPTED: &str = "The work was interrupted.";
@@ -218,7 +218,17 @@ impl AppBackend for DocsApp {
             AppCall::DocsTakeTheirs => self.blocking(move |m| m.take_theirs(win, &roots)).await,
             AppCall::DocsDraftClear { doc } => self.module.draft_clear(win, doc),
             AppCall::DocsRecoverFind => self.blocking(move |m| Ok(m.recover_find(win))).await,
-            AppCall::DocsRecoverTake => self.blocking(move |m| m.recover_take(win)).await,
+            AppCall::DocsRecoverTake => {
+                let (mut reply, file) = self
+                    .blocking(move |m| {
+                        let reply = m.recover_take(win)?;
+                        let file = id_in(&reply, "doc").and_then(|d| m.file_of(win, d, &roots));
+                        Ok((reply, file))
+                    })
+                    .await?;
+                name_file(ctx, &mut reply, file);
+                Ok(reply)
+            }
             AppCall::DocsRecoverDrop => self.blocking(|m| Ok(m.recover_drop())).await,
             AppCall::DocsSaveAs { doc } => {
                 self.module.still_open(win, doc)?;

@@ -887,8 +887,8 @@ function Sheets({ app }: { app: AppApi }) {
         if (now.open) {
           show(now);
           cur.current.dirty = now.dirty === true;
-          // The workbook this window was started for.
-          setFileToken(launch?.open?.[0] ?? null);
+          // Not always the file the window was started for.
+          setFileToken(now.token ?? null);
         } else {
           const token = launch?.open?.[0];
           if (token) await openToken(token);

@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
 use crate::apps::notes::drafts_dir;
-use crate::backend::{AppBackend, AppCtx};
+use crate::backend::{AppBackend, AppCtx, id_in, name_file};
 
 const FAILED: &str = "Sheets couldn't start.";
 const INTERRUPTED: &str = "The work was interrupted.";
@@ -102,7 +102,17 @@ impl AppBackend for SheetsApp {
                 self.blocking(move |m| m.new_from_template(win, &path, template.title()))
                     .await
             }
-            AppCall::SheetsCurrent => self.module.current(win),
+            AppCall::SheetsCurrent => {
+                let (mut reply, file) = self
+                    .blocking(move |m| {
+                        let reply = m.current(win)?;
+                        let file = id_in(&reply, "book").and_then(|b| m.file_of(win, b, &roots));
+                        Ok((reply, file))
+                    })
+                    .await?;
+                name_file(ctx, &mut reply, file);
+                Ok(reply)
+            }
             // The engine works in memory, but a big apply or a sheet of
             // thousands of formulas takes a moment, so these run on the
             // blocking pool and the window stays alive meanwhile.

@@ -55,6 +55,8 @@ function report(what: string, e: unknown): void {
 interface OpenReply {
   /** Names the document the host now holds; every call that writes one says which it is for. */
   doc?: number;
+  /** The file this window's own text is in, for a page that started again. */
+  token?: string;
   body_url?: string;
   name?: string;
   saved?: boolean;
@@ -247,6 +249,8 @@ function Docs({ app }: { app: AppApi }) {
       setDirty(false);
       setHasFile(r.saved === true);
       setName(cur.current.name);
+      // A page that started again: not always the file its window was started for.
+      if (r.token) setFileToken(r.token);
       setAutosaveOff(false);
       setDraftAt(null);
       setNotice(r.notice ? { text: r.notice, bad: false } : null);
@@ -720,9 +724,6 @@ function Docs({ app }: { app: AppApi }) {
               if (await load({ call: "docs_recover_take" })) {
                 markChanged();
                 resumed = true;
-                // This window's own text, of the file it was started for.
-                const launch = app.launch as { open?: string[] } | null;
-                setFileToken(launch?.open?.[0] ?? null);
               }
             }
           } catch (e) {

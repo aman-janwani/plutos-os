@@ -35,11 +35,11 @@ const marks = (): MockBook => ({
 /** Office's own page (its tab bar), as the host names its frames' source. */
 const OFFICE = -1;
 
-async function mount(page: Page, book: MockBook = marks()) {
+async function mount(page: Page, book: MockBook | null = marks(), extra: Record<string, unknown> = {}) {
   await page.route(`**${DECK_URL}`, (r) =>
     r.fulfill({ contentType: "text/javascript", body: `window.__pikkoSlidesBody = ${JSON.stringify(DECK)};` }),
   );
-  await mountApp(page, "office", { replies, book });
+  await mountApp(page, "office", { replies: { ...replies, ...extra }, ...(book ? { book } : {}) });
   await expect.poll(async () => (await appCalls(page)).some((c) => c.call === "office_dirty")).toBe(true);
 }
 
@@ -909,3 +909,42 @@ test("names_past_the_last_column_and_other_refusal_checks", () => {
   );
   expect(onFormat).toHaveProperty("error");
 });
+
+const STARTED_AGAIN = [
+  {
+    kind: "doc",
+    held: {
+      docs_recover_find: { found: false, own: true },
+      docs_recover_take: { name: "Plan", saved: true, resumed: true, body_url: "/__fixture/plan.js" },
+    },
+    says: "docs_recover_take",
+  },
+  {
+    kind: "sheet",
+    held: { sheets_current: { open: true, book: 1, name: "Plan", saved: true, dirty: false, sheets: [{ name: "Sheet1", rows: 1, cols: 1 }] } },
+    says: "sheets_current",
+  },
+] as const;
+
+for (const e of STARTED_AGAIN) {
+  for (const token of ["tok-held", undefined]) {
+    test(`${e.kind}: a page that starts again names ${token ? "the file it holds" : "no file when it holds none"}`, async ({ page }) => {
+      const body = { format_version: 1, title: "", page: "A4", blocks: [{ type: "paragraph", align: "Left", runs: [run("Kept")] }] };
+      await page.route("**/__fixture/plan.js", (r) =>
+        r.fulfill({ contentType: "text/javascript", body: `window.__pikkoDocsBody = ${JSON.stringify(body)};` }),
+      );
+      const held: Record<string, object> = e.held;
+      await mount(page, null, { ...held, [e.says]: { ...held[e.says], ...(token ? { token } : {}) } });
+      // Its window was started for another file than the one it had open last.
+      await emitApp(page, { event: "office_open", data: { open: [{ kind: e.kind, token: "tok-launched", name: "First" }] } });
+      await expect(page.getByRole("tab", { name: /Plan/ })).toBeVisible();
+      await waitKeys(page, 1, ["save"]);
+      await expect
+        .poll(async () => {
+          const last = (await framesOf(page, 1)).filter((f) => f.kind === "snapshot").at(-1);
+          return last?.kind === "snapshot" ? (last.documents ?? []) : null;
+        })
+        .toEqual(token ? [token] : []);
+    });
+  }
+}

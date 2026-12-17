@@ -84,6 +84,20 @@ impl pikko_apps_common::tokens::PathCtx for AppCtx {
     }
 }
 
+/// The document or workbook a module's reply names under `key`.
+pub fn id_in(reply: &serde_json::Value, key: &str) -> Option<u32> {
+    reply[key].as_u64()?.try_into().ok()
+}
+
+/// Puts a token for `file` in `reply`, for a page that starts again: what it
+/// holds isn't always in the file its window was launched with.
+pub fn name_file(ctx: &AppCtx, reply: &mut serde_json::Value, file: Option<PathBuf>) {
+    if let Some(path) = file {
+        let token = ctx.tokens.borrow_mut().issue(TokenTarget::Path(path));
+        reply["token"] = token.into();
+    }
+}
+
 #[cfg(test)]
 impl AppCtx {
     /// Window 1 of a person whose home folder is `home` (canonical).

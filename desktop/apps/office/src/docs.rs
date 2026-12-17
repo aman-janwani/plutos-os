@@ -492,6 +492,13 @@ impl DocsModule {
         self.with_doc(win, doc, |_| Ok(()))
     }
 
+    /// The file the document `doc` names is in, when it has one and that is
+    /// still there.
+    pub fn file_of(&self, win: u32, doc: u32, roots: &Roots) -> Option<PathBuf> {
+        let file = self.with_doc(win, doc, |s| Ok(s.target.clone())).ok()??;
+        existing_file(roots, &file).ok()
+    }
+
     /// A file for the dynamic resolver: `docs/body/<token>` or
     /// `docs/asset/<sha256>`.
     pub fn content(&self, key: &str) -> Option<(Vec<u8>, &'static str)> {
