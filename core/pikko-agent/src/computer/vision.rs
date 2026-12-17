@@ -135,19 +135,20 @@ pub fn text_loop_system_prompt() -> String {
 /// only, which shows the model the tree they name nodes in.
 pub fn pap_tool_schemas() -> Vec<Value> {
     let node = json!({"type":"string","description":"A node's ref from the tree, such as [save] or [#45]."});
+    let wait_for = json!({"type":"string","description":"Optional: a condition to wait for after acting, such as: node save enabled"});
     vec![
         tool(
             "computer.node.act",
             "Do a named action on a node: a standard verb (press, focus, set_value, select, expand, collapse, \
              scroll_into_view, scroll_by, context_menu) or one of the app's verbs the node lists.",
-            json!({"node":node,"action":{"type":"string"},"params":{"type":"object"}}),
+            json!({"node":node,"action":{"type":"string"},"params":{"type":"object"},"wait_for":wait_for.clone()}),
             &["node", "action"],
         ),
         tool(
             "computer.app.verb",
             "Do one of an app's own verbs, by its id (such as notes.new). Name its window when more than \
              one window has it.",
-            json!({"window":node,"verb":{"type":"string"},"params":{"type":"object"}}),
+            json!({"window":node,"verb":{"type":"string"},"params":{"type":"object"},"wait_for":wait_for}),
             &["verb"],
         ),
         tool(

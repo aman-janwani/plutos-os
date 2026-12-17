@@ -73,7 +73,8 @@ pub struct StepTiming {
     pub settle_reads: u32,
     #[serde(default)]
     pub settle_read_ms: f64,
-    /// How many times a settle read found the screen changed.
+    /// How many times a settle read found the screen changed: 0 since a
+    /// settle is a wait in the helper (Task 29).
     #[serde(default)]
     pub settle_changes: u32,
     /// The model's input tokens, when it said.

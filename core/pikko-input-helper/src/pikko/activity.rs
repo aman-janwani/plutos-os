@@ -9,6 +9,7 @@
 //! and consumes nothing), so the first Esc of an Esc-Esc reaches the focused
 //! app and the second reaches the bar, which holds the keyboard while paused.
 
+use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -36,10 +37,22 @@ struct Inner {
     latched: bool,
     /// When the last hardware event arrived (or was seeded from `get_last`).
     last_hw: Option<Instant>,
+    /// When the recent ones arrived, oldest first (at most [`KEEP_HEARD`]),
+    /// for a wait that asks about the span around a press (Task 29).
+    heard: VecDeque<Instant>,
+    /// Waits for the student's own press under way: their input is what
+    /// is waited for, so it doesn't latch.
+    expecting: usize,
     /// Whether the activity feed is connected. Until it is, nothing is known.
     watching: bool,
     queue: EventQueue,
 }
+
+/// How many hardware events the latch remembers the times of. The
+/// compositor folds events into at most one per 10 ms, so this covers about
+/// 5 s of steady input, more than a wait looks back (twice
+/// `WaitLimits::press_input_within`).
+const KEEP_HEARD: usize = 512;
 
 pub struct PauseLatch {
     inner: Mutex<Inner>,
@@ -73,6 +86,7 @@ impl PauseLatch {
             if i.last_hw.is_none_or(|l| l < t) {
                 i.last_hw = Some(t);
             }
+            i.hear(t);
         }
     }
 
@@ -83,6 +97,23 @@ impl PauseLatch {
             return None;
         }
         Some(i.last_hw.is_some_and(|l| l > t))
+    }
+
+    /// Was there hardware input from `from` to `to` (both included)? None
+    /// when the feed isn't connected. Times are when the helper heard it.
+    pub fn input_between(&self, from: Instant, to: Instant) -> Option<bool> {
+        let i = self.lock();
+        if !i.watching {
+            return None;
+        }
+        Some(i.heard.iter().any(|t| *t >= from && *t <= to))
+    }
+
+    /// A wait for the student's own press begins: until the guard drops,
+    /// their input is heard but doesn't latch (Task 29).
+    pub fn expect_input(&self) -> Expecting<'_> {
+        self.lock().expecting += 1;
+        Expecting(self)
     }
 
     pub fn latched(&self) -> bool {
@@ -138,6 +169,10 @@ impl PauseLatch {
     pub fn note(&self, now: Instant) -> bool {
         let mut i = self.lock();
         i.last_hw = Some(now);
+        i.hear(now);
+        if i.expecting > 0 {
+            return false; // the press a wait asked the student for
+        }
         if i.shown != Some(Shown::Session) || i.latched {
             return false; // a look only reads; hidden is nobody's session; already paused
         }
@@ -161,6 +196,27 @@ impl PauseLatch {
         if self.note(received) {
             self.tell_shell(received, shell).await;
         }
+    }
+}
+
+impl Inner {
+    /// Keeps `t` among the recent input times, in order.
+    fn hear(&mut self, t: Instant) {
+        let at = self.heard.partition_point(|h| *h <= t);
+        self.heard.insert(at, t);
+        while self.heard.len() > KEEP_HEARD {
+            self.heard.pop_front();
+        }
+    }
+}
+
+/// While held, the student's input is expected ([`PauseLatch::expect_input`]).
+pub struct Expecting<'a>(&'a PauseLatch);
+
+impl Drop for Expecting<'_> {
+    fn drop(&mut self) {
+        let mut i = self.0.lock();
+        i.expecting = i.expecting.saturating_sub(1);
     }
 }
 

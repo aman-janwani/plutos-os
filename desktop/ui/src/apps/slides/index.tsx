@@ -13,7 +13,7 @@ import type { OfficeTemplate } from "../../gen/apps/OfficeTemplate";
 import { type AppApi, startApp } from "../_shell";
 import { byteLength, CHOOSE_FIRST, MAX_BODY_BYTES, splitChunks } from "../docs/upload";
 import { OnlyOfficeButton } from "../office/OnlyOffice";
-import { documentsChanged, done, failed, Loads, refused, startPap, UndoTokens } from "../_shell/pap";
+import { documentsChanged, done, failed, Loads, refused, startPap, UndoTokens, useSettle } from "../_shell/pap";
 import { word } from "../office/words";
 import { Editor } from "./Editor";
 import { Present } from "./Present";
@@ -94,6 +94,8 @@ function Slides({ app }: { app: AppApi }) {
   const [hasFile, setHasFile] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
   const [busy, setBusy] = useState(false);
+  // Saving, exporting or a file operation: busy for the agent too.
+  useSettle(busy);
   /** Another deck is on its way here: the one still shown can't be changed. */
   const [opening, setOpening] = useState(false);
   const [showing, setShowing] = useState<Showing>(null);

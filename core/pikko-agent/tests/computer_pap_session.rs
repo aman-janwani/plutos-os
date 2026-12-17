@@ -588,7 +588,11 @@ async fn session_waits_on_settle_not_sleep() {
     .await;
     assert_eq!(r.helper.pap_waits().len(), 2);
     assert_eq!(r.helper.pap_waits()[1].0, "settled 150");
-    assert_eq!(r.helper.invokes()[0].wait_for, None, "never sent with the invoke");
+    assert_eq!(
+        r.helper.invokes()[0].wait_for,
+        None,
+        "never sent with the invoke"
+    );
     // The next step reads from where agentd's copy is: once.
     let reads = r.helper.pap_reads();
     assert_eq!(reads.len(), 2, "{reads:?}");
@@ -621,7 +625,11 @@ async fn model_wait_for_is_passed_through() {
         r.helper.pap_waits(),
         vec![("node apply enabled".to_string(), Duration::from_millis(900))]
     );
-    assert_eq!(r.helper.invokes()[0].wait_for, None, "never sent with the invoke");
+    assert_eq!(
+        r.helper.invokes()[0].wait_for,
+        None,
+        "never sent with the invoke"
+    );
     // Both named actions offer it, in the words the brief gives.
     for name in ["computer.node.act", "computer.app.verb"] {
         let schema = pikko_agent::computer::vision::pap_tool_schemas()
@@ -647,7 +655,9 @@ async fn model_wait_for_is_passed_through() {
     .await;
     let said = logs(&s);
     assert!(
-        said.last().unwrap().contains("I waited for \"node apply enabled\", but it didn't happen"),
+        said.last()
+            .unwrap()
+            .contains("I waited for \"node apply enabled\", but it didn't happen"),
         "{said:?}"
     );
     // One it can't wait for is said too, and the screen settles instead.

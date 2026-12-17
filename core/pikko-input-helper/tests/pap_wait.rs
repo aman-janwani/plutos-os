@@ -18,10 +18,10 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 
+use pap::bridge::{Glance, SettleGuess};
 use pap::desktop::{Desktop, View};
 use pap::serve::{serve, serve_wait};
 use pap::sources::{NativeSource, SharedSources, Taken};
-use pap::bridge::{Glance, SettleGuess};
 use pap::wait::{CANT_WAIT, NoWatch, WaitLimits, WaitWatch, prepare, wait};
 use pap_schema::{Body, Frame, StringTable, decode_frame, encode_frame, encode_parts, pb};
 use pap_tree::{Mirror, Node, NodeValue, RectI, Role, Shape, States, WaitOutcome, diff};
@@ -928,4 +928,3 @@ async fn bridge_settle_guess_uses_settle_ms() {
     g.look(None, t0 + ms(900));
     assert_eq!((g.changes(), g.busy()), (2, false));
 }
-

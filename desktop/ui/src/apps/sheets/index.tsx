@@ -15,7 +15,7 @@ import { appCall } from "../../lib/appbridge";
 import { registerUndoVerb, registerVerb, type VerbResult } from "../../lib/pap/verbs";
 import { type AppApi, startApp } from "../_shell";
 import { OnlyOfficeButton } from "../office/OnlyOffice";
-import { documentsChanged, done, failed, refused, startPap, UndoTokens } from "../_shell/pap";
+import { documentsChanged, done, failed, refused, startPap, UndoTokens, useSettle } from "../_shell/pap";
 import { word } from "../office/words";
 import { AskPanel, type AskResult } from "./Ask";
 import { Charts } from "./Charts";
@@ -118,6 +118,8 @@ function Sheets({ app }: { app: AppApi }) {
   const [autosaveOff, setAutosaveOff] = useState<string | null>(null);
   const [draftAt, setDraftAt] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Saving, exporting or a file operation: busy for the agent too.
+  useSettle(busy);
   const [started, setStarted] = useState(false);
   /** Another workbook is on its way here: the one still shown can't be changed. */
   const [opening, setOpening] = useState(false);

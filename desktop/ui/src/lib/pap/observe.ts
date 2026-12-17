@@ -11,6 +11,7 @@
 // a time, in order, each at most once.
 import { Invoker } from "./actions";
 import { TreeBuilder, type FullNode, type Tree } from "./nodes";
+import { Settle } from "./settle";
 import { deltaFrames, fitTree, longLimit, splitDiff, splitSnapshot, wire, type OutFrame } from "./parts";
 import { jsonStringBytes, textDelta } from "./text";
 import {
@@ -49,7 +50,10 @@ export interface Provider {
   observed(on: boolean): void;
   /** Sends a fresh snapshot (a resync), if observed. */
   snapshot(): void;
-  /** The app is busy (a load, a save) or idle again. */
+  /** The page is busy (a save, an export) or done with it: each true
+   * needs its false. Calls to the host in flight, a page still loading and
+   * an `aria-busy` root count as busy too (settle.ts); idle is sent after
+   * the last of them ends. */
   settle(busy: boolean): void;
   /** Runs an action the host sends: a standard verb on a node, or an app
    * verb (verbs.ts). A late invoke never runs (`refused`, "late"); the reply
@@ -79,7 +83,6 @@ class WebProvider implements Provider {
   private seq = 0;
   private on = false;
   private stopped = false;
-  private busy = false;
   private last: Tree | null = null;
   private due = false;
   private raf = 0;
@@ -95,12 +98,16 @@ class WebProvider implements Provider {
   private readonly maxBytes: number;
   private readonly maxNodes: number;
   private readonly viewportRows: number;
+  private readonly busy: Settle;
 
   constructor(private readonly opts: ProviderOptions) {
     this.root = opts.root ?? document.body;
     this.maxBytes = clamp(opts.maxPartBytes ?? MAX_PART_BYTES, 8 * 1024, MAX_PART_BYTES);
     this.maxNodes = clamp(opts.maxPartNodes ?? MAX_PART_NODES, 1, MAX_PART_NODES);
     this.viewportRows = Math.max(0, opts.viewportRows ?? VIEWPORT_ROWS);
+    this.busy = new Settle(this.root, (busy) => {
+      if (this.on) this.emit({ kind: "settle", busy });
+    });
     this.invoker = new Invoker({
       element: (id) => this.element(id),
       seq: () => this.seq,
@@ -126,8 +133,10 @@ class WebProvider implements Provider {
     if (on) {
       this.listen();
       this.snapshot();
-      if (this.busy) this.emit({ kind: "settle", busy: true });
+      // Busy, if it is, after the snapshot.
+      this.busy.watch(true);
     } else {
+      this.busy.watch(false);
       this.unlisten();
       this.cancel();
       this.last = null;
@@ -159,8 +168,7 @@ class WebProvider implements Provider {
 
   settle(busy: boolean) {
     if (this.stopped) return;
-    this.busy = busy;
-    if (this.on) this.emit({ kind: "settle", busy });
+    this.busy.say(busy);
   }
 
   stop() {

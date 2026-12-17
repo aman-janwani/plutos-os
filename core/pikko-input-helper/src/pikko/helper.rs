@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use pap_schema::StringTable;
 use pikko_agent::computer::pap::{
     MAX_INVOKE_TIMEOUT_MS, PapConfig, PapFiles, PapFilesQuery, PapInvoke, PapInvokeOutcome,
-    PapRead, PapUpdate,
+    PapRead, PapScope, PapUpdate,
 };
 use pikko_agent::computer::{
     BarState, Capture, ComputerAction, Element, HelperError, HelperEvent, InputHelper, Point, Rect,
@@ -538,6 +538,10 @@ impl InputHelper for PikkoHelper {
         // the student's own input.
         self.follow_rings().await;
         self.ensure_activity();
+        // A wait for the student's own press: their input is what it waits
+        // for, so it doesn't pause the session meanwhile (Task 29).
+        let theirs = pap_tree::parse(cond).is_ok_and(|c| c.waits_for_the_student());
+        let _expecting = theirs.then(|| self.latch.expect_input());
         crate::pap::serve::serve_wait(
             &self.desktop,
             &self.native,
@@ -620,8 +624,31 @@ impl crate::pap::wait::WaitWatch for PikkoHelper {
         }
         Ok(None)
     }
-    fn input_since(&self, t: Instant) -> Option<bool> {
-        self.latch.since(t)
+    fn input_between(&self, from: Instant, to: Instant) -> Option<bool> {
+        self.latch.input_between(from, to)
+    }
+    /// A look (`PapScope::Settle`: the focused window, the others by id
+    /// only; nothing kept, no id aged), through the same guard as any read.
+    async fn glance(&self) -> Option<crate::pap::bridge::Glance> {
+        let req = PapRead {
+            keep: false,
+            since: None,
+            scope: PapScope::Settle,
+            shape: pap_tree::Shape::default(),
+        };
+        self.read_pap(move |desktop, tree, view| {
+            let u = serve(desktop, tree, view, &req)?;
+            Ok(crate::pap::wait::glance(desktop, &u))
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+    fn settle_ms(&self) -> u32 {
+        self.pap_config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settle_ms
     }
 }
 

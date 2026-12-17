@@ -11,6 +11,7 @@
 // a token holds 128 random bits, made again for each document shown. Each
 // editor checks, before it takes a change back, that what the change did is
 // still there, so an undo never overwrites what the student did since.
+import { useEffect } from "preact/hooks";
 import { startAppProvider } from "../../lib/appbridge";
 import type { Provider } from "../../lib/pap/observe";
 import type { VerbResult } from "../../lib/pap/verbs";
@@ -23,6 +24,18 @@ let provider: Provider | null = null;
 export function startPap(documents?: () => string[]): Provider {
   provider ??= startAppProvider(documents ? { documents } : {});
   return provider;
+}
+
+/** The page's own busy state (a save, an export, a file operation under
+ * way) told to the agent as busy, then idle once it ends (Task 29). Calls to
+ * the host in flight count by themselves; this covers the work between them. */
+export function useSettle(busy: boolean): void {
+  useEffect(() => {
+    if (!busy) return;
+    const p = provider;
+    p?.settle(true);
+    return () => p?.settle(false);
+  }, [busy]);
 }
 
 /** The open documents changed: the host gets them with a fresh snapshot. */

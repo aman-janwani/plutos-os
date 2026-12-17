@@ -26,9 +26,10 @@
 //! `pap_schema::split_snapshot` marks a cut.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use pap_tree::{Action, Node, NodeValue, RectI, Role, States};
+use pikko_agent::computer::pap::SettleView;
 use pikko_agent::computer::{NeverShow, Rect};
 
 use super::ids::{IdAlloc, SourceKey};
@@ -40,6 +41,76 @@ use crate::pikko::windows::{CompWindow, to_listed};
 use crate::walk::{
     AppCtx, Budget, ListedWindow, Tree, UNANSWERED_NAME, close, hide_unread_windows, read_app,
 };
+
+/// One look at what the bridge reads (Task 29): what the model would read
+/// of it (the windows, the focus and the focused window, as agentd's
+/// settle compared them) and whether a node there has `busy`.
+#[derive(Debug, Clone)]
+pub struct Glance {
+    pub view: SettleView,
+    pub busy: bool,
+}
+
+/// The settle guess for apps the bridge reads (Task 29). They send no
+/// frames and no settle signal, so the helper looks at them every
+/// `settle_ms` (`PapConfig`, F28) while a wait needs the screen settled. A
+/// node with `busy` is busy, and a look that differs from the one before
+/// is a change, which a wait counts as a frame: so `settled <ms>`, for any
+/// `ms` of at least `settle_ms`, holds only after two equal looks
+/// `settle_ms` apart with nothing busy.
+#[derive(Debug, Clone)]
+pub struct SettleGuess {
+    every: Duration,
+    /// The last look (None inside: nothing the bridge reads was there).
+    last: Option<Option<Glance>>,
+    changes: u64,
+    next: Option<Instant>,
+}
+
+impl SettleGuess {
+    pub fn new(settle_ms: u32) -> SettleGuess {
+        SettleGuess {
+            every: Duration::from_millis(u64::from(settle_ms.max(1))),
+            last: None,
+            changes: 0,
+            next: None,
+        }
+    }
+
+    /// Whether it is time to look (at once, for the first look).
+    pub fn due(&self, now: Instant) -> bool {
+        self.next.is_none_or(|n| now >= n)
+    }
+
+    /// When the next look is due; None before the first.
+    pub fn next_at(&self) -> Option<Instant> {
+        self.next
+    }
+
+    /// What a look at `now` saw.
+    pub fn look(&mut self, g: Option<Glance>, now: Instant) {
+        let changed = match (&self.last, &g) {
+            (None, _) | (Some(None), None) => false,
+            (Some(Some(a)), Some(b)) => a.busy != b.busy || b.view.differs(&a.view),
+            (Some(_), _) => true,
+        };
+        if changed {
+            self.changes += 1;
+        }
+        self.last = Some(g);
+        self.next = Some(now + self.every);
+    }
+
+    /// How many looks differed from the one before.
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    /// Whether the last look saw a busy node.
+    pub fn busy(&self) -> bool {
+        matches!(&self.last, Some(Some(g)) if g.busy)
+    }
+}
 
 /// The standard verbs' fixed indices (`pap-v1.proto`, `Activated.action`).
 pub const VERB_PRESS: u32 = 1;

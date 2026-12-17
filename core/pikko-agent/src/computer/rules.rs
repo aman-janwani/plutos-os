@@ -789,11 +789,13 @@ pub fn plan_pap(
             node,
             action,
             params,
+            ..
         } => (Some(node.as_str()), action.as_str(), params, true),
         ComputerAction::Verb {
             window,
             verb,
             params,
+            ..
         } => (window.as_deref(), verb.as_str(), params, false),
         _ => return Err(reject(CANT_DO_THAT)),
     };

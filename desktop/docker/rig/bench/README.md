@@ -143,10 +143,11 @@ The bench log has one line per step (`computer::bench::StepTiming`):
 - **settle_ms:** the PAP loop's wait for the screen to settle. The screenshot
   loop has none.
 - **settle_reads, settle_read_ms, settle_changes:** inside `settle_ms`, the
-  settle's reads of the screen: how many, how long they took, and how many
-  found the screen changed. A settle reads with a look (`PapScope::Settle`:
-  the focused window, and the other windows by id only), so the next step's
-  `read_ms` is a real read of the whole desktop.
+  settle's calls to the helper: since Task 29 a settle is one `pap_wait` (two
+  when the model's own condition can't be waited for), timed here. The helper
+  watches the apps' frames itself, so agentd sees no changes and
+  `settle_changes` is 0. The next step's `read_ms` is a real read of the whole
+  desktop.
 - **screen_bytes:** what the step sent about the screen. On the screenshot
   path, that is the PNG and the element list. On the PAP path, it is the
   outline or diff text, plus any picture.

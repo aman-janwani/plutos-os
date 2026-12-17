@@ -239,6 +239,8 @@ struct State {
     events_on_activity_check: Option<Vec<HelperEvent>>,
     focused: Option<Element>,
     active: bool,
+    /// The person's input came at this time: active since any earlier one.
+    active_from: Option<Instant>,
     events: VecDeque<Vec<HelperEvent>>,
     fail: Option<HelperError>,
     perform_fail: Option<HelperError>,
@@ -273,7 +275,12 @@ struct State {
     files_asked: Vec<PapFilesQuery>,
     /// `pap_wait`: each condition and timeout asked, and what to answer.
     waits: Vec<(String, Duration)>,
-    wait_answers: VecDeque<Result<pap_tree::WaitOutcome, HelperError>>,
+    wait_answers: VecDeque<(
+        Result<pap_tree::WaitOutcome, HelperError>,
+        Option<InvokeEffect>,
+    )>,
+    /// The bar last shown when each wait was asked.
+    wait_bars: Vec<Option<BarState>>,
 }
 
 /// Scripted helper: nothing real is touched.
@@ -338,6 +345,11 @@ impl FakeHelper {
     }
     pub fn set_user_active(&self, active: bool) {
         self.st().active = active;
+    }
+    /// The person used the mouse or keyboard at `t`: `user_active_since`
+    /// says yes for any earlier time.
+    pub fn set_user_active_from(&self, t: Instant) {
+        self.st().active_from = Some(t);
     }
     /// Queues the events returned by one `events` call.
     pub fn push_events(&self, events: Vec<HelperEvent>) {
@@ -409,7 +421,22 @@ impl FakeHelper {
     /// Queues what one `pap_wait` answers. With none queued it answers
     /// true at once.
     pub fn push_wait(&self, answer: Result<pap_tree::WaitOutcome, HelperError>) {
-        self.st().wait_answers.push_back(answer);
+        self.st().wait_answers.push_back((answer, None));
+    }
+    /// Like [`Self::push_wait`], and `effect` runs during the wait: what
+    /// happened on screen (the person's press) before it answered.
+    pub fn push_wait_doing(
+        &self,
+        answer: Result<pap_tree::WaitOutcome, HelperError>,
+        effect: impl FnOnce() + Send + 'static,
+    ) {
+        self.st()
+            .wait_answers
+            .push_back((answer, Some(Box::new(effect))));
+    }
+    /// The bar shown while each `pap_wait` was asked, in order.
+    pub fn bar_during_waits(&self) -> Vec<Option<BarState>> {
+        self.st().wait_bars.clone()
     }
     /// Every `pap_wait` asked: its condition and timeout, in order.
     pub fn pap_waits(&self) -> Vec<(String, Duration)> {
@@ -517,13 +544,13 @@ impl InputHelper for FakeHelper {
         self.st().perform_seqs.push(pap_seq);
         Ok(())
     }
-    async fn user_active_since(&self, _t: Instant) -> Result<bool, HelperError> {
+    async fn user_active_since(&self, t: Instant) -> Result<bool, HelperError> {
         self.check()?;
         let mut s = self.st();
         if let Some(events) = s.events_on_activity_check.take() {
             s.events.push_back(events);
         }
-        Ok(s.active)
+        Ok(s.active || s.active_from.is_some_and(|a| a > t))
     }
     async fn bar(&self, state: BarState) -> Result<(), HelperError> {
         self.check()?;
@@ -647,10 +674,18 @@ impl InputHelper for FakeHelper {
         timeout: Duration,
     ) -> Result<pap_tree::WaitOutcome, HelperError> {
         self.check()?;
-        let mut s = self.st();
-        s.waits.push((cond.to_string(), timeout));
-        s.wait_answers
-            .pop_front()
-            .unwrap_or(Ok(pap_tree::WaitOutcome::True { after_ms: 0 }))
+        let (answer, effect) = {
+            let mut s = self.st();
+            s.waits.push((cond.to_string(), timeout));
+            let bar = s.bars.last().cloned();
+            s.wait_bars.push(bar);
+            s.wait_answers
+                .pop_front()
+                .unwrap_or((Ok(pap_tree::WaitOutcome::True { after_ms: 0 }), None))
+        };
+        if let Some(effect) = effect {
+            effect();
+        }
+        answer
     }
 }
