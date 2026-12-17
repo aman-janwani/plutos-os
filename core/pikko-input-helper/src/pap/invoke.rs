@@ -164,7 +164,7 @@ enum Plan {
     Bridge {
         risk: Risk,
         press: Option<Press>,
-        job: Option<BridgeJob>,
+        job: Option<Box<BridgeJob>>,
     },
     /// Nothing to do: the answer.
     Answer(PapInvokeOutcome),
@@ -333,7 +333,7 @@ fn plan_now(desktop: &Desktop, sources: &Sources, inv: &PapInvoke) -> Plan {
             Ok(b) => Plan::Bridge {
                 risk: b.risk,
                 press: b.press.then_some(Press { id, name: b.name }),
-                job: b.job,
+                job: b.job.map(Box::new),
             },
             Err(o) => Plan::Answer(*o),
         },
@@ -520,7 +520,7 @@ pub async fn invoke(
             let risk = risk.max(inv.risk);
             let mut tried = false;
             if let (Some(job), Some(bus)) = (job, env.bridge()) {
-                if let Some(done) = bridge_act::run(bus, job, risk).await? {
+                if let Some(done) = bridge_act::run(bus, *job, risk).await? {
                     return Ok(done);
                 }
                 tried = true;
