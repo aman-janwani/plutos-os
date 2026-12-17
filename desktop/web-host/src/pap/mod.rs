@@ -51,10 +51,13 @@ use pikko_app_bridge::{
 
 mod encode;
 pub mod interim;
+mod outbox;
+pub mod wayland;
 
 pub use encode::{Layout, MERGED_ROOT};
 use encode::{Secrecy, action_pb, cut_diff, diff_parts, drop_secrets, held_cost, node_pb, status};
 pub use interim::{InterimCarrier, InterimSurface};
+pub use wayland::WaylandCarrier;
 
 /// Where a surface's frames go and its invokes come from. There is one
 /// carrier per surface, so frames carry no surface tag.
@@ -258,7 +261,7 @@ enum Queued {
 /// What a fresh snapshot of the surface's tree changes.
 enum Change {
     /// The source's tree is this one now.
-    Put(u16, Scratch),
+    Put(u16, Box<Scratch>),
     /// The source's tree goes.
     Drop(u16),
     /// Nothing: every tree goes again as it is.
@@ -734,7 +737,7 @@ impl Inner {
         let Some(scratch) = src.scratch.take() else {
             return Err("no snapshot in progress".into());
         };
-        self.rebuild(Change::Put(source, scratch))
+        self.rebuild(Change::Put(source, Box::new(scratch)))
     }
 
     fn scratch_delta(

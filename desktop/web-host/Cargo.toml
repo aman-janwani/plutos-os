@@ -20,6 +20,11 @@ pikko-app-bridge = { path = "../app-bridge" }
 pap-schema = { path = "../../core/pap-schema" }
 pap-tree = { path = "../../core/pap-tree" }
 prost = "~0.14"
+# The ring's way to the helper: plutos_agent_v1 over GDK's own connection.
+pikko-wl-protocols = { path = "../../core/pikko-wl-protocols" }
+gdk4-wayland = { version = "0.11", features = ["wayland_crate"] }
+wayland-client = "0.31"
+glib-unix = "0.22"
 # The interim carrier's check of who serves its socket.
 libc = "0.2"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
