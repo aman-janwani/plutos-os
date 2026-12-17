@@ -287,7 +287,7 @@ Copied from the design (and the web apps design where named). Every task's requi
   - Copy: the bar "This site needs features Plutos Browser doesn't have yet. Open in Firefox?" with "Open in Firefox"; the menu item "Open in Firefox"; when Firefox is missing: "Firefox isn't installed."
 
 - [ ] **Step 1: Failing tests:** `only_the_address_goes` (no cookies, form data, referrer or extra arguments), `private_goes_private`, `non_web_addresses_never_hand_off`, `known_drm_site_shows_bar` (parent-domain match), `unknown_site_shows_no_bar`; cc `menu_runs_firefox_with_the_address`, `firefox_missing_says_so`, `refusal_screen_button_opens_firefox`.
-- [ ] **Step 2: Run:** `BOX 'DESK pikko-browser-core handoff && CC browser_firefox'`. Expected: FAIL.
+- [ ] **Step 2: Run:** `BOX 'DESK pikko-browser-core --test handoff && CC browser_firefox'`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the same. Expected: PASS.
 - [ ] **Step 5: Commit:** "Plutos Browser: open the page in Firefox".
