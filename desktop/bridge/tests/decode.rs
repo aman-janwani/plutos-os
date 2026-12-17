@@ -1787,6 +1787,11 @@ fn every_call_decodes_and_names_its_namespace() {
             Namespace::Agent,
         ),
         (
+            serde_json::json!({"call":"agent_approve_always","args":{"id":id}}),
+            Call::AgentApproveAlways { id },
+            Namespace::Agent,
+        ),
+        (
             serde_json::json!({"call":"agent_decline","args":{"id":id}}),
             Call::AgentDecline { id },
             Namespace::Agent,
@@ -3087,6 +3092,8 @@ fn a_queued_chat_card_has_its_own_event() {
         not_run: vec![],
         approve_label: "Move them".into(),
         place: Some(pikko_ipc::Where::Device),
+        always_label: None,
+        decline_label: None,
     };
     let v = serde_json::to_value(Event::AgentCardQueued(card.clone())).unwrap();
     assert_eq!(v["event"], "agent_card_queued");

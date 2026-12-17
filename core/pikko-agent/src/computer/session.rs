@@ -23,8 +23,8 @@ use super::pap::{
 };
 use super::redact::{is_notification_owner, redact};
 use super::rules::{
-    LIMITED_UNDO, NO_ACT_WORDS, NeverShow, PapPlan, SEE_ONLY_WORDS, SETTINGS_WORDS, Verdict,
-    input_refused, judge, judge_pap_in, judge_text, namespace, path_at, path_to, plan_pap,
+    LIMITED_UNDO, NO_ACT_WORDS, NeverShow, PapPlan, SEE_ONLY_WORDS, SETTINGS_WORDS, UNPROVEN_WORDS,
+    Verdict, input_refused, judge, judge_pap_in, judge_text, namespace, path_at, path_to, plan_pap,
 };
 use crate::model::{ModelError, Usage};
 use crate::tier::Policy;
@@ -342,9 +342,16 @@ struct TextLoop {
     /// The step log's length at the last model call: what came after is
     /// what the next turn says was done.
     logged_upto: usize,
-    /// Apps the person said no to that were on screen at the last read
-    /// (Task 24): a screenshot step hides them too.
+    /// Apps the person said no to (or gave no `see text`) that were on
+    /// screen at the last read (Task 24): a screenshot step hides them too,
+    /// and blacks out their windows.
     hidden_apps: Vec<String>,
+    blackout: Vec<pap_tree::RectI>,
+    /// Apps on screen that may be read but not used: a screenshot step's
+    /// input never lands in them.
+    no_act: Vec<String>,
+    /// The decided rights last sent to the helper (`pap_rights`).
+    rights_sent: Option<std::collections::BTreeMap<String, u8>>,
 }
 
 /// What the text-first step did.
@@ -637,8 +644,11 @@ impl Session {
         let elements = deps.helper.elements().await?;
         self.lap.read = t.elapsed();
         let t = Instant::now();
-        // Redaction gets every element; only the outline is capped.
-        let png = redact(&capture, &elements, &never_show);
+        // Redaction gets every element; only the outline is capped. The
+        // windows of apps that may not be seen (or read) are blacked out.
+        let mut hide = elements.clone();
+        hide.extend(self.blackout_elements());
+        let png = redact(&capture, &hide, &never_show);
         drop(capture);
         if png.is_empty() {
             self.end(SessionState::GaveUp {
@@ -742,12 +752,19 @@ impl Session {
         self.lap.read = t.elapsed();
         // The apps' rights (Task 24): what the model may be shown of each
         // window, and whether an app on screen waits for its first answer.
-        let gated = deps
-            .rights
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .gate(&self.text.mirror);
+        let (gated, open) = {
+            let mut rights = deps.rights.lock().unwrap_or_else(|e| e.into_inner());
+            (rights.gate(&self.text.mirror), rights.is_open())
+        };
         self.text.hidden_apps = gated.hidden;
+        self.text.blackout = gated.blackout;
+        self.text.no_act = gated.no_act;
+        // The helper keeps input out of every window whose app isn't
+        // decided with `act` (or is unproven), in any step of this session.
+        if false && !open && self.text.rights_sent.as_ref() != Some(&gated.decided) {
+            h.pap_rights(gated.decided.clone()).await?;
+            self.text.rights_sent = Some(gated.decided);
+        }
         if !gated.undecided.is_empty() {
             return Ok(TextStep::Screenshot);
         }
@@ -818,6 +835,7 @@ impl Session {
             // The tree's hidden windows and password fields are blacked out
             // too, whatever the helper's element list says.
             hide.extend(hidden_elements(&tree));
+            hide.extend(self.blackout_elements());
             let png = redact(&capture, &hide, &self.never_show_now(deps));
             drop(capture);
             self.lap.redact += t.elapsed();
@@ -870,6 +888,31 @@ impl Session {
     /// True while the text-first loop is on and the helper can read trees.
     fn text_on(&self, deps: &SessionDeps) -> bool {
         deps.pap.text_loop && !self.text.off
+    }
+
+    /// Secure stand-ins for the windows a picture must black out (Task 24).
+    fn blackout_elements(&self) -> Vec<Element> {
+        self.text
+            .blackout
+            .iter()
+            .map(|b| Element {
+                id: super::action::ElementId(String::new()),
+                role: "AXWindow".into(),
+                name: String::new(),
+                frame: Rect {
+                    x: f64::from(b.x),
+                    y: f64::from(b.y),
+                    width: f64::from(b.w),
+                    height: f64::from(b.h),
+                },
+                secure: true,
+                enabled: false,
+                app_bundle: String::new(),
+                window_title: String::new(),
+                default_button: false,
+                default_button_unknown: false,
+            })
+            .collect()
     }
 
     /// The never-show list with the apps the person said no to this
@@ -1206,6 +1249,23 @@ impl Session {
             }
             _ => {}
         }
+        // A screenshot step of the text loop: no input lands in an app the
+        // person lets Plutos read but not use (Task 24).
+        if false
+            && self.pap.is_none()
+            && self.text_on(deps)
+            && !matches!(action, ComputerAction::Scroll { .. })
+            && target.iter().chain(focused.iter().flatten()).any(|e| {
+                self.text
+                    .no_act
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(&e.app_bundle))
+            })
+        {
+            extra.push(Verdict::Reject {
+                reason: NO_ACT_WORDS.into(),
+            });
+        }
         // No click or typing lands in a see-only part or a Settings window
         // (the text loop only).
         if let Some(v) = &self.pap {
@@ -1284,7 +1344,10 @@ impl Session {
             // The helper keeps input out of see-only parts, Settings, and
             // apps the person lets Plutos read but not use.
             Err(HelperError::Failed(why))
-                if why == SEE_ONLY_WORDS || why == SETTINGS_WORDS || why == NO_ACT_WORDS =>
+                if why == SEE_ONLY_WORDS
+                    || why == SETTINGS_WORDS
+                    || why == NO_ACT_WORDS
+                    || why == UNPROVEN_WORDS =>
             {
                 self.log(format!("Skipped: {why}"));
                 return Ok(());

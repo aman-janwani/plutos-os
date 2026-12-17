@@ -18,7 +18,7 @@ use uuid::Uuid;
 use super::consent::{PendingStore, QUESTION_TTL, ScreenAccess};
 pub use super::helper::HELPER_STOPPED;
 use super::helper::{BarState, Capture, HelperError, HelperEvent, InputHelper, Permission};
-use super::pap::rights::{THIS_TIME, app_name, question_details, question_summary};
+use super::pap::rights::{ALWAYS, NO, THIS_TIME, app_name, question_details, question_summary};
 use super::pap::undo::{AppUndo, ScreenChanges, ScreenToken};
 use super::pap::{
     APP_REFUSED, CANT_READ_TREES, CHANGED, PapConfig, PapFiles, PapFilesQuery, PapInvoke,
@@ -55,6 +55,11 @@ pub const BUSY_WORDS: &str = "I'm already using your computer for another job.";
 /// What `do` is told while the screen is shared, unless the person allowed it.
 pub const SHARED_WORDS: &str = "Your screen is being shared with someone else, so I stopped.";
 const NOTHING_RUNNING: &str = "I'm not using your computer right now.";
+/// An Always while the saved list of apps can't be read.
+pub const NOT_KEPT: &str =
+    "Your saved list of apps can't be read, so I couldn't keep this for next time.";
+/// An answer that came after its job ended.
+pub const JOB_ENDED: &str = "That job has ended, so nothing changed.";
 /// What `approve_always` says to a question that has no Always.
 pub const NO_ALWAYS: &str =
     "Only a question about letting Plutos see and use an app can be answered with Always.";
@@ -640,6 +645,9 @@ impl ComputerService {
         if stopped {
             session.stop();
         }
+        // From here an answer to its first-use questions changes nothing:
+        // the shell is about to end the session's grants.
+        rights.lock().unwrap_or_else(|e| e.into_inner()).close();
         if tee.gone() {
             // The helper died: there is no one to hide the bar (the shell's
             // watchdog does it) and no new helper is started just for that.
@@ -841,18 +849,34 @@ impl ComputerService {
         rights: &Arc<Mutex<PapRights>>,
         until: GrantUntil,
     ) -> Response {
-        rights
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .grant(app_id, FIRST_USE_YES);
+        let until = {
+            let mut r = rights.lock().unwrap_or_else(|e| e.into_inner());
+            // The job ended while the answer was on its way: nothing to give.
+            if r.is_closed() {
+                return Response::Done {
+                    message: JOB_ENDED.into(),
+                    place: None,
+                    change_id: None,
+                    result: None,
+                };
+            }
+            r.grant(app_id, FIRST_USE_YES);
+            // A saved list that can't be read is never written over: this
+            // job only, and said so.
+            match until {
+                GrantUntil::Always if r.is_damaged() && false => None,
+                u => Some(u),
+            }
+        };
         self.events.publish(Response::PapGrant {
             app_id: app_id.to_string(),
             rights: FIRST_USE_YES.bits(),
-            until,
+            until: until.unwrap_or(GrantUntil::Session),
         });
         let message = match until {
-            GrantUntil::Session => format!("Okay, I'll read and use {name} for this job."),
-            GrantUntil::Always => format!("Okay, I'll read and use {name} from now on."),
+            Some(GrantUntil::Session) => format!("Okay, I'll read and use {name} for this job."),
+            Some(GrantUntil::Always) => format!("Okay, I'll read and use {name} from now on."),
+            None => format!("Okay, I'll read and use {name} for this job. {NOT_KEPT}"),
         };
         Response::Done {
             message,
@@ -884,6 +908,14 @@ impl ComputerService {
                 },
                 self.clock.now(),
             );
+            // Before the question itself: the dock then offers the three
+            // answers ("This time", "Always", "No").
+            #[cfg(any())]
+            self.events.publish(Response::PapAsk {
+                id: question.id,
+                always_label: ALWAYS.into(),
+                decline_label: NO.into(),
+            });
             self.publish_question(&question);
         }
     }
@@ -911,10 +943,16 @@ impl ComputerService {
             ..
         } = &what
         {
-            rights
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .grant(app_id, FIRST_USE_NO);
+            let mut r = rights.lock().unwrap_or_else(|e| e.into_inner());
+            if r.is_closed() {
+                return Some(Response::Done {
+                    message: JOB_ENDED.into(),
+                    place: None,
+                    change_id: None,
+                    result: None,
+                });
+            }
+            r.grant(app_id, FIRST_USE_NO);
             return Some(Response::Done {
                 message: format!("Okay, I won't read or use {name}."),
                 place: None,
@@ -1620,6 +1658,13 @@ impl InputHelper for Tee {
     async fn pap_config(&self, c: PapConfig) -> Result<(), HelperError> {
         let _call = self.call();
         self.note(self.inner.pap_config(c).await)
+    }
+    async fn pap_rights(
+        &self,
+        rights: std::collections::BTreeMap<String, u8>,
+    ) -> Result<(), HelperError> {
+        let _call = self.call();
+        self.note(self.inner.pap_rights(rights).await)
     }
     async fn pap_invoke(&self, inv: PapInvoke) -> Result<PapInvokeOutcome, HelperError> {
         let _call = self.call();

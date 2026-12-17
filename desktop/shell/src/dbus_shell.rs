@@ -297,7 +297,8 @@ fn settings_programs() -> Vec<std::path::PathBuf> {
 }
 
 /// True when the bus name `sender` is a process of one of
-/// [`settings_programs`] (its `/proc/<pid>/exe`, resolved, against theirs).
+/// [`settings_programs`] (its `/proc/<pid>/exe`, resolved, against theirs)
+/// running as the Settings app (its unit, `settings_scope`).
 async fn settings_app(conn: &gio::DBusConnection, sender: &str) -> bool {
     let reply = conn
         .call_future(
@@ -317,8 +318,15 @@ async fn settings_app(conn: &gio::DBusConnection, sender: &str) -> bool {
     let Ok(exe) = std::fs::canonicalize(format!("/proc/{pid}/exe")) else {
         return false;
     };
-    settings_programs()
+    let program = settings_programs()
         .iter()
         .filter_map(|p| std::fs::canonicalize(p).ok())
-        .any(|p| p == exe)
+        .any(|p| p == exe);
+    // pikko-app hosts every built-in app: only the one in Settings' own
+    // unit may. The rig starts its apps in no unit, so its test builds skip
+    // this part.
+    let unit = cfg!(feature = "test-hooks")
+        || std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
+            .is_ok_and(|c| pikko_shell_core::pap_rights::settings_scope(&c));
+    program && unit
 }

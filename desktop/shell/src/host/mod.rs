@@ -3231,6 +3231,18 @@ impl Host {
         Ok(self.dock_agent.borrow_mut().settle_answer(id, r))
     }
 
+    /// "Always" on a card that offers it (an app's first-use question), as
+    /// for [`dock_approve`](Self::dock_approve). agentd refuses it while the
+    /// screen is locked, and a phone can't send it.
+    async fn dock_approve_always(self: Rc<Self>, id: uuid::Uuid) -> Result<AgentCard, String> {
+        self.dock_agent
+            .borrow_mut()
+            .approve_always(id)
+            .map_err(str::to_owned)?;
+        let r = self.agent_request(Request::ApproveAlways { id }).await;
+        Ok(self.dock_agent.borrow_mut().settle_answer(id, r))
+    }
+
     /// One decline (Not now, Esc), as for [`dock_approve`](Self::dock_approve).
     /// Its answer isn't shown: the card is already gone.
     async fn dock_decline(self: Rc<Self>, id: uuid::Uuid) -> Result<(), String> {
@@ -4810,6 +4822,8 @@ fn agent_card_refusal(surface: Surface, call: &Call) -> Option<&'static str> {
         Call::AgentApprove { .. } | Call::AgentDecline { .. } => {
             (!matches!(surface, Surface::Dock | Surface::Home)).then_some(NOT_ON_DOCK)
         }
+        // A kept yes (an app's first-use question): the dock's card only.
+        Call::AgentApproveAlways { .. } => (surface != Surface::Dock).then_some(NOT_ON_DOCK),
         Call::AgentUndo { .. } => (!matches!(
             surface,
             Surface::Dock | Surface::Home | Surface::CommandBar | Surface::Overview
@@ -4948,6 +4962,7 @@ async fn handle(
         }
         Call::AgentAsk { .. }
         | Call::AgentApprove { .. }
+        | Call::AgentApproveAlways { .. }
         | Call::AgentDecline { .. }
         | Call::AgentStartAssistant
         | Call::AgentSetDeviceOnly { .. }
@@ -4986,6 +5001,7 @@ async fn handle(
         // Approval cards are the dock's: only the dock answers them; Undo
         // and Start it come only from where a card shows those buttons.
         ref c @ (Call::AgentApprove { .. }
+        | Call::AgentApproveAlways { .. }
         | Call::AgentDecline { .. }
         | Call::AgentUndo { .. }
         | Call::AgentStartAssistant)
@@ -4998,6 +5014,11 @@ async fn handle(
         Call::AgentApprove { id } => {
             let host = host.ok_or(NOT_OPEN)?;
             let card = host.dock_approve(id).await?;
+            serde_json::to_value(card).map_err(|e| e.to_string())
+        }
+        Call::AgentApproveAlways { id } => {
+            let host = host.ok_or(NOT_OPEN)?;
+            let card = host.dock_approve_always(id).await?;
             serde_json::to_value(card).map_err(|e| e.to_string())
         }
         Call::AgentDecline { id } => {

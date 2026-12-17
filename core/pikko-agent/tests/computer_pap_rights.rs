@@ -16,7 +16,9 @@ use pikko_agent::computer::consent::{FileAccess, ScreenAccess};
 use pikko_agent::computer::pap::rights::{Decision, PapRights, app_name, desktop_name};
 use pikko_agent::computer::pap::{PapSettings, Turn};
 use pikko_agent::computer::rules::{NO_ACT_WORDS, PIKKO_OWN_WORDS, SEE_ONLY_WORDS};
-use pikko_agent::computer::service::{ComputerService, HelperFactory, NO_ALWAYS, VisionSource};
+use pikko_agent::computer::service::{
+    ComputerService, HelperFactory, NO_ALWAYS, NOT_KEPT, VisionSource,
+};
 use pikko_agent::computer::*;
 use pikko_agent::ipc::pap_rights::{FIRST_USE_NO, FIRST_USE_YES, Rights};
 use pikko_agent::ipc::{GrantUntil, Response};
@@ -775,4 +777,286 @@ async fn saved_rights_ask_nothing() {
     until("the session to end", || !s.computer.session_active()).await;
     assert!(s.computer.pending().is_empty(), "no question");
     assert!(s.model.calls()[0].by_turns, "the text loop at once");
+}
+
+// ---- fix round 1: screenshot steps honour every saved limit, identity -----
+
+const OTHER: &str = "org.example.Other";
+const DOCS: &str = "org.pikkoos.Docs";
+
+/// A desktop of two windows side by side: `left` (0,0 100x75; hidden whole
+/// when `unread`, with `states` on its window node) holding a button
+/// "Mail button", and an unanswered app's window (100,0 100x75), so the step
+/// is a screenshot step.
+fn two_windows(left: &str, unread: bool, states: States) -> Mirror {
+    let mut win = Node {
+        key: Some(format!("window.{left}")),
+        name: if unread { String::new() } else { "Left".into() },
+        bounds: rect(0, 0, 100, 75),
+        states,
+        children: if unread { vec![] } else { vec![5] },
+        ..Node::new(2, Role::Window)
+    };
+    if unread {
+        win.states |= States::HIDDEN;
+    }
+    let nodes = vec![
+        Node {
+            key: Some("desktop".into()),
+            children: vec![2, 30],
+            bounds: rect(0, 0, 200, 150),
+            ..Node::new(1, Role::Desktop)
+        },
+        win,
+        Node {
+            value: Some(NodeValue::Text("secret words".into())),
+            bounds: rect(10, 10, 40, 20),
+            actions: vec![1],
+            ..node(5, Role::Button, "Mail button")
+        },
+        Node {
+            key: Some(format!("window.{OTHER}")),
+            name: "Other".into(),
+            bounds: rect(100, 0, 100, 75),
+            ..Node::new(30, Role::Window)
+        },
+    ];
+    Mirror::from_tree(0, 1, nodes, None)
+}
+
+/// True when every pixel of the picture in the box is black.
+fn black(png: &[u8], x0: u32, y0: u32, x1: u32, y1: u32) -> bool {
+    let img = image::load_from_memory(png).unwrap().to_rgba8();
+    (y0..y1).all(|y| {
+        (x0..x1).all(|x| {
+            let p = img.get_pixel(x, y);
+            p[0] <= 8 && p[1] <= 8 && p[2] <= 8
+        })
+    })
+}
+
+fn small_rig(rights: PapRights, tree: &Mirror, elements: Vec<Element>) -> Rig {
+    let r = rig(true, rights);
+    r.helper.set_screens(vec![frame(0.0, 0.0, 200.0, 150.0)]);
+    r.helper.push_step(elements, cap());
+    r.helper.advance();
+    r.helper.push_pap(snap(tree, 10));
+    r
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_no_for_an_app_with_its_own_tree_sends_none_of_its_pixels() {
+    // Mail has its own tree (the helper got no scene before its answer, so
+    // it shows the window hidden whole) and the person said no.
+    let mut g = gate(None);
+    g.grant(MAIL, FIRST_USE_NO);
+    let r = small_rig(g, &two_windows(MAIL, true, States::empty()), vec![]);
+    let mut s = session();
+    step(
+        &r,
+        &mut s,
+        SCROLL,
+        json!({ "direction": "down", "amount": 1 }),
+    )
+    .await;
+    let call = &r.model.calls()[0];
+    assert!(!call.by_turns, "Other has no answer: a screenshot step");
+    assert!(black(&call.png, 0, 0, 100, 75), "none of Mail's pixels");
+    assert!(
+        !black(&call.png, 100, 0, 200, 75),
+        "Other is shown as today"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_see_text_is_blacked_out_in_screenshot_steps() {
+    let g = gate(Some(
+        "[apps.\"org.example.Mail\"]\nsee = true\nact = true\nteach = true\n",
+    ));
+    let button = el("e1", "Mail button", MAIL, frame(10.0, 10.0, 40.0, 20.0));
+    let other = el("e2", "Other button", OTHER, frame(110.0, 10.0, 40.0, 20.0));
+    let r = small_rig(
+        g,
+        &two_windows(MAIL, false, States::empty()),
+        vec![button, other],
+    );
+    let mut s = session();
+    step(
+        &r,
+        &mut s,
+        SCROLL,
+        json!({ "direction": "down", "amount": 1 }),
+    )
+    .await;
+    let call = &r.model.calls()[0];
+    assert!(!call.by_turns);
+    assert!(
+        black(&call.png, 0, 0, 100, 75),
+        "Mail's text isn't in the picture"
+    );
+    assert!(!call.outline.contains("Mail button"), "{}", call.outline);
+    assert!(call.outline.contains("Other button"), "{}", call.outline);
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_act_app_refuses_clicks_in_screenshot_steps() {
+    let g = gate(Some(
+        "[apps.\"org.example.Mail\"]\nsee = true\nsee_text = true\nteach = true\n",
+    ));
+    let button = el("e1", "Mail button", MAIL, frame(10.0, 10.0, 40.0, 20.0));
+    let r = small_rig(
+        g,
+        &two_windows(MAIL, false, States::empty()),
+        vec![button.clone()],
+    );
+    r.helper.set_element_at(Some(button));
+    let mut s = session();
+    step(&r, &mut s, CLICK, json!({ "element": "e1" })).await;
+    assert!(!r.model.calls()[0].by_turns, "a screenshot step");
+    assert!(r.helper.performed().is_empty(), "never clicked");
+    let said = logs(&s).join("\n");
+    assert!(said.contains(NO_ACT_WORDS), "{said}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unproven_window_counts_as_unanswered() {
+    // A window whose own app id isn't its unit's: keyed by a built-in id,
+    // and by an id the person said Always to. Neither is read as text, and
+    // neither is asked about again.
+    for (app, saved) in [
+        (DOCS, None),
+        (
+            MAIL,
+            Some(
+                "[apps.\"org.example.Mail\"]\nsee = true\nsee_text = true\nact = true\nteach = true\n",
+            ),
+        ),
+    ] {
+        let tree = desk_of(app);
+        let mut nodes: Vec<Node> = tree.iter().cloned().collect();
+        nodes
+            .iter_mut()
+            .find(|n| n.id == 2)
+            .unwrap()
+            .states
+            .insert(States::UNPROVEN);
+        let tree = Mirror::from_tree(0, 1, nodes, Some(5));
+        let r = rig(true, gate(saved));
+        r.helper.push_pap(snap(&tree, 10));
+        let mut s = session();
+        step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+        assert!(!r.model.calls()[0].by_turns, "{app}: today's step");
+        assert!(asks(&r).is_empty(), "{app}: its id is decided already");
+        // The helper keeps input out of it: only Notes is decided.
+        let sent = r.helper.pap_rights_sent();
+        assert_eq!(sent.len(), 1, "{app}");
+        assert!(sent[0].contains_key(NOTES), "{app}: {sent:?}");
+        assert!(!sent[0].contains_key(app), "{app}: {sent:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_helper_is_told_the_decided_rights_once_and_on_change() {
+    let r = rig(true, gate(None));
+    r.helper.push_pap(snap(&desk(), 10));
+    let mut s = session();
+    step(
+        &r,
+        &mut s,
+        SCROLL,
+        json!({ "direction": "down", "amount": 1 }),
+    )
+    .await;
+    step(
+        &r,
+        &mut s,
+        SCROLL,
+        json!({ "direction": "down", "amount": 1 }),
+    )
+    .await;
+    // Mail has no answer: not in it; Notes is built in.
+    let sent = r.helper.pap_rights_sent();
+    assert_eq!(sent.len(), 1, "sent once while nothing changed: {sent:?}");
+    assert_eq!(sent[0].get(NOTES), Some(&23));
+    assert!(!sent[0].contains_key(MAIL));
+    r.deps.rights.lock().unwrap().grant(MAIL, FIRST_USE_YES);
+    step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+    let sent = r.helper.pap_rights_sent();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[1].get(MAIL), Some(&23));
+    // No gate (a service with no rights file): nothing is sent.
+    let open = rig(true, PapRights::open());
+    open.helper.push_pap(snap(&desk(), 10));
+    let mut s = session();
+    step(&open, &mut s, DONE, json!({ "summary": "ok" })).await;
+    assert!(open.helper.pap_rights_sent().is_empty());
+}
+
+#[test]
+fn a_saved_list_over_256_kib_counts_as_damaged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pap-rights.toml");
+    let mut text = String::from(
+        "[apps.\"org.example.Mail\"]\nsee = true\nsee_text = true\nact = true\nteach = true\n",
+    );
+    while text.len() <= 256 * 1024 {
+        text.push_str("# padding padding padding padding padding padding padding\n");
+    }
+    std::fs::write(&path, &text).unwrap();
+    let g = PapRights::load(&path, NeverShow::default());
+    assert!(g.is_damaged());
+    assert_eq!(g.decision(MAIL), Decision::Undecided);
+    // The same file under the cap counts.
+    std::fs::write(&path, &text[..1000]).unwrap();
+    let g = PapRights::load(&path, NeverShow::default());
+    assert!(!g.is_damaged());
+    assert_eq!(g.decision(MAIL), Decision::Decided(FIRST_USE_YES));
+}
+
+#[tokio::test]
+async fn always_on_a_damaged_list_says_it_was_not_kept() {
+    let s = svc(Some("not toml ["));
+    let mut rx = s.events.subscribe();
+    start_with_send(&s).await;
+    match s.computer.approve_always(rights_question(&s).id).await {
+        Response::Done { message, .. } => {
+            assert_eq!(
+                message,
+                format!("Okay, I'll read and use Mail for this job. {NOT_KEPT}")
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    // Given for this job only.
+    assert_eq!(
+        grants(&mut rx),
+        vec![(MAIL.to_string(), FIRST_USE_YES.bits(), GrantUntil::Session)]
+    );
+    s.computer
+        .approve(click_question(&s).id)
+        .await
+        .expect("ours");
+    until("the session to end", || !s.computer.session_active()).await;
+}
+
+#[tokio::test]
+async fn the_dock_is_offered_always_before_the_question() {
+    let s = svc(None);
+    let mut rx = s.events.subscribe();
+    start_with_send(&s).await;
+    let q = rights_question(&s);
+    let mut seen = Vec::new();
+    while let Ok(e) = rx.try_recv() {
+        match e {
+            Response::PapAsk {
+                id,
+                always_label,
+                decline_label,
+            } if id == q.id => seen.push(format!("ask {always_label} {decline_label}")),
+            Response::NeedsApproval { id, .. } if id == q.id => seen.push("question".into()),
+            _ => {}
+        }
+    }
+    assert_eq!(seen, vec!["ask Always No".to_string(), "question".into()]);
+    s.computer.stop().await;
 }

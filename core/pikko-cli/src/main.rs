@@ -325,6 +325,7 @@ fn show(resp: Response) -> u8 {
         | Response::Question { .. }
         | Response::QuestionClosed { .. }
         | Response::PapGrant { .. }
+        | Response::PapAsk { .. }
         | Response::Snapshot { .. }
         | Response::Suggestion { .. }
         | Response::FileResults { .. }

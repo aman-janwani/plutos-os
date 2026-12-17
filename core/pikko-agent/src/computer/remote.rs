@@ -562,6 +562,16 @@ impl InputHelper for RemoteHelper {
     async fn pap_config(&self, config: PapConfig) -> Result<(), HelperError> {
         old_helper(self.ask(&Request::PapConfig { config }, done).await)
     }
+    async fn pap_rights(
+        &self,
+        rights: std::collections::BTreeMap<String, u8>,
+    ) -> Result<(), HelperError> {
+        match self.ask(&Request::PapRights { rights }, done).await {
+            // A helper from before it keeps input out by rights.
+            Err(HelperError::Failed(w)) if w == BAD_REQUEST => Ok(()),
+            other => other,
+        }
+    }
     async fn pap_invoke(&self, invoke: PapInvoke) -> Result<PapInvokeOutcome, HelperError> {
         // The helper may wait for the app and then press: it starts no
         // input past INVOKE_INPUT_BY, well inside this wait.

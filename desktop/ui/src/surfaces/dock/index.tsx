@@ -623,6 +623,19 @@ function Dock() {
     fromCard(key, call({ call: "agent_approve", args: { id } }), true);
   };
 
+  // "Always" on a card that offers it (an app's first-use question): one
+  // answer per id, as Approve.
+  const approveAlways = (key: number, id: string) => {
+    if (isBusy(key)) return;
+    if (sent.current.has(id)) {
+      setNote({ key, text: ALREADY_ANSWERED });
+      return;
+    }
+    sent.current.add(id);
+    setBusyNow({ key, what: "approve" });
+    fromCard(key, call({ call: "agent_approve_always", args: { id } }), true);
+  };
+
   const notNow = (key: number, id: string) => {
     if (isBusy(key)) return;
     decline(id);
@@ -807,6 +820,7 @@ function Dock() {
               act={act}
               on={{
                 approve,
+                approveAlways,
                 notNow,
                 undo,
                 close,
@@ -928,6 +942,7 @@ function Dock() {
 
 type Handlers = {
   approve(key: number, id: string): void;
+  approveAlways(key: number, id: string): void;
   notNow(key: number, id: string): void;
   undo(key: number, changeId: string): void;
   close(key: number): void;
@@ -1036,6 +1051,7 @@ function CardView({ card, cardKey, armed, busy, note, headingRef, canRetry, aske
         </>,
         <>
           {btn(card.approve_label, () => on.approve(k, card.id), { primary: true, working: answering })}
+          {false && card.always_label && btn(card.always_label, () => on.approveAlways(k, card.id), { working: answering })}
           {btn("Not now", () => on.notNow(k, card.id), { working: answering })}
         </>,
         card.place,

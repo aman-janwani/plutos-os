@@ -8,4 +8,12 @@ export type AgentCard = { "kind": "working", place: Where | null, } | { "kind": 
 /**
  * Set when the change can be undone (shows Undo).
  */
-change_id: string | null, } | { "kind": "needs_approval", id: string, summary: string, details: Array<string>, not_run: Array<string>, approve_label: string, place: Where | null, } | { "kind": "refused", message: string, } | { "kind": "error", message: string, } | { "kind": "assistant_off", safe_mode: string | null, } | { "kind": "assistant_too_old" };
+change_id: string | null, } | { "kind": "needs_approval", id: string, summary: string, details: Array<string>, not_run: Array<string>, approve_label: string, place: Where | null, 
+/**
+ * A third answer that is kept (an app's first-use question).
+ */
+always_label?: string, 
+/**
+ * The decline button's words, when not "Not now".
+ */
+decline_label?: string, } | { "kind": "refused", message: string, } | { "kind": "error", message: string, } | { "kind": "assistant_off", safe_mode: string | null, } | { "kind": "assistant_too_old" };

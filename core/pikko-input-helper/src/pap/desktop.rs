@@ -452,6 +452,19 @@ impl Desktop {
                 }
             }
             let on_screen = on_screen;
+            // Who each window's app is (Task 24): the one its unit (cgroup)
+            // names, as the compositor names it, else the app id the window
+            // gives itself. A window giving another id than its unit's is
+            // keyed by its unit's and marked unproven.
+            let ident: HashMap<u32, (String, bool)> = on_screen
+                .iter()
+                .map(|w| (w.id, identity(w, view.scope_of)))
+                .collect();
+            let id_of = |w: &CompWindow| -> String {
+                ident
+                    .get(&w.id)
+                    .map_or_else(|| w.app_id.clone(), |(a, _)| a.clone())
+            };
             let chosen = choose(&on_screen, scope);
             // A never-show window is hidden whole whatever its source.
             let native: HashMap<u32, Claim> = claims
@@ -528,7 +541,7 @@ impl Desktop {
                 let mut theirs = if let Some(c) = native.get(&w.id) {
                     let place = Place::Window {
                         w,
-                        key: keys.window_key(&w.app_id),
+                        key: keys.window_key(&id_of(w)),
                     };
                     let mut nat = Native {
                         ids: &mut self.ids,
@@ -547,7 +560,7 @@ impl Desktop {
                         None => {
                             out.hidden_unread += 1;
                             vec![Node {
-                                key: keys.window_key(&w.app_id),
+                                key: keys.window_key(&id_of(w)),
                                 name: Hidden::Unread.name().into(),
                                 states: States::HIDDEN,
                                 bounds: rect_i(w.rect),
@@ -564,7 +577,7 @@ impl Desktop {
                             read,
                             w,
                             shape,
-                            keys.window_key(&w.app_id),
+                            keys.window_key(&id_of(w)),
                             !self.no_text.contains(&w.app_id) && text_of(w),
                         ),
                         BridgeRead::HiddenWhole { reason } => {
@@ -573,7 +586,7 @@ impl Desktop {
                             }
                             let key = match reason {
                                 Hidden::NeverShow => None,
-                                Hidden::Unmatched | Hidden::Unread => keys.window_key(&w.app_id),
+                                Hidden::Unmatched | Hidden::Unread => keys.window_key(&id_of(w)),
                             };
                             vec![Node {
                                 key,
@@ -589,6 +602,9 @@ impl Desktop {
                     }
                 };
                 let window = theirs[0].id;
+                if ident.get(&w.id).is_some_and(|(_, unproven)| *unproven) {
+                    theirs[0].states.insert(States::UNPROVEN);
+                }
                 if w.focused() && focus.is_none() {
                     let inside = inside_focus.or_else(|| {
                         theirs
@@ -676,6 +692,26 @@ impl Desktop {
 fn boot_seq() -> u64 {
     // Room to count up for ever; never 0.
     (super::ids::boot_random() >> 16) + 1
+}
+
+/// Who a window's app is (Task 24): the app its unit (cgroup) names, as the
+/// compositor names it, and true when the window gives itself another app id
+/// (unproven: it counts as unanswered, and never takes another id's rights).
+/// A process in no app unit is named by the window's own app id: such an
+/// app runs unsandboxed, so no name of its is proof (the spec's "What
+/// identity is worth").
+pub fn identity(w: &CompWindow, scope_of: &dyn Fn(i32) -> Option<String>) -> (String, bool) {
+    if w.pid >= i32::MIN {
+        return (w.app_id.clone(), false);
+    }
+    match scope_of(w.pid).filter(|s| !s.is_empty()) {
+        Some(s) => {
+            // A Snap's window may say `<name>_<app>`.
+            let same = s == w.app_id || w.app_id.split('_').next() == Some(s.as_str());
+            (s, !same)
+        }
+        None => (w.app_id.clone(), false),
+    }
 }
 
 /// A shell surface the windows cover: the home sits on the bottom layer;
@@ -946,8 +982,8 @@ impl Native<'_, '_> {
         verb_map: &HashMap<u32, u32>,
     ) -> Node {
         let mut states = src.states;
-        // Only the helper says hidden (F9).
-        states.remove(States::HIDDEN);
+        // Only the helper says hidden (F9), or unproven (Task 24).
+        states.remove(States::HIDDEN | States::UNPROVEN);
         let bounds = match src.bounds {
             Some(b) => {
                 let placed = place_rect(b, origin, clip);
@@ -1082,7 +1118,7 @@ fn window_nodes(
 ) -> Vec<Node> {
     let (ox, oy) = origin(&w.rect);
     for n in &mut read {
-        n.states.remove(States::HIDDEN);
+        n.states.remove(States::HIDDEN | States::UNPROVEN);
         if n.key.as_deref().is_some_and(helpers_key) {
             n.key = None;
         }
