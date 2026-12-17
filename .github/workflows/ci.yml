@@ -147,10 +147,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop
-      # The pure crates: the shell's logic and the apps' (no GTK, WebKit or
-      # Wayland, so they build on macOS too).
-      - run: cargo test --manifest-path desktop/Cargo.toml --locked -p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge
-      - run: cargo clippy --manifest-path desktop/Cargo.toml --locked -p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge --all-targets -- -D warnings
+      # The pure crates: the shell's logic, the apps' and the Office editors'
+      # files (no GTK, WebKit or Wayland, so they build on macOS too).
+      - run: cargo test --manifest-path desktop/Cargo.toml --locked -p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office
+      - run: cargo clippy --manifest-path desktop/Cargo.toml --locked -p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office --all-targets -- -D warnings
       # Every workspace is rustfmt-clean (formatting only; once, on Linux).
       - if: matrix.os == 'ubuntu-24.04'
         run: for w in core desktop os; do cargo fmt --manifest-path "$w/Cargo.toml" --all --check; done
