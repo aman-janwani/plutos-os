@@ -390,9 +390,12 @@
 
     <event name="shell_scene_geometry">
       <description summary="a shell surface has a new place">
-        Sent to every consumer, subscribed or not. When the surface commit
-        that changed it also latched a seq, this comes before that
-        scene_committed. Held back while the session is locked.
+        Sent to every consumer, subscribed or not. A subscribed consumer
+        then gets a scene_committed, which the place goes with: the seq the
+        surface commit that changed it latched, or the seq on screen again
+        when only the place changed. A consumer takes the place together
+        with that scene_committed, never before, so the place never pairs
+        with an older tree. Held back while the session is locked.
       </description>
       <arg name="scene_handle" type="object" interface="plutos_agent_scene_handle_v1"/>
       <arg name="x" type="int"/>

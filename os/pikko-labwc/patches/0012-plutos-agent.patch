@@ -55,7 +55,9 @@ too, from pikko-shell only (the admin's check, and no security context); every
 other layer surface, and those four from any other program, stay refused.
 Consumers get them as shell_scene_added with the surface's name and its place on
 the screen, taken from the scene graph, then shell_scene_geometry for each new
-place, sent before the scene_committed of the same surface commit. The scene is
+place, sent before the scene_committed of the same surface commit, and always
+followed by one (the seq on screen again when only the place changed), so the
+consumer takes a place with its seq however its reads split them. The scene is
 live only while the surface is shown: an unmap, or labwc hiding the top layer
 under a fullscreen window, is scene_removed. Its rights are fixed at see and
 see_text, whatever the table says, so an invoke is refused (no_act). What
@@ -207,7 +209,7 @@ tree; build.sh copies it to protocols/.
  
 --- a/src/protocols/plutos-agent.c
 +++ b/src/protocols/plutos-agent.c
-@@ -0,0 +1,2392 @@
+@@ -0,0 +1,2401 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * plutos_agent_v1: scenes, ring hand-over, latched commits, `observed`, app
@@ -1592,11 +1594,17 @@ tree; build.sh copies it to protocols/.
 +	scene_withdraw(scene);
 +}
 +
++static void scene_send_committed(struct plutos_scene *scene);
++
 +/*
 + * Brings a shell scene in line with its surface now: live while it is shown,
 + * withdrawn when it is not (so nobody keeps the place of something that is
-+ * gone), and every consumer told of a new place. While the session is locked
-+ * the place is held back with the commits it belongs to.
++ * gone), and every consumer told of a new place. A new place is always
++ * followed by a scene_committed, so a consumer can take the two together
++ * however its reads split them: the seq this commit latched
++ * (plutos_agent_layer_committed sends it), or else the one on screen again.
++ * While the session is locked the place is held back with the commits it
++ * belongs to.
 + */
 +static void
 +scene_follow_layer(struct plutos_scene *scene)
@@ -1623,6 +1631,9 @@ tree; build.sh copies it to protocols/.
 +				h->consumer->resource, h->resource, box.x, box.y,
 +				(uint32_t)box.width, (uint32_t)box.height);
 +		}
++	}
++	if (!scene->commit_due && scene->committed_set) {
++		scene_send_committed(scene);
 +	}
 +}
 +

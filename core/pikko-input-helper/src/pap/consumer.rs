@@ -52,7 +52,7 @@ use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop, event_created_child,
 };
 
-use super::pace::{Ask, Feed, Shown, Turns, Worked};
+use super::pace::{Ask, Feed, Said, Shown, Turns, Worked};
 use super::scene::Unanswered;
 use super::sources::{
     INVOKE_QUEUE, LogGate, NativeSource, Refusal, SEE, SHELL_KEY, SharedSources, Sources,
@@ -233,7 +233,7 @@ struct Scene {
     /// What is on screen, as the compositor said it last, and as the ring's
     /// task has it: a place and the seq of the same picture go there
     /// together ([`Link::publish`]).
-    latest: Shown,
+    latest: Said,
     shown: watch::Sender<Shown>,
     unanswered: Unanswered,
     /// Its ring's task, while the ring is read.
@@ -508,12 +508,12 @@ impl Link {
             }
             Event::Place(id, place) => {
                 if let Some(s) = self.scene(&id) {
-                    s.latest.place = place;
+                    s.latest.place(place);
                 }
             }
             Event::Committed(id, seq) => {
                 if let Some(s) = self.scene(&id) {
-                    s.latest.seq = seq;
+                    s.latest.committed(seq);
                 }
             }
             Event::Removed(handle) => {
@@ -571,11 +571,8 @@ impl Link {
         (ring, wake, size): (OwnedFd, OwnedFd, u32),
     ) {
         let tag = next_tag();
-        let latest = Shown {
-            seq: 0,
-            place: source.place,
-        };
-        let shown = watch::Sender::new(latest);
+        let latest = Said::new(source.place);
+        let shown = watch::Sender::new(latest.shown);
         self.tags.insert(handle.id(), tag);
         let ring = self.ring(tag, source, app, &shown, invokes, || {
             let r =
@@ -603,7 +600,7 @@ impl Link {
     fn publish(&mut self) {
         for s in self.scenes.values() {
             s.shown
-                .send_if_modified(|now| std::mem::replace(now, s.latest) != s.latest);
+                .send_if_modified(|now| std::mem::replace(now, s.latest.shown) != s.latest.shown);
         }
     }
 
