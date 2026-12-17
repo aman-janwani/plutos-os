@@ -10,10 +10,11 @@ pub struct SecretError(pub String);
 pub trait SecretStore: Send + Sync {
     fn get(&self, name: &str) -> Option<String>;
     fn set(&self, name: &str, value: &str) -> Result<(), SecretError>;
-    /// Whether a secret is stored. A store that can tell without reading the
-    /// secret does so.
+    /// Whether there is a secret, and it isn't blank. A store that can tell
+    /// without reading the secret does so; that one can't see a blank secret
+    /// (see `KeychainService`).
     fn has(&self, name: &str) -> bool {
-        self.get(name).is_some()
+        self.get(name).is_some_and(|v| !v.trim().is_empty())
     }
 }
 
@@ -109,7 +110,8 @@ impl SecretStore for KeychainService {
     }
 
     /// Looks at the item's attributes only. macOS asks for permission when a
-    /// program wants the secret itself, so this never makes it ask.
+    /// program wants the secret itself, so this never makes it ask. A blank
+    /// secret counts as one here; Plutos never saves a blank key.
     fn has(&self, name: &str) -> bool {
         use security_framework::item::{ItemClass, ItemSearchOptions};
         ItemSearchOptions::new()

@@ -179,6 +179,54 @@ async fn status_says_a_key_is_set_but_never_shows_it() {
     assert!(!svc.status().await.cloud_configured);
 }
 
+/// Has a key, and counts how often somebody reads it.
+#[derive(Default)]
+struct CountingStore {
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+impl SecretStore for CountingStore {
+    fn get(&self, _: &str) -> Option<String> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some("practice-key".into())
+    }
+    fn set(&self, _: &str, _: &str) -> Result<(), pikko_agent::secrets::SecretError> {
+        Ok(())
+    }
+    fn has(&self, _: &str) -> bool {
+        true
+    }
+}
+
+/// Reading it could make macOS ask the person for permission.
+#[tokio::test]
+async fn saying_whether_there_is_a_key_never_reads_it() {
+    let e = env();
+    let store = Arc::new(CountingStore::default());
+    let svc = service_with(&e, Policy::defaults(), store.clone());
+    let reads = || store.reads.load(std::sync::atomic::Ordering::SeqCst);
+    for req in [Request::Status, Request::Subscribe] {
+        match svc.handle(req.clone()).await {
+            Response::Status(s) => assert!(s.cloud_configured, "{req:?}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(reads(), 0, "{req:?} read the key");
+    }
+    svc.chooser.set_spend_cap(5.0);
+    assert!(svc.chooser.will_use_cloud().await);
+    assert_eq!(reads(), 0, "asking whether the cloud would be used read it");
+}
+
+#[test]
+fn a_blank_secret_is_no_secret() {
+    let store = MemoryStore::default();
+    assert!(!store.has("key"));
+    store.set("key", " \n").unwrap();
+    assert!(!store.has("key"));
+    store.set("key", "k").unwrap();
+    assert!(store.has("key"));
+}
+
 /// A keyring that never answers.
 struct StuckStore;
 

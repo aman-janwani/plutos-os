@@ -882,9 +882,7 @@ impl ModelChooser {
         if self.cloud_client.is_some() {
             return true;
         }
-        matches!(self.lookup_key().await, Ok(Some(_)))
-            && !self.spend.is_corrupt()
-            && self.spend.remaining() > 0.0
+        self.cloud_configured().await && !self.spend.is_corrupt() && self.spend.remaining() > 0.0
     }
 
     /// The spending tracker, so the monthly cap can be changed.
@@ -1034,14 +1032,15 @@ impl ModelChooser {
         self
     }
 
-    /// True when a cloud key is stored. The key itself never leaves here.
+    /// True when a cloud key is stored (see [`has_cloud_key`](Self::has_cloud_key)).
+    /// Waits for the store at most the secret timeout.
     pub async fn cloud_configured(&self) -> bool {
-        matches!(self.lookup_key().await, Ok(Some(_)))
+        self.has_cloud_key(self.secret_timeout).await
     }
 
-    /// True when a cloud key is saved, without reading it, so macOS never
-    /// asks the person for permission. False when the store says nothing
-    /// within `wait`.
+    /// True when a cloud key is saved. Goes through `SecretStore::has`, which
+    /// on a Mac doesn't read the key, so macOS never asks the person for
+    /// permission. False when the store says nothing within `wait`.
     pub async fn has_cloud_key(&self, wait: Duration) -> bool {
         let secrets = self.secrets.clone();
         let look = tokio::task::spawn_blocking(move || secrets.has(OPENROUTER_KEY));
