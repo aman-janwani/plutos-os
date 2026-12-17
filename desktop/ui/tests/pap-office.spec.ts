@@ -733,9 +733,13 @@ test("a_doc_verb_waits_for_a_look_that_may_reload_the_document", async ({ page }
   const asked = await begin(page, 0, insert, { text: "Water" });
   await page.waitForTimeout(300);
   await letGo(page);
-  // Called done only if it is in the version shown now.
-  expect((await answered(page, asked)).status).toBe("done");
+  // It waited for the look, and meant the version that went: it is never
+  // called done, and nothing of it is in the one shown now (as in Sheets).
+  expect((await answered(page, asked)).status).toBe("refused");
   await expect(text).toContainText("Second");
+  await expect(text).not.toContainText("Water");
+  // On the version shown now it goes through.
+  expect((await invoke(page, 0, insert, { text: "Water" })).status).toBe("done");
   await expect(text).toContainText("Water");
 });
 
