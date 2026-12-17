@@ -3,6 +3,7 @@
 Benchmarks rows, screenshot loop against the PAP loop.
 
   report.py OUT [--stage 1] [--stage 2 ...]
+  report.py OUT --per-task
   report.py --self-test
 
 OUT is run_bench.sh's folder:
@@ -36,7 +37,13 @@ How each row is worked out (see README.md):
   helper the sampler never found is no data; one it saw and then lost
   ("gone") was not running.
 
-Rows a stage needs that this harness doesn't measure yet say so.
+Rows a stage needs that this harness doesn't measure yet are placeholders:
+every cell says "placeholder" and the result names the task that will
+measure them, so nobody reads them as results.
+
+--per-task prints a second table instead: one line per task and path, with
+success, steps a run, the parts of a step (mean, and p95 for read and act),
+bytes, picture steps and fallbacks. run_bench.sh saves it as per-task.md.
 """
 import argparse
 import doctest
@@ -70,16 +77,22 @@ STAGE1_ROWS = (
     "Laptop cost (idle)",
 )
 
-# The spec's rows for later stages, with their targets.
+# The spec's rows for later stages, with their targets and the plan task
+# that will measure them. Until then each is a placeholder.
 LATER_ROWS = (
-    ("Offline task", (7,), "Pass"),
-    ("Protocol overhead", (3,), "Under 10 ms per step"),
-    ("Snapshot time", (3,), "Report only"),
-    ("Ring overflow and resync", (3,), "Tune the 256 KB default"),
-    ("Invoke round trip", (3,), "Tune the 2 second timeout"),
-    ("Wait-for latency", (4,), "Report against the look-again loop"),
-    ("Damage-tile capture", (6,), "Tune the cap"),
+    ("Offline task", (7,), "Pass", "Task 39"),
+    ("Protocol overhead", (3,), "Under 10 ms per step", "Task 27"),
+    ("Snapshot time", (3,), "Report only", "Task 27"),
+    ("Ring overflow and resync", (3,), "Tune the 256 KB default", "Task 27"),
+    ("Invoke round trip", (3,), "Tune the 2 second timeout", "Task 27"),
+    ("Wait-for latency", (4,), "Report against the look-again loop", "Task 30"),
+    ("Damage-tile capture", (6,), "Tune the cap", "Task 37"),
 )
+PLACEHOLDER = "placeholder"
+
+
+def placeholder_result(task):
+    return f"placeholder: not measured yet ({task})"
 
 
 # ---------------------------------------------------------------- reading
@@ -474,9 +487,10 @@ def rows_for(d, stages):
         if 3 in stages:
             keep |= {"Laptop cost (working)", "Laptop cost (idle)"}
         out += [r for r in stage1_rows(d) if r[0] in keep]
-    for label, row_stages, target in LATER_ROWS:
+    for label, row_stages, target, task in LATER_ROWS:
         if set(row_stages) & set(stages):
-            out.append((label, "—", "—", "—", target, "not measured by this harness yet"))
+            out.append((label, PLACEHOLDER, PLACEHOLDER, PLACEHOLDER, target,
+                        placeholder_result(task)))
     return out
 
 
@@ -492,6 +506,98 @@ def render(d, stages):
     lines.append("| Benchmark | Screenshot loop | PAP loop | Gain | Target | Result |")
     lines.append("|---|---|---|---|---|---|")
     for r in rows_for(d, stages):
+        lines.append("| " + " | ".join(str(c).replace("|", "/") for c in r) + " |")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- per task
+
+
+def p95(xs):
+    """The 95th percentile by nearest rank, or None.
+
+    >>> p95([1, 2, 3, 4, 100])
+    100
+    >>> p95(list(range(1, 101)))
+    95
+    >>> p95([]) is None
+    True
+    """
+    xs = sorted(xs)
+    if not xs:
+        return None
+    rank = -(-95 * len(xs) // 100)  # ceil(0.95 n)
+    return xs[max(1, rank) - 1]
+
+
+def task_order(d):
+    """Task ids in the order runs.jsonl first names them, then any that
+    only steps.jsonl names."""
+    order = []
+    for r in d["runs"]:
+        if r.get("task") not in order:
+            order.append(r.get("task"))
+    for (_, task, _, _) in d["steps"]:
+        if task not in order:
+            order.append(task)
+    return order
+
+
+def per_task_rows(d):
+    """One row per task and path: (task, path, cells...), see PER_TASK_HEAD."""
+    rows = []
+    for task in task_order(d):
+        for path in PATHS:
+            steps = [s for (p, t, _, _), s in d["steps"].items() if p == path and t == task]
+            runs = [r for r in d["runs"] if r.get("path") == path and r.get("task") == task]
+            if not steps and not runs:
+                continue
+            ok = sum(1 for r in runs if r.get("success"))
+            phases = {}
+            for r in runs:
+                phases[r.get("phase", "?")] = phases.get(r.get("phase", "?"), 0) + 1
+            ends = ", ".join(f"{k} {v}" for k, v in sorted(phases.items())) or "—"
+            ms = lambda key: [s[key] for s in steps]
+            step_ms = [sum(s[p] for p in PARTS) for s in steps]
+            pics = sum(1 for s in steps if s["picture"])
+            kinds = {}
+            for s in steps:
+                if s["fallback"]:
+                    kinds[s["fallback"]] = kinds.get(s["fallback"], 0) + 1
+            settle = fmt_num(mean(ms("settle_ms")), 0)
+            if steps and mean(ms("settle_reads")):
+                settle += f" ({mean(ms('settle_reads')):.1f} reads)"
+            rows.append((
+                task, path,
+                f"{ok}/{len(runs)}" if runs else "—",
+                ends,
+                fmt_num(len(steps) / len(runs)) if runs else "—",
+                fmt_num(mean(step_ms) / 1000.0 if steps else None, 2),
+                f"{fmt_int(mean(ms('read_ms')))} / {fmt_int(p95(ms('read_ms')))}",
+                fmt_num(mean(ms("redact_ms")), 1),
+                f"{fmt_int(mean(ms('act_ms')))} / {fmt_int(p95(ms('act_ms')))}",
+                settle,
+                fmt_int(mean(ms("screen_bytes"))),
+                f"{pics}/{len(steps)}",
+                ", ".join(f"{k} {v}" for k, v in sorted(kinds.items())) or "—",
+            ))
+    return rows
+
+
+PER_TASK_HEAD = ("Task", "Path", "Success", "End phases", "Steps/run", "s/step",
+                 "Read ms (mean / p95)", "Build ms", "Act ms (mean / p95)", "Settle ms",
+                 "Bytes/step", "Picture steps", "Fallbacks")
+
+
+def render_per_task(d):
+    m = d["meta"]
+    lines = [f"PAP benchmark per task: model {m.get('model', '?')}, "
+             f"{m.get('runs', '?')} run(s) per task and path, {m.get('date', 'date unknown')}. "
+             "Means over each task's steps; a step is read + build + model + action + settle.",
+             "",
+             "| " + " | ".join(PER_TASK_HEAD) + " |",
+             "|" + "---|" * len(PER_TASK_HEAD)]
+    for r in per_task_rows(d):
         lines.append("| " + " | ".join(str(c).replace("|", "/") for c in r) + " |")
     return "\n".join(lines)
 
@@ -716,6 +822,8 @@ def main():
     ap.add_argument("out", nargs="?")
     ap.add_argument("--stage", action="append", default=[],
                     help="a stage whose rows to print (repeat, or 1,2); default 1")
+    ap.add_argument("--per-task", action="store_true",
+                    help="print the per-task table instead")
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args()
     if a.self_test:
@@ -731,6 +839,9 @@ def main():
             stages.add(int(part))
     if not os.path.isdir(a.out):
         ap.error(f"{a.out}: no such folder")
+    if a.per_task:
+        print(render_per_task(load(a.out)))
+        return
     print(render(load(a.out), stages))
 
 

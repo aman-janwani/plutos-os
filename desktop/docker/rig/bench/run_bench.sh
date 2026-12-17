@@ -445,4 +445,8 @@ for path in "${PATHS[@]}"; do
 done
 
 python3 "$HERE/report.py" "$OUT" --stage "$stage" | tee "$OUT/report.md"
-echo "run_bench: everything is in $OUT" >&2
+# One line per task and path, beside the table (not part of it).
+python3 "$HERE/report.py" "$OUT" --per-task >"$OUT/per-task.md"
+echo >&2
+cat "$OUT/per-task.md" >&2
+echo "run_bench: everything is in $OUT (per task: per-task.md)" >&2
