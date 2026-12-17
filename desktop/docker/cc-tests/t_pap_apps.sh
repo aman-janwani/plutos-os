@@ -7,6 +7,8 @@
 #     into its ring; the ring takes one page of memory; and idle, Notes takes no
 #     processor time to speak of
 #   notes_tree_arrives_over_ring, and follows what is typed
+#   a_window_without_its_tree_is_the_bridges (its rights taken away), and
+#     given back it is its own again
 #   ring_size_env_override_applies (PLUTOS_PAP_RING_BYTES)
 #   sheets_tree_arrives_over_ring, through the smallest ring there is
 #   the_tree_goes_with_the_window
@@ -41,7 +43,7 @@ shell_start
 pap_admin_up
 pap_grant org.pikkoos.Notes 7
 pap_grant org.pikkoos.Office 7
-export XDG_SESSION_TYPE=wayland HOME="$RIG_RUNTIME/home"
+export XDG_SESSION_TYPE=wayland HOME="$RIG_RUNTIME/home" GTK_A11Y=atspi
 export XDG_DATA_HOME="$RIG_RUNTIME/data"
 mkdir -p "$HOME/Documents"
 echo '{}' >"$TMP/guard.json"
@@ -114,6 +116,18 @@ AFTER="$(idle_cpu 10)"
 echo "after the reader left: $AFTER ms of processor time in 10 s"
 [ "$AFTER" -le 200 ] || fail "Notes goes on working after its reader left: $AFTER ms in 10 s"
 echo "ok: notes_tree_arrives_over_ring"
+
+# ---- a_window_without_its_tree_is_the_bridges
+# What a student typed stays readable: through the accessibility tree.
+pap_grant org.pikkoos.Notes 0
+dump bridged
+grep -q "have their app's own tree" "$TMP/bridged.err" && fail "a tree without rights was used: $(cat "$TMP/bridged.err")"
+rig_assert_eq "$(by_key bridged notes.new)" "" "nothing of its own tree is left"
+[ "$(nodes bridged | jq -c 'select(.role == "Button")' | wc -l)" -ge 2 ] || fail "the bridge read no button of Notes"
+pap_grant org.pikkoos.Notes 7
+dump back
+rig_assert_eq "$(by_key back notes.new | jq -r .role)" Button "its own tree again"
+echo "ok: a_window_without_its_tree_is_the_bridges"
 
 # ---- ring_size_env_override_applies
 pap_sizes() {

@@ -19,6 +19,7 @@
 #   see_text_off_sends_no_value
 #   a_never_show_app_is_not_even_asked
 #   losing_sight_ends_a_pending_invoke
+#   an_unanswered_press_is_asked_once_and_never_called_done
 #   a_refusal_comes_before_its_sync
 #   a_window_that_goes_ends_a_pending_invoke
 # shellcheck disable=SC2016
@@ -247,6 +248,16 @@ ended() { # NAME: how that press ended
   case "$how" in gone | failed | refused) ;; *) fail "it says '$how'" ;; esac
   rig_assert_eq "$(pressed)" "$((BEFORE + 1))" "the app was asked once"
 }
+# ---- an_unanswered_press_is_asked_once_and_never_called_done
+# The app took it and never says what came of it: the helper may click where
+# the button is, but it never asks the app again, and "done" is the app's word.
+BEFORE="$(pressed)"
+session quiet "{\"PapInvoke\":{\"app_id\":\"$XDG\",\"verb\":\"press\",\"key\":\"notes.new\",\"timeout_ms\":500}}"
+HOW="$(jq -r 'select(.kind == "pap_invoked") | .value | if type == "object" then keys[0] else . end' "$TMP/quiet.out")"
+case "$HOW" in fell_back | failed | gone | paused) ;; *) fail "an unanswered press says '$HOW'" ;; esac
+rig_assert_eq "$(pressed)" "$((BEFORE + 1))" "the app was asked once"
+echo "ok: an_unanswered_press_is_asked_once_and_never_called_done ($HOW)"
+
 pending_press blinded
 grant 0
 ended blinded
