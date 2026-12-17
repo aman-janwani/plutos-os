@@ -87,7 +87,13 @@ fn oldest_sleeps_first() {
 #[test]
 fn low_memory_sleeps_until_above_15_percent() {
     let p = SleepPolicy::default();
-    let mut tabs = vec![front(1), tab(2, MIN), tab(3, 4 * MIN), tab(4, 2 * MIN), tab(5, 3 * MIN)];
+    let mut tabs = vec![
+        front(1),
+        tab(2, MIN),
+        tab(3, 4 * MIN),
+        tab(4, 2 * MIN),
+        tab(5, 3 * MIN),
+    ];
     let mut mem = low();
     // Each tab put to sleep gives back 300 MB.
     let mut slept = Vec::new();
@@ -247,7 +253,11 @@ fn read_memory_takes_meminfo_and_pressure() {
          full avg10=4.00 avg60=1.00 avg300=0.50 total=45\n",
     );
     // A session scope without a limit.
-    write(root, "proc/self/cgroup", "0::/user.slice/user-1000.slice/session-3.scope\n");
+    write(
+        root,
+        "proc/self/cgroup",
+        "0::/user.slice/user-1000.slice/session-3.scope\n",
+    );
     write(
         root,
         "sys/fs/cgroup/user.slice/user-1000.slice/session-3.scope/memory.max",
@@ -270,7 +280,11 @@ fn read_memory_takes_the_cgroup_limit() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     write(root, "proc/meminfo", MEMINFO_32G);
-    write(root, "proc/pressure/memory", "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n");
+    write(
+        root,
+        "proc/pressure/memory",
+        "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+    );
     write(root, "proc/self/cgroup", "0::/\n");
     write(root, "sys/fs/cgroup/memory.max", "8589934592\n");
     // 7 GiB charged, of which 1 GiB is page cache the kernel can drop.
@@ -288,7 +302,10 @@ fn read_memory_takes_the_cgroup_limit() {
     let m = read_memory(&root.join("proc"));
     assert_eq!(m.total_kb, 8 * GIB_KB);
     assert_eq!(m.available_kb, 2 * GIB_KB);
-    assert_eq!(m.pressure_some_avg10, 30.0, "the cgroup's own pressure counts");
+    assert_eq!(
+        m.pressure_some_avg10, 30.0,
+        "the cgroup's own pressure counts"
+    );
 }
 
 #[test]

@@ -111,7 +111,10 @@ fn cgroup_dirs(proc_root: &Path) -> Vec<PathBuf> {
     };
     let Some(path) = fs::read_to_string(proc_root.join("self/cgroup"))
         .ok()
-        .and_then(|t| t.lines().find_map(|l| l.strip_prefix("0::").map(str::to_owned)))
+        .and_then(|t| {
+            t.lines()
+                .find_map(|l| l.strip_prefix("0::").map(str::to_owned))
+        })
     else {
         return Vec::new();
     };
@@ -172,9 +175,7 @@ impl SleepPolicy {
     pub fn next(&self, tabs: &[TabState], mem: &Memory, now_ms: u64) -> Vec<TabId> {
         let mut candidates: Vec<&TabState> = tabs
             .iter()
-            .filter(|t| {
-                t.awake && !t.front && !t.playing && !t.assistant && !t.asks_before_close
-            })
+            .filter(|t| t.awake && !t.front && !t.playing && !t.assistant && !t.asks_before_close)
             .collect();
         candidates.sort_by_key(|t| (t.last_shown_ms, t.id));
 
@@ -185,7 +186,9 @@ impl SleepPolicy {
             .collect();
 
         let awake = tabs.iter().filter(|t| t.awake).count();
-        let over = awake.saturating_sub(out.len()).saturating_sub(self.max_awake(mem));
+        let over = awake
+            .saturating_sub(out.len())
+            .saturating_sub(self.max_awake(mem));
         let more: Vec<TabId> = candidates
             .iter()
             .map(|t| t.id)

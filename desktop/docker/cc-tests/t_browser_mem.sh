@@ -107,8 +107,10 @@ fail() {
   echo "FAIL $*"
   echo "--- state"
   jq -c '.tabs[] | {id, awake, front, title, url, note, asks, playing}' "$DIR/state.json" || true
+  echo "--- the app's processes (pid name PSS kB)"
+  if [ -n "$APP_PID" ]; then procs || true; fi
   echo "--- rig log"
-  tail -n 30 "$RIG_OUT/sleep-rig.log" || true
+  grep -v '^MESA' "$RIG_OUT/sleep-rig.log" | tail -n 30 || true
   exit 1
 }
 # The app's processes: "pid name pss_kb", for the app and everything below it.

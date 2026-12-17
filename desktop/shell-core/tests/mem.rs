@@ -328,7 +328,11 @@ fn browser_group_counts_its_web_processes() {
         (140 + 210 + 180 + 25) * 1024,
         "the browser, its pages and its network"
     );
-    assert_eq!(s.kb(Group::WebPages), 128 * 1024, "the shell's pages are unchanged");
+    assert_eq!(
+        s.kb(Group::WebPages),
+        128 * 1024,
+        "the shell's pages are unchanged"
+    );
     assert_eq!(s.kb(Group::WebNetwork), 20 * 1024);
     // The bwraps between are Other, as the shell's are; epiphany's are Other.
     assert_eq!(s.kb(Group::Other), (10 + 2 + 90 + 150 + 30 + 3) * 1024);
@@ -342,5 +346,7 @@ fn browser_group_counts_its_web_processes() {
         words(&s)
     );
     // Without a browser the sentence is as before.
-    assert!(words(&summarize(&session()[..9], Some(200))).ends_with("The assistant is using 40 MB."));
+    assert!(
+        words(&summarize(&session()[..9], Some(200))).ends_with("The assistant is using 40 MB.")
+    );
 }

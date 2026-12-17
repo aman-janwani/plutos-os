@@ -126,7 +126,9 @@ impl Rig {
                         (
                             v.uri().map(|u| u.to_string()).unwrap_or_default(),
                             v.title().map(|u| u.to_string()).unwrap_or_default(),
-                            list.as_ref().map(|l| uris(l.back_list())).unwrap_or_default(),
+                            list.as_ref()
+                                .map(|l| uris(l.back_list()))
+                                .unwrap_or_default(),
                             list.as_ref()
                                 .map(|l| uris(l.forward_list()))
                                 .unwrap_or_default(),
@@ -351,6 +353,8 @@ fn put_to_sleep(rig: &Shared, id: u32) {
                 Answer::Closes => {
                     if let Some(v) = t.view.take() {
                         t.slept = Some(sleep::save(&v));
+                        // No tab here opens another, so none shares a process.
+                        sleep::end_process(&v);
                         stack.remove(&v);
                         t.note = None;
                         slept = true;

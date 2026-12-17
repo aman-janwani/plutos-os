@@ -212,7 +212,10 @@ pub fn words(s: &MemSummary) -> String {
         s.mb(Group::Assistant),
     );
     if s.kb(Group::Browser) > 0 {
-        out.push_str(&format!(" Plutos Browser is using {} MB.", s.mb(Group::Browser)));
+        out.push_str(&format!(
+            " Plutos Browser is using {} MB.",
+            s.mb(Group::Browser)
+        ));
     }
     if let Some((name, kb)) = s.top_other.first()
         && *kb > NAME_OTHER_ABOVE_KB

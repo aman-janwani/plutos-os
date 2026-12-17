@@ -4,8 +4,8 @@
 //! WebKit view:
 //! - [`ask_to_close`] asks the page first (`try_close`). A page that asks
 //!   before closing (something typed and unsent) answers no and stays awake.
-//! - [`save`] keeps the tab's history (`session_state`), so the caller can
-//!   close the view, which frees its web process.
+//! - [`save`] keeps the tab's history (`session_state`); [`end_process`]
+//!   frees its web process, and the caller closes the view.
 //! - [`restore`] brings the history back into a new view and reloads its page;
 //!   the chrome shows [`Note::Reloaded`] ("Reloaded to save memory").
 //! - [`page_context`] gives each web process a memory limit with WebKit's kill
@@ -100,8 +100,9 @@ pub struct SleptTab {
     pub state: Vec<u8>,
 }
 
-/// Keeps the view's page and history. The caller then closes the view (drops
-/// it and takes it out of the window), which ends its web process.
+/// Keeps the view's page and history. The caller then ends its process
+/// ([`end_process`]) and closes the view (drops it and takes it out of the
+/// window).
 pub fn save(view: &WebView) -> SleptTab {
     SleptTab {
         url: view.uri().map(|u| u.to_string()).unwrap_or_default(),
@@ -112,6 +113,16 @@ pub fn save(view: &WebView) -> SleptTab {
             .map(|b| b.to_vec())
             .unwrap_or_default(),
     }
+}
+
+/// Ends the view's web process, so its memory comes back at once; call it
+/// after [`save`] and before closing the view. Closing the view alone is not
+/// enough: WebKit keeps a closed page's process in its process cache for
+/// later pages of the same site (Task 45f saw it live on). Never for a view
+/// that shares its process with another tab (one it opened with a target, or
+/// the one that opened it): that tab's page would end too.
+pub fn end_process(view: &WebView) {
+    view.terminate_web_process();
 }
 
 /// Brings a sleeping tab's history into a new view and loads its page again.
@@ -290,9 +301,9 @@ mod tests {
     fn stopped_page_has_the_words_and_a_reload_link() {
         let page = stopped_page("https://example.com/a?b=1&c=\"x\"");
         assert!(page.contains(STOPPED));
-        assert!(page.contains(
-            r#"<a href="https://example.com/a?b=1&amp;c=&quot;x&quot;">Reload</a>"#
-        ));
+        assert!(
+            page.contains(r#"<a href="https://example.com/a?b=1&amp;c=&quot;x&quot;">Reload</a>"#)
+        );
         assert!(!page.contains("<script"));
     }
 
