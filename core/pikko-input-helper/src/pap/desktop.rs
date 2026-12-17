@@ -288,27 +288,21 @@ impl Desktop {
     }
 
     /// True when window `w`, which has no tree, may stand as a canvas: its
-    /// app's real identity (`scene_app`, the compositor's, else its
-    /// process's) has the `pixels` right, it isn't never-show, and its scene
-    /// (if it has one) allows capture too (`scene_pixels`).
+    /// app's real identity (`who`: the compositor's scene app, else its
+    /// process's app) has the `pixels` right, it isn't never-show, and its
+    /// scene (if it has one) allows capture too (`scene_pixels`).
     fn canvas_allowed(
         &self,
         w: &CompWindow,
-        view: &View,
-        scene_app: Option<&str>,
+        never_show: &NeverShow,
+        who: Option<&str>,
         scene_pixels: Option<bool>,
     ) -> bool {
-        if scene_pixels == Some(false) || private(w, view.never_show) {
+        if scene_pixels == Some(false) || private(w, never_show) {
             return false;
         }
-        let who = match scene_app {
-            Some(app) => Some(app.to_owned()),
-            None => (view.scope_of)(w.pid),
-        };
         who.is_some_and(|app| {
-            !app.is_empty()
-                && !hidden_whole_app(&app, view.never_show)
-                && self.pixels.contains(&app)
+            !app.is_empty() && !hidden_whole_app(app, never_show) && self.pixels.contains(app)
         })
     }
 
@@ -544,6 +538,22 @@ impl Desktop {
             out.budget_spent = cx.budget.nodes_left == 0
                 || cx.budget.deadline.is_some_and(|d| Instant::now() >= d);
             let mut keys = OwnStrings::default();
+            // The app of each window that may be a canvas (no native tree,
+            // nothing read), asked before the sources are held.
+            let process_app: HashMap<u32, String> = if self.pixels.is_empty() {
+                HashMap::new()
+            } else {
+                chosen
+                    .iter()
+                    .filter(|w| !native.contains_key(&w.id))
+                    .filter(|w| match answers.get(&w.id) {
+                        Some(BridgeRead::HiddenWhole { reason }) => *reason != Hidden::NeverShow,
+                        Some(BridgeRead::Read(..)) => false,
+                        None => true,
+                    })
+                    .filter_map(|w| Some((w.id, (view.scope_of)(w.pid)?)))
+                    .collect()
+            };
             // The sources are held from here to the end of the read only:
             // copying their trees is quick, the bridge's read was not.
             let sources = view.native.map(lock);
@@ -629,8 +639,12 @@ impl Desktop {
                             let allowed = reason != Hidden::NeverShow
                                 && self.canvas_allowed(
                                     w,
-                                    view,
-                                    claims.scenes.app(w.id).or(scenes.app(w.id)),
+                                    view.never_show,
+                                    claims
+                                        .scenes
+                                        .app(w.id)
+                                        .or(scenes.app(w.id))
+                                        .or(process_app.get(&w.id).map(String::as_str)),
                                     claims.scenes.pixels(w.id, &scenes),
                                 );
                             let canvas = if allowed {

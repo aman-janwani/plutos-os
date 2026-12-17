@@ -2439,7 +2439,13 @@ fn assert_hidden(u: &PapUpdate, w: &CompWindow, why: &str) {
 fn unread_window_without_pixels_stays_hidden() {
     for (json, w) in unread_cases() {
         // No pixels right: hidden whole, as before.
-        let u = read_scoped(&mut Desktop::new(), &json, std::slice::from_ref(&w), None, &scopes);
+        let u = read_scoped(
+            &mut Desktop::new(),
+            &json,
+            std::slice::from_ref(&w),
+            None,
+            &scopes,
+        );
         assert_hidden(&u, &w, "no pixels");
         // Pixels for another app.
         let mut d = Desktop::new();
@@ -2561,4 +2567,27 @@ fn slide_editor_toolbar_is_tree_and_slide_is_canvas() {
     assert!(outline.contains(r#"canvas "Slide 1""#), "{outline}");
     // The slide covers most of the window: agentd sends a picture too.
     assert!(pikko_agent::computer::pap::is_thin(&m, w.id, 2));
+}
+
+/// Asking which app a process is in may take time (it reads `/proc`), so
+/// the helper never asks while it holds the apps' trees.
+#[test]
+fn a_canvas_windows_app_is_asked_before_the_sources_are_held() {
+    let native = shared(vec![]);
+    let free = std::cell::Cell::new(true);
+    let scope_of = |pid: i32| {
+        free.set(free.get() && native.try_lock().is_ok());
+        scopes(pid)
+    };
+    let mut d = Desktop::new();
+    d.set_pixels(GAME, true);
+    let u = read_scoped(
+        &mut d,
+        &fixture("practice-mail.json"),
+        &[game_window()],
+        Some(&native),
+        &scope_of,
+    );
+    assert!(free.get(), "asked while the sources were held");
+    assert_one_canvas(&u, &game_window());
 }
