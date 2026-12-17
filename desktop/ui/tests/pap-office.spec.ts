@@ -360,7 +360,7 @@ test("undo_token_reverts_insert_row", async ({ page }) => {
 });
 
 test("export_pdf_verb_returns_done_and_file_exists", async ({ page }) => {
-  await mount(page);
+  await mount(page, { ...marks(), token: "tok-marks" });
   await openBook(page);
   const exportPdf = await verb(page, 0, "sheet.export_pdf");
   const r = await invoke(page, 0, exportPdf, {});

@@ -200,6 +200,7 @@ test("Sheets: New asks again when the workbook changed while it was saved", asyn
 test("Docs: New asks again when the document changed while it was saved", async ({ page }) => {
   await mount(page, "document");
   const body = docs(page).locator(".ProseMirror");
+  await expect(body).toBeEditable();
   await body.click();
   await page.keyboard.type("One");
   await docs(page).getByRole("button", { name: "New", exact: true }).click();
@@ -445,8 +446,9 @@ for (const e of EDITORS) {
 }
 
 test("Docs: text the person said not to save isn't kept while they choose the next file", async ({ page }) => {
-  await mount(page, "document", { ...EDITORS[0].first, docs_pick_open: { cancelled: true } });
   await page.route("**/__fixture/first.js", (r) => r.fulfill({ contentType: "text/javascript", body: EDITORS[0].body("First") }));
+  await mount(page, "document", { ...EDITORS[0].first, docs_pick_open: { cancelled: true } });
+  await EDITORS[0].shows(page, "First");
   await docs(page).locator(".ProseMirror").fill("Changed");
   await hold(page, "docs_pick_open");
   await docs(page).getByRole("button", { name: "Open", exact: true }).click();

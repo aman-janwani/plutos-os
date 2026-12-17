@@ -29,6 +29,8 @@ export interface MockNote {
 export interface MockBook {
   /** The file's name, e.g. "Marks.pikkosheet". */
   name: string;
+  /** The file it is in, as `sheets_current` names it. */
+  token?: string;
   /** What was typed in each cell of sheet 0 ("Sheet1"), by A1 name; an empty cell has none. */
   cells: Record<string, string>;
   /** Sheet 0's number formats by A1 name (a cell without one is "general";
@@ -328,7 +330,8 @@ function answerBook(book: MockBook, body: AppCall): { ok: unknown } | null {
         const cells = bookCells(book, i);
         return { name, rows: Math.max(0, ...cells.map((c) => c.row + 1)), cols: Math.max(0, ...cells.map((c) => c.col + 1)) };
       });
-      return { ok: { open: true, book: id, name: book.name, saved: true, dirty: false, sheets } };
+      const file = body.call === "sheets_current" && book.token ? { token: book.token } : {};
+      return { ok: { open: true, book: id, name: book.name, saved: true, dirty: false, sheets, ...file } };
     }
     case "sheets_window": {
       const a = body.args;
