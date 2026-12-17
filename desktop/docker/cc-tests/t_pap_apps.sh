@@ -27,7 +27,7 @@ cd "$(dirname "$0")/../../.."
 
 TMP="$(mktemp -d /tmp/cc-pap-apps.XXXXXX)"
 # shellcheck disable=SC2154
-trap 'rc=$?; [ "$rc" -eq 0 ] || { for f in "$TMP"/*.err "${RIG_OUT:-/nonexistent}"/app-*.log; do [ -f "$f" ] || continue; echo "--- $f" >&2; grep -i pap "$f" | tail -n 15 | cut -c -600 >&2; done; }; exec 5>&- 7>&-; rig_down; rm -rf "$TMP"' EXIT
+trap 'rc=$?; [ "$rc" -eq 0 ] || { for f in "$TMP"/*.err "${RIG_OUT:-/nonexistent}"/app-*.log; do [ -f "$f" ] || continue; echo "--- $f" >&2; { grep -i pap "$f" || true; } | tail -n 15 | cut -c -600 >&2; done; }; exec 5>&- 7>&-; rig_down; rm -rf "$TMP"' EXIT
 
 : "${RIG_LABWC:?run through desktop/docker/cc-tests/run.sh}"
 fail() { echo "$*" >&2; exit 1; }
@@ -171,9 +171,10 @@ echo "ok: ring_size_env_override_applies"
 # ---- sheets_tree_arrives_over_ring
 sheets_read() {
   dump sheets
-  [ -n "$(by_key sheets tab.0)" ] && nodes sheets | jq -r '.name // empty, (.value | strings)' | grep -q "R3C2 x"
+  # Counted, not grep -q: that stops reading, and the pipe would fail.
+  [ -n "$(by_key sheets tab.0)" ] && [ "$(nodes sheets | jq -r '.name // empty, (.value | strings)' | grep -c "R3C2 x")" -ge 1 ]
 }
-rig_wait sheets_read 40 || fail "the workbook's cells were not read"
+rig_wait sheets_read 40 || fail "the workbook's cells were not read: $(nodes sheets | jq -c '[.role, .name, .key, .value]' | cut -c -120 | head -n 40)"
 grep -Eq "pap read: [12] window\(s\)" "$TMP/sheets.err" || fail "Office's own tree was not read"
 echo "ok: sheets_tree_arrives_over_ring"
 
