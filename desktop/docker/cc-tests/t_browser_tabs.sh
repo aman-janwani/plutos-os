@@ -69,6 +69,9 @@ PROXY="http://127.0.0.1:$(cat "$TMP/proxy.port")"
 
 SEQ=0
 BROWSER_PID=""
+# Each test after the first starts from an empty profile, so it never waits
+# on the tabs an earlier test left behind.
+fresh_profile() { rm -rf "$XDG_DATA_HOME/pikko/browser" "$XDG_CACHE_HOME/pikko/browser"; }
 start_browser() { # [proxy]
   rm -f "$CTL/state.json"
   rig_spawn env PIKKO_BROWSER_TEST_CONTROL="$CTL" PIKKO_BROWSER_TEST_LIBRARY="$LIB" \
@@ -136,6 +139,7 @@ wait_front_title "Page three"
 stop_browser
 
 # ---- suggestions_never_leave_the_computer
+fresh_profile
 start_browser "$PROXY"
 # The proxy is really in use: a page load goes through it.
 navigate "http://proxy-check.invalid/"
@@ -153,6 +157,7 @@ rig_assert_eq "$(cat "$TMP/proxy.count")" "$before" "no request while ten letter
 stop_browser
 
 # ---- link_with_target_opens_a_tab_not_a_window
+fresh_profile
 start_browser
 navigate "$BASE/opener.html"
 wait_front_title "Opener"
@@ -167,6 +172,7 @@ rig_assert_eq "$(state '.windows')" 1 "still one window"
 stop_browser
 
 # ---- library_change_shows_restart_bar
+fresh_profile
 start_browser
 rig_assert_eq "$(state '.restart')" false "no restart bar at first"
 printf 'new' >"$LIB.dpkg-new"
