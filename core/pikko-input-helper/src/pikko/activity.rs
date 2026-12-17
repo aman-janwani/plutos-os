@@ -386,6 +386,34 @@ mod tests {
         rt().block_on(l.on_hardware_input(Instant::now(), g));
     }
 
+    /// The watcher waits with no timer (Task 8: an idle helper woke 5 times
+    /// a second, a 200 ms poll): nothing to read, nothing wakes it; a byte
+    /// on the wake socket (a drop) does.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_watcher_waits_with_no_timer() {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::net::UnixStream;
+        let (_display, theirs) = UnixStream::pair().unwrap();
+        let (mut wake, woken) = UnixStream::pair().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t = std::thread::spawn(move || {
+            let got = super::watcher::wait_readable(theirs.as_raw_fd(), woken.as_raw_fd());
+            let _ = tx.send(got);
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_millis(700)).is_err(),
+            "it woke with nothing to read"
+        );
+        wake.write_all(&[1]).unwrap();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (false, true)
+        );
+        t.join().unwrap();
+    }
+
     #[test]
     fn hardware_input_latches_and_queues_pause() {
         let (l, _) = latch();

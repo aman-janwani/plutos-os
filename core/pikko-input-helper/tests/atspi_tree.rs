@@ -545,3 +545,58 @@ fn zbus_reader_matches_recorded_shape() {
 fn recorded_root(f: &FixtureAtspi) -> NodeRef {
     f.apps()[0].root.clone()
 }
+
+/// One app with a window ("Practice List", 480 by 360) holding a list of
+/// `rows` rows, each a list item with a label child.
+fn list_fixture(rows: usize) -> String {
+    let items: Vec<Value> = (0..rows)
+        .map(|i| {
+            json!({"role": "list item", "name": "", "states": ["enabled", "sensitive", "showing"],
+                   "extents": {"x": 0, "y": 24 * i, "width": 480, "height": 24},
+                   "children": [{"role": "label", "name": format!("Item {i}"),
+                                 "states": ["enabled", "showing"],
+                                 "extents": {"x": 4, "y": 24 * i, "width": 200, "height": 24},
+                                 "children": []}]})
+        })
+        .collect();
+    json!({"apps": [{"name": "practice_app.py", "pid": PID, "root": {
+        "role": "application", "name": "practice_app.py", "states": [], "extents": null,
+        "children": [{"role": "frame", "name": "Practice List", "states": ["active", "showing"],
+                      "extents": {"x": 0, "y": 0, "width": 480, "height": 360},
+                      "children": [{"role": "list", "name": "", "states": ["showing"],
+                                    "extents": {"x": 0, "y": 0, "width": 480, "height": 360},
+                                    "children": items}]}]}}]})
+    .to_string()
+}
+
+#[test]
+fn a_long_list_is_read_in_batches_not_one_object_at_a_time() {
+    // Task 8's bench: a 200-row list took 5.6 s over AT-SPI, one object
+    // (and one call) at a time, and the read ran out of time.
+    let (mut tree, windows) = open(
+        &list_fixture(200),
+        FixtureWindows::one(PID, "Practice List", 480.0, 360.0),
+    );
+    tree.reader_mut().raw_calls.clear();
+    tree.reader_mut().batches.clear();
+    let ns = NeverShow::default();
+    let read = read_app(&mut tree, &windows, &ctx(&ns), &mut plenty());
+    assert!(read.surfaces.iter().all(|s| s.complete), "read whole");
+    let reader = tree.reader_mut();
+    // The rows in one batch, their labels in another.
+    assert!(reader.batches.contains(&200), "{:?}", reader.batches);
+    let batched: usize = reader.batches.iter().sum();
+    assert!(batched >= 400, "{:?}", reader.batches);
+    // Nothing is asked twice.
+    let mut seen = std::collections::HashSet::new();
+    assert!(
+        reader.raw_calls.iter().all(|n| seen.insert(n.clone())),
+        "an object was asked twice"
+    );
+    // Only a handful asked one by one (the window and the list).
+    assert!(
+        reader.raw_calls.len() - batched <= 3,
+        "{} calls, {batched} in batches",
+        reader.raw_calls.len()
+    );
+}

@@ -407,6 +407,44 @@ async fn pap_path_logs_diff_bytes() {
 // ---- more ------------------------------------------------------------------
 
 #[tokio::test(start_paused = true)]
+async fn a_step_that_ends_the_session_on_an_error_keeps_its_line() {
+    // Task 8's list-150 runs ended on a failed read and lost their step
+    // lines; any helper error after the model call ends the session the
+    // same way.
+    let r = rig(true);
+    r.helper.push_pap(snap(&desk(), 10));
+    r.helper.fail_next_perform(HelperError::Unreachable);
+    let mut s = session();
+    // A click on the label, which has no press: the helper clicks it.
+    let st = step(&r, &mut s, CLICK, json!({ "element": "#7" })).await;
+    assert!(matches!(st, SessionState::GaveUp { .. }), "{st:?}");
+    let got = steps(&r.log);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0]["step"], 1);
+    assert_eq!(got[0]["path"], "pap");
+    assert!(got[0]["read_ms"].as_f64().unwrap() >= 0.0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_picture_step_for_a_window_too_slow_to_read_is_the_pap_paths() {
+    let r = rig(true);
+    // The practice window, hidden whole: it wasn't read in time.
+    let slow = desk_with(|n| {
+        n[1].children.clear();
+        n[1].name = "window that didn't answer".into();
+        n[1].states = States::HIDDEN;
+    });
+    r.helper.push_pap(snap(&slow, 10));
+    let mut s = session();
+    step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+    let got = steps(&r.log);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0]["path"], "pap", "a PAP run's step, with a picture");
+    assert_eq!(got[0]["picture"], true);
+    assert!(!r.model.calls()[0].by_turns, "today's step");
+}
+
+#[tokio::test(start_paused = true)]
 async fn prompt_tokens_come_from_the_models_usage() {
     let r = rig(true);
     r.helper.push_pap(snap(&desk(), 10));

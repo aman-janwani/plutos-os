@@ -706,8 +706,20 @@ fn text_context_resets_every_n_steps_and_on_a_new_window() {
 fn thin_means_few_named_nodes_or_a_big_hidden_or_canvas_part() {
     let m = desk();
     assert!(!is_thin(&m, 2, 5), "six named nodes");
-    assert!(is_thin(&m, 2, 7));
-    assert!(is_thin(&m, 30, 5), "Notes has two");
+    assert!(
+        !is_thin(&m, 2, 7),
+        "fewer than 7, but every control is named"
+    );
+    // Notes has two named nodes, both named controls: small but usable.
+    assert!(
+        !is_thin(&m, 30, 5),
+        "Notes: a named button and a named field"
+    );
+    // Six named nodes, but one control has no name: under 7, thin.
+    let m = desk_with(5, |n| n[4].name.clear());
+    assert!(is_thin(&m, 2, 7), "an unnamed field among few nodes");
+    assert!(!is_thin(&m, 2, 5), "enough named nodes all the same");
+    let m = desk();
     // A canvas over most of the mail window.
     let m = desk_with(5, |n| {
         n[1].children.push(20);
@@ -727,6 +739,201 @@ fn thin_means_few_named_nodes_or_a_big_hidden_or_canvas_part() {
     });
     assert!(!is_thin(&m, 2, 5));
     assert!(is_thin(&m, 99, 5), "no such window");
+}
+
+/// The desktop (1) with one small window (2) and the nodes `kids` under it.
+fn small_page(kids: Vec<Node>) -> Mirror {
+    let mut n = vec![
+        Node {
+            key: Some("desktop".into()),
+            children: vec![2],
+            bounds: rect(0, 0, 1440, 900),
+            ..Node::new(1, Role::Desktop)
+        },
+        Node {
+            key: Some(format!("window.{APP}")),
+            name: "Practice Settings".into(),
+            bounds: rect(0, 0, 480, 360),
+            children: kids.iter().map(|k| k.id).collect(),
+            ..Node::new(2, Role::Window)
+        },
+    ];
+    let focus = kids.first().map(|k| k.id);
+    n.extend(kids);
+    Mirror::from_tree(0, 1, n, focus)
+}
+
+#[test]
+fn a_small_page_with_named_controls_is_not_thin() {
+    // The practice settings page: a label, a switch and a button, all named
+    // (Task 8's bench sent a picture with every one of its steps).
+    let settings = small_page(vec![
+        node(10, Role::Label, "Bluetooth"),
+        Node {
+            bounds: rect(100, 10, 40, 20),
+            ..node(11, Role::Switch, "Bluetooth")
+        },
+        Node {
+            bounds: rect(10, 40, 80, 30),
+            ..node(12, Role::Button, "Apply")
+        },
+    ]);
+    assert!(
+        !is_thin(&settings, 2, 5),
+        "3 named nodes, every control named"
+    );
+    // The sign-in page: two fields and a button.
+    let login = small_page(vec![
+        node(10, Role::TextInput, "Username"),
+        node(11, Role::PasswordInput, "Password"),
+        node(12, Role::Button, "Sign in"),
+    ]);
+    assert!(!is_thin(&login, 2, 5));
+    // A button named by its label child counts as named.
+    let mut button = node(12, Role::Button, "");
+    button.children = vec![13];
+    let labelled = small_page(vec![button, node(13, Role::Label, "Apply")]);
+    assert!(!is_thin(&labelled, 2, 5));
+}
+
+#[test]
+fn a_small_page_is_thin_when_something_on_it_has_no_name() {
+    // An unnamed control: the model can't tell what it is.
+    let unnamed = small_page(vec![
+        node(10, Role::Button, "Apply"),
+        node(11, Role::MultilineTextInput, ""),
+    ]);
+    assert!(is_thin(&unnamed, 2, 5));
+    // Text only, no control at all (a web page the bridge can't see into).
+    let text = small_page(vec![node(10, Role::Label, "Welcome")]);
+    assert!(is_thin(&text, 2, 5));
+    // A small canvas with no name: pixels only.
+    let canvas = small_page(vec![
+        node(10, Role::Button, "Apply"),
+        Node {
+            bounds: rect(0, 100, 50, 50),
+            ..node(11, Role::Canvas, "")
+        },
+    ]);
+    assert!(is_thin(&canvas, 2, 5));
+    // A rich page with an unnamed canvas, too.
+    let m = desk_with(5, |n| {
+        n[1].children.push(20);
+        n.push(Node {
+            bounds: rect(0, 100, 10, 10),
+            ..node(20, Role::Canvas, "")
+        });
+    });
+    assert!(is_thin(&m, 2, 5));
+}
+
+/// The practice window hidden whole because it wasn't read in time (Task
+/// 8's 200-row list), focused.
+fn unanswered_desk() -> Mirror {
+    desk_with(40, |n| {
+        n[0].children = vec![40, 2, 30];
+        n.push(Node {
+            key: Some(format!("window.{APP}")),
+            name: "window that didn't answer".into(),
+            states: States::HIDDEN,
+            bounds: rect(0, 0, 480, 360),
+            ..Node::new(40, Role::Window)
+        });
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_window_too_slow_to_read_gets_a_picture_step_and_the_session_goes_on() {
+    let r = rig(text_on());
+    r.helper.push_pap(snap(&unanswered_desk(), 10));
+    let mut s = session();
+    let st = step(&r, &mut s, SCROLL, scroll()).await;
+    assert_eq!(st, SessionState::Running, "the session goes on");
+    let st = step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+    assert!(matches!(st, SessionState::Done { .. }), "{st:?}");
+    let calls = r.model.calls();
+    assert_eq!(calls.len(), 2);
+    // Today's step: the picture and the helper's element list, as the
+    // screenshot loop reads that window.
+    assert!(calls.iter().all(|c| !c.by_turns), "{:?}", calls[0].turns);
+    assert_eq!(r.helper.captures(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_that_fails_gets_a_picture_step_not_the_end() {
+    let r = rig(text_on());
+    // Frames that make no tree: the read fails twice (a diff, a snapshot).
+    r.helper.push_pap(vec![vec![1, 2, 3]]);
+    let mut s = session();
+    let st = step(&r, &mut s, SCROLL, scroll()).await;
+    assert_eq!(st, SessionState::Running, "not GaveUp");
+    let calls = r.model.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(!calls[0].by_turns);
+    assert_eq!(r.helper.captures(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_settle_read_that_fails_ends_the_settle_not_the_session() {
+    let r = rig(text_on());
+    r.helper.push_pap(snap(&desk(), 10));
+    // The settle's look answers frames that make no tree.
+    r.helper.push_pap_look(vec![vec![9, 9, 9]]);
+    let mut s = session();
+    let st = step(&r, &mut s, SCROLL, scroll()).await;
+    assert_eq!(st, SessionState::Running, "not GaveUp");
+    let st = step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+    assert!(matches!(st, SessionState::Done { .. }), "{st:?}");
+    // The next step read the desktop as a whole, and as text.
+    let calls = r.model.calls();
+    assert!(calls[1].by_turns);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_outline_keeps_the_row_the_goal_names() {
+    // A 200-row list: "Item 150" is past the 40-row cap, and the goal names it.
+    let rows: Vec<u64> = (1000..1200).collect();
+    let mut n = vec![
+        Node {
+            key: Some("desktop".into()),
+            children: vec![2],
+            bounds: rect(0, 0, 1440, 900),
+            ..Node::new(1, Role::Desktop)
+        },
+        Node {
+            key: Some(format!("window.{APP}")),
+            name: "Practice List".into(),
+            bounds: rect(0, 0, 480, 360),
+            children: vec![3],
+            ..Node::new(2, Role::Window)
+        },
+        Node {
+            children: rows.clone(),
+            ..Node::new(3, Role::List)
+        },
+    ];
+    for (i, &id) in rows.iter().enumerate() {
+        n.push(node(id, Role::ListItem, &format!("Item {i}")));
+    }
+    let r = rig(text_on());
+    r.helper
+        .push_pap(snap(&Mirror::from_tree(0, 1, n, Some(1000)), 10));
+    let mut s = Session::new("Select Item 150 in the list");
+    let SessionState::WaitingApproval { id, .. } = s.state().clone() else {
+        panic!("a new session waits for a yes");
+    };
+    s.approve(id);
+    step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+    let calls = r.model.calls();
+    let Turn::Outline(outline) = &calls[0].turns[0] else {
+        panic!("{:?}", calls[0].turns);
+    };
+    assert!(outline.contains(r#"list item "Item 150""#), "{outline}");
+    assert!(
+        outline.contains(r#"list item "Item 0" focused"#),
+        "{outline}"
+    );
+    assert!(!outline.contains(r#""Item 151""#), "{outline}");
 }
 
 #[test]

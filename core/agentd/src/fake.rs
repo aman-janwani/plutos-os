@@ -645,6 +645,28 @@ mod scripted_tests {
     }
 
     #[tokio::test]
+    async fn until_waits_while_the_name_is_offscreen() {
+        // Task 8's list-150 on the PAP path: the goal keeps "Item 150" in
+        // the outline before it is on screen; the scroll goes on until a
+        // line shows it on screen, then the click names it.
+        let script = r#"[{"tool":"computer__pointer__scroll","args":{"direction":"down","amount":3},"repeat":5,"until":"Item 150"},
+                         {"tool":"computer__pointer__click","args":{"element_name":"Item 150"}}]"#;
+        let v = vision(script);
+        let off = vec![Turn::Outline(
+            "[desktop] desktop\n  [#2] list\n    [#5] label \"Item 150\" offscreen".into(),
+        )];
+        assert_eq!(next_turns(&v, &off).await.0, "computer__pointer__scroll");
+        let mut on = off.clone();
+        on.push(Turn::Step {
+            did: "Scrolled down 3".into(),
+            diff: "~ [#5] label \"Item 150\"".into(),
+        });
+        let (tool, args) = next_turns(&v, &on).await;
+        assert_eq!(tool, "computer__pointer__click");
+        assert_eq!(args, json!({"element": "[#5]"}));
+    }
+
+    #[tokio::test]
     async fn a_step_delay_holds_each_model_call() {
         let v = vision(r#"[{"tool":"computer__screen__look","repeat":2}]"#)
             .with_step_delay(Duration::from_millis(60));

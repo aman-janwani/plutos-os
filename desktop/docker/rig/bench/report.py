@@ -660,10 +660,14 @@ def self_test():
     assert all(res[k] == "no data" for k in STAGE1_ROWS[:4]), res
     assert res["Steps per minute"] == "pass"
 
-    # Other stages: only their rows; rows not measured here say so.
+    # Other stages: only their rows; rows not measured here are placeholders,
+    # every cell, and the result names the task that will measure them.
     assert [r[0] for r in rows_for(data, {2})] == ["Fallback rate"]
-    later = {r[0]: r[5] for r in rows_for(data, {3})}
-    assert later["Protocol overhead"] == "not measured by this harness yet", later
+    later = {r[0]: r for r in rows_for(data, {3})}
+    assert later["Protocol overhead"][5] == "placeholder: not measured yet (Task 27)", later
+    assert later["Protocol overhead"][1:4] == ("placeholder",) * 3, later
+    for label in ("Snapshot time", "Ring overflow and resync", "Invoke round trip"):
+        assert later[label][5].startswith("placeholder:"), later[label]
     assert "Laptop cost (idle)" in later
 
     text = render(load(d), {1})
@@ -690,6 +694,20 @@ def self_test():
         {"kind": "end", "reason": "gone"}])
     row = {r[0]: r for r in stage1_rows(load(lost))}["Laptop cost (idle)"]
     assert row[1:3] == ("not running", "—") and row[5] == "pass", row
+
+    # The per-task view: one row per task and path.
+    rows = per_task_rows(load(d))
+    assert [(r[0], r[1]) for r in rows] == [("t", "screenshot"), ("t", "pap")], rows
+    shot, pap = rows
+    assert shot[2:6] == ("2/2", "Done 2", "2.0", "5.00"), shot
+    assert shot[11] == "4/4" and shot[12] == "—", shot
+    assert pap[2:5] == ("1/2", "Done 1, GaveUp 1", "2.0"), pap
+    assert pap[11] == "1/4", pap
+    assert pap[12] == "guessed_point 1, point 1", pap
+    assert pap[6] == "1 / 1" and pap[10] == "75,500", pap
+    text = render_per_task(load(d))
+    assert text.count("\n| t |") == 2, text
+    assert "| Task | Path | Success |" in text
     print("report.py self-test OK")
 
 
