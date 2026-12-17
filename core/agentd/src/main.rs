@@ -784,7 +784,43 @@ struct Ending {
     /// Set when the app has gone: blocking calls may go on until then.
     until: Option<Instant>,
     /// Still listening, so a second agentd finds this one and doesn't start.
-    socket: Option<(PathBuf, std::os::unix::net::UnixListener)>,
+    /// While it waits (up to 10 s, then 2 s more), the kernel still accepts
+    /// connections on this socket that nobody will ever answer: a client
+    /// that connects then sees its request go unanswered until the process
+    /// ends and the connection closes.
+    socket: Option<(SocketFile, std::os::unix::net::UnixListener)>,
+}
+
+/// The socket file this agentd made, known by its device and inode, so it
+/// is removed only while it is still that file.
+struct SocketFile {
+    path: PathBuf,
+    id: (u64, u64),
+}
+
+impl SocketFile {
+    fn identity(path: &Path) -> Option<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path)
+            .ok()
+            .map(|m| (m.dev(), m.ino()))
+    }
+
+    /// The file at `path` now. Taken just after binding.
+    fn of(path: &Path) -> Option<SocketFile> {
+        Self::identity(path).map(|id| SocketFile {
+            path: path.to_path_buf(),
+            id,
+        })
+    }
+
+    /// Removes the file, unless another agentd has put its own socket at the
+    /// path since (it may have, after a long wait to stop).
+    fn remove(self) {
+        if Self::identity(&self.path) == Some(self.id) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 impl From<u8> for Ending {
@@ -812,10 +848,11 @@ fn main() -> std::process::ExitCode {
         // Waits for every blocking call, however long it takes.
         None => drop(runtime),
     }
-    if let Some((path, listener)) = ending.socket {
+    if let Some((file, listener)) = ending.socket {
         // In this order: once nobody listens, another agentd may put its own
-        // socket at this path.
-        let _ = std::fs::remove_file(path);
+        // socket at this path. Before that, one may already have (it found
+        // the file gone, or replaced it), so only this agentd's own file goes.
+        file.remove();
         drop(listener);
     }
     ending.code
@@ -853,6 +890,7 @@ async fn run() -> Ending {
             return Ending::from(1);
         }
     };
+    let socket_file = SocketFile::of(&socket);
 
     let (service, staging) = match build_service(&args, &socket) {
         Ok((s, staging)) => (Arc::new(s), staging),
@@ -957,7 +995,10 @@ async fn run() -> Ending {
     Ending {
         code: exit,
         until,
-        socket: listener.into_std().ok().map(|l| (socket, l)),
+        socket: listener
+            .into_std()
+            .ok()
+            .and_then(|l| socket_file.map(|f| (f, l))),
     }
 }
 
@@ -1078,6 +1119,26 @@ mod tests {
 
         let _stuck = InFlight::enter(&in_flight);
         finish_requests(&in_flight, Duration::from_millis(100)).await;
+    }
+
+    /// Task 3 review: after a long wait to stop, a second agentd may have put
+    /// its own socket at the path. The first one must leave that one alone.
+    #[tokio::test]
+    async fn the_socket_file_is_removed_only_while_it_is_still_this_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+
+        let first = bind_private(&socket).unwrap();
+        let mine = SocketFile::of(&socket).expect("the socket was just made");
+        drop(first);
+        std::fs::remove_file(&socket).unwrap();
+        let _second = bind_private(&socket).unwrap();
+        mine.remove();
+        assert!(socket.exists(), "the newer agentd's socket was removed");
+
+        let theirs = SocketFile::of(&socket).unwrap();
+        theirs.remove();
+        assert!(!socket.exists(), "its own socket stays behind");
     }
 
     #[tokio::test]
