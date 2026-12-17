@@ -1,0 +1,21 @@
+# shellcheck shell=bash
+# The on-device model the offline test measures (PAP Task 39), pinned to its
+# exact files. fetch_model.sh downloads them from their makers and checks
+# every byte against these sums; nothing else is ever downloaded.
+#
+# The model: Qwen3-4B, Q4_K_M, from the Qwen team's own repository on Hugging
+# Face, at a fixed commit. Apache-2.0. About 2.5 GB on disk and about 4.5 GB
+# in memory with the test's 12k-token context, so it fits the test machines'
+# 9 GB a container. It runs on the processor; no GPU.
+MODEL_URL=https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/bc640142c66e1fdd12af0bd68f40445458f3869b/Qwen3-4B-Q4_K_M.gguf
+MODEL_FILE=Qwen3-4B-Q4_K_M.gguf
+MODEL_SHA256=7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5
+# The name agentd asks for (local_agent_model); the server answers to it.
+MODEL_ID=qwen3-4b-q4_k_m
+
+# The server: llama.cpp's own build for Ubuntu on x86-64, release b12751
+# (25 November 2026), from its GitHub releases. MIT. Its llama-server speaks
+# the OpenAI chat API on 127.0.0.1 only.
+LLAMA_URL=https://github.com/ggml-org/llama.cpp/releases/download/b12751/llama-b12751-bin-ubuntu-x64.tar.gz
+LLAMA_SHA256=d0f565208f8b28b1129e95d723a05e58a6ec97c87f7ca933df8023fa60a274ea
+LLAMA_DIR=llama-b12751

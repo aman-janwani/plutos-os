@@ -782,6 +782,91 @@ mod scripted_tests {
         assert_eq!(fs::read(dump.join("last.png")).unwrap(), b"PNG");
     }
 
+    // ---- the on-device model (--fake-local-script, Task 39)
+
+    #[tokio::test]
+    async fn the_on_device_script_plays_only_the_on_device_tools() {
+        let v = vision(
+            r#"[{"tool":"computer__node__act","args":{"node_name":"Apply","action":"press"}},
+                {"tool":"computer__pointer__click","args":{"element_name":"Apply"}},
+                {"tool":"computer__screen__look"},
+                {"tool":"computer__session__done","args":{"summary":"ok"}}]"#,
+        )
+        .on_device();
+        let t = outline_turn();
+        assert_eq!(
+            next_turns(&v, &t).await,
+            (
+                "computer__node__act".into(),
+                json!({"node": "[#9]", "action": "press"})
+            )
+        );
+        // A click by point and a look need a picture: the on-device model
+        // is never offered them, so the script can't play them.
+        for tool in ["computer__pointer__click", "computer__screen__look"] {
+            let (got, args) = next_turns(&v, &t).await;
+            assert_eq!(got, "computer__session__give_up", "{tool}: {args}");
+            assert!(
+                args["reason"].as_str().unwrap().contains(tool),
+                "{tool}: {args}"
+            );
+        }
+        assert_eq!(next_turns(&v, &t).await.0, "computer__session__done");
+    }
+
+    fn chooser_handle(dir: &Path) -> pikko_agent::model::VisionHandle {
+        pikko_agent::model::ModelChooser::new(
+            std::sync::Arc::new(FakeLocal),
+            "http://127.0.0.1:9/v1".into(),
+            "fake/cloud".into(),
+            std::sync::Arc::new(pikko_agent::secrets::MemoryStore::default()),
+            std::sync::Arc::new(pikko_agent::model::SpendTracker::new(5.0)),
+        )
+        .with_models_file(dir.join("models.toml"))
+        .vision_handle()
+    }
+
+    #[tokio::test]
+    async fn a_local_script_is_the_on_device_route() {
+        use pikko_agent::computer::service::VisionSource;
+        let dir = tempfile::tempdir().unwrap();
+        let source = FakeVisionSource {
+            handle: chooser_handle(dir.path()),
+            model: None,
+            local: Some(std::sync::Arc::new(
+                vision(r#"[{"tool":"computer__session__done","args":{"summary":"ok"}}]"#)
+                    .on_device(),
+            )),
+        };
+        let route = source.local_route().await.unwrap();
+        assert_eq!(route.used, pikko_agent::model::Used::Local);
+        let (tool, _) = route
+            .model
+            .next_action_turns("g", &outline_turn(), None)
+            .await
+            .unwrap();
+        assert_eq!(tool, "computer__session__done");
+    }
+
+    #[tokio::test]
+    async fn without_a_local_script_the_real_on_device_route_answers() {
+        use pikko_agent::computer::service::VisionSource;
+        let dir = tempfile::tempdir().unwrap();
+        let source = FakeVisionSource {
+            handle: chooser_handle(dir.path()),
+            model: Some(std::sync::Arc::new(vision("[]"))),
+            local: None,
+        };
+        // No local_agent_model in models.toml: the real route's own words.
+        let err = source.local_route().await.err().unwrap().to_string();
+        assert!(err.contains("pikko models set local_agent_model"), "{err}");
+        // The cloud stays the pretend one.
+        assert_eq!(
+            source.cloud_route().await.unwrap().used,
+            pikko_agent::model::Used::Cloud
+        );
+    }
+
     #[tokio::test]
     async fn the_picture_the_model_saw_is_dumped() {
         let dir = tempfile::tempdir().unwrap();

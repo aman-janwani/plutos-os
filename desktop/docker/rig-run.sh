@@ -103,7 +103,12 @@ fi
 # included (the test box keeps the rest of its memory for its owner).
 MEM=()
 [ -n "${PIKKO_DOCKER_MEMORY:-}" ] && MEM=(--memory "$PIKKO_DOCKER_MEMORY" --memory-swap "$PIKKO_DOCKER_MEMORY")
-exec docker run --rm ${MEM[@]+"${MEM[@]}"} ${TTY[@]+"${TTY[@]}"} ${ENVS[@]+"${ENVS[@]}"} ${CONFINE[@]+"${CONFINE[@]}"} \
+# RIG_NETWORK=none: the container gets no network at all, only its own
+# loopback (the offline test, t_pap_offline.sh). Nothing can be downloaded
+# then, so build first in a container with the network.
+NET=()
+[ -n "${RIG_NETWORK:-}" ] && NET=(--network "$RIG_NETWORK")
+exec docker run --rm ${MEM[@]+"${MEM[@]}"} ${NET[@]+"${NET[@]}"} ${TTY[@]+"${TTY[@]}"} ${ENVS[@]+"${ENVS[@]}"} ${CONFINE[@]+"${CONFINE[@]}"} \
   --security-opt seccomp=unconfined \
   --security-opt systempaths=unconfined \
   --security-opt no-new-privileges \
