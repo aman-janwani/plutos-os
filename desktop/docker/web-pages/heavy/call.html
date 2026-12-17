@@ -1,0 +1,14 @@
+<!doctype html>
+<!-- Test page (Task 45f): a call with no sound. Camera and microphone on (the
+     rig's mock devices), shown muted, so WebKit never says it plays sound. -->
+<meta charset="utf-8">
+<title>call</title>
+<video id="v" muted autoplay playsinline width="320"></video>
+<script>
+  navigator.mediaDevices.getUserMedia({ video: true, audio: true })
+    .then((s) => {
+      document.getElementById("v").srcObject = s;
+      document.title = "call on";
+    })
+    .catch((e) => { document.title = "call refused " + e.name; });
+</script>

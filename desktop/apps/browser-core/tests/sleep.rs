@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::Path;
 
+use pikko_browser_core::sleep::{MemoryUse, memory_use, same_site};
 use pikko_browser_core::{Memory, SleepPolicy, TabId, TabState, read_memory};
 
 const MIN: u64 = 60_000;
@@ -17,6 +18,11 @@ fn tab(id: u32, ago_ms: u64) -> TabState {
         playing: false,
         assistant: false,
         asks_before_close: false,
+        capturing: false,
+        uploading: false,
+        typed: false,
+        pinned: false,
+        paired: false,
     }
 }
 
@@ -320,4 +326,105 @@ fn read_memory_without_files_is_unknown() {
             pressure_some_avg10: 0.0,
         }
     );
+}
+
+#[test]
+fn in_use_tabs_stay_awake() {
+    // A call with no sound (camera, microphone or screen), an upload, text
+    // typed since the page loaded, a pinned tab, and an opener or popup of a
+    // payment or a sign-in: none sleeps, whatever the reason.
+    let p = SleepPolicy::default();
+    let kept = [
+        TabState {
+            capturing: true,
+            ..tab(2, 50 * MIN)
+        },
+        TabState {
+            uploading: true,
+            ..tab(3, 49 * MIN)
+        },
+        TabState {
+            typed: true,
+            ..tab(4, 48 * MIN)
+        },
+        TabState {
+            pinned: true,
+            ..tab(5, 47 * MIN)
+        },
+        TabState {
+            paired: true,
+            ..tab(6, 46 * MIN)
+        },
+    ];
+    let mut tabs = vec![front(1)];
+    tabs.extend(kept.iter().cloned());
+    tabs.push(tab(7, 20 * MIN));
+    tabs.push(tab(8, MIN));
+    // Idle, with room for twelve: only the plain idle tab.
+    let big = Memory {
+        total_kb: 16 * GIB_KB,
+        available_kb: 8 * GIB_KB,
+        pressure_some_avg10: 0.0,
+    };
+    assert_eq!(ids(&p.next(&tabs, &big, NOW)), [7]);
+    // Low memory and eight awake: only plain tabs, never the kept ones.
+    let pressed = Memory {
+        pressure_some_avg10: 50.0,
+        ..low()
+    };
+    let got = ids(&p.next(&tabs, &pressed, NOW));
+    assert_eq!(got, [7, 8], "{got:?}");
+}
+
+const LIMIT_KB: u64 = 1024 * 1024;
+
+#[test]
+fn front_tab_over_the_limit_gets_a_notice_never_a_stop() {
+    let t = front(1);
+    assert_eq!(memory_use(&t, Some(582 * 1024), LIMIT_KB), MemoryUse::Fine);
+    assert_eq!(memory_use(&t, Some(LIMIT_KB + 1), LIMIT_KB), MemoryUse::Notice);
+    assert_eq!(memory_use(&t, Some(8 * LIMIT_KB), LIMIT_KB), MemoryUse::Notice);
+}
+
+#[test]
+fn background_runaway_is_stopped_unless_in_use() {
+    let t = tab(2, MIN);
+    assert_eq!(memory_use(&t, Some(900 * 1024), LIMIT_KB), MemoryUse::Fine);
+    assert_eq!(memory_use(&t, Some(LIMIT_KB + 1), LIMIT_KB), MemoryUse::Stop);
+    // Not known yet: nothing is done.
+    assert_eq!(memory_use(&t, None, LIMIT_KB), MemoryUse::Fine);
+    // Something the person is using is never stopped: a notice instead.
+    for in_use in [
+        TabState { playing: true, ..tab(2, MIN) },
+        TabState { capturing: true, ..tab(2, MIN) },
+        TabState { uploading: true, ..tab(2, MIN) },
+        TabState { typed: true, ..tab(2, MIN) },
+        TabState { asks_before_close: true, ..tab(2, MIN) },
+        TabState { assistant: true, ..tab(2, MIN) },
+        TabState { pinned: true, ..tab(2, MIN) },
+        TabState { paired: true, ..tab(2, MIN) },
+    ] {
+        assert_eq!(
+            memory_use(&in_use, Some(2 * LIMIT_KB), LIMIT_KB),
+            MemoryUse::Notice,
+            "{in_use:?}"
+        );
+    }
+    // A sleeping tab has no process to stop.
+    let asleep = TabState { awake: false, ..tab(2, MIN) };
+    assert_eq!(memory_use(&asleep, Some(2 * LIMIT_KB), LIMIT_KB), MemoryUse::Fine);
+}
+
+#[test]
+fn same_site_is_the_last_two_labels_or_the_whole_address() {
+    assert!(same_site("https://mail.example.com/a", "https://docs.example.com/b"));
+    assert!(same_site("https://example.com/", "http://www.example.com:8080/"));
+    assert!(!same_site("https://example.com/", "https://example.org/"));
+    // An address by number is its own site.
+    assert!(same_site("http://127.0.0.30:8765/a", "http://127.0.0.30:8765/b"));
+    assert!(!same_site("http://127.0.0.30:8765/a", "http://127.0.0.31:8765/a"));
+    assert!(same_site("http://localhost:1/", "http://localhost:2/"));
+    // Pages that are not on the web share with nothing.
+    assert!(!same_site("about:blank", "about:blank"));
+    assert!(!same_site("", "https://example.com/"));
 }
