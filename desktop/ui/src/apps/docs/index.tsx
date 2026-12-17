@@ -715,8 +715,9 @@ function Docs({ app }: { app: AppApi }) {
   useEffect(() => {
     void (async () => {
       try {
-        // Nothing typed before the first document shows would be in it.
-        await locked(async () => {
+        // Nothing typed before the first document shows would be in it, and a
+        // verb waits for it.
+        await loads.run(() => locked(async () => {
           // A page that started again after being hidden: this window's own
           // unsaved text is still kept, so put it back instead of starting over.
           let own = false;
@@ -735,7 +736,7 @@ function Docs({ app }: { app: AppApi }) {
             else if (launch?.template) await load({ call: "docs_new_from_template", args: { template: launch.template } });
             else await load({ call: "docs_new" });
           }
-        });
+        }));
       } catch (e) {
         setNotice({ text: words(e), bad: true });
       }

@@ -698,6 +698,24 @@ for (const id of ["sheet.set_cell", "sheet.insert_row", "sheet.undo"] as const) 
   });
 }
 
+for (const k of [
+  { id: "doc.set_style", params: { style: "heading1" } },
+  { id: "doc.insert_text", params: { text: "Water" } },
+]) {
+  test(`a_doc_verb_is_not_done_before_the_first_document_shows (${k.id})`, async ({ page }) => {
+    await page.route("**/__fixture/first.js", (r) => r.fulfill({ contentType: "text/javascript", body: `window.__pikkoDocsBody = ${JSON.stringify(doc("First"))};` }));
+    await mount(page, null, { docs_new: { name: "Untitled", saved: false, body_url: "/__fixture/first.js" } });
+    await hold(page, "docs_recover_find", "asked");
+    await newTab(page, "document");
+    await held(page);
+    const action = await verb(page, 0, k.id);
+    expect((await invoke(page, 0, action, k.params)).status).toBe("refused");
+    await letGo(page);
+    await expect(page.frameLocator('iframe[title^="Document"]').locator(".ProseMirror")).toHaveText("First");
+    expect((await invoke(page, 0, action, k.params)).status).toBe("done");
+  });
+}
+
 test("a_change_under_way_is_asked_about_before_another_workbook_opens", async ({ page }) => {
   await mount(page);
   await openBook(page);
