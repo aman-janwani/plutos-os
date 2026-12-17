@@ -37,8 +37,11 @@ export const failed = (message: string): VerbResult => ({ status: "failed", mess
 const ANOTHER_SHOWN = "Another file is open here now, so I left it as it is.";
 const OPENING = "Another file is being opened here. Try again once it is.";
 /** How long a verb waits for a load to end (a look at the file that changes
- * nothing is over in a moment). */
-const LOAD_WAIT_MS = 2000;
+ * nothing is over in a moment). It must stay well below the time the helper
+ * gives an app to answer (`[pap] invoke_timeout_ms`, 2000 unless set): a
+ * refusal after that is never heard, and Plutos says the change may or may not
+ * have happened when it didn't. */
+const LOAD_WAIT_MS = 1200;
 
 /** The loads under way in a page whose host opens a file before the page shows
  * it: meanwhile the page still shows the last one, which is about to go. */
