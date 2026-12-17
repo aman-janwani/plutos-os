@@ -795,10 +795,13 @@ function Docs({ app }: { app: AppApi }) {
 
   // ---- title and shortcuts -----------------------------------------------------------
 
+  // A title says whether anything is unsaved, and Office lets go of the kept text
+  // of a tab that closes after one. While that text is on offer the tab has none.
+  const offered = none !== null && ownKept && recover !== null;
   useEffect(() => {
-    if (started) app.setTitle(`${name}${dirty ? " (not saved)" : ""} - Docs`.slice(0, 120));
+    if (started && !offered) app.setTitle(`${name}${dirty ? " (not saved)" : ""} - Docs`.slice(0, 120));
     // `app.setTitle` is stable.
-  }, [name, dirty, started]);
+  }, [name, dirty, started, offered]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

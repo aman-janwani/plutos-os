@@ -5,16 +5,18 @@
 //! holds the three editors' backends and hands each call to the right one by
 //! its namespace, so none of them changed. A tab is told apart by the number
 //! the page puts on the call (`AppEnvelope::tab`); the window turns it into a
-//! session number of its own (`session_id`), which is all the editors' modules
-//! key their one-document-per-window state by.
+//! session number of its own (`Tabs`), which is all the editors' modules key
+//! their one-document-per-window state by.
 //!
 //! What lives here besides routing: which kind a file is (by name only), the
 //! Home page's recent files, the window's open-file requests (a second launch
 //! of `pikko-app office`, or of the `docs`, `sheets`, `slides` aliases, reaches
 //! the first), and the rules for what a tab may call.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -145,12 +147,59 @@ pub fn launch_view(launch: &Launch, tokens: &mut TokenTable<TokenTarget>) -> Val
     })
 }
 
-/// The editor session number of a tab. The editors' modules know one document
-/// per number, and the window numbers are small, so tabs of different windows
-/// (there is one window, but the rule needs no such luck) never meet. The
-/// Home page, which is no tab, has `tab` 255.
-pub fn session_id(win_id: u32, tab: Option<u8>) -> u32 {
-    (win_id << 8) | u32::from(tab.unwrap_or(0xff))
+/// The tabs of one window whose editor has called the host: which editor each
+/// is, and its session number. The editors' modules know one document per
+/// number.
+///
+/// The page goes round its tab numbers, so a closed tab's is another file's
+/// later. A session number is never used twice: whatever is still under way for
+/// a closed tab can't reach the next one. A page that starts again (it crashed,
+/// or the app was hidden) has its tabs back under the same numbers, and they
+/// are the same sessions.
+#[derive(Default)]
+pub struct Tabs(HashMap<u8, (AppNs, u32)>);
+
+impl Tabs {
+    /// The session of a call from `tab` (`None`: Office's own page) of window
+    /// `win_id`, if it may make it (see [`tab_allows`]). A tab's first editor
+    /// call binds it.
+    pub fn session_of(
+        &mut self,
+        win_id: u32,
+        tab: Option<u8>,
+        call: &AppCall,
+    ) -> Result<u32, &'static str> {
+        let bound = tab.and_then(|t| self.0.get(&t).copied());
+        let ns = tab_allows(tab, call.namespace(), bound.map(|(ns, _)| ns), call)?;
+        Ok(match (tab, ns, bound) {
+            (_, _, Some((_, session))) => session,
+            (Some(t), Some(ns), None) => {
+                let session = next_session();
+                self.0.insert(t, (ns, session));
+                session
+            }
+            // Office's own page is no tab: the window's number, which is small.
+            _ => win_id,
+        })
+    }
+
+    /// The tab is closed for good: its session, which is to be forgotten. None
+    /// for a tab whose editor never called.
+    pub fn close(&mut self, tab: u8) -> Option<u32> {
+        self.0.remove(&tab).map(|(_, session)| session)
+    }
+
+    /// [`Tabs::close`] for all that are left: the window has closed.
+    pub fn close_all(&mut self) -> Vec<u32> {
+        self.0.drain().map(|(_, (_, session))| session).collect()
+    }
+}
+
+/// A session number no tab or window of this process has had (windows' numbers
+/// are small).
+fn next_session() -> u32 {
+    static NEXT: AtomicU32 = AtomicU32::new(1 << 31);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// The PAP source a page's calls belong to: Office's own page (Home's side)
@@ -363,9 +412,9 @@ impl AppBackend for OfficeApp {
             AppNs::Office => match call {
                 AppCall::OfficeRecent => Ok(self.recent(ctx)),
                 AppCall::OfficePickOpen => self.pick_open(ctx).await,
-                // The window counts these itself (it must know before the
+                // The window sees to these itself (it must know before the
                 // backend is asked); nothing is left to do here.
-                AppCall::OfficeDirty { .. } => Ok(Value::Null),
+                AppCall::OfficeDirty { .. } | AppCall::OfficeTabClosed { .. } => Ok(Value::Null),
                 _ => Err(NOT_ALLOWED.to_owned()),
             },
             ns @ (AppNs::Docs | AppNs::Sheets | AppNs::Slides) => {
@@ -393,6 +442,12 @@ impl AppBackend for OfficeApp {
 
     fn window_title(&self) -> Option<String> {
         Some("Office".to_owned())
+    }
+
+    fn forget(&self, session: u32, keep_draft: bool) {
+        for e in self.editors().into_iter().flatten() {
+            e.forget(session, keep_draft);
+        }
     }
 
     fn flush(&self, closing_last: bool) {
@@ -495,10 +550,221 @@ mod tests {
     fn sessions_of_two_tabs_never_meet() {
         let mut seen = std::collections::HashSet::new();
         for win in [1, 2, 300] {
-            for tab in (0..24).map(Some).chain([None]) {
-                assert!(seen.insert(session_id(win, tab)), "{win} {tab:?}");
+            let mut tabs = Tabs::default();
+            let make = AppCall::DocsMakeFromPrompt {
+                prompt: "a letter".into(),
+                sources: vec![],
+            };
+            assert!(seen.insert(tabs.session_of(win, None, &make).unwrap()));
+            // Not even two that had the same number.
+            for tab in (0..24).chain(0..24) {
+                let s = tabs.session_of(win, Some(tab), &AppCall::DocsNew).unwrap();
+                assert!(seen.insert(s), "{win} {tab}");
+                assert_eq!(tabs.session_of(win, Some(tab), &AppCall::DocsNew), Ok(s));
+                assert_eq!(tabs.close(tab), Some(s));
+                assert_eq!(tabs.close(tab), None);
             }
         }
+    }
+
+    /// Office with the three editors' real modules on a home of its own, and
+    /// the calls its page makes.
+    struct Page {
+        app: OfficeApp,
+        ctx: AppCtx,
+        tabs: std::cell::RefCell<Tabs>,
+        main: gtk4::glib::MainContext,
+        home: PathBuf,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Page {
+        fn new() -> Page {
+            let dir = tempfile::tempdir().unwrap();
+            let home = fs::canonicalize(dir.path()).unwrap();
+            Page {
+                app: OfficeApp {
+                    docs: editor(Ok(DocsApp::test(&home))),
+                    sheets: editor(Ok(SheetsApp::test(&home))),
+                    slides: editor(SlidesApp::new()),
+                },
+                ctx: AppCtx::test(&home),
+                tabs: Default::default(),
+                main: gtk4::glib::MainContext::new(),
+                home,
+                _dir: dir,
+            }
+        }
+
+        /// One call from a tab, the way the window takes it.
+        fn call(&self, tab: u8, call: AppCall) -> Result<Value, String> {
+            let win_id = self.tabs.borrow_mut().session_of(1, Some(tab), &call)?;
+            let ctx = AppCtx {
+                win_id,
+                tokens: self.ctx.tokens.clone(),
+                ..AppCtx::test(&self.home)
+            };
+            self.main.block_on(self.app.handle(call, &ctx))
+        }
+
+        /// The tab closes with "Don't save".
+        fn close(&self, tab: u8) {
+            if let Some(session) = self.tabs.borrow_mut().close(tab) {
+                self.app.forget(session, false);
+            }
+        }
+
+        /// A new file in `tab` with the words `text` in it, kept but not saved.
+        fn typed(&self, tab: u8, kind: Kind, text: &str) -> u32 {
+            let id = |r: &Value, key: &str| r[key].as_u64().unwrap() as u32;
+            if kind == Kind::Sheet {
+                let book = id(&self.call(tab, AppCall::SheetsNew).unwrap(), "book");
+                let input = text.to_owned();
+                self.call(
+                    tab,
+                    AppCall::SheetsSetCell {
+                        book,
+                        sheet: 0,
+                        row: 0,
+                        col: 0,
+                        input,
+                    },
+                )
+                .unwrap();
+                self.call(tab, AppCall::SheetsAutosave { book }).unwrap();
+                return book;
+            }
+            let doc = id(&self.call(tab, AppCall::DocsNew).unwrap(), "doc");
+            let mut body = pikko_office::docs::blank();
+            body.title = text.to_owned();
+            let text = serde_json::to_string(&body).unwrap();
+            let total = text.len() as u32;
+            let r = self
+                .call(tab, AppCall::DocsSaveBegin { doc, total })
+                .unwrap();
+            let upload = id(&r, "upload");
+            self.call(
+                tab,
+                AppCall::DocsSaveChunk {
+                    doc,
+                    upload,
+                    seq: 0,
+                    text,
+                },
+            )
+            .unwrap();
+            self.call(tab, AppCall::DocsDraftEnd { doc, upload })
+                .unwrap();
+            doc
+        }
+
+        /// A saved file of this kind, as a token.
+        fn file(&self, kind: Kind, name: &str) -> String {
+            let path = self.home.join(name);
+            let roots = self.ctx.roots.clone();
+            let (id, missing) = (u32::MAX - 9, PathBuf::from("/nonexistent"));
+            let drafts = self.home.join("other");
+            let num = |r: Value, key: &str| r[key].as_u64().unwrap() as u32;
+            if kind == Kind::Sheet {
+                let m = pikko_office::SheetsModule::new(drafts, 1, 0, missing);
+                let book = num(m.new_book(id).unwrap(), "book");
+                m.set_cell(id, book, 0, 0, 0, name).unwrap();
+                m.choose_target(id, book, path.clone()).unwrap();
+                m.save(id, book, &roots).unwrap();
+            } else {
+                let m = pikko_office::DocsModule::new(drafts, 1, 0, missing);
+                let doc = num(m.new_doc(id).unwrap(), "doc");
+                let text = serde_json::to_string(&pikko_office::docs::blank()).unwrap();
+                let upload = num(m.save_begin(id, doc, text.len() as u32).unwrap(), "upload");
+                m.save_chunk(id, doc, upload, 0, &text).unwrap();
+                m.choose_target(id, doc, path.clone()).unwrap();
+                m.save_end(id, doc, upload, &roots).unwrap();
+            }
+            issue_existing(&self.ctx, &path).unwrap()
+        }
+    }
+
+    #[test]
+    fn workbooks_closed_unsaved_leave_room_for_another() {
+        let page = Page::new();
+        for tab in 0..17 {
+            page.typed(tab, Kind::Sheet, "1");
+            page.close(tab);
+        }
+        let token = page.file(Kind::Sheet, "a.pikkosheet");
+        let r = page.call(17, AppCall::SheetsOpen { token }).unwrap();
+        assert_eq!(r["name"], "a");
+    }
+
+    #[test]
+    fn a_number_that_comes_round_is_the_new_files_alone() {
+        let page = Page::new();
+        let sheet = page.file(Kind::Sheet, "a.pikkosheet");
+        let doc = page.file(Kind::Doc, "a.pikkodoc");
+        // A tab that was a workbook, and is a document now.
+        page.typed(0, Kind::Sheet, "discarded");
+        page.close(0);
+        let token = doc.clone();
+        let r = page.call(0, AppCall::DocsOpen { token }).unwrap();
+        assert_eq!(r["name"], "a");
+        // A workbook again: its editor asks what it has first (a page that
+        // starts again has something), and is given nothing of the last one's.
+        page.typed(1, Kind::Sheet, "discarded");
+        page.close(1);
+        assert_eq!(page.call(1, AppCall::SheetsCurrent).unwrap()["open"], false);
+        let token = sheet.clone();
+        assert_eq!(
+            page.call(1, AppCall::SheetsOpen { token }).unwrap()["name"],
+            "a"
+        );
+        // And a document again: there is no text of its own to bring back.
+        page.typed(2, Kind::Doc, "discarded");
+        page.close(2);
+        let r = page.call(2, AppCall::DocsRecoverFind).unwrap();
+        assert_eq!(r, json!({ "found": false }));
+        let r = page.call(2, AppCall::DocsOpen { token: doc }).unwrap();
+        assert_eq!(r["name"], "a");
+    }
+
+    #[test]
+    fn a_page_that_starts_again_still_has_its_own_text() {
+        let page = Page::new();
+        page.typed(0, Kind::Doc, "mine");
+        page.typed(1, Kind::Sheet, "mine");
+        // Another tab closing is nothing to them.
+        page.typed(2, Kind::Sheet, "gone");
+        page.close(2);
+        // The page is made again and asks what its tabs hold.
+        let r = page.call(0, AppCall::DocsRecoverFind).unwrap();
+        assert_eq!(r["own"], true);
+        let r = page.call(0, AppCall::DocsRecoverTake).unwrap();
+        assert_eq!(r["resumed"], true);
+        let r = page.call(1, AppCall::SheetsCurrent).unwrap();
+        assert_eq!((&r["open"], &r["dirty"]), (&json!(true), &json!(true)));
+    }
+
+    #[test]
+    fn a_call_for_a_closed_tab_reaches_no_later_one() {
+        let page = Page::new();
+        let doc = page.typed(0, Kind::Doc, "discarded");
+        let session = page.tabs.borrow().0[&0].1;
+        page.close(0);
+        // It left the page before the close and gets here after it.
+        let late = |call: AppCall| {
+            let ctx = AppCtx {
+                win_id: session,
+                ..AppCtx::test(&page.home)
+            };
+            page.main.block_on(page.app.handle(call, &ctx))
+        };
+        assert!(late(AppCall::DocsSaveBegin { doc, total: 2 }).is_err());
+        assert!(late(AppCall::DocsNew).is_err());
+        assert!(late(AppCall::DocsRecoverTake).is_err());
+        // Nothing is left, for the next file in the tab or for a later run.
+        let r = page.call(0, AppCall::DocsRecoverFind).unwrap();
+        assert_eq!(r, json!({ "found": false }));
+        let drafts = fs::read_dir(page.home.join("state/drafts/docs")).unwrap();
+        assert_eq!(drafts.count(), 0);
     }
 
     #[test]

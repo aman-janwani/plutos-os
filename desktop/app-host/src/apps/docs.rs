@@ -327,8 +327,28 @@ impl AppBackend for DocsApp {
         }))
     }
 
+    fn forget(&self, session: u32, keep_draft: bool) {
+        self.module.forget(session, keep_draft);
+    }
+
     fn window_title(&self) -> Option<String> {
         Some("Docs".to_owned())
+    }
+}
+
+#[cfg(test)]
+impl DocsApp {
+    /// Docs with its drafts in the test's own `home`.
+    pub fn test(home: &std::path::Path) -> DocsApp {
+        DocsApp {
+            module: DocsModule::new(
+                home.join("state/drafts"),
+                std::process::id(),
+                current_pid_start(),
+                PathBuf::from("/nonexistent"),
+            ),
+            runtime: OnceCell::new(),
+        }
     }
 }
 
@@ -340,15 +360,7 @@ mod tests {
     fn a_page_that_starts_again_is_told_the_file_its_text_is_in() {
         let dir = tempfile::tempdir().unwrap();
         let home = std::fs::canonicalize(dir.path()).unwrap();
-        let app = DocsApp {
-            module: DocsModule::new(
-                home.join("state/drafts"),
-                std::process::id(),
-                current_pid_start(),
-                PathBuf::from("/nonexistent"),
-            ),
-            runtime: OnceCell::new(),
-        };
+        let app = DocsApp::test(&home);
         let ctx = AppCtx::test(&home);
         let main = glib::MainContext::new();
         let call = |c: AppCall| main.block_on(app.handle(c, &ctx)).unwrap();

@@ -759,6 +759,15 @@ pub enum AppCall {
     OfficeDirty {
         count: u8,
     },
+    /// Office: tab `tab` is closed for good (its number may be another file's
+    /// next), so the host forgets what its editor had open and the text kept
+    /// for it. `keep_draft`: the page never heard whether there was any unsaved
+    /// text, so nobody was asked about it: it is kept for a later run. Office's
+    /// own page sends it, never a tab, and never for a page that starts again.
+    OfficeTabClosed {
+        tab: u8,
+        keep_draft: bool,
+    },
     /// Photos: the library's groups, newest or biggest first (`{ groups: [{
     /// key, title, count, cover }], scan }`). `by` is place or month; a place
     /// group holds only photos with GPS near a known city, named from the
@@ -2083,9 +2092,10 @@ impl AppCall {
             | AppCall::SlidesFromDocument { .. }
             | AppCall::SlidesPresent { .. }
             | AppCall::SlidesEndPresent => AppNs::Slides,
-            AppCall::OfficeRecent | AppCall::OfficePickOpen | AppCall::OfficeDirty { .. } => {
-                AppNs::Office
-            }
+            AppCall::OfficeRecent
+            | AppCall::OfficePickOpen
+            | AppCall::OfficeDirty { .. }
+            | AppCall::OfficeTabClosed { .. } => AppNs::Office,
             AppCall::PhotosGroups { .. }
             | AppCall::PhotosList { .. }
             | AppCall::PhotosOpen { .. }

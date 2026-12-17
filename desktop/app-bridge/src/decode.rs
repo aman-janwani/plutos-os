@@ -96,6 +96,11 @@ pub fn decode(a: AppId, raw: &str) -> Result<AppEnvelope, AppError> {
     {
         return Err(AppError::Malformed("too many tabs".into()));
     }
+    if let AppCall::OfficeTabClosed { tab, .. } = &env.body
+        && *tab >= crate::call::MAX_OFFICE_TABS
+    {
+        return Err(AppError::Malformed("no such tab".into()));
+    }
     let ns = env.body.namespace();
     if !allowed(a, ns) {
         return Err(AppError::NotAllowed(ns));

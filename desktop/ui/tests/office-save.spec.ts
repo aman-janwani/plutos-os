@@ -494,6 +494,41 @@ for (const why of ["its body doesn't come", "the host can't read it"]) {
     await EDITORS[0].shows(page, "My own");
     await expect(tab(page, "Plan (not saved)")).toBeVisible();
     await expect(docs(page).getByText("I kept your unsaved text.")).toHaveCount(0);
+    // Now it is asked about, so it goes with the tab.
+    await page.locator(".tab-close").first().click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Don't save" }).click();
+    await expect.poll(() => forgotten(page)).toEqual([{ tab: 0, keep_draft: false }]);
+  });
+}
+
+/** What the host was told to forget. */
+const forgotten = async (page: Page) =>
+  (await appCalls(page)).flatMap((c) => (c.call === "office_tab_closed" ? [(c as { args: { tab: number; keep_draft: boolean } }).args] : []));
+
+for (const gone of ["its tab closes", "the window closes"]) {
+  test(`Docs: text that is kept but couldn't be shown is still kept when ${gone}`, async ({ page }) => {
+    await page.route("**/__fixture/own.js", (r) => r.fulfill({ status: 404, contentType: "text/plain", body: "" }));
+    const saved = JSON.stringify({ tabs: [{ id: 3, kind: "doc", token: "tok-first", title: "Plan" }], active: 3, next: 4 });
+    await mountApp(page, "office", {
+      replies: {
+        ...replies,
+        app_ready: { state: saved, launch: { open: [], new: null } },
+        docs_recover_find: { found: false, own: true },
+        docs_recover_take: { name: "Plan", saved: true, resumed: true, body_url: "/__fixture/own.js" },
+      },
+    });
+    await expect(docs(page).getByText("No document is open")).toBeVisible();
+    await expect(docs(page).getByText("I kept your unsaved text.")).toBeVisible();
+    // Long enough for a title to have come; the tab keeps the name it had.
+    await page.waitForTimeout(300);
+    await expect.soft(page.getByRole("tab", { name: "Plan", exact: true })).toBeVisible();
+    if (gone === "its tab closes") await page.locator(".tab-close").first().click();
+    else {
+      await emitApp(page, { event: "close_requested", data: { unsaved: 1 } });
+      await page.getByRole("alertdialog").getByRole("button", { name: "Close without saving" }).click();
+      await expect.poll(() => count(page, "app_request_close")).toBe(1);
+    }
+    await expect.poll(() => forgotten(page)).toEqual([{ tab: 3, keep_draft: true }]);
   });
 }
 

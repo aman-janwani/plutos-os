@@ -239,8 +239,28 @@ impl AppBackend for SheetsApp {
         }
     }
 
+    fn forget(&self, session: u32, keep_draft: bool) {
+        self.module.forget(session, keep_draft);
+    }
+
     fn window_title(&self) -> Option<String> {
         Some("Sheets".to_owned())
+    }
+}
+
+#[cfg(test)]
+impl SheetsApp {
+    /// Sheets with its drafts in the test's own `home`.
+    pub fn test(home: &std::path::Path) -> SheetsApp {
+        SheetsApp {
+            module: SheetsModule::new(
+                home.join("state/drafts"),
+                std::process::id(),
+                current_pid_start(),
+                PathBuf::from("/nonexistent"),
+            ),
+            runtime: OnceCell::new(),
+        }
     }
 }
 
@@ -253,15 +273,7 @@ mod tests {
     fn a_page_that_starts_again_is_told_the_file_its_workbook_is_in() {
         let dir = tempfile::tempdir().unwrap();
         let home = std::fs::canonicalize(dir.path()).unwrap();
-        let app = SheetsApp {
-            module: SheetsModule::new(
-                home.join("state/drafts"),
-                std::process::id(),
-                current_pid_start(),
-                PathBuf::from("/nonexistent"),
-            ),
-            runtime: OnceCell::new(),
-        };
+        let app = SheetsApp::test(&home);
         let ctx = AppCtx::test(&home);
         let main = glib::MainContext::new();
         let call = |c: AppCall| main.block_on(app.handle(c, &ctx)).unwrap();

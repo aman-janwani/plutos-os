@@ -2084,7 +2084,7 @@ dependencies = [
 
 [[package]]
 name = "pap-schema"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "libc",
  "prost",
@@ -2094,7 +2094,7 @@ dependencies = [
 
 [[package]]
 name = "pap-tree"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bitflags 2.13.2",
  "pap-schema",
@@ -2243,7 +2243,7 @@ dependencies = [
 
 [[package]]
 name = "pikko-appsrc"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "quick-xml 0.41.0",
  "serde",
@@ -2273,7 +2273,7 @@ dependencies = [
 
 [[package]]
 name = "pikko-calc"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "ironcalc_base",
  "pikko-doc",
@@ -2326,7 +2326,7 @@ dependencies = [
 
 [[package]]
 name = "pikko-doc"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2336,7 +2336,7 @@ dependencies = [
 
 [[package]]
 name = "pikko-genapp"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "pikko-ipc",
  "regex",
@@ -2375,7 +2375,7 @@ dependencies = [
 
 [[package]]
 name = "pikko-ipc"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2490,7 +2490,7 @@ dependencies = [
 
 [[package]]
 name = "pikko-ooxml"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "pikko-calc",
  "pikko-doc",
@@ -2737,7 +2737,7 @@ dependencies = [
 
 [[package]]
 name = "pikko-wl-protocols"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bitflags 2.13.2",
  "wayland-backend",

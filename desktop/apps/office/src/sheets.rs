@@ -21,7 +21,7 @@
 //!   they typed (at most 20 KB), and nothing else leaves the device.
 //! - a window with unsaved changes is never dropped to make room for another.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -44,7 +44,7 @@ use pikko_shell_core::agent::AgentClient;
 use serde_json::{Value, json};
 
 use crate::docs::{
-    CHOOSE_FIRST, GENERIC, SAVE_FIRST, file_name, lock, next_session, now_unix, plain_or,
+    CHOOSE_FIRST, CLOSED, GENERIC, SAVE_FIRST, file_name, lock, next_session, now_unix, plain_or,
     save_words, stem, text_of, where_of, write_atomic,
 };
 use crate::onlyoffice::Handoff;
@@ -355,6 +355,9 @@ impl Session {
 struct Inner {
     sessions: HashMap<u32, Session>,
     tick: u64,
+    /// Windows that are gone for good (see `forget`). Their numbers never come
+    /// again, so a call that names one was under way when it closed.
+    gone: HashSet<u32>,
 }
 
 pub struct SheetsModule {
@@ -519,6 +522,25 @@ impl SheetsModule {
         })
     }
 
+    /// Window `win` is gone for good: see [`DocsModule::forget`](crate::DocsModule::forget).
+    pub fn forget(&self, win: u32, keep_draft: bool) {
+        // An autosave under way writes its draft first; then it goes too.
+        let Ok(_drafting) = lock(&self.drafting) else {
+            return;
+        };
+        let Ok(mut inner) = lock(&self.inner) else {
+            return;
+        };
+        inner.gone.insert(win);
+        if let Some(w) = inner.sessions.remove(&win).and_then(|s| s.watching) {
+            self.editors.close(win, &w);
+        }
+        drop(inner);
+        if !keep_draft {
+            let _ = self.drafts.clear(&self.draft_key(win));
+        }
+    }
+
     /// Window `win` lets go of the file it had (it is about to hold another, or none).
     fn release(&self, win: u32) {
         if let Ok(mut inner) = lock(&self.inner)
@@ -570,6 +592,13 @@ impl SheetsModule {
     /// dropped; one with unsaved changes is never dropped.
     fn install(&self, win: u32, mut session: Session) -> Result<(), String> {
         let mut inner = lock(&self.inner)?;
+        if inner.gone.contains(&win) {
+            // Opened for a window that has closed meanwhile.
+            if let Some(w) = &session.watching {
+                self.editors.close(win, w);
+            }
+            return Err(CLOSED.to_owned());
+        }
         inner.tick += 1;
         session.used = inner.tick;
         if !inner.sessions.contains_key(&win) && inner.sessions.len() >= MAX_SESSIONS {
@@ -1230,6 +1259,12 @@ impl SheetsModule {
     /// Keeps the unsaved workbook `book` names in this window's draft slot. A
     /// workbook over the journal's cap is not kept, and says so (never cut).
     pub fn autosave(&self, win: u32, book: u32) -> Result<Value, String> {
+        self.autosave_then(win, book, || {})
+    }
+
+    /// [`SheetsModule::autosave`], with `taken` run once the workbook's text is
+    /// in hand and before it is kept (tests close the tab there).
+    fn autosave_then(&self, win: u32, book: u32, taken: impl FnOnce()) -> Result<Value, String> {
         let _drafting = lock(&self.drafting)?;
         let text = self.with_book(win, book, |s| {
             if !s.dirty {
@@ -1245,6 +1280,7 @@ impl SheetsModule {
         if text.len() > MAX_DRAFT_BYTES {
             return Err(AUTOSAVE_OFF.to_owned());
         }
+        taken();
         self.drafts
             .write(&self.draft_key(win), &text, now_unix())
             .map_err(|_| "I couldn't keep your changes just now.".to_owned())?;
@@ -1681,6 +1717,104 @@ mod tests {
         assert_eq!(in_file(&roots, &f), ["3", "4"], "in its own file");
         // Another window's workbook has another name.
         assert_ne!(book(m.new_book(2).unwrap()), again);
+    }
+
+    /// Every tab closed with "Don't save" makes room for another.
+    #[test]
+    fn workbooks_closed_unsaved_dont_fill_the_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, roots, f) = saved(dir.path());
+        for win in 2..19 {
+            let book = m.new_book(win).unwrap()["book"].as_u64().unwrap() as u32;
+            m.set_cell(win, book, 0, 0, 0, "1").unwrap();
+            m.autosave(win, book).unwrap();
+            m.forget(win, false);
+        }
+        assert_eq!(m.open(19, &f, &roots).unwrap()["name"], "a");
+        assert_eq!(kept(&m.state_dir), Vec::<String>::new());
+        // The one that stayed open is as it was.
+        assert_eq!(m.current(1).unwrap()["open"], true);
+    }
+
+    /// Every file kept under `dir` (drafts, and who has which file open).
+    fn kept(dir: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if e.path().is_dir() {
+                out.extend(kept(&e.path()));
+            } else {
+                out.push(e.file_name().to_string_lossy().into_owned());
+            }
+        }
+        out
+    }
+
+    /// What was still under way for a tab when it closed brings nothing back.
+    #[test]
+    fn a_call_that_ends_after_the_close_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap();
+        let (_, roots, f) = saved(dir.path());
+        let mut left = Vec::new();
+        for late in ["autosave", "save", "open", "new", "recovered"] {
+            // Agent mode, so each also has a watcher (its record of who has the file).
+            let m = SheetsModule::new_with_agent_mode(
+                home.join(late).join("drafts"),
+                std::process::id(),
+                0,
+                PathBuf::from("/nonexistent"),
+                true,
+            );
+            let book = m.open(1, &f, &roots).unwrap()["book"].as_u64().unwrap() as u32;
+            m.set_cell(1, book, 0, 0, 0, "2").unwrap();
+            m.autosave(1, book).unwrap();
+            std::thread::scope(|s| {
+                let (m, close) = (&m, || m.forget(1, false));
+                let _ = match late {
+                    "autosave" => m.autosave_then(1, book, || {
+                        s.spawn(close);
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }),
+                    "save" => m.save_then(1, book, &roots, close),
+                    _ => {
+                        close();
+                        match late {
+                            "open" => m.open(1, &f, &roots),
+                            "new" => m.new_book(1),
+                            _ => {
+                                let text = serde_json::to_string(&blank_workbook()).unwrap();
+                                DraftStore::new(&m.state_dir, "sheets", u32::MAX - 1, 1)
+                                    .write("w0-1", &text, 1)
+                                    .unwrap();
+                                let r = m.recover_take(1);
+                                // Not shown to anyone: still there to be taken.
+                                assert!(m.newest_orphan().is_some());
+                                r
+                            }
+                        }
+                    }
+                };
+            });
+            if m.current(1).unwrap()["open"] != false {
+                left.push(format!("{late}: the workbook"));
+            }
+            let files = kept(&home.join(late)).into_iter();
+            // (The lost workbook of a run that is gone isn't this one's.)
+            left.extend(files.filter(|f| f != "w0-1.json"));
+        }
+        assert_eq!(left, Vec::<String>::new());
+    }
+
+    /// A tab that closed before the student was asked: the text waits for a later run.
+    #[test]
+    fn a_draft_nobody_was_asked_about_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, _, _) = saved(dir.path());
+        m.set_cell(1, shown(&m), 0, 0, 0, "2").unwrap();
+        m.autosave(1, shown(&m)).unwrap();
+        m.forget(1, true);
+        assert_eq!(m.current(1).unwrap()["open"], false);
+        assert!(m.drafts.read(&m.draft_key(1)).is_some());
     }
 
     /// Unsaved work the person left behind isn't offered to them later as if

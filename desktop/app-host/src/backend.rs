@@ -172,6 +172,12 @@ pub trait AppBackend {
         None
     }
 
+    /// Session `session` (an Office tab's, see `office::Tabs`) is over for good:
+    /// the backend lets go of all it has for it, and a call for it that is
+    /// still under way brings nothing back. `keep_draft`: nobody was asked
+    /// about its unsaved text, so that is kept for a later run.
+    fn forget(&self, _session: u32, _keep_draft: bool) {}
+
     /// The window is closing (`closing_last`: it is the last one) or the app
     /// is being hidden (`false`): keep what the person has typed.
     fn flush(&self, _closing_last: bool) {}

@@ -381,6 +381,15 @@ impl AppBackend for SlidesApp {
         Some("Slides".to_owned())
     }
 
+    /// A deck has no kept text; a slideshow still on in the tab is over.
+    fn forget(&self, session: u32, _keep_draft: bool) {
+        self.module.forget(session);
+        if let Ok(rt) = self.rt() {
+            let module = self.module.clone();
+            rt.spawn(async move { module.end_present(session).await });
+        }
+    }
+
     /// The app is hidden or its last window closed: a slideshow is over, so
     /// the shell's notification hold must not outlive it.
     fn flush(&self, _closing_last: bool) {

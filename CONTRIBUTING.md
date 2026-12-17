@@ -1,18 +1,41 @@
 # Contributing
 
-Thanks for helping. The project is at the design stage, so the most useful contributions right now are:
+Thanks for helping. Plutos OS is pre-1.0, so there is plenty to shape. You don't have to write code: testing on your own laptop, design, words and translation help just as much.
 
-- **Feedback on the design** ([docs/design](docs/design)): open an issue for anything unclear or unsafe.
-- **Spikes:** small throwaway experiments that answer a question in the design's "Left to the builder" list, such as which local model calls tools reliably on an 8 GB laptop. Report what you learned in an issue.
-- **Interface ideas:** mockups or notes about how a non-technical person would expect something to work.
+## Good places to start
+
+- **Test it.** Try the assistant, then [open an issue](https://github.com/plutos-operating-system/plutos-os/issues) with what you did, what you expected and what happened.
+- **Fix something small.** An unclear message or a missing test is a fine first pull request.
+- **Build part of the Plutos Agent Protocol.** A GTK or Qt provider, a library for web apps, or the conformance tests. The [list of projects](docs/design/2026-12-15-plutos-agent-protocol.md#projects-for-open-source-contributors) says what each one needs.
+- **Comment on a design.** The documents in [`docs/design`](docs/design) explain why things are built the way they are.
+
+For anything large, open an issue before you start, so nobody's work is wasted.
+
+## Set up
+
+You need [Rust](https://rustup.rs). Tests of the desktop also need Docker.
+
+```sh
+# The assistant's core, on Linux or a Mac
+cd core && cargo test --workspace
+
+# The interface, from the repository root
+desktop/docker/ui-run.sh npm ci
+desktop/docker/ui-run.sh npm run build:test
+desktop/docker/ui-run.sh npx playwright test
+```
+
+`agentd --fake-system` uses pretend tools and a pretend home folder, so it is safe to run anywhere. [`core/README.md`](core/README.md) has an example. `tools/full-test.sh` runs everything CI checks, on a Linux x86_64 machine with Docker and KVM.
 
 ## Ground rules
 
-- **Safety first.** Any code that changes the system must go through the permission tiers and take a snapshot before risky actions. Pull requests that let the AI run free-form shell commands won't be merged.
-- **Plain language.** Everything a user sees is written for someone who has never used Linux.
-- **Small pull requests** with a clear description of what changed and how you tested it.
+- **Safety first.** Code that changes the system goes through the permission levels and can be undone. Pull requests that let the AI run free-form shell commands won't be merged.
+- **Plain language.** Everything a person sees is written for someone who has never used Linux.
+- **Small pull requests.** Say what changed, why, and how you tested it. Add a test for a bug you fix.
 - **Be kind.** Disagree with ideas, not people.
 
-## License of contributions
+Security problems go through [SECURITY.md](SECURITY.md), never a public issue.
 
-By contributing you agree that your contribution is licensed under the [Apache-2.0](LICENSE) license.
+## Licence of contributions
+
+By contributing you agree that your contribution is licensed under the [Apache-2.0](LICENSE) licence.

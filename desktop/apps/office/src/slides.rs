@@ -44,8 +44,8 @@ use uuid::Uuid;
 use crate::onlyoffice::Handoff;
 
 use crate::docs::{
-    DocsModule, GENERIC, MakeStart, Waiter, file_name, lock, mime_of, next_session, save_words,
-    stem, write_atomic,
+    CLOSED, DocsModule, GENERIC, MakeStart, Waiter, file_name, lock, mime_of, next_session,
+    save_words, stem, write_atomic,
 };
 
 /// The extension of Pikko's own deck files.
@@ -162,6 +162,9 @@ impl Session {
 struct Inner {
     sessions: HashMap<u32, Session>,
     tick: u64,
+    /// Windows that are gone for good (see `forget`). Their numbers never come
+    /// again, so a call that names one was under way when it closed.
+    gone: HashSet<u32>,
 }
 
 pub struct SlidesModule {
@@ -225,6 +228,9 @@ impl SlidesModule {
         f: impl FnOnce(&mut Session) -> Result<T, String>,
     ) -> Result<T, String> {
         let mut inner = lock(&self.inner)?;
+        if inner.gone.contains(&win) {
+            return Err(CLOSED.to_owned());
+        }
         inner.tick += 1;
         let tick = inner.tick;
         if !inner.sessions.contains_key(&win) {
@@ -250,6 +256,16 @@ impl SlidesModule {
             .ok_or_else(|| GENERIC.to_owned())?;
         s.used = tick;
         f(s)
+    }
+
+    /// Window `win` is gone for good: see [`DocsModule::forget`] (a deck has no
+    /// kept text). A slideshow still on in it is ended by
+    /// [`SlidesModule::end_present`].
+    pub fn forget(&self, win: u32) {
+        if let Ok(mut inner) = lock(&self.inner) {
+            inner.gone.insert(win);
+            inner.sessions.remove(&win);
+        }
     }
 
     /// [`SlidesModule::with`], for a call about the deck `doc` names (the `doc`
@@ -672,6 +688,9 @@ impl SlidesModule {
             return Err("That slide isn't in this deck.".to_owned());
         }
         let mut on = self.presenting.lock().await;
+        if lock(&self.inner)?.gone.contains(&win) {
+            return Err(CLOSED.to_owned());
+        }
         if on.is_empty() {
             self.hold.set_presenting(true).await.map_err(|_| {
                 "I couldn't stop notifications from popping up, so I didn't start the slideshow."
@@ -735,10 +754,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_deck_opened_while_a_save_runs_keeps_its_own_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = std::fs::canonicalize(dir.path()).unwrap();
+    fn slides(dir: &Path) -> (Arc<SlidesModule>, PathBuf, Roots) {
+        let home = std::fs::canonicalize(dir).unwrap();
         let roots = Roots {
             home: home.clone(),
             drives: vec![],
@@ -754,6 +771,59 @@ mod tests {
             PathBuf::from("/nonexistent"),
             Arc::new(NoHold),
         );
+        (m, home, roots)
+    }
+
+    /// What was still under way for a tab when it closed brings nothing back.
+    #[test]
+    fn a_call_that_ends_after_the_close_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, home, roots) = slides(dir.path());
+        let body = serde_json::to_string(&blank()).unwrap();
+        let f = home.join("a.pikkoslides");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut left = Vec::new();
+        for (win, late) in ["nothing", "save", "open", "new", "upload", "show"]
+            .into_iter()
+            .enumerate()
+        {
+            let win = win as u32;
+            let doc = m.new_deck(win).unwrap()["doc"].as_u64().unwrap() as u32;
+            m.choose_target(win, doc, f.clone()).unwrap();
+            let total = body.len() as u32;
+            let u = m.save_begin(win, doc, total).unwrap()["upload"]
+                .as_u64()
+                .unwrap() as u32;
+            m.save_chunk(win, doc, u, 0, &body).unwrap();
+            let _ = m.save_end_then(win, doc, u, &roots, || {
+                if late == "save" {
+                    m.forget(win);
+                }
+            });
+            m.forget(win);
+            let _ = match late {
+                "open" => m.open(win, &f, &roots),
+                "new" => m.new_deck(win),
+                "upload" => m.save_begin(win, doc, total),
+                "show" => rt.block_on(m.present(win, 0)),
+                _ => Ok(Value::Null),
+            };
+            if m.inner.lock().unwrap().sessions.contains_key(&win) {
+                left.push(format!("{late}: the deck"));
+            }
+            if rt.block_on(m.presenting.lock()).contains(&win) {
+                left.push(format!("{late}: its slideshow"));
+            }
+        }
+        assert_eq!(left, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_deck_opened_while_a_save_runs_keeps_its_own_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, home, roots) = slides(dir.path());
         let body = serde_json::to_string(&blank()).unwrap();
         let id = |r: Value| r["doc"].as_u64().unwrap() as u32;
         let upload = |doc: u32| {

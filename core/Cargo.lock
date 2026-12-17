@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "agentd"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-trait",
  "clap",
@@ -3007,7 +3007,7 @@ dependencies = [
 
 [[package]]
 name = "pap-schema"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "libc",
  "proptest",
@@ -3020,7 +3020,7 @@ dependencies = [
 
 [[package]]
 name = "pap-tree"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bitflags",
  "pap-schema",
@@ -3188,7 +3188,7 @@ checksum = "5be167a7af36ee22fe3115051bc51f6e6c7054c9348e28deb4f49bd6f705a315"
 
 [[package]]
 name = "pikko-agent"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3219,7 +3219,7 @@ dependencies = [
 
 [[package]]
 name = "pikko-appsrc"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "quick-xml 0.41.0",
  "serde",
@@ -3228,7 +3228,7 @@ dependencies = [
 
 [[package]]
 name = "pikko-appsrc-helper"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "flate2",
  "futures-util",
@@ -3245,7 +3245,7 @@ dependencies = [
 
 [[package]]
 name = "pikko-browser-host"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "pikko-agent",
  "pikko-ipc",
@@ -3255,7 +3255,7 @@ dependencies = [
 
 [[package]]
 name = "pikko-calc"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "ironcalc_base",
  "pikko-doc",
@@ -3263,7 +3263,7 @@ dependencies = [
 
 [[package]]
 name = "pikko-cli"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "assert_cmd",
  "clap",
@@ -3277,7 +3277,7 @@ dependencies = [
 
 [[package]]
 name = "pikko-doc"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3288,7 +3288,7 @@ dependencies = [
 
 [[package]]
 name = "pikko-export"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "pikko-calc",
  "pikko-doc",
@@ -3301,7 +3301,7 @@ dependencies = [
 
 [[package]]
 name = "pikko-fidelity-gen"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -3314,7 +3314,7 @@ dependencies = [
 
 [[package]]
 name = "pikko-genapp"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "pikko-ipc",
  "regex",
@@ -3326,7 +3326,7 @@ dependencies = [
 
 [[package]]
 name = "pikko-input-helper"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-trait",
  "block2",
@@ -3357,7 +3357,7 @@ dependencies = [
 
 [[package]]
 name = "pikko-ipc"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3366,7 +3366,7 @@ dependencies = [
 
 [[package]]
 name = "pikko-link"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -3389,7 +3389,7 @@ dependencies = [
 
 [[package]]
 name = "pikko-ooxml"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "pikko-calc",
  "pikko-doc",
@@ -3399,7 +3399,7 @@ dependencies = [
 
 [[package]]
 name = "pikko-wl-protocols"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bitflags",
  "libc",

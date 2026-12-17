@@ -447,7 +447,7 @@ fn no_call_takes_a_path_or_command() {
     let call_inline = &types[0].1;
     assert_eq!(
         call_inline.matches("{ \"call\": ").count(),
-        277,
+        278,
         "{call_inline}"
     );
 
@@ -689,6 +689,13 @@ fn office_calls_decode_and_are_bounded() {
     assert!(decode(AppId::Office, &call("office_dirty", r#"{"count":3}"#)).is_ok());
     assert!(decode(AppId::Office, &call("office_dirty", r#"{"count":200}"#)).is_err());
     assert!(decode(AppId::Docs, &call("office_dirty", r#"{"count":1}"#)).is_err());
+    let closed = |tab: u32| {
+        let args = format!(r#"{{"tab":{tab},"keep_draft":false}}"#);
+        call("office_tab_closed", &args)
+    };
+    assert!(decode(AppId::Office, &closed(23)).is_ok());
+    assert!(decode(AppId::Office, &closed(24)).is_err());
+    assert!(decode(AppId::Docs, &closed(0)).is_err());
 }
 
 #[test]

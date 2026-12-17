@@ -18,7 +18,7 @@
 //!   the description and files they pointed at (create); a cloud request with
 //!   files asks first, on the shell's dock, never in this window.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -71,6 +71,8 @@ pub(crate) const SAVE_FIRST: &str = "Save the document first.";
 pub(crate) const CHOOSE_FIRST: &str = "Choose where to save first.";
 /// Said to a call for a document this window no longer holds: nothing was written.
 const ANOTHER_DOC: &str = "Another document is open here now, so nothing was saved.";
+/// Said to a call for a window that has closed (nobody is left to read it).
+pub(crate) const CLOSED: &str = "That file was closed.";
 const NOT_ITS_PICTURE: &str = "Another document is open here now, so the picture wasn't added.";
 const TOO_BIG_TO_SAVE: &str = "This document is too big to save. The limit is 5 MB of text, so remove some of it or split it into two documents.";
 pub(crate) const NOT_UNDERSTOOD: &str =
@@ -143,6 +145,9 @@ impl Session {
 struct Inner {
     sessions: HashMap<u32, Session>,
     tick: u64,
+    /// Windows that are gone for good (see `forget`). Their numbers never come
+    /// again, so a call that names one was under way when it closed.
+    gone: HashSet<u32>,
 }
 
 /// Releases the "one question at a time" flag when dropped.
@@ -425,6 +430,24 @@ impl DocsModule {
         *s = Session::new(used);
     }
 
+    /// Window `win` is gone for good (its tab or window closed; a page that
+    /// only starts again keeps its number). Its session, its watcher and its
+    /// kept text go, and a call for it that is still under way brings none of
+    /// them back. `keep_draft`: the person wasn't asked about that text, so it
+    /// waits for a later run.
+    pub fn forget(&self, win: u32, keep_draft: bool) {
+        let Ok(mut inner) = lock(&self.inner) else {
+            return;
+        };
+        inner.gone.insert(win);
+        if let Some(w) = inner.sessions.remove(&win).and_then(|s| s.watching) {
+            self.editors.close(win, &w);
+        }
+        if !keep_draft {
+            let _ = self.drafts.clear(&self.draft_key(win));
+        }
+    }
+
     /// Moves the window's kept text out of its slot, which the next document
     /// takes. A later run offers it as any kept text.
     fn set_aside(&self, win: u32, draft: &pikko_apps_core::drafts::Draft) {
@@ -447,6 +470,9 @@ impl DocsModule {
         f: impl FnOnce(&mut Session) -> Result<T, String>,
     ) -> Result<T, String> {
         let mut inner = lock(&self.inner)?;
+        if inner.gone.contains(&win) {
+            return Err(CLOSED.to_owned());
+        }
         inner.tick += 1;
         let tick = inner.tick;
         if !inner.sessions.contains_key(&win) {
@@ -951,10 +977,7 @@ impl DocsModule {
     /// by a line saying so.
     pub fn recover_take(&self, win: u32) -> Result<Value, String> {
         if let Some(draft) = self.own_draft(win) {
-            // Nothing may be lost, though it can't be read.
-            return self
-                .resume_own(win, &draft.text)
-                .inspect_err(|_| self.set_aside(win, &draft));
+            return self.resume(win, &draft);
         }
         let Some(draft) = self.newest_orphan() else {
             return Err("There's no kept text to open.".to_owned());
@@ -973,6 +996,18 @@ impl DocsModule {
         })?;
         let _ = self.drafts.clear(&draft.doc);
         Ok(reply)
+    }
+
+    /// [`DocsModule::resume_own`], with nothing lost though it can't be read.
+    fn resume(&self, win: u32, draft: &pikko_apps_core::drafts::Draft) -> Result<Value, String> {
+        self.resume_own(win, &draft.text).inspect_err(|_| {
+            // Unless its window has closed: what becomes of it is settled.
+            if let Ok(inner) = lock(&self.inner)
+                && !inner.gone.contains(&win)
+            {
+                self.set_aside(win, draft);
+            }
+        })
     }
 
     /// Puts back this window's own unsaved text. The session (file, Save As
@@ -1379,5 +1414,105 @@ mod tests {
             m.save_end(1, next, upload(next), &roots).unwrap()["name"],
             "b.pikkodoc"
         );
+    }
+
+    /// Every file kept under `dir` (drafts, and who has which file open).
+    fn kept(dir: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if e.path().is_dir() {
+                out.extend(kept(&e.path()));
+            } else {
+                out.push(e.file_name().to_string_lossy().into_owned());
+            }
+        }
+        out
+    }
+
+    /// What was still under way for a tab when it closed brings nothing back.
+    #[test]
+    fn a_call_that_ends_after_the_close_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap();
+        let roots = Roots {
+            home: home.clone(),
+            drives: vec![],
+        };
+        let body = serde_json::to_string(&blank()).unwrap();
+        let f = home.join("a.pikkodoc");
+        let mut left = Vec::new();
+        for late in ["nothing", "draft", "save", "open", "new", "look", "resume"] {
+            // Agent mode, so each also has a watcher (its record of who has the file).
+            let m = DocsModule::new_with_agent_mode(
+                home.join(late).join("drafts"),
+                std::process::id(),
+                0,
+                PathBuf::from("/nonexistent"),
+                true,
+            );
+            let upload = |doc: u32, text: &str| {
+                let u = m.save_begin(1, doc, text.len() as u32)?["upload"]
+                    .as_u64()
+                    .unwrap() as u32;
+                m.save_chunk(1, doc, u, 0, text)?;
+                Ok::<u32, String>(u)
+            };
+            let doc = m.new_doc(1).unwrap()["doc"].as_u64().unwrap() as u32;
+            m.choose_target(1, doc, f.clone()).unwrap();
+            m.save_end(1, doc, upload(doc, &body).unwrap(), &roots)
+                .unwrap();
+            m.draft_end(1, doc, upload(doc, &body).unwrap()).unwrap();
+            let close = || m.forget(1, false);
+            let _ = match late {
+                "save" => {
+                    let u = upload(doc, &body).unwrap();
+                    m.save_end_then(1, doc, u, &roots, close)
+                }
+                // Its own text, taken up as it closes, and not readable either.
+                "resume" => {
+                    let draft = m.own_draft(1).unwrap();
+                    close();
+                    m.resume(1, &draft)
+                }
+                _ => {
+                    close();
+                    match late {
+                        "nothing" => Ok(Value::Null),
+                        "draft" => upload(doc, &body).and_then(|u| m.draft_end(1, doc, u)),
+                        "open" => m.open(1, &f, &roots),
+                        "new" => m.new_doc(1),
+                        _ => m.look(1, false, &roots),
+                    }
+                }
+            };
+            if m.inner.lock().unwrap().sessions.contains_key(&1) {
+                left.push(format!("{late}: the document"));
+            }
+            left.extend(kept(&home.join(late)));
+        }
+        assert_eq!(left, Vec::<String>::new());
+    }
+
+    /// A tab that closed before the student was asked: the text waits for a later run.
+    #[test]
+    fn a_draft_nobody_was_asked_about_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = DocsModule::new_with_agent_mode(
+            dir.path().join("drafts"),
+            std::process::id(),
+            0,
+            PathBuf::from("/nonexistent"),
+            false,
+        );
+        let body = serde_json::to_string(&blank()).unwrap();
+        let doc = m.new_doc(1).unwrap()["doc"].as_u64().unwrap() as u32;
+        let u = m.save_begin(1, doc, body.len() as u32).unwrap()["upload"]
+            .as_u64()
+            .unwrap() as u32;
+        m.save_chunk(1, doc, u, 0, &body).unwrap();
+        m.draft_end(1, doc, u).unwrap();
+        m.forget(1, true);
+        assert!(m.inner.lock().unwrap().sessions.is_empty());
+        assert!(m.own_draft(1).is_some());
     }
 }

@@ -716,6 +716,29 @@ for (const k of [
   });
 }
 
+test("a_doc_verb_waits_for_a_look_that_may_reload_the_document", async ({ page }) => {
+  for (const name of ["First", "Second"]) {
+    await page.route(`**/__fixture/${name}.js`, (r) => r.fulfill({ contentType: "text/javascript", body: `window.__pikkoDocsBody = ${JSON.stringify(doc(name))};` }));
+  }
+  await mount(page, null, { docs_new: { name: "Untitled", saved: true, body_url: "/__fixture/First.js" }, docs_look: { state: "same" } });
+  await newTab(page, "document");
+  const text = page.frameLocator('iframe[title^="Document"]').locator(".ProseMirror");
+  await expect(text).toHaveText("First");
+  const insert = await verb(page, 0, "doc.insert_text");
+  // The host has read the file's newer version; the page hasn't heard.
+  await hold(page, "docs_look", "done");
+  await page.evaluate(() => (window.__mockApp!.replies.docs_look = { state: "reloaded", name: "Untitled", saved: true, body_url: "/__fixture/Second.js" }));
+  await held(page);
+  await page.evaluate(() => (window.__mockApp!.replies.docs_look = { state: "same" }));
+  const asked = await begin(page, 0, insert, { text: "Water" });
+  await page.waitForTimeout(300);
+  await letGo(page);
+  // Called done only if it is in the version shown now.
+  expect((await answered(page, asked)).status).toBe("done");
+  await expect(text).toContainText("Second");
+  await expect(text).toContainText("Water");
+});
+
 test("a_change_under_way_is_asked_about_before_another_workbook_opens", async ({ page }) => {
   await mount(page);
   await openBook(page);

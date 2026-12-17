@@ -1,57 +1,107 @@
-<p><img src="brand/png/plutos-lockup-on-light.png" alt="Plutos" width="320"></p>
+<div align="center">
 
-# Plutos OS
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-on-dark.png">
+  <img src="docs/images/logo-on-light.png" alt="Plutos" width="300">
+</picture>
+
+### The open-source desktop you can ask
+
+Say what you need in plain words. Plutos OS shows you what it will do, asks before anything risky, and can undo it.
 
 [![CI](https://github.com/plutos-operating-system/plutos-os/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/plutos-operating-system/plutos-os/actions/workflows/ci.yml)
-[![Latest release](https://img.shields.io/github/v/release/plutos-operating-system/plutos-os?label=release&color=7c3aed)](https://github.com/plutos-operating-system/plutos-os/releases/latest)
-[![License: Apache 2.0](https://img.shields.io/github/license/plutos-operating-system/plutos-os?color=blue)](LICENSE)
-[![Pull requests welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](CONTRIBUTING.md)
-[![Last commit](https://img.shields.io/github/last-commit/plutos-operating-system/plutos-os)](https://github.com/plutos-operating-system/plutos-os/commits/main)
-
-[![Ubuntu 26.04](https://img.shields.io/badge/Ubuntu-26.04-E95420?logo=ubuntu&logoColor=white)](#install-on-ubuntu-early-preview)
-[![Mac: Homebrew](https://img.shields.io/badge/Mac-Homebrew-FBB040?logo=homebrew&logoColor=white)](#install-on-mac-assistant-only)
+[![Latest release](https://img.shields.io/github/v/release/plutos-operating-system/plutos-os?label=release&color=8E3B22)](https://github.com/plutos-operating-system/plutos-os/releases/latest)
+[![License: Apache 2.0](https://img.shields.io/github/license/plutos-operating-system/plutos-os?color=2E2B33)](LICENSE)
 [![Built with Rust](https://img.shields.io/badge/Rust-000000?logo=rust&logoColor=white)](core/)
-[![Built with TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)](desktop/ui/)
-[![Website](https://img.shields.io/badge/website-try_the_demo-7c3aed)](https://plutos-operating-system.github.io)
+[![Ubuntu 26.04](https://img.shields.io/badge/Ubuntu-26.04-E95420?logo=ubuntu&logoColor=white)](#ubuntu-2604)
+[![Pull requests welcome](https://img.shields.io/badge/PRs-welcome-3E7D5A)](CONTRIBUTING.md)
 
-**A free, open-source, Linux-based desktop where you ask and the computer does it.**
+[Website](https://plutos-operating-system.github.io) ·
+[Install](#install) ·
+[Agent Protocol](#the-plutos-agent-protocol) ·
+[Roadmap](#roadmap) ·
+[Contributing](#contributing)
 
-**Website: [plutos-operating-system.github.io](https://plutos-operating-system.github.io)**. Try the interactive desktop mock-up, watch the real `pikko` command, and see how it compares with Windows.
+<img src="docs/images/home.png" alt="The Plutos home screen: a morning brief, a spreadsheet that was asked for, a card asking before it deletes 14 old installers, and a list of running jobs on the left" width="900">
 
-Windows makes everyday people fight settings, installers, updates and file formats. Plutos OS puts an AI in the dock. You say what you need:
+</div>
 
-- "My Wi-Fi keeps dropping." It finds the cause and fixes it after you say OK.
-- "Free up space." It shows exactly what it will delete, takes a snapshot first, and can undo.
-- "Make 3 slides about my bakery." Slides appear, ready to export to PowerPoint or PDF.
-- "I need to track my monthly expenses." A small working app is made for you on the spot.
+> [!NOTE]
+> **Plutos OS is an early preview (pre-1.0).** The assistant is released for Ubuntu and the Mac. The full desktop is being tested on real laptops, so try it on a spare computer first.
 
-It still feels like a real operating system: wallpaper, windows, a dock, a control centre, desktop icons, a Bin and a lock screen. Built-in apps, web apps and Flatpak apps are all there when you want them.
+## What is Plutos OS?
 
-## Principles
+Plutos OS is a free desktop operating system for everyone, built on Ubuntu. Its home screen is a conversation: you ask, and the work comes back as cards you can open, approve or undo. Windows, files, apps and settings are all still there when you want them.
 
-1. **Ask first, undo anything.** Risky actions need your OK, and every system change is snapshotted.
-2. **You keep the keys.** The AI never types passwords, approves payments or sends messages on its own.
-3. **Private by default.** System control runs on a local model that works offline. Cloud AI is visible, opt-in and can be switched off.
-4. **Free for everyday use.** No ads, and no selling your data.
-5. **Easy to switch.** Install on top of Ubuntu, or move from Windows with your files carried over.
+| You say | What happens |
+|---|---|
+| "Free up space" | It lists exactly what it would move, waits for your OK, and puts it all back if you change your mind. |
+| "Find the holiday budget" | The file appears in the conversation, ready to open. |
+| "Make 3 slides about my bakery" | A presentation is made for you, ready to export to PowerPoint or PDF. |
+| "Make an expense tracker" | A small working app is made on the spot, and you can keep it or change it. |
 
-## Status
+"Free up space" works with no AI model at all. Finding files by asking needs a model, and making documents and apps needs a cloud one: see [Choose your model](#choose-your-model).
 
-**Early preview, being tested on real laptops.** Plutos OS now boots from a USB stick as a whole desktop: the dock with the ask bar, menu bar, control centre, lock screen, Settings, built-in apps (Files, Notes, Terminal, Calculator, Camera, Photos, Music, Docs, Sheets, Slides, a text and PDF viewer, the Store), and an installer that puts Plutos beside Windows or on the whole disk.
+## Why Plutos
 
-- **Try it without installing.** "Try Plutos OS" runs from the USB stick and never touches the computer's own disks; a hardware check says what works on that computer.
-- **Install.** Beside Windows (Windows is shrunk only after a dry run says it is safe) or on the whole disk; a power cut during install can be resumed.
-- **What it needs.** A 64-bit Intel or AMD PC, 8 GB of memory and about 41 GB of free disk; UEFI (Secure Boot works) or older BIOS.
+- **It asks first.** Every action has a permission level, and you decide what it may do without asking.
+- **You can go back.** Changes are recorded, and cleaned-up files wait in a safe place until you empty it.
+- **Your secrets stay yours.** It never types passwords or approves payments. Keys live in the system keyring.
+- **Private when you want it.** One switch keeps everything on your device. Answers are labelled "on this device" or "cloud".
+- **You choose the model.** Run one locally, or use your own key with a monthly spending limit.
+- **Free and open.** Apache-2.0, no ads, and no selling your data.
 
-The first public USB image will be linked here once it is signed and published. Until then you can build it yourself (see [`os/image/`](os/image/)) or use the AI core on Ubuntu below.
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/review.png" alt="A review card listing five changes to files, each with Open and Undo"></td>
+    <td width="50%"><img src="docs/images/signin.png" alt="The Plutos sign-in screen with a large clock over rust-coloured hills"></td>
+  </tr>
+  <tr>
+    <td><b>Review</b>: check what a background job did, and undo one change or all of them. Part of agent mode, which is off by default while it is tested.</td>
+    <td><b>Sign in</b>: the desktop has its own look from the first screen.</td>
+  </tr>
+</table>
 
-- AI core: [`core/`](core/) · desktop: [`desktop/`](desktop/) · the OS image and installer: [`os/`](os/)
-- Design: [`docs/design/2026-11-27-pikko-os-design.md`](docs/design/2026-11-27-pikko-os-design.md)
-- Website: [plutos-operating-system.github.io](https://plutos-operating-system.github.io), from [plutos-operating-system/plutos-operating-system.github.io](https://github.com/plutos-operating-system/plutos-operating-system.github.io)
+<sub>Screenshots are the real interface with sample data.</sub>
 
-## Install on Ubuntu (early preview)
+## The Plutos Agent Protocol
 
-The AI core (`agentd`) and the `pikko` command install on top of Ubuntu 26.04 LTS. Your files, apps and settings stay as they are.
+Most assistants that use a computer work from pictures: take a screenshot, guess where the button is, click, look again. The **Plutos Agent Protocol (PAP)** lets an app tell the assistant what is on screen as a live, named tree, so it reads text and presses "Save" by name.
+
+```mermaid
+flowchart LR
+  A["App<br/>publishes its tree"] -->|"only what changed"| G["Gate<br/>hides secrets, checks rights"]
+  G -->|"short text"| M["Assistant"]
+  M -->|"press Save"| R["Your rules<br/>ask first, undo"]
+  R -->|"named action"| A
+```
+
+| Each step | Working from screenshots | PAP design target |
+|---|---|---|
+| What the model reads | An image, about 1,500 tokens | A text diff, about 125 tokens |
+| Time | About 5.5 seconds | About 0.9 seconds |
+| How it acts | A guessed point on the screen | A named action on a real control |
+| Works offline | No | Yes, with a local text model |
+
+These figures are **calculated in the [specification](docs/design/2026-12-15-plutos-agent-protocol.md#benchmarks), not measured yet**. The benchmark that will replace them is [in the repository](desktop/docker/rig/bench/).
+
+**Safe by design**
+
+- Every action carries a risk: read, change, send, delete or spend. An app can't lower its own risk to skip a question.
+- Passwords and private windows are removed before the model sees anything.
+- Sending, deleting and paying never fall back to a guessed click.
+
+**Where it is today.** The schema, the tree and diff engine, and support in Plutos's own apps are in `main`, switched off by default. The Wayland protocol and shared-memory transport are being built now.
+
+**Build with us.** PAP is an open draft under Apache-2.0, and it isn't tied to Plutos's own apps. We're looking for people to own a [GTK, Qt or web provider, or the conformance tests](docs/design/2026-12-15-plutos-agent-protocol.md#projects-for-open-source-contributors). Start with the [specification](docs/design/2026-12-15-plutos-agent-protocol.md), the [wire format](docs/design/pap/pap-v1.proto) and [`core/pap-schema`](core/pap-schema/).
+
+## Install
+
+The project was called Pikko before, so the package and the command are still named `pikko`.
+
+### Ubuntu 26.04
+
+This adds the assistant to the Ubuntu you have. Your files, apps and settings stay as they are.
 
 ```sh
 sudo install -d -m 0755 /etc/apt/keyrings
@@ -60,54 +110,108 @@ printf 'Types: deb\nURIs: https://plutos-operating-system.github.io/plutos-os\nS
 sudo apt update && sudo apt install pikko
 ```
 
-Then log out and in again (or run `systemctl --user start pikko-agentd`) and try:
+Log out and in again, or run `systemctl --user start pikko-agentd`. To remove it, run `sudo apt purge pikko`.
 
-```sh
-pikko ask "free up space"     # shows exactly what it would move and waits for: pikko approve <id>
-pikko undo                    # after approving: puts it all back
-```
+### Mac
 
-Removing Plutos (`sudo apt purge pikko`) never touches your files or settings.
-
-## Install on Mac (assistant only)
-
-On a Mac, Plutos runs as an assistant beside macOS: volume, brightness, "free up space" with approval and undo, your own OpenRouter key kept in the Keychain. It does not replace macOS.
+On a Mac, Plutos is an assistant beside macOS. It does not replace it.
 
 ```sh
 brew install plutos-operating-system/plutos/pikko
 brew services start pikko        # starts now and at every login
 brew install brightness          # optional: lets Plutos change screen brightness
-pikko ask "free up space"
 ```
 
-## Automatic updates
+### Try it
 
-Plutos keeps itself up to date, so fixes reach you within hours to a day. It is on by default.
+```sh
+pikko ask "free up space"     # shows what it would move, then waits
+pikko approve <id>            # say yes, with the id it printed
+pikko undo                    # put everything back
+pikko history                 # see what has been done
+```
 
-- **Ubuntu:** Ubuntu's own `unattended-upgrades` installs Plutos updates along with its security fixes. Turn it off with `sudo pikko updates off` (and back on with `sudo pikko updates on`); you can still update by hand with `sudo apt upgrade`.
-- **Mac:** the assistant checks for a new release about every six hours and runs `brew upgrade plutos-operating-system/plutos/pikko`. The check sends nothing about you or your computer. Turn it off with `pikko updates off`; update by hand with `brew upgrade pikko`.
+### The full desktop
 
-`pikko updates` shows whether it is on, the version you have and the last check. After an update the assistant restarts itself once it is idle, never in the middle of a request.
+The USB image runs without installing, or installs beside Windows or on the whole disk. It needs a 64-bit Intel or AMD PC with 8 GB of memory and about 41 GB of free disk. The first public image will be linked here once it is signed. Until then, you can build it from [`os/image`](os/image/).
 
-If you installed Plutos 0.2.x, update once by hand (`sudo apt update && sudo apt upgrade`, or `brew update && brew upgrade pikko`); from then on it updates itself.
+### Choose your model
 
-For maintainers: the release workflow's tap bump runs in the `homebrew-tap` GitHub environment, which is meant to hold the `HOMEBREW_TAP_DEPLOY_KEY` secret limited to `v*` tags.
+| | What you need | What it does |
+|---|---|---|
+| **No model** | Nothing | Everyday requests such as volume, brightness and "free up space" |
+| **On your device** | [Ollama](https://ollama.com) with a model that can call tools | Understands requests in your own words, offline |
+| **Cloud** | Your own [OpenRouter](https://openrouter.ai) key, added in Settings on the full desktop | Writes documents, makes apps and reads the screen, within your monthly limit |
+
+`pikko device-only on` keeps everything on your computer.
+
+<details>
+<summary><b>Automatic updates</b></summary>
+
+<br>
+
+Updates are on by default. After one, the assistant restarts when it is idle, never in the middle of a request.
+
+- **Ubuntu:** updates arrive through Ubuntu's own `unattended-upgrades`. Turn them off with `sudo pikko updates off`.
+- **Mac:** the assistant checks about every six hours and runs `brew upgrade`. The check sends nothing about you or your computer. Turn it off with `pikko updates off`.
+
+`pikko updates` shows whether they are on, your version and the last check. If you have version 0.2, update once by hand; after that it updates itself.
+
+</details>
+
+## How it works
+
+```mermaid
+flowchart LR
+  You(["You"]) --> UI["Desktop, command<br/>or Mac"]
+  UI --> D["agentd<br/>the assistant's core"]
+  D --> P{"Permission<br/>level"}
+  P -->|"safe"| T["Typed tools<br/>files, apps, sound, storage"]
+  P -->|"risky"| Q["Asks you first"] --> T
+  T --> H["History and undo"]
+  D <--> L["Local or<br/>cloud model"]
+```
+
+The model never gets a command line. It can only pick from a fixed list of typed tools, and `agentd` decides whether each one runs, asks or is refused.
+
+| Folder | What is in it |
+|---|---|
+| [`core/`](core/) | `agentd`, the `pikko` command, tools, undo, models and the PAP libraries (Rust) |
+| [`desktop/`](desktop/) | The shell, sign-in, built-in apps and their interface (Rust and TypeScript) |
+| [`os/`](os/) | The USB image, installer, updates and recovery |
+| [`mobile/`](mobile/) | The phone app, not published yet (React Native) |
+| [`docs/design/`](docs/design/) | Design documents and the PAP specification |
 
 ## Roadmap
 
-| Phase | What | Where it is |
+| Version | What | Status |
 |---|---|---|
-| 1 | AI core: system control with permission tiers and snapshots, local model, basic shell with dock and ask bar | Released for Ubuntu (`apt install pikko`) |
-| 2 | Make, don't install: AI-made documents, slides, sheets and apps, with Office export | In the preview |
-| 3 | Full OS feel: built-in apps, control centre, Overview, Bin, lock screen | In the preview |
-| 4 | Own OS: branded installer, plus a Windows migration assistant | In the preview, being tested on real laptops |
+| **0.3** | The assistant and the `pikko` command on Ubuntu and the Mac | Released |
+| **0.4** | The full desktop: conversation home, built-in apps, Office files, installer | In testing |
+| **0.5** | The phone app and agent mode for everyone, after an outside security review | Next |
+| **1.0** | Ready for everyday use | Planned |
+
+The [Plutos Agent Protocol](#the-plutos-agent-protocol) is being built alongside these.
 
 ## Contributing
 
-We'd love help, especially from people who know Wayland, Ubuntu packaging, local LLMs, accessibility and installers. Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+Help is welcome, whether you write code, design, test on your laptop or translate. Knowledge of Wayland, GTK or Qt, Ubuntu packaging, local models and accessibility is especially useful. Start with [CONTRIBUTING.md](CONTRIBUTING.md), or [open an issue](https://github.com/plutos-operating-system/plutos-os/issues) to say what you'd like to work on.
+
+To try the core safely, with pretend tools and a pretend home folder:
+
+```sh
+cd core
+cargo test --workspace
+cargo run -p agentd -- --socket /tmp/pikko/agentd.sock --fake-system &
+cargo run -p pikko-cli -- --socket /tmp/pikko/agentd.sock ask "free up space"
+```
+
+## Security
+
+Please don't open a public issue for a security problem. [SECURITY.md](SECURITY.md) explains how to report one privately.
 
 ## License
 
-Plutos OS is [Apache-2.0](LICENSE). It includes other open-source projects under their own licences: see [NOTICE](NOTICE), and the full list with every licence text in [`core/packaging/THIRD-PARTY-NOTICES.txt`](core/packaging/THIRD-PARTY-NOTICES.txt), which every package also installs in `/usr/share/doc/<package>/`.
+Plutos OS is licensed under [Apache-2.0](LICENSE). It includes other open-source projects under their own licences, listed in [NOTICE](NOTICE) and in full in [THIRD-PARTY-NOTICES.txt](core/packaging/THIRD-PARTY-NOTICES.txt).
 
-"Windows" is a trademark of Microsoft and "Ubuntu" of Canonical; Plutos OS is not affiliated with or endorsed by either.
+<sub>Windows and PowerPoint are trademarks of Microsoft, Ubuntu of Canonical, and Mac and macOS of Apple. Plutos OS is not affiliated with or endorsed by any of them.</sub>

@@ -35,7 +35,8 @@ export const refused = (message: string): VerbResult => ({ status: "refused", me
 export const failed = (message: string): VerbResult => ({ status: "failed", message });
 
 const ANOTHER_SHOWN = "Another file is open here now, so I left it as it is.";
-const OPENING = "Another file is being opened here. Try again once it is.";
+/** A verb's refusal while the file shown is about to go. */
+export const OPENING = "Another file is being opened here. Try again once it is.";
 /** How long a verb waits for a load to end (a look at the file that changes
  * nothing is over in a moment). It must stay well below the time the helper
  * gives an app to answer (`[pap] invoke_timeout_ms`, 2000 unless set): a

@@ -50,9 +50,9 @@ Office's row in the permission table is **App + Office + Docs + Sheets + Slides*
 
 Two further limits, in the host and checked by tests:
 - **A tab is bound to the one editor it first calls.** A tab that began as a spreadsheet can't then make Docs calls (a compromised or buggy page can't reach the other modules through a tab it doesn't own).
-- **Home (no tab)** may make Office's own calls and `docs_make_from_prompt` (the Ask field) and nothing else. `office_dirty` is Home's only.
+- **Home (no tab)** may make Office's own calls and `docs_make_from_prompt` (the Ask field) and nothing else. `office_dirty` and `office_tab_closed` are Home's only.
 
-New calls: `office_recent` (the recent files as tokens with kind and time), `office_pick_open` (one dialog for any file Office opens) and `office_dirty` (how many tabs have unsaved changes). No call takes a path; files are tokens as everywhere.
+New calls: `office_recent` (the recent files as tokens with kind and time), `office_pick_open` (one dialog for any file Office opens), `office_dirty` (how many tabs have unsaved changes) and `office_tab_closed` (a tab is closed for good: see 2.6). No call takes a path; files are tokens as everywhere.
 
 ### 2.4 CSP
 
@@ -70,6 +70,7 @@ Unchanged: `default-src pikko:; connect-src 'none'`. Frames are covered by `defa
 - **Autosave is the editors'**: Docs keeps a draft as you type, Sheets and Slides keep theirs, per session number, so every tab has its own draft and a draft is found again by the same tab after the window was away.
 - **Closing a tab** with unsaved changes asks "Save changes to …?": Save (Ctrl+S in that editor, the tab closes when it says it is saved; if the person cancels Save As, it stays), Don't save, Cancel.
 - **Closing the window** with unsaved tabs: the page tells the host how many tabs are unsaved (`office_dirty`); the host does not close the window but asks the page (`close_requested`), which asks "Close Office?": Review (shows the first unsaved tab) or Close without saving. If the page does not answer in 4 seconds the window closes as any would, so a stuck page can't hold it.
+- **A closed tab is forgotten.** The page goes round its 24 tab numbers, so a closed tab's number is another file's later. `office_tab_closed` makes the host let go of the tab: the editor it was bound to, what that editor had open, and its draft. Each opening has a session number that is never used again, so a call still under way for a closed tab can't bring anything back or reach the next file. A draft the person was never asked about (the tab came back after a crash or after the window was away, and was closed before its editor had started) is kept for a later run, and so is one whose window closed without an answer. A page that only starts again keeps its tabs' sessions and drafts.
 
 ## 3. The host
 
