@@ -250,8 +250,9 @@ export function Bar() {
     letter.current = null;
     setText(value);
     setSel(0);
-    // Back to the jobs: their question comes back too.
-    if (value.trim() === "") setMode("any");
+    // Back to the jobs: their question comes back too. Only a truly empty
+    // field: a space typed first in Write or Find stays in that job.
+    if (value === "") setMode("any");
     if (mode === "write" || value.trim() === "") {
       wanted.current = null;
       setFound(null);

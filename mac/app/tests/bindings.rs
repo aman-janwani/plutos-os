@@ -360,7 +360,10 @@ fn page_state_is_app_state_and_the_apps_own() {
 #[test]
 fn page_state_mirrors_app_state() {
     let app = pikko_ipc::AppState {
-        folders: Some(vec![pikko_ipc::Folder::Downloads, pikko_ipc::Folder::Desktop]),
+        folders: Some(vec![
+            pikko_ipc::Folder::Downloads,
+            pikko_ipc::Folder::Desktop,
+        ]),
         question: Some(pikko_ipc::Where::Device),
         write: None,
         write_problem: Some(pikko_ipc::AppProblem::NoKey),

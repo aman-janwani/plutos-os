@@ -150,9 +150,9 @@ test("choosing a job: tidy starts on return, write and find ask for words", asyn
   await expect(field(page)).toHaveAttribute("placeholder", "What should I write?");
   expect(await named(page, "start")).toEqual([]);
   // What to write is not a file search, and goes only on Return, with the
-  // place the row showed.
+  // place the row showed. A space typed first doesn't leave Write.
   await macClear(page);
-  await field(page).pressSequentially("a letter to my landlord");
+  await field(page).pressSequentially(" a letter to my landlord");
   expect(await named(page, "search")).toEqual([]);
   await expect(selected(page)).toHaveText(/Write a document: “a letter to my landlord”/);
   await expect(selected(page)).toContainText("cloud");
