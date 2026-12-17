@@ -187,6 +187,8 @@ fn a_practice_copy_saves_documents_in_the_practice_folder() {
     let practice = tempfile::tempdir().unwrap();
     let socket = dir.path().join("agentd.sock");
     let _d = start(&socket, &[], &[("PIKKO_FILES_HOME", practice.path())]);
+    // agentd listens before its pretend home is there; an answer means it is.
+    ask(&socket, &json!({"type": "status"}));
     let before = std::fs::read_dir(dir.path().join("fake-home/Documents"))
         .unwrap()
         .count();
