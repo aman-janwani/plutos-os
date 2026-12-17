@@ -166,6 +166,19 @@ const fixtures: Record<string, (host: HTMLElement) => void> = {
     const dial = el("div", { role: "slider", tabindex: "0", "aria-label": "Volume", "aria-valuenow": "5", "data-pap-key": "dial" });
     host.append(count, off, name, pw, more, lines, dial);
   },
+  // Pixels the page draws itself (Task 34): a canvas, a video and a slide
+  // marked data-pap-canvas (its own elements aren't read), beside a toolbar.
+  canvas(host) {
+    const bar = el("div", { role: "toolbar", "aria-label": "Format" });
+    bar.append(el("button", { "data-pap-key": "bold" }, "Bold"));
+    const drawing = el("canvas", { "aria-label": "Drawing", "data-pap-key": "drawing", width: "200", height: "100" });
+    const clip = el("video", { "aria-label": "Clip", "data-pap-key": "clip" });
+    Object.assign(clip.style, { display: "block", width: "200px", height: "100px" });
+    const slide = el("div", { "data-pap-canvas": "", "data-pap-key": "slide", role: "group", "aria-label": "Slide 1" });
+    Object.assign(slide.style, { width: "300px", height: "200px" });
+    slide.append(el("p", {}, "Quarterly plan"), el("button", {}, "Inner"));
+    host.append(bar, drawing, clip, slide);
+  },
   // A 5,000-row grid that shows about 16 rows at a time.
   grid(host) {
     const grid = el("div", { role: "grid", "aria-label": "Marks", "data-pap-key": "marks" });

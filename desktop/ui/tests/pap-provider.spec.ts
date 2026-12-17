@@ -417,6 +417,22 @@ test("see-only areas carry the SEE_ONLY bit, descendants and all", async ({ page
     .toBe(true);
 });
 
+test("canvases, videos and marked elements are canvas nodes", async ({ page }) => {
+  await open(page, "canvas");
+  const nodes = nodesOf(await firstSnapshot(page));
+  const by = (k: string) => nodes.find((n) => n.key === k)!;
+  expect(by("bold")).toMatchObject({ role: "Button", name: "Bold" });
+  expect(by("drawing")).toMatchObject({ role: "Canvas", name: "Drawing" });
+  expect(by("clip")).toMatchObject({ role: "Canvas", name: "Clip" });
+  expect(by("slide")).toMatchObject({ role: "Canvas", name: "Slide 1" });
+  // A canvas is pixels: nothing inside it is read.
+  expect(by("slide").children ?? []).toEqual([]);
+  expect(nodes.some((n) => n.name === "Inner" || (n.name ?? "").includes("Quarterly"))).toBe(false);
+  // Its siblings stay a tree.
+  const bar = nodes.find((n) => n.role === "Toolbar" && n.name === "Format")!;
+  expect(bar.children).toContain(by("bold").id);
+});
+
 test("changing one attribute sends one field", async ({ page }) => {
   await open(page, "basic");
   const seq = await firstSnapshot(page);
