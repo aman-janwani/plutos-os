@@ -94,9 +94,10 @@ test("notes_are_text_only", async ({ page }) => {
   const html = '<img src=x onerror="window.__hit=1"><b>bold</b> & <a href="https://example.com">a link</a>';
   await open(page, marks(mark("note", 200, 200, 100, 30, html)));
   await expect(page.getByText(html)).toBeVisible();
-  await expect(page.locator("img")).toHaveCount(0);
-  await expect(page.locator("b")).toHaveCount(0);
-  await expect(page.locator("a")).toHaveCount(0);
+  // (The harness draws the wallpaper behind the page as an <img> of its own.)
+  await expect(page.locator("#root img")).toHaveCount(0);
+  await expect(page.locator("#root b")).toHaveCount(0);
+  await expect(page.locator("#root a")).toHaveCount(0);
   expect(await page.evaluate(() => (window as unknown as { __hit?: number }).__hit)).toBeUndefined();
 });
 

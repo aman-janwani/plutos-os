@@ -1589,7 +1589,7 @@ fn banners_cannot_touch_net() {
 #[test]
 fn permission_table_matches_spec_7_4() {
     use Namespace as N;
-    let table: [(Surface, &[Namespace]); 15] = [
+    let table: [(Surface, &[Namespace]); 16] = [
         (
             Surface::MenuBar,
             &[
@@ -2468,15 +2468,21 @@ fn no_call_takes_a_float() {
 }
 
 /// Host-to-UI floats are fine (JSON.parse keeps 1.25), but each one is
-/// deliberate: today only `A11y.text_scale`, which the brief defines as f32.
+/// deliberate: `A11y.text_scale`, which the brief defines as f32, and the
+/// teach layer's rectangles (PAP Task 31), in points that may be fractional,
+/// as the helper's are (f64).
 #[test]
 fn events_have_only_the_briefed_float() {
     assert!(floats_from::<AgentCard>().is_empty());
     assert!(floats_from::<IndicatorView>().is_empty());
     assert_eq!(
         floats_from::<Event>(),
-        BTreeSet::from(["f32"]),
+        BTreeSet::from(["f32", "f64"]),
         "update this test when adding a float to Event"
+    );
+    assert_eq!(
+        floats_from::<pikko_bridge::TeachMark>(),
+        BTreeSet::from(["f64"])
     );
 }
 

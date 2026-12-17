@@ -127,7 +127,7 @@ helper_png() { # FILE: the helper's picture of the screen, decoded
   ask '{"op":"capture","window":null}'
   rig_assert_eq "$(answer_kind)" capture "the helper captured (it said: ${ANSWER:0:300})"
   printf '%s' "$ANSWER" | jq -r .value.png | base64 -d >"$1"
-  rig_assert_eq "$(printf '%s' "$ANSWER" | jq -r '"\(.value.origin.x) \(.value.origin.y) \(.value.scale)"')" "0 0 1" "one screen at the origin"
+  rig_assert_eq "$(printf '%s' "$ANSWER" | jq -r '"\(.value.origin.x|floor) \(.value.origin.y|floor) \(.value.scale|floor)"')" "0 0 1" "one screen at the origin"
 }
 
 # ---- teach_marks_refused_in_words

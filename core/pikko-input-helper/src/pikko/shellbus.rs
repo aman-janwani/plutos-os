@@ -5,7 +5,7 @@
 //!
 //! No answer within the time means refuse (R5): `Guard()` gets 200 ms, `Bar`
 //! 1 s, `OpenApp` 2 s, `TakeEvents` 1 s, `TeachHide` 1 s (PAP Task 31). A
-//! shell that isn't running, or doesn't know `TeachHide`, draws no marks:
+//! shell that isn't on the bus, or doesn't know `TeachHide`, draws no marks:
 //! that is 0, nothing to hide.
 
 use pikko_agent::computer::{BarState, HelperEvent, Rect};
@@ -237,6 +237,27 @@ mod bus {
                 // No session bus: no shell, so no marks.
                 return Ok(0);
             };
+            // No shell on the bus draws no marks. (A call to a name nobody
+            // owns could start a service, or wait for one.)
+            let owned = tokio::time::timeout(
+                TEACH_TIMEOUT,
+                conn.call_method(
+                    Some("org.freedesktop.DBus"),
+                    "/org/freedesktop/DBus",
+                    Some("org.freedesktop.DBus"),
+                    "NameHasOwner",
+                    &(BUS_NAME,),
+                ),
+            )
+            .await;
+            match owned {
+                Ok(Ok(m)) => {
+                    if !m.body().deserialize::<bool>().unwrap_or(true) {
+                        return Ok(0);
+                    }
+                }
+                _ => return Err(HelperError::Failed(NO_ANSWER.into())),
+            }
             let call = conn.call_method(
                 Some(BUS_NAME),
                 OBJECT_PATH,
