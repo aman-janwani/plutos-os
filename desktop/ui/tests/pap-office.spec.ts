@@ -583,6 +583,28 @@ async function openOver(page: Page) {
   await expect.poll(async () => (await appCalls(page)).some((c) => c.call === "sheets_open" && c.args.token === "tok-other")).toBe(true);
 }
 
+test("a_row_insert_that_finds_a_newer_file_says_what_the_student_typed_is_gone", async ({ page }) => {
+  await mount(page);
+  await openBook(page);
+  const insertRow = await verb(page, 0, "sheet.insert_row");
+  // The page's own look has been answered "off", so the next one is the verb's.
+  const looks = async () => (await appCalls(page)).filter((c) => c.call === "sheets_look").length;
+  await expect.poll(looks).toBe(1);
+  await page.evaluate(() => {
+    const m = window.__mockApp!;
+    m.replies.sheets_look = { state: "reloaded", open: true, book: 1, name: "Marks", saved: true, dirty: false, sheets: [{ name: "Sheet1", rows: 4, cols: 2 }] };
+    m.delays.sheets_look = 1500;
+  });
+  const asked = await begin(page, 0, insertRow, { above: 2 });
+  await expect.poll(looks).toBe(2);
+  const frame = page.frameLocator('iframe[title^="Spreadsheet"]');
+  await frame.getByRole("grid").focus();
+  await page.keyboard.type("7");
+  await page.keyboard.press("Enter");
+  expect((await answered(page, asked)).status).toBe("refused");
+  await expect(frame.getByText("What you typed just now wasn't kept.")).toBeVisible();
+});
+
 for (const slow of ["sheets_window", "sheets_open"] as const) {
   for (const id of ["sheet.undo", "sheet.set_cell", "sheet.insert_row"] as const) {
     test(`a_sheet_verb_never_writes_into_a_workbook_opened_meanwhile (${id}, slow ${slow})`, async ({ page }) => {

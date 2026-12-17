@@ -631,7 +631,7 @@ test('Sheets: "Don\'t save" counts for one time only', async ({ page }) => {
   }
 });
 
-test("Sheets: text a reload took is said to be gone", async ({ page }) => {
+for (const keys of [["7"], ["7", "Enter"], ["Delete"]]) test(`Sheets: what a reload took is said to be gone (${keys.join(", ")})`, async ({ page }) => {
   await marks(page, { sheets_look: { state: "same" } });
   await hold(page, "sheets_look");
   await page.evaluate(() => {
@@ -640,7 +640,9 @@ test("Sheets: text a reload took is said to be gone", async ({ page }) => {
   });
   await held(page);
   await sheets(page).getByRole("grid").focus();
-  await page.keyboard.type("7");
+  for (const k of keys) await page.keyboard.press(k);
+  // Entered: the host took it, for the version that is about to go.
+  if (keys.length > 1 || keys[0] === "Delete") await expect(unsaved(page)).toBeVisible();
   await page.evaluate(() => (window.__mockApp!.replies.sheets_look = { state: "same" }));
   await letGo(page);
   await expect(sheets(page).getByText("What you typed just now wasn't kept.")).toBeVisible();

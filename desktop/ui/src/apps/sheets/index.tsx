@@ -278,6 +278,14 @@ function Sheets({ app }: { app: AppApi }) {
     return true;
   };
 
+  /** Shows the file's newer version, which a look at it has opened. */
+  const reload = (r: BookInfo) => {
+    // Typed or changed in the moment the look took: the version it was in is gone.
+    const late = cur.current.draft !== null || cur.current.dirty || writing.current !== null;
+    show(r);
+    if (late) setNotice({ text: LOST_TO_RELOAD, bad: true });
+  };
+
   // ---- editing ----------------------------------------------------------------------
 
   /** Keeps the typed text in the cell. True when it is in (or there was nothing to do). */
@@ -658,7 +666,7 @@ function Sheets({ app }: { app: AppApi }) {
       // The plan is of the sheet as it was read: not if it changed since,
       // here, in the file on disk (another window), or in the module.
       const look = (await appCall({ call: "sheets_look" })) as BookInfo;
-      if (look.state === "reloaded") show(look);
+      if (look.state === "reloaded") reload(look);
       if (look.state === "ask") setOutside("ask");
       if (look.state === "reloaded" || look.state === "ask") return refused(CHANGED_ON_DISK);
       const now = await readAt(sh, plan.back);
@@ -824,12 +832,7 @@ function Sheets({ app }: { app: AppApi }) {
       try {
         const r = (await appCall({ call: "sheets_look" })) as BookInfo;
         if (r.state === "off") off = true;
-        else if (r.state === "reloaded") {
-          // Typed in the moment it took: the file's newer version is open by now.
-          const late = cur.current.draft !== null;
-          show(r);
-          if (late) setNotice({ text: LOST_TO_RELOAD, bad: true });
-        }
+        else if (r.state === "reloaded") reload(r);
         else if (r.state === "ask") setOutside("ask");
         else if (r.state === "gone") {
           if (!cur.current.goneSaid) setOutside("gone");
@@ -852,7 +855,7 @@ function Sheets({ app }: { app: AppApi }) {
       window.removeEventListener("focus", onShow);
       document.removeEventListener("visibilitychange", onShow);
     };
-    // Made once; `show` and `cur` are read when they run.
+    // Made once; `reload` and `cur` are read when they run.
   }, []);
 
   const keepMine = async () => {
