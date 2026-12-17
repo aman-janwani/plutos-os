@@ -579,6 +579,38 @@ pub fn window_app<'a>(path: &[&'a Node]) -> Option<&'a str> {
         .find_map(|n| n.key.as_deref()?.strip_prefix("window."))
 }
 
+/// The key (`tab.<n>`) of the tab `path` goes through: a `Tab` node right
+/// under its window, as the app host hangs each Office editor's page.
+pub fn tab_key<'a>(path: &[&'a Node]) -> Option<&'a str> {
+    path.get(2)
+        .filter(|n| n.role == Role::Tab)?
+        .key
+        .as_deref()
+        .filter(|k| k.starts_with("tab."))
+}
+
+/// The verb that takes back what `namespace`'s verbs did (F23).
+pub fn undo_verb(namespace: &str) -> String {
+    format!("{namespace}.undo")
+}
+
+/// The namespace of app verb `verb` (`sheet` of `sheet.insert_row`).
+pub fn namespace(verb: &str) -> &str {
+    verb.split('.').next().unwrap_or_default()
+}
+
+/// True when a token from `verb`, done at the end of `path`, has somewhere to
+/// go back to: an app's window, and its `<namespace>.undo` there.
+fn takes_back(m: &Mirror, path: &[&Node], verb: &str) -> bool {
+    let undo = undo_verb(namespace(verb));
+    window_app(path).is_some()
+        && path
+            .iter()
+            .flat_map(|n| &n.actions)
+            .filter_map(|i| m.action(*i))
+            .any(|a| a.id == undo)
+}
+
 fn window_title<'a>(path: &[&'a Node]) -> &'a str {
     path.iter()
         .find(|n| n.role == Role::Window)
@@ -645,8 +677,9 @@ pub struct PapPlan {
     pub preview: String,
     /// What the log says once it is done.
     pub done: String,
-    /// How the app's descriptor says it is undone; `None` for a standard
-    /// verb, which has no descriptor (F3).
+    /// How it is undone: as the app's descriptor says, but `Files` where it
+    /// says `App` and nothing there offers `<namespace>.undo`. `None` for a
+    /// standard verb, which has no descriptor (F3).
     pub undo: Option<UndoKind>,
     /// The app's own words for it, for the history: the descriptor's
     /// label, or what the log says for a standard verb.
@@ -654,6 +687,8 @@ pub struct PapPlan {
     /// The window it is in (its node id), and that window's key
     /// (`window.<app id>`) when it has one.
     pub window: Option<(u64, Option<String>)>,
+    /// The key of the tab it is in (`tab.<n>`), in a window of tabs.
+    pub tab: Option<String>,
     /// The file tokens among its params, in order.
     pub file_tokens: Vec<String>,
     /// Its question says "This can't be undone.": it is never put back.
@@ -910,6 +945,10 @@ pub fn plan_pap(
         })
         .unwrap_or_default();
     let window = path.get(1).map(|w| (w.id, w.key.clone()));
+    let undo = desc.map(|d| match d.undo {
+        UndoKind::App if !takes_back(m, &path, verb) => UndoKind::Files,
+        u => u,
+    });
     Ok(PapPlan {
         node: Some(node),
         verb: verb.to_string(),
@@ -917,9 +956,10 @@ pub fn plan_pap(
         risk,
         preview,
         done,
-        undo: desc.map(|d| d.undo),
+        undo,
         label,
         window,
+        tab: tab_key(&path).map(str::to_string),
         file_tokens,
         cant_undo: final_,
     })

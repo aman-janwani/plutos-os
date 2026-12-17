@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use pap_schema::pb::ParamKind;
 use pap_tree::{Action, Mirror, Node, ParamSpec, RectI, Risk, Role, States, UndoKind};
 use pikko_agent::computer::consent::ScreenAccess;
-use pikko_agent::computer::pap::undo::AppUndo;
+use pikko_agent::computer::pap::undo::{AppUndo, ScreenToken};
 use pikko_agent::computer::pap::{PapInvokeOutcome, PapScope};
 use pikko_agent::computer::rules::{CANT_UNDO, LIMITED_UNDO, judge_pap};
 use pikko_agent::computer::service::{ComputerService, HelperFactory, VisionSource};
@@ -219,18 +219,12 @@ struct FakeAppUndo {
 
 #[async_trait]
 impl AppUndo for FakeAppUndo {
-    async fn undo(
-        &self,
-        app: &str,
-        namespace: &str,
-        window_key: &str,
-        token: &[u8],
-    ) -> Result<(), UndoError> {
+    async fn undo(&self, to: &ScreenToken) -> Result<(), UndoError> {
         self.calls.lock().unwrap().push((
-            app.into(),
-            namespace.into(),
-            window_key.into(),
-            token.to_vec(),
+            to.app.clone(),
+            to.namespace.clone(),
+            to.window_key.clone(),
+            to.token.clone(),
         ));
         match &*self.fail.lock().unwrap() {
             Some(UndoError::Failed(w)) => Err(UndoError::Failed(w.clone())),

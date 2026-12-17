@@ -4,26 +4,28 @@
 //! Screenshots never touch disk: a capture lives in memory from the helper's
 //! answer until it has been redacted and sent, and is then dropped.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use pap_tree::{Mirror, Risk, Role};
 use tokio::sync::{Notify, mpsc, watch};
 use uuid::Uuid;
 
 use super::consent::{PendingStore, QUESTION_TTL, ScreenAccess};
 pub use super::helper::HELPER_STOPPED;
 use super::helper::{BarState, Capture, HelperError, HelperEvent, InputHelper, Permission};
-use super::pap::undo::{AppUndo, ScreenChanges};
+use super::pap::undo::{AppUndo, ScreenChanges, ScreenToken};
 use super::pap::{
     CANT_READ_TREES, PapConfig, PapFiles, PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead,
     PapScope, PapSettings, PapUpdate,
 };
 use super::redact::{redact, redact_image, to_snapshot_jpeg};
 use super::remote::{ChildLauncher, RemoteHelper, trusted_launcher};
-use super::rules::NeverShow;
+use super::rules::{NeverShow, path_to, plutos_risk, risk_name, tab_key, undo_verb};
 use super::session::{
     CANT_HIDE, Clock, Session, SessionDeps, SessionState, StepLog, outline, start_preview,
 };
@@ -967,9 +969,8 @@ pub enum DumpError {
 }
 
 /// The app's own undo through the helper (Task 17a): `<namespace>.undo`
-/// with the token, in a window of the app keyed `window_key`. The helper
-/// is started if it is closed. Each such window is asked in turn (a token
-/// names one page, so any other refuses it) until one says it is done.
+/// with the token, where the change was made ([`ComputerService::app_undo`]).
+/// The helper is started if it is closed.
 ///
 /// Not while a screen session runs ([`UndoError::NotNow`]): the invoke
 /// names its window in a tree the helper keeps (the helper finds the node
@@ -977,13 +978,7 @@ pub enum DumpError {
 /// keeping read can push out the tree a session's step was judged in.
 #[async_trait]
 impl AppUndo for ComputerService {
-    async fn undo(
-        &self,
-        app: &str,
-        namespace: &str,
-        window_key: &str,
-        token: &[u8],
-    ) -> Result<(), UndoError> {
+    async fn undo(&self, to: &ScreenToken) -> Result<(), UndoError> {
         if self.session_active() {
             return Err(UndoError::NotNow(APP_UNDO_BUSY.into()));
         }
@@ -994,19 +989,10 @@ impl AppUndo for ComputerService {
             };
             return Err(UndoError::Unavailable(words));
         }
-        let token = std::str::from_utf8(token)
-            .map_err(|_| UndoError::Unrecoverable(APP_UNDO_DAMAGED.into()))?
-            .to_string();
+        let token = std::str::from_utf8(&to.token)
+            .map_err(|_| UndoError::Unrecoverable(APP_UNDO_DAMAGED.into()))?;
         let helper = self.helper().map_err(UndoError::Unavailable)?;
-        let answer = app_undo(
-            &*helper,
-            app,
-            namespace,
-            window_key,
-            &token,
-            &self.session_pap(),
-        )
-        .await;
+        let answer = self.app_undo(&*helper, to, token).await;
         self.trees_done(&*helper).await;
         drop(helper);
         self.slot.lock().unwrap_or_else(|e| e.into_inner()).uses += 1;
@@ -1021,74 +1007,168 @@ pub const APP_UNDO_BUSY: &str =
     "I'm using the screen for a task right now. Undo this once the task is over.";
 const APP_UNDO_DAMAGED: &str = "The app's undo note is damaged.";
 const APP_UNDO_CLOSED: &str = "That app's window isn't open any more";
+/// What an undo says once the tab its change was made in is gone.
+const APP_UNDO_TAB_CLOSED: &str = "That document isn't open any more.";
+/// Added when every open document said no to a change made in a tab.
+const APP_UNDO_NOT_THERE: &str = "The document may have been closed, or changed since.";
+/// How long an undo looks for the page that made the change, and how often.
+/// An app sends its tree a moment after a new helper starts, an Office
+/// window one tab at a time.
+const APP_UNDO_WAIT: Duration = Duration::from_secs(5);
+const APP_UNDO_POLL: Duration = Duration::from_millis(200);
 
-/// Asks each window of `app` keyed `window_key` that offers
-/// `<namespace>.undo` to take back `token`'s change, until one does.
-async fn app_undo(
-    helper: &dyn InputHelper,
-    app: &str,
-    namespace: &str,
-    window_key: &str,
-    token: &str,
-    pap: &PapSettings,
-) -> Result<(), UndoError> {
-    let read = PapRead {
-        since: None,
-        scope: PapScope::App(app.to_string()),
-        keep: true,
-        shape: pap.shape(),
-    };
-    let update = helper
-        .pap_read(read)
-        .await
-        .map_err(|e| UndoError::Unavailable(format!("{APP_UNDO_CLOSED} ({e}).")))?;
-    let Some(m) = look_mirror(&update) else {
-        return Err(UndoError::Unavailable(format!("{APP_UNDO_CLOSED}.")));
-    };
-    let verb = format!("{namespace}.undo");
-    let Some(desc) = m.actions().iter().find(|a| a.id == verb).cloned() else {
-        return Err(UndoError::Unavailable(format!("{APP_UNDO_CLOSED}.")));
-    };
-    let risk = desc
-        .risk
-        .max(pap_tree::plutos_risk(&desc.id, &desc.label, ""));
-    let windows: Vec<u64> = m
+/// A place that offers `<namespace>.undo`: a window, or a tab of one.
+struct UndoPlace {
+    node: u64,
+    /// The verb's index there: each page has its own, so it names the page.
+    index: u32,
+    risk: Risk,
+    tab: Option<String>,
+}
+
+/// Every page in `m` that offers the undo `to` needs, in windows keyed
+/// `to.window_key`: those in the tab the change was made in first, then front
+/// to back. None when no such window is open.
+fn undo_places(m: &Mirror, to: &ScreenToken) -> Option<Vec<UndoPlace>> {
+    let verb = undo_verb(&to.namespace);
+    let mut windows = m
+        .root()?
+        .children
         .iter()
-        .filter(|n| n.role == pap_tree::Role::Window && n.key.as_deref() == Some(window_key))
-        .filter(|n| n.actions.contains(&desc.index))
+        .filter_map(|c| m.node(*c))
+        .filter(|n| n.role == Role::Window && n.key.as_ref() == Some(&to.window_key))
         .map(|n| n.id)
-        .collect();
-    if windows.is_empty() {
-        return Err(UndoError::Unavailable(format!("{APP_UNDO_CLOSED}.")));
-    }
-    let mut said = Vec::new();
-    for node in windows {
-        let inv = PapInvoke {
-            node: Some(node),
-            action: verb.clone(),
-            params: serde_json::json!({ "token": token }),
-            change_id: Uuid::new_v4(),
-            pap_seq: m.seq(),
-            risk,
-            wait_for: None,
-            timeout_ms: pap.invoke_timeout_ms,
-        };
-        match helper.pap_invoke(inv).await {
-            Ok(PapInvokeOutcome::Done { .. }) => return Ok(()),
-            Ok(PapInvokeOutcome::Refused(w) | PapInvokeOutcome::Failed(w)) => said.push(w),
-            // Input can't carry a token: it wasn't taken back.
-            Ok(PapInvokeOutcome::FellBack(_)) => said.push(APP_UNDO_NO_ANSWER.into()),
-            Ok(PapInvokeOutcome::HandOver(w)) => said.push(w),
-            Ok(PapInvokeOutcome::Paused) => said.push(APP_UNDO_PAUSED.into()),
-            Ok(PapInvokeOutcome::Gone) => said.push(format!("{APP_UNDO_CLOSED}.")),
-            Err(e) => said.push(e.to_string()),
+        .peekable();
+    windows.peek()?;
+    let mut places: Vec<UndoPlace> = Vec::new();
+    let mut seen = HashSet::new();
+    for window in windows {
+        // Parents before children: a tab and the page in it offer the same
+        // verb, and the page is asked once, at its tab.
+        let mut stack = vec![window];
+        while let Some(id) = stack.pop() {
+            let Some(n) = m.node(id).filter(|_| seen.insert(id)) else {
+                continue;
+            };
+            let offered = n.actions.iter().filter_map(|i| m.action(*i));
+            for a in offered.filter(|a| a.id == verb) {
+                if places.iter().any(|p| p.index == a.index) {
+                    continue;
+                }
+                let path = path_to(m, id);
+                places.push(UndoPlace {
+                    node: id,
+                    index: a.index,
+                    risk: a.risk.max(plutos_risk(&a.id, &a.label, risk_name(&path))),
+                    tab: tab_key(&path).map(str::to_string),
+                });
+            }
+            stack.extend(n.children.iter().rev());
         }
     }
-    said.dedup();
-    Err(UndoError::Failed(format!(
-        "The app couldn't take it back: {}",
-        said.join(" ")
-    )))
+    places.sort_by_key(|p| to.tab.is_some() && p.tab != to.tab);
+    Some(places)
+}
+
+impl ComputerService {
+    /// Asks the pages that offer `<namespace>.undo` to take back `token`'s
+    /// change, one at a time, until one says it did.
+    ///
+    /// - Only the page that issued a token has it, so every other says no
+    ///   (refused: nothing happened) and the next is asked. Any other answer
+    ///   may mean it happened, so it is the last: never a second try.
+    /// - A change made in a tab is asked for only while a tab of that number
+    ///   is open: a page keeps its number for as long as it is open, so
+    ///   without it the page is gone.
+    /// - That tab (or, with none kept, the first page to offer the undo) is
+    ///   looked for until [`APP_UNDO_WAIT`]. A page whose ids changed since
+    ///   the read (`Gone`: nothing was sent) is looked for again.
+    async fn app_undo(
+        &self,
+        helper: &dyn InputHelper,
+        to: &ScreenToken,
+        token: &str,
+    ) -> Result<(), UndoError> {
+        let pap = self.session_pap();
+        let until = tokio::time::Instant::now() + APP_UNDO_WAIT;
+        let mut asked = HashSet::new();
+        let mut said: Vec<String> = Vec::new();
+        loop {
+            // A session may have started while this waited.
+            if self.session_active() {
+                return Err(UndoError::NotNow(APP_UNDO_BUSY.into()));
+            }
+            let read = PapRead {
+                since: None,
+                scope: PapScope::App(to.app.clone()),
+                keep: true,
+                shape: pap.shape(),
+            };
+            let update = helper
+                .pap_read(read)
+                .await
+                .map_err(|e| UndoError::Unavailable(format!("{APP_UNDO_CLOSED} ({e}).")))?;
+            let closed = || UndoError::Unavailable(format!("{APP_UNDO_CLOSED}."));
+            let m = look_mirror(&update).ok_or_else(closed)?;
+            let places = undo_places(&m, to).ok_or_else(closed)?;
+            let there = match &to.tab {
+                Some(_) => places.iter().any(|p| p.tab == to.tab),
+                None => !places.is_empty(),
+            };
+            let mut moved = false;
+            for p in places.iter().filter(|_| there) {
+                if asked.contains(&p.index) {
+                    continue;
+                }
+                let inv = PapInvoke {
+                    node: Some(p.node),
+                    action: undo_verb(&to.namespace),
+                    params: serde_json::json!({ "token": token }),
+                    change_id: Uuid::new_v4(),
+                    pap_seq: m.seq(),
+                    risk: p.risk,
+                    wait_for: None,
+                    timeout_ms: pap.invoke_timeout_ms,
+                };
+                let maybe = match helper.pap_invoke(inv).await {
+                    Ok(PapInvokeOutcome::Done { .. }) => return Ok(()),
+                    Ok(PapInvokeOutcome::Refused(w)) => {
+                        asked.insert(p.index);
+                        said.push(w);
+                        continue;
+                    }
+                    Ok(PapInvokeOutcome::Gone) => {
+                        moved = true;
+                        break;
+                    }
+                    Ok(PapInvokeOutcome::Failed(w) | PapInvokeOutcome::HandOver(w)) => w,
+                    // Input can't carry a token: it wasn't taken back.
+                    Ok(PapInvokeOutcome::FellBack(_)) => APP_UNDO_NO_ANSWER.into(),
+                    Ok(PapInvokeOutcome::Paused) => APP_UNDO_PAUSED.into(),
+                    Err(e) => e.to_string(),
+                };
+                return Err(cant_take_back(&maybe));
+            }
+            if there && !moved {
+                said.dedup();
+                if to.tab.is_some() {
+                    said.push(APP_UNDO_NOT_THERE.into());
+                }
+                return Err(cant_take_back(&said.join(" ")));
+            }
+            if tokio::time::Instant::now() >= until {
+                return Err(match &to.tab {
+                    Some(_) => UndoError::Unavailable(APP_UNDO_TAB_CLOSED.into()),
+                    None => closed(),
+                });
+            }
+            tokio::time::sleep(APP_UNDO_POLL).await;
+        }
+    }
+}
+
+fn cant_take_back(why: &str) -> UndoError {
+    UndoError::Failed(format!("The app couldn't take it back: {why}"))
 }
 
 const APP_UNDO_NO_ANSWER: &str = "The app didn't answer.";

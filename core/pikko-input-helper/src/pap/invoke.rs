@@ -43,7 +43,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use pap_schema::pb;
-use pap_tree::{Action, Mirror, Node, ParamSpec, Risk, States};
+use pap_tree::{Action, Mirror, Node, ParamSpec, Risk, Role, States};
 use pikko_agent::computer::bench::Fallback;
 use pikko_agent::computer::helper::INPUT_CUT_SHORT;
 pub use pikko_agent::computer::pap::CHANGED;
@@ -471,26 +471,36 @@ fn native(
 /// The files a named action may change (Task 17a), for agentd to copy
 /// before it runs: the documents open in the node's window, as its own
 /// tree names them (`Snapshot.documents`, paths the app host made from the
-/// tokens it issued). A node the bridge read has none.
+/// tokens it issued). A node the bridge read has none. They are the whole
+/// window's: for a node in one of several tabs the answer says so (`shared`).
 ///
 /// A file token is the app host's to resolve, and the interim carrier
 /// has no way to ask it, so every token is unknown here: agentd then asks
 /// first and says undo is limited.
 pub fn files(desktop: &Desktop, sources: &Sources, q: &PapFilesQuery) -> PapFiles {
-    let documents = desktop
-        .node_source(q.node)
-        .and_then(|(src, _)| {
-            sources
-                .get(src.pid, src.tag)
-                .filter(|s| s.serial == src.serial)
-        })
-        .map(|s| s.mirror.documents().to_vec())
-        .unwrap_or_default();
+    let source = desktop.node_source(q.node).and_then(|(src, own)| {
+        sources
+            .get(src.pid, src.tag)
+            .filter(|s| s.serial == src.serial)
+            .map(|s| (&s.mirror, own))
+    });
     PapFiles {
-        documents,
-        shared: false,
+        documents: source.map_or_else(Vec::new, |(m, _)| m.documents().to_vec()),
+        shared: source.is_some_and(|(m, own)| one_of_tabs(m, own)),
         tokens: vec![None; q.tokens.len()],
     }
+}
+
+/// True when node `own` of `m` is in one of several tabs: `Tab` nodes keyed
+/// `tab.<n>` right under the root, as the app host merges an Office window.
+fn one_of_tabs(m: &Mirror, own: u64) -> bool {
+    let is_tab =
+        |n: &Node| n.role == Role::Tab && n.key.as_deref().is_some_and(|k| k.starts_with("tab."));
+    let tabs = m.root().map_or(0, |r| {
+        let nodes = r.children.iter().filter_map(|c| m.node(*c));
+        nodes.filter(|n| is_tab(n)).count()
+    });
+    tabs > 1 && path_to(m, own).get(1).is_some_and(|n| is_tab(n))
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

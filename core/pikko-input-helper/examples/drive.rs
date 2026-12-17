@@ -19,9 +19,10 @@
 //! a click on its ref, with the seq of the tree it was found in). The node's
 //! states and bounds go to stderr.
 //!
-//! `{"PapUndo": {"app_id": ID, "namespace": NS, "token": TOKEN}}` takes back a
-//! change as agentd does when the student presses Undo: through its computer
-//! service, with the same helper. It prints `{"kind":"app_undo","value":
+//! `{"PapUndo": {"app_id": ID, "namespace": NS, "tab": TAB,
+//! "token": TOKEN}}` (`tab`, the key of the tab it was made in, may be left
+//! out) takes back a change as agentd does when the student presses Undo:
+//! through its computer service, with the same helper. It prints `{"kind":"app_undo","value":
 //! "done"}`, or `{"kind":"error","value":WORDS}`.
 //!
 //! `pap-dump` sends one `PapRead` (a snapshot; SCOPE is `focused`, `all`,
@@ -46,7 +47,7 @@ use std::sync::Arc;
 
 use pikko_agent::computer::consent::ScreenAccess;
 use pikko_agent::computer::helper_protocol::handle;
-use pikko_agent::computer::pap::undo::AppUndo;
+use pikko_agent::computer::pap::undo::{AppUndo, ScreenToken};
 use pikko_agent::computer::pap::{PapInvoke, PapRead, PapScope, PapUpdate};
 use pikko_agent::computer::service::{ComputerService, HelperFactory, VisionSource};
 use pikko_agent::computer::{
@@ -290,6 +291,7 @@ async fn read_tree(
 struct Undo {
     app_id: String,
     namespace: String,
+    tab: Option<String>,
     token: String,
 }
 
@@ -302,6 +304,7 @@ fn undo_request(text: &str) -> Option<Option<Undo>> {
         Some(Undo {
             app_id: str_of("app_id")?,
             namespace: str_of("namespace")?,
+            tab: str_of("tab"),
             token: str_of("token")?,
         })
     })())
@@ -319,11 +322,14 @@ impl Undo {
             Arc::new(SystemClock),
             std::time::Duration::from_secs(30),
         );
-        let key = format!("window.{}", self.app_id);
-        let answer = service
-            .undo(&self.app_id, &self.namespace, &key, self.token.as_bytes())
-            .await;
-        match answer {
+        let to = ScreenToken {
+            app: self.app_id.clone(),
+            namespace: self.namespace.clone(),
+            window_key: format!("window.{}", self.app_id),
+            tab: self.tab.clone(),
+            token: self.token.clone().into_bytes(),
+        };
+        match service.undo(&to).await {
             Ok(()) => serde_json::json!({"kind": "app_undo", "value": "done"}),
             Err(e) => serde_json::json!({"kind": "error", "value": e.to_string()}),
         }

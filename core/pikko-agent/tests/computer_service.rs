@@ -1265,22 +1265,20 @@ async fn approve_from_a_new_connection_after_do_returned_resumes_the_session() {
 /// judged in. Once the session is over it reads (and asks) again.
 #[tokio::test]
 async fn app_undo_waits_until_the_session_is_over() {
-    use pikko_agent::computer::pap::undo::AppUndo;
+    use pikko_agent::computer::pap::undo::{AppUndo, ScreenToken};
     use pikko_agent::computer::service::APP_UNDO_BUSY;
     let r = rig();
     let (_, q) = risky(&r).await;
+    let to = ScreenToken {
+        app: "org.pikkoos.Notes".into(),
+        namespace: "notes".into(),
+        window_key: "window.org.pikkoos.Notes".into(),
+        tab: None,
+        token: b"k1".to_vec(),
+    };
     assert!(r.computer.session_active());
     let reads = r.helper.pap_reads().len();
-    let err = r
-        .computer
-        .undo(
-            "org.pikkoos.Notes",
-            "notes",
-            "window.org.pikkoos.Notes",
-            b"k1",
-        )
-        .await
-        .unwrap_err();
+    let err = r.computer.undo(&to).await.unwrap_err();
     assert!(
         matches!(&err, UndoError::NotNow(w) if w == APP_UNDO_BUSY),
         "{err:?}"
@@ -1289,16 +1287,7 @@ async fn app_undo_waits_until_the_session_is_over() {
     r.computer.decline(q.id).expect("ours");
     session_over(&r).await;
     // Over: it reads the app's tree (none here, so the window isn't open).
-    let err = r
-        .computer
-        .undo(
-            "org.pikkoos.Notes",
-            "notes",
-            "window.org.pikkoos.Notes",
-            b"k1",
-        )
-        .await
-        .unwrap_err();
+    let err = r.computer.undo(&to).await.unwrap_err();
     assert!(!matches!(err, UndoError::NotNow(_)), "{err:?}");
     assert_eq!(r.helper.pap_reads().len(), reads + 1, "read once");
 }

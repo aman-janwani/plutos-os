@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::appsrc_runner::AppSourceRunner;
-use crate::computer::pap::undo::AppUndo;
+use crate::computer::pap::undo::{AppUndo, ScreenToken};
 use crate::platform::Platform;
 use crate::tool::{ActionPlan, Outcome};
 
@@ -90,13 +90,17 @@ pub enum SnapshotKind {
     },
     /// A change an app made for the agent (Task 17a), taken back by the
     /// app itself: undo sends `token` back as `<namespace>.undo` in a
-    /// window of `app` keyed `window_key` (see `AppUndo`). `namespace` is
-    /// the verb's (`doc`, `sheet`, `slides`, `notes`), `app` the app id
+    /// window of `app` keyed `window_key`, or in its tab `tab` (see
+    /// `AppUndo`). `namespace` is the verb's (`doc`, `sheet`, `slides`, `notes`), `app` the app id
     /// (F23). `label` is the app's own words for the change.
     AppToken {
         app: String,
         namespace: String,
         window_key: String,
+        /// Absent for a change made on the window itself, and in records
+        /// from before it was kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
         token: Vec<u8>,
         label: String,
     },
@@ -2096,12 +2100,22 @@ impl UndoStore for RoutedUndo {
                     app,
                     namespace,
                     window_key,
+                    tab,
                     token,
                     label,
                 },
                 _,
             ) => match self.app.get() {
-                Some(a) => a.undo(app, namespace, window_key, token).await,
+                Some(a) => {
+                    a.undo(&ScreenToken {
+                        app: app.clone(),
+                        namespace: namespace.clone(),
+                        window_key: window_key.clone(),
+                        tab: tab.clone(),
+                        token: token.clone(),
+                    })
+                    .await
+                }
                 None => Err(UndoError::Unavailable(format!(
                     "I can't reach the app to take back \"{label}\""
                 ))),

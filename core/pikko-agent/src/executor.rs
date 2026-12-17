@@ -1289,6 +1289,7 @@ impl ScreenChanges for ExecutorScreen {
                         app: t.app,
                         namespace: t.namespace,
                         window_key: t.window_key,
+                        tab: t.tab,
                         token: t.token,
                         label: step.label.clone(),
                     },

@@ -4,7 +4,8 @@
 //!   one its invoke carries) and a line in the history, under the app's
 //!   own label ("Insert row in Marks.xlsx").
 //! - An app whose verb said `undo: app` returns an undo token; undo sends
-//!   it back as `<namespace>.undo` in that app's window ([`AppUndo`]).
+//!   it back as `<namespace>.undo` in that app's window, or in the tab of
+//!   it that made the change ([`AppUndo`]).
 //! - Each task (one session) keeps one copy of the files its steps touch,
 //!   taken before the first such step and added to by later ones
 //!   ([`ScreenChanges::cover`]). A step whose token can't be used, or that
@@ -29,15 +30,9 @@ use crate::undo::UndoError;
 /// change taken back, and nothing on disk is checked.
 #[async_trait]
 pub trait AppUndo: Send + Sync {
-    /// Invokes `<namespace>.undo` with `token` in a window of `app` keyed
-    /// `window_key`. `Ok` only when the app said it was done.
-    async fn undo(
-        &self,
-        app: &str,
-        namespace: &str,
-        window_key: &str,
-        token: &[u8],
-    ) -> Result<(), UndoError>;
+    /// Invokes `<namespace>.undo` with the token where `to` says. `Ok` only
+    /// when the app said it was done.
+    async fn undo(&self, to: &ScreenToken) -> Result<(), UndoError>;
 }
 
 /// The token a step's app returned, and where to send it back.
@@ -49,6 +44,11 @@ pub struct ScreenToken {
     pub namespace: String,
     /// The window's key (`window.<app id>`).
     pub window_key: String,
+    /// The tab of that window the change was made in (`tab.<n>`, Office's).
+    /// A page keeps its number while it is open, but a later page may have
+    /// the same one: it says where to ask first, and the token alone says
+    /// which page made the change.
+    pub tab: Option<String>,
     pub token: Vec<u8>,
 }
 
