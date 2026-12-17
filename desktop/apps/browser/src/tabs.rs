@@ -487,7 +487,7 @@ impl PageTabs {
                 .map(|u| u.to_string())
                 .unwrap_or_default();
             let child = t.views.create_related(opener);
-            let new = t.tabs.borrow_mut().open(&url, Some(id));
+            let new = t.tabs.borrow_mut().open_related(&url, id);
             t.attach(new, &child);
             t.switch(new);
             Some(child.upcast())

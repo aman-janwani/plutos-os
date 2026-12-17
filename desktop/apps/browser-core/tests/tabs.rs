@@ -147,3 +147,22 @@ fn a_reopened_tab_keeps_its_flags() {
     let again = t.reopen().unwrap();
     assert!(t.page(again).unwrap().muted);
 }
+
+#[test]
+fn a_tab_opened_with_a_target_shares_its_openers_process() {
+    let mut t = Tabs::new();
+    let a = t.open("https://a.example/", None);
+    let z = t.open("https://z.example/", Some(a));
+    let child = t.open_related("https://a.example/child", a);
+    // Right after its opener, and marked.
+    assert_eq!(t.list().iter().map(|s| s.id).collect::<Vec<_>>(), [a, child, z]);
+    assert_eq!(t.page(child).unwrap().shares_process_with, Some(a));
+    // Both share: ending either process would end the other's page.
+    assert!(t.shares_process(child));
+    assert!(t.shares_process(a));
+    assert!(!t.shares_process(z));
+    // Once the opener is closed, the child's process is its own.
+    t.close(a).unwrap();
+    assert!(!t.shares_process(child));
+    assert!(!t.shares_process(TabId(999)));
+}

@@ -70,6 +70,10 @@ pub struct TabPage {
     pub muted: bool,
     /// The tab group it is in (tab groups arrive later).
     pub group: Option<u32>,
+    /// The tab whose page opened this one with a target (`window.open`, or
+    /// a link with `target` and no `noopener`): WebKit runs both pages in one
+    /// web process, so ending this tab's process ends that one's page too.
+    pub shares_process_with: Option<TabId>,
 }
 
 /// A tab that was closed, as [`Tabs::reopen`] brings it back.
@@ -168,6 +172,33 @@ impl Tabs {
             },
         );
         id
+    }
+
+    /// Opens the tab a page opened with a target, right after its opener's
+    /// tab, marked as sharing the opener's web process.
+    pub fn open_related(&mut self, url: &str, opener: TabId) -> TabId {
+        let id = self.open(url, Some(opener));
+        if self.index_of(opener).is_some()
+            && let Some(p) = self.pages.get_mut(&id)
+        {
+            p.shares_process_with = Some(opener);
+        }
+        id
+    }
+
+    /// The tab's web process also runs another open tab's page (it opened
+    /// it, or was opened by it), so tab sleep must not end that process.
+    pub fn shares_process(&self, id: TabId) -> bool {
+        let open = |t: TabId| self.index_of(t).is_some();
+        if !open(id) {
+            return false;
+        }
+        let opener = self.pages.get(&id).and_then(|p| p.shares_process_with);
+        opener.is_some_and(open)
+            || self
+                .pages
+                .iter()
+                .any(|(other, p)| *other != id && p.shares_process_with == Some(id) && open(*other))
     }
 
     /// Closes a tab. If it was in front, the tab to its right comes to the
