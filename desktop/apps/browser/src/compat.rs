@@ -33,6 +33,8 @@ pub enum FirefoxError {
     Missing,
     /// `firefox` is there but couldn't be started.
     Failed,
+    /// Stub (red): not made yet.
+    NoUnit,
 }
 
 impl fmt::Display for FirefoxError {
@@ -41,6 +43,7 @@ impl fmt::Display for FirefoxError {
             FirefoxError::NotWeb => "Only web pages can be opened in Firefox.",
             FirefoxError::Missing => MISSING,
             FirefoxError::Failed => "Firefox couldn't be started.",
+            FirefoxError::NoUnit => "",
         })
     }
 }
@@ -50,6 +53,24 @@ impl std::error::Error for FirefoxError {}
 /// Whether the tab at `url` shows the known-sites bar, and why.
 pub fn bar_for(url: &str) -> Option<Needs> {
     Origin::from_url(url).and_then(|o| handoff::known_site(&o))
+}
+
+/// Stub (red): what systemd would be asked to start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    pub unit: String,
+    pub program: String,
+    pub argv: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+/// Stub (red).
+pub fn launch_plan(
+    _h: &Handoff,
+    _base: &[(String, String)],
+    _rand: u32,
+) -> Result<Launch, FirefoxError> {
+    Err(FirefoxError::NoUnit)
 }
 
 /// Starts the hand-off. `search_path` replaces `PATH` for finding the
