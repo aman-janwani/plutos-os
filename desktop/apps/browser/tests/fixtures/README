@@ -1,0 +1,12 @@
+Fixture /proc trees for tests/doctor.rs. Each folder is a small /proc: per
+process `status`, `comm`, `cmdline` and an `ns/pid` link (a dangling symlink
+whose target is what the kernel shows, `pid:[inode]`).
+- proc-sandboxed: pikko-browser 100 -> bwrap 200 -> bwrap 201 (pid 1 in a new
+  namespace) -> WebKitWebProcess 202 (Seccomp 2). 150 is another app's web
+  process, not below the browser.
+- proc-same-ns: the web process 101 is the browser's own child, in its pid
+  namespace (the sandbox is off).
+- proc-no-seccomp: own namespace, but no Seccomp line in status.
+- proc-no-web: bwrap started, no web process.
+- proc-ns-hidden: the web process's ns links can't be read; NSpid shows it is
+  one pid namespace deeper than the browser.

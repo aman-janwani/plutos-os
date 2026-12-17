@@ -1,5 +1,5 @@
 //! Builds the web UI (`npm ci && node build.mjs` in desktop/ui) and embeds
-//! the browser's chrome only, `dist/apps/browser/**`, as `static ASSETS: &[(&str, &[u8], &str)]`
+//! the browser's page only, `dist/apps/browser/**`, as `static ASSETS: &[(&str, &[u8], &str)]`
 //! (key, bytes, mime), key `<app>/<path>` (`calculator/index.html`). With
 //! `PIKKO_UI_DIST` set to a prebuilt `dist/`, npm is skipped and that folder
 //! is embedded (the test rig has no npm; desktop/docker/ui-run.sh builds it).
@@ -52,7 +52,7 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
 
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let ui = manifest.join("../ui");
+    let ui = manifest.join("../../ui");
     println!("cargo:rerun-if-env-changed=PIKKO_UI_DIST");
     let dist = match env::var_os("PIKKO_UI_DIST") {
         Some(d) => PathBuf::from(d),
@@ -81,8 +81,8 @@ fn main() {
     if apps.is_dir() {
         collect(&apps, &mut files);
     }
-    // This binary shows one page, its chrome; the other apps' pages are not
-    // its to carry.
+    // This binary shows one page (its chrome, Task 45b); the other apps' pages
+    // are not its to carry.
     files.retain(|f| f.starts_with(apps.join("browser")));
     let mut code = String::from(
         "/// The apps' pages, embedded: (key, bytes, mime).\npub static ASSETS: &[(&str, &[u8], &str)] = &[\n",

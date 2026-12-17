@@ -26,14 +26,11 @@ use webkit6::prelude::*;
 use webkit6::{LoadEvent, WebView};
 
 use crate::PageGate;
+use crate::assets;
 use crate::area::PageArea;
 use crate::bridge::{self, Command, FULL_ADDRESS, NO_FIREFOX, NOT_UNDERSTOOD, REFUSED};
 use crate::errors::{LoadError, error_page};
 use crate::views::PageViews;
-
-mod assets {
-    include!(concat!(env!("OUT_DIR"), "/assets.rs"));
-}
 
 const GONE: &str = "This window is closing.";
 const TITLE: &str = "Plutos Browser";

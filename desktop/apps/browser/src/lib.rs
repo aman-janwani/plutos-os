@@ -1,23 +1,52 @@
-//! Plutos Browser: our own web browser on Ubuntu's WebKitGTK, never patched.
+//! Plutos Browser: Plutos's own web browser on Ubuntu's WebKitGTK, never
+//! patched, with WebKit's bubblewrap sandbox always on
+//! (docs/design/2026-12-17-plutos-browser-design.md). Linux only.
 //!
-//! One window: the browser's own buttons (the "chrome") are a Plutos web app
-//! at `pikko://app/browser/`, in pikko-web-host's context; each page is a
-//! native WebKit view placed over the chrome's page area, in a context and a
-//! lasting network session of its own ([`views::PageViews`]). The two never
-//! share a context, a session or a script. Linux only.
+//! Task 45a, the sandbox check: [`env::scrub_env`] runs first in `main`;
+//! [`doctor`] finds the browser's web process and checks it has its own pid
+//! namespace and `Seccomp: 2`; [`PageGate`] turns that into the rule "no
+//! sandbox, no web pages". `pikko-browser --doctor [--json]` prints it.
+//!
+//! Task 45b, the window: the browser's own buttons (the "chrome") are a
+//! Plutos web app at `pikko://app/browser/`, in pikko-web-host's context;
+//! each page is a native WebKit view placed over the chrome's page area, in
+//! a context and a lasting network session of its own ([`views::PageViews`]).
+//! The two never share a context, a session or a script.
 #![allow(clippy::collapsible_if, clippy::type_complexity)]
 
 pub mod area;
 pub mod bridge;
+pub mod doctor;
+pub mod env;
 pub mod errors;
 pub mod views;
 pub mod window;
 
-/// Whether this computer may show web pages. Task 45a's sandbox check
-/// decides it from the first web process ("No sandbox, no web pages"); on
-/// `Refuse` no page view is ever made and the chrome says why.
+/// The browser's own page (its chrome), embedded from `dist/apps/browser`
+/// by build.rs.
+pub mod assets {
+    include!(concat!(env!("OUT_DIR"), "/assets.rs"));
+}
+
+use doctor::SandboxReport;
+
+/// Whether this computer may show web pages, from the first web process's
+/// [`SandboxReport`]: "No sandbox, no web pages" (design 3.1). On `Refuse`
+/// the browser shows "This computer can't run web pages safely." and offers
+/// Firefox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageGate {
     Allow,
     Refuse,
 }
+
+impl From<&SandboxReport> for PageGate {
+    fn from(report: &SandboxReport) -> PageGate {
+        if report.safe() {
+            PageGate::Allow
+        } else {
+            PageGate::Refuse
+        }
+    }
+}
+
