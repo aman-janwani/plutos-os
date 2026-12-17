@@ -134,6 +134,7 @@ impl PapSettings {
             (_, Some(v)) => s.text_loop = v,
             // An unclear switch fails closed: off, and said in the log.
             (Some(_), None) => {
+                s.text_loop = false;
                 eprintln!(
                     "The [pap] text_loop setting isn't true or false, so the text loop is off."
                 );

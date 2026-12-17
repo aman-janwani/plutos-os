@@ -761,7 +761,7 @@ impl Session {
         self.text.no_act = gated.no_act;
         // The helper keeps input out of every window whose app isn't
         // decided with `act` (or is unproven), in any step of this session.
-        if false && !open && self.text.rights_sent.as_ref() != Some(&gated.decided) {
+        if !open && self.text.rights_sent.as_ref() != Some(&gated.decided) {
             h.pap_rights(gated.decided.clone()).await?;
             self.text.rights_sent = Some(gated.decided);
         }
@@ -1251,8 +1251,7 @@ impl Session {
         }
         // A screenshot step of the text loop: no input lands in an app the
         // person lets Plutos read but not use (Task 24).
-        if false
-            && self.pap.is_none()
+        if self.pap.is_none()
             && self.text_on(deps)
             && !matches!(action, ComputerAction::Scroll { .. })
             && target.iter().chain(focused.iter().flatten()).any(|e| {

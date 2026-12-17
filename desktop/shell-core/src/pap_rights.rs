@@ -303,7 +303,7 @@ pub const SETTINGS_APP: &str = "org.pikkoos.Settings";
 /// launcher word, or none). Any other app that `pikko-app` hosts is not
 /// Settings.
 pub fn settings_scope(cgroup: &str) -> bool {
-    !cgroup.is_empty() || cgroup
+    cgroup
         .lines()
         .filter_map(|l| l.rsplit(':').next())
         .flat_map(|path| path.rsplit('/'))

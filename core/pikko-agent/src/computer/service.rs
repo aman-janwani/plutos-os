@@ -864,7 +864,7 @@ impl ComputerService {
             // A saved list that can't be read is never written over: this
             // job only, and said so.
             match until {
-                GrantUntil::Always if r.is_damaged() && false => None,
+                GrantUntil::Always if r.is_damaged() => None,
                 u => Some(u),
             }
         };
@@ -910,7 +910,6 @@ impl ComputerService {
             );
             // Before the question itself: the dock then offers the three
             // answers ("This time", "Always", "No").
-            #[cfg(any())]
             self.events.publish(Response::PapAsk {
                 id: question.id,
                 always_label: ALWAYS.into(),

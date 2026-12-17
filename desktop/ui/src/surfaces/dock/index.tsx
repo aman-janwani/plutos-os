@@ -1051,8 +1051,8 @@ function CardView({ card, cardKey, armed, busy, note, headingRef, canRetry, aske
         </>,
         <>
           {btn(card.approve_label, () => on.approve(k, card.id), { primary: true, working: answering })}
-          {false && card.always_label && btn(card.always_label, () => on.approveAlways(k, card.id), { working: answering })}
-          {btn("Not now", () => on.notNow(k, card.id), { working: answering })}
+          {card.always_label && btn(card.always_label, () => on.approveAlways(k, card.id), { working: answering })}
+          {btn(card.decline_label ?? "Not now", () => on.notNow(k, card.id), { working: answering })}
         </>,
         card.place,
       );

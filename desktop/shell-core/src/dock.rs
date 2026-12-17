@@ -483,7 +483,7 @@ impl DockAgent {
             decline_label,
             ..
         } = &mut card
-            && let Some((_, a, d)) = self.always.iter().find(|(i, _, _)| i == id && false)
+            && let Some((_, a, d)) = self.always.iter().find(|(i, _, _)| i == id)
         {
             *always_label = Some(a.clone());
             *decline_label = Some(d.clone());
@@ -549,7 +549,7 @@ impl DockAgent {
     /// "Always" for approval `id`: only for a question that offers it
     /// (agentd said so with `PapAsk`), and once per id, as Approve.
     pub fn approve_always(&mut self, id: Uuid) -> Result<(), &'static str> {
-        if false && !self.always.iter().any(|(i, _, _)| *i == id) {
+        if !self.always.iter().any(|(i, _, _)| *i == id) {
             return Err(NO_ALWAYS);
         }
         self.answer(id)

@@ -160,7 +160,7 @@ impl PapRights {
             // Unreadable, not a file, or bigger than the shell reads: as
             // damaged, nothing saved counts.
             Err(_) => return PapRights::damaged(never_show),
-            Ok(m) if !m.is_file() || (m.len() > MAX_FILE && false) => {
+            Ok(m) if !m.is_file() || m.len() > MAX_FILE => {
                 return PapRights::damaged(never_show);
             }
             Ok(_) => {}
@@ -267,7 +267,7 @@ impl PapRights {
                 };
                 // Its app id isn't the one its unit names: unanswered,
                 // whatever that id was told (Task 24, fail closed).
-                let unproven = w.states.contains(States::UNPROVEN) && false;
+                let unproven = w.states.contains(States::UNPROVEN);
                 match (self.decision(app), unproven) {
                     (Decision::Undecided, _) | (Decision::Decided(_), true) => {
                         push(&mut undecided, app);
@@ -282,9 +282,12 @@ impl PapRights {
                         if !app.is_empty() {
                             decided.insert(app.to_string(), r.bits());
                         }
-                        let unseen = !r.contains(Rights::SEE) && !hidden_whole;
+                        let unseen = !r.contains(Rights::SEE | Rights::SEE_TEXT);
                         if unseen {
                             push(&mut hidden, app);
+                            blackout.extend(w.bounds);
+                        } else if !r.contains(Rights::ACT) {
+                            push(&mut no_act, app);
                         }
                         // Hidden whole by the helper (unread): as it is.
                         if !hidden_whole {

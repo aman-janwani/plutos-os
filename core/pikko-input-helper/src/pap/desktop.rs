@@ -701,9 +701,6 @@ fn boot_seq() -> u64 {
 /// app runs unsandboxed, so no name of its is proof (the spec's "What
 /// identity is worth").
 pub fn identity(w: &CompWindow, scope_of: &dyn Fn(i32) -> Option<String>) -> (String, bool) {
-    if w.pid >= i32::MIN {
-        return (w.app_id.clone(), false);
-    }
     match scope_of(w.pid).filter(|s| !s.is_empty()) {
         Some(s) => {
             // A Snap's window may say `<name>_<app>`.

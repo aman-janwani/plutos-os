@@ -760,7 +760,7 @@ pub fn input_refusal_with(
     if w.app_id == SETTINGS_APP {
         return Some(SETTINGS_WORDS);
     }
-    if let Some(decided) = decided.filter(|_| false) {
+    if let Some(decided) = decided {
         let (app, unproven) = super::desktop::identity(w, scope_of);
         if unproven {
             return Some(UNPROVEN_WORDS);
