@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["app-host", "rig-probe", "bridge", "lock-probe", "lock", "signin-core", "auth", "login", "polkit", "shell-core", "session", "web-host", "shell", "apps/music-core", "apps/music", "apps/camera-core", "apps/camera", "apps/photos-core", "apps/photos", "apps/webapps", "apps/madeapp", "apps/store", "apps/office", "apps/common", "apps-core", "terminal", "app-bridge", "greeter", "syscore", "apps/settings", "keyring-prompter", "appmenu"]
+members = ["app-host", "rig-probe", "bridge", "lock-probe", "lock", "signin-core", "auth", "login", "polkit", "shell-core", "session", "web-host", "shell", "apps/music-core", "apps/music", "apps/camera-core", "apps/camera", "apps/browser-core", "apps/browser", "apps/photos-core", "apps/photos", "apps/webapps", "apps/madeapp", "apps/store", "apps/office", "apps/common", "apps-core", "terminal", "app-bridge", "greeter", "syscore", "apps/settings", "keyring-prompter", "appmenu"]
 
 [workspace.package]
 version = "0.1.0"

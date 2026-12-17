@@ -1,0 +1,38 @@
+[package]
+name = "pikko-browser"
+description = "Plutos Browser: our own web browser on Ubuntu's WebKitGTK (never patched). Its buttons are a Plutos web app; each page is a native WebKit view in a context and session of its own. Linux only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+build = "build.rs"
+
+[features]
+default = []
+# Test rig only, never packaged: the page views' inspector,
+# PIKKO_BROWSER_TEST_SANDBOX=off (the refusal screen without breaking the
+# sandbox) and PIKKO_BROWSER_TEST_STATE (every browser_state, as JSON lines).
+test-hooks = ["pikko-web-host/test-hooks"]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "pikko-browser"
+path = "src/main.rs"
+
+[dependencies]
+pikko-app-bridge = { path = "../../app-bridge" }
+pikko-browser-core = { path = "../browser-core" }
+pikko-web-host = { path = "../../web-host" }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+gtk4.workspace = true
+serde_json = "1"
+webkit6.workspace = true
+
+# GTK wants one thread, so the WebKit test runs its checks from its own main
+# (it needs the rig's display: desktop/docker/cc-tests/t_browser_window.sh).
+[[test]]
+name = "webkit"
+harness = false
