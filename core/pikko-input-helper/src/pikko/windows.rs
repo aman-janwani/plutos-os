@@ -256,17 +256,19 @@ mod tests {
     #[test]
     fn same_windows_sees_any_change() {
         let a = w(1);
-        assert!(same_windows(&[a.clone()], &[a.clone()]));
+        let one = std::slice::from_ref(&a);
+        assert!(same_windows(one, one));
         let mut moved = a.clone();
         moved.rect.x = 5.0;
-        assert!(!same_windows(&[a.clone()], &[moved]));
+        assert!(!same_windows(one, &[moved]));
         let mut raised = a.clone();
         raised.stacking = 1;
-        assert!(!same_windows(&[a.clone()], &[raised]));
+        assert!(!same_windows(one, &[raised]));
         let mut other = a.clone();
         other.id = 9;
-        assert!(!same_windows(&[a.clone()], &[a.clone(), other.clone()]));
-        assert!(same_windows(&[a.clone(), other.clone()], &[other, a]));
+        let two = [a.clone(), other.clone()];
+        assert!(!same_windows(one, &two));
+        assert!(same_windows(&two, &[other, a]));
     }
 
     #[test]

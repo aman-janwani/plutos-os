@@ -365,15 +365,6 @@ mod tests {
         assert!(frame_from_shm(&data[..10], 2, 2, 12, Px::Bgra, false).is_none());
     }
 
-    fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
-        Rect {
-            x,
-            y,
-            width: w,
-            height: h,
-        }
-    }
-
     fn black_at(f: &RgbaFrame, x: u32, y: u32) -> bool {
         let i = ((y * f.width + x) * 4) as usize;
         f.rgba[i..i + 3] == [0, 0, 0]
