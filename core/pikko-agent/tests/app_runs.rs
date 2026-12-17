@@ -12,6 +12,7 @@ use pikko_agent::app::{APP_RUN, AppJobs, AppPart, RunHandle, Runs};
 use pikko_agent::ipc::{
     AppJob, AppProblem, AppReply, AppRequest, AppState, Folder, Request, Response, Where,
 };
+use pikko_agent::lock::LockWatch;
 use pikko_agent::model::{ChatClient, ModelChooser, ModelError, Msg, Reply, SpendTracker};
 use pikko_agent::secrets::MemoryStore;
 use pikko_agent::service::Service;
@@ -29,6 +30,14 @@ struct NoModel;
 impl ChatClient for NoModel {
     async fn chat(&self, _: &[Msg], _: &[Value]) -> Result<Reply, ModelError> {
         Err(ModelError::Unreachable)
+    }
+}
+
+struct Unlocked;
+
+impl LockWatch for Unlocked {
+    fn locked(&self) -> bool {
+        false
     }
 }
 
@@ -141,7 +150,7 @@ fn with_jobs(dir: &Path, jobs: Arc<dyn AppJobs>) -> Service {
     Service::new(
         Executor::new(Policy::defaults(), Registry::default(), Box::new(undo)),
         chooser,
-        Arc::default(),
+        Arc::new(Unlocked),
     )
     .with_app(AppPart::new(dir.join("home"), dir.join("config")).with_jobs(jobs))
 }
@@ -368,7 +377,12 @@ async fn steps_arrive_before_the_answer_and_only_there() {
         })
         .collect();
     // At most 10 a second, always including the last.
-    assert!(nows.len() >= 2 && nows.len() <= 8, "{nows:?}");
+    let took = steps.last().unwrap().0 - steps[0].0;
+    let most = took.as_millis() / 100 + 2;
+    assert!(
+        nows.len() >= 2 && nows.len() as u128 <= most,
+        "{nows:?} in {took:?}"
+    );
     assert_eq!(nows.last(), Some(&49), "{nows:?}");
     assert!(nows.windows(2).all(|w| w[0] < w[1]), "{nows:?}");
     for pair in steps[..steps.len() - 1].windows(2) {
@@ -382,7 +396,10 @@ async fn steps_arrive_before_the_answer_and_only_there() {
 #[tokio::test]
 async fn while_a_run_goes_on_state_names_it() {
     let dir = tempfile::tempdir().unwrap();
-    let svc = with_jobs(dir.path(), Pretend::new(Act::Wait(Duration::from_millis(300))));
+    let svc = with_jobs(
+        dir.path(),
+        Pretend::new(Act::Wait(Duration::from_millis(300))),
+    );
     let (first, asked) = (Uuid::new_v4(), Uuid::new_v4());
     let (_, _, during) = tokio::join!(
         app(&svc, question(asked)),

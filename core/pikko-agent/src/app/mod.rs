@@ -2,6 +2,7 @@
 //! so ([`Service::with_app`]), and then `app` is listed as a feature.
 
 mod folders;
+mod runs;
 mod search;
 
 use std::ffi::OsString;
@@ -12,9 +13,10 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use crate::ipc::{AppJob, AppProblem, AppReply, AppRequest, AppState, Folder};
+use crate::ipc::{AppJob, AppProblem, AppReply, AppRequest, AppState, Folder, Response};
 use crate::service::Service;
 use folders::Folders;
+pub use runs::{APP_RUN, AppJobs, RunGuard, RunHandle, Runs};
 pub use search::{Found, NameIndex};
 
 /// How long `State` waits to hear whether a cloud key is saved. The app asks
@@ -29,6 +31,8 @@ const NAMES_FRESH: Duration = Duration::from_secs(5);
 pub struct AppPart {
     folders: Arc<Folders>,
     names: Arc<Names>,
+    runs: Runs,
+    jobs: Arc<dyn AppJobs>,
 }
 
 /// The names in the allowed folders, read again in the background.
@@ -45,10 +49,27 @@ impl AppPart {
     /// `home` is where Downloads, Documents and Desktop are; the choice of
     /// folders is kept in `config/app.json`.
     pub fn new(home: PathBuf, config: PathBuf) -> AppPart {
+        let pretend = runs::Pretend::read(cfg!(debug_assertions), &|name| std::env::var_os(name));
         AppPart {
             folders: Arc::new(Folders::load(home, config.join("app.json"))),
             names: Arc::default(),
+            runs: Runs::default(),
+            jobs: match pretend {
+                Some(pretend) => Arc::new(pretend),
+                None => Arc::new(runs::NotYet),
+            },
         }
+    }
+
+    /// Does the app's jobs with `jobs`.
+    pub fn with_jobs(mut self, jobs: Arc<dyn AppJobs>) -> AppPart {
+        self.jobs = jobs;
+        self
+    }
+
+    /// Tells every run to stop, as when the app has gone.
+    pub fn stop_all(&self) {
+        self.runs.stop_all();
     }
 
     /// The folders the person allowed, and where they are.
@@ -56,7 +77,13 @@ impl AppPart {
         self.folders.allowed()
     }
 
-    pub(crate) async fn answer(&self, service: &Service, request: AppRequest) -> AppReply {
+    /// The answer to `request`. An `Ask`'s steps go to `progress` first.
+    pub(crate) async fn answer(
+        &self,
+        service: &Service,
+        request: AppRequest,
+        progress: &(dyn Fn(Response) + Send + Sync),
+    ) -> AppReply {
         match request {
             AppRequest::State => {
                 self.read_names(false);
@@ -73,33 +100,50 @@ impl AppPart {
                     "I couldn't save which folders I may use, so nothing has changed.",
                 ),
             },
-            // No run can be started yet, so there is none to stop and no
-            // question waiting for a yes.
+            AppRequest::Cancel { id } if self.runs.cancel(id) => AppReply::Ok,
             AppRequest::Cancel { id } => problem(
                 Some(id),
                 AppProblem::NotHere,
                 "That isn't running, so there is nothing to stop.",
             ),
+            // No job asks for a yes yet, so no question is waiting.
             AppRequest::Approve { id, .. } => problem(Some(id), AppProblem::ListExpired, NO_LIST),
             AppRequest::List { .. } => problem(None, AppProblem::ListExpired, NO_LIST),
             AppRequest::Search { seq, query } => self.search(seq, query).await,
-            AppRequest::Ask { id, job } => problem(
-                Some(id),
-                AppProblem::Other,
-                match job {
-                    AppJob::Tidy { .. } => "I can't tidy folders yet, so nothing was moved.",
-                    AppJob::Write { .. } => "I can't write documents yet, so nothing was added.",
-                    AppJob::Question { .. } => {
-                        "I can't answer questions here yet, so nothing was sent."
-                    }
-                },
-            ),
+            AppRequest::Ask { id, job } => self.ask(service, id, job, progress).await,
             AppRequest::RemoveData => problem(
                 None,
                 AppProblem::Other,
                 "I can't remove Plutos's data yet, so it is all still here.",
             ),
         }
+    }
+
+    /// Runs `job` as run `id`, one that changes things at a time.
+    async fn ask(
+        &self,
+        service: &Service,
+        id: Uuid,
+        job: AppJob,
+        progress: &(dyn Fn(Response) + Send + Sync),
+    ) -> AppReply {
+        let changes = !matches!(job, AppJob::Question { .. });
+        let run = match self.runs.begin(id, changes) {
+            Ok(run) => run,
+            Err(AppProblem::Busy) => return problem(Some(id), AppProblem::Busy, BUSY),
+            Err(why) => return problem(Some(id), why, ALREADY_DONE),
+        };
+        let handle = run.handle().clone();
+        if handle.stopped() {
+            return AppReply::Stopped {
+                id,
+                message: STOPPED_FIRST.into(),
+                change_id: None,
+            };
+        }
+        let on_step = |step: AppReply| progress(Response::App(step));
+        run.run(self.jobs.run(service, job, &handle), &on_step)
+            .await
     }
 
     /// Files whose names have the words of `query`, from the names read
@@ -175,8 +219,7 @@ impl AppPart {
             cloud_key: service.chooser.has_cloud_key(KEY_WAIT).await,
             // JSON can't carry an endless limit; the app gets a huge one.
             cap_usd_per_month: service.chooser.spend().cap().min(f64::MAX),
-            // Nothing can be started yet.
-            running: None,
+            running: self.runs.running(),
         }
     }
 }
@@ -250,6 +293,9 @@ mod tests {
 }
 
 const NO_LIST: &str = "That list isn't waiting for an answer any more.";
+const BUSY: &str = "I'm still working on the last thing. Stop it first, or wait.";
+const ALREADY_DONE: &str = "That was done already, so I didn't do it again.";
+const STOPPED_FIRST: &str = "Stopped before it started. Nothing was changed.";
 
 fn problem(id: Option<Uuid>, problem: AppProblem, message: &str) -> AppReply {
     AppReply::Problem {

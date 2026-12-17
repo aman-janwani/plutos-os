@@ -549,7 +549,8 @@ impl Service {
     /// Like [`handle`](Self::handle), and for `Ask { stream: true }` reports
     /// progress through `progress` before the reply: `Working` with no place
     /// as soon as work starts, then `Working` with the place of each model
-    /// request as it is made. Nothing else ever reports progress.
+    /// request as it is made. The app's `Ask` reports its steps as
+    /// `App(Step)`. Nothing else ever reports progress.
     pub async fn handle_with(
         &self,
         req: Request,
@@ -803,7 +804,7 @@ impl Service {
             Request::ReviewAccept { run } => self.review_accept(run).await,
             Request::StopAll => self.stop_all(),
             Request::App(op) => match &self.app {
-                Some(app) => Response::App(app.answer(self, op).await),
+                Some(app) => Response::App(app.answer(self, op, progress).await),
                 None => Response::Error {
                     message: NO_APP_PART.into(),
                 },

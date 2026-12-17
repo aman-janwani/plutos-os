@@ -19,7 +19,7 @@ use pikko_agent::computer::service::{
 use pikko_agent::computer::{ChildLauncher, SystemClock};
 use pikko_agent::genapp::Store;
 use pikko_agent::generate::{LateChooser, ModelAppGenerator, ModelGenerator};
-use pikko_agent::ipc::{Request, Response, wipe};
+use pikko_agent::ipc::{AppRequest, Request, Response, wipe};
 use pikko_agent::journal::Journal;
 use pikko_agent::lock::{FileLock, LockWatch};
 use pikko_agent::model::{
@@ -608,7 +608,7 @@ async fn serve_connection(service: Arc<Service>, in_flight: Arc<AtomicUsize>, st
         // written, so a restart never cuts a reply short.
         let busy = InFlight::enter(&in_flight);
         let response = match request {
-            Ok(req @ Request::Ask { stream: true, .. }) => {
+            Ok(req) if streams(&req) => {
                 match handle_streaming(&service, req, &mut write).await {
                     Some(r) => r,
                     None => return, // the client went away
@@ -669,6 +669,15 @@ async fn write_line<W: AsyncWriteExt + Unpin>(
     let mut out = serde_json::to_string(resp).map_err(std::io::Error::other)?;
     out.push('\n');
     write.write_all(out.as_bytes()).await
+}
+
+/// Whether `req` is answered with lines before its reply: a streamed ask,
+/// and the app's runs with their steps.
+fn streams(req: &Request) -> bool {
+    matches!(
+        req,
+        Request::Ask { stream: true, .. } | Request::App(AppRequest::Ask { .. })
+    )
 }
 
 /// Handles a streamed ask: progress lines are written as they happen, always
@@ -1002,6 +1011,10 @@ async fn run(args: Args, mut exe_watch: Option<ExeWatch>) -> Ending {
                     None => std::future::pending().await,
                 }
             } => {
+                // Its runs stop after what they are doing, and are waited for.
+                if let Some(app) = &service.app {
+                    app.stop_all();
+                }
                 finish = true;
                 break;
             }

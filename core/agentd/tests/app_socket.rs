@@ -340,7 +340,7 @@ fn cancel_reaches_a_run_on_another_connection() {
 fn steps_arrive_before_the_answer_and_only_there() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("agentd.sock");
-    let _d = start(&socket, &[], &steps_of("100"));
+    let _d = start(&socket, &[], &steps_of("200"));
     let mut events = Conn::open(&socket);
     events.send(&json!({"type": "subscribe"}));
     assert_eq!(events.line()["type"], "status");
