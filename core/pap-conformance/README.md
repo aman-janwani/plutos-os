@@ -43,13 +43,14 @@ process group is stopped at the end.
 To look at what a provider sends instead of judging it:
 
 ```
-pap-conformance --provider CMD --dump SECONDS [--raw FILE]
+pap-conformance --provider CMD --dump SECONDS [--raw FILE] [--observe-after SECONDS]
 ```
 
 observes the window for SECONDS, then prints the tree it read, one JSON line
 per node (`id`, `key`, `role`, `role_raw`, `name`, `value`, `secure`,
 `actions`); with `--raw` every frame read goes to FILE as `[u32 len,
-little-endian][frame]`.
+little-endian][frame]`. `--observe-after` waits that long after the window
+shows before observing it (for what an app does while nobody looks).
 
 In this repository `desktop/docker/cc-tests/t_pap_conformance.sh` runs it in
 the rig against pap-web and against the Rust reference provider, and against a

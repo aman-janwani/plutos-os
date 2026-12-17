@@ -2,15 +2,21 @@
 """A Qt 6 (PySide6) practice app: the pages of practice_app.py (GTK 4) for a
 Qt app, read through the Qt provider plugin (desktop/pap-qt, Task 42).
 
-  practice_qt.py --page settings|mail|login|payment|injection|list|conformance|all
+  practice_qt.py --page settings|mail|login|payment|injection|list|tree|qml|conformance|all
                  [--log FILE] [--app-id ID] [--fill NAME=TEXT]... [--reveal MS]
+                 [--rows N]
 
 App id org.pikkoos.CcPracticeQt, or ID. Prints `ready pid=<n>` once every
 requested window is shown. With --log it appends what practice_app.py does:
 `click:<label>` for every button click, `field:<name>` for every field change
 (the value is never logged), `toggle:<name>=on|off` after a switch's field
 line, and for `list` (200 rows, "Item 0" to "Item 199") `scroll:<n>` and
-`row:<n>`. `all` opens one window per page (not `list` or `conformance`).
+`row:<n>` (--rows N makes N rows). `all` opens one window per page (not
+`list`, `tree`, `qml` or `conformance`). `tree` is a tree view with
+"Documents" (folded, holding "Essay" and "Notes") and "Pictures" (open,
+holding "Holiday"). `qml` is the login page in Qt Quick (Controls,
+software rendering): TextFields Username and Password (a password field)
+and a Sign in button, filled by --fill as the widget pages are.
 
 --fill NAME=TEXT puts TEXT in the field NAME before anything is logged (a
 test's way to have a password typed). --reveal MS shows the login page's
@@ -31,6 +37,7 @@ import os
 import sys
 
 from PySide6.QtCore import QTimer, Slot
+from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItem
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -144,8 +151,11 @@ class Conformance(QWidget):
             self.flood_timer.stop()
             self.status.setText(f"flooded {self.flood_token}")
 
+    # The plugin passes the invoke's change id too (undo groups by task) to
+    # a papInvoke that takes it; one that doesn't is called without.
     @Slot(str, str, result=str)
-    def papInvoke(self, verb, params):
+    @Slot(str, str, str, result=str)
+    def papInvoke(self, verb, params, change_id=""):
         p = json.loads(params)
         if verb == "conf.type":
             s = self.text.text()
@@ -186,11 +196,12 @@ class Conformance(QWidget):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--page", required=True, choices=PAGES + ["list", "conformance", "all"])
+    p.add_argument("--page", required=True, choices=PAGES + ["list", "tree", "qml", "conformance", "all"])
     p.add_argument("--log")
     p.add_argument("--app-id", default=APP_ID)
     p.add_argument("--fill", action="append", default=[])
     p.add_argument("--reveal", type=int)
+    p.add_argument("--rows", type=int, default=200)
     a = p.parse_args()
     wanted = PAGES if a.page == "all" else [a.page]
     fills = dict(f.split("=", 1) for f in a.fill)
@@ -200,6 +211,10 @@ def main():
             with open(a.log, "a") as f:
                 f.write(line + "\n")
 
+    if a.page == "qml":
+        # No GPU in the rig, and the plain style needs no extra modules.
+        os.environ.setdefault("QT_QUICK_BACKEND", "software")
+        os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
     app = QApplication([sys.argv[0]])
     app.setDesktopFileName(a.app_id)
 
@@ -271,7 +286,7 @@ def main():
     def practice_list():
         lw = QListWidget()
         lw.setAccessibleName("Items")
-        for i in range(200):
+        for i in range(a.rows):
             lw.addItem(f"Item {i}")
         lw.currentRowChanged.connect(lambda row: row >= 0 and log(f"row:{row}"))
         lw.verticalScrollBar().valueChanged.connect(lambda v: log(f"scroll:{v}"))
@@ -280,9 +295,46 @@ def main():
     def conformance():
         return None, Conformance()
 
+    def tree():
+        t = QTreeWidget()
+        t.setHeaderLabels(["Folder"])
+        t.setAccessibleName("Folders")
+        for name, kids, open_ in (("Documents", ["Essay", "Notes"], False), ("Pictures", ["Holiday"], True)):
+            top = QTreeWidgetItem(t, [name])
+            for k in kids:
+                QTreeWidgetItem(top, [k])
+            top.setExpanded(open_)
+        return "Practice Folders", form(t)
+
+    qml_engines = []
+
+    def qml():
+        from PySide6.QtQml import QQmlApplicationEngine
+
+        src = (
+            "import QtQuick\n"
+            "import QtQuick.Controls\n"
+            "ApplicationWindow {\n"
+            "  visible: true; width: 360; height: 220; title: \"Practice Sign in (QML)\"\n"
+            "  Column { anchors.fill: parent; anchors.margins: 16; spacing: 8\n"
+            f"    TextField {{ objectName: \"Username\"; placeholderText: \"Username\"; text: {json.dumps(fills.get('Username', ''))} }}\n"
+            f"    TextField {{ objectName: \"Password\"; echoMode: TextInput.Password; text: {json.dumps(fills.get('Password', ''))} }}\n"
+            "    Button { objectName: \"Sign in\"; text: \"Sign in\"; onClicked: console.log(\"clicked\") }\n"
+            "  }\n"
+            "}\n"
+        )
+        engine = QQmlApplicationEngine()
+        engine.loadData(src.encode())
+        if not engine.rootObjects():
+            sys.exit("practice_qt: the QML page did not load")
+        qml_engines.append(engine)
+        return None, engine.rootObjects()[0]
+
     builders = {
         "list": practice_list,
         "conformance": conformance,
+        "tree": tree,
+        "qml": qml,
         "settings": settings,
         "mail": mail,
         "login": login,
@@ -293,14 +345,18 @@ def main():
     windows = []
     for page in wanted:
         title, w = builders[page]()
+        if page == "qml":
+            # A Qt Quick window: shown by QML itself.
+            windows.append(lambda w=w: w)
+            continue
         if title:
             w.setWindowTitle(title)
         w.resize(480, 360 if page != "conformance" else 640)
         w.show()
-        windows.append(w)
+        windows.append(w.windowHandle)
 
     def ready():
-        if all(w.windowHandle() and w.windowHandle().isExposed() for w in windows):
+        if all(h() and h().isExposed() for h in windows):
             print(f"ready pid={os.getpid()}", flush=True)
         else:
             QTimer.singleShot(50, ready)

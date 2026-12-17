@@ -1,7 +1,8 @@
 //! pap-conformance: the checker every PAP provider must pass.
 //!
 //!   pap-conformance --provider CMD [--json] [--app-id ID] [--wait SECONDS]
-//!   pap-conformance --provider CMD --dump SECONDS [--raw FILE] [--app-id ID] [--wait SECONDS]
+//!   pap-conformance --provider CMD --dump SECONDS [--raw FILE] [--observe-after SECONDS]
+//!                   [--app-id ID] [--wait SECONDS]
 //!
 //! It binds `plutos_agent_consumer_v1` on $WAYLAND_DISPLAY (the trusted
 //! socket of a pikko-labwc built with test hooks: only there may a program
@@ -15,8 +16,10 @@
 //!
 //! With --dump it runs no scenario: it observes the window for SECONDS, then
 //! prints the tree it read, one JSON line per node, and with --raw writes
-//! every frame it read to FILE as `[u32 len, little-endian][frame]`. A test
-//! of a provider reads both (desktop/docker/cc-tests/t_pap_qt.sh).
+//! every frame it read to FILE as `[u32 len, little-endian][frame]`. With
+//! --observe-after it waits that long after the window shows before it
+//! observes it. A test of a provider reads both
+//! (desktop/docker/cc-tests/t_pap_qt.sh).
 
 // Off Linux only the unit tests use them.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -71,10 +74,11 @@ mod linux {
         wait: u64,
         dump: Option<u64>,
         raw: Option<String>,
+        observe_after: u64,
     }
 
     const USAGE: &str = "usage: pap-conformance --provider CMD [--json] [--app-id ID] [--wait SECONDS] \
-                         [--dump SECONDS [--raw FILE]]";
+                         [--dump SECONDS [--raw FILE] [--observe-after SECONDS]]";
 
     fn args() -> Result<Args, String> {
         let mut out = Args {
@@ -84,6 +88,7 @@ mod linux {
             wait: 60,
             dump: None,
             raw: None,
+            observe_after: 0,
         };
         let mut it = std::env::args().skip(1);
         while let Some(a) = it.next() {
@@ -98,10 +103,15 @@ mod linux {
                     out.dump = Some(it.next().and_then(|s| s.parse().ok()).ok_or(USAGE)?);
                 }
                 "--raw" => out.raw = Some(it.next().ok_or(USAGE)?),
+                "--observe-after" => {
+                    out.observe_after = it.next().and_then(|s| s.parse().ok()).ok_or(USAGE)?;
+                }
                 _ => return Err(USAGE.to_string()),
             }
         }
-        if out.provider.is_empty() || (out.raw.is_some() && out.dump.is_none()) {
+        if out.provider.is_empty()
+            || ((out.raw.is_some() || out.observe_after > 0) && out.dump.is_none())
+        {
             return Err(USAGE.to_string());
         }
         Ok(out)
@@ -579,7 +589,7 @@ mod linux {
     }
 
     /// --dump: observes the window for `secs`, then prints its tree.
-    fn dump(s: &mut Session, secs: u64, raw: Option<&str>) -> i32 {
+    fn dump(s: &mut Session, secs: u64, raw: Option<&str>, after: u64) -> i32 {
         if let Some(path) = raw {
             match File::create(path) {
                 Ok(f) => s.raw = Some(f),
@@ -589,6 +599,8 @@ mod linux {
                 }
             }
         }
+        s.pump(after.saturating_mul(1000));
+        eprintln!("pap-conformance: observing now");
         s.stream.observed();
         s.subscribe(true);
         s.pump(secs.saturating_mul(1000));
@@ -628,7 +640,7 @@ mod linux {
         if let Some(secs) = a.dump {
             return match start(&a) {
                 Ok(mut s) => {
-                    let rc = dump(&mut s, secs, a.raw.as_deref());
+                    let rc = dump(&mut s, secs, a.raw.as_deref(), a.observe_after);
                     s.consumer.destroy();
                     let _ = s.conn.flush();
                     stop(&mut s.child);

@@ -16,6 +16,19 @@
 #   qt_password_has_no_value: the login page's password, typed in and then
 #     shown as plain text, arrives as a secure password input, and its text
 #     is in no frame the plugin wrote
+#   qt_refuses_another_qt_version: in an app on a Qt other than the one it
+#     was built for (faked, PLUTOS_PAP_QT_TEST_RUNTIME_VERSION), the plugin
+#     says so in one line and starts nothing: no window reaches the consumer
+#   qt_password_revealed_before_observed_stays_secure: the same password
+#     shown as plain text while nobody observes yet (the checker observes
+#     4 s after the window shows; the reveal is 1.5 s in) is still secure
+#     and in no frame
+#   qt_tree_items_offer_expand_and_collapse: a folded tree item offers
+#     expand (5), an open one collapse (6)
+#   qt_qml_password_has_no_value: in Qt Quick, a TextField in password mode
+#     arrives secure, and its text is in no frame
+# It also prints what the secure pass costs a window's show (5,000 rows),
+# against the accessible walk the first version did.
 #
 # The checker binds the consumer on the trusted socket, which the test-hook
 # labwc allows a program named pap-conformance (Task 21, F4). The probe's
@@ -123,3 +136,53 @@ rig_assert_eq "$(jq -c 'select(.key == "Username") | .value' "$TMP/login.jsonl")
 [ -s "$TMP/login.raw" ] || fail "no frame came"
 rig_assert_eq "$(grep -c -a -F "$PW" "$TMP/login.raw" || true)" 0 "and the password's text is in no frame"
 echo "ok: qt_password_has_no_value"
+
+# ---- qt_refuses_another_qt_version
+RC=0
+PLUTOS_PAP_QT_TEST_RUNTIME_VERSION=6.99.0 "$CONF" --provider "$PRACTICE --page mail" --dump 2 --wait 8 \
+  >"$TMP/version.jsonl" 2>"$TMP/version.err" || RC=$?
+rig_assert_eq "$RC" 1 "no window of an app on another Qt reaches the consumer"
+grep -q "^pap-qt: built for Qt [0-9.]*, this app runs Qt 6.99.0: not started$" "$TMP/version.err" ||
+  fail "the plugin did not say in one line why it did not start"
+echo "ok: qt_refuses_another_qt_version"
+
+# ---- qt_password_revealed_before_observed_stays_secure
+PW2="practice-qt-early-9d2b"
+RC=0
+"$CONF" --provider "$PRACTICE --page login --fill Password=$PW2 --reveal 1500 --log '$TMP/early.log'" \
+  --dump 3 --observe-after 4 --raw "$TMP/early.raw" >"$TMP/early.jsonl" 2>"$TMP/early.err" || RC=$?
+rig_assert_eq "$RC" 0 "the login page's tree was read"
+grep -qx "revealed:Password" "$TMP/early.log" || fail "the password was never shown as plain text"
+pw="$(jq -c 'select(.key == "Password")' "$TMP/early.jsonl")"
+rig_assert_eq "$(jq -r '.secure' <<<"$pw")" "true" "shown as plain text before anybody observed, it is still secure"
+[ -s "$TMP/early.raw" ] || fail "no frame came"
+rig_assert_eq "$(grep -c -a -F "$PW2" "$TMP/early.raw" || true)" 0 "and its text is in no frame"
+echo "ok: qt_password_revealed_before_observed_stays_secure"
+
+# ---- qt_tree_items_offer_expand_and_collapse
+RC=0
+"$CONF" --provider "$PRACTICE --page tree" --dump 3 >"$TMP/tree.jsonl" 2>"$TMP/tree.err" || RC=$?
+rig_assert_eq "$RC" 0 "the tree page's tree was read"
+rig_assert_eq "$(jq -c 'select(.name == "Documents") | [(.actions | index(5) != null), (.actions | index(6) != null)]' "$TMP/tree.jsonl")" \
+  "[true,false]" "the folded folder offers expand, not collapse"
+rig_assert_eq "$(jq -c 'select(.name == "Pictures") | [(.actions | index(5) != null), (.actions | index(6) != null)]' "$TMP/tree.jsonl")" \
+  "[false,true]" "the open folder offers collapse, not expand"
+echo "ok: qt_tree_items_offer_expand_and_collapse"
+
+# ---- qt_qml_password_has_no_value
+PW3="practice-qml-pw-4e7a"
+RC=0
+"$CONF" --provider "$PRACTICE --page qml --fill Password=$PW3 --fill Username=student" \
+  --dump 4 --raw "$TMP/qml.raw" >"$TMP/qml.jsonl" 2>"$TMP/qml.err" || RC=$?
+rig_assert_eq "$RC" 0 "the QML page's tree was read"
+pw="$(jq -c 'select(.key == "Password")' "$TMP/qml.jsonl")"
+rig_assert_eq "$(jq -r '.secure' <<<"$pw")" "true" "the QML password field is secure"
+rig_assert_eq "$(jq -c 'select(.key == "Username") | .secure' "$TMP/qml.jsonl")" "false" "the user name field is there, not secure"
+[ -s "$TMP/qml.raw" ] || fail "no frame came"
+rig_assert_eq "$(grep -c -a -F "$PW3" "$TMP/qml.raw" || true)" 0 "and the password's text is in no frame"
+echo "ok: qt_qml_password_has_no_value"
+
+# ---- what the secure pass costs a window's show (measured, not judged)
+PLUTOS_PAP_QT_MEASURE=1 "$CONF" --provider "$PRACTICE --page list --rows 5000" --dump 1 \
+  >/dev/null 2>"$TMP/measure.err" || true
+grep "^pap-qt: measure:" "$TMP/measure.err" || fail "no measurement"

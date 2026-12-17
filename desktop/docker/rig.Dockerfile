@@ -141,6 +141,13 @@ RUN apt-get update \
       libprotobuf-c-dev protobuf-c-compiler libwayland-dev \
       python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtwidgets \
  && rm -rf /var/lib/apt/lists/*
+# ...and a Qt Quick page (QML Controls) of the same practice app.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      python3-pyside6.qtqml python3-pyside6.qtquick qml6-module-qtqml qml6-module-qtqml-models \
+      qml6-module-qtqml-workerscript qml6-module-qtquick qml6-module-qtquick-controls \
+      qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtquick-layouts \
+ && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
 CMD ["bash"]
