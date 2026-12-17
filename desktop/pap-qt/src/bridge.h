@@ -105,12 +105,15 @@ public:
 
     // An accessibility event anywhere in the app.
     void accessibilityEvent(QAccessibleEvent *event);
+    // A scene is observed.
+    void observing();
     void flushDisplay();
 
 private:
     bool start();
     void sync();
     void drop(QWindow *window);
+    void windowDestroyed(QObject *object);
     void shutdown();
 
     bool m_tried = false;

@@ -3,8 +3,10 @@
 //
 // The PAP bridge: Qt's accessibility tree to plutos_agent_v1.
 //
-// - It runs only on Wayland, and only where the compositor offers
-//   plutos_agent_provider_v1; anywhere else it does nothing at all.
+// - It runs only on the Qt it was built for (it calls Qt's private
+//   virtuals; one line on stderr says so otherwise), only on Wayland, and
+//   only where the compositor offers plutos_agent_provider_v1; anywhere else
+//   it does nothing at all.
 // - Each top-level window (an xdg_toplevel, never a popup) gets a scene and
 //   a sealed memfd ring (ring.c) of PLUTOS_PAP_RING_BYTES (256 KiB by
 //   default). At most 16 scenes: a window past that publishes nothing.
@@ -25,16 +27,25 @@
 //   "late" and never run. A standard verb needs a node that offers it now
 //   and is enabled; an app verb takes no node and its declared params only.
 //   A press of a button clicks it at once (QAbstractButton::click, not the
-//   delayed animateClick of Qt's press action). A secure field's value is
+//   delayed animateClick of Qt's press action). Expand and collapse go to a
+//   tree item's QTreeView; scroll_by to Qt's scroll actions, a step each
+//   way it asks. An invoke that does not decode is refused "bad request".
+//   An app verb's papInvoke gets the invoke's change id when it takes a
+//   third argument. A secure field's value is
 //   never set. Nothing moves the pointer or takes keyboard focus from
 //   another window. An invoke that comes while nobody observes is not run:
 //   there would be no ring to answer on.
+// - Observed, Qt's accessibility is turned on in process (QAccessible::
+//   setActive; Qt's AT-SPI service is not started by it), since Qt Quick
+//   controls give their items roles and password state only then.
 // - Secrets: see tree.cpp. A secure node's value, caret and text are never
-//   read, so they can never be written. Password fields are noted as they
-//   show and when a window gets its scene, observed or not (that is the only
-//   tree work done unobserved), so one shown as plain text later stays
-//   secure. A field that becomes a password and is shown as plain text again
-//   while nobody observes, without ever showing, is not caught: Qt says
+//   read, so they can never be written. Password fields are noted, observed
+//   or not, when a window gets its scene (a pass over its QObjects, making
+//   no accessible interface but for a secret), as they show, and when they
+//   get focus, a key or input-method text: so one shown as plain text later
+//   stays secure, and so does any password someone typed. Only a field made
+//   a password and shown as plain text again by the app alone, while nobody
+//   observes and without showing or being typed in, is not caught: Qt says
 //   nothing when a line edit's echo mode changes.
 //
 // App verbs are answered by the object that declares them (tree.cpp) with
@@ -51,10 +62,12 @@
 #include <QAccessible>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaObject>
+#include <QTreeView>
 #include <QtGui/qevent.h>
 #include <QtGui/qguiapplication_platform.h>
 #include <qpa/qplatformaccessibility.h>
@@ -186,6 +199,54 @@ const Plutos__Pap__V1__ParamValue *param(const Plutos__Pap__V1__Invoke *inv, con
     return nullptr;
 }
 
+// Field 1 (request_id, a varint) of an Invoke that did not decode; 0 when
+// it can't be read.
+quint64 requestIdOf(const QByteArray &b)
+{
+    const auto *p = reinterpret_cast<const uchar *>(b.constData());
+    const qsizetype n = b.size();
+    qsizetype i = 0;
+    const auto varint = [&](quint64 *out) {
+        quint64 v = 0;
+        for (int shift = 0; shift < 64 && i < n; shift += 7) {
+            const uchar c = p[i++];
+            v |= quint64(c & 0x7f) << shift;
+            if (!(c & 0x80)) {
+                *out = v;
+                return true;
+            }
+        }
+        return false;
+    };
+    while (i < n) {
+        quint64 key = 0, v = 0;
+        if (!varint(&key))
+            return 0;
+        switch (key & 7) {
+        case 0:
+            if (!varint(&v))
+                return 0;
+            if ((key >> 3) == 1)
+                return v;
+            break;
+        case 1:
+            i += 8;
+            break;
+        case 2:
+            if (!varint(&v) || v > quint64(n - i))
+                return 0;
+            i += qsizetype(v);
+            break;
+        case 5:
+            i += 4;
+            break;
+        default:
+            return 0;
+        }
+    }
+    return 0;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -214,7 +275,20 @@ Scene::Scene(Bridge *bridge, QWindow *window, plutos_agent_scene_v1 *scene, cons
     m_invokeTimer.setInterval(0);
     connect(&m_invokeTimer, &QTimer::timeout, this, &Scene::runInvokes);
     g_walking = true;
-    markSecure(window);
+    QElapsedTimer t;
+    t.start();
+    const int objects = markSecure(window);
+    const qint64 us = t.nsecsElapsed() / 1000;
+    if (qEnvironmentVariableIsSet("PLUTOS_PAP_QT_MEASURE")) {
+        // A test's question: what the secure pass costs a window's show,
+        // now and the first version's way (which it runs only for this).
+        t.restart();
+        const int nodes = markSecureByAccessibleWalk(window);
+        fprintf(stderr,
+                "pap-qt: measure: secure pass on show: %d objects in %lld us; the accessible walk: %d nodes "
+                "in %lld us\n",
+                objects, (long long)us, nodes, (long long)(t.nsecsElapsed() / 1000));
+    }
     g_walking = false;
     PAP_DEBUG("scene made, ring %zu bytes", m_ring.size);
 }
@@ -257,6 +331,8 @@ void Scene::onObserved(bool on)
         return;
     PAP_DEBUG("observed %d", int(on));
     m_on = on;
+    if (on)
+        m_bridge->observing();
     // Whatever is queued was for a consumer that no longer waits for it;
     // observed again, the whole tree comes first.
     m_queue.clear();
@@ -445,8 +521,17 @@ void Scene::handle(const QByteArray &payload)
         plutos__pap__v1__invoke__unpack(nullptr, size_t(payload.size()),
                                         reinterpret_cast<const uint8_t *>(payload.constData())),
         [](Plutos__Pap__V1__Invoke *m) { plutos__pap__v1__invoke__free_unpacked(m, nullptr); });
-    if (!inv)
+    if (!inv) {
+        // Answered, so the consumer doesn't wait out its timeout: with the
+        // request id if field 1 can be read, else 0.
+        if (m_on && !m_dead) {
+            if (m_behind && m_queue.empty())
+                queueSnapshot();
+            answer(requestIdOf(payload), REFUSED, 0, QStringLiteral("bad request"));
+            flush();
+        }
         return;
+    }
     const quint64 id = inv->request_id;
     // Unobserved there is no ring to answer on: never run what can't be
     // answered.
@@ -512,10 +597,13 @@ Scene::Ran Scene::runStandard(quint32 action, quint64 node, const Plutos__Pap__V
         return refused(QStringLiteral("The node is disabled."));
     if (insideSeeOnly(node))
         return refused(QStringLiteral("This part can be read but not used."));
-    // Params: set_value takes `value`; the others take none.
+    // Params: set_value takes `value`, scroll_by `dx` and `dy`; the others
+    // take none.
     for (size_t i = 0; i < inv->n_params; ++i) {
         const char *name = inv->params[i]->name ? inv->params[i]->name : "";
-        if (!(action == SET_VALUE && strcmp(name, "value") == 0))
+        const bool known = (action == SET_VALUE && strcmp(name, "value") == 0)
+            || (action == SCROLL_BY && (strcmp(name, "dx") == 0 || strcmp(name, "dy") == 0));
+        if (!known)
             return refused(QStringLiteral("Unknown param %1.").arg(QString::fromUtf8(name).left(40)));
     }
     QAccessibleInterface *iface = QAccessible::accessibleInterface(m_ids.qtFor(node));
@@ -592,6 +680,50 @@ Scene::Ran Scene::runStandard(quint32 action, quint64 node, const Plutos__Pap__V
 #endif
         if (!iface->state().selected && names.contains(QAccessibleActionInterface::toggleAction()))
             ai->doAction(QAccessibleActionInterface::toggleAction());
+        return Ran{DONE, {}};
+    }
+    case EXPAND:
+    case COLLAPSE: {
+        // A tree item's cell has no object of its own: its tree view is up
+        // the parents. The item is found where the cell is, in the view.
+        QTreeView *view = nullptr;
+        for (QAccessibleInterface *p = iface; p && !view; p = p->parent())
+            view = qobject_cast<QTreeView *>(p->object());
+        if (!view)
+            return refused(QStringLiteral("The node has no %1.").arg(QLatin1String(verbName(action))));
+        const QModelIndex index = view->indexAt(view->viewport()->mapFromGlobal(iface->rect().center()));
+        if (!index.isValid())
+            return refused(QStringLiteral("I can't find that on screen."));
+        if (action == EXPAND)
+            view->expand(index);
+        else
+            view->collapse(index);
+        return Ran{DONE, {}};
+    }
+    case SCROLL_BY: {
+        // Qt's scroll actions are steps: one step each way the params say.
+        double d[2] = {0, 0};
+        const char *axes[2] = {"dx", "dy"};
+        for (int k = 0; k < 2; ++k) {
+            const Plutos__Pap__V1__ParamValue *v = param(inv, axes[k]);
+            if (!v || v->value_case != PLUTOS__PAP__V1__PARAM_VALUE__VALUE_NUMBER || !std::isfinite(v->number))
+                return refused(QStringLiteral("Param %1 is not a number.").arg(QLatin1String(axes[k])));
+            d[k] = v->number;
+        }
+        QStringList steps;
+        if (d[0] < 0)
+            steps << QAccessibleActionInterface::scrollLeftAction();
+        if (d[0] > 0)
+            steps << QAccessibleActionInterface::scrollRightAction();
+        if (d[1] < 0)
+            steps << QAccessibleActionInterface::scrollUpAction();
+        if (d[1] > 0)
+            steps << QAccessibleActionInterface::scrollDownAction();
+        for (const QString &a : steps)
+            if (!names.contains(a))
+                return refused(QStringLiteral("It can't scroll that way."));
+        for (const QString &a : steps)
+            ai->doAction(a);
         return Ran{DONE, {}};
     }
     case CONTEXT_MENU: {
@@ -676,9 +808,16 @@ Scene::Ran Scene::runAppVerb(quint32 action, bool hasNode, const Plutos__Pap__V1
             return refused(QStringLiteral("Missing param %1.").arg(p.name));
 
     QString said;
-    const bool ok = QMetaObject::invokeMethod(handler, "papInvoke", Qt::DirectConnection,
-                                              Q_RETURN_ARG(QString, said), Q_ARG(QString, verb->id),
-                                              Q_ARG(QString, QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact))));
+    const QString json = QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact));
+    // The change id (undo groups by task) goes to a papInvoke that takes it.
+    const QString changeId = QString::fromUtf8(inv->change_id ? inv->change_id : "").left(64);
+    bool ok;
+    if (handler->metaObject()->indexOfMethod("papInvoke(QString,QString,QString)") >= 0)
+        ok = QMetaObject::invokeMethod(handler, "papInvoke", Qt::DirectConnection, Q_RETURN_ARG(QString, said),
+                                       Q_ARG(QString, verb->id), Q_ARG(QString, json), Q_ARG(QString, changeId));
+    else
+        ok = QMetaObject::invokeMethod(handler, "papInvoke", Qt::DirectConnection, Q_RETURN_ARG(QString, said),
+                                       Q_ARG(QString, verb->id), Q_ARG(QString, json));
     if (!ok)
         return Ran{FAILED, QStringLiteral("The app has no papInvoke.")};
     const QString s = said.trimmed();
@@ -729,6 +868,17 @@ void Bridge::notifyAccessibilityUpdate(QAccessibleEvent *event)
 
 bool Bridge::start()
 {
+    // The plugin calls Qt's private virtuals (the native interface, the
+    // platform's accessibility) laid out as in the Qt it was built with. Qt
+    // loads a plugin into any newer Qt, so it runs only on that exact one.
+    QByteArray runtime(qVersion());
+    if (qEnvironmentVariableIsSet("PLUTOS_PAP_QT_TEST_RUNTIME_VERSION")) // tests only
+        runtime = qgetenv("PLUTOS_PAP_QT_TEST_RUNTIME_VERSION");
+    if (runtime != QT_VERSION_STR) {
+        fprintf(stderr, "pap-qt: built for Qt %s, this app runs Qt %s: not started\n", QT_VERSION_STR,
+                runtime.constData());
+        return false;
+    }
     if (!QGuiApplication::platformName().startsWith(QLatin1String("wayland")))
         return false;
 #if QT_CONFIG(wayland)
@@ -791,6 +941,14 @@ void Bridge::flushDisplay()
 bool Bridge::eventFilter(QObject *watched, QEvent *event)
 {
     switch (event->type()) {
+    case QEvent::FocusIn:
+    case QEvent::KeyPress:
+    case QEvent::InputMethod:
+        // A field that is a password while someone types in it is noted
+        // then, even one that became a password after it showed.
+        if (!watched->isWindowType())
+            markIfSecure(watched);
+        break;
     case QEvent::Expose:
     case QEvent::Show:
         if (watched->isWindowType() && !m_down && m_provider)
@@ -838,9 +996,32 @@ void Bridge::sync()
         }
         plutos_agent_scene_v1 *scene = plutos_agent_provider_v1_get_scene(m_provider, surface);
         m_scenes[w] = new Scene(this, w, scene, ring);
-        connect(w, &QObject::destroyed, this, [this, w] { drop(w); });
+        connect(w, &QObject::destroyed, this, &Bridge::windowDestroyed, Qt::UniqueConnection);
     }
     flushDisplay();
+}
+
+void Bridge::windowDestroyed(QObject *object)
+{
+    // Called as the window goes: compare pointers only, never use it.
+    for (auto &[w, s] : m_scenes) {
+        if (static_cast<QObject *>(w) == object) {
+            drop(w);
+            return;
+        }
+    }
+}
+
+void Bridge::observing()
+{
+    // Qt Quick controls give their items an accessible role and password
+    // state only while Qt's accessibility is active, which the platform
+    // turns on only for a screen reader. Observed, the app is turned on in
+    // process (Qt's AT-SPI service is not started by it) and stays on.
+    if (!QAccessible::isActive()) {
+        PAP_DEBUG("accessibility turned on");
+        QAccessible::setActive(true);
+    }
 }
 
 void Bridge::drop(QWindow *window)

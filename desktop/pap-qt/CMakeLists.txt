@@ -5,8 +5,9 @@
 # QT_PLUGIN_PATH) and pap-qt-ring-check, the test of the C ring against the
 # Rust consumer (desktop/docker/cc-tests/t_pap_qt.sh).
 # Needs Qt 6 (Core, Gui and its private headers, for the window's
-# wl_surface), wayland-client and wayland-scanner, and libprotobuf-c. The
-# protobuf-c bindings are committed (src/pap.pb-c.*; regen.sh).
+# wl_surface; Widgets, for a widget window's objects and tree views),
+# wayland-client and wayland-scanner, and libprotobuf-c. The protobuf-c
+# bindings are committed (src/pap.pb-c.*; regen.sh).
 cmake_minimum_required(VERSION 3.22)
 project(pap-qt LANGUAGES C CXX)
 
@@ -18,7 +19,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets)
 find_package(Qt6 REQUIRED COMPONENTS GuiPrivate)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
@@ -55,7 +56,7 @@ add_dependencies(pap-qt pap-qt-protocol)
 target_include_directories(pap-qt PRIVATE src ${GEN})
 target_compile_options(pap-qt PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${WARN}>")
 target_link_libraries(pap-qt PRIVATE
-  Qt6::Core Qt6::Gui Qt6::GuiPrivate
+  Qt6::Core Qt6::Gui Qt6::Widgets Qt6::GuiPrivate
   PkgConfig::WAYLAND_CLIENT PkgConfig::PROTOBUF_C pap-ring)
 set_target_properties(pap-qt PROPERTIES
   PREFIX "lib"

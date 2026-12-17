@@ -195,11 +195,17 @@ Tree walk(QWindow *window, Ids &ids, VerbIndex &verbs);
 // (now or ever), anything under one, or anything the app marks papSecure.
 bool everSecure(QAccessible::Id qt);
 
-// Notes which nodes of `window` are secure now, hidden ones too, reading no
-// text: done once when a window gets its scene, so a password field shown
-// as plain text later, even before anybody observes the window, stays
-// secure.
-void markSecure(QWindow *window);
+// Notes which objects of `window` are secure now, hidden ones too, reading
+// no text: done when a window gets its scene, so a password field shown as
+// plain text later, even before anybody observes the window, stays secure.
+// A pass over QObjects: an accessible interface is made only for an object
+// that is secure. Returns how many objects it looked at.
+int markSecure(QWindow *window);
+
+// For PLUTOS_PAP_QT_MEASURE only: the same through the accessible tree (the
+// first version's way, which makes an interface for every node). Returns
+// how many nodes it looked at.
+int markSecureByAccessibleWalk(QWindow *window);
 
 // The same for one object, as it is shown (Qt sends no event when a line
 // edit's echo mode changes, so a password field is noted when it shows).

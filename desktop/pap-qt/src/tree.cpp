@@ -45,6 +45,8 @@
 #include <QMetaType>
 #include <QRegularExpression>
 #include <QVariant>
+#include <QApplication>
+#include <QWidget>
 #include <QWindow>
 
 #include <algorithm>
@@ -489,6 +491,17 @@ quint64 Walker::visit(QAccessibleInterface *iface, quint64 parentId, QObject *pa
         if (viaParent || has(QAccessibleActionInterface::toggleAction()))
             n.actions << SELECT;
     }
+    // Expand or collapse a tree item (as Task 41 offers "expand or
+    // contract": one of the two, by its state). Qt has no action for it; the
+    // bridge asks the item's tree view.
+    if (qrole == QAccessible::TreeItem && st.expandable)
+        n.actions << (st.expanded ? COLLAPSE : EXPAND);
+    // Scrolling where the node offers Qt's scroll actions (Qt Quick items
+    // with Accessible.onScroll*Action; no widget has them).
+    if (has(QAccessibleActionInterface::scrollUpAction()) || has(QAccessibleActionInterface::scrollDownAction())
+        || has(QAccessibleActionInterface::scrollLeftAction())
+        || has(QAccessibleActionInterface::scrollRightAction()))
+        n.actions << SCROLL_BY;
     if (has(QAccessibleActionInterface::showMenuAction()))
         n.actions << CONTEXT_MENU;
 
@@ -590,10 +603,12 @@ bool everSecure(QAccessible::Id qt)
 
 namespace {
 
-void scanSecure(QAccessibleInterface *iface, QObject *parentObj, bool under, int depth, int &budget)
+void scanSecure(QAccessibleInterface *iface, QObject *parentObj, bool under, int depth, int &budget,
+                int &seen)
 {
     if (!iface || !iface->isValid() || depth > MAX_DEPTH || --budget < 0)
         return;
+    ++seen;
     QObject *obj = iface->object();
     QObject *own = obj && obj != parentObj ? obj : nullptr;
     const bool secure = under || iface->state().passwordEdit || objectSecure(own);
@@ -601,7 +616,7 @@ void scanSecure(QAccessibleInterface *iface, QObject *parentObj, bool under, int
         secureIds().insert(QAccessible::uniqueId(iface));
     const int count = std::min(iface->childCount(), maxChildren());
     for (int i = 0; i < count; ++i)
-        scanSecure(iface->child(i), obj, secure, depth + 1, budget);
+        scanSecure(iface->child(i), obj, secure, depth + 1, budget, seen);
 }
 
 } // namespace
@@ -614,11 +629,34 @@ void markIfSecure(QObject *obj)
         secureIds().insert(QAccessible::uniqueId(i));
 }
 
-void markSecure(QWindow *window)
+int markSecureByAccessibleWalk(QWindow *window)
 {
     int budget = maxNodes();
+    int seen = 0;
     if (QAccessibleInterface *root = window ? window->accessibleRoot() : nullptr)
-        scanSecure(root, nullptr, false, 0, budget);
+        scanSecure(root, nullptr, false, 0, budget, seen);
+    return seen;
+}
+
+int markSecure(QWindow *window)
+{
+    if (!window)
+        return 0;
+    // The window and, for a widget window, its widget (which is not a
+    // QObject child of the QWindow), with every object under them.
+    QList<QObject *> roots{window};
+    for (QWidget *w : QApplication::topLevelWidgets())
+        if (w->windowHandle() == window)
+            roots << w;
+    int seen = 0;
+    for (QObject *root : roots) {
+        markIfSecure(root);
+        const QList<QObject *> all = root->findChildren<QObject *>();
+        for (QObject *o : all)
+            markIfSecure(o);
+        seen += 1 + int(all.size());
+    }
+    return seen;
 }
 
 Tree walk(QWindow *window, Ids &ids, VerbIndex &verbs)
