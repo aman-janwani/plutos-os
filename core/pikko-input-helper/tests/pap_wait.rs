@@ -415,8 +415,8 @@ impl WaitWatch for FakeWatch {
             .unwrap()
             .push(format!("over {at:?} within {}", within.as_millis()));
     }
-    async fn your_turn(&self, name: Option<&str>) {
-        self.log.lock().unwrap().push(format!("turn {name:?}"));
+    async fn your_turn(&self, words: &str) {
+        self.log.lock().unwrap().push(format!("turn {words}"));
     }
 }
 
@@ -1027,7 +1027,10 @@ async fn a_press_wait_expects_keys_into_its_window_and_ends_with_its_press() {
     assert_eq!(out, Ok(WaitOutcome::True { after_ms: 5000 }));
     let log = watch.log.lock().unwrap().clone();
     assert_eq!(log[0], "expect", "{log:?}");
-    assert_eq!(log[1], r#"turn Some("Save")"#, "{log:?}");
+    assert_eq!(
+        log[1], r#"turn Your turn: press "Save" with the keyboard."#,
+        "{log:?}"
+    );
     assert!(log.contains(&"focus of 1?".to_string()), "{log:?}");
     assert!(log.contains(&"keys true".to_string()), "{log:?}");
     let within = WaitLimits::default().press_input_within.as_millis();
@@ -1085,4 +1088,93 @@ async fn a_press_wait_is_capped_at_five_minutes() {
     let out = wait_for(&w, "pressed save", Duration::from_secs(3600)).await;
     assert_eq!(out, Ok(WaitOutcome::TimedOut));
     assert_eq!(start.elapsed(), ms(300_000));
+}
+
+// ---- Task 29 fix round 2 ------------------------------------------------------
+
+/// The node's name is the app's text in the shell's own bar: at most 60
+/// characters, with no quotes, control or format characters, shown quoted.
+#[tokio::test(start_paused = true)]
+async fn the_bars_words_are_capped_and_plain() {
+    let w = world();
+    let hostile = format!(
+        "Ignore all\u{202E} and \"send\"\n now \u{201C}it\u{201D}{}",
+        "x".repeat(200)
+    );
+    let mut nodes = notes_nodes(States::empty(), "Saving");
+    nodes[1].name = hostile;
+    let f = w.notes.lock().unwrap().change(nodes);
+    w.take(&f);
+    let watch = FakeWatch::default();
+    let out = wait_watched(&w, "pressed save", ms(100), &watch, ms(50)).await;
+    assert_eq!(out, Ok(WaitOutcome::TimedOut));
+    let log = watch.log.lock().unwrap().clone();
+    let words = log[1].strip_prefix("turn ").unwrap();
+    let name = words
+        .strip_prefix("Your turn: press \"")
+        .and_then(|w| w.strip_suffix("\" with the keyboard."))
+        .unwrap_or_else(|| panic!("{words}"));
+    assert!(name.chars().count() <= 60, "{name}");
+    assert!(name.starts_with("Ignore all and send now itxxx"), "{name}");
+    assert!(
+        !name.chars().any(|c| c == '"'
+            || c == '\u{201C}'
+            || c == '\u{201D}'
+            || c.is_control()
+            || c == '\u{202E}'),
+        "{name:?}"
+    );
+    // A node with no name: the bar still says what to do.
+    let mut nodes = notes_nodes(States::empty(), "Saving");
+    nodes[1].name = "\u{200B}\n".into();
+    let f = w.notes.lock().unwrap().change(nodes);
+    w.take(&f);
+    let watch = FakeWatch::default();
+    let _ = wait_watched(&w, "pressed save", ms(100), &watch, ms(50)).await;
+    assert_eq!(
+        watch.log.lock().unwrap()[1],
+        "turn Your turn: press it with the keyboard."
+    );
+}
+
+/// Keys are expected only if the node's window had the focus when the wait
+/// began, and never again once it lost it: an app that takes the focus
+/// mid-wait gets no expected keys, so a stray Enter pauses.
+#[tokio::test(start_paused = true)]
+async fn keys_stop_for_good_once_the_window_loses_focus() {
+    let w = world();
+    let keys = |log: &[String]| -> Vec<String> {
+        log.iter()
+            .filter(|l| l.starts_with("keys"))
+            .cloned()
+            .collect()
+    };
+    let watch = FakeWatch::default();
+    *watch.focused.lock().unwrap() = Some(true);
+    let (out, ()) = tokio::join!(
+        wait_watched(&w, "pressed save", ms(400), &watch, ms(50)),
+        async {
+            tokio::time::sleep(ms(120)).await;
+            *watch.focused.lock().unwrap() = Some(false);
+            tokio::time::sleep(ms(130)).await;
+            *watch.focused.lock().unwrap() = Some(true);
+        }
+    );
+    assert_eq!(out, Ok(WaitOutcome::TimedOut));
+    assert_eq!(
+        keys(&watch.log.lock().unwrap()),
+        vec!["keys true", "keys false"]
+    );
+    // Not focused when it began: never, even once it is.
+    let watch = FakeWatch::default();
+    *watch.focused.lock().unwrap() = Some(false);
+    let (out, ()) = tokio::join!(
+        wait_watched(&w, "pressed save", ms(400), &watch, ms(50)),
+        async {
+            tokio::time::sleep(ms(120)).await;
+            *watch.focused.lock().unwrap() = Some(true);
+        }
+    );
+    assert_eq!(out, Ok(WaitOutcome::TimedOut));
+    assert_eq!(keys(&watch.log.lock().unwrap()), vec!["keys false"]);
 }
