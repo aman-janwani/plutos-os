@@ -241,6 +241,7 @@ def load(out):
     steps, fixed = merge_steps(lines)
     runs = load_jsonl(os.path.join(out, "runs.jsonl"))
     working, idle = {p: [] for p in PATHS}, {p: [] for p in PATHS}
+    by_task = {}
     idle_gone = {}
     for f in sorted(glob.glob(os.path.join(out, "helper", "*.jsonl"))):
         name = os.path.basename(f)[:-len(".jsonl")]
@@ -259,7 +260,10 @@ def load(out):
         else:
             path = name.split("-", 1)[0]
             if path in working:
-                working[path].append(helper_cost(samples))
+                cost = helper_cost(samples)
+                working[path].append(cost)
+                task = name.split("-", 1)[1].rsplit("-", 1)[0] if "-" in name else ""
+                by_task.setdefault((path, task), []).append(cost)
     try:
         with open(os.path.join(out, "meta.json")) as f:
             meta = json.load(f)
@@ -267,6 +271,7 @@ def load(out):
         meta = {}
     return {"steps": steps, "fixed": fixed, "runs": runs, "meta": meta,
             "working": {p: pool_cost(v) for p, v in working.items()},
+            "working_by_task": {k: pool_cost(v) for k, v in by_task.items()},
             "idle": {p: pool_cost(v) for p, v in idle.items()},
             "idle_gone": idle_gone}
 
@@ -580,13 +585,21 @@ def per_task_rows(d):
                 fmt_int(mean(ms("screen_bytes"))),
                 f"{pics}/{len(steps)}",
                 ", ".join(f"{k} {v}" for k, v in sorted(kinds.items())) or "—",
+                helper_cell(d.get("working_by_task", {}).get((path, task))),
             ))
     return rows
 
 
 PER_TASK_HEAD = ("Task", "Path", "Success", "End phases", "Steps/run", "s/step",
                  "Read ms (mean / p95)", "Build ms", "Act ms (mean / p95)", "Settle ms",
-                 "Bytes/step", "Picture steps", "Fallbacks")
+                 "Bytes/step", "Picture steps", "Fallbacks", "Helper (CPU of one core, wakeups/s)")
+
+
+def helper_cell(c):
+    """The helper's cost while a task ran, or a dash."""
+    if not c:
+        return "—"
+    return f"{c['cpu_pct']:.1f}%, {c['wakeups']:.0f}/s"
 
 
 def render_per_task(d):
