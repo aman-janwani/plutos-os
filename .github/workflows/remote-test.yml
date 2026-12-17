@@ -4,6 +4,11 @@ name: Remote test
 # code. The Docker helpers (desktop/docker/rig-run.sh, os/docker/os-run.sh) may
 # run containers with seccomp=unconfined; that is acceptable only because of that.
 # Results (logs, artifacts) are public because the repo is public: no secrets.
+#
+# The runner input can also be "pikko-box": a person's own computer, set up with
+# tools/box-setup.sh --runner. Nothing here may change that computer's system or
+# delete what isn't this run's, so those steps run on GitHub's machines only.
+# Never give a workflow that runs for pull requests the pikko-box label.
 run-name: "remote-test ${{ inputs.ref }} ${{ inputs.label }}"
 on:
   workflow_dispatch:
@@ -17,7 +22,7 @@ on:
         required: true
         type: string
       runner:
-        description: Runner label (ubuntu-24.04, or ubuntu-24.04-arm for arm64)
+        description: Runner label (ubuntu-24.04, ubuntu-24.04-arm for arm64, or pikko-box)
         required: false
         default: ubuntu-24.04
         type: string
@@ -36,12 +41,19 @@ jobs:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 300
     steps:
+      # A kept workspace: the test containers write as other users, and checkout
+      # can't remove those files (a stopped run leaves them too).
+      - name: Take back the last run's files
+        if: runner.environment == 'self-hosted'
+        working-directory: ${{ runner.temp }}
+        run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04 chown -R "$(id -u):$(id -g)" /w
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
           persist-credentials: false
       - name: Free disk space
+        if: runner.environment == 'github-hosted'
         run: |
           echo "--- df before"
           df -h /
@@ -50,11 +62,13 @@ jobs:
           echo "--- df after"
           df -h /
       - name: Allow unprivileged user namespaces (WebKit's bubblewrap sandbox)
+        if: runner.environment == 'github-hosted'
         run: |
           # Ubuntu 24.04 runners restrict unprivileged user namespaces through AppArmor,
           # which stops WebKit's bwrap sandbox ("bwrap: Failed to make / slave").
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Enable KVM
+        if: runner.environment == 'github-hosted'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
@@ -68,9 +82,16 @@ jobs:
       - name: Run command
         env:
           CMD: ${{ inputs.command }}
+          # On pikko-box: the rig's own AppArmor profile (tools/box-apparmor.sh), and
+          # some memory left for the computer's owner.
+          PIKKO_RIG_APPARMOR: ${{ runner.environment == 'self-hosted' && 'pikko-rig' || '' }}
+          PIKKO_DOCKER_MEMORY: ${{ runner.environment == 'self-hosted' && '24g' || '' }}
         run: |
           set -o pipefail
           bash -euo pipefail -c "$CMD" 2>&1 | tee "$RUNNER_TEMP/remote-test.log"
+      - name: Make the output readable
+        if: always() && runner.environment == 'self-hosted'
+        run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04 chown -R "$(id -u):$(id -g)" /w
       - name: Upload logs and artifacts
         if: always()
         uses: actions/upload-artifact@v4

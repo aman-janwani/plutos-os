@@ -12,8 +12,9 @@
 # The GitHub runner (temporary, until the system is stable): when the Mac has put a
 # registration token in ~/pikko-box/.runner-token over SSH (it is never typed or
 # shown), this computer is registered as a runner for plutos-operating-system/plutos-os, labelled
-# pikko-box, used only by .github/workflows/box.yml (pushes to the repository's
-# branches, manual runs, nightly; never pull requests). It runs as its own system
+# pikko-box, used only by .github/workflows/remote-test.yml when started by hand
+# with that label (tools/remote-test.sh --runner pikko-box), never by pull
+# requests. It runs as its own system
 # user, pikko-runner (home /opt/pikko-runner), not as you, so it cannot read your
 # files; it is in the docker and kvm groups, which amounts to administrator rights
 # here, so only trusted workflows may use it (the repository requires approval for
@@ -30,7 +31,7 @@ TOKEN_FILE="$HOME/pikko-box/.runner-token"
 # PIKKO_BOX). A fresh runner token goes straight from GitHub (gh) to the box, this
 # script is copied there, and it runs there; you type the box's password for sudo.
 #   bash tools/box-setup.sh                  (on the Mac: SSH, Docker, KVM; no runner)
-#   bash tools/box-setup.sh --runner         (on the Mac: also the GitHub runner; needs .github/workflows/box.yml back)
+#   bash tools/box-setup.sh --runner         (on the Mac: also the GitHub runner)
 #   bash tools/box-setup.sh --remove-runner  (on the Mac: removes it, and its registration)
 if [ "$(uname -s)" = Darwin ]; then
   BOX="${PIKKO_BOX:-pikko-box}"
@@ -63,11 +64,19 @@ fi
 # Ubuntu itself, or Pikko OS (ID=pikko, ID_LIKE=ubuntu).
 grep -Eq '^ID=ubuntu|^ID_LIKE=.*ubuntu' /etc/os-release || { echo "box-setup: this is for Ubuntu or Plutos OS." >&2; exit 2; }
 
+# The runner's folder is closed to everyone else (you too), so work in it through
+# sudo: in_runner USER COMMAND... runs COMMAND there as USER.
+in_runner() {
+  local user="$1"; shift
+  # shellcheck disable=SC2016 # expanded by the inner shell
+  sudo -u "$user" bash -c 'cd "$1" && shift && exec "$@"' _ "$RUNNER_DIR" "$@"
+}
+
 remove_runner() {
   echo "==> Remove the GitHub runner"
-  if [ -f "$RUNNER_DIR/svc.sh" ]; then
-    (cd "$RUNNER_DIR" && sudo ./svc.sh stop >/dev/null 2>&1 || true)
-    (cd "$RUNNER_DIR" && sudo ./svc.sh uninstall >/dev/null 2>&1 || true)
+  if sudo test -f "$RUNNER_DIR/svc.sh"; then
+    in_runner root ./svc.sh stop >/dev/null 2>&1 || true
+    in_runner root ./svc.sh uninstall >/dev/null 2>&1 || true
   fi
   if id "$RUNNER_USER" >/dev/null 2>&1; then
     sudo pkill -u "$RUNNER_USER" 2>/dev/null || true
@@ -129,7 +138,7 @@ setup_runner() {
   sudo usermod -aG docker,kvm "$RUNNER_USER"
   sudo chmod 750 "$RUNNER_HOME"
 
-  if [ ! -x "$RUNNER_DIR/config.sh" ]; then
+  if ! sudo test -x "$RUNNER_DIR/config.sh"; then
     echo "==> GitHub runner: download (latest release, checksum checked)"
     release="$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest)"
     version="$(printf '%s' "$release" | sed -n 's/.*"tag_name": *"v\([0-9.]*\)".*/\1/p' | head -1)"
@@ -153,17 +162,18 @@ setup_runner() {
     echo "    (the runner's dependency check complained; carrying on)"
 
   echo "==> GitHub runner: register (label pikko-box)"
-  if [ -f "$RUNNER_DIR/.service" ]; then
-    (cd "$RUNNER_DIR" && sudo ./svc.sh stop >/dev/null 2>&1 || true)
+  if sudo test -f "$RUNNER_DIR/.service"; then
+    in_runner root ./svc.sh stop >/dev/null 2>&1 || true
   fi
-  (cd "$RUNNER_DIR" && sudo -u "$RUNNER_USER" ./config.sh --unattended --replace \
+  in_runner "$RUNNER_USER" ./config.sh --unattended --replace \
     --url https://github.com/plutos-operating-system/plutos-os --token "$token" \
-    --name "$(hostname)-pikko-box" --labels pikko-box --work _work >/dev/null)
+    --name "$(hostname)-pikko-box" --labels pikko-box --work _work >/dev/null
   token=""
   rm -f "$TOKEN_FILE"
 
   echo "==> GitHub runner: service (starts at boot)"
-  (cd "$RUNNER_DIR" && { [ -f .service ] || sudo ./svc.sh install "$RUNNER_USER" >/dev/null; } && sudo ./svc.sh start >/dev/null)
+  sudo test -f "$RUNNER_DIR/.service" || in_runner root ./svc.sh install "$RUNNER_USER" >/dev/null
+  in_runner root ./svc.sh start >/dev/null
   echo "    Runner registered and running as $RUNNER_USER. Remove it later with: bash box-setup.sh --remove-runner"
 }
 

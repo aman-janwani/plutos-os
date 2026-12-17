@@ -15,6 +15,12 @@ Any test that needs Docker, the rig, or QEMU, especially when your disk is nearl
 
 The script prints the run URL, waits, prints the last 200 lines of the command's log, and exits with the run's status. Logs and any `**/test-artifacts/**` or `os/target/out/**` files are kept as an artifact for 7 days (`gh run download <id>`).
 
+## On the test box
+
+`--runner pikko-box` runs the command on our own test computer instead of GitHub's machines. It has to be on and running Ubuntu; a run waits for it otherwise. Set it up from the Mac with `tools/box-setup.sh --runner`, and take it off with `--remove-runner`.
+
+It is a person's computer: only commands started by hand by someone with write access run there, one at a time, and never a pull request's. Build output stays there between runs.
+
 ## Limits
 
 - About 14 GB or more of free disk after cleanup.

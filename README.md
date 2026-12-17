@@ -2,6 +2,18 @@
 
 # Plutos OS
 
+[![CI](https://github.com/plutos-operating-system/plutos-os/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/plutos-operating-system/plutos-os/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/plutos-operating-system/plutos-os?label=release&color=7c3aed)](https://github.com/plutos-operating-system/plutos-os/releases/latest)
+[![License: Apache 2.0](https://img.shields.io/github/license/plutos-operating-system/plutos-os?color=blue)](LICENSE)
+[![Pull requests welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](CONTRIBUTING.md)
+[![Last commit](https://img.shields.io/github/last-commit/plutos-operating-system/plutos-os)](https://github.com/plutos-operating-system/plutos-os/commits/main)
+
+[![Ubuntu 26.04](https://img.shields.io/badge/Ubuntu-26.04-E95420?logo=ubuntu&logoColor=white)](#install-on-ubuntu-early-preview)
+[![Mac: Homebrew](https://img.shields.io/badge/Mac-Homebrew-FBB040?logo=homebrew&logoColor=white)](#install-on-mac-assistant-only)
+[![Built with Rust](https://img.shields.io/badge/Rust-000000?logo=rust&logoColor=white)](core/)
+[![Built with TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)](desktop/ui/)
+[![Website](https://img.shields.io/badge/website-try_the_demo-7c3aed)](https://plutos-operating-system.github.io)
+
 **A free, open-source, Linux-based desktop where you ask and the computer does it.**
 
 **Website: [plutos-operating-system.github.io](https://plutos-operating-system.github.io)**. Try the interactive desktop mock-up, watch the real `pikko` command, and see how it compares with Windows.
