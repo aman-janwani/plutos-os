@@ -665,10 +665,10 @@ for (const k of [
     await frame.getByRole("button", { name: "Don't save" }).click();
     await expect.poll(async () => (await appCalls(page)).some((c) => c.call === `${k.ns}_open`)).toBe(true);
     // Taken back on the old one it would be lost with it; nor is it changed.
-    const asked = Date.now();
-    expect((await invoke(page, 0, undo, { token: r.undoToken! })).status).toBe("refused");
+    const asked = await begin(page, 0, undo, { token: r.undoToken! });
     // Said while the helper still listens: it waits 2 s for an answer.
-    expect(Date.now() - asked).toBeLessThan(1800);
+    await page.waitForFunction((id) => window.__mockApp!.calls.some((c) => c.call === "pap_result" && c.args.result.requestId === id), asked, { timeout: 1700 });
+    expect((await answered(page, asked)).status).toBe("refused");
     expect((await invoke(page, 0, change, k.params)).status).toBe("refused");
     // One asked just before the load ends isn't done to the next file.
     const late = await begin(page, 0, change, k.params);
