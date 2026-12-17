@@ -565,13 +565,13 @@ for (const o of [
     await hold(page, o.call);
     await pressIn(page, o.press);
     await held(page);
-    await expect(sheets(page).getByText("Opening…")).toBeVisible();
     await type(page, "99");
     await formula(page).focus();
     await page.keyboard.type("99");
     await page.keyboard.press("Enter");
     await at(page, "A1").click();
     await expect(formula(page)).toHaveValue("1");
+    await expect(sheets(page).getByText("Opening…")).toBeVisible();
     await expect(sheets(page).getByLabel("Number format")).toBeDisabled();
     expect(await count(page, "sheets_set_cell")).toBe(0);
     await letGo(page);

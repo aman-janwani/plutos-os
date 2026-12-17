@@ -938,10 +938,10 @@ for (const e of STARTED_AGAIN) {
       // Its window was started for another file than the one it had open last.
       await emitApp(page, { event: "office_open", data: { open: [{ kind: e.kind, token: "tok-launched", name: "First" }] } });
       await expect(page.getByRole("tab", { name: /Plan/ })).toBeVisible();
-      await waitKeys(page, 1, ["save"]);
+      await waitKeys(page, 0, ["save"]);
       await expect
         .poll(async () => {
-          const last = (await framesOf(page, 1)).filter((f) => f.kind === "snapshot").at(-1);
+          const last = (await framesOf(page, 0)).filter((f) => f.kind === "snapshot").at(-1);
           return last?.kind === "snapshot" ? (last.documents ?? []) : null;
         })
         .toEqual(token ? [token] : []);
