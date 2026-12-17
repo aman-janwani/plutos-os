@@ -52,7 +52,6 @@ if [ ! -f "$PIKKO_UI_DIST/apps/browser/index.html" ]; then
 fi
 
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
-cargo build -q --manifest-path desktop/Cargo.toml -p pikko-browser --features test-hooks
 BIN="$PWD/desktop/target/debug/pikko-browser"
 
 rig_up
@@ -64,6 +63,9 @@ if ! cargo test -q --manifest-path desktop/Cargo.toml -p pikko-browser --test we
   rig_assert_eq "failed" "passed" "pikko-browser's WebKit test"
 fi
 grep '^ok ' "$RIG_OUT/browser-webkit-test.log"
+# Built after the WebKit test: `cargo test` builds the binary too, without
+# the test hooks this test drives it with.
+cargo build -q --manifest-path desktop/Cargo.toml -p pikko-browser --features test-hooks
 
 # The browser keeps its lasting session in a folder of this run's own.
 export XDG_DATA_HOME="$TMP/data" XDG_CACHE_HOME="$TMP/cache"
