@@ -1,0 +1,30 @@
+[package]
+name = "pikko-browser"
+description = "Plutos Browser: Plutos's own web browser on Ubuntu's WebKitGTK (never patched), with WebKit's sandbox always on. Linux only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = []
+# Test rig only, never packaged: keeps the inspector variables (as web-host's
+# test hooks do), lets PIKKO_BROWSER_FILTERS name the tracker list, and logs
+# what the rig's tests check.
+test-hooks = ["pikko-web-host/test-hooks"]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "pikko-browser"
+path = "src/main.rs"
+
+[dependencies]
+pikko-browser-core = { path = "../browser-core" }
+pikko-web-host = { path = "../../web-host" }
+# The private window's own Wayland app id (WaylandToplevel::set_application_id).
+gdk4-wayland = "0.11"
+gtk4.workspace = true
+webkit6.workspace = true
