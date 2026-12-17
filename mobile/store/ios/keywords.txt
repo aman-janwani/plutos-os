@@ -1,0 +1,1 @@
+plutos,remote,computer,assistant,agent,task,approve,linux,desktop,pair,open source

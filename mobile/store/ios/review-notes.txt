@@ -1,0 +1,29 @@
+WHAT THE APP IS
+Plutos is the phone companion to Plutos OS, a free and open source system for PCs. The person pairs the app with their own computer, sends it jobs, follows the steps, answers yes or no when the computer asks, and can ask for a still picture of its screen. There is no account, no sign-in and nothing to buy.
+
+HOW TO REVIEW IT WITHOUT A PLUTOS COMPUTER
+1. Open the app and tap "Try the demo".
+2. On Tasks, tap "Put my bills in one folder", then the send button. Three steps appear.
+3. Open Questions. Tap "Move them" or "Decline", then go back to Tasks to see the result.
+4. Open Screen to see a sample picture. "Refresh" asks for it again.
+5. "Leave demo" returns to the first screen.
+The demo is built into the app, uses no network, and every demo screen is labelled "Demo: not connected to a computer".
+
+WHAT THE DEMO CAN'T SHOW
+- Pairing: the person scans a code on their computer, compares four digits on both screens, and chooses Allow on the computer. This is the only use of the camera.
+- Face ID, Touch ID or the passcode: asked for each time the person approves or declines a real question. The demo has no real computer to protect, so it doesn't ask.
+A video of both with a real computer: [OPEN: link].
+
+ABOUT GUIDELINE 4.2.7
+- The app connects only to a personal computer that its user owns and has paired in person.
+- All work runs on that computer. The picture is of that computer's whole screen, not of one program or service. It is a still picture; the phone can't type or click on the computer.
+- The app has no store, sells nothing, and isn't a client for a cloud service. A relay passes end-to-end encrypted messages between the phone and the computer, and can't read them.
+
+ENCRYPTION
+The app uses standard, published encryption (the Noise protocol with X25519, ChaCha20-Poly1305 and BLAKE2s, and P-256 signatures) to protect the messages between the phone and the person's computer.
+
+SOURCE CODE
+https://github.com/plutos-operating-system/plutos-os (folder "mobile")
+
+CONTACT
+[OPEN: name, email and phone for questions during review]
