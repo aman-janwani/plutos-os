@@ -273,6 +273,26 @@ impl Desktop {
         }
     }
 
+    /// The AT-SPI object the bridge read as node `id` (Task 41), while its
+    /// id is remembered.
+    pub fn atspi_object(&self, id: u64) -> Option<crate::pikko::atspi::NodeRef> {
+        match self.ids.source_of(id)? {
+            SourceKey::Atspi { bus, path } => Some(crate::pikko::atspi::NodeRef {
+                bus: bus.clone(),
+                path: path.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// The compositor window node `id` stands for, if it is a window node.
+    pub fn window_of_node(&self, id: u64) -> Option<u32> {
+        match self.ids.source_of(id)? {
+            SourceKey::Window { id } => Some(*id),
+            _ => None,
+        }
+    }
+
     /// Node `id` as the newest tree sent that has it.
     pub fn sent_node(&self, id: u64) -> Option<&Node> {
         self.kept.iter().rev().find_map(|k| k.mirror.node(id))

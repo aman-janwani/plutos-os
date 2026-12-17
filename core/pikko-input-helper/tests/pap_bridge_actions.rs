@@ -175,7 +175,7 @@ impl World {
         };
         let mut d = self.desktop.lock().unwrap();
         let mut tree = self.tree.lock().unwrap();
-        let u = serve(&mut d, Some(&mut tree), &view, &req).expect("a read");
+        let u = serve(&mut d, Some(&mut *tree), &view, &req).expect("a read");
         let mut m = Mirror::new();
         for f in &u.frames {
             m.apply(&decode_frame(f, usize::MAX).unwrap()).unwrap();

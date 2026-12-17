@@ -11,7 +11,8 @@ pub mod tree;
 #[cfg(target_os = "linux")]
 pub mod proxies;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use pikko_agent::computer::Rect;
 use serde_json::Value;
@@ -56,6 +57,74 @@ pub struct Raw {
     pub accessible_id: Option<String>,
     /// `Action.GetActions`: the action names, e.g. "click".
     pub actions: Vec<String>,
+    /// The object has `EditableText`: its text can be set (Task 41).
+    pub editable_text: bool,
+}
+
+/// Why an AT-SPI call gave no answer (Task 41).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallMiss {
+    /// It didn't answer in time: what it asked for may still happen.
+    Timeout,
+    /// It answered with an error (no such object, interface or method):
+    /// nothing happened.
+    Error,
+}
+
+/// What changed since a detailed read last asked (`AtspiRead::changes`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Changes {
+    /// The reader isn't following the apps' change signals, or may have
+    /// missed one: the next read walks afresh.
+    Unknown,
+    /// The objects a change signal named since then. An object whose
+    /// children changed is named itself.
+    Since(HashSet<NodeRef>),
+}
+
+/// The password fields seen this session, so a field stays secure after
+/// "show password" turns it into a plain text field, and after it is
+/// taken out and put back (Task 41). A field is known by its object, by its
+/// app's own id for it, and by its name among its app's text fields; one
+/// that was secure once is secure for the reader's life. Being too careful
+/// only hides a value; forgetting would read a password.
+#[derive(Debug, Default, Clone)]
+pub struct SecureMemory {
+    refs: HashSet<NodeRef>,
+    keys: HashSet<(String, String)>,
+}
+
+/// Roles that hold typed text: only those are matched by name.
+fn holds_text(role: &str) -> bool {
+    matches!(
+        role,
+        "text" | "entry" | "password text" | "editbar" | "autocomplete" | "spin button"
+    )
+}
+
+impl SecureMemory {
+    fn keys_of(n: &NodeRef, raw: &Raw) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        if let Some(id) = raw.accessible_id.as_deref().filter(|s| !s.is_empty()) {
+            out.push((n.bus.clone(), format!("id:{id}")));
+        }
+        if holds_text(&raw.role) && !raw.name.trim().is_empty() {
+            out.push((n.bus.clone(), format!("name:{}", raw.name)));
+        }
+        out
+    }
+
+    /// Remembers `n` if `raw` is secure; adds the `secure` state to `raw`
+    /// if `n` (or a field known by the same id or name) ever was.
+    pub fn check(&mut self, n: &NodeRef, raw: &mut Raw) {
+        let keys = SecureMemory::keys_of(n, raw);
+        if is_secure(&raw.role, &raw.states) {
+            self.refs.insert(n.clone());
+            self.keys.extend(keys);
+        } else if self.refs.contains(n) || keys.iter().any(|k| self.keys.contains(k)) {
+            raw.states.push("secure".into());
+        }
+    }
 }
 
 static WRAPPED_PASSWORDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -108,6 +177,49 @@ pub trait AtspiRead {
     /// read: `AtspiTree::begin_read` turns it off, so the screenshot loop's
     /// reads cost what they did.
     fn set_detail(&mut self, _on: bool) {}
+
+    // Named actions on the bridge (Task 41). A reader that can't do them
+    // answers `Error`: nothing happened, and the action falls back as
+    // before.
+
+    /// The object as it is now, for the check just before an action: role,
+    /// name, states (with `secure` added as a detailed read adds it, and
+    /// for a field that ever was a password), action names and
+    /// `editable_text`. No text, value or children are read.
+    fn now(&mut self, _n: &NodeRef) -> Result<Raw, CallMiss> {
+        Err(CallMiss::Error)
+    }
+    /// `Action.DoAction(index)`, waiting at most `wait`.
+    fn do_action(&mut self, _n: &NodeRef, _index: i32, _wait: Duration) -> Result<bool, CallMiss> {
+        Err(CallMiss::Error)
+    }
+    /// `EditableText.SetTextContents(text)`, waiting at most `wait`.
+    fn set_text(&mut self, _n: &NodeRef, _text: &str, _wait: Duration) -> Result<bool, CallMiss> {
+        Err(CallMiss::Error)
+    }
+    /// Sets `Value.CurrentValue`, waiting at most `wait`.
+    fn set_number(&mut self, _n: &NodeRef, _v: f64, _wait: Duration) -> Result<bool, CallMiss> {
+        Err(CallMiss::Error)
+    }
+    /// `Component.GrabFocus`, waiting at most `wait`.
+    fn grab_focus(&mut self, _n: &NodeRef, _wait: Duration) -> Result<bool, CallMiss> {
+        Err(CallMiss::Error)
+    }
+    /// What the apps' change signals named since the last call. A reader
+    /// that doesn't follow them, or may have missed one, says `Unknown`.
+    fn changes(&mut self) -> Changes {
+        Changes::Unknown
+    }
+    /// Stops following change signals (the session ended).
+    fn stop_following(&mut self) {}
+}
+
+/// How a made-up object answers an action (`FixtureAtspi::answer`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixtureAnswer {
+    Yes,
+    No,
+    Miss(CallMiss),
 }
 
 struct FixtureNode {
@@ -138,6 +250,16 @@ pub struct FixtureAtspi {
     /// "Text.GetText", "Value.CurrentValue", "Action.GetActions".
     pub detail_calls: Vec<(&'static str, NodeRef)>,
     detail: bool,
+    /// Every action asked for, in order: the call, the object and its
+    /// argument ("DoAction" and the index, "SetTextContents" and the text,
+    /// "SetCurrentValue" and the number, "GrabFocus").
+    pub acted: Vec<(&'static str, NodeRef, String)>,
+    answers: HashMap<NodeRef, FixtureAnswer>,
+    secure: SecureMemory,
+    /// Following change signals (`follow_signals`).
+    follow: bool,
+    dirty: HashSet<NodeRef>,
+    missed: bool,
 }
 
 fn rect_of(v: &Value) -> Option<Rect> {
@@ -247,6 +369,10 @@ impl FixtureAtspi {
         let is_default = v.get("default").and_then(Value::as_bool).unwrap_or(false)
             || states.iter().any(|s| s == "default");
         let value = v.get("value");
+        let editable_text = v
+            .get("editable_text")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| states.iter().any(|s| s == "editable"));
         let raw = Raw {
             role: str_of("role"),
             name: str_of("name"),
@@ -270,6 +396,7 @@ impl FixtureAtspi {
                         .collect()
                 })
                 .unwrap_or_default(),
+            editable_text,
         };
         let unanswered = v
             .get("unanswered")
@@ -313,6 +440,76 @@ impl FixtureAtspi {
             f.unanswered = true;
         }
     }
+
+    /// Changes node `n` as `f` says; with `signal`, the app says so with a
+    /// change signal.
+    pub fn edit(&mut self, n: &NodeRef, signal: bool, f: impl FnOnce(&mut Raw)) {
+        if let Some(node) = self.nodes.get_mut(n) {
+            f(&mut node.raw);
+        }
+        if signal {
+            self.signal(n);
+        }
+    }
+
+    /// Adds (or replaces) object `at` as `raw`, a child of nothing until a
+    /// parent lists it.
+    pub fn put(&mut self, at: &NodeRef, raw: Raw) {
+        if !self.nodes.contains_key(at) {
+            self.order.push(at.clone());
+        }
+        self.nodes.insert(
+            at.clone(),
+            FixtureNode {
+                raw,
+                unanswered: false,
+            },
+        );
+    }
+
+    /// What node `n` is now, as made up (no detail rules applied).
+    pub fn get(&self, n: &NodeRef) -> Option<&Raw> {
+        self.nodes.get(n).map(|f| &f.raw)
+    }
+
+    /// From now on change signals are followed.
+    pub fn follow_signals(&mut self) {
+        self.follow = true;
+        self.missed = true;
+    }
+
+    /// A change signal for `n`.
+    pub fn signal(&mut self, n: &NodeRef) {
+        self.dirty.insert(n.clone());
+    }
+
+    /// Some signals were lost (a full queue, a dropped connection).
+    pub fn miss_signals(&mut self) {
+        self.missed = true;
+    }
+
+    /// How node `n` answers actions from now on (`Yes` unless told).
+    pub fn answer(&mut self, n: &NodeRef, a: FixtureAnswer) {
+        self.answers.insert(n.clone(), a);
+    }
+
+    fn act(&mut self, call: &'static str, n: &NodeRef, arg: String) -> Result<bool, CallMiss> {
+        let f = self.nodes.get(n).ok_or(CallMiss::Error)?;
+        if f.unanswered {
+            return Err(CallMiss::Timeout);
+        }
+        let answer = self.answers.get(n).copied().unwrap_or(FixtureAnswer::Yes);
+        if answer == FixtureAnswer::Miss(CallMiss::Error) {
+            return Err(CallMiss::Error);
+        }
+        // A call that times out may still have been done.
+        self.acted.push((call, n.clone(), arg));
+        match answer {
+            FixtureAnswer::Yes => Ok(true),
+            FixtureAnswer::No => Ok(false),
+            FixtureAnswer::Miss(m) => Err(m),
+        }
+    }
 }
 
 impl AtspiRead for FixtureAtspi {
@@ -329,8 +526,12 @@ impl AtspiRead for FixtureAtspi {
             raw.current_value = None;
             raw.accessible_id = None;
             raw.actions.clear();
+            raw.editable_text = false;
+            self.secure.check(n, &mut raw);
             return Some(raw);
         }
+        // A field that ever was a password is one still.
+        self.secure.check(n, &mut raw);
         // As the real reader does: the text only when it may be read, the
         // other interfaces only when the object has them.
         // As the real reader: a text field around a password field is
@@ -339,6 +540,7 @@ impl AtspiRead for FixtureAtspi {
         if wraps {
             raw.states.push("secure".into());
             note_wrapped_password();
+            self.secure.check(n, &mut raw);
         }
         if may_read_text(&raw.role, &raw.states) {
             self.detail_calls.push(("Text.GetText", n.clone()));
@@ -373,5 +575,64 @@ impl AtspiRead for FixtureAtspi {
         }
         self.inserted.push((n.clone(), text.to_string()));
         Ok(())
+    }
+
+    fn now(&mut self, n: &NodeRef) -> Result<Raw, CallMiss> {
+        let f = self.nodes.get(n).ok_or(CallMiss::Error)?;
+        if f.unanswered {
+            return Err(CallMiss::Timeout);
+        }
+        let mut raw = f.raw.clone();
+        raw.value = None;
+        raw.description.clear();
+        self.secure.check(n, &mut raw);
+        if may_read_text(&raw.role, &raw.states) && self.wraps_password(n, &raw) {
+            raw.states.push("secure".into());
+            self.secure.check(n, &mut raw);
+        }
+        self.detail_calls.push(("now", n.clone()));
+        Ok(raw)
+    }
+
+    fn do_action(&mut self, n: &NodeRef, index: i32, _wait: Duration) -> Result<bool, CallMiss> {
+        let known = self
+            .nodes
+            .get(n)
+            .is_some_and(|f| usize::try_from(index).is_ok_and(|i| i < f.raw.actions.len()));
+        if !known {
+            return Err(CallMiss::Error);
+        }
+        self.act("DoAction", n, index.to_string())
+    }
+
+    fn set_text(&mut self, n: &NodeRef, text: &str, _wait: Duration) -> Result<bool, CallMiss> {
+        if !self.nodes.get(n).is_some_and(|f| f.raw.editable_text) {
+            return Err(CallMiss::Error);
+        }
+        self.act("SetTextContents", n, text.to_string())
+    }
+
+    fn set_number(&mut self, n: &NodeRef, v: f64, _wait: Duration) -> Result<bool, CallMiss> {
+        if !self.nodes.get(n).is_some_and(|f| f.raw.current_value.is_some()) {
+            return Err(CallMiss::Error);
+        }
+        self.act("SetCurrentValue", n, v.to_string())
+    }
+
+    fn grab_focus(&mut self, n: &NodeRef, _wait: Duration) -> Result<bool, CallMiss> {
+        self.act("GrabFocus", n, String::new())
+    }
+
+    fn changes(&mut self) -> Changes {
+        if !self.follow || std::mem::take(&mut self.missed) {
+            self.dirty.clear();
+            return Changes::Unknown;
+        }
+        Changes::Since(std::mem::take(&mut self.dirty))
+    }
+
+    fn stop_following(&mut self) {
+        self.follow = false;
+        self.dirty.clear();
     }
 }

@@ -117,6 +117,7 @@ mod tests {
             Event::Pid { .. } => "pid",
             Event::Stacking { .. } => "stacking",
             Event::State { .. } => "state",
+            Event::A11y { .. } => "a11y",
             Event::Done => "done",
             Event::Closed => "closed",
         }
@@ -142,6 +143,10 @@ mod tests {
             Event::Pid { pid: 0 },
             Event::Stacking { stacking: 0 },
             Event::State { state: 0 },
+            Event::A11y {
+                bus_name: String::new(),
+                object_path: String::new(),
+            },
             Event::Done,
             Event::Closed,
         ];
@@ -149,7 +154,8 @@ mod tests {
         assert_eq!(
             names,
             [
-                "id", "app_id", "title", "geometry", "pid", "stacking", "state", "done", "closed"
+                "id", "app_id", "title", "geometry", "pid", "stacking", "state", "a11y", "done",
+                "closed"
             ]
         );
     }

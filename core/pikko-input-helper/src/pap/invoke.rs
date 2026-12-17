@@ -6,8 +6,9 @@
 //!   helper waits `timeout_ms` for the answer. `wait_for` is the helper's
 //!   own to check; it is never sent to the app. A request id is used once
 //!   and never sent again, with a fresh deadline or otherwise.
-//! - A node the AT-SPI bridge read: no invoke and no wait; straight to the
-//!   fallback.
+//! - A node the AT-SPI bridge read: the app's own accessibility action,
+//!   through the helper's own gates (`bridge_act`, Task 41); when it has
+//!   none, or turned it down, straight to the fallback.
 //! - The fallback:
 //!   - send, delete and spend never fall back: the student finishes them;
 //!   - after an invoke that wasn't answered, a change answers that it may
@@ -59,6 +60,7 @@ use pikko_agent::computer::{HelperError, Point};
 use serde_json::Value;
 
 use super::bridge::label;
+use super::bridge_act::{self, BridgeBus, BridgeJob};
 use super::desktop::{Desktop, NodeOrigin, SourceRef};
 use super::ids::{FIRST_ID_HIGH, FIRST_ID_LOW, MAX_ID, boot_random};
 use super::sources::{InvokeError, Refusal, SharedSources, Sources, window_sources};
@@ -72,12 +74,12 @@ pub const LATE_HAND_OVER: &str = "It didn't answer in time, so it may or may not
 /// What a send, delete or spend on a node the bridge read says.
 pub const BRIDGE_HAND_OVER: &str =
     "This needs you: this app can't do it for me, and I never send, delete or pay by clicking.";
-const PASSWORD: &str = "This needs you: This is a password box.";
+pub(super) const PASSWORD: &str = "This needs you: This is a password box.";
 const NOT_FOUND: &str = "I can't find that on screen.";
 const MORE_THAN_ONE: &str = "More than one window can do that, so I didn't guess which.";
-const BAD_PARAMS: &str = "The action's details aren't written correctly.";
-const BUSY: &str = "The app is busy, so I didn't do it.";
-const NOT_ALLOWED: &str = "I'm not allowed to do things in that app.";
+pub(super) const BAD_PARAMS: &str = "The action's details aren't written correctly.";
+pub(super) const BUSY: &str = "The app is busy, so I didn't do it.";
+pub(super) const NOT_ALLOWED: &str = "I'm not allowed to do things in that app.";
 const LOCKED: &str = "The screen is locked, so I didn't do it.";
 const TOO_LONG: &str = "That's too much to send to the app at once.";
 const APP_FAILED: &str = "The app couldn't do it.";
@@ -99,6 +101,11 @@ pub trait InvokeEnv: Send + Sync {
     /// Presses `combo` for `src`'s window, through `perform`. False, with
     /// nothing pressed, when that window doesn't have the keyboard.
     async fn shortcut(&self, src: &SourceRef, combo: &str) -> Result<bool, HelperError>;
+    /// The accessibility bus, for actions on bridge nodes (Task 41). None
+    /// (a stand-in without one): a bridge node falls back as before.
+    fn bridge(&self) -> Option<&dyn BridgeBus> {
+        None
+    }
 }
 
 /// Invoke request ids: one counter for the helper's life, from a random
@@ -151,8 +158,14 @@ enum Plan {
         /// its name in the tree that was judged.
         press: Option<Press>,
     },
-    /// A press on a node the bridge read: input only.
-    Bridge { risk: Risk, press: Press },
+    /// A node the bridge read: its app's accessibility action when the
+    /// helper knows its object (`job`), else, or when the app can't, input
+    /// for a press.
+    Bridge {
+        risk: Risk,
+        press: Option<Press>,
+        job: Option<BridgeJob>,
+    },
     /// Nothing to do: the answer.
     Answer(PapInvokeOutcome),
 }
@@ -316,29 +329,14 @@ fn plan_now(desktop: &Desktop, sources: &Sources, inv: &PapInvoke) -> Plan {
     match desktop.node_origin(id) {
         NodeOrigin::Gone => gone(),
         NodeOrigin::Helper => refused(CANT_DO_THAT),
-        NodeOrigin::Bridge => {
-            // The bridge's nodes have no app verbs, and only a press can be
-            // done with input.
-            if verb != "press" || !was.actions.contains(&1) {
-                return refused(CANT_DO_THAT);
-            }
-            if in_settings {
-                return refused(SETTINGS_WORDS);
-            }
-            if seen_path
-                .iter()
-                .any(|n| n.states.contains(States::SEE_ONLY))
-            {
-                return refused(SEE_ONLY_WORDS);
-            }
-            Plan::Bridge {
-                risk: plutos_risk(verb, "", risk_words),
-                press: Press {
-                    id,
-                    name: was.name.clone(),
-                },
-            }
-        }
+        NodeOrigin::Bridge => match bridge_act::plan(desktop, seen, id, was, inv) {
+            Ok(b) => Plan::Bridge {
+                risk: b.risk,
+                press: b.press.then_some(Press { id, name: b.name }),
+                job: b.job,
+            },
+            Err(o) => Plan::Answer(o),
+        },
         NodeOrigin::Native(src, own) => {
             let Some(s) = sources.by_ref(&src) else {
                 return gone();
@@ -518,11 +516,24 @@ pub async fn invoke(
     };
     let (src, node, action, params, risk, shortcut, press) = match planned {
         Plan::Answer(o) => return Ok(o),
-        Plan::Bridge { risk, press } => {
+        Plan::Bridge { risk, press, job } => {
+            let risk = risk.max(inv.risk);
+            let mut tried = false;
+            if let (Some(job), Some(bus)) = (job, env.bridge()) {
+                if let Some(done) = bridge_act::run(bus, job, risk).await? {
+                    return Ok(done);
+                }
+                tried = true;
+            }
+            // Nothing happened: only a press has input to stand in.
+            let Some(press) = press else {
+                let why = if tried { APP_FAILED } else { CANT_DO_THAT };
+                return Ok(PapInvokeOutcome::Refused(why.into()));
+            };
             let to = InputPlan {
                 input_by,
                 seq,
-                risk: risk.max(inv.risk),
+                risk,
                 late: false,
                 press: Some(press),
                 shortcut: None,

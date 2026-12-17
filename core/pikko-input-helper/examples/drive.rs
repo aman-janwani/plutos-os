@@ -12,7 +12,8 @@
 //! node keyed KEY, under the node keyed KEY2 if one is named, or the window's
 //! verb VERB) is there, for at most 5 s, then the action is invoked on that
 //! node (on the window without a key) and its answer printed as one JSON line
-//! (`{"kind":"pap_invoked","value":...}`).
+//! (`{"kind":"pap_invoked","value":...}`). `"name": NAME` in place of `key`
+//! names the node by its name, for apps that give no keys (Task 41).
 //!
 //! `{"PapClick": {"app_id": ID, "key": KEY, "in": KEY2}}` finds the node the
 //! same way and clicks it by position, as the text loop does (a `Perform` of
@@ -381,6 +382,8 @@ struct Named {
     params: serde_json::Value,
     timeout_ms: u32,
     key: Option<String>,
+    /// The name of the node, when it has no key.
+    name: Option<String>,
     /// The key of a node around the one keyed `key`.
     within: Option<String>,
 }
@@ -412,6 +415,7 @@ fn named_action(text: &str) -> Option<Result<Named, String>> {
                     .ok_or("timeout_ms is a number of ms")?,
             },
             key: str_of("key"),
+            name: str_of("name"),
             within: str_of("in"),
         })
     })())
@@ -490,6 +494,9 @@ impl Named {
     fn node_in(&self, m: &pap_tree::Mirror) -> Option<u64> {
         let window_key = format!("window.{}", self.app_id);
         let window = m.iter().find(|n| n.key.as_deref() == Some(&window_key))?;
+        if let (None, Some(name)) = (&self.key, &self.name) {
+            return named_under(m, window, name).map(|n| n.id);
+        }
         match &self.key {
             Some(k) => {
                 // Under that window only.
@@ -507,6 +514,32 @@ impl Named {
                 .then_some(window.id),
         }
     }
+}
+
+/// A node named `name` under `top`: one with actions if there is one (a
+/// button, not the label inside it).
+fn named_under<'a>(
+    m: &'a pap_tree::Mirror,
+    top: &pap_tree::Node,
+    name: &str,
+) -> Option<&'a pap_tree::Node> {
+    let mut stack = top.children.clone();
+    let mut seen = std::collections::HashSet::new();
+    let mut found: Vec<&pap_tree::Node> = Vec::new();
+    while let Some(id) = stack.pop() {
+        let Some(n) = m.node(id).filter(|_| seen.insert(id)) else {
+            continue;
+        };
+        if n.name == name {
+            found.push(n);
+        }
+        stack.extend(n.children.iter().copied());
+    }
+    found
+        .iter()
+        .find(|n| !n.actions.is_empty())
+        .or(found.first())
+        .copied()
 }
 
 /// The node keyed `key` under `top`.

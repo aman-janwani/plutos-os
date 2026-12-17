@@ -6,12 +6,28 @@
 //! window it is drawn in plus its relative extents, and only when the AT-SPI
 //! window and the compositor window agree in size (R15). Otherwise the node
 //! has no frame, which `walk.rs` takes to mean the window is hidden whole.
+//!
+//! Following (Task 41). A detailed read (the PAP bridge) keeps what it got,
+//! and the next detailed read asks the bus only for the objects a change
+//! signal named since (`AtspiRead::changes`) and for objects it hasn't seen.
+//! It walks afresh, asking for everything again, when the reader may have
+//! missed a signal (or doesn't follow them), when a window changed size
+//! (its objects' extents move without a signal from some toolkits), when
+//! the accessibility switch was off between reads (`note_gap`), and at
+//! least every `fresh_every`, so an app that changes without saying so is
+//! caught within that time. A plain read (the screenshot loop) never uses
+//! or changes what is kept.
+//!
+//! The compositor may say which accessibility object a window is
+//! (`set_window_refs`, from GTK's `gtk_surface1.set_a11y_properties`):
+//! that window is then matched to its own tree, never by its title.
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use pikko_agent::computer::Point;
 
-use super::{AtspiApp, AtspiRead, NodeRef, Raw};
+use super::{AtspiApp, AtspiRead, Changes, NodeRef, Raw};
 use crate::logic::{NameParts, element_name};
 use crate::pikko::atspi_roles::{is_secure_role, translate_role_with_states};
 use crate::pikko::frames::{screen_frame, window_origin_ok};
@@ -20,6 +36,13 @@ use crate::walk::{DefaultButton, NodeInfo, Tree};
 
 /// Most nodes looked at when searching a window for its default button.
 const DEFAULT_SEARCH_CAP: usize = 5000;
+
+/// A detailed read walks afresh at least this often (the default of
+/// `AtspiTree::set_fresh_every`).
+pub const FRESH_EVERY: Duration = Duration::from_secs(15);
+/// At most this many objects are kept between reads; past it the next
+/// read walks afresh.
+const KEPT_MAX: usize = 50_000;
 
 pub struct AtspiTree<R: AtspiRead> {
     reader: R,
@@ -36,6 +59,22 @@ pub struct AtspiTree<R: AtspiRead> {
     /// This read asks for detail (the PAP bridge), and so follows children
     /// on their parent's own bus only (`followed`).
     detail: bool,
+    /// What the last detailed reads got, kept while change signals say
+    /// nothing changed (see the module docs).
+    kept: HashMap<NodeRef, Raw>,
+    /// When a detailed read last walked afresh.
+    walked: Option<Instant>,
+    /// The window sizes the last detailed read saw.
+    sizes: HashMap<u32, (u64, u64)>,
+    fresh_every: Duration,
+    /// The next detailed read walks afresh.
+    gap: bool,
+    /// The last detailed read asked the bus for nothing it had kept.
+    followed_last: bool,
+    /// Objects the current (or last) detailed read asked the bus about.
+    asked: usize,
+    /// The accessibility object each window is, as the compositor says.
+    refs: HashMap<u32, NodeRef>,
 }
 
 impl<R: AtspiRead> AtspiTree<R> {
@@ -48,7 +87,56 @@ impl<R: AtspiRead> AtspiTree<R> {
             raws: HashMap::new(),
             origin: HashMap::new(),
             detail: false,
+            kept: HashMap::new(),
+            walked: None,
+            sizes: HashMap::new(),
+            fresh_every: FRESH_EVERY,
+            gap: true,
+            followed_last: false,
+            asked: 0,
+            refs: HashMap::new(),
         }
+    }
+
+    /// The accessibility object each compositor window is (window id to
+    /// its app's bus name and the window's object path), as the
+    /// compositor last said. Windows it doesn't name are matched as before.
+    pub fn set_window_refs(&mut self, refs: HashMap<u32, NodeRef>) {
+        self.refs = refs;
+    }
+
+    /// The accessibility object window `id` is, if the compositor said.
+    pub fn window_ref(&self, id: u32) -> Option<&NodeRef> {
+        self.refs.get(&id)
+    }
+
+    /// How long kept objects may be used before a detailed read walks
+    /// afresh.
+    pub fn set_fresh_every(&mut self, every: Duration) {
+        self.fresh_every = every;
+    }
+
+    /// Change signals may have been missed (the accessibility switch was
+    /// off, or a session ended): the next detailed read walks afresh.
+    pub fn note_gap(&mut self) {
+        self.gap = true;
+    }
+
+    /// The last detailed read used what was kept (it didn't walk afresh).
+    pub fn followed_last(&self) -> bool {
+        self.followed_last
+    }
+
+    /// How many objects the last detailed read asked the bus about.
+    pub fn asked_last(&self) -> usize {
+        self.asked
+    }
+
+    /// Stops following change signals and forgets what was kept.
+    pub fn stop_following(&mut self) {
+        self.reader.stop_following();
+        self.kept.clear();
+        self.gap = true;
     }
 
     /// Starts a read: forgets what the last one saw and lets every app be
@@ -68,6 +156,48 @@ impl<R: AtspiRead> AtspiTree<R> {
     pub fn set_detail(&mut self, on: bool) {
         self.detail = on;
         self.reader.set_detail(on);
+        if on {
+            self.follow();
+        }
+    }
+
+    /// The start of a detailed read: what was kept and is still good goes
+    /// into this read's answers, so the walk asks the bus for nothing else.
+    fn follow(&mut self) {
+        let sizes: HashMap<u32, (u64, u64)> = self
+            .windows
+            .iter()
+            .map(|w| (w.id, (w.rect.width.to_bits(), w.rect.height.to_bits())))
+            .collect();
+        let resized = sizes
+            .iter()
+            .any(|(id, s)| self.sizes.get(id).is_some_and(|old| old != s));
+        self.sizes = sizes;
+        self.asked = 0;
+        let old = self
+            .walked
+            .is_none_or(|t| t.elapsed() >= self.fresh_every);
+        let fresh = match self.reader.changes() {
+            Changes::Unknown => true,
+            Changes::Since(dirty) => {
+                for n in &dirty {
+                    self.kept.remove(n);
+                }
+                false
+            }
+        };
+        if fresh || resized || old || std::mem::take(&mut self.gap) || self.kept.len() > KEPT_MAX {
+            self.kept.clear();
+            self.walked = Some(Instant::now());
+            self.followed_last = false;
+        } else {
+            self.followed_last = true;
+        }
+        self.raws = self
+            .kept
+            .iter()
+            .map(|(k, v)| (k.clone(), Some(v.clone())))
+            .collect();
     }
 
     /// The children of `parent` this read follows. An app names its own
@@ -154,6 +284,13 @@ impl<R: AtspiRead> AtspiTree<R> {
         if r.is_none() {
             self.dead.insert(n.bus.clone());
         }
+        if self.detail {
+            self.asked += 1;
+            match &r {
+                Some(raw) => self.kept.insert(n.clone(), raw.clone()),
+                None => self.kept.remove(n),
+            };
+        }
         self.raws.insert(n.clone(), r.clone());
         r
     }
@@ -163,11 +300,27 @@ impl<R: AtspiRead> AtspiTree<R> {
     fn window_origin(&self, n: &NodeRef, raw: &Raw, is_sheet: bool) -> Option<Point> {
         let inherited = self.origin.get(n).copied().flatten();
         let rel = raw.rel_extents?;
+        // The window the compositor says this object is (a window of the
+        // same process): that one or none.
         let pid = self.pids.get(&n.bus).copied();
+        let claimed = self.refs.iter().find_map(|(id, r)| {
+            (r == n)
+                .then(|| self.windows.iter().find(|w| w.id == *id))
+                .flatten()
+                .filter(|w| pid.is_none_or(|p| w.pid == p))
+        });
+        if let Some(w) = claimed {
+            return window_origin_ok(w.rect, (rel.width, rel.height)).then_some(Point {
+                x: w.rect.x,
+                y: w.rect.y,
+            });
+        }
+        // A window the compositor says is another object isn't this one.
         let ours: Vec<&CompWindow> = self
             .windows
             .iter()
             .filter(|w| pid.is_none_or(|p| w.pid == p))
+            .filter(|w| !self.refs.contains_key(&w.id))
             .collect();
         let titled: Vec<&CompWindow> = ours
             .iter()

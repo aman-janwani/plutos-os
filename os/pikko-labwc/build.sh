@@ -95,6 +95,8 @@ sed 's/ interface="zwlr_foreign_toplevel_handle_v1"//' "$PKG/protocols/$SHELL_XM
 # plutos_agent_v1 has one source too (patches/0012 builds it; the Rust
 # bindings read the same file), copied as it is.
 cp "$PKG/protocols/plutos-agent-v1.xml" protocols/
+# gtk_shell1 is GTK's own protocol (patches/0013), kept here as GTK has it.
+cp "$PKG/protocols/gtk-shell.xml" protocols/
 
 # Rename the binary package (R22): pikko-labwc stands in for labwc.
 sed -i -e '/^Package: labwc$/{

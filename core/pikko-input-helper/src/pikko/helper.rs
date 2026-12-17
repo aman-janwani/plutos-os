@@ -26,6 +26,7 @@ use super::toplevels::LiveSource;
 use super::windows::{CompWindow, proc_scope_app_id};
 use super::wl::WlHandle;
 use super::xkb::XkbLookup;
+use crate::pap::bridge_act::{self, BridgeBus, BridgeJob, BridgeRate, BusDone, Gate};
 use crate::pap::consumer::Consumer;
 use crate::pap::desktop::{Desktop, SourceRef, View};
 use crate::pap::invoke::{self, InvokeEnv, RequestIds};
@@ -117,6 +118,19 @@ pub struct PikkoHelper {
     pub(super) latest: tokio::sync::Mutex<Option<RgbaFrame>>,
     /// The live window list `capture` and `elements` follow.
     pub(super) windows: Arc<dyn WindowSource>,
+    /// The apps' accessibility actions in the last second (Task 41).
+    bridge_rate: BridgeRate,
+    /// The accessibility switch, held on from a session's first PAP read
+    /// to its end, so the apps' change signals are followed between reads
+    /// (Task 41). Each read still turns it on for itself (R16).
+    held_switch: Arc<std::sync::Mutex<Option<HeldSwitch>>>,
+}
+
+/// The accessibility switch while a session holds it on.
+struct HeldSwitch {
+    status: ZbusA11yStatus,
+    /// It was off: put it back off at the end.
+    restore: bool,
 }
 
 impl PikkoHelper {
@@ -144,6 +158,8 @@ impl PikkoHelper {
             request_ids: RequestIds::new(),
             native: SharedSources::default(),
             rings: tokio::sync::Mutex::default(),
+            bridge_rate: BridgeRate::default(),
+            held_switch: Arc::new(std::sync::Mutex::new(None)),
             #[cfg(feature = "test-hooks")]
             delay_before_copy: std::env::var("PIKKO_HELPER_DELAY_BEFORE_COPY_MS")
                 .ok()
@@ -187,6 +203,9 @@ impl PikkoHelper {
                     .ok()
                     .map(|r| AtspiTree::new(r, Vec::new()));
             }
+            if let Some(tree) = slot.as_mut() {
+                tree.set_window_refs(windows.a11y_refs());
+            }
             Ok(elements::collect(
                 slot.as_mut(),
                 &list,
@@ -224,13 +243,21 @@ impl PikkoHelper {
                 .windows()
                 .map_err(|_| HelperError::Failed("I can't list the windows right now.".into()))?;
             let status = ZbusA11yStatus::connect();
-            let _switch = status.as_ref().ok().map(|s| A11ySwitch::on(s));
+            let switch = status.as_ref().ok().map(|s| A11ySwitch::on(s));
             let mut slot = atspi.lock().unwrap_or_else(|e| e.into_inner());
             if slot.is_none() {
                 // A bus that can't be reached reads nothing: every window is hidden whole.
                 *slot = ZbusAtspi::connect()
                     .ok()
                     .map(|r| AtspiTree::new(r, Vec::new()));
+            }
+            if let Some(tree) = slot.as_mut() {
+                tree.set_window_refs(windows.a11y_refs());
+                // Apps that go quiet while the switch is off said nothing
+                // of what changed meanwhile (Task 41).
+                if switch.as_ref().is_some_and(A11ySwitch::changed) {
+                    tree.note_gap();
+                }
             }
             let mut desktop = desktop.lock().unwrap_or_else(|e| e.into_inner());
             let view = View {
@@ -242,7 +269,21 @@ impl PikkoHelper {
                 protected: &protected,
                 native: Some(&native),
             };
-            Ok(f(&mut desktop, slot.as_mut(), &view))
+            let out = f(&mut desktop, slot.as_mut(), &view);
+            // The live tests read how a read went (Task 41).
+            #[cfg(feature = "test-hooks")]
+            if let Some(tree) = slot.as_ref() {
+                eprintln!(
+                    "pap follow: {} object(s) asked of the bus, {}",
+                    tree.asked_last(),
+                    if tree.followed_last() {
+                        "following change signals"
+                    } else {
+                        "walked afresh"
+                    }
+                );
+            }
+            Ok(out)
         })
         .await
         .map_err(|_| HelperError::Failed("I couldn't read the screen.".into()))?
@@ -356,6 +397,7 @@ impl PikkoHelper {
         // Nothing is read while a system prompt is open.
         if !state.system_prompt {
             self.follow_rings().await;
+            self.hold_switch().await;
         }
         let screens = self.screens_now().await?;
         let native = self.native.clone();
@@ -364,6 +406,51 @@ impl PikkoHelper {
             f(desktop, tree, view)
         })
         .await?
+    }
+
+    /// Holds the accessibility switch on for the rest of the session, if
+    /// nothing holds it yet (see `held_switch`).
+    async fn hold_switch(&self) {
+        let (held, atspi) = (self.held_switch.clone(), self.atspi.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            let mut held = held.lock().unwrap_or_else(|e| e.into_inner());
+            if held.is_some() {
+                return;
+            }
+            let Ok(status) = ZbusA11yStatus::connect() else {
+                return;
+            };
+            use super::a11y_switch::A11yStatus;
+            let restore = !status.get().unwrap_or(false) && status.set(true);
+            if restore {
+                let mut slot = atspi.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(tree) = slot.as_mut() {
+                    tree.note_gap();
+                }
+            }
+            *held = Some(HeldSwitch { status, restore });
+        })
+        .await;
+    }
+
+    /// Lets the switch go and stops following the apps' change signals
+    /// (the session ended).
+    async fn release_switch(&self) {
+        let (held, atspi) = (self.held_switch.clone(), self.atspi.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            let gone = held.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(h) = gone
+                && h.restore
+            {
+                use super::a11y_switch::A11yStatus;
+                h.status.set(false);
+            }
+            let mut slot = atspi.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(tree) = slot.as_mut() {
+                tree.stop_following();
+            }
+        })
+        .await;
     }
 
     /// Whether the trusted display accepts a connection. Nothing is sent.
@@ -487,6 +574,7 @@ impl InputHelper for PikkoHelper {
         if let Some(c) = live {
             c.stop().await;
         }
+        self.release_switch().await;
         Ok(())
     }
     async fn pap_config(&self, c: PapConfig) -> Result<(), HelperError> {
@@ -588,6 +676,50 @@ impl InvokeEnv for LiveEnv<'_> {
         }
         perform::perform_shortcut(&*self.0.guard, &Live(self.0), combo).await?;
         Ok(true)
+    }
+    fn bridge(&self) -> Option<&dyn BridgeBus> {
+        Some(self)
+    }
+}
+
+#[async_trait]
+impl BridgeBus for LiveEnv<'_> {
+    async fn locked(&self) -> Result<Option<String>, HelperError> {
+        // The shell is asked again, just before the action.
+        match elements::check(&*self.0.guard).await {
+            Ok(state) if state.system_prompt => Ok(Some(SYSTEM_PROMPT_OPEN.into())),
+            Ok(_) => Ok(None),
+            Err(HelperError::Failed(w)) => Ok(Some(w)),
+            Err(e) => Err(e),
+        }
+    }
+    async fn gate(&self, window: u32) -> Result<Gate, HelperError> {
+        let list = windows_now(self.0.windows.clone()).await?;
+        let sources = self.0.native.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(bridge_act::window_gate(&list, &sources, window))
+    }
+    fn rate(&self) -> &BridgeRate {
+        &self.0.bridge_rate
+    }
+    async fn run(&self, job: BridgeJob) -> Result<BusDone, HelperError> {
+        let atspi = self.0.atspi.clone();
+        tokio::task::spawn_blocking(move || {
+            let status = ZbusA11yStatus::connect();
+            let _switch = status.as_ref().ok().map(|s| A11ySwitch::on(s));
+            let mut slot = atspi.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.is_none() {
+                *slot = ZbusAtspi::connect()
+                    .ok()
+                    .map(|r| AtspiTree::new(r, Vec::new()));
+            }
+            // No bus: nothing was asked, and a press falls back as before.
+            Ok(match slot.as_mut() {
+                Some(tree) => bridge_act::act(tree.reader_mut(), &job),
+                None => BusDone::NoAction,
+            })
+        })
+        .await
+        .map_err(|_| HelperError::Failed("I couldn't do that.".into()))?
     }
 }
 
