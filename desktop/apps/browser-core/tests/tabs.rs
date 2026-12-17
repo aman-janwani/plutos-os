@@ -1,6 +1,6 @@
 //! The tab list: order, the front tab, closing and reopening.
 
-use pikko_browser_core::tabs::{CLOSED_KEPT, TabId, Tabs};
+use pikko_browser_core::tabs::{CLOSED_KEPT, TabId, Tabs, WindowId};
 
 fn urls(t: &Tabs) -> Vec<String> {
     t.list().iter().map(|s| t.page(s.id).unwrap().url.clone()).collect()
@@ -61,7 +61,7 @@ fn closed_tab_reopens_with_its_history() {
     t.set_back_list(b, vec![1, 2, 3, 4]);
 
     let closed = t.close(b).unwrap();
-    assert_eq!(closed.url, "https://b.example/third");
+    assert_eq!(closed.page.url, "https://b.example/third");
     assert_eq!(closed.index, 1);
     assert_eq!(t.list().len(), 2);
 
@@ -98,17 +98,42 @@ fn saved_and_restored() {
     t.set_page(a, "https://a.example/x", "X");
     t.set_back_list(a, vec![9, 9]);
     t.switch(b);
+    t.page_mut(b).unwrap().pinned = true;
+    t.page_mut(b).unwrap().group = Some(4);
     let saved = t.saved();
+    assert_eq!(saved.id, 1, "the first window");
     assert_eq!(saved.front, 1);
+    assert!(saved.tabs[1].pinned);
+    assert_eq!(saved.tabs[1].group, Some(4));
     assert_eq!(saved.tabs[0].url, "https://a.example/x");
     assert_eq!(saved.tabs[0].title, "X");
     assert_eq!(saved.tabs[0].state, vec![9, 9]);
 
     let r = Tabs::restore(&saved);
+    assert_eq!(r.window(), WindowId(1));
     assert_eq!(r.list().len(), 2);
+    assert!(r.page(r.list()[1].id).unwrap().pinned);
     assert_eq!(r.list()[1].id, r.front());
     assert_eq!(r.page(r.list()[0].id).unwrap().state, vec![9, 9]);
     // Restored background tabs wait to be shown before they load.
     assert!(r.list()[1].awake);
     assert!(!r.list()[0].awake);
+
+    // Another window's tabs say whose they are, and their ids never meet the
+    // first window's.
+    let mut other = Tabs::for_window(WindowId(2));
+    let o = other.open("https://o.example/", None);
+    assert_eq!(other.saved().id, 2);
+    assert!(t.list().iter().all(|s| s.id != o));
+}
+
+#[test]
+fn a_reopened_tab_keeps_its_flags() {
+    let mut t = Tabs::new();
+    let a = t.open("https://a.example/", None);
+    let b = t.open("https://b.example/", Some(a));
+    t.page_mut(b).unwrap().muted = true;
+    t.close(b).unwrap();
+    let again = t.reopen().unwrap();
+    assert!(t.page(again).unwrap().muted);
 }

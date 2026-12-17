@@ -61,12 +61,20 @@ pub struct TabView {
     pub security: Security,
     pub can_back: bool,
     pub can_forward: bool,
+    /// Room for the tab menu and tab groups (Task 45n): pinned to the start
+    /// of the strip, its sound off, the group it is in.
+    pub pinned: bool,
+    pub muted: bool,
+    pub group: Option<u32>,
 }
 
-/// The `browser_state` event: the tabs in strip order and the front one.
+/// The `browser_state` event: one window's tabs in strip order and the
+/// front one. Each window's chrome is sent its own.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../ui/src/gen/apps/")]
 pub struct BrowserState {
+    /// The window these tabs are in.
+    pub window: u32,
     pub tabs: Vec<TabView>,
     pub front: u32,
     /// No web page may load here (the sandbox is off).

@@ -24,7 +24,7 @@ use pikko_browser_core::bookmarks::Bookmarks;
 use pikko_browser_core::history::History;
 use pikko_browser_core::omnibox::{self, Input, Omnibox};
 use pikko_browser_core::search::{self, ENGINES, read_choice, search_url, write_choice};
-use pikko_browser_core::session::SessionFile;
+use pikko_browser_core::session::{SavedSession, SessionFile};
 use pikko_browser_core::tabs::{TabId, TabState, Tabs};
 use webkit6::prelude::*;
 use webkit6::{LoadEvent, WebView};
@@ -97,7 +97,9 @@ impl PageTabs {
 
     /// Brings back the last session's tabs, or opens one new tab.
     pub fn start(self: &Rc<Self>) {
-        let Some(saved) = SessionFile::load(&self.session_path) else {
+        // One window for now; a session's other windows open with Task 45n's
+        // second window.
+        let Some(saved) = SessionFile::load(&self.session_path).and_then(|s| s.windows.into_iter().next()) else {
             self.open_tab("", None, true);
             return;
         };
@@ -280,6 +282,9 @@ impl PageTabs {
                     let view = pages.get(&s.id);
                     TabView {
                         id: s.id.0,
+                        pinned: page.pinned,
+                        muted: page.muted,
+                        group: page.group,
                         security: security(&page.url, view),
                         title: page.title,
                         url: page.url,
@@ -289,6 +294,7 @@ impl PageTabs {
                     }
                 })
                 .collect(),
+            window: tabs.window().0,
             front: tabs.front().0,
             refused: false,
         }
@@ -336,7 +342,7 @@ impl PageTabs {
         for id in ids {
             self.capture(id);
         }
-        let saved = self.tabs.borrow().saved();
+        let saved = SavedSession { windows: vec![self.tabs.borrow().saved()] };
         if let Err(e) = SessionFile::save(&self.session_path, &saved) {
             eprintln!("pikko-browser: the session file could not be written: {e}");
         }

@@ -15,11 +15,15 @@ const tab = (id: number, title: string, url: string) => ({
   security: "secure",
   can_back: false,
   can_forward: false,
+  pinned: false,
+  muted: false,
+  group: null,
 });
 
 const THREE = {
   event: "browser_state",
   data: {
+    window: 1,
     tabs: [
       tab(1, "Plutos docs", "https://plutos.example/docs"),
       tab(2, "Weather", "https://weather.example/"),

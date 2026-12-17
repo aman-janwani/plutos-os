@@ -26,6 +26,6 @@ pub use bookmarks::{Bookmark, BookmarkId, Bookmarks};
 pub use history::{History, Visit};
 pub use omnibox::{Input, Omnibox, Suggestion, classify};
 pub use search::{DEFAULT_ENGINE, ENGINES, SearchEngine, search_url};
-pub use session::{SavedSession, SavedTab, SessionFile};
-pub use tabs::{ClosedTab, TabId, TabPage, TabState, Tabs};
+pub use session::{SavedSession, SavedTab, SavedWindow, SessionFile};
+pub use tabs::{ClosedTab, TabId, TabPage, TabState, Tabs, WindowId};
 pub use update::{UpdateWatch, may_restart};

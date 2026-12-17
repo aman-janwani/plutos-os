@@ -1,8 +1,13 @@
-//! The session file, `<profile>/session.json`: the window's tabs, which one
-//! is in front, and each tab's back list, so a crash or a restart after an
-//! update brings them back. It is written on every tab change, to a
+//! The session file, `<profile>/session.json`: every window's tabs, which
+//! one is in front, and each tab's back list, so a crash or a restart after
+//! an update brings them back. It is written on every tab change, to a
 //! temporary file that is then renamed over the old one, so a crash at any
 //! moment leaves either the old session or the new one, never half of one.
+//!
+//! The file carries a version and holds windows, each with its own tabs;
+//! a tab has room for its flags (pinned, muted, its group). Fields a later
+//! version adds are read as their defaults by this one, and fields this one
+//! doesn't know are ignored, so the format grows without a break.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -12,39 +17,67 @@ use serde::{Deserialize, Serialize};
 
 use crate::text::is_web;
 
-/// The most tabs a session file may bring back.
+/// The most tabs a session file may bring back, over all its windows.
 pub const MAX_SAVED_TABS: usize = 500;
-const VERSION: u32 = 1;
+/// The most windows a session file may bring back.
+pub const MAX_SAVED_WINDOWS: usize = 50;
+/// The session file's format.
+pub const SESSION_VERSION: u32 = 1;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SavedTab {
     /// The address, or empty for a new tab that showed nothing.
     pub url: String,
     pub title: String,
     /// `WebView::session_state`, serialized.
     pub state: Vec<u8>,
+    pub pinned: bool,
+    pub muted: bool,
+    /// The tab group it is in (tab groups arrive later).
+    pub group: Option<u32>,
 }
 
+/// One window's tabs, in strip order.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SavedSession {
+pub struct SavedWindow {
+    pub id: u32,
     pub tabs: Vec<SavedTab>,
     /// The front tab's index in `tabs`.
     pub front: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedSession {
+    pub windows: Vec<SavedWindow>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Wire {
     version: u32,
-    tabs: Vec<WireTab>,
+    windows: Vec<WireWindow>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireWindow {
+    id: u32,
     front: usize,
+    tabs: Vec<WireTab>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct WireTab {
     url: String,
+    #[serde(default)]
     title: String,
     /// Base64.
+    #[serde(default)]
     state: String,
+    #[serde(default)]
+    pinned: bool,
+    #[serde(default)]
+    muted: bool,
+    #[serde(default)]
+    group: Option<u32>,
 }
 
 pub struct SessionFile;
@@ -61,35 +94,69 @@ impl SessionFile {
     /// flushed to disk, then renamed over the old one.
     pub fn save(path: &Path, session: &SavedSession) -> io::Result<()> {
         let wire = Wire {
-            version: VERSION,
-            tabs: session
-                .tabs
+            version: SESSION_VERSION,
+            windows: session
+                .windows
                 .iter()
-                .map(|t| WireTab { url: t.url.clone(), title: t.title.clone(), state: base64_encode(&t.state) })
+                .map(|w| WireWindow {
+                    id: w.id,
+                    front: w.front,
+                    tabs: w
+                        .tabs
+                        .iter()
+                        .map(|t| WireTab {
+                            url: t.url.clone(),
+                            title: t.title.clone(),
+                            state: base64_encode(&t.state),
+                            pinned: t.pinned,
+                            muted: t.muted,
+                            group: t.group,
+                        })
+                        .collect(),
+                })
                 .collect(),
-            front: session.front,
         };
         let bytes = serde_json::to_vec(&wire).map_err(io::Error::other)?;
         write_atomically(path, &bytes)
     }
 
-    /// The last whole session, or `None` when there is none or it is
-    /// damaged. Only web addresses (and empty new tabs) are brought back.
+    /// The last whole session, or `None` when there is none, it is damaged,
+    /// or it is from a newer format. Only web addresses (and empty new tabs)
+    /// are brought back, and a window without tabs is left out.
     pub fn load(path: &Path) -> Option<SavedSession> {
         let bytes = fs::read(path).ok()?;
         let wire: Wire = serde_json::from_slice(&bytes).ok()?;
-        if wire.version != VERSION || wire.tabs.is_empty() || wire.tabs.len() > MAX_SAVED_TABS {
+        if wire.version != SESSION_VERSION || wire.windows.len() > MAX_SAVED_WINDOWS {
             return None;
         }
-        let mut tabs = Vec::with_capacity(wire.tabs.len());
-        for t in wire.tabs {
-            if !(t.url.is_empty() || is_web(&t.url)) {
+        let mut count = 0;
+        let mut windows = Vec::new();
+        for w in wire.windows {
+            if w.tabs.is_empty() {
+                continue;
+            }
+            count += w.tabs.len();
+            if count > MAX_SAVED_TABS {
                 return None;
             }
-            tabs.push(SavedTab { url: t.url, title: t.title, state: base64_decode(&t.state)? });
+            let mut tabs = Vec::with_capacity(w.tabs.len());
+            for t in w.tabs {
+                if !(t.url.is_empty() || is_web(&t.url)) {
+                    return None;
+                }
+                tabs.push(SavedTab {
+                    url: t.url,
+                    title: t.title,
+                    state: base64_decode(&t.state)?,
+                    pinned: t.pinned,
+                    muted: t.muted,
+                    group: t.group,
+                });
+            }
+            let front = w.front.min(tabs.len() - 1);
+            windows.push(SavedWindow { id: w.id, tabs, front });
         }
-        let front = wire.front.min(tabs.len() - 1);
-        Some(SavedSession { tabs, front })
+        (!windows.is_empty()).then_some(SavedSession { windows })
     }
 }
 

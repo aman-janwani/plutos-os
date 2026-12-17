@@ -5,18 +5,37 @@
 //! serialized) so a closed tab, a crash or a restart brings it back whole.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::session::{SavedSession, SavedTab};
+use crate::session::{SavedTab, SavedWindow};
 
 /// How many closed tabs [`Tabs::reopen`] can bring back.
 pub const CLOSED_KEPT: usize = 10;
 
-/// A tab, for as long as it is open. A reopened tab gets a new id. Ids start
-/// at 1, so `TabId(0)` never names a tab.
+/// A tab, for as long as it is open. A reopened tab gets a new id. Ids are
+/// unique in the process, across windows (a tab can move to another window
+/// and keep its id), and start at 1, so `TabId(0)` never names a tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TabId(pub u32);
+
+/// A browser window. Each window has its own [`Tabs`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct WindowId(pub u32);
+
+impl Default for WindowId {
+    /// The first window.
+    fn default() -> WindowId {
+        WindowId(1)
+    }
+}
+
+static LAST_TAB_ID: AtomicU32 = AtomicU32::new(0);
+
+fn next_tab_id() -> TabId {
+    TabId(LAST_TAB_ID.fetch_add(1, Ordering::Relaxed) + 1)
+}
 
 /// What the rest of the browser needs to know about a tab: which is in
 /// front, and what keeps it awake (tab sleep, Task 45f) or stops a restart
@@ -37,7 +56,7 @@ pub struct TabState {
     pub asks_before_close: bool,
 }
 
-/// What a tab shows and how it got there.
+/// What a tab shows, how it got there, and how the person marked it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TabPage {
     /// The address, or empty for a new tab that shows nothing yet.
@@ -45,6 +64,12 @@ pub struct TabPage {
     pub title: String,
     /// The back and forward list: `WebView::session_state`, serialized.
     pub state: Vec<u8>,
+    /// Pinned to the start of the strip (the tab menu arrives later).
+    pub pinned: bool,
+    /// Its sound is off.
+    pub muted: bool,
+    /// The tab group it is in (tab groups arrive later).
+    pub group: Option<u32>,
 }
 
 /// A tab that was closed, as [`Tabs::reopen`] brings it back.
@@ -52,36 +77,49 @@ pub struct TabPage {
 pub struct ClosedTab {
     /// Where it was in the strip.
     pub index: usize,
-    pub url: String,
-    pub title: String,
-    pub state: Vec<u8>,
+    /// What it showed, with its back list and flags.
+    pub page: TabPage,
 }
 
 /// The tabs of one window, in strip order.
 #[derive(Debug, Default)]
 pub struct Tabs {
+    window: WindowId,
     list: Vec<TabState>,
     pages: HashMap<TabId, TabPage>,
     /// Newest first, at most [`CLOSED_KEPT`].
     closed: VecDeque<ClosedTab>,
-    last_id: u32,
     now_ms: u64,
 }
 
 impl Tabs {
+    /// The first window's tabs.
     pub fn new() -> Tabs {
         Tabs::default()
     }
 
-    /// The tabs of a saved session, the saved front tab in front. Only the
-    /// front tab is awake: the others load when they are first shown.
-    pub fn restore(saved: &SavedSession) -> Tabs {
-        let mut tabs = Tabs::new();
+    /// A given window's tabs.
+    pub fn for_window(window: WindowId) -> Tabs {
+        Tabs { window, ..Tabs::default() }
+    }
+
+    /// The window these tabs are in.
+    pub fn window(&self) -> WindowId {
+        self.window
+    }
+
+    /// A saved window's tabs, the saved front tab in front. Only the front
+    /// tab is awake: the others load when they are first shown.
+    pub fn restore(saved: &SavedWindow) -> Tabs {
+        let mut tabs = Tabs::for_window(WindowId(saved.id.max(1)));
         for t in &saved.tabs {
             let id = tabs.open(&t.url, None);
             let page = tabs.pages.get_mut(&id).expect("just opened");
             page.title = t.title.clone();
             page.state = t.state.clone();
+            page.pinned = t.pinned;
+            page.muted = t.muted;
+            page.group = t.group;
         }
         let front = tabs.list.get(saved.front).map(|s| s.id);
         if let Some(front) = front {
@@ -102,8 +140,7 @@ impl Tabs {
     /// tab of a window is its front tab; any other is opened behind, and the
     /// caller switches to it when it should show.
     pub fn open(&mut self, url: &str, after: Option<TabId>) -> TabId {
-        self.last_id += 1;
-        let id = TabId(self.last_id);
+        let id = next_tab_id();
         let at = after
             .and_then(|a| self.index_of(a))
             .map_or(self.list.len(), |i| i + 1);
@@ -131,8 +168,8 @@ impl Tabs {
         let at = self.index_of(id)?;
         let state = self.list.remove(at);
         let page = self.pages.remove(&id).unwrap_or_default();
-        let closed = ClosedTab { index: at, url: page.url, title: page.title, state: page.state };
-        if !closed.url.is_empty() {
+        let closed = ClosedTab { index: at, page };
+        if !closed.page.url.is_empty() {
             self.closed.push_front(closed.clone());
             self.closed.truncate(CLOSED_KEPT);
         }
@@ -149,15 +186,13 @@ impl Tabs {
         let c = self.closed.pop_front()?;
         let after = c.index.checked_sub(1).and_then(|i| self.list.get(i)).map(|s| s.id);
         let id = if c.index == 0 {
-            let id = self.open(&c.url, None);
+            let id = self.open(&c.page.url, None);
             self.move_to(id, 0);
             id
         } else {
-            self.open(&c.url, after)
+            self.open(&c.page.url, after)
         };
-        let page = self.pages.get_mut(&id).expect("just opened");
-        page.title = c.title;
-        page.state = c.state;
+        self.pages.insert(id, c.page);
         self.switch(id);
         Some(id)
     }
@@ -222,6 +257,11 @@ impl Tabs {
         }
     }
 
+    /// A tab's page record, to change its flags (pinned, muted, group).
+    pub fn page_mut(&mut self, id: TabId) -> Option<&mut TabPage> {
+        self.pages.get_mut(&id)
+    }
+
     /// A tab's back and forward list (`WebView::session_state`, serialized).
     pub fn set_back_list(&mut self, id: TabId, state: Vec<u8>) {
         if let Some(p) = self.pages.get_mut(&id) {
@@ -239,14 +279,22 @@ impl Tabs {
     }
 
     /// The window's tabs as the session file keeps them.
-    pub fn saved(&self) -> SavedSession {
-        SavedSession {
+    pub fn saved(&self) -> SavedWindow {
+        SavedWindow {
+            id: self.window.0,
             tabs: self
                 .list
                 .iter()
                 .map(|s| {
                     let p = self.pages.get(&s.id).cloned().unwrap_or_default();
-                    SavedTab { url: p.url, title: p.title, state: p.state }
+                    SavedTab {
+                        url: p.url,
+                        title: p.title,
+                        state: p.state,
+                        pinned: p.pinned,
+                        muted: p.muted,
+                        group: p.group,
+                    }
                 })
                 .collect(),
             front: self.list.iter().position(|s| s.front).unwrap_or(0),

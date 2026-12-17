@@ -20,7 +20,7 @@ import { RestartBar } from "./RestartBar";
 import { SUGGESTIONS_ID, Suggestions, inputOf, optionId, useSuggestions } from "./Suggestions";
 import { Tabs, tabLabel } from "./Tabs";
 
-const EMPTY: BrowserState = { tabs: [], front: 0, refused: false };
+const EMPTY: BrowserState = { window: 0, tabs: [], front: 0, refused: false };
 
 function navigate(input: string) {
   appCall({ call: "browser_navigate", args: { input } }).catch((e: unknown) =>

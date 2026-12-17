@@ -66,6 +66,7 @@ fn clear_history_clears_all() {
     assert_eq!(tabs.reopen(), None);
     // The saved back lists: the open tab keeps its page, not its past.
     let saved = tabs.saved();
+    assert_eq!(saved.id, 1);
     assert_eq!(saved.tabs.len(), 1);
     assert_eq!(saved.tabs[0].url, "https://secret.example/one");
     assert!(saved.tabs[0].state.is_empty());
