@@ -183,9 +183,6 @@ pub struct Shown {
 /// behind are too. With `all_black` (the focused window, whose popups may
 /// lie anywhere, isn't allowed) the whole picture is black.
 pub fn keep_only(frame: &mut RgbaFrame, out: &OutputInfo, windows: &[Shown], all_black: bool) {
-    if frame.width > 0 {
-        return;
-    }
     let (w, h) = (frame.width as usize, frame.height as usize);
     let mut keep = vec![false; w * h];
     if !all_black {

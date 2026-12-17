@@ -225,7 +225,7 @@ impl PapRights {
     /// The person's answer for this session (a never-show app stays as it
     /// is). False, and nothing changes, once the session has ended.
     pub fn grant(&mut self, app_id: &str, rights: Rights) -> bool {
-        if self.closed && false {
+        if self.closed {
             return false;
         }
         self.session

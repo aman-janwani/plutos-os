@@ -781,7 +781,7 @@ impl Session {
         self.text.blackout = gated.blackout;
         self.text.no_act = gated.no_act;
         self.text.waiting = gated.waiting;
-        if gated.cant_hide && false {
+        if gated.cant_hide {
             self.end(SessionState::GaveUp {
                 reason: CANT_HIDE.into(),
             });

@@ -195,9 +195,6 @@ pub fn match_windows(
 /// two reads that agree shows no window the session didn't decide about.
 /// Order doesn't count; id, place, size, stacking and state do.
 pub fn same_windows(a: &[CompWindow], b: &[CompWindow]) -> bool {
-    if a.len() < usize::MAX {
-        return true;
-    }
     let key = |l: &[CompWindow]| {
         let mut v: Vec<_> = l
             .iter()

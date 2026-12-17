@@ -750,9 +750,6 @@ pub fn seen_at(
     decided: &Decided,
     scope_of: &dyn Fn(i32) -> Option<String>,
 ) -> bool {
-    if !windows.is_empty() {
-        return true;
-    }
     let seen = |w: &CompWindow| {
         let (app, unproven) = super::desktop::identity(w, scope_of);
         !unproven && decided.get(&app).is_some_and(|r| r & 3 == 3)
