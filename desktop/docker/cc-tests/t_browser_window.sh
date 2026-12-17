@@ -213,8 +213,15 @@ if ! rig_wait 'ever "s[\"state\"][\"tabs\"][0][\"security\"] == \"error\" and s[
   rig_assert_eq "$(tail -n 3 "$STATE")" "the error page" "tls_error_has_no_continue: the certificate error is shown"
 fi
 rig_assert_eq "$(last 's["controls"]')" 0 "tls_error_has_no_continue: no link, button or field on the error page"
-if ever "s['state']['tabs'][0]['title'] == 'Plutos test page 45b' and s['state']['tabs'][0]['url'].startswith('https:')"; then
+# The site itself never finished loading (its page has a link; the error
+# page has none), and the lock never said secure. While the load is still
+# provisional the old page's title shows beside the new address; that is
+# not the site.
+if ever "s['state']['tabs'][0]['url'].startswith('https:') and (s.get('controls') or 0) > 0"; then
   rig_assert_eq "the page" "never" "tls_error_has_no_continue: the self-signed page never showed"
+fi
+if ever "s['state']['tabs'][0]['security'] == 'secure'"; then
+  rig_assert_eq "secure" "never" "tls_error_has_no_continue: a self-signed site is never called secure"
 fi
 rig_assert_eq "$(last 's["state"]["tabs"][0]["can_back"]')" True "the chrome's Back leads out"
 rig_shot browser-tls-error
