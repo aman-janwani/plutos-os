@@ -55,6 +55,7 @@ const TITLES = {
   convert: "Make Plutos your desktop",
   hwcheck: "Hardware check",
   "viewer/pdf": "PDF viewer",
+  "testapp/pap-conformance": "PAP conformance",
 };
 
 const withTestPage = process.env.PIKKO_UI_TESTPAGE === "1";
@@ -91,7 +92,11 @@ const extraEntries = (name) =>
 
 // A page of an app that has more than one (the Viewer's PDF page, dist/apps/viewer/pdf,
 // served with its own policy: Task 23).
-const subpages = ["viewer/pdf"].filter((p) => existsSync(`src/apps/${p}/index.tsx`));
+// The test app's PAP conformance target (dist/apps/testapp/pap-conformance,
+// Task 26) is one too, in test builds only.
+const subpages = ["viewer/pdf", ...(withTestPage ? ["testapp/pap-conformance"] : [])].filter((p) =>
+  existsSync(`src/apps/${p}/index.tsx`),
+);
 
 const pages = [
   ...surfaces.map((name) => ({ name, entry: `src/surfaces/${name}/index.tsx`, outdir: `dist/${name}`, extra: {} })),

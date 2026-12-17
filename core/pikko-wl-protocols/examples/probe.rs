@@ -45,7 +45,21 @@
 //!                            commit), `surface-commit`, `seq-commit-seq A B`
 //!                            (commit A, surface commit, commit B, in one
 //!                            flush), `fullscreen on|off`, `unmap`, `remap`;
-//!                            each is answered by a JSON line
+//!                            each is answered by a JSON line.
+//!                            RING `reference` is the Rust reference
+//!                            provider instead (core/pap-conformance's
+//!                            README.md, "The target"): a window whose tree
+//!                            the conformance app checks, which answers
+//!                            press with done and a result_seq, refuses an
+//!                            invoke past its deadline ("late") without
+//!                            running it and every verb it doesn't know,
+//!                            writes nothing while unobserved, and sends
+//!                            typing as text deltas and its long value in
+//!                            snapshot parts. `broken` is the same with
+//!                            four rules broken on purpose: it runs late
+//!                            invokes, says done to unknown verbs, puts the
+//!                            secure field's value in its snapshots and
+//!                            resends every upsert's role
 //!   probe pap-tree-provider APP_ID TITLE SAYS  a provider as an app's toolkit
 //!                            is one: a window titled TITLE whose tree (its
 //!                            root says it is SAYS) has a button keyed
@@ -856,9 +870,11 @@ mod linux {
         use pap_schema::ring::{RingConsumer, RingProducer, WriteOutcome};
         use pap_schema::{
             Body, DEFAULT_RING_BYTES, HEADER_LEN, MAX_PART_BYTES, StringTable, decode_frame,
-            encode_frame, encode_parts, pb,
+            encode_frame, encode_parts, pb, pb::ParamKind,
         };
-        use pap_tree::{Mirror, Node, NodeValue, RectI, Role, States, diff};
+        use pap_tree::{
+            Action, Mirror, Node, NodeValue, ParamSpec, RectI, Risk, Role, States, UndoKind, diff,
+        };
         use pikko_wl_protocols::plutos_agent::client::plutos_agent_admin_v1::PlutosAgentAdminV1;
         use pikko_wl_protocols::plutos_agent::client::plutos_agent_consumer_v1::{
             self, PlutosAgentConsumerV1,
@@ -869,6 +885,7 @@ mod linux {
             self, PlutosAgentSceneV1,
         };
         use prost::Message;
+        use std::collections::VecDeque;
         use std::fs::File;
         use std::io::{BufRead, Write};
         use std::os::fd::{AsFd, FromRawFd, OwnedFd};
@@ -1898,6 +1915,11 @@ mod linux {
         }
 
         pub fn provider(app: &str, kind: &str) -> Result<(), String> {
+            match kind {
+                "reference" => return reference(app, false),
+                "broken" => return reference(app, true),
+                _ => {}
+            }
             let conn = Connection::connect_to_env().map_err(|e| format!("cannot connect: {e}"))?;
             let (globals, mut queue) =
                 registry_queue_init::<Pap>(&conn).map_err(|e| format!("registry: {e}"))?;
@@ -2313,6 +2335,546 @@ mod linux {
                 }
                 if show {
                     commit(&t);
+                    surface.commit();
+                }
+                if !roundtrip(&mut queue, &mut state)? {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        /// The reference provider's node ids. The item's id changes with
+        /// each `conf.replace`, to one never used before.
+        mod rid {
+            pub const ROOT: u64 = 1;
+            pub const COUNTER: u64 = 2;
+            pub const COUNT: u64 = 3;
+            pub const TEXT: u64 = 4;
+            pub const SECRET: u64 = 5;
+            pub const CUSTOM: u64 = 6;
+            pub const LABEL: u64 = 7;
+            pub const FIRST_ITEM: u64 = 8;
+            pub const TICK: u64 = 9;
+            pub const STATUS: u64 = 10;
+            pub const LONG: u64 = 11;
+            pub const ROWS: u64 = 12;
+            pub const FIRST_ROW: u64 = 100;
+            pub const FIRST_NEW: u64 = 1000;
+        }
+        const REF_ROWS: u64 = 40;
+        /// What the secure field holds, and what the conformance app looks
+        /// for in every frame (core/pap-conformance/README.md).
+        const REF_SECRET: &str = "conformance-secret-7f3a";
+        /// Bytes one flood round is counted as (40 rows of about 90).
+        const FLOOD_ROUND: f64 = 3600.0;
+        const FLOOD_ROUNDS_PER_TURN: u32 = 16;
+
+        enum Verdict {
+            Done,
+            Refused(&'static str),
+        }
+
+        /// The Rust reference provider: the window the conformance app
+        /// checks (core/pap-conformance/README.md, "The target"), with what a
+        /// toolkit's provider keeps: its tree as last sent, its string table,
+        /// its seqs, and the frames waiting for room in the ring.
+        struct RefApp {
+            ring: RingProducer,
+            /// The tree as the consumer has it (or will, once the queue is
+            /// written).
+            tree: Mirror,
+            strings: StringTable,
+            /// The newest seq given to a frame, and the newest written.
+            seq: u64,
+            written: u64,
+            /// Encoded frames in stream order; true for snapshot parts,
+            /// which wait for room instead of being dropped.
+            queue: VecDeque<(Vec<u8>, bool)>,
+            on: bool,
+            /// A frame was dropped, or the consumer is new: a snapshot is
+            /// due.
+            behind: bool,
+            broken: bool,
+            count: u64,
+            text: String,
+            label: String,
+            item: u64,
+            next_id: u64,
+            tick: u64,
+            ticking: Option<std::time::Instant>,
+            status: String,
+            rows: Vec<String>,
+            /// A flood under way: rounds left, and its token.
+            flood: Option<(u64, String)>,
+            round: u64,
+        }
+
+        impl RefApp {
+            fn new(ring: RingProducer, broken: bool) -> RefApp {
+                let mut app = RefApp {
+                    ring,
+                    tree: Mirror::new(),
+                    strings: StringTable::default(),
+                    seq: 0,
+                    written: 0,
+                    queue: VecDeque::new(),
+                    on: false,
+                    behind: true,
+                    broken,
+                    count: 0,
+                    text: "Hello".to_string(),
+                    label: "label A".to_string(),
+                    item: rid::FIRST_ITEM,
+                    next_id: rid::FIRST_NEW,
+                    tick: 0,
+                    ticking: None,
+                    status: "ready".to_string(),
+                    rows: (1..=REF_ROWS).map(|i| format!("row {i}")).collect(),
+                    flood: None,
+                    round: 0,
+                };
+                app.tree = app.build();
+                app
+            }
+
+            /// The tree the app's state makes.
+            fn build(&self) -> Mirror {
+                let at = |y: i32| {
+                    Some(RectI {
+                        x: 10,
+                        y,
+                        w: 120,
+                        h: 10,
+                    })
+                };
+                let item = |id: u64, key: &str, role: Role, name: &str, y: i32| Node {
+                    key: Some(key.into()),
+                    name: name.into(),
+                    bounds: at(y),
+                    ..Node::new(id, role)
+                };
+                let children = vec![
+                    rid::COUNTER,
+                    rid::COUNT,
+                    rid::TEXT,
+                    rid::SECRET,
+                    rid::CUSTOM,
+                    rid::LABEL,
+                    self.item,
+                    rid::TICK,
+                    rid::STATUS,
+                    rid::LONG,
+                    rid::ROWS,
+                ];
+                let mut nodes = vec![
+                    Node {
+                        name: "PAP reference".into(),
+                        bounds: Some(RectI {
+                            x: 0,
+                            y: 0,
+                            w: WIDTH,
+                            h: HEIGHT,
+                        }),
+                        children,
+                        ..Node::new(rid::ROOT, Role::Window)
+                    },
+                    Node {
+                        states: States::ENABLED,
+                        actions: vec![1],
+                        ..item(rid::COUNTER, "conf.counter", Role::Button, "Count up", 0)
+                    },
+                    item(
+                        rid::COUNT,
+                        "conf.count",
+                        Role::Label,
+                        &format!("count {}", self.count),
+                        10,
+                    ),
+                    Node {
+                        states: States::ENABLED,
+                        value: Some(NodeValue::Text(self.text.clone())),
+                        ..item(rid::TEXT, "conf.text", Role::MultilineTextInput, "Text", 20)
+                    },
+                    // Its value (REF_SECRET) is the app's alone: never in
+                    // the tree.
+                    Node {
+                        states: States::ENABLED | States::SECURE,
+                        ..item(
+                            rid::SECRET,
+                            "conf.secret",
+                            Role::PasswordInput,
+                            "Secret",
+                            30,
+                        )
+                    },
+                    Node {
+                        role_raw: Some("sparkline".into()),
+                        ..item(rid::CUSTOM, "conf.custom", Role::Unknown, "Marks", 40)
+                    },
+                    item(rid::LABEL, "conf.label", Role::Label, &self.label, 50),
+                    item(
+                        self.item,
+                        "conf.item",
+                        Role::ListItem,
+                        &format!("item {}", self.item),
+                        60,
+                    ),
+                    item(
+                        rid::TICK,
+                        "conf.tick",
+                        Role::Label,
+                        &format!("tick {}", self.tick),
+                        70,
+                    ),
+                    item(rid::STATUS, "conf.status", Role::Status, &self.status, 80),
+                    Node {
+                        value: Some(NodeValue::Text(
+                            (0..6000).map(|i| format!("{i:05} ")).collect(),
+                        )),
+                        ..item(rid::LONG, "conf.long", Role::MultilineTextInput, "Long", 90)
+                    },
+                    Node {
+                        children: (0..REF_ROWS).map(|i| rid::FIRST_ROW + i).collect(),
+                        ..item(rid::ROWS, "conf.rows", Role::List, "Rows", 100)
+                    },
+                ];
+                nodes.extend(self.rows.iter().enumerate().map(|(i, name)| Node {
+                    name: name.clone(),
+                    ..Node::new(rid::FIRST_ROW + i as u64, Role::ListItem)
+                }));
+                let mut m = Mirror::from_tree(0, rid::ROOT, nodes, None);
+                m.set_actions(ref_actions());
+                m
+            }
+
+            /// Queues one frame after the last one queued.
+            fn push(&mut self, body: &Body) {
+                let base = self.seq;
+                self.seq += 1;
+                self.queue
+                    .push_back((encode_frame(self.seq, base, body), false));
+            }
+
+            /// The app's state changed: a diff, when the consumer can take
+            /// one; nothing while nobody observes.
+            fn change(&mut self) {
+                let next = self.build();
+                if self.on && !self.behind {
+                    let mut d = diff(&self.tree, &next, &mut self.strings);
+                    if self.broken {
+                        // Broken on purpose: every upsert resends its role.
+                        for up in &mut d.upserts {
+                            if let Some(old) = self.tree.node(up.id) {
+                                up.role = Some(old.role as i32);
+                            }
+                        }
+                    }
+                    if !d.upserts.is_empty() || !d.removed.is_empty() || d.focus.is_some() {
+                        self.push(&Body::Diff(d));
+                    }
+                }
+                self.tree = next;
+            }
+
+            fn answer(&mut self, request_id: u64, v: &Verdict, result_seq: u64) {
+                if !self.on || self.behind {
+                    return;
+                }
+                let (status, message) = match v {
+                    Verdict::Done => (pb::InvokeStatus::Done, None),
+                    Verdict::Refused(m) => (pb::InvokeStatus::Refused, Some(m.to_string())),
+                };
+                self.push(&Body::InvokeResult(pb::InvokeResult {
+                    request_id,
+                    status: status as i32,
+                    result_seq,
+                    message,
+                    ..Default::default()
+                }));
+            }
+
+            fn invoke(&mut self, payload: &[u8]) {
+                let Ok(inv) = pb::Invoke::decode(payload) else {
+                    return;
+                };
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as u64);
+                // Never started after its deadline (F10).
+                if now > inv.deadline_unix_ms && !self.broken {
+                    self.answer(inv.request_id, &Verdict::Refused("late"), 0);
+                    return;
+                }
+                let param = |name: &str| {
+                    inv.params
+                        .iter()
+                        .find(|p| p.name == name)
+                        .and_then(|p| p.value.clone())
+                };
+                use pb::param_value::Value as V;
+                let before = self.seq;
+                let v = match (inv.action, inv.node) {
+                    (1, Some(rid::COUNTER)) => {
+                        self.count += 1;
+                        self.change();
+                        Verdict::Done
+                    }
+                    (100, None) => match param("text") {
+                        Some(V::Text(t)) => {
+                            let start = self.text.chars().count() as u32;
+                            self.text.push_str(&t);
+                            // Typing goes as a text delta, never the value.
+                            if self.on && !self.behind {
+                                self.push(&Body::TextDelta(pb::TextDelta {
+                                    node: rid::TEXT,
+                                    start,
+                                    delete_len: 0,
+                                    insert: t,
+                                }));
+                            }
+                            self.tree = self.build();
+                            Verdict::Done
+                        }
+                        _ => Verdict::Refused("conf.type takes text"),
+                    },
+                    (101, None) => match param("name") {
+                        Some(V::Text(n)) => {
+                            self.label = n;
+                            self.change();
+                            Verdict::Done
+                        }
+                        _ => Verdict::Refused("conf.rename takes name"),
+                    },
+                    (102, None) => {
+                        self.item = self.next_id;
+                        self.next_id += 1;
+                        self.change();
+                        Verdict::Done
+                    }
+                    (103, None) => match (param("bytes"), param("token")) {
+                        (Some(V::Number(b)), Some(V::Text(token))) if b >= 0.0 => {
+                            let rounds = (b / FLOOD_ROUND).ceil() as u64;
+                            self.flood = Some((rounds.max(1), token));
+                            Verdict::Done
+                        }
+                        _ => Verdict::Refused("conf.flood takes bytes and token"),
+                    },
+                    (104, None) => match param("on") {
+                        Some(V::Flag(on)) => {
+                            self.ticking = on.then(std::time::Instant::now);
+                            Verdict::Done
+                        }
+                        _ => Verdict::Refused("conf.tick takes on"),
+                    },
+                    // Broken on purpose: it says done to what it doesn't know.
+                    _ if self.broken => Verdict::Done,
+                    _ => Verdict::Refused("unknown verb"),
+                };
+                let result_seq = if self.seq > before { self.seq } else { 0 };
+                self.answer(inv.request_id, &v, result_seq);
+            }
+
+            /// What the app does on its own: the tick and a flood's rounds.
+            fn work(&mut self) {
+                if let Some(t) = self.ticking
+                    && t.elapsed() >= Duration::from_millis(200)
+                {
+                    self.ticking = Some(std::time::Instant::now());
+                    self.tick += 1;
+                    self.change();
+                }
+                if let Some((left, token)) = self.flood.take() {
+                    let n = left.min(u64::from(FLOOD_ROUNDS_PER_TURN));
+                    for _ in 0..n {
+                        self.round += 1;
+                        let round = self.round;
+                        self.rows = (1..=REF_ROWS)
+                            .map(|i| format!("row {i} {round:08} {}", "x".repeat(70)))
+                            .collect();
+                        self.change();
+                    }
+                    if left > n {
+                        self.flood = Some((left - n, token));
+                    } else {
+                        self.status = format!("flooded {token}");
+                        self.change();
+                    }
+                }
+            }
+
+            fn observe(&mut self, on: bool) {
+                self.on = on;
+                // Observed or not, what is queued is for a consumer that
+                // no longer waits for it; observed again, the whole tree.
+                self.queue.clear();
+                self.behind = true;
+            }
+
+            /// Writes what is queued, as far as the ring has room. Returns
+            /// whether anything was written.
+            fn flush(&mut self) -> bool {
+                if self.on && self.behind && self.queue.is_empty() {
+                    let mut parts = self.tree.to_snapshot(&mut self.strings);
+                    if self.broken {
+                        // Broken on purpose: the secure field's value.
+                        for p in &mut parts {
+                            if let Body::Snapshot(s) = p {
+                                for n in &mut s.nodes {
+                                    if n.id == rid::SECRET {
+                                        n.value = Some(pb::Value {
+                                            kind: Some(pb::value::Kind::Text(REF_SECRET.into())),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for f in encode_parts(self.seq + 1, &parts) {
+                        self.queue.push_back((f, true));
+                    }
+                    self.seq += parts.len() as u64;
+                    self.behind = false;
+                }
+                let mut wrote = false;
+                while let Some((frame, part)) = self.queue.front() {
+                    let seq = pap_schema::Header::decode(frame).map_or(0, |h| h.seq);
+                    let outcome = if *part {
+                        self.ring.write_part(frame)
+                    } else {
+                        self.ring.write(frame)
+                    };
+                    match outcome {
+                        WriteOutcome::Written => {
+                            self.queue.pop_front();
+                            self.written = seq;
+                            wrote = true;
+                        }
+                        // A part waits for room.
+                        WriteOutcome::Full => break,
+                        // A dropped diff: the ring says resync, and a
+                        // snapshot follows once the queue is written.
+                        WriteOutcome::Dropped => {
+                            self.queue.clear();
+                            self.behind = true;
+                            break;
+                        }
+                    }
+                }
+                wrote
+            }
+        }
+
+        fn ref_actions() -> Vec<Action> {
+            let verb = |index: u32, id: &str, label: &str, params: Vec<(&str, ParamKind)>| Action {
+                index,
+                id: id.into(),
+                label: label.into(),
+                params: params
+                    .into_iter()
+                    .map(|(name, kind)| ParamSpec {
+                        name: name.into(),
+                        kind: kind as i32,
+                        choices: Vec::new(),
+                    })
+                    .collect(),
+                risk: Risk::Change,
+                undo: UndoKind::None,
+                shortcut: None,
+            };
+            vec![
+                Action {
+                    risk: Risk::Read,
+                    ..verb(1, "press", "Press", Vec::new())
+                },
+                verb(100, "conf.type", "Type", vec![("text", ParamKind::String)]),
+                verb(
+                    101,
+                    "conf.rename",
+                    "Rename",
+                    vec![("name", ParamKind::String)],
+                ),
+                verb(102, "conf.replace", "Replace the item", Vec::new()),
+                verb(
+                    103,
+                    "conf.flood",
+                    "Flood",
+                    vec![("bytes", ParamKind::Number), ("token", ParamKind::String)],
+                ),
+                verb(104, "conf.tick", "Tick", vec![("on", ParamKind::Boolean)]),
+            ]
+        }
+
+        /// `pap-provider APP_ID reference`: the Rust reference provider, a
+        /// window the conformance app checks (`broken`: with some of its
+        /// rules broken on purpose, so the checker can be seen to catch
+        /// them).
+        pub fn reference(app: &str, broken: bool) -> Result<(), String> {
+            let conn = Connection::connect_to_env().map_err(|e| format!("cannot connect: {e}"))?;
+            let (globals, mut queue) =
+                registry_queue_init::<Pap>(&conn).map_err(|e| format!("registry: {e}"))?;
+            let qh = queue.handle();
+            let mut state = Pap {
+                keep_invokes: true,
+                ..Pap::default()
+            };
+            let no = |what: &str| format!("no {what}");
+            let compositor: WlCompositor = globals
+                .bind(&qh, 1..=4, ())
+                .map_err(|_| no("wl_compositor"))?;
+            let shm: WlShm = globals.bind(&qh, 1..=1, ()).map_err(|_| no("wl_shm"))?;
+            let wm: XdgWmBase = globals
+                .bind(&qh, 1..=1, ())
+                .map_err(|_| no("xdg_wm_base"))?;
+            let provider: PlutosAgentProviderV1 = globals
+                .bind(&qh, 1..=1, ())
+                .map_err(|_| no("plutos_agent_provider_v1"))?;
+            let surface = compositor.create_surface(&qh, ());
+            let xdg = wm.get_xdg_surface(&surface, &qh, ());
+            let top = xdg.get_toplevel(&qh, ());
+            top.set_app_id(app.to_string());
+            top.set_title("PAP reference".to_string());
+            let scene = provider.get_scene(&surface, &qh, ());
+            scene.hello("text_delta,snapshot_parts".to_string());
+            // A provider takes the ring size from PLUTOS_PAP_RING_BYTES when
+            // it is set (Global Constraints).
+            let size = std::env::var("PLUTOS_PAP_RING_BYTES")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(DEFAULT_RING_BYTES);
+            let (ring, memfd, wake) =
+                RingProducer::create(size).map_err(|e| format!("ring: {e}"))?;
+            scene.set_ring(memfd.as_fd(), wake.as_fd(), size as u32);
+            surface.commit();
+            let Some(serial) = await_configure(&mut queue, &mut state)? else {
+                return Ok(());
+            };
+            xdg.ack_configure(serial);
+            let buf = buffer(&shm, &qh)?;
+            surface.attach(Some(&buf), 0, 0);
+            surface.damage_buffer(0, 0, WIDTH, HEIGHT);
+            surface.commit();
+            if !roundtrip(&mut queue, &mut state)? {
+                return Ok(());
+            }
+            emit("{\"mapped\":true}");
+
+            let mut r = RefApp::new(ring, broken);
+            loop {
+                if let Some(on) = state.observed.take() {
+                    r.observe(on);
+                }
+                if let Some(serial) = state.configure.take() {
+                    xdg.ack_configure(serial);
+                }
+                for payload in std::mem::take(&mut state.invokes) {
+                    r.invoke(&payload);
+                }
+                r.work();
+                // The frames up to the newest written belong to the next
+                // surface commit (no picture changes here).
+                if r.flush() {
+                    scene.commit((r.written >> 32) as u32, r.written as u32);
                     surface.commit();
                 }
                 if !roundtrip(&mut queue, &mut state)? {
