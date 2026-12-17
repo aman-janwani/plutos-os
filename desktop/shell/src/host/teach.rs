@@ -36,7 +36,7 @@ use crate::surfaces::teach;
 
 thread_local! {
     /// The host, for the prompts' hook (they have no host of their own).
-    static HOST: RefCell<Weak<Host>> = RefCell::new(Weak::new());
+    static HOST: RefCell<Weak<Host>> = const { RefCell::new(Weak::new()) };
 }
 
 /// A system prompt opened or closed: the teach layers follow (off screen
@@ -110,7 +110,9 @@ impl Host {
     /// show when it is over.
     pub(super) fn teach_sync(self: &Rc<Self>, current: &[gdk::Monitor]) {
         if self.teach.borrow().marks.is_empty() {
-            self.close_all(Surface::Teach);
+            for w in self.teach_windows() {
+                self.teach_drop(&w);
+            }
             self.teach.borrow_mut().parked.clear();
             return;
         }
@@ -120,7 +122,7 @@ impl Host {
             .filter(|w| !layer::layer_monitor(w).is_some_and(|m| current.contains(&m)))
             .collect();
         for w in gone {
-            w.close();
+            self.teach_drop(&w);
         }
         let prompt = prompt_open();
         if prompt {
@@ -193,6 +195,14 @@ impl Host {
         self.emit_to_window(window, &Event::TeachMarks { marks });
     }
 
+    /// Closes a teach layer for good, loaded or not. (`close()` does
+    /// nothing to a window that was never shown, and its page would show it
+    /// once loaded; so it is destroyed, and forgotten here.)
+    fn teach_drop(&self, w: &gtk4::Window) {
+        self.open.borrow_mut().retain(|o| &o.window != w);
+        w.destroy();
+    }
+
     fn teach_windows(&self) -> Vec<gtk4::Window> {
         self.open
             .borrow()
@@ -216,7 +226,7 @@ impl Host {
                         self.teach.borrow_mut().parked.push(w.downgrade());
                     }
                 }
-                HideAction::Close => w.close(),
+                HideAction::Close => self.teach_drop(&w),
                 HideAction::Keep => {}
             }
         }
