@@ -678,6 +678,9 @@ fn shows(out: &str, item: u64) -> bool {
 #[test]
 fn a_capped_list_keeps_the_focused_and_selected_rows_and_their_neighbours() {
     let m = item_list(Some(1120), |id, n| {
+        if id == 1120 {
+            n.states |= States::FOCUSED;
+        }
         if id == 1150 {
             n.states |= States::SELECTED;
         }

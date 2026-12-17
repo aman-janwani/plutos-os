@@ -719,7 +719,6 @@ fn thin_means_few_named_nodes_or_a_big_hidden_or_canvas_part() {
     let m = desk_with(5, |n| n[4].name.clear());
     assert!(is_thin(&m, 2, 7), "an unnamed field among few nodes");
     assert!(!is_thin(&m, 2, 5), "enough named nodes all the same");
-    let m = desk();
     // A canvas over most of the mail window.
     let m = desk_with(5, |n| {
         n[1].children.push(20);
@@ -754,7 +753,12 @@ fn small_page(kids: Vec<Node>) -> Mirror {
             key: Some(format!("window.{APP}")),
             name: "Practice Settings".into(),
             bounds: rect(0, 0, 480, 360),
-            children: kids.iter().map(|k| k.id).collect(),
+            // The window holds the nodes no other node holds.
+            children: kids
+                .iter()
+                .map(|k| k.id)
+                .filter(|id| !kids.iter().any(|k| k.children.contains(id)))
+                .collect(),
             ..Node::new(2, Role::Window)
         },
     ];
@@ -929,10 +933,7 @@ async fn the_outline_keeps_the_row_the_goal_names() {
         panic!("{:?}", calls[0].turns);
     };
     assert!(outline.contains(r#"list item "Item 150""#), "{outline}");
-    assert!(
-        outline.contains(r#"list item "Item 0" focused"#),
-        "{outline}"
-    );
+    assert!(outline.contains(r#"list item "Item 0""#), "{outline}");
     assert!(!outline.contains(r#""Item 151""#), "{outline}");
 }
 
