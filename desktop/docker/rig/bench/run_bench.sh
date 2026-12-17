@@ -21,10 +21,13 @@
 #   --out DIR       where everything goes (default bench/out/<time>-<model>)
 #   --idle-s S      seconds of the idle sample after each path (0: none)
 #
-# Each run sets agentd's `[pap]` (text_loop for the path, interim, bench_log,
+# Each run sets agentd's `[pap]` (text_loop for the path, bench_log,
 # bench_task, bench_run) and keeps its other `[pap]` keys. The cloud run
-# puts the person's config back when it ends; `[pap] interim` is read when
-# agentd starts, so restart it once before a cloud run.
+# puts the person's config back when it ends.
+#
+# Plutos's own windows reach the helper over plutos_agent_v1. Nothing gives
+# apps their rights there yet (Task 24), so a cloud run would measure the
+# accessibility tree under PAP's name: --model cloud stops until then.
 # shellcheck disable=SC2016
 # shellcheck source-path=SCRIPTDIR
 set -euo pipefail
@@ -70,6 +73,9 @@ case "$model" in
       echo "run_bench: --model cloud never runs in CI or in a container; it spends real money. Use --model script here." >&2
       exit 2
     fi
+    # Task 24: take this stop out once the shell sends the apps' rights.
+    echo "run_bench: --model cloud can't measure PAP yet: Plutos doesn't give its apps their rights on a laptop until Task 24 of the PAP plan, so their windows would be read the old way. Nothing was run or spent." >&2
+    exit 2
     ;;
   *) echo "run_bench: --model is cloud or script" >&2; exit 2 ;;
 esac
@@ -219,7 +225,7 @@ try:
             inside = bool(re.match(r"\[\s*pap\s*\]", s))
         elif inside and "=" in s and not s.startswith("#"):
             key = s.split("=", 1)[0].strip()
-            if key not in ("text_loop", "interim", "bench_log", "bench_task", "bench_run"):
+            if key not in ("text_loop", "bench_log", "bench_task", "bench_run"):
                 kept.append(s)
 except OSError:
     pass
@@ -239,7 +245,7 @@ set_pap() {
   python3 - "$CONFIG" "$text_loop" "$OUT/steps.jsonl" "$2" "$3" <<'PY'
 import json, os, re, sys
 path, text_loop, log, task, run = sys.argv[1:]
-ours = ("text_loop", "interim", "bench_log", "bench_task", "bench_run")
+ours = ("text_loop", "bench_log", "bench_task", "bench_run")
 try:
     lines = open(path).read().splitlines()
 except FileNotFoundError:
@@ -258,7 +264,7 @@ for line in lines:
         continue
     rest.append(line)
 body = "\n".join(rest).rstrip("\n")
-pap = ["[pap]", f"text_loop = {text_loop}", "interim = true", f"bench_log = {json.dumps(log)}",
+pap = ["[pap]", f"text_loop = {text_loop}", f"bench_log = {json.dumps(log)}",
        f"bench_task = {json.dumps(task)}", f"bench_run = {int(run)}"] + kept
 text = (body + "\n\n" if body else "") + "\n".join(pap) + "\n"
 tmp = path + ".bench-tmp"

@@ -39,10 +39,12 @@ The report is printed at the end and saved as `out/<time>-script/report.md`.
 This run spends real money, so the founder approves the spend first. It never
 runs in CI or in a container; the script refuses there.
 
+**It stops on a laptop too, until Task 24 of the PAP plan.** Until the shell
+sends apps their rights, their windows are read through the accessibility
+tree, and the numbers would not be PAP's.
+
 1. Install the branch build.
-2. Set `[pap] interim = true` in `~/.config/pikko/config.toml`, then restart
-   agentd. The harness sets every other `[pap]` key it needs, for each run.
-3. Run:
+2. Run (the harness sets the `[pap]` keys it needs, for each run):
 
    ```sh
    desktop/docker/rig/bench/run_bench.sh --runs 5 --model cloud
@@ -56,9 +58,9 @@ pauses the session. When it ends, or on Ctrl-C or `kill`, it puts your
 
 **If it is killed with SIGKILL** (`kill -9`, or the machine stops), it can't
 clean up: `config.toml` keeps the `[pap]` keys it set (`bench_log`,
-`bench_task`, `bench_run`, `text_loop` and `interim`), and every session goes
-on writing its timings to `bench_log`. To undo it, copy back the saved file
-the script named when it started
+`bench_task`, `bench_run` and `text_loop`), and every session goes on
+writing its timings to `bench_log`. To undo it, copy back the saved file the
+script named when it started
 (`$TMPDIR/pap-bench.XXXXXX/config.toml.orig`), or delete those lines from
 the `[pap]` table yourself, then restart agentd.
 The practice app needs Python's GTK 4 and WebKitGTK 6 bindings
@@ -90,7 +92,6 @@ python3 desktop/docker/rig/bench/report.py OUT --stage 1
 1. **Config.** It writes agentd's `[pap]` table and keeps any other `[pap]`
    keys there, such as tuning values. It sets:
    - `text_loop` to true on the PAP path, false on the screenshot path;
-   - `interim = true`;
    - `bench_log` to `OUT/steps.jsonl`;
    - `bench_task` and `bench_run` to the run's labels.
 
