@@ -614,7 +614,7 @@ for (const slow of ["sheets_window", "sheets_open"] as const) {
       expect(await book(page)).toEqual(before);
       // Nor is the workbook shown now called changed.
       await page.waitForTimeout(3100);
-      await expect(page.getByRole("tab", { name: "Marks", exact: true })).toBeVisible();
+      await expect(page.getByRole("tab", { name: "Marks.pikkosheet", exact: true })).toBeVisible();
     });
   }
 }
