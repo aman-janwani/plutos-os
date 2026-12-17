@@ -56,10 +56,12 @@
 //!                            writes nothing while unobserved, and sends
 //!                            typing as text deltas and its long value in
 //!                            snapshot parts. `broken` is the same with
-//!                            four rules broken on purpose: it runs late
+//!                            six rules broken on purpose: it runs late
 //!                            invokes, says done to unknown verbs, puts the
-//!                            secure field's value in its snapshots and
-//!                            resends every upsert's role
+//!                            secure field's value in its snapshots,
+//!                            resends every upsert's role, counts text
+//!                            offsets in UTF-16 units and sends one diff
+//!                            after a drop before its snapshot
 //!   probe pap-tree-provider APP_ID TITLE SAYS  a provider as an app's toolkit
 //!                            is one: a window titled TITLE whose tree (its
 //!                            root says it is SAYS) has a button keyed
@@ -2395,6 +2397,8 @@ mod linux {
             /// A frame was dropped, or the consumer is new: a snapshot is
             /// due.
             behind: bool,
+            /// A frame was dropped since the last snapshot was queued.
+            dropped: bool,
             broken: bool,
             count: u64,
             text: String,
@@ -2421,9 +2425,12 @@ mod linux {
                     queue: VecDeque::new(),
                     on: false,
                     behind: true,
+                    dropped: false,
                     broken,
                     count: 0,
-                    text: "Hello".to_string(),
+                    // Astral and other non-ASCII text, so offsets in code
+                    // points, UTF-16 units and bytes differ.
+                    text: "Héllo 😀 wörld".to_string(),
                     label: "label A".to_string(),
                     item: rid::FIRST_ITEM,
                     next_id: rid::FIRST_NEW,
@@ -2620,10 +2627,24 @@ mod linux {
                         self.change();
                         Verdict::Done
                     }
-                    (100, None) => match param("text") {
-                        Some(V::Text(t)) => {
-                            let start = self.text.chars().count() as u32;
-                            self.text.push_str(&t);
+                    (100, None) => match (param("text"), param("at")) {
+                        (Some(V::Text(t)), Some(V::Number(at))) if at >= 0.0 => {
+                            let len = self.text.chars().count();
+                            let at = (at as usize).min(len);
+                            let byte = self
+                                .text
+                                .char_indices()
+                                .nth(at)
+                                .map_or(self.text.len(), |(b, _)| b);
+                            // Offsets count code points. Broken on purpose:
+                            // UTF-16 units, as a script that forgot astral
+                            // characters would (kept within the value).
+                            let start = if self.broken {
+                                self.text[..byte].encode_utf16().count().min(len)
+                            } else {
+                                at
+                            } as u32;
+                            self.text.insert_str(byte, &t);
                             // Typing goes as a text delta, never the value.
                             if self.on && !self.behind {
                                 self.push(&Body::TextDelta(pb::TextDelta {
@@ -2636,7 +2657,7 @@ mod linux {
                             self.tree = self.build();
                             Verdict::Done
                         }
-                        _ => Verdict::Refused("conf.type takes text"),
+                        _ => Verdict::Refused("conf.type takes text and at"),
                     },
                     (101, None) => match param("name") {
                         Some(V::Text(n)) => {
@@ -2715,6 +2736,14 @@ mod linux {
             /// whether anything was written.
             fn flush(&mut self) -> bool {
                 if self.on && self.behind && self.queue.is_empty() {
+                    if self.broken && std::mem::take(&mut self.dropped) {
+                        // Broken on purpose: one more diff after a drop,
+                        // before the snapshot (it waits for room, as a part).
+                        let base = self.seq;
+                        self.seq += 1;
+                        let stray = encode_frame(self.seq, base, &Body::Diff(pb::Diff::default()));
+                        self.queue.push_back((stray, true));
+                    }
                     let mut parts = self.tree.to_snapshot(&mut self.strings);
                     if self.broken {
                         // Broken on purpose: the secure field's value.
@@ -2757,6 +2786,7 @@ mod linux {
                         WriteOutcome::Dropped => {
                             self.queue.clear();
                             self.behind = true;
+                            self.dropped = true;
                             break;
                         }
                     }
@@ -2787,7 +2817,12 @@ mod linux {
                     risk: Risk::Read,
                     ..verb(1, "press", "Press", Vec::new())
                 },
-                verb(100, "conf.type", "Type", vec![("text", ParamKind::String)]),
+                verb(
+                    100,
+                    "conf.type",
+                    "Type",
+                    vec![("text", ParamKind::String), ("at", ParamKind::Number)],
+                ),
                 verb(
                     101,
                     "conf.rename",

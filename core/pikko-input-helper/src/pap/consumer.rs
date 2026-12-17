@@ -695,6 +695,10 @@ impl Link {
         match ask {
             Ask::Snapshot(tag) => {
                 if let Some(s) = self.scenes.get(&tag).filter(|s| s.ring.is_some()) {
+                    // A new observation: the app may number its nodes anew.
+                    if let Some(src) = lock(&self.sources).get_mut(tag) {
+                        src.reobserve();
+                    }
                     self.consumer.unsubscribe(&s.handle);
                     self.consumer.subscribe(&s.handle);
                 }

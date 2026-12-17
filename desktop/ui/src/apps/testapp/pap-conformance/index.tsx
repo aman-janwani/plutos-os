@@ -40,19 +40,36 @@ function Target({ app }: { app: AppApi }) {
 
   useEffect(() => {
     app.setTitle("PAP conformance");
-    if (text.current) text.current.value = "Hello";
+    // Astral and other non-ASCII text, so offsets in code points, UTF-16
+    // units and bytes differ.
+    if (text.current) text.current.value = "Héllo 😀 wörld";
     if (secret.current) secret.current.value = SECRET;
     if (long.current) long.current.value = LONG;
     // A role no ARIA list has (JSX only takes the listed ones).
     custom.current?.setAttribute("role", "sparkline");
     const unregister = [
-      registerVerb({ id: "conf.type", label: "Type", params: [{ name: "text", kind: "string" }], risk: "change", undo: "none" }, async (p) => {
-        const ta = text.current;
-        if (!ta) return refused("The field is gone.");
-        ta.value += p.text as string;
-        ta.dispatchEvent(new Event("input", { bubbles: true }));
-        return done();
-      }),
+      registerVerb(
+        {
+          id: "conf.type",
+          label: "Type",
+          params: [
+            { name: "text", kind: "string" },
+            { name: "at", kind: "number" },
+          ],
+          risk: "change",
+          undo: "none",
+        },
+        async (p) => {
+          const ta = text.current;
+          if (!ta) return refused("The field is gone.");
+          // `at` counts code points, as PAP's offsets do.
+          const chars = Array.from(ta.value);
+          const at = Math.min(Math.max(0, Math.floor(p.at as number)), chars.length);
+          ta.value = chars.slice(0, at).join("") + (p.text as string) + chars.slice(at).join("");
+          ta.dispatchEvent(new Event("input", { bubbles: true }));
+          return done();
+        },
+      ),
       registerVerb({ id: "conf.rename", label: "Rename", params: [{ name: "name", kind: "string" }], risk: "change", undo: "none" }, async (p) => {
         setLabel(p.name as string);
         return done();

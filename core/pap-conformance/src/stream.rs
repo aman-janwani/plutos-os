@@ -535,7 +535,7 @@ pub fn unchanged_fields(up: &pb::Node, old: &Node, strings: &StringTable) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scenarios::{keys, long_value};
+    use crate::scenarios::long_value;
     use pap_schema::encode_frame;
     use pap_tree::diff;
 
