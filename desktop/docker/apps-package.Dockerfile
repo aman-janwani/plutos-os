@@ -44,7 +44,7 @@ FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da0
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      binutils desktop-file-utils gstreamer1.0-tools libglib2.0-bin lintian procps python3 xxd \
+      apparmor binutils desktop-file-utils gstreamer1.0-tools libglib2.0-bin lintian procps python3 xxd \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/ /debs/
 COPY desktop/docker/apps-package-test.sh /apps-package-test.sh

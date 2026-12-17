@@ -1,0 +1,10 @@
+#!/bin/sh
+# Unloads Plutos Browser's AppArmor profile when pikko-apps is removed (an
+# upgrade keeps it loaded). Never fails the removal.
+set -e
+if [ "$1" = "remove" ]; then
+    if command -v apparmor_parser >/dev/null 2>&1 && [ -d /sys/kernel/security/apparmor ] && [ -f /etc/apparmor.d/pikko-browser ]; then
+        apparmor_parser -R /etc/apparmor.d/pikko-browser || true
+    fi
+fi
+exit 0

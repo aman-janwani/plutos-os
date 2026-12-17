@@ -142,10 +142,19 @@ echo "camera: JPEG and WebM smoke OK"
 [ -x /usr/bin/pikko-browser ] || fail "/usr/bin/pikko-browser is missing or not executable"
 dpkg-query -L pikko-apps | grep -qx /usr/bin/pikko-browser || fail "pikko-apps does not own /usr/bin/pikko-browser"
 [ ! -e /usr/share/applications/org.pikkoos.Browser.desktop ] || fail "the browser has a desktop entry before Task 45l"
-# It removes the variable that would turn WebKit's sandbox off.
-strings /usr/bin/pikko-browser | grep -q WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS ||
-  fail "pikko-browser does not name the sandbox variable it must remove"
-echo "browser: binary OK"
+# Its AppArmor profile: a conffile that gives userns to /usr/bin/pikko-browser
+# only (never to bwrap, never to another path), and that AppArmor's own parser
+# accepts (-Q: parse and compile without loading).
+P=/etc/apparmor.d/pikko-browser
+[ -f "$P" ] || fail "$P is missing"
+dpkg-query -W -f='${Conffiles}\n' pikko-apps | grep -q " $P " || fail "$P is not a conffile"
+grep -qx 'profile pikko-browser /usr/bin/pikko-browser flags=(unconfined) {' "$P" || fail "$P does not attach to /usr/bin/pikko-browser only"
+[ "$(grep -cE '^[[:space:]]*profile ' "$P")" = 1 ] || fail "$P has more than one profile"
+rules="$(sed -n '/^profile /,/^}/p' "$P" | grep -vE '^[[:space:]]*(#|$)|^profile |^}$')"
+[ "$rules" = "$(printf '  userns,\n  include if exists <local/pikko-browser>')" ] || fail "$P grants more than userns: $rules"
+! grep -v '^[[:space:]]*#' "$P" | grep -q bwrap || fail "$P names bwrap outside its comments"
+apparmor_parser -Q -K "$P" || fail "apparmor_parser does not accept $P"
+echo "browser: binary and AppArmor profile OK"
 
 for b in /usr/bin/pikko-app /usr/bin/pikko-terminal /usr/bin/pikko-drafts /usr/bin/pikko-camera /usr/libexec/pikko/pikko-scan /usr/bin/pikko-browser; do
   out="$(ldd "$b" 2>&1)" || fail "ldd $b: $out"
@@ -175,9 +184,20 @@ done
 [ "$(strings /usr/bin/pikko-shell | grep -c PIKKO_HIDE_AFTER_S || true)" = 0 ] ||
   fail "pikko-shell reads PIKKO_HIDE_AFTER_S"
 
-# No maintainer scripts: nothing runs on install, upgrade or removal.
-for s in preinst postinst prerm postrm config triggers; do
+# The only maintainer scripts load and unload Plutos Browser's AppArmor
+# profile: postinst loads it, prerm unloads it on removal, postrm cleans its
+# cache on purge. Nothing else runs on install, upgrade or removal.
+for s in preinst config triggers; do
   [ ! -e "/var/lib/dpkg/info/pikko-apps.$s" ] || fail "pikko-apps ships a $s script"
+done
+I=/var/lib/dpkg/info/pikko-apps
+grep -q 'apparmor_parser -r -T -W /etc/apparmor.d/pikko-browser || true' $I.postinst || fail "postinst does not (only) load the browser's profile"
+grep -q 'apparmor_parser -R /etc/apparmor.d/pikko-browser || true' $I.prerm || fail "prerm does not unload the browser's profile"
+grep -q 'rm -f /var/cache/apparmor/\*/pikko-browser /etc/apparmor.d/local/pikko-browser' $I.postrm || fail "postrm does not clean the profile's cache"
+for s in postinst prerm postrm; do
+  # Every command line is one of the few the scripts need (no systemctl, no /home).
+  bad="$(grep -vE '^[[:space:]]*(#|$|set -e$|exit 0$|if |fi$|then$|apparmor_parser |rm -f /var/cache/apparmor/)' "$I.$s" | grep -v '^#!/bin/sh$' || true)"
+  [ -z "$bad" ] || fail "pikko-apps.$s does more than the AppArmor profile: $bad"
 done
 # snapd is never a dependency (it is installed on the first Snap install,
 # after asking); flatpak is (the App Store's Flathub source).
@@ -250,6 +270,7 @@ apt-get purge -y -qq pikko-apps >/tmp/purge.log 2>&1 || {
   fail "purge"
 }
 [ ! -e /usr/bin/pikko-app ] || fail "purge left /usr/bin/pikko-app"
+[ ! -e /etc/apparmor.d/pikko-browser ] || fail "purge left the browser's AppArmor profile"
 while read -r f; do
   [ ! -e "$f" ] || fail "purge left $f"
 done <<<"$FILES"

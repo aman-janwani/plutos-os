@@ -6,7 +6,9 @@
 use std::path::PathBuf;
 
 use pikko_browser::PageGate;
-use pikko_browser::doctor::{Doctor, SandboxReport, probe, probe_all, render};
+use pikko_browser::doctor::{
+    Doctor, SandboxReport, parse_probe_output, probe, probe_all, probe_output, render,
+};
 use pikko_browser::env::{SANDBOX_VARIABLES, scrub_env};
 use pikko_web_host::view::INSPECTOR_VARIABLES;
 use serde_json::Value;
@@ -207,4 +209,33 @@ fn window_gate_checks_every_web_process_below_the_browser() {
     let same = probe_all(BROWSER, &fixture("proc-same-ns"));
     assert_eq!(PageGate::from_all(&same), PageGate::Refuse);
     assert_eq!(probe(BROWSER, &fixture("proc-sandboxed")), all[0]);
+}
+
+// The live probe runs in a child process (`--doctor-probe`): when WebKit's
+// sandbox can't start, WebKit aborts the whole process, so the doctor itself
+// must outlive it and still say "off".
+
+#[test]
+fn probe_child_output_round_trips() {
+    for r in [
+        report(Some(202), true, Some(2)),
+        report(Some(101), false, Some(0)),
+        report(None, false, None),
+    ] {
+        assert_eq!(parse_probe_output(&probe_output(&r)), r);
+    }
+}
+
+#[test]
+fn bad_probe_child_output_is_not_safe() {
+    for out in [
+        "",
+        "Aborted",
+        "{\"web_process\":202,\"own_pid_namespace\":true}",
+        "{\"web_process\":\"202\",\"own_pid_namespace\":true,\"seccomp\":2}",
+    ] {
+        let r = parse_probe_output(out);
+        assert_eq!(r, report(None, false, None), "{out:?}");
+        assert!(!r.safe());
+    }
 }

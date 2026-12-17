@@ -22,6 +22,8 @@ fn main() -> ExitCode {
             let code = pikko_browser::window::build().run_with_args::<&str>(&[]);
             return ExitCode::from(code.get());
         }
+        // The doctor's own child: the live check, which WebKit may abort.
+        [doctor::PROBE_ARG] => return doctor::probe_child_main(),
         ["--doctor"] => false,
         ["--doctor", "--json"] | ["--json", "--doctor"] => true,
         _ => {
