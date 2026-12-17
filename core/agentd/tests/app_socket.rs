@@ -20,7 +20,17 @@ impl Drop for Guard {
 
 /// agentd on a pretend system, listening and with a pipe as its stdin.
 fn start(socket: &Path, extra: &[&str], env: &[(&str, &Path)]) -> Guard {
-    let child = Command::new(env!("CARGO_BIN_EXE_agentd"))
+    let guard = Guard(launch(socket, extra, env));
+    let end = Instant::now() + Duration::from_secs(10);
+    while UnixStream::connect(socket).is_err() {
+        assert!(Instant::now() < end, "agentd did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    guard
+}
+
+fn launch(socket: &Path, extra: &[&str], env: &[(&str, &Path)]) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_agentd"))
         .arg("--socket")
         .arg(socket)
         .arg("--fake-system")
@@ -30,14 +40,7 @@ fn start(socket: &Path, extra: &[&str], env: &[(&str, &Path)]) -> Guard {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .unwrap();
-    let guard = Guard(child);
-    let end = Instant::now() + Duration::from_secs(10);
-    while UnixStream::connect(socket).is_err() {
-        assert!(Instant::now() < end, "agentd did not start");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    guard
+        .unwrap()
 }
 
 fn ask(socket: &Path, line: &Value) -> Value {
@@ -99,6 +102,61 @@ fn with_app_exits_when_stdin_closes() {
     let _open = UnixStream::connect(&socket).unwrap();
     drop(d.0.stdin.take());
     let status = exit_within(&mut d.0, Duration::from_secs(2)).expect("agentd stayed behind");
+    assert_eq!(status.code(), Some(0), "{status}");
+    assert!(!socket.exists(), "the socket is cleaned up");
+}
+
+/// Like a Keychain dialog nobody answers: the look for the key never comes
+/// back. Debug builds only, as the pretend store's delay is.
+#[cfg(debug_assertions)]
+#[test]
+fn with_app_exits_even_when_the_key_store_never_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("agentd.sock");
+    let env = [
+        ("PIKKO_TEST_KEY_DELAY_MS", Path::new("600000")),
+        ("PIKKO_APP_GONE_MS", Path::new("4000")),
+    ];
+    let mut d = start(&socket, &["--with-app"], &env);
+    let state = ask(&socket, &json!({"type": "app", "op": "state"}));
+    assert_eq!(state["data"]["cloud_key"], false, "{state}");
+
+    drop(d.0.stdin.take());
+    // Until it has ended, no second agentd starts beside it.
+    let mut second = Guard(launch(&socket, &[], &[]));
+    let refused = exit_within(&mut second.0, Duration::from_secs(3));
+    assert_eq!(refused.and_then(|s| s.code()), Some(1), "two agentds");
+    assert_eq!(d.0.try_wait().unwrap(), None, "the first had already gone");
+
+    let status = exit_within(&mut d.0, Duration::from_secs(10)).expect("agentd stayed behind");
+    assert_eq!(status.code(), Some(0), "{status}");
+    assert!(!socket.exists(), "the socket is cleaned up");
+}
+
+/// Being told to stop waits for blocking work, however long it takes, and
+/// keeps the socket until then.
+#[cfg(debug_assertions)]
+#[test]
+fn told_to_stop_it_still_waits_for_blocking_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("agentd.sock");
+    let env = [
+        ("PIKKO_TEST_KEY_DELAY_MS", Path::new("3000")),
+        ("PIKKO_APP_GONE_MS", Path::new("1")),
+    ];
+    let mut d = start(&socket, &["--with-app"], &env);
+    let asked = Instant::now();
+    ask(&socket, &json!({"type": "app", "op": "state"}));
+    let pid = libc::pid_t::try_from(d.0.id()).unwrap();
+    // SAFETY: the child is ours and hasn't been waited for.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    assert_eq!(exit_within(&mut d.0, Duration::from_millis(1000)), None);
+    assert!(socket.exists(), "a second agentd could start");
+    let status = exit_within(&mut d.0, Duration::from_secs(10)).expect("agentd stayed");
+    assert!(
+        asked.elapsed() >= Duration::from_secs(3),
+        "work was cut off"
+    );
     assert_eq!(status.code(), Some(0), "{status}");
     assert!(!socket.exists(), "the socket is cleaned up");
 }

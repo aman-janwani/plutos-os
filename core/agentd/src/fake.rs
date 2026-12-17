@@ -9,6 +9,7 @@ use async_trait::async_trait;
 #[cfg(feature = "test-hooks")]
 use pikko_agent::computer::pap::{Turn, turns_text};
 use pikko_agent::model::{ChatClient, ModelError, Msg, Reply};
+use pikko_agent::secrets::{MemoryStore, SecretError, SecretStore};
 use pikko_agent::tool::ToolError;
 use pikko_agent::tools::media::{MediaCmd, MediaControl};
 use pikko_agent::undo::{CommandRunner, UndoError};
@@ -74,6 +75,29 @@ fn canned_suggestion(messages: &[Msg]) -> Option<Reply> {
                 .into(),
         )
     })
+}
+
+/// A pretend key store, empty at the start. In debug builds it takes
+/// `PIKKO_TEST_KEY_DELAY_MS` to answer, like a Keychain that is asking the
+/// person.
+#[derive(Default)]
+pub struct FakeKeys(MemoryStore);
+
+impl SecretStore for FakeKeys {
+    fn get(&self, name: &str) -> Option<String> {
+        if cfg!(debug_assertions)
+            && let Some(ms) = std::env::var("PIKKO_TEST_KEY_DELAY_MS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+        {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
+        self.0.get(name)
+    }
+
+    fn set(&self, name: &str, value: &str) -> Result<(), SecretError> {
+        self.0.set(name, value)
+    }
 }
 
 /// A pretend cloud that answers every request the same way, in this process.

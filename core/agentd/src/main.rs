@@ -27,7 +27,7 @@ use pikko_agent::model::{
 use pikko_agent::paths::{SocketPathError, default_socket};
 use pikko_agent::platform::Platform;
 use pikko_agent::prefs::Prefs;
-use pikko_agent::secrets::{MemoryStore, SecretStore};
+use pikko_agent::secrets::SecretStore;
 use pikko_agent::selfrestart::{self, ExeWatch, InFlight, should_restart};
 use pikko_agent::service::{Service, load_device_only};
 use pikko_agent::spend_log::CloudLog;
@@ -121,8 +121,9 @@ fn base_dir(var: &str, fallback: &str) -> PathBuf {
 
 /// The person's keyring. On a Mac, a practice copy keeps its key under a
 /// name of its own.
-fn secret_store(practice: &Practice) -> Arc<dyn SecretStore> {
-    let _ = practice;
+fn secret_store(
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] practice: &Practice,
+) -> Arc<dyn SecretStore> {
     #[cfg(target_os = "linux")]
     {
         Arc::new(pikko_agent::secrets::KeyringStore)
@@ -136,7 +137,7 @@ fn secret_store(practice: &Practice) -> Arc<dyn SecretStore> {
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        Arc::new(MemoryStore::default())
+        Arc::new(pikko_agent::secrets::MemoryStore::default())
     }
 }
 
@@ -329,7 +330,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
             Arc::new(fake::FakeLocal),
             cloud_url,
             saved.cloud_model.clone(),
-            Arc::new(MemoryStore::default()),
+            Arc::new(fake::FakeKeys::default()),
             Arc::new(SpendTracker::new(saved.spend_cap_usd)),
         );
         let chooser = if args.fake_cloud && cfg!(debug_assertions) {
@@ -751,8 +752,20 @@ fn app_gone() -> tokio::sync::oneshot::Receiver<()> {
     rx
 }
 
-/// How long requests under way may go on after the app has gone.
+/// How long work under way may go on after the app has gone: first the
+/// requests, then the blocking calls they leave behind.
 const FINISH_WITHIN: Duration = Duration::from_secs(10);
+
+/// What blocking calls get even when the requests took all of that, so a file
+/// being written is finished. One that still isn't (a Keychain dialog nobody
+/// answers) ends with the process.
+const BLOCKING_AT_LEAST: Duration = Duration::from_secs(2);
+
+fn app_gone_limit() -> Duration {
+    debug_env_or("PIKKO_APP_GONE_MS", "")
+        .parse()
+        .map_or(FINISH_WITHIN, Duration::from_millis)
+}
 
 /// Waits until no request is being answered, at most `limit`, so a change
 /// isn't cut off between two files.
@@ -765,8 +778,50 @@ async fn finish_requests(in_flight: &AtomicUsize, limit: Duration) {
     let _ = tokio::time::timeout(limit, idle).await;
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> std::process::ExitCode {
+/// How the daemon stopped, and what is left to do before the process ends.
+struct Ending {
+    code: std::process::ExitCode,
+    /// Set when the app has gone: blocking calls may go on until then.
+    until: Option<Instant>,
+    /// Still listening, so a second agentd finds this one and doesn't start.
+    socket: Option<(PathBuf, std::os::unix::net::UnixListener)>,
+}
+
+impl From<u8> for Ending {
+    /// It never got to serve.
+    fn from(code: u8) -> Ending {
+        Ending {
+            code: code.into(),
+            until: None,
+            socket: None,
+        }
+    }
+}
+
+fn main() -> std::process::ExitCode {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("the runtime starts");
+    let ending = runtime.block_on(run());
+    match ending.until {
+        Some(until) => {
+            let left = until.saturating_duration_since(Instant::now());
+            runtime.shutdown_timeout(left.max(BLOCKING_AT_LEAST));
+        }
+        // Waits for every blocking call, however long it takes.
+        None => drop(runtime),
+    }
+    if let Some((path, listener)) = ending.socket {
+        // In this order: once nobody listens, another agentd may put its own
+        // socket at this path.
+        let _ = std::fs::remove_file(path);
+        drop(listener);
+    }
+    ending.code
+}
+
+async fn run() -> Ending {
     // Note the program file before the socket exists: anything that sees the
     // socket may already be replacing the file (an upgrade, or the restart
     // test), and a stamp taken after that would never see a change.
@@ -774,28 +829,28 @@ async fn main() -> std::process::ExitCode {
     let args = Args::parse();
     if args.fake_cloud && !cfg!(debug_assertions) {
         eprintln!("--fake-cloud is only available in test builds.");
-        return std::process::ExitCode::from(2);
+        return Ending::from(2);
     }
     if args.fake_local_groups.is_some() && !cfg!(debug_assertions) {
         eprintln!("--fake-local-groups is only available in test builds.");
-        return std::process::ExitCode::from(2);
+        return Ending::from(2);
     }
     let socket = match args.socket.clone().map(Ok).unwrap_or_else(default_socket) {
         Ok(s) => s,
         Err(SocketPathError::NotFound) => {
             eprintln!("I couldn't find where to listen. Use --socket to tell me.");
-            return std::process::ExitCode::from(1);
+            return Ending::from(1);
         }
         Err(e) => {
             eprintln!("{e}");
-            return std::process::ExitCode::from(1);
+            return Ending::from(1);
         }
     };
     let listener = match bind(&socket) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("I couldn't start listening: {e}");
-            return std::process::ExitCode::from(1);
+            return Ending::from(1);
         }
     };
 
@@ -803,7 +858,7 @@ async fn main() -> std::process::ExitCode {
         Ok((s, staging)) => (Arc::new(s), staging),
         Err(e) => {
             eprintln!("I couldn't get ready: {e}");
-            return std::process::ExitCode::from(1);
+            return Ending::from(1);
         }
     };
     // Standing jobs run on their clock. The pretend system (tests) starts
@@ -890,17 +945,20 @@ async fn main() -> std::process::ExitCode {
             _ = terminate.recv() => break,
         }
     }
-    if finish {
-        // The socket stays until the end, so no second agentd starts beside
-        // this one. Being told to stop still works.
+    let until = finish.then(|| Instant::now() + app_gone_limit());
+    if let Some(until) = until {
+        // Being told to stop ends this wait, as it does the loop above.
         tokio::select! {
-            _ = finish_requests(&in_flight, FINISH_WITHIN) => {}
+            _ = finish_requests(&in_flight, until.saturating_duration_since(Instant::now())) => {}
             _ = tokio::signal::ctrl_c() => {}
             _ = terminate.recv() => {}
         }
     }
-    let _ = std::fs::remove_file(&socket);
-    exit
+    Ending {
+        code: exit,
+        until,
+        socket: listener.into_std().ok().map(|l| (socket, l)),
+    }
 }
 
 fn start_mac_updater(upgrading: Arc<AtomicBool>) {
