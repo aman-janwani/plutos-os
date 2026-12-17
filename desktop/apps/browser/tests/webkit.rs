@@ -95,7 +95,8 @@ fn main() {
     // The chrome's views, as the browser makes them: pikko-web-host's one
     // context and ephemeral session, with the pikko:// scheme.
     let mut chrome = ShellViews::new().expect("chrome views");
-    scheme::register_with_csp(chrome.context(), ASSETS, Rc::new(|_| None), CSP);
+    let dynamic: scheme::Dynamic = Rc::new(|_| None);
+    scheme::register_with_csp(chrome.context(), ASSETS, dynamic, CSP);
     let chrome_view = chrome.create_in(scheme::app_prefix("browser"));
     let _chrome_win = window_with(&chrome_view);
     load(&chrome_view, "pikko://app/browser/index.html");
@@ -135,6 +136,7 @@ fn main() {
     println!("ok pages_never_share_the_chrome_context");
 
     // --- page_cannot_load_pikko_scheme -------------------------------------
+    load(&page, "about:blank");
     let committed: Rc<RefCell<Vec<String>>> = Rc::default();
     let failed = Rc::new(Cell::new(false));
     let c = committed.clone();

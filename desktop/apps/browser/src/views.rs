@@ -1,0 +1,166 @@
+//! The page views: one WebKit context and one lasting network session for
+//! every tab, never the chrome's. No `pikko://` scheme is registered here,
+//! so no page can load the chrome or another Plutos page.
+
+use std::path::Path;
+
+use gtk4::glib;
+use pikko_browser_core::Profile;
+use pikko_web_host::view::acceleration_policy;
+use webkit6::prelude::*;
+use webkit6::{
+    CacheModel, NavigationPolicyDecision, NetworkSession, PolicyDecisionType, Settings,
+    TLSErrorsPolicy, UserContentManager, WebContext, WebView,
+};
+
+/// Schemes a page view may navigate to. Anything else (`pikko:`, a program's
+/// own scheme) is refused before it loads.
+const PAGE_SCHEMES: [&str; 6] = ["http", "https", "file", "about", "data", "blob"];
+
+/// The pages' context and lasting session. Every tab's view comes from here.
+pub struct PageViews {
+    context: WebContext,
+    session: NetworkSession,
+}
+
+impl PageViews {
+    /// A context of its own (never pikko-web-host's) with automation off,
+    /// and a lasting session in `profile`'s folders that fails every load
+    /// with a certificate error.
+    pub fn new(profile: &Profile) -> PageViews {
+        let context = WebContext::new();
+        context.set_automation_allowed(false);
+        context.set_cache_model(CacheModel::WebBrowser);
+        let session = match (private_dir(&profile.data), private_dir(&profile.cache)) {
+            (Some(data), Some(cache)) => NetworkSession::new(Some(data), Some(cache)),
+            _ => {
+                glib::g_warning!(
+                    "pikko-browser",
+                    "the profile's folders can't be used; nothing will be kept"
+                );
+                NetworkSession::new_ephemeral()
+            }
+        };
+        session.set_tls_errors_policy(TLSErrorsPolicy::Fail);
+        // Downloads arrive with Task 45d; until then nothing is saved.
+        session.connect_download_started(|_, download| download.cancel());
+        PageViews { context, session }
+    }
+
+    pub fn context(&self) -> &WebContext {
+        &self.context
+    }
+
+    pub fn network_session(&self) -> &NetworkSession {
+        &self.session
+    }
+
+    /// A new tab's view: the pages' context and session, [`web_settings`],
+    /// a content manager of its own, and the page rules. Nothing is loaded.
+    pub fn create(&self) -> WebView {
+        let view = WebView::builder()
+            .web_context(&self.context)
+            .network_session(&self.session)
+            .user_content_manager(&UserContentManager::new())
+            .settings(&web_settings())
+            .build();
+        page_rules(&view);
+        view
+    }
+}
+
+/// `dir` made (only the person may read it) and as a string, or `None` when
+/// it can't be used.
+fn private_dir(dir: &Path) -> Option<&str> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .ok()?;
+    dir.to_str()
+}
+
+/// The settings every page view gets. The user agent is WebKit's own, so a
+/// site sees the browser it is talking to.
+pub fn web_settings() -> Settings {
+    let s = Settings::new();
+    s.set_enable_javascript(true);
+    // The inspector exists only in test-hooks builds.
+    s.set_enable_developer_extras(cfg!(feature = "test-hooks"));
+    // File pages reach no other file and nothing on the web.
+    s.set_allow_file_access_from_file_urls(false);
+    s.set_allow_universal_access_from_file_urls(false);
+    s.set_javascript_can_open_windows_automatically(false);
+    // WebKit's fixes for sites that refuse browsers they don't know.
+    s.set_enable_site_specific_quirks(true);
+    s.set_enable_webgl(true);
+    if let Some(policy) = acceleration_policy(std::env::var("PIKKO_WEBKIT_ACCEL").ok().as_deref())
+    {
+        s.set_hardware_acceleration_policy(policy);
+    }
+    s
+}
+
+/// What a page may not do in 45b: open windows (tabs arrive with 45c),
+/// navigate to a scheme outside [`PAGE_SCHEMES`], or be granted a permission
+/// (site permissions arrive with 45d).
+fn page_rules(view: &WebView) {
+    view.connect_decide_policy(|_, decision, kind| match kind {
+        PolicyDecisionType::NavigationAction | PolicyDecisionType::NewWindowAction => {
+            let uri = decision
+                .downcast_ref::<NavigationPolicyDecision>()
+                .and_then(|d| d.navigation_action())
+                .and_then(|a| a.request())
+                .and_then(|r| r.uri())
+                .map(|u| u.to_string())
+                .unwrap_or_default();
+            if kind == PolicyDecisionType::NewWindowAction || !page_may_open(&uri) {
+                decision.ignore();
+                true
+            } else {
+                false
+            }
+        }
+        _ => false,
+    });
+    view.connect_create(|_, _| None);
+    view.connect_permission_request(|_, request| {
+        request.deny();
+        true
+    });
+}
+
+/// Whether a page view may navigate to `uri`.
+pub fn page_may_open(uri: &str) -> bool {
+    let scheme = uri.split_once(':').map(|(s, _)| s).unwrap_or_default();
+    PAGE_SCHEMES
+        .iter()
+        .any(|s| scheme.eq_ignore_ascii_case(s))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::page_may_open;
+
+    #[test]
+    fn pages_never_open_the_pikko_scheme() {
+        for uri in [
+            "pikko://app/browser/index.html",
+            "PIKKO://shell/dock/",
+            "steam://run/1",
+            "",
+            "no-scheme",
+        ] {
+            assert!(!page_may_open(uri), "{uri}");
+        }
+        for uri in [
+            "https://example.com/",
+            "http://127.0.0.1:8000/",
+            "about:blank",
+            "file:///home/asha/page.html",
+        ] {
+            assert!(page_may_open(uri), "{uri}");
+        }
+    }
+}

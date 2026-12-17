@@ -1,11 +1,12 @@
 //! The typed bridge for the built-in apps (Calculator, Notes, Files, Viewer,
-//! and the Convert app).
+//! the Convert app, and Plutos Browser's chrome).
 //!
 //! Like the shell's bridge it is a security boundary: a message is at most
 //! [`MAX_MESSAGE_BYTES`], decodes into a Rust enum with unknown fields
 //! rejected, and is checked against the sending app's permission list. No call
-//! takes a path, command, URL or argv (the one named exception is `address` on
-//! `FilesConnect`, Files' network folders); files are referred to
+//! takes a path, command, URL or argv (the named exceptions are `address` on
+//! `FilesConnect`, Files' network folders, and `input` on `BrowserNavigate`,
+//! what the person typed in the browser's address bar); files are referred to
 //! only by tokens the host issued ([`token::TokenTable`]), and Files may touch
 //! only the home folder and drives ([`roots::Roots`]).
 //!
@@ -18,6 +19,7 @@ mod accounts;
 mod ai;
 mod apps;
 mod bluetooth;
+mod browser;
 mod call;
 mod decode;
 mod displays;
@@ -49,6 +51,10 @@ pub use apps::{
     PermApp, PermGrant, PermTable, StartupRow,
 };
 pub use bluetooth::{BtDeviceView, BtKind, BtListReply, BtPromptKind, BtPromptView};
+pub use browser::{
+    BrowserState, MAX_BROWSER_INPUT_BYTES, MAX_PAGE_AREA_PX, Security, TabView,
+    browser_state_event,
+};
 pub use call::{
     Angle, AppAgentReply, AppCall, AppEnvelope, AppId, AppNs, CalcEvalReply, CalcGroupingReply,
     CalcLoadReply, CalcState, CalcTab, CamMode, ConvCategory, ConvertCall, ConvertState, EvalMode,

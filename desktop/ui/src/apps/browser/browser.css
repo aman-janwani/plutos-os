@@ -1,0 +1,190 @@
+/* Plutos Browser's chrome: one bar of controls over the page area. Ink
+   behind, mist text, haze for focus; the page view (native, the browser's)
+   sits over .br-page. Every colour is a token; type is in rem so the text
+   scale applies. */
+.browser {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  --key: color-mix(in srgb, var(--mist) 9%, transparent);
+  --key-hover: color-mix(in srgb, var(--mist) 16%, transparent);
+  --line: color-mix(in srgb, var(--mist) 16%, transparent);
+}
+.browser button,
+.browser input {
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  letter-spacing: var(--ls-body);
+  color: var(--mist);
+}
+.browser button {
+  cursor: pointer;
+}
+.browser button:focus-visible,
+.br-input:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+.browser [disabled] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.br-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.5rem 0.75rem;
+  border-block-end: 1px solid var(--line);
+  background: var(--ink);
+}
+.br-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 2rem;
+  block-size: 2rem;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  transition: background-color var(--dur-fast) var(--ease-standard);
+}
+.br-key:hover:not([disabled]) {
+  background: var(--key-hover);
+}
+.br-icon {
+  inline-size: 1.125rem;
+  block-size: 1.125rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* Back and forward point the other way in a right-to-left language. */
+:dir(rtl) .br-key .br-icon {
+  scale: -1 1;
+}
+
+.br-address {
+  position: relative;
+  flex: 1;
+  min-inline-size: 0;
+  margin-inline-start: 0.25rem;
+}
+.br-field {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-block-size: 2.25rem;
+  padding-inline: 0.625rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--key);
+}
+.br-field:focus-within {
+  border-color: var(--haze);
+}
+.br-field[data-problem] {
+  border-color: var(--coral);
+}
+.br-input {
+  flex: 1;
+  min-inline-size: 0;
+  padding: 0.375rem 0;
+  border: 0;
+  background: transparent;
+  outline: none;
+}
+.br-input::placeholder {
+  color: var(--grey);
+}
+.br-security {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex: none;
+  font-size: var(--fs-footnote);
+  line-height: var(--lh-footnote);
+  letter-spacing: var(--ls-footnote);
+  font-weight: var(--fw-medium);
+}
+.br-security[data-security="secure"] {
+  color: var(--haze);
+}
+.br-security[data-security="not_secure"] {
+  color: var(--grey);
+}
+.br-security[data-security="error"] {
+  color: var(--coral);
+}
+.br-security .br-icon {
+  inline-size: 1rem;
+  block-size: 1rem;
+}
+.br-problem {
+  position: absolute;
+  inset-inline-start: 1rem;
+  inset-block-start: calc(100% + 0.25rem);
+  z-index: 1;
+  margin: 0;
+  padding: 0.375rem 0.75rem;
+  border-radius: 8px;
+  background: var(--moon);
+  color: var(--mist);
+  font-size: var(--fs-footnote);
+  line-height: var(--lh-footnote);
+  letter-spacing: var(--ls-footnote);
+}
+
+/* The page area: the page view covers it once a page is open. */
+.br-page {
+  flex: 1;
+  min-block-size: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--ink);
+}
+.br-hint {
+  margin: 0;
+  color: var(--grey);
+}
+
+.br-card {
+  max-inline-size: 34rem;
+  padding: 2rem;
+  border-radius: 16px;
+  background: var(--moon);
+}
+.br-card h1 {
+  margin: 0 0 0.75rem;
+  font-family: var(--font-heading);
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+  letter-spacing: var(--ls-title);
+  font-weight: var(--fw-semibold);
+}
+.br-card p {
+  margin: 0 0 1.25rem;
+  max-inline-size: var(--measure);
+}
+.br-primary {
+  min-block-size: 2.25rem;
+  padding: 0.5rem 1.25rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--coral);
+  color: var(--ink) !important;
+  font-weight: var(--fw-bold);
+}
+
+@media (forced-colors: active) {
+  .br-field,
+  .br-key {
+    border: 1px solid ButtonText;
+  }
+}

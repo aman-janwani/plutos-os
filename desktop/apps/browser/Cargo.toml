@@ -24,6 +24,7 @@ path = "src/main.rs"
 
 [dependencies]
 pikko-app-bridge = { path = "../../app-bridge" }
+pikko-bridge = { path = "../../bridge" }
 pikko-browser-core = { path = "../browser-core" }
 pikko-web-host = { path = "../../web-host" }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
