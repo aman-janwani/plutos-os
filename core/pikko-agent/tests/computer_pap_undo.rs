@@ -16,7 +16,7 @@ use pap_schema::pb::ParamKind;
 use pap_tree::{Action, Mirror, Node, ParamSpec, RectI, Risk, Role, States, UndoKind};
 use pikko_agent::computer::consent::ScreenAccess;
 use pikko_agent::computer::pap::undo::{AppUndo, ScreenToken};
-use pikko_agent::computer::pap::{PapInvokeOutcome, PapScope};
+use pikko_agent::computer::pap::{CHANGED, PapInvokeOutcome, PapScope};
 use pikko_agent::computer::rules::{CANT_UNDO, LIMITED_UNDO, judge_pap};
 use pikko_agent::computer::service::{ComputerService, HelperFactory, VisionSource};
 use pikko_agent::computer::*;
@@ -1976,4 +1976,172 @@ async fn a_record_from_before_still_loads_and_works() {
     store(&r).restore(&old(OFFICE, "sheet")).await.unwrap();
     let nodes: Vec<_> = undos(&r).into_iter().map(|(n, _)| n).collect();
     assert_eq!(nodes, [Some(tab_ids(0, 1).0), Some(tab_ids(1, 1).0)]);
+}
+
+// ---- several tabs and the files undo; a helper that says not now (review 1) ---------------------
+
+const BUSY: &str = "The app is busy, so I didn't do it.";
+const TWO: [(u64, &str); 2] = [(0, "Marks"), (1, "Term2")];
+
+/// A step of `s` on `verb` in tab 0 of `tree`, with a yes if it asks; true
+/// when it asked, with what it can't put back.
+async fn in_first_tab(r: &Rig, s: &mut Session, tree: &Mirror, verb: &str, params: Value) -> bool {
+    s.show_tree(tree.clone());
+    let node = format!("#{}", tab_ids(0, 0).0);
+    r.model.push(VERB, app_verb(&node, verb, params));
+    let st = s.step(&r.deps).await;
+    let SessionState::WaitingApproval { id, preview, .. } = st else {
+        assert_eq!(st, SessionState::Running);
+        return false;
+    };
+    assert!(preview.contains(LIMITED_UNDO), "{preview}");
+    s.approve(id);
+    s.show_tree(tree.clone());
+    assert_eq!(s.step(&r.deps).await, SessionState::Running);
+    true
+}
+
+/// Export PDF is undone by the files, and in one of several tabs nothing
+/// says which file is its own: it asks first, and no tab's file is copied.
+/// So does a verb whose app offers no undo, for the same reason.
+#[tokio::test]
+async fn a_files_undo_in_one_of_several_tabs_asks_and_copies_no_tabs_file() {
+    for (tree, verb, params) in [
+        (office(&TWO, 0), "sheet.export_pdf", json!({})),
+        (
+            office_without_undo(&TWO),
+            "sheet.insert_row",
+            json!({"above": 3}),
+        ),
+    ] {
+        let r = rig();
+        let files = vec![r.file("Marks.xlsx", "m1"), r.file("Term2.xlsx", "t1")];
+        r.helper.set_shared_documents(tab_ids(0, 0).0, files);
+        r.helper.push_invoke(done(None));
+        let mut s = session();
+        assert!(
+            in_first_tab(&r, &mut s, &tree, verb, params).await,
+            "{verb} asks first"
+        );
+        assert_eq!(r.task_dirs(), 0, "{verb} copied nothing");
+        let entry = r.screen_history()[0].clone();
+        assert!(!entry.summary.contains("xlsx"), "{}", entry.summary);
+        assert!(!undoable(&r, entry.change_id), "never said to be undoable");
+    }
+}
+
+/// The student saves the other tab's file between two exports of one task:
+/// undoing either never puts the older one back.
+#[tokio::test]
+async fn undo_of_an_export_keeps_what_the_student_saved_in_another_tab() {
+    for undone in [0, 1] {
+        let r = rig();
+        let files = vec![r.file("Marks.xlsx", "m1"), r.file("Term2.xlsx", "t1")];
+        r.helper.set_shared_documents(tab_ids(0, 0).0, files);
+        let tree = office(&TWO, 0);
+        let mut s = session();
+        r.helper.push_invoke(done(None));
+        in_first_tab(&r, &mut s, &tree, "sheet.export_pdf", json!({})).await;
+        r.file("Term2.xlsx", "saved by the student");
+        r.helper.push_invoke(done(None));
+        in_first_tab(&r, &mut s, &tree, "sheet.export_pdf", json!({})).await;
+        let id = r.screen_history()[undone].change_id;
+        let _ = r.exec.undo_change(id).await;
+        assert_eq!(
+            r.read("Term2.xlsx").as_deref(),
+            Some("saved by the student"),
+            "undoing export {undone}"
+        );
+    }
+}
+
+/// A file the step itself names is still copied, whatever the tabs have open.
+#[tokio::test]
+async fn a_file_the_step_names_is_still_copied_in_one_of_several_tabs() {
+    let r = rig();
+    let term2 = r.file("Term2.xlsx", "t1");
+    let named = r.file("Photo.png", "p1");
+    r.helper.set_shared_documents(3, vec![term2]);
+    r.helper.set_file_token("tokP", &named);
+    let mut s = session();
+    let rename = json!({"file": "tokP", "name": "P2.png"});
+    step(&r, &mut s, VERB, app_verb("#3", "files.rename", rename)).await;
+    r.helper.push_invoke(done(None));
+    say_yes(&r, &mut s).await;
+    let copies: Vec<String> = walk(&r.staging)
+        .into_iter()
+        .filter_map(|p| fs::read_to_string(p).ok())
+        .collect();
+    assert!(copies.iter().any(|c| c == "p1"), "{copies:?}");
+    assert!(!copies.iter().any(|c| c == "t1"), "{copies:?}");
+}
+
+/// The helper said no before it sent anything (the app was busy, or the
+/// tab's name changed since the read): the page that has the token hasn't
+/// been asked, so it is, with a new read. One that said no itself isn't.
+#[tokio::test(start_paused = true)]
+async fn a_tab_the_helper_could_not_ask_is_asked_again() {
+    for not_sent in [CHANGED, BUSY] {
+        let r = rig();
+        let _svc = real_undo(&r);
+        let id = insert_in_tab(&r, &office(&TWO, 0), 0, b"sheet-a-1").await;
+        r.helper.push_pap(frames(&office(&TWO, 1)));
+        r.helper
+            .push_invoke(Ok(PapInvokeOutcome::Refused(not_sent.into())));
+        r.helper.push_invoke(says_no());
+        r.helper.push_invoke(done(None));
+        r.exec.undo_change(id).await.unwrap();
+        let nodes: Vec<_> = undos(&r).into_iter().map(|(n, _)| n).collect();
+        let (first, second) = (Some(tab_ids(0, 1).0), Some(tab_ids(1, 1).0));
+        assert_eq!(nodes, [first, second, first], "after {not_sent:?}");
+        assert_eq!(r.helper.pap_reads().len(), 2);
+    }
+}
+
+/// Never asked in all that time: the reason is said, not that the document
+/// may have been closed.
+#[tokio::test(start_paused = true)]
+async fn an_undo_that_could_not_be_asked_says_why() {
+    let r = rig();
+    let _svc = real_undo(&r);
+    let one = [(0, "Marks")];
+    let id = insert_in_tab(&r, &office(&one, 0), 0, b"sheet-a-1").await;
+    r.helper.push_pap(frames(&office(&one, 1)));
+    for _ in 0..100 {
+        r.helper
+            .push_invoke(Ok(PapInvokeOutcome::Refused(BUSY.into())));
+    }
+    let words = r.exec.undo_change(id).await.unwrap_err().to_string();
+    assert!(words.contains(BUSY), "{words}");
+    assert!(!words.contains("closed"), "{words}");
+    let asked = undos(&r).len();
+    assert!((2..=30).contains(&asked), "asked {asked} times in 5 s");
+    assert!(undoable(&r, id), "it may be tried again");
+}
+
+/// The window is open and has no undo for it any more: not called closed.
+#[tokio::test(start_paused = true)]
+async fn an_open_window_with_no_undo_is_not_called_closed() {
+    let r = rig();
+    let _svc = real_undo(&r);
+    let mut s = session();
+    r.helper.push_invoke(done(Some(b"notes-1")));
+    step(&r, &mut s, VERB, app_verb("#4", "notes.new", json!({}))).await;
+    let mut now = tree();
+    now.set_actions(
+        tree()
+            .actions()
+            .iter()
+            .filter(|a| a.id != "notes.undo")
+            .cloned()
+            .collect(),
+    );
+    r.helper.push_pap(frames(&now));
+    let id = r.screen_history()[0].change_id;
+    let words = r.exec.undo_change(id).await.unwrap_err().to_string();
+    assert!(!words.contains("isn't open"), "{words}");
+    assert!(
+        words.contains("That app's window can't take it back any more."),
+        "{words}"
+    );
 }

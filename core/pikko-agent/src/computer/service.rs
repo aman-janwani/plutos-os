@@ -20,8 +20,8 @@ pub use super::helper::HELPER_STOPPED;
 use super::helper::{BarState, Capture, HelperError, HelperEvent, InputHelper, Permission};
 use super::pap::undo::{AppUndo, ScreenChanges, ScreenToken};
 use super::pap::{
-    CANT_READ_TREES, PapConfig, PapFiles, PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead,
-    PapScope, PapSettings, PapUpdate,
+    APP_REFUSED, CANT_READ_TREES, CHANGED, PapConfig, PapFiles, PapFilesQuery, PapInvoke,
+    PapInvokeOutcome, PapRead, PapScope, PapSettings, PapUpdate,
 };
 use super::redact::{redact, redact_image, to_snapshot_jpeg};
 use super::remote::{ChildLauncher, RemoteHelper, trusted_launcher};
@@ -1007,6 +1007,8 @@ pub const APP_UNDO_BUSY: &str =
     "I'm using the screen for a task right now. Undo this once the task is over.";
 const APP_UNDO_DAMAGED: &str = "The app's undo note is damaged.";
 const APP_UNDO_CLOSED: &str = "That app's window isn't open any more";
+/// What an undo says when the app's window is open and offers no undo.
+const APP_UNDO_NOT_OFFERED: &str = "That app's window can't take it back any more.";
 /// What an undo says once the tab its change was made in is gone.
 const APP_UNDO_TAB_CLOSED: &str = "That document isn't open any more.";
 /// Added when every open document said no to a change made in a tab.
@@ -1081,8 +1083,11 @@ impl ComputerService {
     ///   is open: a page keeps its number for as long as it is open, so
     ///   without it the page is gone.
     /// - That tab (or, with none kept, the first page to offer the undo) is
-    ///   looked for until [`APP_UNDO_WAIT`]. A page whose ids changed since
-    ///   the read (`Gone`: nothing was sent) is looked for again.
+    ///   looked for until [`APP_UNDO_WAIT`].
+    /// - A page that wasn't asked at all is asked again with a new read,
+    ///   until then too: its ids changed since the read (`Gone`), or the
+    ///   helper refused before it sent anything (a busy app, a tab with
+    ///   another name by now). Only [`APP_REFUSED`] is the page's own no.
     async fn app_undo(
         &self,
         helper: &dyn InputHelper,
@@ -1092,7 +1097,6 @@ impl ComputerService {
         let pap = self.session_pap();
         let until = tokio::time::Instant::now() + APP_UNDO_WAIT;
         let mut asked = HashSet::new();
-        let mut said: Vec<String> = Vec::new();
         loop {
             // A session may have started while this waited.
             if self.session_active() {
@@ -1115,7 +1119,7 @@ impl ComputerService {
                 Some(_) => places.iter().any(|p| p.tab == to.tab),
                 None => !places.is_empty(),
             };
-            let mut moved = false;
+            let mut not_asked: Option<String> = None;
             for p in places.iter().filter(|_| there) {
                 if asked.contains(&p.index) {
                     continue;
@@ -1132,13 +1136,16 @@ impl ComputerService {
                 };
                 let maybe = match helper.pap_invoke(inv).await {
                     Ok(PapInvokeOutcome::Done { .. }) => return Ok(()),
-                    Ok(PapInvokeOutcome::Refused(w)) => {
+                    Ok(PapInvokeOutcome::Refused(w)) if w == APP_REFUSED => {
                         asked.insert(p.index);
-                        said.push(w);
+                        continue;
+                    }
+                    Ok(PapInvokeOutcome::Refused(w)) => {
+                        not_asked.get_or_insert(w);
                         continue;
                     }
                     Ok(PapInvokeOutcome::Gone) => {
-                        moved = true;
+                        not_asked.get_or_insert_with(|| CHANGED.into());
                         break;
                     }
                     Ok(PapInvokeOutcome::Failed(w) | PapInvokeOutcome::HandOver(w)) => w,
@@ -1149,17 +1156,17 @@ impl ComputerService {
                 };
                 return Err(cant_take_back(&maybe));
             }
-            if there && !moved {
-                said.dedup();
-                if to.tab.is_some() {
-                    said.push(APP_UNDO_NOT_THERE.into());
-                }
-                return Err(cant_take_back(&said.join(" ")));
+            if there && not_asked.is_none() {
+                return Err(cant_take_back(&match to.tab {
+                    Some(_) => format!("{APP_REFUSED} {APP_UNDO_NOT_THERE}"),
+                    None => APP_REFUSED.into(),
+                }));
             }
             if tokio::time::Instant::now() >= until {
-                return Err(match &to.tab {
-                    Some(_) => UndoError::Unavailable(APP_UNDO_TAB_CLOSED.into()),
-                    None => closed(),
+                return Err(match (not_asked, &to.tab) {
+                    (Some(why), _) => cant_take_back(&why),
+                    (None, Some(_)) => UndoError::Unavailable(APP_UNDO_TAB_CLOSED.into()),
+                    (None, None) => UndoError::Unavailable(APP_UNDO_NOT_OFFERED.into()),
                 });
             }
             tokio::time::sleep(APP_UNDO_POLL).await;

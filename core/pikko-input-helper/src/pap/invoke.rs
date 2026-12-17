@@ -46,7 +46,7 @@ use pap_schema::pb;
 use pap_tree::{Action, Mirror, Node, ParamSpec, Risk, Role, States};
 use pikko_agent::computer::bench::Fallback;
 use pikko_agent::computer::helper::INPUT_CUT_SHORT;
-pub use pikko_agent::computer::pap::CHANGED;
+pub use pikko_agent::computer::pap::{APP_REFUSED, CHANGED};
 use pikko_agent::computer::pap::{
     INVOKE_INPUT_BY, PapFiles, PapFilesQuery, PapInvoke, PapInvokeOutcome,
 };
@@ -80,7 +80,6 @@ const BUSY: &str = "The app is busy, so I didn't do it.";
 const NOT_ALLOWED: &str = "I'm not allowed to do things in that app.";
 const LOCKED: &str = "The screen is locked, so I didn't do it.";
 const TOO_LONG: &str = "That's too much to send to the app at once.";
-const APP_REFUSED: &str = "The app didn't do it.";
 const APP_FAILED: &str = "The app couldn't do it.";
 
 /// What `invoke` needs from the live helper (a recording stand-in in the

@@ -126,6 +126,11 @@ pub const CANT_INVOKE: &str = "This helper can't use apps' named actions.";
 /// longer what was judged in the tree `pap_seq` names.
 pub const CHANGED: &str = "It changed since you saw it, so I didn't do it.";
 
+/// What the helper answers when the app itself was asked and said no. Every
+/// other [`PapInvokeOutcome::Refused`] is the helper's (or the compositor's)
+/// own: the app never heard of it.
+pub const APP_REFUSED: &str = "The app didn't do it.";
+
 /// The longest an app may be given to answer an invoke (`timeout_ms`).
 pub const MAX_INVOKE_TIMEOUT_MS: u32 = 10_000;
 /// The helper starts no input for an invoke (a shortcut or a press in its

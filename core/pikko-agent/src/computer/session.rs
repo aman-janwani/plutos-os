@@ -1468,7 +1468,6 @@ impl Session {
             documents,
             targets,
             unknown,
-            shared,
         } = step_files(deps, plan, pap_seq).await?;
         let cover = deps
             .changes
@@ -1486,7 +1485,7 @@ impl Session {
                 .unwrap_or_else(|| UNKNOWN_FILES.to_string())
         });
         Ok(StepUndo {
-            document: documents.first().filter(|_| !shared).cloned(),
+            document: documents.first().cloned(),
             covered,
             files: documents.into_iter().chain(targets).collect(),
             limited,
@@ -1603,17 +1602,15 @@ struct StepFiles {
     targets: Vec<String>,
     /// Why some can't be told, in plain words.
     unknown: Option<String>,
-    /// `documents` are several tabs': none is known to be this step's.
-    shared: bool,
 }
 
 /// The files a change may touch (Task 17a): the documents open in its
 /// window, and the files behind its file tokens.
 ///
-/// In one of several tabs, whose documents aren't told apart, only a change
-/// its app undoes by the files has documents: they all go in the copy, as
-/// that is its undo. For any other, putting them back could change another
-/// tab's document and not this one, so it has none.
+/// In one of several tabs, whose documents aren't told apart, it has no
+/// documents: putting them back could undo what the student did in another
+/// tab. A change undone by the files then has files nobody can tell, even
+/// when it names some itself.
 async fn step_files(
     deps: &SessionDeps,
     plan: &PapPlan,
@@ -1637,7 +1634,7 @@ async fn step_files(
         Err(HelperError::Failed(_)) => return Ok(nobody_knows()),
         Err(e) => return Err(e),
     };
-    if got.shared && plan.undo != Some(UndoKind::Files) {
+    if got.shared {
         got.documents.clear();
     }
     let targets: Vec<String> = got.tokens.iter().flatten().cloned().collect();
@@ -1645,14 +1642,14 @@ async fn step_files(
     if targets.len() < plan.file_tokens.len() {
         unknown = Some(UNKNOWN_FILE.to_string());
     }
-    if got.documents.is_empty() && targets.is_empty() && plan.undo == Some(UndoKind::Files) {
+    let none = got.documents.is_empty() && targets.is_empty();
+    if (got.shared || none) && plan.undo == Some(UndoKind::Files) {
         unknown = Some(UNKNOWN_FILES.into());
     }
     Ok(StepFiles {
         documents: got.documents,
         targets,
         unknown,
-        shared: got.shared,
     })
 }
 
@@ -1702,8 +1699,7 @@ fn screen_step(
 /// What a change's undo will be, worked out before it runs.
 #[derive(Default)]
 struct StepUndo {
-    /// The first document open in its window, for the history's label;
-    /// none when it may be another tab's.
+    /// The first document open in its window, for the history's label.
     document: Option<String>,
     /// Every file it may change is in the task's copy.
     covered: bool,
