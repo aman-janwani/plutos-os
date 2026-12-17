@@ -20,6 +20,9 @@ use crate::walk::{DefaultButton, NodeInfo, Tree};
 
 /// Most nodes looked at when searching a window for its default button.
 const DEFAULT_SEARCH_CAP: usize = 5000;
+/// Most objects one prefetch asks the reader about (children and
+/// grandchildren together).
+pub const PREFETCH_CAP: usize = 512;
 
 pub struct AtspiTree<R: AtspiRead> {
     reader: R,
@@ -143,6 +146,46 @@ impl<R: AtspiRead> AtspiTree<R> {
         None
     }
 
+    /// Asks the reader about `kids` and, in a second batch, their children,
+    /// all at once, before the walker gets to them one by one: a long
+    /// list's rows and their labels cost two batches, not a round trip
+    /// each. At most `PREFETCH_CAP` objects; what is known already, and
+    /// apps that missed a call, are not asked.
+    fn prefetch(&mut self, parent: &NodeRef, kids: Vec<NodeRef>) {
+        let mut level = vec![(parent.clone(), kids)];
+        let mut left = PREFETCH_CAP;
+        for _ in 0..2 {
+            let mut want: Vec<NodeRef> = Vec::new();
+            for (p, ks) in level {
+                for k in self.followed(&p, ks) {
+                    if want.len() < left
+                        && !self.raws.contains_key(&k)
+                        && !self.dead.contains(&k.bus)
+                        && !want.contains(&k)
+                    {
+                        want.push(k);
+                    }
+                }
+            }
+            // One object is no batch: the walker asks for it itself.
+            if want.len() < 2 {
+                return;
+            }
+            left -= want.len();
+            let got = self.reader.raw_many(&want);
+            level = Vec::new();
+            for (k, r) in want.into_iter().zip(got) {
+                match &r {
+                    Some(raw) => level.push((k.clone(), raw.children.clone())),
+                    None => {
+                        self.dead.insert(k.bus.clone());
+                    }
+                }
+                self.raws.insert(k, r);
+            }
+        }
+    }
+
     fn fetch(&mut self, n: &NodeRef) -> Option<Raw> {
         if let Some(known) = self.raws.get(n) {
             return known.clone();
@@ -214,6 +257,11 @@ impl<R: AtspiRead> Tree for AtspiTree<R> {
         };
         for k in &raw.children {
             self.origin.insert(k.clone(), origin);
+        }
+        // An app's root lists its windows, which the walker takes one at a
+        // time (a window that doesn't answer stops the app's read).
+        if raw.role != "application" {
+            self.prefetch(n, raw.children.clone());
         }
         let frame = origin
             .zip(raw.rel_extents)

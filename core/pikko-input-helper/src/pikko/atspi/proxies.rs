@@ -11,7 +11,15 @@
 //! Limits: 300 ms per call, 3 s per read (from `begin_read`). A call that
 //! errors or times out makes `raw` answer None; `AtspiTree` then stops asking
 //! that app for the rest of the read.
+//!
+//! Speed: an object takes 5 calls (8 or more in a detailed read). They go
+//! out together, not one after another, and `raw_many` reads up to
+//! `IN_FLIGHT` objects at once, so a 200-row list costs a few dozen round
+//! trips instead of thousands (Task 8's bench: 5.6 s, one call at a time).
 
+use std::future::Future;
+use std::pin::Pin;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use pikko_agent::computer::{HelperError, Rect};
@@ -21,6 +29,8 @@ use super::{AtspiApp, AtspiRead, NodeRef, Raw, may_read_text};
 
 pub const CALL_TIMEOUT: Duration = Duration::from_millis(300);
 pub const READ_BUDGET: Duration = Duration::from_secs(3);
+/// Most objects `raw_many` asks about at once.
+pub const IN_FLIGHT: usize = 64;
 
 const REGISTRY_BUS: &str = "org.a11y.atspi.Registry";
 const REGISTRY_ROOT: &str = "/org/a11y/atspi/accessible/root";
@@ -363,11 +373,10 @@ fn optional<T>(r: Result<T, Miss>) -> Option<Option<T>> {
 /// says it has are asked, and its text only when `may_read_text` allows it,
 /// so a password's text is never asked for. None if any call timed out.
 async fn read_detail(conn: &Connection, n: &NodeRef, raw: &mut Raw) -> Option<()> {
-    raw.description = optional(property_string(conn, n, IFACE_ACCESSIBLE, "Description").await)?
-        .unwrap_or_default();
-    raw.accessible_id = optional(property_string(conn, n, IFACE_ACCESSIBLE, "AccessibleId").await)?
-        .filter(|s| !s.is_empty());
-    let interfaces: Vec<String> = optional(
+    // Asked together: one round trip, not three.
+    let (description, accessible_id, interfaces) = tokio::join!(
+        property_string(conn, n, IFACE_ACCESSIBLE, "Description"),
+        property_string(conn, n, IFACE_ACCESSIBLE, "AccessibleId"),
         call(
             conn,
             &n.bus,
@@ -375,21 +384,38 @@ async fn read_detail(conn: &Connection, n: &NodeRef, raw: &mut Raw) -> Option<()
             IFACE_ACCESSIBLE,
             "GetInterfaces",
             &(),
-        )
-        .await,
-    )?
-    .and_then(|m| m.body().deserialize().ok())
-    .unwrap_or_default();
+        ),
+    );
+    raw.description = optional(description)?.unwrap_or_default();
+    raw.accessible_id = optional(accessible_id)?.filter(|s| !s.is_empty());
+    let interfaces: Vec<String> = optional(interfaces)?
+        .and_then(|m| m.body().deserialize().ok())
+        .unwrap_or_default();
     let has = |i: &str| interfaces.iter().any(|x| x == i);
-    if has(IFACE_ACTION) {
-        let m = optional(call(conn, &n.bus, &n.path, IFACE_ACTION, "GetActions", &()).await)?;
-        raw.actions = m
+    let (actions, value) = tokio::join!(
+        async {
+            if has(IFACE_ACTION) {
+                Some(call(conn, &n.bus, &n.path, IFACE_ACTION, "GetActions", &()).await)
+            } else {
+                None
+            }
+        },
+        async {
+            if has(IFACE_VALUE) {
+                Some(property(conn, n, IFACE_VALUE, "CurrentValue").await)
+            } else {
+                None
+            }
+        },
+    );
+    if let Some(actions) = actions {
+        raw.actions = optional(actions)?
             .and_then(|m| m.body().deserialize::<Vec<(String, String, String)>>().ok())
             .map(|all| all.into_iter().map(|(name, _, _)| name).collect())
             .unwrap_or_default();
     }
-    if has(IFACE_VALUE) {
-        raw.current_value = optional(property(conn, n, IFACE_VALUE, "CurrentValue").await)?
+    if let Some(value) = value {
+        raw.current_value = optional(value)?
             .and_then(|v| f64::try_from(v).ok())
             .filter(|x| x.is_finite());
     }
@@ -548,30 +574,29 @@ fn state_names(bits: &[u32]) -> Vec<String> {
 }
 
 async fn read_raw(conn: &Connection, n: &NodeRef, detail: bool) -> Option<Raw> {
-    let name = property_string(conn, n, IFACE_ACCESSIBLE, "Name")
-        .await
-        .ok()?;
-    let role = read_role(conn, n).await?;
-    let bits = read_state_bits(conn, n).await?;
-    let kids: Vec<(String, OwnedObjectPath)> =
-        call(conn, &n.bus, &n.path, IFACE_ACCESSIBLE, "GetChildren", &())
-            .await
-            .ok()?
-            .body()
-            .deserialize()
-            .ok()?;
+    // The five calls go out together: one round trip, not five.
+    let window_coords = (COORD_WINDOW,);
+    let (name, role, bits, kids, extents) = tokio::join!(
+        property_string(conn, n, IFACE_ACCESSIBLE, "Name"),
+        read_role(conn, n),
+        read_state_bits(conn, n),
+        call(conn, &n.bus, &n.path, IFACE_ACCESSIBLE, "GetChildren", &()),
+        call(
+            conn,
+            &n.bus,
+            &n.path,
+            IFACE_COMPONENT,
+            "GetExtents",
+            &window_coords,
+        ),
+    );
+    let name = name.ok()?;
+    let role = role?;
+    let bits = bits?;
+    let kids: Vec<(String, OwnedObjectPath)> = kids.ok()?.body().deserialize().ok()?;
     // No Component interface is normal (a label may not have one); a timeout
     // is a miss of the whole object.
-    let rel_extents = match call(
-        conn,
-        &n.bus,
-        &n.path,
-        IFACE_COMPONENT,
-        "GetExtents",
-        &(COORD_WINDOW,),
-    )
-    .await
-    {
+    let rel_extents = match extents {
         Ok(m) => m
             .body()
             .deserialize::<(i32, i32, i32, i32)>()
@@ -630,6 +655,24 @@ impl AtspiRead for ZbusAtspi {
         }
         let conn = self.conn.clone();
         self.rt.block_on(read_raw(&conn, n, self.detail))
+    }
+
+    /// Up to `IN_FLIGHT` objects at once, each one's calls together. The
+    /// read's time budget is looked at before each batch.
+    fn raw_many(&mut self, ns: &[NodeRef]) -> Vec<Option<Raw>> {
+        let mut out: Vec<Option<Raw>> = Vec::with_capacity(ns.len());
+        for chunk in ns.chunks(IN_FLIGHT) {
+            if self.out_of_time() {
+                out.resize(ns.len(), None);
+                break;
+            }
+            let (conn, detail) = (self.conn.clone(), self.detail);
+            let got = self.rt.block_on(join_raws(
+                chunk.iter().map(|n| read_raw(&conn, n, detail)).collect(),
+            ));
+            out.extend(got);
+        }
+        out
     }
 
     fn app_roots(&mut self) -> Option<Vec<AtspiApp>> {
@@ -714,6 +757,30 @@ impl AtspiRead for ZbusAtspi {
     fn set_detail(&mut self, on: bool) {
         self.detail = on;
     }
+}
+
+/// Runs `reads` together on this thread and gives their answers in order.
+async fn join_raws<F: Future<Output = Option<Raw>>>(reads: Vec<F>) -> Vec<Option<Raw>> {
+    let mut reads: Vec<Pin<Box<F>>> = reads.into_iter().map(Box::pin).collect();
+    let mut got: Vec<Option<Option<Raw>>> = reads.iter().map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        let mut waiting = false;
+        for (read, out) in reads.iter_mut().zip(got.iter_mut()) {
+            if out.is_none() {
+                match read.as_mut().poll(cx) {
+                    Poll::Ready(raw) => *out = Some(raw),
+                    Poll::Pending => waiting = true,
+                }
+            }
+        }
+        if waiting {
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    })
+    .await;
+    got.into_iter().map(Option::flatten).collect()
 }
 
 #[cfg(test)]

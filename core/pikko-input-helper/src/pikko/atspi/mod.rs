@@ -97,6 +97,11 @@ pub struct AtspiApp {
 pub trait AtspiRead {
     /// The object's details, or None if it didn't answer in time.
     fn raw(&mut self, n: &NodeRef) -> Option<Raw>;
+    /// Each of `ns` as `raw` answers it, in order. The real reader asks the
+    /// bus about many objects at once (`ZbusAtspi`); this one asks in turn.
+    fn raw_many(&mut self, ns: &[NodeRef]) -> Vec<Option<Raw>> {
+        ns.iter().map(|n| self.raw(n)).collect()
+    }
     /// Every application on the bus, or None if the registry didn't answer.
     fn app_roots(&mut self) -> Option<Vec<AtspiApp>>;
     /// Types `text` into an editable object at its caret.
@@ -132,6 +137,8 @@ pub struct FixtureAtspi {
     apps: Vec<AtspiApp>,
     /// Every `raw` call made, in order.
     pub raw_calls: Vec<NodeRef>,
+    /// How many objects each `raw_many` call asked about, in order.
+    pub batches: Vec<usize>,
     /// Every successful `insert_text`.
     pub inserted: Vec<(NodeRef, String)>,
     /// The detail calls the real reader would have made, in order:
@@ -356,6 +363,11 @@ impl AtspiRead for FixtureAtspi {
 
     fn set_detail(&mut self, on: bool) {
         self.detail = on;
+    }
+
+    fn raw_many(&mut self, ns: &[NodeRef]) -> Vec<Option<Raw>> {
+        self.batches.push(ns.len());
+        ns.iter().map(|n| self.raw(n)).collect()
     }
 
     fn app_roots(&mut self) -> Option<Vec<AtspiApp>> {
