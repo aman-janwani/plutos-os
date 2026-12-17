@@ -29,7 +29,9 @@ pub enum MacCall {
     /// Esc, or "Not now": hide the bar. A run keeps going.
     Close,
     /// The bar's height in CSS pixels, each time it changes.
-    Resize { height: u32 },
+    Resize {
+        height: u32,
+    },
     /// The first key after `Opened { opening }` reached the field.
     KeysReady {
         #[ts(type = "number")]
@@ -42,25 +44,56 @@ pub enum MacCall {
         query: String,
     },
     /// Open a file the app handed out, or show it in Finder.
-    Open { token: String, in_finder: bool },
-    Start { job: PageJob },
-    Approve { approval: Uuid },
-    Decline { approval: Uuid },
-    Stop { id: Uuid },
+    Open {
+        token: String,
+        in_finder: bool,
+    },
+    Start {
+        job: PageJob,
+    },
+    Approve {
+        approval: Uuid,
+    },
+    Decline {
+        approval: Uuid,
+    },
+    Stop {
+        id: Uuid,
+    },
     /// Every file a waiting question is about.
-    List { approval: Uuid },
-    Undo { change_id: Uuid },
+    List {
+        approval: Uuid,
+    },
+    Undo {
+        change_id: Uuid,
+    },
     History,
-    Show { page: Page },
+    Show {
+        page: Page,
+    },
     /// The cloud key, once, straight from the field. The app never sends it
     /// back.
-    SetKey { key: String },
-    SetCap { usd: f64 },
-    SetThisMacOnly { on: bool },
-    SetFolders { folders: Vec<Folder> },
-    SetHotkey { keys: String },
-    SetLogin { on: bool },
-    SetAutoUpdates { on: bool },
+    SetKey {
+        key: String,
+    },
+    SetCap {
+        usd: f64,
+    },
+    SetThisMacOnly {
+        on: bool,
+    },
+    SetFolders {
+        folders: Vec<Folder>,
+    },
+    SetHotkey {
+        keys: String,
+    },
+    SetLogin {
+        on: bool,
+    },
+    SetAutoUpdates {
+        on: bool,
+    },
     TryAgain,
     StopHomebrew,
     SaveReport,
@@ -83,7 +116,9 @@ pub enum MacEvent {
     },
     /// What agentd and the app's settings say now. Also means agentd answers
     /// again, after `Trouble`.
-    State { state: PageState },
+    State {
+        state: PageState,
+    },
     /// The files found for `Search { seq }`.
     Found {
         #[ts(type = "number")]
@@ -96,12 +131,20 @@ pub enum MacEvent {
         /// The job the words also ask for, if any.
         ask: Option<AskRow>,
     },
-    Reply { reply: PageReply },
-    History { items: Vec<PageChange> },
+    Reply {
+        reply: PageReply,
+    },
+    History {
+        items: Vec<PageChange>,
+    },
     /// agentd isn't running, and why.
-    Trouble { trouble: PageTrouble },
+    Trouble {
+        trouble: PageTrouble,
+    },
     /// A line of plain words from the app, e.g. about the hotkey.
-    Note { text: String },
+    Note {
+        text: String,
+    },
 }
 
 /// A file as the page sees it: never a path.

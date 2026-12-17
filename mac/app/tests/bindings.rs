@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use plutos_mac::calls::{
-    AppProblem, AskRow, Folder, ListFile, ListGroup, MacCall, MacEvent, Page, PageChange,
-    PageFile, PageJob, PageReply, PageState, PageTrouble, Where,
+    AppProblem, AskRow, Folder, ListFile, ListGroup, MacCall, MacEvent, Page, PageChange, PageFile,
+    PageJob, PageReply, PageState, PageTrouble, Where,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -212,9 +212,23 @@ fn mirrored_types_read_pikko_ipcs_json() {
         same_shape::<_, PageJob>(&job);
     }
     let problems: Vec<ipc::AppProblem> = serde_json::from_value(json!([
-        "no_key", "key_refused", "monthly_limit", "offline", "this_mac_only", "keychain",
-        "out_of_credit", "cloud_busy", "bad_answer", "no_local_model", "place_changed",
-        "folder_refused", "disk_full", "busy", "list_expired", "save_failed", "not_here"
+        "no_key",
+        "key_refused",
+        "monthly_limit",
+        "offline",
+        "this_mac_only",
+        "keychain",
+        "out_of_credit",
+        "cloud_busy",
+        "bad_answer",
+        "no_local_model",
+        "place_changed",
+        "folder_refused",
+        "disk_full",
+        "busy",
+        "list_expired",
+        "save_failed",
+        "not_here"
     ]))
     .unwrap();
     assert!(!problems.contains(&ipc::AppProblem::Other));
