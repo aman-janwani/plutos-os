@@ -677,18 +677,11 @@ impl crate::pap::wait::WaitWatch for PikkoHelper {
     }
     /// The bar says it is the student's turn. agentd shows its own bar
     /// again after the wait.
-    async fn your_turn(&self, name: Option<&str>) {
-        let text = match name {
-            Some(n) => format!("Your turn: press \"{n}\"."),
-            None => YOUR_TURN.to_string(),
-        };
-        let _ = InputHelper::bar(self, BarState::NeedsYou(text)).await;
+    async fn your_turn(&self, words: &str) {
+        let _ = InputHelper::bar(self, BarState::NeedsYou(words.to_string())).await;
     }
 }
 
-/// The bar while the student's press is waited for, when the node's name
-/// can't be told.
-const YOUR_TURN: &str = "Your turn: press it on the screen.";
 const SYSTEM_PROMPT_OPEN: &str = "This needs you: Your computer is asking you to prove it's you.";
 const CANT_LIST: &str = "I can't list the windows right now.";
 

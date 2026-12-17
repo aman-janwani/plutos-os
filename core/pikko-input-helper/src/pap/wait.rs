@@ -128,10 +128,10 @@ pub trait WaitWatch: Send + Sync {
     fn press_over(&self, press: Option<Instant>, within: Duration) {
         let _ = (press, within);
     }
-    /// Shows the student it is their turn (the bar's NeedsYou), naming the
-    /// node to press when it can.
-    async fn your_turn(&self, name: Option<&str>) {
-        let _ = name;
+    /// Shows the student it is their turn: the bar's NeedsYou with
+    /// `words` ([`your_turn_words`]).
+    async fn your_turn(&self, words: &str) {
+        let _ = words;
     }
 }
 
@@ -264,6 +264,9 @@ pub async fn wait(
     trace(began, "wait begins");
     // The student's press: expected from now (marks are read), then the
     // bar says it is their turn, so a press as soon as it shows counts.
+    // Whether keys are expected: decided at the wait's start, and off for
+    // good once the node's window loses the focus.
+    let mut keys_on: Option<bool> = None;
     let mut press_wait = input_expected.then(|| PressWait {
         watch,
         within: limits.press_input_within,
@@ -272,13 +275,16 @@ pub async fn wait(
     });
     if let Some(pw) = &press_wait {
         pw.watch.expect_press();
-        let _ = bounded(
+        let words = your_turn_words(press_name.as_deref());
+        let _ = bounded(deadline, limits.watch_every, watch.your_turn(&words)).await;
+        keys_follow_focus(
+            watch,
+            &press_windows,
+            &mut keys_on,
             deadline,
             limits.watch_every,
-            watch.your_turn(press_name.as_deref()),
         )
         .await;
-        keys_follow_focus(watch, &press_windows, deadline, limits.watch_every).await;
     }
     // The bridge's settle guess, for a wait on the whole screen settling.
     let mut guess = settles_anywhere(&cond).then(|| SettleGuess::new(watch.settle_ms()));
@@ -391,7 +397,7 @@ pub async fn wait(
                 return Ok(end);
             }
             if press_wait.is_some() {
-                keys_follow_focus(watch, &press_windows, deadline, every).await;
+                keys_follow_focus(watch, &press_windows, &mut keys_on, deadline, every).await;
             }
             next_look = tokio::time::Instant::now() + limits.watch_every;
         }
@@ -454,14 +460,20 @@ async fn look_at(
     Ok(end)
 }
 
-/// Keys are expected only while one window of the nodes to press has the
-/// focus; when that can't be told, not.
+/// Keys are expected only if a window of the nodes to press had the focus
+/// when the wait began (`keys_on` None), and only until the focus is first
+/// seen elsewhere: then never again in this wait, so an app that takes the
+/// focus mid-wait gets no expected keys. When it can't be told, not.
 async fn keys_follow_focus(
     watch: &dyn WaitWatch,
     windows: &[u64],
+    keys_on: &mut Option<bool>,
     deadline: tokio::time::Instant,
     every: Duration,
 ) {
+    if *keys_on == Some(false) {
+        return;
+    }
     let mut on = false;
     for w in windows.iter().filter(|w| **w != u64::MAX) {
         if bounded(deadline, every, watch.keys_go_to(*w))
@@ -473,7 +485,61 @@ async fn keys_follow_focus(
             break;
         }
     }
+    *keys_on = Some(on);
     watch.keys_expected(on);
+}
+
+/// The longest node name the bar shows (it is the app's text in the
+/// shell's own bar).
+const BAR_NAME_CHARS: usize = 60;
+
+/// The bar's words while the student's press is waited for. The node's
+/// name is the app's own text: it is shown quoted, with no quotes, control
+/// or format characters, spaces run together, and at most
+/// [`BAR_NAME_CHARS`] characters. The keyboard is said, as pointer input
+/// pauses the session (its window can't be told).
+pub fn your_turn_words(name: Option<&str>) -> String {
+    match name.map(bar_name).filter(|n| !n.is_empty()) {
+        Some(n) => format!("Your turn: press \"{n}\" with the keyboard."),
+        None => "Your turn: press it with the keyboard.".to_string(),
+    }
+}
+
+fn bar_name(name: &str) -> String {
+    let quote = |c: char| {
+        matches!(
+            c,
+            '"' | '\'' | '`' | '\u{2018}'
+                ..='\u{201F}' | '\u{00AB}' | '\u{00BB}' | '\u{2039}' | '\u{203A}'
+        )
+    };
+    // Unicode's format characters (Cf) that hide or reorder text.
+    let format = |c: char| {
+        matches!(
+            c,
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFF9}'..='\u{FFFB}'
+        )
+    };
+    let plain: String = name
+        .chars()
+        .filter(|c| !quote(*c) && !format(*c))
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let words = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words.chars().count() <= BAR_NAME_CHARS {
+        return words;
+    }
+    let mut cut: String = words.chars().take(BAR_NAME_CHARS - 1).collect();
+    cut.truncate(cut.trim_end().len());
+    cut.push('\u{2026}');
+    cut
 }
 
 /// A wait for the student's press under way: over once, with the press it
