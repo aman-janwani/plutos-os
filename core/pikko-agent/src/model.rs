@@ -374,11 +374,20 @@ impl OpenAiCompatClient {
         spend: Arc<SpendTracker>,
         mask: bool,
     ) -> Self {
-        let http = reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(120))
-            .build()
-            .expect("http client");
+            .timeout(Duration::from_secs(120));
+        // A model on this device is reached only at its own address: no
+        // redirect is followed and no proxy is used, so nothing sent to it
+        // (the screen's outline, with "This device only" on) goes elsewhere.
+        let builder = if mask {
+            builder
+        } else {
+            builder
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+        };
+        let http = builder.build().expect("http client");
         OpenAiCompatClient {
             base_url,
             model: model.into(),

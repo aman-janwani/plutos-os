@@ -33,7 +33,10 @@ pub fn parse_key(name: &str) -> Result<ModelKey, String> {
     match name {
         "cloud_vision_model" => Ok(ModelKey::CloudVision),
         "local_agent_model" => Ok(ModelKey::LocalAgent),
-        "local_vision_model" => Err("The on-device model arrives in an update.".into()),
+        "local_vision_model" => Err(
+            "There's no on-device model for pictures yet. For the on-device text model, use: pikko models set local_agent_model <id>"
+                .into(),
+        ),
         _ => Err(
             "I only know cloud_vision_model and local_agent_model. Try: pikko models set cloud_vision_model <id>"
                 .into(),

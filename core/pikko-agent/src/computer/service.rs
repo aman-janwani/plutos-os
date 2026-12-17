@@ -53,6 +53,9 @@ pub const SHARED_WORDS: &str = "Your screen is being shared with someone else, s
 const NOTHING_RUNNING: &str = "I'm not using your computer right now.";
 const STOPPED_WORDS: &str = "Stopped. I won't do anything more.";
 const SWITCHED_OFF: &str = "You turned off screen access, so I stopped.";
+/// What a cloud session says when "This device only" goes on while it runs.
+pub const DEVICE_ONLY_STOPPED: &str =
+    "You turned on \"This device only\", so I stopped. Nothing more goes to the cloud.";
 /// How long a finished session's step log is kept in memory.
 pub const LOG_KEEP: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// The driver reads the bar's Pause and Stop this often, even mid model call.
@@ -325,8 +328,8 @@ impl ComputerService {
     /// The model a look or a session uses: the cloud's, or with "This
     /// device only" on the on-device text model (Task 38), which reads the
     /// apps' trees and never a picture. So the device's needs `[pap]
-    /// text_loop` on and `local_agent_model` set; without either, today's
-    /// refusal.
+    /// text_loop` on (else today's refusal) and `local_agent_model` set on
+    /// this computer (else the route's own words, which say how).
     async fn route(&self) -> Result<VisionRoute, Response> {
         if self.vision.device_only() {
             if !self.session_pap().text_loop {
@@ -336,7 +339,7 @@ impl ComputerService {
                 .vision
                 .local_route()
                 .await
-                .map_err(|_| Self::refused(DEVICE_ONLY_WORDS));
+                .map_err(|e| Self::refused(e.to_string()));
         }
         self.vision
             .cloud_route()
@@ -563,17 +566,25 @@ impl ComputerService {
         }
         // The cloud indicator is on for as long as the session can send a
         // picture; on the device's route nothing leaves it.
-        let _cloud = (place == Where::Cloud).then(|| self.events.cloud_use());
+        let cloud = (place == Where::Cloud).then(|| self.events.cloud_use());
         let mut session = Session::new(&goal);
         session.approve(1);
         let mut last: Option<SessionView> = None;
         self.publish_view(&mut last, &session, &estimate, place);
         let mut final_note: Option<&str> = None;
         let mut stopped = false;
+        // "This device only" switched on while a cloud session runs: it
+        // stops before its next model call, and sends nothing more.
+        let device_only_now = || place == Where::Cloud && self.vision.device_only();
         while !stopped && !session.is_over() {
             if !self.access.allowed() {
                 session.stop();
                 final_note = Some(SWITCHED_OFF);
+                break;
+            }
+            if device_only_now() {
+                session.stop();
+                final_note = Some(DEVICE_ONLY_STOPPED);
                 break;
             }
             if let SessionState::WaitingApproval { id, preview } = session.state().clone() {
@@ -620,6 +631,12 @@ impl ComputerService {
                             _ = &mut step => break,
                             _ = stop.notified() => { stopped = true; break; }
                             _ = tokio::time::sleep(POLL) => {
+                                if device_only_now() {
+                                    // Drops the step, and a model call in flight with it.
+                                    final_note = Some(DEVICE_ONLY_STOPPED);
+                                    stopped = true;
+                                    break;
+                                }
                                 if tee.poll_stop().await || tee.gone() { stopped = true; break; }
                             }
                         }
@@ -666,6 +683,8 @@ impl ComputerService {
         drop(deps);
         drop(tee);
         drop(helper);
+        // The indicator goes off before the session is seen to be over.
+        drop(cloud);
         {
             let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
             if active.as_ref().is_some_and(|a| a.sid == sid) {
