@@ -29,15 +29,16 @@
 //! the default, or `app:<app id>`) and prints each frame of the answer as
 //! one line of `pap_schema::frame_to_json`, its string refs resolved
 //! through the snapshot's own strings. With WAIT_MS the helper is
-//! started first (a `PapConfig`) and the read waits that long (so apps can
-//! reach the helper's PAP socket meanwhile, `t_pap_interim.sh`).
+//! started first (a `PapConfig`) and the read waits that long, so apps'
+//! trees can come meanwhile.
 //!
 //! Among the requests, with the same helper all along (`t_pap_consumer.sh`):
 //! `pap-tree` reads the whole desktop as a session does (from the tree it
 //! had, which the helper keeps) and prints it as `{"kind":"tree","value":
 //! {"seq":N,"frames":N,"lasting":BOOL,"windows":[{"name":NAME,"hidden":BOOL,
-//! "nodes":[{"name":NAME,"value":TEXT,"key":KEY}]}]}}`; `wait:FILE` waits
-//! until FILE exists (for at most 60 s).
+//! "nodes":[{"name":NAME,"value":TEXT,"key":KEY}]}]}}`; `pap-frames` reads it
+//! whole and prints the frames, as `pap-dump` does; `wait:FILE` waits until
+//! FILE exists (for at most 60 s).
 //!
 //! Needs the helper binary built (`cargo build -p pikko-input-helper`), found
 //! beside this example's folder, or at `$PIKKO_INPUT_HELPER`.
@@ -111,6 +112,10 @@ async fn main() -> std::process::ExitCode {
             requests.push(Req::Tree);
             continue;
         }
+        if text == "pap-frames" {
+            requests.push(Req::Frames);
+            continue;
+        }
         if let Some(file) = text.strip_prefix("wait:") {
             requests.push(Req::Wait(file.into()));
             continue;
@@ -164,16 +169,10 @@ async fn main() -> std::process::ExitCode {
             }
             tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
         }
-        let read = PapRead {
-            keep: true,
-            since: None,
-            scope,
-            shape: pap_tree::Shape::default(),
-        };
-        return match remote.pap_read(read).await {
-            Ok(update) => print_frames(&update),
+        return match read_frames(&remote, scope).await {
+            Ok(()) => std::process::ExitCode::SUCCESS,
             Err(e) => {
-                eprintln!("The helper couldn't read the trees: {e}");
+                eprintln!("{e}");
                 std::process::ExitCode::from(1)
             }
         };
@@ -203,6 +202,13 @@ async fn main() -> std::process::ExitCode {
                     return std::process::ExitCode::from(1);
                 }
             },
+            Req::Frames => {
+                if let Err(e) = read_frames(&remote, PapScope::All).await {
+                    eprintln!("{e}");
+                    return std::process::ExitCode::from(1);
+                }
+                continue;
+            }
             Req::Undo(u) => {
                 println!("{}", u.ask(&remote).await);
                 continue;
@@ -234,6 +240,7 @@ enum Req {
     Named(Named),
     Undo(Undo),
     Tree,
+    Frames,
     Wait(PathBuf),
 }
 
@@ -555,29 +562,34 @@ fn scope(arg: Option<&str>) -> Option<PapScope> {
     }
 }
 
-/// Each frame as one JSON line. The answer is a whole snapshot: its table
-/// starts empty (on fd 4 too) and each frame's new strings are added as it is read.
-fn print_frames(update: &PapUpdate) -> std::process::ExitCode {
+/// One read of everything in `scope`, each frame printed as one JSON line.
+/// The answer is a whole snapshot: its table starts empty (on fd 4 too) and
+/// each frame's new strings are added as it is read.
+async fn read_frames(remote: &RemoteHelper, scope: PapScope) -> Result<(), String> {
     use pap_schema::{Body, StringTable, decode_frame, frame_to_json};
+    let read = PapRead {
+        keep: true,
+        since: None,
+        scope,
+        shape: pap_tree::Shape::default(),
+    };
+    let update = remote
+        .pap_read(read)
+        .await
+        .map_err(|e| format!("The helper couldn't read the trees: {e}"))?;
     let mut strings = StringTable::default();
     for bytes in &update.frames {
-        let frame = match decode_frame(bytes, usize::MAX) {
-            Ok(f) => f,
-            Err(e) => {
-                eprintln!("The helper sent a frame I can't read: {e}");
-                return std::process::ExitCode::from(1);
-            }
-        };
+        let frame = decode_frame(bytes, usize::MAX)
+            .map_err(|e| format!("The helper sent a frame I can't read: {e}"))?;
         let new = match &frame.body {
             Body::Snapshot(s) => s.new_strings.as_slice(),
             Body::Diff(d) => d.new_strings.as_slice(),
             _ => &[],
         };
-        if let Err(e) = strings.extend(new) {
-            eprintln!("The helper sent strings I can't read: {e}");
-            return std::process::ExitCode::from(1);
-        }
+        strings
+            .extend(new)
+            .map_err(|e| format!("The helper sent strings I can't read: {e}"))?;
         println!("{}", frame_to_json(&frame, &strings));
     }
-    std::process::ExitCode::SUCCESS
+    Ok(())
 }

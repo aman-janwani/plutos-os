@@ -120,10 +120,13 @@ echo "ok: notes_tree_arrives_over_ring"
 # ---- a_window_without_its_tree_is_the_bridges
 # What a student typed stays readable: through the accessibility tree.
 pap_grant org.pikkoos.Notes 0
-dump bridged
-grep -q "have their app's own tree" "$TMP/bridged.err" && fail "a tree without rights was used: $(cat "$TMP/bridged.err")"
-rig_assert_eq "$(by_key bridged notes.new)" "" "nothing of its own tree is left"
-[ "$(nodes bridged | jq -c 'select(.role == "Button")' | wc -l)" -ge 2 ] || fail "the bridge read no button of Notes"
+bridge_reads() { # the accessibility tree of a page is built when first asked for
+  dump bridged
+  grep -q "have their app's own tree" "$TMP/bridged.err" && fail "a tree without rights was used: $(cat "$TMP/bridged.err")"
+  rig_assert_eq "$(by_key bridged notes.new)" "" "nothing of its own tree is left"
+  [ "$(nodes bridged | jq -c 'select(.role == "Button")' | wc -l)" -ge 2 ]
+}
+rig_wait bridge_reads 30 || fail "the bridge read no buttons of Notes: $(nodes bridged | jq -c '[.role, .name, .key, .states]' | head -n 30)"
 pap_grant org.pikkoos.Notes 7
 dump back
 rig_assert_eq "$(by_key back notes.new | jq -r .role)" Button "its own tree again"

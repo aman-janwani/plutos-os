@@ -221,10 +221,13 @@ echo "ok: never_show_apps_and_window_titles_never_appear"
 # an app verb, through every check a page's frame passes. The helper's read
 # has none of it.
 FRAME='{"kind":"snapshot","seq":1,"root":1,"nodes":[{"id":1,"role":"Pane","name":"Injected dock","children":[2],"actions":[1],"bounds":{"x":0,"y":0,"w":1440,"h":96}},{"id":2,"role":"Button","name":"Press me","actions":[1],"bounds":{"x":10,"y":10,"w":40,"h":40}}],"actions":[{"index":100,"id":"dock.open","label":"Open","params":[],"risk":"change","undo":"none"}],"more":false}'
-dump_bg dump2 7000
-rig_wait '[ "$(pap_hook "pap count" | jq .handles)" -ge 2 ]' 8 || { echo "the helper did not come back" >&2; exit 1; }
-sleep 1
+# Nothing waits for a reader who may come, so somebody looks all the while.
+"$DRIVE" --fake-guard "$TMP/guard.json" pap-tree "wait:$TMP/injected" pap-frames >"$TMP/dump2.jsonl" 2>"$TMP/dump2.err" &
+DRIVE_PID=$!
+rig_wait 'grep -q "\"kind\":\"tree\"" "$TMP/dump2.jsonl"' 15 || { echo "the helper read nothing" >&2; exit 1; }
 shell_test PapInject dock "$FRAME" || { echo "the shell refused the frame" >&2; exit 1; }
+sleep 1 # its picture, and its way to the helper
+touch "$TMP/injected"
 dump_done
 PRESS="$(subtree dump2 shell.dock | jq -c 'select(.name == "Press me")')"
 [ -n "$PRESS" ] || { echo "the injected tree is not in the read" >&2; head -c 3000 "$TMP/dump2.jsonl" >&2; exit 1; }
