@@ -1,6 +1,31 @@
-//! Stub for the failing run.
-fn main() -> std::process::ExitCode {
-    let d = pikko_browser::doctor::run_doctor();
-    print!("{}", pikko_browser::doctor::render(&d, true));
-    std::process::ExitCode::from(1)
+//! pikko-browser. Until the window arrives (Task 45b), only the sandbox check:
+//!   pikko-browser --doctor [--json]
+//! exits 0 when WebKit's sandbox is on, 3 when it is off, 2 on a wrong argument.
+
+use std::process::ExitCode;
+
+use pikko_browser::doctor::{self, EXIT_SANDBOX_OFF};
+
+const USAGE: &str = "usage: pikko-browser --doctor [--json]";
+
+fn main() -> ExitCode {
+    // SAFETY: first thing in main, before GTK, GStreamer, WebKit or any other thread.
+    unsafe { pikko_browser::env::scrub_env() };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let json = match args.as_slice() {
+        ["--doctor"] => false,
+        ["--doctor", "--json"] | ["--json", "--doctor"] => true,
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let report = doctor::run_doctor();
+    print!("{}", doctor::render(&report, json));
+    if report.sandbox.safe() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(EXIT_SANDBOX_OFF)
+    }
 }
