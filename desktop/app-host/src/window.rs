@@ -17,8 +17,7 @@ use pikko_app_bridge::roots::Roots;
 use pikko_app_bridge::token::TokenTable;
 use pikko_app_bridge::{AppCall, AppEnvelope, AppId, AppNs, MAX_OFFICE_TABS, Reply, decode};
 use pikko_shell_core::agent::AgentClient;
-use pikko_web_host::pap::PapSurface;
-use pikko_web_host::pap_interim;
+use pikko_web_host::pap::{PapSurface, WaylandCarrier};
 use pikko_web_host::scheme;
 use pikko_web_host::view::{self, ShellViews, bridge_attach_raw, refused_with};
 use serde_json::{Value, json};
@@ -586,7 +585,7 @@ impl AppWindow {
     fn release_view(self: &Rc<Self>, terminate: bool) {
         self.page_ready.set(false);
         // The page's tree goes with its view (closed, crashed, or the app
-        // hidden): the carrier's connection closes, and the helper drops the
+        // hidden): the window's scene goes, and the helper drops the
         // window's tree and reads the window through AT-SPI again. A new
         // view's page opens a new surface and sends a fresh snapshot.
         // In use right now (a page message being handled): taken as soon
@@ -620,16 +619,18 @@ impl AppWindow {
 const PAP_TICK: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Runs `f` on the window's PAP surface, made on first use. Its frames go
-/// to the helper on stage 2's interim socket (`pap_interim`; while there is
-/// no helper they are dropped and the page is not observed); events for a
+/// to the helper through the window's ring (`pap::wayland`; while nobody
+/// reads it there are none, and the page is not observed); events for a
 /// page (invokes, observed) go to that page (an Office tab's to its editor).
 /// A document a page names is a token this window issued for a file.
 fn with_pap<R>(env: &AppEnv, win: &Rc<AppWindow>, f: impl FnOnce(&mut PapSurface) -> R) -> R {
     let mut slot = win.pap.borrow_mut();
     let surface = slot.get_or_insert_with(|| {
         let name = format!("{:?}", env.app);
-        // The compositor knows the window by the app's id.
-        let carrier = pap_interim::app_carrier(env.app.app_id());
+        let view = win.view.clone();
+        let carrier = WaylandCarrier::new(&name, &win.window, move || {
+            view.try_borrow().ok().and_then(|v| v.clone())
+        });
         let surface = if env.app == AppId::Office {
             PapSurface::with_tabs(&name, carrier, MAX_OFFICE_TABS)
         } else {
