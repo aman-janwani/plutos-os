@@ -361,7 +361,8 @@ async fn pressed_counts_the_students_presses_only() {
     assert_eq!(out, Ok(WaitOutcome::TimedOut));
     // By its desktop id too.
     let id = keyed(&w.seen, "save");
-    let (out, ()) = tokio::join!(wait_for(&w, &format!("pressed #{id}"), ms(2000)), async {
+    let cond = format!("pressed #{id}");
+    let (out, ()) = tokio::join!(wait_for(&w, &cond, ms(2000)), async {
         tokio::time::sleep(ms(5)).await;
         w.frame(Body::Activated(pb::Activated {
             node: save,
@@ -411,7 +412,8 @@ async fn it_reads_no_more_than_a_read_would_send() {
 async fn a_source_that_goes_takes_its_nodes_with_it() {
     let w = world();
     let save = keyed(&w.seen, "save");
-    let (out, ()) = tokio::join!(wait_for(&w, &format!("gone #{save}"), ms(2000)), async {
+    let cond = format!("gone #{save}");
+    let (out, ()) = tokio::join!(wait_for(&w, &cond, ms(2000)), async {
         tokio::time::sleep(ms(25)).await;
         w.native.lock().unwrap().remove(1);
     });

@@ -92,7 +92,7 @@ impl Presses {
 /// A provider's key as the desktop tree shows it; None where it shows none.
 fn shown_key(k: &str) -> Option<String> {
     let k = pap_tree::wire_text(k);
-    (!helpers_key(&k)).then(|| k.to_string())
+    (!helpers_key(k)).then(|| k.to_string())
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

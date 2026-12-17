@@ -235,7 +235,7 @@ struct Parser {
 }
 
 impl Parser {
-    fn next(&mut self) -> Option<Tok> {
+    fn take(&mut self) -> Option<Tok> {
         let t = self.toks.get(self.at).cloned();
         self.at += 1;
         t
@@ -246,7 +246,7 @@ impl Parser {
     }
 
     fn word(&mut self) -> Option<String> {
-        match self.next()? {
+        match self.take()? {
             Tok::Word(w) => Some(w),
             _ => None,
         }
@@ -263,12 +263,12 @@ impl Parser {
     fn cond(&mut self, depth: usize) -> Option<Cond> {
         let kw = self.keyword()?;
         if kw == "all" || kw == "any" {
-            if depth >= MAX_COND_DEPTH || self.next()? != Tok::Open {
+            if depth >= MAX_COND_DEPTH || self.take()? != Tok::Open {
                 return None;
             }
             let mut parts = vec![self.cond(depth + 1)?];
             loop {
-                match self.next()? {
+                match self.take()? {
                     Tok::Comma => parts.push(self.cond(depth + 1)?),
                     Tok::Close => break,
                     _ => return None,
@@ -303,10 +303,10 @@ impl Parser {
             "pressed" => Cond::Pressed(self.reference()?),
             "value" => {
                 let r = self.reference()?;
-                if self.next()? != Tok::Equals {
+                if self.take()? != Tok::Equals {
                     return None;
                 }
-                match self.next()? {
+                match self.take()? {
                     Tok::Text(t) => Cond::ValueIs(r, t),
                     _ => return None,
                 }
@@ -315,7 +315,7 @@ impl Parser {
                 let ms = millis(&self.word()?)?;
                 let window = match self.peek() {
                     Some(Tok::Word(w)) if w.eq_ignore_ascii_case("in") => {
-                        self.next();
+                        self.take();
                         Some(self.reference()?)
                     }
                     _ => None,
