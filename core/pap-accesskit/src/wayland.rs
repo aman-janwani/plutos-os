@@ -3,11 +3,16 @@
 //!
 //! [`PapAdapter`] is what an AccessKit platform adapter is elsewhere: the app
 //! makes one per window and gives it every [`TreeUpdate`]. It makes the
-//! window's scene and ring on the app's own Wayland connection, and listens
-//! on a queue of its own, from a thread of its own (`pap-accesskit`), for
-//! whether someone reads and for invokes. The app's handlers are called from
-//! that thread, as AccessKit's adapters do on other platforms, so they must
-//! not wait for the app's own thread: they hand the request over and return.
+//! window's scene and ring on the app's own Wayland connection, and hears
+//! whether someone reads, and invokes, on a queue of its own, from a thread
+//! of its own (`pap-accesskit`). The app's handlers are called from that
+//! thread, as AccessKit's adapters do on other platforms, so they must not
+//! wait for the app's own thread: they hand the request over and return.
+//!
+//! That thread never reads the socket: the app's own loop does, and what it
+//! reads for the adapter's queue wakes the thread. (A second reader would
+//! take replies the app waits for, such as a roundtrip's, and leave the app
+//! asleep on a socket with nothing more to read.)
 //!
 //! # Which picture a tree belongs to
 //!
@@ -25,10 +30,11 @@
 //! longer than [`COMMIT_AFTER`] to draw.
 
 use std::fs::File;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Waker};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -38,7 +44,6 @@ use pap_schema::{DEFAULT_RING_BYTES, pb};
 use pikko_wl_protocols::plutos_agent::client::plutos_agent_provider_v1::PlutosAgentProviderV1;
 use pikko_wl_protocols::plutos_agent::client::plutos_agent_scene_v1::{self, PlutosAgentSceneV1};
 use prost::Message;
-use wayland_client::backend::WaylandError;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_surface::WlSurface;
@@ -225,7 +230,7 @@ impl Live {
             .spawn({
                 let (conn, shared, wake, stop) =
                     (conn.clone(), shared.clone(), wake.clone(), stop.clone());
-                move || serve(queue, &conn, &shared, &wake, &stop)
+                move || serve(queue, &conn, &shared, wake, &stop)
             })
             .map_err(|e| format!("thread: {e}"))?;
         Ok(Live {
@@ -349,13 +354,14 @@ fn serve(
     mut queue: EventQueue<Heard>,
     conn: &Connection,
     shared: &Mutex<Shared>,
-    wake: &Wake,
+    wake: Arc<Wake>,
     stop: &AtomicBool,
 ) {
     let mut heard = Heard::default();
     let mut timeout = None;
+    let waker = Waker::from(wake.clone());
     while !stop.load(Ordering::Acquire) {
-        if !wait(&mut queue, &mut heard, conn, wake, timeout) {
+        if !wait(&mut queue, &mut heard, &waker, &wake, timeout) {
             return;
         }
         if stop.load(Ordering::Acquire) {
@@ -366,55 +372,45 @@ fn serve(
     }
 }
 
-/// Waits for events on the adapter's queue, a wake, or `timeout`. False when
-/// the connection is gone.
+/// Waits for events on the adapter's queue (which the app's loop reads), a
+/// wake, or `timeout`. False when the connection is gone.
 fn wait(
     queue: &mut EventQueue<Heard>,
     heard: &mut Heard,
-    conn: &Connection,
+    waker: &Waker,
     wake: &Wake,
     timeout: Option<Duration>,
 ) -> bool {
-    let _ = conn.flush();
-    if queue.dispatch_pending(heard).is_err() {
+    if !dispatch(queue, heard, waker) {
         return false;
     }
     if !heard.is_empty() {
         return true;
     }
-    let Some(guard) = queue.prepare_read() else {
-        return queue.dispatch_pending(heard).is_ok();
-    };
-    let mut fds = [
-        libc::pollfd {
-            fd: guard.connection_fd().as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        },
-        libc::pollfd {
-            fd: wake.0.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        },
-    ];
+    let mut fds = [libc::pollfd {
+        fd: wake.0.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    }];
     let ms = timeout.map_or(-1, |d| {
         libc::c_int::try_from(d.as_millis()).unwrap_or(libc::c_int::MAX)
     });
-    // SAFETY: two valid pollfds, for at most `ms` ms.
-    let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, ms) };
-    if n > 0 && fds[0].revents != 0 {
-        match guard.read() {
-            Ok(_) => {}
-            Err(WaylandError::Io(e)) if e.kind() == ErrorKind::WouldBlock => {}
-            Err(_) => return false,
-        }
-    } else {
-        drop(guard);
-    }
-    if n > 0 && fds[1].revents != 0 {
+    // SAFETY: one valid pollfd, for at most `ms` ms.
+    if unsafe { libc::poll(fds.as_mut_ptr(), 1, ms) } > 0 {
         wake.take();
     }
-    queue.dispatch_pending(heard).is_ok()
+    dispatch(queue, heard, waker)
+}
+
+/// Handles what is on the adapter's queue, and has `waker` woken when more
+/// comes. False when the connection is gone.
+fn dispatch(queue: &mut EventQueue<Heard>, heard: &mut Heard, waker: &Waker) -> bool {
+    let mut cx = Context::from_waker(waker);
+    match queue.poll_dispatch_pending(&mut cx, heard) {
+        Poll::Pending => true,
+        Poll::Ready(Err(_)) => false,
+        Poll::Ready(Ok(never)) => match never {},
+    }
 }
 
 /// What the compositor said, not yet acted on.
@@ -464,6 +460,16 @@ impl Dispatch<PlutosAgentSceneV1, ()> for Heard {
 
 /// An eventfd that wakes the adapter's thread.
 struct Wake(File);
+
+impl std::task::Wake for Wake {
+    fn wake(self: Arc<Self>) {
+        self.ring();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.ring();
+    }
+}
 
 impl Wake {
     fn new() -> std::io::Result<Wake> {
