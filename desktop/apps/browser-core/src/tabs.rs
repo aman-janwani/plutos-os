@@ -15,11 +15,22 @@ pub struct TabState {
     pub front: bool,
     /// When it was last shown (or opened), in the browser's milliseconds.
     pub last_shown_ms: u64,
-    /// It plays sound.
+    /// Its media plays, with sound or muted.
     pub playing: bool,
     /// The assistant works in it: invoked within the last 2 minutes (Task 45g
     /// sets this).
     pub assistant: bool,
     /// Its page asks before it is closed (`try_close` was answered no).
     pub asks_before_close: bool,
+    /// Its camera, microphone or screen is in use (a call, even a silent one).
+    pub capturing: bool,
+    /// It is sending a body (a POST, PUT or PATCH not yet answered).
+    pub uploading: bool,
+    /// It got keys, or a value the assistant set, since its page last loaded.
+    pub typed: bool,
+    /// The person pinned it (Task 45c sets this).
+    pub pinned: bool,
+    /// It opened a popup that is still open, or is that popup (a payment or a
+    /// sign-in waits on the other; Task 45c sets this).
+    pub paired: bool,
 }

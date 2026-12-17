@@ -19,8 +19,8 @@ path = "examples/sleep-rig.rs"
 [dependencies]
 pikko-browser-core = { path = "../browser-core" }
 gtk4.workspace = true
+serde_json = "1"
 webkit6.workspace = true
 
 [dev-dependencies]
 libc = "0.2"
-serde_json = "1"

@@ -395,14 +395,38 @@ fn background_runaway_is_stopped_unless_in_use() {
     assert_eq!(memory_use(&t, None, LIMIT_KB), MemoryUse::Fine);
     // Something the person is using is never stopped: a notice instead.
     for in_use in [
-        TabState { playing: true, ..tab(2, MIN) },
-        TabState { capturing: true, ..tab(2, MIN) },
-        TabState { uploading: true, ..tab(2, MIN) },
-        TabState { typed: true, ..tab(2, MIN) },
-        TabState { asks_before_close: true, ..tab(2, MIN) },
-        TabState { assistant: true, ..tab(2, MIN) },
-        TabState { pinned: true, ..tab(2, MIN) },
-        TabState { paired: true, ..tab(2, MIN) },
+        TabState {
+            playing: true,
+            ..tab(2, MIN)
+        },
+        TabState {
+            capturing: true,
+            ..tab(2, MIN)
+        },
+        TabState {
+            uploading: true,
+            ..tab(2, MIN)
+        },
+        TabState {
+            typed: true,
+            ..tab(2, MIN)
+        },
+        TabState {
+            asks_before_close: true,
+            ..tab(2, MIN)
+        },
+        TabState {
+            assistant: true,
+            ..tab(2, MIN)
+        },
+        TabState {
+            pinned: true,
+            ..tab(2, MIN)
+        },
+        TabState {
+            paired: true,
+            ..tab(2, MIN)
+        },
     ] {
         assert_eq!(
             memory_use(&in_use, Some(2 * LIMIT_KB), LIMIT_KB),
@@ -411,7 +435,10 @@ fn background_runaway_is_stopped_unless_in_use() {
         );
     }
     // A sleeping tab has no process to stop.
-    let asleep = TabState { awake: false, ..tab(2, MIN) };
+    let asleep = TabState {
+        awake: false,
+        ..tab(2, MIN)
+    };
     assert_eq!(memory_use(&asleep, Some(2 * LIMIT_KB), LIMIT_KB), MemoryUse::Fine);
 }
 

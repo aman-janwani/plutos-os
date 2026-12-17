@@ -8,8 +8,11 @@
 //!   until memory is back above 15%;
 //! - beyond 6 awake tabs on an 8 GB laptop (12 on 16 GB, and so on).
 //!
-//! Never asleep: the front tab, a tab playing sound, the assistant's working
-//! tab, and a page that asks before closing (so typed text is never lost).
+//! Never asleep: the front tab, and a tab in use ([`in_use`]): media playing
+//! (even muted), a camera, microphone or screen in use, an upload, keys or an
+//! assistant's value since the page loaded (typed text is never lost), the
+//! assistant's working tab, a page that asks before closing, a pinned tab, a
+//! popup and its opener.
 //!
 //! This is the decision only. Putting a tab to sleep (saving its history,
 //! closing its view) is `pikko-browser`'s `sleep.rs`.
@@ -128,6 +131,80 @@ fn cgroup_dirs(proc_root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Something on the tab is in use: it never sleeps, and is never stopped.
+pub fn in_use(t: &TabState) -> bool {
+    t.playing
+        || t.assistant
+        || t.asks_before_close
+        || t.capturing
+        || t.uploading
+        || t.typed
+        || t.pinned
+        || t.paired
+}
+
+/// What to do about a tab's memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryUse {
+    Fine,
+    /// Over the limit, but the person sees it or uses it: tell them ("This
+    /// page is using a lot of memory"), never stop it.
+    Notice,
+    /// Over the limit in the back, unused: stop its page.
+    Stop,
+}
+
+/// The memory rule for one tab, from the memory its web process reported
+/// (`None`: not known yet). The tab the person sees is never stopped, nor
+/// one in use ([`in_use`]); a background tab over the limit is.
+pub fn memory_use(t: &TabState, memory_kb: Option<u64>, limit_kb: u64) -> MemoryUse {
+    match memory_kb {
+        Some(kb) if t.awake && kb > limit_kb => {
+            if t.front || in_use(t) {
+                MemoryUse::Notice
+            } else {
+                MemoryUse::Stop
+            }
+        }
+        _ => MemoryUse::Fine,
+    }
+}
+
+/// Two addresses may share WebKit's processes (a site's service and shared
+/// workers run in one of its pages' processes): the same host by number, or
+/// the same last two labels of the name. Wider than the real registrable
+/// domain (`a.co.uk` and `b.co.uk` count as one), which only errs toward
+/// keeping a process.
+pub fn same_site(a: &str, b: &str) -> bool {
+    match (site_key(a), site_key(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn site_key(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host_port = authority.rsplit('@').next()?;
+    let host = if let Some(v6) = host_port.strip_prefix('[') {
+        v6.split(']').next()?
+    } else {
+        host_port.split(':').next()?
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    let by_number = host.contains(':') || host.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    let labels: Vec<&str> = host.split('.').collect();
+    if by_number || labels.len() <= 2 {
+        return Some(host);
+    }
+    Some(labels[labels.len() - 2..].join("."))
+}
+
 /// When tabs sleep.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SleepPolicy {
@@ -168,14 +245,15 @@ impl SleepPolicy {
         short || mem.pressure_some_avg10 >= PRESSURE_LOW
     }
 
-    /// The tabs to put to sleep now, oldest first. Never the front tab, a tab
-    /// playing sound, the assistant's working tab or a page that asks before
-    /// closing. When memory is low, one more tab each time: the caller asks
+    /// The tabs to put to sleep now, oldest first. Never the front tab, nor
+    /// one in use ([`in_use`]: media playing, a call, an upload, typed text,
+    /// the assistant's tab, a page that asks before closing, a pinned tab, a
+    /// popup and its opener). When memory is low, one more tab each time: the caller asks
     /// again once the tab's process is gone, until memory is back.
     pub fn next(&self, tabs: &[TabState], mem: &Memory, now_ms: u64) -> Vec<TabId> {
         let mut candidates: Vec<&TabState> = tabs
             .iter()
-            .filter(|t| t.awake && !t.front && !t.playing && !t.assistant && !t.asks_before_close)
+            .filter(|t| t.awake && !t.front && !in_use(t))
             .collect();
         candidates.sort_by_key(|t| (t.last_shown_ms, t.id));
 
