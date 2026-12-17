@@ -670,6 +670,11 @@ async fn a_flood_of_small_diffs_on_a_big_tree_lets_other_work_through() {
         committed.send_replace(start + N);
         let flood = tokio::spawn(async move { big.work(|| (swaps, false)).await });
 
+        // It is under way before anybody else comes.
+        while seq_of(&all, 1) == start {
+            tokio::task::yield_now().await;
+        }
+
         // Another app's change, and a read.
         let (mut small, shown, _asked) = ring_feed(&all, 2, "org.example.Other", &turns, &l);
         let mut p = Provider::new(&["Save"]);
