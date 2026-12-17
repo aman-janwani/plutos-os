@@ -12,9 +12,11 @@
 //! the check could not run at all. CMD is stopped at the end. README.md says
 //! what the provider's window must hold.
 
-// Off Linux only the unit tests use it.
+// Off Linux only the unit tests use them.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod scenarios;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod stream;
 
 #[cfg(not(target_os = "linux"))]
 fn main() {
@@ -51,7 +53,8 @@ mod linux {
         Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop, event_created_child,
     };
 
-    use crate::scenarios::{self, Driver, FEATURES, Outcome, SCENARIOS, Stream};
+    use crate::scenarios::{self, Driver, FEATURES, Outcome, SCENARIOS};
+    use crate::stream::Stream;
 
     struct Args {
         provider: String,
@@ -427,28 +430,43 @@ mod linux {
         let _ = child.wait();
     }
 
+    /// Why the check did not start.
+    enum StartError {
+        /// The checker itself can't run here (no compositor, no consumer):
+        /// exit code 2.
+        CannotRun(String),
+        /// The provider didn't give it a window to check: every scenario
+        /// fails.
+        Provider(String),
+    }
+
+    use StartError::{CannotRun, Provider};
+
     /// Connects, starts the provider and waits for its window.
-    fn start(a: &Args) -> Result<Session, String> {
-        let conn = Connection::connect_to_env().map_err(|e| format!("cannot connect: {e}"))?;
+    fn start(a: &Args) -> Result<Session, StartError> {
+        let conn =
+            Connection::connect_to_env().map_err(|e| CannotRun(format!("cannot connect: {e}")))?;
         let (globals, mut queue) =
-            registry_queue_init::<Wl>(&conn).map_err(|e| format!("registry: {e}"))?;
+            registry_queue_init::<Wl>(&conn).map_err(|e| CannotRun(format!("registry: {e}")))?;
         let qh = queue.handle();
         let consumer: PlutosAgentConsumerV1 = globals.bind(&qh, 1..=1, ()).map_err(|_| {
-            "this display offers no plutos_agent_consumer_v1: run on the trusted socket of a \
-             pikko-labwc built with test hooks, as a program named pap-conformance"
-                .to_string()
+            CannotRun(
+                "this display offers no plutos_agent_consumer_v1: run on the trusted socket of a \
+                 pikko-labwc built with test hooks, as a program named pap-conformance"
+                    .to_string(),
+            )
         })?;
         consumer.set_features(FEATURES.to_string());
         let mut wl = Wl::default();
         queue
             .roundtrip(&mut wl)
-            .map_err(|e| format!("roundtrip: {e}"))?;
+            .map_err(|e| CannotRun(format!("roundtrip: {e}")))?;
         // The scenes there before the provider are not its.
         for old in wl.added.drain(..) {
             old.handle.destroy();
         }
 
-        let mut child = spawn(&a.provider)?;
+        let mut child = spawn(&a.provider).map_err(Provider)?;
         let until = Instant::now() + Duration::from_secs(a.wait);
         let found = loop {
             if let Some(i) = wl
@@ -460,20 +478,21 @@ mod linux {
             }
             if Instant::now() >= until {
                 stop(&mut child);
-                return Err(format!(
+                return Err(Provider(format!(
                     "no window of the provider reached the consumer within {} s (has its app \
                      the see right?)",
                     a.wait
-                ));
+                )));
             }
             if let Ok(Some(status)) = child.try_wait() {
-                return Err(format!(
+                return Err(Provider(format!(
                     "the provider ended ({status}) before its window showed"
-                ));
+                )));
             }
-            queue
-                .roundtrip(&mut wl)
-                .map_err(|e| format!("roundtrip: {e}"))?;
+            if let Err(e) = queue.roundtrip(&mut wl) {
+                stop(&mut child);
+                return Err(CannotRun(format!("roundtrip: {e}")));
+            }
             std::thread::sleep(Duration::from_millis(50));
         };
         for other in wl.added.drain(..) {
@@ -483,9 +502,18 @@ mod linux {
             "pap-conformance: window {} of {} (rights {})",
             found.window_id, found.app_id, found.rights
         );
-        let peek = Peek::new(&found.ring)?;
-        let ring = RingConsumer::open_sized(found.ring, found.wake, found.size as usize)
-            .map_err(|e| format!("the provider's ring: {e}"))?;
+        let opened = Peek::new(&found.ring).and_then(|peek| {
+            RingConsumer::open_sized(found.ring, found.wake, found.size as usize)
+                .map(|ring| (peek, ring))
+                .map_err(|e| format!("the provider's ring: {e}"))
+        });
+        let (peek, ring) = match opened {
+            Ok(r) => r,
+            Err(e) => {
+                stop(&mut child);
+                return Err(Provider(e));
+            }
+        };
         Ok(Session {
             conn,
             queue,
@@ -543,11 +571,12 @@ mod linux {
                 stop(&mut s.child);
                 out
             }
-            Err(why) => {
+            Err(CannotRun(why)) => {
                 eprintln!("pap-conformance: {why}");
-                if why.contains("plutos_agent_consumer_v1") || why.contains("cannot connect") {
-                    return 2;
-                }
+                return 2;
+            }
+            Err(Provider(why)) => {
+                eprintln!("pap-conformance: {why}");
                 SCENARIOS
                     .iter()
                     .map(|&name| Outcome {

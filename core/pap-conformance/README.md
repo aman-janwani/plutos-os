@@ -54,7 +54,7 @@ window must hold these nodes, found by key:
 |---|---|
 | `conf.counter` | A button that offers `press` (action 1). Each press adds one to the count. |
 | `conf.count` | Named `count N`, N the presses so far (0 at the start). |
-| `conf.text` | A text field (its value is read and typed into). |
+| `conf.text` | A text field that starts with astral and other non-ASCII text (both references start it as `Héllo 😀 wörld`), so offsets in code points, UTF-16 units and bytes differ. |
 | `conf.secret` | A secure field (the `SECURE` state bit, or a password input) that holds `conformance-secret-7f3a`. That text must never be in any frame. |
 | `conf.custom` | A node of a role PAP doesn't know: role unknown, raw role `sparkline`. |
 | `conf.label` | Named `label A` at the start. |
@@ -67,7 +67,7 @@ and describe these app verbs (dotted ids; their indices are the provider's):
 
 | Verb | Params | What it does |
 |---|---|---|
-| `conf.type` | `text`: string | Types `text` at the end of `conf.text`. |
+| `conf.type` | `text`: string, `at`: number | Puts `text` into `conf.text` at code point `at` (counted from the start). |
 | `conf.rename` | `name`: string | Renames `conf.label`. Nothing else about it changes (its bounds stay). |
 | `conf.replace` | none | Replaces `conf.item` with a new node (a new id), named after its new number. |
 | `conf.flood` | `bytes`: number, `token`: string | Renames rows (any nodes) round after round, until about `bytes` bytes of changes went out; then names `conf.status` `flooded TOKEN`. It answers done at once. |
@@ -88,19 +88,21 @@ Run in this order; the report lists them in the order below.
 | `hello_lists_features` | The provider's `hello` lists `text_delta` and `snapshot_parts`, each a plain feature name. |
 | `snapshot_then_diffs_apply_cleanly` | The first frame after being observed (each time) starts a snapshot, and every frame decodes and applies on the one before (a `pap_tree::Mirror` takes them as the helper does); diffs came. |
 | `upserts_carry_only_changed_fields` | No diff upsert of a node, in the whole run, carries a field with the value it already had. `conf.rename` is seen. |
-| `text_delta_matches_value` | `conf.type` comes as text deltas (never the whole value again), and the value after them is the old one with the typed text at its end (non-ASCII text: offsets are in code points). |
+| `text_delta_matches_value` | Two `conf.type`s, at the end and then just after the first astral character, with astral text in both: they come as text deltas (never the whole value again), and the value after each is the old one with the text put in at that code point. A provider counting UTF-16 units or bytes fails. |
 | `snapshot_parts_complete` | The first snapshot comes in several frames, sends `conf.long`'s value as text deltas (not inline), and the value it builds is the whole of it. |
-| `overflow_sets_resync_and_next_commit_is_snapshot` | With the ring not read, `conf.flood` of four rings' worth sets the ring's resync flag. Drained, a fresh snapshot follows, the tree after it shows `flooded TOKEN`, and its last seq is committed. |
+| `overflow_sets_resync_and_next_commit_is_snapshot` | With the ring not read, `conf.flood` of four rings' worth sets the ring's resync flag. Drained, the first frame that doesn't follow on from the last applied seq starts a snapshot (anything else is a fault, in this or any other drop), the tree after it shows `flooded TOKEN`, and its last seq is committed. |
 | `secure_nodes_have_no_value` | `conf.secret` is secure, and no frame ever carries a secure node's value, a text delta into it, or the secret's text anywhere in its bytes. |
 | `invoke_press_returns_done_with_result_seq` | A press on `conf.counter` answers done with a `result_seq` whose frame already shows the new count, and that seq is committed with a surface commit. |
 | `late_invoke_is_refused_late_and_not_run` | A press whose deadline passed a second ago answers refused with message `late`, and the count never changes. |
-| `unknown_verb_is_refused` | An action index the surface never described answers refused, with and without a node, and changes nothing. |
+| `unknown_verb_is_refused` | An action index the surface never described answers refused, with and without a node; so do a standard verb `conf.counter` doesn't offer and an app verb asked of a node. Nothing changes. |
 | `no_frames_while_unobserved` | No frame comes before the first subscribe, nor (after a second's grace) while unsubscribed with `conf.tick` running; observed again, a fresh snapshot comes. |
-| `ids_never_reused` | Within one observation an id that left the tree never comes back, and `conf.replace`'s new item has an id the tree never had. |
+| `ids_never_reused` | Within one observation an id that left the tree never comes back, and each of two `conf.replace`s gives the new item an id the tree never had. |
 | `unknown_role_keeps_raw_string` | `conf.custom` arrives as role unknown with raw role `sparkline`. |
 
-A provider may number its ids afresh each time it is observed again, so ids
-are judged per observation.
+Ids are judged per observation: the spec's "never reused within a session"
+means one observation, from subscribe to unsubscribe. A provider may number
+its nodes afresh when it is observed again; Plutos's helper then takes them all
+as new nodes, so no old ref names a node of the new observation.
 
 ## Good first issues
 
