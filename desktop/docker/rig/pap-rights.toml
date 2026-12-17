@@ -1,0 +1,8 @@
+# The rig's apps' rights (Task 24, F21): rig_up puts this file where the
+# shell and agentd read it, so no session in the rig asks about the practice
+# app. pikko-agent's tests read it too (rig_practice_app_is_pre_granted).
+[apps."org.pikkoos.CcPractice"]
+see = true
+see_text = true
+act = true
+teach = true

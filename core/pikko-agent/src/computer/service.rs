@@ -18,10 +18,11 @@ use uuid::Uuid;
 use super::consent::{PendingStore, QUESTION_TTL, ScreenAccess};
 pub use super::helper::HELPER_STOPPED;
 use super::helper::{BarState, Capture, HelperError, HelperEvent, InputHelper, Permission};
+use super::pap::rights::{THIS_TIME, app_name, question_details, question_summary};
 use super::pap::undo::{AppUndo, ScreenChanges, ScreenToken};
 use super::pap::{
     APP_REFUSED, CANT_READ_TREES, CHANGED, PapConfig, PapFiles, PapFilesQuery, PapInvoke,
-    PapInvokeOutcome, PapRead, PapScope, PapSettings, PapUpdate,
+    PapInvokeOutcome, PapRead, PapRights, PapScope, PapSettings, PapUpdate,
 };
 use super::redact::{redact, redact_image, to_snapshot_jpeg};
 use super::remote::{ChildLauncher, RemoteHelper, trusted_launcher};
@@ -32,7 +33,10 @@ use super::session::{
 use super::session::{CANT_READ_SCREEN, look_mirror};
 use super::{ComputerAction, Element, Point, Rect};
 use crate::events::EventHub;
-use crate::ipc::{PendingQuestion, Response, SessionPhase, SessionView, Settled, Where};
+use crate::ipc::pap_rights::{FIRST_USE_NO, FIRST_USE_YES};
+use crate::ipc::{
+    GrantUntil, PendingQuestion, Response, SessionPhase, SessionView, Settled, Where,
+};
 use crate::lock::{LOCKED_REFUSAL, LockWatch};
 use crate::model::{Used, VisionHandle, VisionRoute, VisionSetupError};
 use crate::tier::Policy;
@@ -51,6 +55,9 @@ pub const BUSY_WORDS: &str = "I'm already using your computer for another job.";
 /// What `do` is told while the screen is shared, unless the person allowed it.
 pub const SHARED_WORDS: &str = "Your screen is being shared with someone else, so I stopped.";
 const NOTHING_RUNNING: &str = "I'm not using your computer right now.";
+/// What `approve_always` says to a question that has no Always.
+pub const NO_ALWAYS: &str =
+    "Only a question about letting Plutos see and use an app can be answered with Always.";
 const STOPPED_WORDS: &str = "Stopped. I won't do anything more.";
 const SWITCHED_OFF: &str = "You turned off screen access, so I stopped.";
 /// How long a finished session's step log is kept in memory.
@@ -146,6 +153,14 @@ enum Question {
         sid: u64,
         answers: mpsc::UnboundedSender<Answer>,
     },
+    /// An app's first-use question in session `sid` (Task 24). The session
+    /// carries on meanwhile, the app on today's screenshot step.
+    Rights {
+        sid: u64,
+        app_id: String,
+        name: String,
+        rights: Arc<Mutex<PapRights>>,
+    },
 }
 
 enum Answer {
@@ -195,6 +210,9 @@ pub struct ComputerService {
     /// Where sessions keep their changes (the executor's, Task 17a);
     /// none: nowhere, so nothing a session does can be put back.
     changes: Mutex<Option<Arc<dyn ScreenChanges>>>,
+    /// `pap-rights.toml` (the shell writes it), read at each session's
+    /// start; none: no rights gate (Task 24).
+    pap_rights: Mutex<Option<PathBuf>>,
 }
 
 impl ComputerService {
@@ -227,7 +245,21 @@ impl ComputerService {
             pap_config: Mutex::new(None),
             policy: Mutex::new(None),
             changes: Mutex::new(None),
+            pap_rights: Mutex::new(None),
         })
+    }
+
+    /// Sessions go by the apps' rights saved here (`pap-rights.toml`), read
+    /// at each session's start, with the answers given during it (Task 24).
+    pub fn set_pap_rights(&self, path: PathBuf) {
+        *self.pap_rights.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+    }
+
+    fn session_rights(&self) -> PapRights {
+        match &*self.pap_rights.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(path) => PapRights::load(path, self.never_show.clone()),
+            None => PapRights::open(),
+        }
     }
 
     /// Sessions keep the task's file copy and their changes here (Task
@@ -516,6 +548,9 @@ impl ComputerService {
         // `[pap] bench_log`: each step's timings go there (Task 7).
         deps.bench = super::bench::sink_for(&deps.pap);
         deps.policy = self.session_policy();
+        // The apps' rights: the saved ones, and this session's answers.
+        let rights = Arc::new(Mutex::new(self.session_rights()));
+        deps.rights = rights.clone();
         if let Some(c) = self
             .changes
             .lock()
@@ -533,6 +568,8 @@ impl ComputerService {
         let mut final_note: Option<&str> = None;
         let mut stopped = false;
         while !stopped && !session.is_over() {
+            // Apps the last step saw with no answer yet: asked, once each.
+            self.ask_rights(sid, &rights);
             if !self.access.allowed() {
                 session.stop();
                 final_note = Some(SWITCHED_OFF);
@@ -623,6 +660,16 @@ impl ComputerService {
         }
         self.questions
             .remove_where(|q| matches!(q, Question::Click { sid: s, .. } if *s == sid));
+        // An unanswered first-use question goes with its session.
+        for id in self
+            .questions
+            .drain_where(|q| matches!(q, Question::Rights { sid: s, .. } if *s == sid))
+        {
+            self.events.publish(Response::QuestionClosed {
+                id,
+                how: Settled::Expired,
+            });
+        }
         *self.log.lock().unwrap_or_else(|e| e.into_inner()) =
             Some((self.clock.now(), session.steps().to_vec()));
         drop(deps);
@@ -715,6 +762,16 @@ impl ComputerService {
                 result: None,
             });
         }
+        // "This time": the app is read and used for the rest of the session.
+        if let Question::Rights {
+            app_id,
+            name,
+            rights,
+            ..
+        } = &what
+        {
+            return Some(self.grant(app_id, name, rights, GrantUntil::Session));
+        }
         // The switch, the lock and "This device only" are read again: they may have changed while it waited.
         if let Some(refusal) = self.gate() {
             return Some(refusal);
@@ -731,8 +788,98 @@ impl ComputerService {
                 estimate,
                 allow_shared,
             } => self.begin(goal, route, estimate, allow_shared).await,
-            Question::Click { .. } => unreachable!("answered above"),
+            Question::Click { .. } | Question::Rights { .. } => unreachable!("answered above"),
         })
+    }
+
+    /// "Always" to an app's first-use question: the yes of "This time", and
+    /// the shell saves it. Any other question is refused and keeps waiting.
+    pub async fn approve_always(&self, id: Uuid) -> Response {
+        let now = self.clock.now();
+        let rights_question = self
+            .questions
+            .peek(id, now, |q| matches!(q, Question::Rights { .. }));
+        if rights_question != Some(true) {
+            return Response::Error {
+                message: NO_ALWAYS.into(),
+            };
+        }
+        let Some((
+            _,
+            Question::Rights {
+                app_id,
+                name,
+                rights,
+                ..
+            },
+        )) = self.questions.take(id, now)
+        else {
+            return Response::Error {
+                message: NO_ALWAYS.into(),
+            };
+        };
+        self.events.publish(Response::QuestionClosed {
+            id,
+            how: Settled::Approved,
+        });
+        self.grant(&app_id, &name, &rights, GrantUntil::Always)
+    }
+
+    /// A yes to an app's first-use question: the session reads and uses it
+    /// from its next step, and the shell is told (`PapGrant`), which gives
+    /// the app its rights in the compositor (and, for always, saves them).
+    fn grant(
+        &self,
+        app_id: &str,
+        name: &str,
+        rights: &Arc<Mutex<PapRights>>,
+        until: GrantUntil,
+    ) -> Response {
+        rights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .grant(app_id, FIRST_USE_YES);
+        self.events.publish(Response::PapGrant {
+            app_id: app_id.to_string(),
+            rights: FIRST_USE_YES.bits(),
+            until,
+        });
+        let message = match until {
+            GrantUntil::Session => format!("Okay, I'll read and use {name} for this job."),
+            GrantUntil::Always => format!("Okay, I'll read and use {name} from now on."),
+        };
+        Response::Done {
+            message,
+            place: None,
+            change_id: None,
+            result: None,
+        }
+    }
+
+    /// Asks about each app the session saw with no answer yet (once each).
+    fn ask_rights(&self, sid: u64, rights: &Arc<Mutex<PapRights>>) {
+        let asks = rights.lock().unwrap_or_else(|e| e.into_inner()).take_asks();
+        for app_id in asks {
+            let name = app_name(&app_id);
+            let question = PendingQuestion {
+                id: Uuid::new_v4(),
+                summary: question_summary(&name),
+                details: vec![question_details(&name)],
+                approve_label: Some(THIS_TIME.into()),
+                place: None,
+            };
+            self.questions.add(
+                question.clone(),
+                Question::Rights {
+                    sid,
+                    app_id,
+                    name,
+                    rights: rights.clone(),
+                },
+                self.clock.now(),
+            );
+            self.publish_question(&question);
+        }
     }
 
     pub fn decline(&self, id: Uuid) -> Option<Response> {
@@ -745,6 +892,25 @@ impl ComputerService {
             let _ = answers.send(Answer::No);
             return Some(Response::Done {
                 message: "Okay, I'll skip that.".into(),
+                place: None,
+                change_id: None,
+                result: None,
+            });
+        }
+        // "No": the app is hidden whole for the rest of the session.
+        if let Question::Rights {
+            app_id,
+            name,
+            rights,
+            ..
+        } = &what
+        {
+            rights
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .grant(app_id, FIRST_USE_NO);
+            return Some(Response::Done {
+                message: format!("Okay, I won't read or use {name}."),
                 place: None,
                 change_id: None,
                 result: None,

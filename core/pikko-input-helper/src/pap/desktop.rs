@@ -21,10 +21,12 @@
 //! id), else the AT-SPI bridge, else it is hidden whole. A never-show window
 //! is hidden whole whatever its source, and so is a window whose ring the
 //! compositor says is a never-show app's, whatever app id the window gives
-//! itself. The shell's surfaces sit under the root itself, after the
-//! protected panes, with key `shell.<surface>`, the screen bounds the
-//! compositor gives and no actions (F15); only a read of the whole desktop
-//! has them. A native tree is the helper's to trust in nothing:
+//! itself. The shell's surfaces sit under the root itself, with key
+//! `shell.<surface>`, the screen bounds the compositor gives and no actions
+//! (F15); only a read of the whole desktop has them. The root's children
+//! stay front to back as the compositor stacks them: the dock, the menu bar
+//! and the app grid after the protected panes and before the windows, the
+//! home (on the bottom layer) after the windows. A native tree is the helper's to trust in nothing:
 //! - its window node is the compositor's window (title, key, rectangle);
 //! - its ids are the helper's (`SourceKey::Native`, one serial per
 //!   connection), so a provider can't name or reuse another node, and when
@@ -60,7 +62,7 @@ use super::bridge::{
 use super::ids::{FIRST_APP_VERB, IdAlloc, KEEP_READS, SourceKey, VerbAlloc};
 pub use super::sources::SourceRef;
 use super::sources::{
-    NativeSource, SEE_TEXT, SharedSources, Sources, shell_sources, window_sources,
+    NativeSource, SEE_TEXT, SHELL_KEY, SharedSources, Sources, shell_sources, window_sources,
 };
 use crate::pikko::atspi::{AtspiRead, AtspiTree};
 use crate::pikko::read_plan::private;
@@ -484,6 +486,10 @@ impl Desktop {
             let scenes = sources.as_deref().map(Scenes::of).unwrap_or_default();
             let text_of = |w: &CompWindow| claims.scenes.see_text(w.id, &scenes);
             let source = |c: &Claim| sources.as_deref().and_then(|s| s.by_ref(&c.src));
+            // The surfaces under the windows (the home, on the bottom
+            // layer): after them, so the root's children stay front to
+            // back and a point a window covers is the window's.
+            let mut behind: Vec<Node> = Vec::new();
             if matches!(scope, PapScope::All) {
                 let screen_rect = screen;
                 for (key, c) in &claims.shell {
@@ -499,8 +505,12 @@ impl Desktop {
                         see_text: true,
                     };
                     if let Some(read) = nat.read(s, place, shape) {
-                        top.children.push(read.nodes[0].id);
-                        nodes.extend(read.nodes);
+                        if key.strip_prefix(SHELL_KEY).is_some_and(below_windows) {
+                            behind.extend(read.nodes);
+                        } else {
+                            top.children.push(read.nodes[0].id);
+                            nodes.extend(read.nodes);
+                        }
                     }
                 }
             }
@@ -592,6 +602,10 @@ impl Desktop {
                 top.children.push(window);
                 nodes.append(&mut theirs);
             }
+            if let Some(first) = behind.first() {
+                top.children.push(first.id);
+                nodes.append(&mut behind);
+            }
         }
         self.ids.end_read();
         self.verbs.end_read();
@@ -662,6 +676,12 @@ impl Desktop {
 fn boot_seq() -> u64 {
     // Room to count up for ever; never 0.
     (super::ids::boot_random() >> 16) + 1
+}
+
+/// A shell surface the windows cover: the home sits on the bottom layer;
+/// the dock, the menu bar and the app grid sit above every window.
+pub fn below_windows(surface: &str) -> bool {
+    surface == "home"
 }
 
 /// The windows on screen, front to back.

@@ -105,6 +105,11 @@ pub struct NativeSource {
 /// `plutos_agent_v1` rights: the tree may be read, and the text in it.
 pub const SEE: u32 = 1;
 pub const SEE_TEXT: u32 = 2;
+/// Actions may be run and input sent (the helper keeps input out of a
+/// window whose app hasn't it, whatever reads the window).
+pub const ACT: u32 = 4;
+/// Teaching marks may be drawn over the app's windows.
+pub const TEACH: u32 = 16;
 /// The longest invoke the compositor passes on.
 pub const MAX_RING_INVOKE: usize = 4000;
 
@@ -169,6 +174,13 @@ impl NativeSource {
             queued: 0,
             refusals: HashMap::new(),
         }
+    }
+
+    /// Whether teaching marks may be drawn over this surface: its app's
+    /// `teach` right, as the compositor last said (`scene_added`,
+    /// `scene_rights`). The shell's own surfaces never get marks.
+    pub fn may_teach(&self) -> bool {
+        self.shell_surface.is_none() && self.rights & TEACH != 0
     }
 
     /// The source of one of the shell's surfaces (`shell_scene_added`).

@@ -39,9 +39,12 @@ The report is printed at the end and saved as `out/<time>-script/report.md`.
 This run spends real money, so the founder approves the spend first. It never
 runs in CI or in a container; the script refuses there.
 
-**It stops on a laptop too, until Task 24 of the PAP plan.** Until the shell
-sends apps their rights, their windows are read through the accessibility
-tree, and the numbers would not be PAP's.
+The practice pages are not one of Plutos's apps, so the first pap run on a
+laptop gets their first-use question ("Let Plutos see and use CcPractice?").
+The harness answers it Always, once, and says so for that run (its first
+steps used pictures). Remove `[apps."org.pikkoos.CcPractice"]` from
+`~/.config/pikko/pap-rights.toml` afterwards if you like. In the rig the
+practice app is allowed from the start (`rig/pap-rights.toml`).
 
 1. Install the branch build.
 2. Run (the harness sets the `[pap]` keys it needs, for each run):

@@ -213,6 +213,10 @@ fn with_computer(service: Service, args: &Args, config_file: &Path) -> std::io::
     // Each session reads `[pap]` again at its start (the text loop, settle,
     // the outline caps); the tiers come from the executor (`with_computer`).
     computer.set_pap_config(config_file.to_path_buf());
+    // The apps' rights (Task 24) are the shell's file in the person's own
+    // config folder, whichever folder agentd's other files are in: the
+    // shell writes it, agentd only reads it, at each session's start.
+    computer.set_pap_rights(base_dir("XDG_CONFIG_HOME", ".config").join("pap-rights.toml"));
     Ok(service.with_computer(computer))
 }
 

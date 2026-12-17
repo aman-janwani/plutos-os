@@ -152,7 +152,7 @@ async fn status_reports_protocol_2_and_no_key() {
             cap_usd_per_month: None,
         }
     );
-    assert_eq!(s.protocol, 5);
+    assert_eq!(s.protocol, 6);
     // The same answer over the protocol.
     assert_eq!(svc.handle(Request::Status).await, Response::Status(s));
 }

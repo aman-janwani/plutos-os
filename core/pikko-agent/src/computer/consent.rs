@@ -157,4 +157,24 @@ impl<T> PendingStore<T> {
     pub fn remove_where(&self, gone: impl Fn(&T) -> bool) {
         self.lock().retain(|_, e| !gone(&e.what));
     }
+
+    /// As [`remove_where`](Self::remove_where), and says which went.
+    pub fn drain_where(&self, gone: impl Fn(&T) -> bool) -> Vec<Uuid> {
+        let mut out = Vec::new();
+        self.lock().retain(|id, e| {
+            let go = gone(&e.what);
+            if go {
+                out.push(*id);
+            }
+            !go
+        });
+        out
+    }
+
+    /// What `look` says of the question `id`, if it is still waiting.
+    pub fn peek<R>(&self, id: Uuid, now: Instant, look: impl FnOnce(&T) -> R) -> Option<R> {
+        let mut items = self.lock();
+        self.purge(&mut items, now);
+        items.get(&id).map(|e| look(&e.what))
+    }
 }

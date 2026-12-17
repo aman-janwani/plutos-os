@@ -21,7 +21,7 @@ use std::time::Instant;
 use async_trait::async_trait;
 use pap::desktop::{Desktop, SourceRef, View};
 use pap::invoke::{
-    InvokeEnv, RequestIds, SETTINGS_WORDS, TIMED_OUT, files, input_refusal, invoke,
+    InvokeEnv, NO_ACT_WORDS, RequestIds, SETTINGS_WORDS, TIMED_OUT, files, input_refusal, invoke,
     source_window_focused,
 };
 use pap::serve::serve;
@@ -983,6 +983,55 @@ fn input_never_lands_in_see_only_or_settings() {
     assert!(!source_window_focused(&[back], &sources, &me));
     let other = SourceRef { serial: 0, ..me };
     assert!(!source_window_focused(&windows, &sources, &other));
+}
+
+#[test]
+fn input_never_lands_in_an_app_without_act() {
+    // Task 24: the compositor says the app may be read, not used. No
+    // click or key lands in its window, however the window is read (a
+    // bridge press, a fallback click after an invoke that wasn't answered).
+    let native = SharedSources::default();
+    let (mut s, _rx, _p) = mail_source();
+    s.rights = 1 | 2;
+    add(&native, 1, s);
+    let sources = native.lock().unwrap();
+    let windows = [mail_window(), settings_window()];
+    let at = |x, y| Some(Point { x, y });
+    // "New note", fine with act, is refused without it.
+    assert_eq!(
+        input_refusal(&windows, &sources, at(150.0, 80.0)),
+        Some(NO_ACT_WORDS)
+    );
+    // Keys go to the focused window: the same.
+    assert_eq!(input_refusal(&windows, &sources, None), Some(NO_ACT_WORDS));
+    // Off its window nothing changes.
+    assert_eq!(input_refusal(&windows, &sources, at(50.0, 800.0)), None);
+    drop(sources);
+    // act given again (scene_rights): it may.
+    native.lock().unwrap().get_mut(1).unwrap().rights = 1 | 2 | 4;
+    let sources = native.lock().unwrap();
+    assert_eq!(input_refusal(&windows, &sources, at(150.0, 80.0)), None);
+}
+
+#[test]
+fn teach_follows_the_scene_rights() {
+    let (mut s, _rx, _p) = mail_source();
+    assert!(!s.may_teach(), "teach wasn't given");
+    s.rights |= 16;
+    assert!(s.may_teach());
+    let (tx, _rx) = mpsc::channel(1);
+    let shell = NativeSource::shell(
+        "dock".into(),
+        RectI {
+            x: 0,
+            y: 0,
+            w: 10,
+            h: 10,
+        },
+        1 | 2 | 16,
+        tx,
+    );
+    assert!(!shell.may_teach(), "never over the shell's own surfaces");
 }
 
 #[test]

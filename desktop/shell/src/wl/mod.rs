@@ -5,7 +5,8 @@
 //! [`gamma`]), data control (the clipboard history, [`clip`]) and
 //! `zwlr_output_manager_v1` (the screens and their layout, [`outputs`]),
 //! `ext_idle_notifier_v1` and `zwlr_output_power_manager_v1` (idle and the
-//! screens' power, [`idle`]).
+//! screens' power, [`idle`]), and pikko-labwc's `plutos_agent_admin_v1` (the
+//! apps' rights, [`pap`]).
 //! Print's screencopy ([`capture`]) opens a short connection of its own
 //! for each screenshot.
 //!
@@ -28,6 +29,7 @@ pub mod clip;
 pub mod gamma;
 pub mod idle;
 pub mod outputs;
+pub mod pap;
 pub mod toplevel;
 
 use std::collections::HashMap;
@@ -122,6 +124,9 @@ pub enum WlCommand {
     /// `pikko_shell_control_v1`. Only the placement actions; ignored when
     /// the compositor has no such global.
     Action(ToplevelId, WindowAction),
+    /// One change to the compositor's table of the apps' rights
+    /// (`plutos_agent_admin_v1`); dropped when it has none.
+    PapRights(pikko_shell_core::pap_rights::AdminOp),
 }
 
 /// Sends commands to the worker thread. Cheap to clone.
@@ -235,6 +240,8 @@ pub(crate) struct State {
     pub(crate) screens: outputs::Outputs,
     /// Idle notification and screen power.
     pub(crate) idle: idle::Idle,
+    /// The apps' rights in the compositor.
+    pub(crate) pap: pap::Admin,
 }
 
 impl State {
@@ -266,6 +273,7 @@ impl State {
             WlCommand::IdleTimeout(timeout) => idle::set_timeout(self, timeout),
             WlCommand::IdleWatch { id, timeout_ms } => idle::watch(self, id, timeout_ms),
             WlCommand::ScreenPower(on) => idle::screen_power(self, on),
+            WlCommand::PapRights(op) => pap::send(self, op),
             _ => self.toplevels.command(cmd, self.seat.as_ref()),
         }
     }
@@ -302,6 +310,7 @@ fn run(
         clip: clip::Clipboard::new(pins),
         screens: outputs::Outputs::default(),
         idle: idle::Idle::default(),
+        pap: pap::Admin::default(),
     };
     state.seat = globals.bind::<wl_seat::WlSeat, _, _>(&qh, 1..=1, ()).ok();
     let outputs: Vec<(u32, u32)> = globals.contents().with_list(|list| {
@@ -325,6 +334,8 @@ fn run(
     let can_place = state.toplevels.can_place();
     state.emit(WlEvent::CanPlace(can_place));
     idle::bind(&mut state, &globals, &qh);
+    // Before any command is read, so the rights sent at start find it.
+    pap::bind(&mut state, &globals, &qh);
 
     loop {
         queue

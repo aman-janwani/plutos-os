@@ -14,7 +14,12 @@ use uuid::Uuid;
 /// `question_closed` events, and `by` on history items (phone control).
 ///
 /// 5: `pap_dump` (Plutos Agent Protocol).
-pub const PROTOCOL_VERSION: u32 = 5;
+///
+/// 6: `approve_always` and the `pap_grant` event (the rights of apps, PAP).
+pub const PROTOCOL_VERSION: u32 = 6;
+
+pub mod pap_rights;
+pub use pap_rights::GrantUntil;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -126,6 +131,12 @@ pub enum Request {
         accept: Vec<String>,
     },
     Approve {
+        id: Uuid,
+    },
+    /// A yes that is kept: the answer "Always" to a question that offers it
+    /// (an app's first-use question). Any other question is refused, and
+    /// stays waiting. An older agentd answers `Error` to this unknown type.
+    ApproveAlways {
         id: Uuid,
     },
     Decline {
@@ -912,5 +923,14 @@ pub enum Response {
     /// The answer to `PapDump`: the tree as JSON text.
     PapDump {
         json: String,
+    },
+    /// Event: the person let Plutos read and use an app (its first-use
+    /// question): `rights` is a bitmask of [`pap_rights::Rights`], for this
+    /// screen session or `always`. The shell, the only writer of the rights
+    /// table and of `pap-rights.toml`, passes it on.
+    PapGrant {
+        app_id: String,
+        rights: u8,
+        until: GrantUntil,
     },
 }

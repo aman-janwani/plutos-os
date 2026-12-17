@@ -1885,6 +1885,65 @@ fn shell_source_is_a_child_of_the_desktop_root() {
 }
 
 #[test]
+fn home_sits_behind_the_windows() {
+    // The home is on the bottom layer: the windows cover it. The root's
+    // children are front to back, so it comes after them, and the dock
+    // (above every window) before them.
+    let mut d = Desktop::new();
+    let shell = |name: &str, at: Option<RectI>, label: &str| {
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        let mut s = NativeSource::shell(name.into(), at.unwrap(), SEE | SEE_TEXT, tx);
+        feed(
+            &mut s,
+            &Provider::new().snapshot(
+                vec![
+                    Node {
+                        name: label.into(),
+                        bounds: rect(0, 0, at.unwrap().w, at.unwrap().h),
+                        children: vec![2],
+                        ..Node::new(1, Role::Pane)
+                    },
+                    Node {
+                        name: format!("{label} button"),
+                        bounds: rect(10, 10, 40, 40),
+                        ..Node::new(2, Role::Button)
+                    },
+                ],
+                vec![],
+            ),
+        );
+        s
+    };
+    let home = shell("home", rect(0, 0, 1440, 900), "Home");
+    let dock = shell("dock", rect(0, 850, 1440, 50), "Dock");
+    let native = shared(vec![home, mail_source(), dock]);
+    let (u, _) = read_native(&mut d, &[mail_window()], &native, &req(None, PapScope::All));
+    let m = mirror_of(&u);
+    let order: Vec<String> = root_children(&m)
+        .iter()
+        .map(|n| n.key.clone().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        order,
+        vec![
+            "shell.dock".to_string(),
+            format!("window.{APP}"),
+            "shell.home".to_string()
+        ],
+        "front to back"
+    );
+    // Its nodes are never a click target by ref.
+    let home_button = m
+        .iter()
+        .find(|n| n.name == "Home button")
+        .expect("the home is read");
+    assert!(
+        ref_element(&m, &format!("#{}", home_button.id)).is_none_or(|e| e.secure),
+        "a shell node can't be clicked by ref"
+    );
+}
+
+#[test]
 fn provider_nodes_stay_inside_their_window() {
     let mut d = Desktop::new();
     let nodes = vec![

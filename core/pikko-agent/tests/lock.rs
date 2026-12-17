@@ -363,6 +363,7 @@ fn allowed_while_locked(req: &Request) -> bool {
         // Only the safe music tools; see the tests above.
         Request::Ask { .. } => false,
         Request::Approve { .. }
+        | Request::ApproveAlways { .. }
         | Request::Decline { .. }
         | Request::Undo { .. }
         | Request::History
@@ -406,6 +407,7 @@ fn every_request() -> Vec<Request> {
     vec![
         ask("why is my laptop slow"),
         Request::Approve { id: Uuid::new_v4() },
+        Request::ApproveAlways { id: Uuid::new_v4() },
         Request::Decline { id: Uuid::new_v4() },
         Request::Undo { change_id: None },
         Request::Undo {

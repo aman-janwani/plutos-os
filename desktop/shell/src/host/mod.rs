@@ -127,6 +127,8 @@ pub struct Host {
     hidden: RefCell<pikko_shell_core::hidden::HiddenTracker>,
     hidden_ticking: Cell<bool>,
     wl: RefCell<Option<WorkerHandle>>,
+    /// The apps' rights in the compositor and in `pap-rights.toml` (Task 24).
+    pap_rights: RefCell<Option<Rc<crate::services::pap_rights::PapRights>>>,
     /// Which kinds of per-screen surface [`Host::watch_outputs`] keeps.
     wallpapers_on: Cell<bool>,
     menubars_on: Cell<bool>,
@@ -369,6 +371,7 @@ impl Host {
             hidden: RefCell::new(hidden::tracker()),
             hidden_ticking: Cell::new(false),
             wl: RefCell::new(None),
+            pap_rights: RefCell::new(None),
             wallpapers_on: Cell::new(false),
             menubars_on: Cell::new(false),
             docks_on: Cell::new(false),
@@ -3069,6 +3072,11 @@ impl Host {
     /// approvals, safe mode, an agentd too old), which the dock queues
     /// behind the answer to the user's ask, and the latest change.
     fn on_agent_signal(&self, s: &AgentSignal) {
+        // Grants, a session's end, agentd gone: the apps' rights first.
+        let rights = self.pap_rights.borrow().clone();
+        if let Some(rights) = rights {
+            rights.on_agent(s);
+        }
         let device_only = match s {
             AgentSignal::Up(status) => Some(Some(status.device_only)),
             AgentSignal::Down | AgentSignal::TooOld => Some(None),
@@ -4361,6 +4369,29 @@ impl Host {
                 host.wayland_gone();
             }
         });
+    }
+
+    /// Starts the apps' rights (Task 24), after the Wayland worker: the
+    /// saved rights, the built-in apps' defaults and the never-show apps go
+    /// to the compositor through it, and again whenever they change.
+    pub fn start_pap_rights(self: &Rc<Self>) {
+        let host = Rc::downgrade(self);
+        let rights = crate::services::pap_rights::PapRights::start(move |op| {
+            if let Some(host) = host.upgrade() {
+                host.window_command(WlCommand::PapRights(op));
+            }
+        });
+        *self.pap_rights.borrow_mut() = Some(rights);
+    }
+
+    /// `Shell1.SetRights` from Settings (the caller was checked): saved in
+    /// `pap-rights.toml`, and given to the app at once.
+    pub fn set_pap_rights(&self, app_id: &str, rights: u8) -> Result<(), String> {
+        let service = self.pap_rights.borrow().clone();
+        match service {
+            Some(s) => s.set_rights(app_id, rights),
+            None => Err("The apps' rights aren't ready yet.".into()),
+        }
     }
 
     /// The worker ended: its windows can no longer be seen or acted on, so

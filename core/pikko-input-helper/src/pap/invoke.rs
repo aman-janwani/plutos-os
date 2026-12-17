@@ -54,14 +54,14 @@ use pikko_agent::computer::rules::{
     CANT_DO_THAT, SETTINGS_APP, only_scrolls, path_to, plutos_risk, risk_name, standard_verb,
     window_app,
 };
-pub use pikko_agent::computer::rules::{SEE_ONLY_WORDS, SETTINGS_WORDS};
+pub use pikko_agent::computer::rules::{NO_ACT_WORDS, SEE_ONLY_WORDS, SETTINGS_WORDS};
 use pikko_agent::computer::{HelperError, Point};
 use serde_json::Value;
 
 use super::bridge::label;
 use super::desktop::{Desktop, NodeOrigin, SourceRef};
 use super::ids::{FIRST_ID_HIGH, FIRST_ID_LOW, MAX_ID, boot_random};
-use super::sources::{InvokeError, Refusal, SharedSources, Sources, window_sources};
+use super::sources::{ACT, InvokeError, Refusal, SharedSources, Sources, window_sources};
 use crate::pikko::windows::CompWindow;
 
 /// What a change that wasn't answered in time says.
@@ -727,8 +727,9 @@ fn window_at(windows: &[CompWindow], at: Option<Point>) -> Option<&CompWindow> {
 
 /// Why no click or keystroke may land at `at` (screen points; None for
 /// keys, which go to the focused window): a Settings window, whatever reads
-/// it, or a see-only part of a window's own tree (its node, or anything
-/// under it, holds the point, or has focus). None when it may.
+/// it, a window whose app the compositor gives no `act` right (Task 24), or
+/// a see-only part of a window's own tree (its node, or anything under it,
+/// holds the point, or has focus). None when it may.
 pub fn input_refusal(
     windows: &[CompWindow],
     sources: &Sources,
@@ -739,7 +740,13 @@ pub fn input_refusal(
         return Some(SETTINGS_WORDS);
     }
     let tag = *window_sources(sources, windows).get(&w.id)?;
-    let m = &sources.get(tag)?.mirror;
+    let source = sources.get(tag)?;
+    // Its app may be read but not used (`act` off): nothing lands there,
+    // a bridge press or a fallback click no more than an invoke.
+    if source.rights & ACT == 0 {
+        return Some(NO_ACT_WORDS);
+    }
+    let m = &source.mirror;
     let covered = see_only_nodes(m);
     if covered.is_empty() {
         return None;

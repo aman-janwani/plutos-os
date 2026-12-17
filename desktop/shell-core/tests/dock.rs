@@ -648,13 +648,15 @@ fn shellctl_verbs_are_fixed_shell1_calls() {
             "ScreenshotBar",
             "CannedAsk",
             "Heads",
-            "ReapplyDisplays"
+            "ReapplyDisplays",
+            "SetRights"
         ]
     );
     // The two step methods take one i32 each; ShowApproval a strict, size-capped JSON
-    // payload, SetPresenting a bool, CannedAsk a kind from a closed set, and Heads returns
-    // one string. The rest take nothing.
-    assert_eq!(shellctl::XML.matches("<arg ").count(), 6);
+    // payload, SetPresenting a bool, CannedAsk a kind from a closed set, Heads returns
+    // one string, and SetRights (pikko-app only) an app id and a byte. The rest take
+    // nothing.
+    assert_eq!(shellctl::XML.matches("<arg ").count(), 8);
     assert_eq!(
         shellctl::XML
             .matches(r#"<arg name="step" type="i" direction="in"/>"#)
