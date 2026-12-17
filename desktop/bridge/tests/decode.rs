@@ -1661,6 +1661,7 @@ fn permission_table_matches_spec_7_4() {
                 N::Pap,
             ],
         ),
+        (Surface::Teach, &[N::Surface]),
         (Surface::TestPage, &[N::Surface]),
     ];
     for (s, list) in table {
@@ -3423,7 +3424,7 @@ mod home {
 // ------------------------------------------------- PAP: see-only shell trees
 
 /// Every surface the shell hosts.
-const EVERY_SURFACE: [Surface; 18] = [
+const EVERY_SURFACE: [Surface; 19] = [
     Surface::MenuBar,
     Surface::Dock,
     Surface::ControlCentre,
@@ -3441,6 +3442,7 @@ const EVERY_SURFACE: [Surface; 18] = [
     Surface::Greeter,
     Surface::FirstRun,
     Surface::Home,
+    Surface::Teach,
     Surface::TestPage,
 ];
 
@@ -3498,6 +3500,7 @@ fn ccbar_banners_dialogs_and_the_lock_screen_never_start_a_provider() {
         Surface::ControlCentre,
         Surface::CommandBar,
         Surface::Osd,
+        Surface::Teach,
     ] {
         assert_eq!(pap_surface_name(s), None, "{s:?}");
         assert!(!allowed(s, Namespace::Pap), "{s:?}");
@@ -3627,4 +3630,40 @@ fn never_show_marks_are_sent_only_when_set() {
         serde_json::to_value(&bar).unwrap()["data"]["front_never_show"],
         serde_json::json!(true)
     );
+}
+
+/// PAP Task 31: the teach layer's marks, as the page reads them, and the
+/// surface asks for nothing but the surface namespace (no tree, no clicks
+/// of its own).
+#[test]
+fn teach_marks_have_the_documented_shape() {
+    use pikko_bridge::{TeachKind, TeachMark, TeachRect};
+    let ev = Event::TeachMarks {
+        marks: vec![TeachMark {
+            kind: TeachKind::Steps,
+            rect: TeachRect {
+                x: 10.0,
+                y: 20.5,
+                w: 30.0,
+                h: 40.0,
+            },
+            text: String::new(),
+            n: 2,
+        }],
+    };
+    assert_eq!(
+        serde_json::to_value(&ev).unwrap(),
+        serde_json::json!({"event":"teach_marks","data":{"marks":[
+            {"kind":"steps","rect":{"x":10.0,"y":20.5,"w":30.0,"h":40.0},"text":"","n":2}
+        ]}})
+    );
+    assert_eq!(serde_json::to_value(Surface::Teach).unwrap(), "teach");
+    for ns in ALL_NAMESPACES {
+        assert_eq!(
+            allowed(Surface::Teach, ns),
+            ns == Namespace::Surface,
+            "{ns:?}"
+        );
+    }
+    assert_eq!(pap_surface_name(Surface::Teach), None);
 }

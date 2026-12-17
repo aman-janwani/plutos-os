@@ -137,6 +137,12 @@ pub trait ShellGuard: Send + Sync {
     }
     async fn events(&self) -> Result<Vec<HelperEvent>, HelperError>;
     async fn open_app(&self, name: &str) -> Result<(), HelperError>;
+    /// `TeachHide` (PAP Task 31): the shell hides its teach layer for one
+    /// picture and says until when, in Unix milliseconds; 0 when it draws
+    /// nothing. A guard with no shell behind it has nothing drawn.
+    async fn teach_hide(&self) -> Result<u64, HelperError> {
+        Ok(0)
+    }
 }
 
 /// `do --even-while-sharing`: wraps the shell's guard so that, while the flag
@@ -174,6 +180,9 @@ impl ShellGuard for SharedOk {
     async fn open_app(&self, name: &str) -> Result<(), HelperError> {
         self.inner.open_app(name).await
     }
+    async fn teach_hide(&self) -> Result<u64, HelperError> {
+        self.inner.teach_hide().await
+    }
 }
 
 /// The guard of a helper that has no way to reach the shell: it never
@@ -203,6 +212,11 @@ struct FakeInner {
     bars: Vec<BarState>,
     opened: Vec<String>,
     events: std::collections::VecDeque<Vec<HelperEvent>>,
+    /// What `teach_hide` answers (0 by default: nothing drawn), whether it
+    /// fails instead, and how often it was asked.
+    teach_until: u64,
+    teach_fails: bool,
+    teach_hides: u32,
 }
 
 /// A scripted guard, like `FakeHelper`: it answers what it was told and
@@ -249,6 +263,18 @@ impl FakeGuard {
         self.lock().opened.clone()
     }
 
+    /// What `teach_hide` answers from now: until when, or `None` for an error.
+    pub fn set_teach(&self, until: Option<u64>) {
+        let mut i = self.lock();
+        i.teach_until = until.unwrap_or(0);
+        i.teach_fails = until.is_none();
+    }
+
+    /// How many times `teach_hide` was asked.
+    pub fn teach_hides(&self) -> u32 {
+        self.lock().teach_hides
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, FakeInner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -276,6 +302,14 @@ impl ShellGuard for FakeGuard {
     async fn open_app(&self, name: &str) -> Result<(), HelperError> {
         self.lock().opened.push(name.to_string());
         Ok(())
+    }
+    async fn teach_hide(&self) -> Result<u64, HelperError> {
+        let mut i = self.lock();
+        i.teach_hides += 1;
+        if i.teach_fails {
+            return Err(HelperError::Failed("the shell said no".into()));
+        }
+        Ok(i.teach_until)
     }
 }
 

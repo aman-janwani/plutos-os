@@ -140,6 +140,9 @@ impl Host {
         self.notifications
             .set_hold(HoldReason::ComputerControl, view.hold);
         self.cc_show_bars();
+        if view.state == pikko_shell_core::cc::BarState::Hidden {
+            self.teach_session_over();
+        }
         self.cc_poll(view.looking || view.bar);
         self.cc_watchdog(view.bar || view.looking);
         Ok(())

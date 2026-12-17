@@ -1,5 +1,6 @@
 //! `org.pikkoos.Shell.ComputerControl1` on the shell's session-bus name:
-//! the bar, the events, the guard and `OpenApp`, for the input helper that
+//! the bar, the events, the guard, `OpenApp` and the teach layer
+//! (`TeachMarks`, `TeachHide`, PAP Task 31), for the input helper that
 //! agentd starts and for nothing else.
 //!
 //! Every call is checked first: the bus says which process sent it
@@ -117,6 +118,24 @@ async fn dispatch(
                 Ok(()) => invocation.return_value(None),
                 Err(words) => invocation.return_dbus_error(ERROR_FAILED, &words),
             }
+        }
+        "TeachMarks" => {
+            let Some((json,)) = params.get::<(String,)>() else {
+                invocation.return_dbus_error(ERROR_FAILED, "TeachMarks takes the marks as JSON.");
+                return;
+            };
+            match pikko_shell_core::teach::parse(&json) {
+                Ok(marks) => {
+                    host.teach_marks(marks);
+                    invocation.return_value(None);
+                }
+                Err(e) => invocation.return_dbus_error(ERROR_FAILED, &e.words()),
+            }
+        }
+        // Hides the teach layer for one picture; the answer is until when.
+        "TeachHide" => {
+            let until = host.teach_hide();
+            invocation.return_value(Some(&(until,).to_variant()));
         }
         _ => invocation.return_dbus_error(
             "org.freedesktop.DBus.Error.UnknownMethod",

@@ -85,7 +85,7 @@ pub struct PikkoHelper {
     /// The shell's guard (R5): the D-Bus client in a real run (`with_guard`),
     /// and when none was given every read is refused; `--fake-guard` stands
     /// one in.
-    guard: Arc<dyn ShellGuard>,
+    pub(super) guard: Arc<dyn ShellGuard>,
     /// Set for one `--even-while-sharing` session: `guard` then leaves a
     /// shared screen out of its answer.
     allow_shared: Arc<std::sync::atomic::AtomicBool>,

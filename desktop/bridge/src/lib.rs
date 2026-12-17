@@ -17,6 +17,7 @@ mod decode;
 mod event;
 mod home;
 mod surface;
+mod teach;
 
 pub use call::{
     AccessSetting, AiPlaces, Call, CaptureMode, Envelope, GreeterPowerAction, NativeSlot,
@@ -41,3 +42,4 @@ pub use home::{
 };
 pub use pikko_syscore::canned::CannedAsk;
 pub use surface::{Namespace, Surface, allowed, pap_surface_name};
+pub use teach::{TeachKind, TeachMark, TeachRect};

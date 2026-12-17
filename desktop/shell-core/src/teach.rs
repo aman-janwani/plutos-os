@@ -1,0 +1,360 @@
+//! The teach layer (PAP Task 31), the pure parts: reading the marks the
+//! input helper sends with `TeachMarks(s json)`, and which of them each
+//! screen's layer draws. The surfaces and the D-Bus method are in
+//! `pikko-shell`.
+//!
+//! The JSON is `{"marks":[{"kind","rect":{x,y,w,h},"text","n"}]}` in screen
+//! points (the layout the helper and the compositor share). Kinds are
+//! `arrow`, `highlight`, `note`, `steps` and `clear`; a `clear` drops every
+//! mark before it, and each call replaces what was drawn before, so
+//! `{"marks":[]}` clears too. Text is shown only for a note, and only as
+//! text; a step carries its number in `n`.
+
+use std::time::Duration;
+
+use pikko_bridge::{TeachKind, TeachMark, TeachRect};
+use serde_json::Value;
+
+/// Most marks drawn at once.
+pub const MAX_MARKS: usize = 32;
+/// Longest note, in characters (longer notes are cut).
+pub const TEXT_MAX: usize = 200;
+/// Longest JSON text read, in bytes.
+pub const JSON_MAX: usize = 64 * 1024;
+/// No coordinate or size beyond this many points.
+pub const COORD_MAX: f64 = 100_000.0;
+/// Highest step number.
+pub const STEP_MAX: u32 = 99;
+/// How long the layer stays hidden for one picture the helper takes: the
+/// helper waits a frame, then copies the screen, well inside this.
+pub const HIDE_FOR: Duration = Duration::from_millis(500);
+
+/// Why a `TeachMarks` call was refused, in plain words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TeachError {
+    TooLong,
+    NotJson,
+    NoList,
+    TooMany,
+    /// Mark number (from 1) and what is wrong with it.
+    Mark(usize, &'static str),
+}
+
+const BAD_KIND: &str = "is a kind of mark Plutos doesn't draw.";
+const BAD_RECT: &str = "has no usable place on the screen.";
+const EMPTY_NOTE: &str = "is a note with no words.";
+const BAD_STEP: &str = "is a step without a number from 1 to 99.";
+const BAD_TEXT: &str = "has text that isn't text.";
+const NOT_A_MARK: &str = "isn't a mark.";
+
+impl TeachError {
+    pub fn words(&self) -> String {
+        match self {
+            TeachError::TooLong => "The marks are too long.".to_owned(),
+            TeachError::NotJson => "The marks aren't JSON.".to_owned(),
+            TeachError::NoList => "The marks must be a list called \"marks\".".to_owned(),
+            TeachError::TooMany => format!("That's too many marks at once ({MAX_MARKS} at most)."),
+            TeachError::Mark(n, why) => format!("Mark {n} {why}"),
+        }
+    }
+}
+
+/// Reads `TeachMarks`'s JSON: the marks to draw now, in order.
+pub fn parse(json: &str) -> Result<Vec<TeachMark>, TeachError> {
+    if json.len() > JSON_MAX {
+        return Err(TeachError::TooLong);
+    }
+    let v: Value = serde_json::from_str(json).map_err(|_| TeachError::NotJson)?;
+    let list = v
+        .get("marks")
+        .and_then(Value::as_array)
+        .ok_or(TeachError::NoList)?;
+    // Only what comes after the last clear is drawn.
+    let start = list
+        .iter()
+        .rposition(|m| m.get("kind").and_then(Value::as_str) == Some("clear"))
+        .map_or(0, |i| i + 1);
+    if list.len() - start > MAX_MARKS {
+        return Err(TeachError::TooMany);
+    }
+    list.iter()
+        .enumerate()
+        .skip(start)
+        .map(|(i, m)| mark(m).map_err(|why| TeachError::Mark(i + 1, why)))
+        .collect()
+}
+
+fn mark(m: &Value) -> Result<TeachMark, &'static str> {
+    if !m.is_object() {
+        return Err(NOT_A_MARK);
+    }
+    let kind = match m.get("kind").and_then(Value::as_str) {
+        Some("arrow") => TeachKind::Arrow,
+        Some("highlight") => TeachKind::Highlight,
+        Some("note") => TeachKind::Note,
+        Some("steps") => TeachKind::Steps,
+        _ => return Err(BAD_KIND),
+    };
+    let rect = m.get("rect").and_then(rect).ok_or(BAD_RECT)?;
+    let text = match m.get("text") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(_) => return Err(BAD_TEXT),
+    };
+    let n = match m.get("n") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or(BAD_STEP)?,
+    };
+    let (text, n) = match kind {
+        TeachKind::Note => {
+            let t = plain(&text);
+            if t.is_empty() {
+                return Err(EMPTY_NOTE);
+            }
+            (t, 0)
+        }
+        TeachKind::Steps => {
+            if !(1..=STEP_MAX).contains(&n) {
+                return Err(BAD_STEP);
+            }
+            (String::new(), n)
+        }
+        // Text and numbers mean nothing on the other kinds.
+        TeachKind::Arrow | TeachKind::Highlight => (String::new(), 0),
+    };
+    Ok(TeachMark {
+        kind,
+        rect,
+        text,
+        n,
+    })
+}
+
+fn rect(v: &Value) -> Option<TeachRect> {
+    let f = |k: &str| {
+        v.get(k)
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite() && n.abs() <= COORD_MAX)
+    };
+    let r = TeachRect {
+        x: f("x")?,
+        y: f("y")?,
+        w: f("w")?,
+        h: f("h")?,
+    };
+    (r.w >= 0.0 && r.h >= 0.0).then_some(r)
+}
+
+/// A note's words as shown: control characters (line breaks among them)
+/// become spaces, runs of spaces one, the ends trimmed, and at most
+/// [`TEXT_MAX`] characters.
+fn plain(s: &str) -> String {
+    let mut out = String::new();
+    let mut count = 0;
+    let mut space = false;
+    for c in s.chars() {
+        if c.is_control() || c.is_whitespace() {
+            space = true;
+            continue;
+        }
+        if space && count > 0 {
+            if count + 1 >= TEXT_MAX {
+                break;
+            }
+            out.push(' ');
+            count += 1;
+        }
+        space = false;
+        out.push(c);
+        count += 1;
+        if count >= TEXT_MAX {
+            break;
+        }
+    }
+    out
+}
+
+/// The marks that touch `screen` (in the same points), moved so the
+/// screen's top-left corner is 0,0: what that screen's layer draws.
+pub fn for_screen(marks: &[TeachMark], screen: TeachRect) -> Vec<TeachMark> {
+    marks
+        .iter()
+        .filter(|m| {
+            let r = m.rect;
+            r.x < screen.x + screen.w
+                && r.x + r.w >= screen.x
+                && r.y < screen.y + screen.h
+                && r.y + r.h >= screen.y
+        })
+        .map(|m| TeachMark {
+            rect: TeachRect {
+                x: m.rect.x - screen.x,
+                y: m.rect.y - screen.y,
+                ..m.rect
+            },
+            ..m.clone()
+        })
+        .collect()
+}
+
+/// `until`, as the helper reads it: milliseconds since the Unix epoch, 0
+/// for "the layer draws nothing, so there is nothing to wait for".
+pub fn unix_ms(t: std::time::SystemTime) -> u64 {
+    t.duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(x: f64, y: f64, w: f64, h: f64) -> TeachRect {
+        TeachRect { x, y, w, h }
+    }
+
+    #[test]
+    fn every_kind_reads() {
+        let m = parse(
+            r#"{"marks":[
+            {"kind":"arrow","rect":{"x":1,"y":2,"w":3,"h":4},"text":"ignored","n":5},
+            {"kind":"highlight","rect":{"x":1.5,"y":2,"w":3,"h":4}},
+            {"kind":"note","rect":{"x":1,"y":2,"w":0,"h":0},"text":"Press  Save\nnow"},
+            {"kind":"steps","rect":{"x":-10,"y":2,"w":3,"h":4},"n":2}
+        ]}"#,
+        )
+        .unwrap();
+        assert_eq!(m.len(), 4);
+        assert_eq!(m[0].kind, TeachKind::Arrow);
+        assert_eq!((m[0].text.as_str(), m[0].n), ("", 0));
+        assert_eq!(m[1].rect, r(1.5, 2.0, 3.0, 4.0));
+        assert_eq!(m[2].text, "Press Save now");
+        assert_eq!((m[3].kind, m[3].n), (TeachKind::Steps, 2));
+        assert_eq!(m[3].rect.x, -10.0);
+    }
+
+    #[test]
+    fn an_empty_list_and_a_clear_clear() {
+        assert_eq!(parse(r#"{"marks":[]}"#).unwrap(), vec![]);
+        assert_eq!(parse(r#"{"marks":[{"kind":"clear"}]}"#).unwrap(), vec![]);
+        let m = parse(
+            r#"{"marks":[
+            {"kind":"arrow","rect":{"x":1,"y":2,"w":3,"h":4}},
+            {"kind":"clear"},
+            {"kind":"highlight","rect":{"x":5,"y":6,"w":7,"h":8}}
+        ]}"#,
+        )
+        .unwrap();
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].kind, TeachKind::Highlight);
+    }
+
+    #[test]
+    fn bad_input_is_refused_in_words() {
+        let words = |j: &str| parse(j).unwrap_err().words();
+        assert_eq!(words("not json"), "The marks aren't JSON.");
+        assert_eq!(
+            words(r#"{"marks":"nope"}"#),
+            "The marks must be a list called \"marks\"."
+        );
+        assert_eq!(words("[]"), "The marks must be a list called \"marks\".");
+        assert_eq!(
+            words(r#"{"marks":[{"kind":"circle","rect":{"x":0,"y":0,"w":1,"h":1}}]}"#),
+            "Mark 1 is a kind of mark Plutos doesn't draw."
+        );
+        assert_eq!(
+            words(r#"{"marks":[{"kind":"arrow","rect":{"x":0,"y":0,"w":-1,"h":1}}]}"#),
+            "Mark 1 has no usable place on the screen."
+        );
+        assert_eq!(
+            words(r#"{"marks":[{"kind":"arrow","rect":{"x":0,"y":0,"w":1}}]}"#),
+            "Mark 1 has no usable place on the screen."
+        );
+        assert_eq!(
+            words(r#"{"marks":[{"kind":"arrow","rect":{"x":1e9,"y":0,"w":1,"h":1}}]}"#),
+            "Mark 1 has no usable place on the screen."
+        );
+        assert_eq!(
+            words(
+                r#"{"marks":[{"kind":"arrow","rect":{"x":0,"y":0,"w":1,"h":1}},{"kind":"note","rect":{"x":0,"y":0,"w":1,"h":1},"text":" \n "}]}"#
+            ),
+            "Mark 2 is a note with no words."
+        );
+        assert_eq!(
+            words(r#"{"marks":[{"kind":"steps","rect":{"x":0,"y":0,"w":1,"h":1}}]}"#),
+            "Mark 1 is a step without a number from 1 to 99."
+        );
+        assert_eq!(
+            words(r#"{"marks":[{"kind":"steps","rect":{"x":0,"y":0,"w":1,"h":1},"n":-1}]}"#),
+            "Mark 1 is a step without a number from 1 to 99."
+        );
+        assert_eq!(
+            words(r#"{"marks":[{"kind":"note","rect":{"x":0,"y":0,"w":1,"h":1},"text":7}]}"#),
+            "Mark 1 has text that isn't text."
+        );
+        assert_eq!(words(r#"{"marks":[3]}"#), "Mark 1 isn't a mark.");
+        let many: Vec<String> = (0..=MAX_MARKS)
+            .map(|_| r#"{"kind":"arrow","rect":{"x":0,"y":0,"w":1,"h":1}}"#.to_owned())
+            .collect();
+        assert_eq!(
+            words(&format!(r#"{{"marks":[{}]}}"#, many.join(","))),
+            "That's too many marks at once (32 at most)."
+        );
+        assert_eq!(
+            words(&format!(
+                r#"{{"marks":[],"pad":"{}"}}"#,
+                "x".repeat(JSON_MAX)
+            )),
+            "The marks are too long."
+        );
+    }
+
+    #[test]
+    fn notes_stay_text_and_short() {
+        let html = "<img src=x onerror=alert(1)> & <b>bold</b>";
+        let j = serde_json::json!({"marks":[{"kind":"note","rect":{"x":0,"y":0,"w":1,"h":1},"text":html}]});
+        let m = parse(&j.to_string()).unwrap();
+        // Kept as written: the page shows it as text, never as markup.
+        assert_eq!(m[0].text, html);
+        let long = "a".repeat(TEXT_MAX + 50);
+        let j = serde_json::json!({"marks":[{"kind":"note","rect":{"x":0,"y":0,"w":1,"h":1},"text":long}]});
+        assert_eq!(
+            parse(&j.to_string()).unwrap()[0].text.chars().count(),
+            TEXT_MAX
+        );
+        let j = serde_json::json!({"marks":[{"kind":"note","rect":{"x":0,"y":0,"w":1,"h":1},"text":"a\u{0}b\u{1b}[31mc"}]});
+        assert_eq!(parse(&j.to_string()).unwrap()[0].text, "a b [31mc");
+    }
+
+    #[test]
+    fn each_screen_gets_the_marks_that_touch_it_in_its_own_points() {
+        let marks = parse(
+            r#"{"marks":[
+            {"kind":"arrow","rect":{"x":100,"y":100,"w":10,"h":10}},
+            {"kind":"highlight","rect":{"x":1500,"y":50,"w":20,"h":20}},
+            {"kind":"highlight","rect":{"x":1430,"y":10,"w":20,"h":20}},
+            {"kind":"note","rect":{"x":5000,"y":5000,"w":1,"h":1},"text":"Far away"}
+        ]}"#,
+        )
+        .unwrap();
+        let left = for_screen(&marks, r(0.0, 0.0, 1440.0, 900.0));
+        let right = for_screen(&marks, r(1440.0, 0.0, 1440.0, 900.0));
+        assert_eq!(left.len(), 2);
+        assert_eq!(left[0].rect, r(100.0, 100.0, 10.0, 10.0));
+        assert_eq!(left[1].rect, r(1430.0, 10.0, 20.0, 20.0));
+        assert_eq!(right.len(), 2);
+        assert_eq!(right[0].rect, r(60.0, 50.0, 20.0, 20.0));
+        // Across the edge: drawn on both, each in its own points.
+        assert_eq!(right[1].rect, r(-10.0, 10.0, 20.0, 20.0));
+        assert!(for_screen(&marks, r(0.0, 900.0, 1440.0, 900.0)).is_empty());
+    }
+
+    #[test]
+    fn unix_ms_counts_from_the_epoch() {
+        let t = std::time::UNIX_EPOCH + Duration::from_millis(1234);
+        assert_eq!(unix_ms(t), 1234);
+    }
+}

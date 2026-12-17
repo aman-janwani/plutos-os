@@ -6,6 +6,7 @@ use pikko_syscore::canned::CannedAsk;
 
 use crate::call::{AiPlaces, PowerAction, Side};
 use crate::home::{HomeAssistantMode, HomeFile, HomeJob, HomeJobEventKind};
+use crate::teach::TeachMark;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
@@ -866,6 +867,12 @@ pub enum Event {
         kind: String,
         text: String,
         step: String,
+    },
+    /// The teach layer's marks (PAP Task 31), in the surface's own points,
+    /// replacing any drawn before; an empty list clears them. Each screen's
+    /// layer gets the marks that touch it.
+    TeachMarks {
+        marks: Vec<TeachMark>,
     },
     /// The command bar's results, replacing any shown before (their tokens
     /// stop working). `query_id` grows with each search; 0 means the bar

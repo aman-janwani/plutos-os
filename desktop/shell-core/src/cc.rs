@@ -39,6 +39,12 @@ pub const XML: &str = r#"<node>
     <method name="OpenApp">
       <arg name="name" type="s" direction="in"/>
     </method>
+    <method name="TeachMarks">
+      <arg name="json" type="s" direction="in"/>
+    </method>
+    <method name="TeachHide">
+      <arg name="teach_hidden_until" type="t" direction="out"/>
+    </method>
   </interface>
 </node>"#;
 

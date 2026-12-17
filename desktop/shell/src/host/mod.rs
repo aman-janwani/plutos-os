@@ -65,6 +65,7 @@ mod overview;
 mod power;
 mod sharedot;
 mod shotbar;
+pub(crate) mod teach;
 
 use crate::assistant::{self, Assistant};
 use crate::native::icons::DesktopIcons;
@@ -296,6 +297,8 @@ pub struct Host {
     /// The helper's bus name being watched, and the watchdog timer (Task 36).
     cc_watch: RefCell<Option<(String, gio::WatcherId)>>,
     cc_dog: RefCell<Option<glib::SourceId>>,
+    /// The teach layer's marks and whether a picture hides it (PAP Task 31).
+    teach: RefCell<teach::TeachState>,
     /// Shut down, Restart and Log out under way, the restart toast, and
     /// "Pikko was updated".
     power: RefCell<power::PowerState>,
@@ -447,6 +450,7 @@ impl Host {
             cc_share: RefCell::new(None),
             cc_watch: RefCell::new(None),
             cc_dog: RefCell::new(None),
+            teach: RefCell::new(teach::TeachState::default()),
             power: RefCell::new(power::PowerState::default()),
             a11y: Cell::new(A11yPrefs::default()),
             a11y_watch: RefCell::new(None),
@@ -1551,6 +1555,7 @@ impl Host {
         }
         self.sync_main_screen_surfaces(&current);
         self.cc_sync_bars(&current);
+        self.teach_sync(&current);
         self.sync_card(&current);
         self.sync_panels(&current);
         // First-run's overlay follows the screens (it is made at start).
@@ -4666,6 +4671,8 @@ fn set_protected_rects(surface: Surface, window: &gtk4::Window, rects: &[pikko_b
 }
 
 const NOT_OPEN: &str = "This surface isn't open.";
+/// The teach layer's page asked for a clickable area.
+const TEACH_TAKES_NO_CLICKS: &str = "The teach layer takes no clicks.";
 /// An app's menu is chosen from in the menu bar only.
 const NOT_FROM_MENU_BAR: &str = "That choice is in the menu bar.";
 /// The screens' calls in a shell that doesn't arrange them (test builds).
@@ -4828,11 +4835,17 @@ async fn handle(
                 }
                 (Some(host), Some(_), Surface::Osd) => host.osd_page_ready(),
                 (Some(host), Some(_), Surface::ComputerControlBar) => host.cc_bar_ready(),
+                (Some(host), Some(w), Surface::Teach) => host.teach_ready(w),
                 (Some(host), Some(w), Surface::Dialog) => host.dialog_ready(w),
                 (Some(host), Some(w), Surface::FirstRun) => host.first_run_ready(w),
                 _ => {}
             }
             Ok(json!(true))
+        }
+        // Clicks pass through the teach layer everywhere, whatever its page
+        // asks.
+        Call::SurfaceSetInputRects { .. } if surface == Surface::Teach => {
+            Err(TEACH_TAKES_NO_CLICKS.to_owned())
         }
         Call::SurfaceSetInputRects { rects } => {
             let w = window.ok_or(NOT_OPEN)?;
