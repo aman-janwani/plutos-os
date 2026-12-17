@@ -354,3 +354,25 @@ test("Sheets: what is typed while another workbook opens never lands in it", asy
   await expect(sheets(page).getByText("Another workbook is open in this window now, so I left it as it is.")).toHaveCount(0);
   await expect(page.getByRole("tab", { name: /not saved/ })).toHaveCount(0);
 });
+
+test("Docs: an autosave the next document cut short isn't tried again for that one", async ({ page }) => {
+  const e = EDITORS[0];
+  await page.route("**/__fixture/first.js", (r) => r.fulfill({ contentType: "text/javascript", body: e.body("First") }));
+  await page.route("**/__fixture/second.js", (r) => r.fulfill({ contentType: "text/javascript", body: e.body("Second") }));
+  await mount(page, "document", {
+    ...e.first,
+    docs_pick_open: { token: "tok-second" },
+    docs_open: { name: "Second", saved: true, body_url: "/__fixture/second.js" },
+  });
+  await e.shows(page, "First");
+  await hold(page, "docs_save_begin");
+  await e.editor(page).fill("First, not saved");
+  await page.waitForFunction(() => (window as Held).__letGo !== undefined, null, { timeout: 10_000 });
+  await docs(page).getByRole("button", { name: "Open", exact: true }).click();
+  await docs(page).getByRole("button", { name: "Don't save" }).click();
+  await e.shows(page, "Second");
+  await letGo(page);
+  // Longer than an autosave takes to come round: nothing in this one was changed.
+  await page.waitForTimeout(6000);
+  expect(await count(page, "docs_save_begin")).toBe(1);
+});
