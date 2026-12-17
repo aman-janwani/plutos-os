@@ -18,6 +18,7 @@ mod accounts;
 mod ai;
 mod apps;
 mod bluetooth;
+mod browser;
 mod call;
 mod decode;
 mod displays;
@@ -49,6 +50,10 @@ pub use apps::{
     PermApp, PermGrant, PermTable, StartupRow,
 };
 pub use bluetooth::{BtDeviceView, BtKind, BtListReply, BtPromptKind, BtPromptView};
+pub use browser::{
+    BrowserFirstRun, BrowserState, BrowserUpdate, EngineView, MAX_BROWSER_INPUT_CHARS,
+    MAX_ENGINE_ID_CHARS, Security, Suggestion, TabOp, TabView,
+};
 pub use call::{
     Angle, AppAgentReply, AppCall, AppEnvelope, AppId, AppNs, CalcEvalReply, CalcGroupingReply,
     CalcLoadReply, CalcState, CalcTab, CamMode, ConvCategory, ConvertCall, ConvertState, EvalMode,

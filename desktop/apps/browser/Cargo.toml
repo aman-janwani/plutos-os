@@ -1,0 +1,29 @@
+[package]
+name = "pikko-browser"
+description = "Plutos Browser: Plutos's own web browser on Ubuntu's WebKitGTK (never patched), with WebKit's sandbox always on. Linux only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = []
+# Test rig only, never packaged: the control folder (PIKKO_BROWSER_TEST_CONTROL),
+# a proxy on the page session (PIKKO_BROWSER_TEST_PROXY), and a watched
+# library and poll time of the test's choosing.
+test-hooks = []
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "pikko-browser"
+path = "src/main.rs"
+
+[dependencies]
+pikko-app-bridge = { path = "../../app-bridge" }
+pikko-browser-core = { path = "../browser-core" }
+gtk4.workspace = true
+serde_json = "1"
+webkit6 = { workspace = true }

@@ -35,6 +35,8 @@ fn words_search_addresses_open() {
     assert_eq!(classify("example.com:99999"), words("example.com:99999"));
     assert_eq!(classify("2.5"), words("2.5"));
     assert_eq!(classify("bücher.de"), addr("https://xn--bcher-kva.de/"));
+    // A leading "?" always searches (the address bar's "Search for" line).
+    assert_eq!(classify("? example.com"), words("example.com"));
 }
 
 #[test]

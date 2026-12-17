@@ -121,6 +121,7 @@ pub fn decode(a: AppId, raw: &str) -> Result<AppEnvelope, AppError> {
         _ => {}
     }
     check_calc(&env.body)?;
+    check_browser(&env.body)?;
     check_files(&env.body)?;
     check_store(&env.body)?;
     check_docs(&env.body)?;
@@ -146,6 +147,28 @@ pub const MAX_STORE_QUERY_CHARS: usize = 100;
 const MAX_STORE_ID_CHARS: usize = 200;
 /// The most bytes of a typed website address a call may carry.
 const MAX_STORE_SITE_BYTES: usize = 2_048;
+
+/// The browser's calls: an address bar's worth of text, and an engine id
+/// that is only lower-case letters.
+fn check_browser(call: &AppCall) -> Result<(), AppError> {
+    use crate::browser::{MAX_BROWSER_INPUT_CHARS, MAX_ENGINE_ID_CHARS};
+    let bad = |why: &str| Err(AppError::Malformed(why.into()));
+    match call {
+        AppCall::BrowserNavigate { input: text } | AppCall::BrowserSuggest { text }
+            if text.chars().count() > MAX_BROWSER_INPUT_CHARS =>
+        {
+            bad("text too long")
+        }
+        AppCall::BrowserFirstRun { engine }
+            if engine.is_empty()
+                || engine.len() > MAX_ENGINE_ID_CHARS
+                || !engine.bytes().all(|b| b.is_ascii_lowercase()) =>
+        {
+            bad("no such engine")
+        }
+        _ => Ok(()),
+    }
+}
 
 /// The Store's size limits. The module checks the values themselves
 /// (`AppRef::parse`, the website rules); this keeps a page from handing it a

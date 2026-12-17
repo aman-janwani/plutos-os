@@ -15,6 +15,7 @@ use pikko_syscore::prefs::PrefValue as SysValue;
 use crate::ai::{AiEvent, AiPrefChoice, AiTierChoice};
 use crate::apps::{DefaultKind, PermTable};
 use crate::bluetooth::BtPromptView;
+use crate::browser::TabOp;
 use crate::displays::DisplayHeadView;
 use crate::files::SmartFolder;
 use crate::language::LangSource;
@@ -59,6 +60,9 @@ pub enum AppId {
     /// spreadsheet or presentation (`pikko-app office`). `pikko-app docs`,
     /// `sheets` and `slides` are aliases that run this app.
     Office,
+    /// Plutos Browser's chrome. Decoded only by the separate `pikko-browser`
+    /// binary, never by `pikko-app`.
+    Browser,
 }
 
 impl AppId {
@@ -81,6 +85,7 @@ impl AppId {
             AppId::Camera => "org.pikkoos.Camera",
             AppId::Settings => "org.pikkoos.Settings",
             AppId::Office => "org.pikkoos.Office",
+            AppId::Browser => "org.pikkoos.Browser",
         }
     }
 }
@@ -880,6 +885,29 @@ pub enum AppCall {
     },
     /// Camera: throw the pages grabbed so far away.
     CameraScanDiscard,
+    /// Browser: open what was typed in the front tab: an address, or a
+    /// search with the chosen engine (`? words` always searches). A web
+    /// browser's address bar is the one place a page names a URL: the host
+    /// opens only `http` and `https`, and searches for anything else.
+    BrowserNavigate {
+        input: String,
+    },
+    /// Browser: a change to the tab strip.
+    BrowserTab {
+        op: TabOp,
+    },
+    /// Browser: what to suggest under the address bar for `text`
+    /// (`Vec<Suggestion>`, from this computer's history and bookmarks only).
+    BrowserSuggest {
+        text: String,
+    },
+    /// Browser: the search engine chosen at first run (an id of the list the
+    /// `browser_first_run` event gave).
+    BrowserFirstRun {
+        engine: String,
+    },
+    /// Browser: restart now to finish an update; the tabs come back.
+    BrowserRestart,
     /// Made app: the value kept under `key` (`{"value": <json or null>}`).
     /// `key` is `^[a-z0-9_-]{1,40}$`; the host checks it.
     MadeDataGet {
@@ -1913,6 +1941,8 @@ pub enum AppNs {
     Music,
     MadeApp,
     Camera,
+    /// Plutos Browser's chrome: its tabs, address bar and bars.
+    Browser,
     /// Settings' own calls, and the namespaces each of its pages uses (every
     /// later Settings task adds its calls inside one of these).
     Settings,
@@ -2125,6 +2155,11 @@ impl AppCall {
             | AppCall::CameraScanAdd
             | AppCall::CameraScanFinish { .. }
             | AppCall::CameraScanDiscard => AppNs::Camera,
+            AppCall::BrowserNavigate { .. }
+            | AppCall::BrowserTab { .. }
+            | AppCall::BrowserSuggest { .. }
+            | AppCall::BrowserFirstRun { .. }
+            | AppCall::BrowserRestart => AppNs::Browser,
             AppCall::MadeDataGet { .. }
             | AppCall::MadeDataSet { .. }
             | AppCall::MadeDataList
@@ -2287,6 +2322,7 @@ pub fn allowed(a: AppId, ns: AppNs) -> bool {
         AppId::Music => matches!(ns, AppNs::App | AppNs::Music),
         AppId::MadeApp => matches!(ns, AppNs::App | AppNs::MadeApp),
         AppId::Camera => matches!(ns, AppNs::App | AppNs::Camera),
+        AppId::Browser => matches!(ns, AppNs::App | AppNs::Browser),
         AppId::Settings => matches!(
             ns,
             AppNs::App
