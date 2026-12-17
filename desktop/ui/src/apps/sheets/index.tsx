@@ -87,6 +87,18 @@ const report = (what: string, e: unknown): void => console.log(`sheets: ${what} 
 const two = (n: number): string => String(n).padStart(2, "0");
 const clock = (d: Date): string => `${two(d.getHours())}:${two(d.getMinutes())}`;
 
+/** What is under way; null when nothing is. */
+type Underway = { current: Promise<void> | null };
+/** Runs `run`, which `underway` then waits for, with all that already was. */
+const track = <T,>(underway: Underway, run: () => Promise<T>): Promise<T> => {
+  const going = run();
+  const all: Promise<void> = Promise.allSettled([underway.current, going]).then(() => {
+    if (underway.current === all) underway.current = null;
+  });
+  underway.current = all;
+  return going;
+};
+
 function Sheets({ app }: { app: AppApi }) {
   const [info, setInfo] = useState<BookInfo>({});
   const [name, setName] = useState("Untitled");
@@ -125,6 +137,8 @@ function Sheets({ app }: { app: AppApi }) {
   // `opening` counts the workbooks being opened, and `leaving` is `edits` when
   // the person said "Don't save".
   const cur = useRef({ opening: 0, leaving: null as number | null, sheet: 0, row: 0, col: 0, draft: null as string | null, dirty: false, changed: false, hasFile: false, saving: false, drafting: false, busy: false, goneSaid: false, changes: 0, edits: 0, book: 0 });
+  /** The edits sent to the host, until what it answers is dealt with here. */
+  const writing: Underway = useRef<Promise<void> | null>(null);
   /** Changes made for the agent, kept for `sheet.undo` (one workbook's). */
   const tokens = useRef(new UndoTokens<AgentChange>("sheet")).current;
   /** The token of the workbook shown, when it was opened by one (the agent's
@@ -362,11 +376,16 @@ function Sheets({ app }: { app: AppApi }) {
     if (cur.current.draft !== null || cur.current.opening > 0) return;
     const step = undo.current.pop();
     if (!step) return;
+    const { book } = cur.current;
     try {
-      const r = (await appCall({ call: "sheets_apply", args: { book: cur.current.book, sheet: step.sheet, edits: step.back } })) as { cells?: CellData[] };
-      put(r.cells ?? []);
-      markChanged();
-      void refreshInfo();
+      await track(writing, async () => {
+        const r = (await appCall({ call: "sheets_apply", args: { book, sheet: step.sheet, edits: step.back } })) as { cells?: CellData[] };
+        // Another workbook is shown by now: these cells aren't its.
+        if (cur.current.book !== book) return;
+        put(r.cells ?? []);
+        markChanged();
+        void refreshInfo();
+      });
     } catch (e) {
       report("sheets_apply", e);
       setNotice({ text: words(e), bad: true });
@@ -377,10 +396,12 @@ function Sheets({ app }: { app: AppApi }) {
     if (!(await commit()) || cur.current.opening > 0) return;
     const { sheet: sh, row, col, book } = cur.current;
     try {
-      const r = (await appCall({ call: "sheets_set_format", args: { book, sheet: sh, row, col, fmt } })) as { cells?: CellData[] };
-      if (cur.current.book !== book) return;
-      put(r.cells ?? []);
-      markChanged();
+      await track(writing, async () => {
+        const r = (await appCall({ call: "sheets_set_format", args: { book, sheet: sh, row, col, fmt } })) as { cells?: CellData[] };
+        if (cur.current.book !== book) return;
+        put(r.cells ?? []);
+        markChanged();
+      });
     } catch (e) {
       report("sheets_set_format", e);
       setNotice({ text: words(e), bad: true });
@@ -409,7 +430,12 @@ function Sheets({ app }: { app: AppApi }) {
   /** True when it is fine to leave this workbook: nothing unsaved, or saved, or
    * discarded on purpose (and not changed since). */
   const guard = async (): Promise<boolean> => {
-    if (!(await commit())) return false;
+    // An edit the host is still making is a change too.
+    for (;;) {
+      if (!(await commit())) return false;
+      if (writing.current === null) break;
+      await writing.current;
+    }
     if (!cur.current.dirty || cur.current.leaving === cur.current.edits) return true;
     const choice = await askUnsaved();
     setConfirm(null);
@@ -877,21 +903,25 @@ function Sheets({ app }: { app: AppApi }) {
   /** Puts the suggested edits in as one step: all of them or none. */
   const applySuggestion = async () => {
     if (ask.kind !== "suggestion" || cur.current.opening > 0) return;
-    const sh = cur.current.sheet;
+    const { sheet: sh, book } = cur.current;
     const { edits } = ask;
     try {
-      const r = (await appCall({
-        call: "sheets_apply",
-        args: { book: cur.current.book, sheet: sh, edits: edits.map((e) => ({ row: e.row, col: e.col, input: e.input })) },
-      })) as { cells?: CellData[] };
-      put(r.cells ?? []);
-      undo.current.push({ sheet: sh, back: edits.map((e) => ({ row: e.row, col: e.col, input: e.before })) });
-      if (undo.current.length > MAX_UNDO) undo.current.shift();
-      markChanged();
-      void refreshInfo();
-      if (panel === "charts") void refreshCharts(sh);
-      setAsk({ kind: "idle" });
-      setNotice({ text: "Applied. Press Ctrl+Z to undo it in one step.", bad: false });
+      await track(writing, async () => {
+        const r = (await appCall({
+          call: "sheets_apply",
+          args: { book, sheet: sh, edits: edits.map((e) => ({ row: e.row, col: e.col, input: e.input })) },
+        })) as { cells?: CellData[] };
+        // Another workbook is shown by now: neither these cells nor the step back are its.
+        if (cur.current.book !== book) return;
+        put(r.cells ?? []);
+        undo.current.push({ sheet: sh, back: edits.map((e) => ({ row: e.row, col: e.col, input: e.before })) });
+        if (undo.current.length > MAX_UNDO) undo.current.shift();
+        markChanged();
+        void refreshInfo();
+        if (panel === "charts") void refreshCharts(sh);
+        setAsk({ kind: "idle" });
+        setNotice({ text: "Applied. Press Ctrl+Z to undo it in one step.", bad: false });
+      });
     } catch (e) {
       report("sheets_apply", e);
       setAsk({ kind: "error", message: words(e) });

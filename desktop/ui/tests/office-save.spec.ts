@@ -645,3 +645,64 @@ test("Sheets: text a reload took is said to be gone", async ({ page }) => {
   await letGo(page);
   await expect(sheets(page).getByText("What you typed just now wasn't kept.")).toBeVisible();
 });
+
+const SUGGESTED = { sheets_ask: { edits: [{ row: 0, col: 0, input: "9", before: "1" }] } };
+
+/** Presses Apply on a suggestion of "9" for A1; the answer is held once the host has done it. */
+async function applyHeld(page: Page) {
+  await pressIn(page, "Ask the assistant");
+  await sheets(page).getByRole("complementary", { name: "Ask the assistant" }).getByRole("textbox").fill("Make it nine");
+  await sheets(page).getByRole("complementary", { name: "Ask the assistant" }).getByRole("button", { name: "Ask", exact: true }).click();
+  await hold(page, "sheets_apply");
+  await pressIn(page, "Apply");
+  await held(page);
+}
+
+/** The other version of the file is taken, and shows "other" in A1. */
+async function takeOther(page: Page) {
+  await page.evaluate(() => (window.__mockApp!.book!.cells.A1 = "other"));
+  await pressIn(page, "Use the other version");
+  await expect(at(page, "A1")).toHaveText("other");
+}
+
+test("Sheets: New asks about a suggestion that is still being put in", async ({ page }) => {
+  await marks(page, SUGGESTED);
+  await applyHeld(page);
+  await pressIn(page, "New");
+  await page.waitForTimeout(300);
+  expect(await count(page, "sheets_new")).toBe(0);
+  await letGo(page);
+  await expect(sheets(page).getByRole("alertdialog", { name: "Save your changes?" })).toBeVisible();
+  await pressIn(page, "Cancel");
+  await expect(at(page, "A1")).toHaveText("9");
+  await expect(unsaved(page)).toBeVisible();
+});
+
+test("Sheets: a suggestion put in the last workbook leaves the next alone", async ({ page }) => {
+  await marks(page, SUGGESTED, "ask");
+  await applyHeld(page);
+  await takeOther(page);
+  await letGo(page);
+  await page.waitForTimeout(300);
+  await expect(at(page, "A1")).toHaveText("other");
+  // Nor is there a step of the last one's to take back.
+  await sheets(page).getByRole("grid").focus();
+  await page.keyboard.press("Control+z");
+  await page.waitForTimeout(300);
+  expect(await count(page, "sheets_apply")).toBe(1);
+  await expect(unsaved(page)).toHaveCount(0);
+});
+
+test("Sheets: a step taken back in the last workbook leaves the next alone", async ({ page }) => {
+  await marks(page, {}, "ask");
+  await type(page, "5");
+  await expect(unsaved(page)).toBeVisible();
+  await hold(page, "sheets_apply");
+  await page.keyboard.press("Control+z");
+  await held(page);
+  await takeOther(page);
+  await letGo(page);
+  await page.waitForTimeout(300);
+  await expect(at(page, "A1")).toHaveText("other");
+  await expect(unsaved(page)).toHaveCount(0);
+});
