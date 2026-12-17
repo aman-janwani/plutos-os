@@ -17,7 +17,11 @@
 #   - the hidden tab's Save can't be clicked by position: nothing is clicked,
 #     so the workbook that shows isn't saved by it;
 #   - the tab that shows is the one marked selected, and its Save is where a
-#     click lands, also once the first tab is shown again.
+#     click lands, also once the first tab is shown again;
+#   - undo of a row, asked as agentd asks it (with the token, through its
+#     computer service), takes it back in the workbook that made it and leaves
+#     the other alone; once its tab is closed, undo says so and changes
+#     nothing.
 # The invoke request is Task 17's (`pap_invoke` in the helper protocol); its
 # shape is written once, in pap_request below.
 # rig_wait takes its command in single quotes on purpose; it is eval'd later.
@@ -220,4 +224,61 @@ click_save tab.0
 check "$(echo "$out" | jq -r .kind)" "done" "the first tab's can"
 rig_wait 'app_title | grep -q "^Marks - Office"' 20 || check "$(office)" "Marks - Office" "the click saved the first workbook"
 check "$(cells "$BOOK2")" "$ROW1" "and not the second"
+
+# ---- undo of a verb done in a tab
+ROW3="A1=Name B1=Mark A2=Asha B2=40 A6=Ravi B6=35 A7=Meena B7=38 A8=Total B8==SUM(B2:B7) "
+check "$(cells "$BOOK")" "$ROW3" "the first workbook has three new rows"
+# The undo token in the last answer.
+token() {
+  echo "$out" | python3 -I -c 'import json, sys
+print(bytes(json.load(sys.stdin)["value"]["done"]["undo_token"]).decode())'
+}
+# The undo of the change token `$1` names, made in tab `$2`.
+undo() {
+  out="$("$DRIVE" --fake-guard "$RIG_RUNTIME/guard.json" \
+    "{\"PapUndo\": {\"app_id\": \"org.pikkoos.Office\", \"namespace\": \"sheet\", \"tab\": \"$2\", \"token\": \"$1\"}}" |
+    tail -n 1)"
+}
+# Saves tab `$1` by name, until its file `$2` holds `$3`; `$4` says why.
+save_tab() {
+  out="$(pap org.pikkoos.Office press '{}' save "$1")"
+  rig_wait "[ \"\$(cells '$2')\" = '$3' ]" 20 || check "$(cells "$2")" "$3" "$4"
+}
+
+# A row in each, then the first workbook's is taken back.
+insert_in tab.0 || check "$out" "done" "a row in the first workbook"
+FIRST="$(token)"
+insert_in tab.1 || check "$out" "done" "a row in the second workbook"
+SECOND="$(token)"
+undo "$FIRST" tab.0
+check "$out" '{"kind":"app_undo","value":"done"}' "undo reaches the tab that made the change"
+save_tab tab.1 "$BOOK2" "$ROW2" "the second workbook keeps its row"
+save_tab tab.0 "$BOOK" "$ROW3" "the first workbook has its rows back"
+
+# A token is used once, and no other workbook takes it.
+undo "$FIRST" tab.0
+check "$(echo "$out" | jq -r .kind)" error "a token already used is refused"
+# Asked of a tab that didn't make it (its number was used again): that one
+# says no, and the one that made it takes it back.
+undo "$SECOND" tab.0
+check "$out" '{"kind":"app_undo","value":"done"}' "the workbook that made the change takes it back"
+save_tab tab.1 "$BOOK2" "$ROW1" "the second workbook has its rows back"
+save_tab tab.0 "$BOOK" "$ROW3" "and the first is as it was"
+
+# The tab is closed: said plainly, and nothing is put back by guess.
+tabs() {
+  "$DRIVE" --fake-guard "$RIG_RUNTIME/guard.json" pap-dump all 3000 2>/dev/null |
+    jq -rs '[.[].nodes // [] | .[] | select(.role == "Tab" and ((.key // "") | test("^tab\\.[0-9]+$"))) | .key] | join(" ")'
+}
+insert_in tab.1 || check "$out" "done" "another row in the second workbook"
+SECOND="$(token)"
+save_tab tab.1 "$BOOK2" "$ROW2" "the second workbook is saved with it"
+# The last tab's close (the driver takes the last node with the key).
+out="$(pap org.pikkoos.Office press '{}' tab.close)"
+rig_wait '[ "$(tabs)" = tab.0 ]' 30 || check "$(tabs)" "tab.0" "the second workbook's tab closed"
+undo "$SECOND" tab.1
+check "$(echo "$out" | jq -r .value)" "That document isn't open any more." "undo says the document is closed"
+check "$(app_title)" "Marks - Office" "nothing changed in the workbook still open"
+check "$(cells "$BOOK")" "$ROW3" "nor in its file"
+check "$(cells "$BOOK2")" "$ROW2" "nor in the closed one's"
 echo "t_pap_office: PASS"

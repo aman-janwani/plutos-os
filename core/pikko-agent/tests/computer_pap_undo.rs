@@ -23,7 +23,9 @@ use pikko_agent::computer::*;
 use pikko_agent::ipc::{ChangeWhat, Response};
 use pikko_agent::lock::LockWatch;
 use pikko_agent::model::{VisionRoute, VisionSetupError};
-use pikko_agent::undo::{AppUndoSlot, FallbackUndo, RoutedUndo, SnapshotKind, UndoError};
+use pikko_agent::undo::{
+    AppUndoSlot, FallbackUndo, RoutedUndo, Snapshot, SnapshotKind, UndoError, UndoStore,
+};
 use pikko_agent::{ExecError, Executor, Policy, Registry};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -1511,4 +1513,473 @@ async fn an_undo_question_nobody_answers_expires() {
         "dropped once it expired"
     );
     assert_eq!(r.read("Marks.xlsx").as_deref(), Some("edited"));
+}
+
+// ---- a change made in an Office tab (Task 22b) --------------------------------------------------
+
+const OFFICE: &str = "org.pikkoos.Office";
+/// What the helper says when an app says no, and when it doesn't answer.
+const APP_REFUSED: &str = "The app didn't do it.";
+const TIMED_OUT: &str = "It didn't answer in time; it may or may not have happened.";
+
+/// The ids of tab `n` in one tree: its node, and its app verbs' indices.
+/// `look` is how many times its page started its tree over: every id is new.
+fn tab_ids(n: u64, look: u64) -> (u64, u32) {
+    let at = 100 * (look + 1) + 10 * n;
+    (at, u32::try_from(at).unwrap() + 1000)
+}
+
+/// Office's window (2) with a tab `(n, name)` each, as the helper merges
+/// them: the tab's node (`tab.<n>`) and the page under it both offer the
+/// page's verbs, at indices of its own, and the window offers none.
+fn office(tabs: &[(u64, &str)], look: u64) -> Mirror {
+    let mut nodes = vec![
+        Node {
+            key: Some("desktop".into()),
+            children: vec![2],
+            bounds: rect(0, 0, 1440, 900),
+            ..Node::new(1, Role::Desktop)
+        },
+        Node {
+            key: Some(format!("window.{OFFICE}")),
+            name: "Office".into(),
+            bounds: rect(0, 0, 800, 600),
+            states: States::ENABLED,
+            children: std::iter::once(3)
+                .chain(tabs.iter().map(|(n, _)| tab_ids(*n, look).0))
+                .collect(),
+            ..Node::new(2, Role::Window)
+        },
+        Node::new(3, Role::GenericContainer),
+    ];
+    let mut actions = Vec::new();
+    for (n, name) in tabs {
+        let (id, index) = tab_ids(*n, look);
+        let verbs = vec![index, index + 1, index + 2];
+        nodes.push(Node {
+            key: Some(format!("tab.{n}")),
+            name: (*name).into(),
+            states: States::ENABLED,
+            actions: verbs.clone(),
+            children: vec![id + 1],
+            ..Node::new(id, Role::Tab)
+        });
+        nodes.push(Node {
+            name: (*name).into(),
+            states: States::ENABLED,
+            actions: verbs,
+            ..Node::new(id + 1, Role::RootWebArea)
+        });
+        for (i, (id, label, undo, param)) in [
+            (
+                "sheet.insert_row",
+                "Insert row",
+                UndoKind::App,
+                Some(number_param("above")),
+            ),
+            (
+                "sheet.undo",
+                "Undo",
+                UndoKind::None,
+                Some(text_param("token")),
+            ),
+            ("sheet.export_pdf", "Export PDF", UndoKind::Files, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let params = param.into_iter().collect();
+            let i = index + u32::try_from(i).unwrap();
+            actions.push(verb(i, id, label, Risk::Change, undo, params));
+        }
+    }
+    let mut m = Mirror::from_tree(SEQ, 1, nodes, None);
+    m.set_actions(actions);
+    m
+}
+
+/// `office`, without the tabs' `sheet.undo`.
+fn office_without_undo(tabs: &[(u64, &str)]) -> Mirror {
+    let mut m = office(tabs, 0);
+    let kept: Vec<Action> = m
+        .actions()
+        .iter()
+        .filter(|a| a.id != "sheet.undo")
+        .cloned()
+        .collect();
+    let nodes: Vec<Node> = m
+        .iter()
+        .cloned()
+        .map(|mut n| {
+            n.actions.retain(|i| kept.iter().any(|a| a.index == *i));
+            n
+        })
+        .collect();
+    m = Mirror::from_tree(SEQ, 1, nodes, None);
+    m.set_actions(kept);
+    m
+}
+
+/// The app's undo is the real computer service, with the session's helper.
+fn real_undo(r: &Rig) -> Arc<ComputerService> {
+    let svc = ComputerService::new(
+        Arc::new(On),
+        Arc::new(Unlocked),
+        r.exec.events(),
+        Arc::new(NoVision),
+        Arc::new(Same(r.helper.clone())),
+        Arc::new(FakeClock::new()),
+        Duration::from_secs(30),
+    );
+    let as_dyn: Arc<dyn AppUndo> = svc.clone();
+    r.slot.set(&as_dyn);
+    svc
+}
+
+/// One `sheet.insert_row` in tab `n` of `tree`, answered with `token`.
+/// Returns the change's id.
+async fn insert_in_tab(r: &Rig, tree: &Mirror, n: u64, token: &[u8]) -> uuid::Uuid {
+    let mut s = session();
+    s.show_tree(tree.clone());
+    r.helper.push_invoke(done(Some(token)));
+    let node = format!("#{}", tab_ids(n, 0).0);
+    r.model.push(
+        VERB,
+        app_verb(&node, "sheet.insert_row", json!({"above": 3})),
+    );
+    assert_eq!(s.step(&r.deps).await, SessionState::Running);
+    r.screen_history().last().expect("a change").change_id
+}
+
+/// The undo invokes: the node each was sent to, and the token it carried.
+fn undos(r: &Rig) -> Vec<(Option<u64>, Value)> {
+    r.helper
+        .invokes()
+        .into_iter()
+        .filter(|i| i.action.ends_with(".undo"))
+        .map(|i| (i.node, i.params["token"].clone()))
+        .collect()
+}
+
+fn says_no() -> Result<PapInvokeOutcome, HelperError> {
+    Ok(PapInvokeOutcome::Refused(APP_REFUSED.into()))
+}
+
+#[tokio::test(start_paused = true)]
+async fn undo_of_a_tabs_verb_reaches_the_tab() {
+    let r = rig();
+    let _svc = real_undo(&r);
+    let id = insert_in_tab(&r, &office(&[(0, "Marks")], 0), 0, b"sheet-a-1").await;
+    // Undo starts a new look: the tab's ids aren't what they were.
+    r.helper.push_pap(frames(&office(&[(0, "Marks")], 1)));
+    r.helper.push_invoke(done(None));
+    let said = r.exec.undo_change(id).await.unwrap();
+    assert_eq!(said, "Put back: Insert row");
+    assert_eq!(undos(&r), [(Some(tab_ids(0, 1).0), json!("sheet-a-1"))]);
+    let reads = r.helper.pap_reads();
+    assert_eq!(reads.last().unwrap().scope, PapScope::App(OFFICE.into()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn of_two_tabs_the_one_that_made_the_change_is_asked() {
+    let r = rig();
+    let _svc = real_undo(&r);
+    let two = [(0, "Marks"), (1, "Term2")];
+    let id = insert_in_tab(&r, &office(&two, 0), 1, b"sheet-b-1").await;
+    r.helper.push_pap(frames(&office(&two, 1)));
+    r.helper.push_invoke(done(None));
+    r.exec.undo_change(id).await.unwrap();
+    assert_eq!(undos(&r), [(Some(tab_ids(1, 1).0), json!("sheet-b-1"))]);
+}
+
+/// A tab number is used again: the document there now never made the token,
+/// so it says no, and so does every other. Nothing is put back.
+#[tokio::test(start_paused = true)]
+async fn a_tab_number_another_document_has_now_is_refused_and_nothing_is_put_back() {
+    let r = rig();
+    let _svc = real_undo(&r);
+    let id = insert_in_tab(&r, &office(&[(0, "Marks")], 0), 0, b"sheet-a-1").await;
+    let now = [(0, "Other"), (1, "Term2")];
+    r.helper.push_pap(frames(&office(&now, 1)));
+    r.helper.push_invoke(says_no());
+    r.helper.push_invoke(says_no());
+    let words = r.exec.undo_change(id).await.unwrap_err().to_string();
+    assert!(words.contains("couldn't take it back"), "{words}");
+    assert!(words.contains("closed, or changed since"), "{words}");
+    // Each was asked once (not its page too), the tab's number first.
+    let nodes: Vec<_> = undos(&r).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(nodes, [Some(tab_ids(0, 1).0), Some(tab_ids(1, 1).0)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_closed_tab_is_said_plainly_and_no_other_tab_is_asked() {
+    let r = rig();
+    let _svc = real_undo(&r);
+    let two = [(0, "Marks"), (1, "Term2")];
+    let id = insert_in_tab(&r, &office(&two, 0), 0, b"sheet-a-1").await;
+    r.helper.push_pap(frames(&office(&[(1, "Term2")], 1)));
+    let words = r.exec.undo_change(id).await.unwrap_err().to_string();
+    assert!(
+        words.contains("That document isn't open any more."),
+        "{words}"
+    );
+    assert!(undos(&r).is_empty());
+    assert!(undoable(&r, id), "nothing was put back");
+}
+
+/// The only tab's document, so its file copy covers it: what undo puts back
+/// once the tab is closed.
+#[tokio::test(start_paused = true)]
+async fn a_closed_tabs_document_is_put_back_from_the_copy_that_covers_it() {
+    let r = rig();
+    let _svc = real_undo(&r);
+    let marks = r.file("Marks.xlsx", "v1");
+    r.helper.set_documents(tab_ids(0, 0).0, vec![marks.clone()]);
+    let mut s = session();
+    s.show_tree(office(&[(0, "Marks")], 0));
+    r.helper
+        .push_invoke_doing(done(Some(b"sheet-a-1")), move || {
+            fs::write(marks, "v2").unwrap()
+        });
+    let node = format!("#{}", tab_ids(0, 0).0);
+    r.model.push(
+        VERB,
+        app_verb(&node, "sheet.insert_row", json!({"above": 3})),
+    );
+    s.step(&r.deps).await;
+    let id = r.screen_history()[0].change_id;
+    r.helper.push_pap(frames(&office(&[], 1)));
+    let said = r.exec.undo_change(id).await.unwrap();
+    assert!(
+        said.starts_with("Put back: Insert row in Marks.xlsx."),
+        "{said}"
+    );
+    assert!(said.contains("That document isn't open any more"), "{said}");
+    assert_eq!(r.read("Marks.xlsx").as_deref(), Some("v1"));
+}
+
+/// With several tabs open nothing says which file is this tab's (or that it
+/// has one): the copy never stands in, and no other tab's file is touched.
+#[tokio::test(start_paused = true)]
+async fn a_closed_tab_never_puts_back_another_tabs_file() {
+    let r = rig();
+    let _svc = real_undo(&r);
+    let term2 = r.file("Term2.xlsx", "t1");
+    let two = [(0, "Untitled"), (1, "Term2")];
+    r.helper
+        .set_shared_documents(tab_ids(0, 0).0, vec![term2.clone()]);
+    let id = insert_in_tab(&r, &office(&two, 0), 0, b"sheet-a-1").await;
+    let entry = r.screen_history()[0].clone();
+    assert_eq!(entry.summary, "Insert row", "never another document's name");
+    assert!(entry.fallback.is_none(), "Term2 isn't what it changed");
+    r.helper.push_pap(frames(&office(&[(1, "Term2")], 1)));
+    let words = r.exec.undo_change(id).await.unwrap_err().to_string();
+    assert!(
+        words.contains("That document isn't open any more."),
+        "{words}"
+    );
+    assert!(!words.contains("Put back"), "{words}");
+    assert_eq!(r.read("Term2.xlsx").as_deref(), Some("t1"));
+}
+
+/// The window is closed: said at once, and nothing waited for.
+#[tokio::test(start_paused = true)]
+async fn a_closed_office_window_is_said_plainly() {
+    let r = rig();
+    let _svc = real_undo(&r);
+    let id = insert_in_tab(&r, &office(&[(0, "Marks")], 0), 0, b"sheet-a-1").await;
+    r.helper.push_pap(frames(&tree()));
+    let words = r.exec.undo_change(id).await.unwrap_err().to_string();
+    assert!(
+        words.contains("That app's window isn't open any more."),
+        "{words}"
+    );
+    assert_eq!(r.helper.pap_reads().len(), 1);
+}
+
+/// An undo that may have happened is never tried in another tab.
+#[tokio::test(start_paused = true)]
+async fn an_undo_that_may_have_happened_is_not_tried_elsewhere() {
+    let maybe: [Result<PapInvokeOutcome, HelperError>; 4] = [
+        Ok(PapInvokeOutcome::Failed(TIMED_OUT.into())),
+        Ok(PapInvokeOutcome::HandOver("Please check.".into())),
+        Ok(PapInvokeOutcome::Paused),
+        Err(HelperError::Failed("The helper stopped.".into())),
+    ];
+    for answer in maybe {
+        let r = rig();
+        let _svc = real_undo(&r);
+        let two = [(0, "Marks"), (1, "Term2")];
+        let id = insert_in_tab(&r, &office(&two, 0), 0, b"sheet-a-1").await;
+        r.helper.push_pap(frames(&office(&two, 1)));
+        r.helper.push_invoke(answer.clone());
+        let words = r.exec.undo_change(id).await.unwrap_err().to_string();
+        assert!(words.contains("couldn't take it back"), "{words}");
+        assert_eq!(undos(&r).len(), 1, "asked once after {answer:?}");
+    }
+}
+
+/// Two windows of an app each offer the verb at an index of their own: the
+/// first says no, the next is asked; after a timeout it isn't.
+#[tokio::test(start_paused = true)]
+async fn every_window_that_offers_the_verb_is_asked_until_one_may_have_done_it() {
+    let mut nodes: Vec<Node> = tree().iter().cloned().collect();
+    for n in &mut nodes {
+        if n.id == 1 {
+            n.children = vec![4, 5];
+        }
+    }
+    let second = Node {
+        id: 5,
+        actions: vec![130],
+        ..nodes.iter().find(|n| n.id == 4).unwrap().clone()
+    };
+    nodes.retain(|n| [1, 4].contains(&n.id));
+    nodes.push(second);
+    let mut two = Mirror::from_tree(SEQ, 1, nodes, None);
+    let mut actions = tree().actions().to_vec();
+    let mut other = actions.iter().find(|a| a.index == 121).unwrap().clone();
+    other.index = 130;
+    actions.push(other);
+    two.set_actions(actions);
+    for (first, asked) in [
+        (says_no(), vec![Some(4), Some(5)]),
+        (
+            Ok(PapInvokeOutcome::Failed(TIMED_OUT.into())),
+            vec![Some(4)],
+        ),
+    ] {
+        let r = rig();
+        let _svc = real_undo(&r);
+        let mut s = session();
+        r.helper.push_invoke(done(Some(b"notes-1")));
+        step(&r, &mut s, VERB, app_verb("#4", "notes.new", json!({}))).await;
+        r.helper.push_pap(frames(&two));
+        r.helper.push_invoke(first);
+        r.helper.push_invoke(done(None));
+        let id = r.screen_history()[0].change_id;
+        let said = r.exec.undo_change(id).await;
+        assert_eq!(said.is_ok(), asked.len() == 2, "{said:?}");
+        let nodes: Vec<_> = undos(&r).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(nodes, asked);
+    }
+}
+
+/// A helper just started has the window before the tab's own tree: undo
+/// looks again, for a while.
+#[tokio::test(start_paused = true)]
+async fn undo_waits_a_moment_for_the_tabs_tree() {
+    let r = rig();
+    let _svc = real_undo(&r);
+    let two = [(0, "Marks"), (1, "Term2")];
+    let id = insert_in_tab(&r, &office(&two, 0), 0, b"sheet-a-1").await;
+    r.helper.push_pap(frames(&office(&[], 1)));
+    r.helper.push_pap(frames(&office(&[(1, "Term2")], 1)));
+    r.helper.push_pap(frames(&office(&two, 1)));
+    r.helper.push_invoke(done(None));
+    r.exec.undo_change(id).await.unwrap();
+    assert_eq!(undos(&r), [(Some(tab_ids(0, 1).0), json!("sheet-a-1"))]);
+}
+
+/// The tab's page started its tree over between the read and the undo:
+/// nothing was sent, so it is looked for again.
+#[tokio::test(start_paused = true)]
+async fn a_tab_whose_ids_changed_meanwhile_is_found_again() {
+    let r = rig();
+    let _svc = real_undo(&r);
+    let one = [(0, "Marks")];
+    let id = insert_in_tab(&r, &office(&one, 0), 0, b"sheet-a-1").await;
+    r.helper.push_pap(frames(&office(&one, 1)));
+    r.helper.push_pap(frames(&office(&one, 2)));
+    r.helper.push_invoke(Ok(PapInvokeOutcome::Gone));
+    r.helper.push_invoke(done(None));
+    r.exec.undo_change(id).await.unwrap();
+    let nodes: Vec<_> = undos(&r).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(nodes, [Some(tab_ids(0, 1).0), Some(tab_ids(0, 2).0)]);
+}
+
+/// The helper reads a tab's name for the risk, as for any node: the undo
+/// says the same risk, or the helper would refuse it as changed.
+#[tokio::test(start_paused = true)]
+async fn the_undo_is_judged_with_the_tabs_name() {
+    let r = rig();
+    let _svc = real_undo(&r);
+    let id = insert_in_tab(&r, &office(&[(0, "Marks")], 0), 0, b"sheet-a-1").await;
+    r.helper
+        .push_pap(frames(&office(&[(0, "Delete these rows")], 1)));
+    r.helper.push_invoke(done(None));
+    r.exec.undo_change(id).await.unwrap();
+    assert_eq!(r.helper.invokes().last().unwrap().risk, Risk::Delete);
+}
+
+/// A verb that says its app can undo it, where nothing offers that undo, is
+/// never presented as undoable by it.
+#[tokio::test]
+async fn a_verb_whose_app_offers_no_undo_is_not_said_to_be_undoable() {
+    let r = rig();
+    let one = office_without_undo(&[(0, "Marks")]);
+    let node = format!("#{}", tab_ids(0, 0).0);
+    let insert = || app_verb(&node, "sheet.insert_row", json!({"above": 3}));
+    // Its files unknown: a question first.
+    let mut s = session();
+    s.show_tree(one.clone());
+    r.model.push(VERB, insert());
+    let SessionState::WaitingApproval { preview, .. } = s.step(&r.deps).await else {
+        panic!("no way back: asks first");
+    };
+    assert!(preview.contains(LIMITED_UNDO), "{preview}");
+    // Its file copied: that is its undo, not the token.
+    let marks = r.file("Marks.xlsx", "v1");
+    r.helper.set_documents(tab_ids(0, 0).0, vec![marks]);
+    let mut s = session();
+    s.show_tree(one);
+    r.model.push(VERB, insert());
+    r.helper.push_invoke(done(Some(b"sheet-a-1")));
+    assert_eq!(s.step(&r.deps).await, SessionState::Running);
+    let entry = r.screen_history().last().unwrap().clone();
+    assert!(matches!(
+        entry.snapshot.unwrap().kind,
+        SnapshotKind::TaskFiles { .. }
+    ));
+}
+
+/// Undo records from before a tab was kept with the token.
+#[tokio::test(start_paused = true)]
+async fn a_record_from_before_still_loads_and_works() {
+    let old = |app: &str, namespace: &str| -> Snapshot {
+        serde_json::from_value(json!({
+            "id": "k1",
+            "label": "Before: New note",
+            "created": {"secs_since_epoch": 1_760_000_000, "nanos_since_epoch": 0},
+            "kind": {"AppToken": {
+                "app": app,
+                "namespace": namespace,
+                "window_key": format!("window.{app}"),
+                "token": b"old-1".to_vec(),
+                "label": "New note",
+            }},
+        }))
+        .expect("an old record loads")
+    };
+    let store = |r: &Rig| {
+        RoutedUndo::staging(Box::new(FallbackUndo::new(r.staging.clone())))
+            .with_app_undo(r.slot.clone())
+    };
+    // Notes: its verbs are on the window.
+    let r = rig();
+    let _svc = real_undo(&r);
+    r.helper.push_pap(frames(&tree()));
+    r.helper.push_invoke(done(None));
+    store(&r).restore(&old(NOTES, "notes")).await.unwrap();
+    assert_eq!(undos(&r), [(Some(4), json!("old-1"))]);
+    // An Office tab's, with no tab named: each is asked until one says yes.
+    let r = rig();
+    let _svc = real_undo(&r);
+    let two = [(0, "Marks"), (1, "Term2")];
+    r.helper.push_pap(frames(&office(&two, 1)));
+    r.helper.push_invoke(says_no());
+    r.helper.push_invoke(done(None));
+    store(&r).restore(&old(OFFICE, "sheet")).await.unwrap();
+    let nodes: Vec<_> = undos(&r).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(nodes, [Some(tab_ids(0, 1).0), Some(tab_ids(1, 1).0)]);
 }

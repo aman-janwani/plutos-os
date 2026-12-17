@@ -217,6 +217,10 @@ pub struct PapFilesQuery {
 pub struct PapFiles {
     #[serde(default)]
     pub documents: Vec<String>,
+    /// The node is in one tab of a window with several (Office's): nothing
+    /// says which of `documents` that tab has open, or that it has any.
+    #[serde(default)]
+    pub shared: bool,
     #[serde(default)]
     pub tokens: Vec<Option<String>>,
 }

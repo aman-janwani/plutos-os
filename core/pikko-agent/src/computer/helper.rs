@@ -255,6 +255,8 @@ struct State {
     invoke_answers: VecDeque<(Result<PapInvokeOutcome, HelperError>, Option<InvokeEffect>)>,
     /// `pap_files`: each node's window documents, and each token's path.
     documents: std::collections::HashMap<u64, Vec<String>>,
+    /// The nodes whose documents are several tabs'.
+    shared_documents: std::collections::HashSet<u64>,
     file_tokens: std::collections::HashMap<String, String>,
     files_asked: Vec<PapFilesQuery>,
 }
@@ -395,6 +397,12 @@ impl FakeHelper {
     /// Makes `pap_files` name these documents for an action on `node`.
     pub fn set_documents(&self, node: u64, documents: Vec<String>) {
         self.st().documents.insert(node, documents);
+    }
+    /// Like [`Self::set_documents`], for a node in one of several tabs: they
+    /// are all the tabs' (`PapFiles::shared`).
+    pub fn set_shared_documents(&self, node: u64, documents: Vec<String>) {
+        self.set_documents(node, documents);
+        self.st().shared_documents.insert(node);
     }
     /// Makes `pap_files` say file token `token` is the file at `path`.
     pub fn set_file_token(&self, token: &str, path: &str) {
@@ -599,6 +607,7 @@ impl InputHelper for FakeHelper {
         let mut s = self.st();
         let answer = PapFiles {
             documents: s.documents.get(&q.node).cloned().unwrap_or_default(),
+            shared: s.shared_documents.contains(&q.node),
             tokens: q
                 .tokens
                 .iter()

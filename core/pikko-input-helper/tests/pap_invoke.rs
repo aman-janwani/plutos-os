@@ -1661,6 +1661,66 @@ fn files_are_the_windows_own_documents_and_tokens_stay_unknown() {
     assert_eq!(got.tokens, vec![None]);
 }
 
+/// A window names its open files, not which tab has which: with several tabs
+/// the answer says so, for a tab's node and any node in it.
+#[test]
+fn the_files_of_a_window_with_several_tabs_are_shared() {
+    for (tabs, shared) in [(1, false), (2, true)] {
+        let tab = |n: u64| Node {
+            key: Some(format!("tab.{n}")),
+            children: vec![20 + n],
+            ..Node::new(10 + n, Role::Tab)
+        };
+        let mut nodes = vec![Node {
+            bounds: rect(0, 0, 480, 360),
+            children: std::iter::once(2)
+                .chain((0..tabs).map(|n| 10 + n))
+                .collect(),
+            ..Node::new(1, Role::GenericContainer)
+        }];
+        // Office's own page, whose tab bar isn't a tab's page.
+        nodes.push(Node {
+            children: vec![3],
+            ..Node::new(2, Role::RootWebArea)
+        });
+        nodes.push(Node {
+            key: Some("tab.close".into()),
+            ..Node::new(3, Role::Tab)
+        });
+        for n in 0..tabs {
+            nodes.push(tab(n));
+            nodes.push(Node {
+                key: Some(format!("page.{n}")),
+                ..Node::new(20 + n, Role::RootWebArea)
+            });
+        }
+        let (tx, _rx) = mpsc::channel(8);
+        let mut s = NativeSource::new(46, SurfaceName::App(APP.into()), tx);
+        let mut provider = Provider::new();
+        for f in provider.snapshot_with(nodes, vec![], vec!["/home/s/Marks.xlsx".into()]) {
+            assert!(matches!(s.take(&f), Taken::Applied(_)));
+        }
+        let native = SharedSources::default();
+        assert!(native.lock().unwrap().add(46, 1, s));
+        let mut d = Desktop::new();
+        let seen = read(&mut d, &[mail_window()], Some(&native));
+        let ask = |key: &str| {
+            let q = PapFilesQuery {
+                node: keyed(&seen, key),
+                pap_seq: seen.seq(),
+                tokens: vec![],
+            };
+            files(&d, &native.lock().unwrap(), &q)
+        };
+        for key in ["tab.0", "page.0"] {
+            let got = ask(key);
+            assert_eq!(got.documents, ["/home/s/Marks.xlsx"]);
+            assert_eq!(got.shared, shared, "{key} of {tabs}");
+        }
+        assert!(!ask("tab.close").shared, "not in a tab's page");
+    }
+}
+
 #[test]
 fn a_bridge_window_names_no_files() {
     let (d, native, seen) = bridge_world();

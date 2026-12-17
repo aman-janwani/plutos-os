@@ -132,16 +132,15 @@ async function verb(page: Page, tab: number, id: string): Promise<number> {
 
 let nextRequest = 1;
 
-/** Sends an invoke to the tab's editor, as the host does, and waits for its result. */
-async function invoke(
-  page: Page,
-  tab: number,
-  action: number,
-  params: Record<string, string | number | boolean>,
-  node?: number,
-): Promise<PapPageResult> {
+/** Sends an invoke to the tab's editor, as the host does; returns its request id. */
+async function begin(page: Page, tab: number, action: number, params: Record<string, string | number | boolean>, node?: number): Promise<number> {
   const requestId = nextRequest++;
   await emitApp(page, { event: "pap_invoke", tab, data: { requestId, node, action, params, deadlineUnixMs: String(Date.now() + 20_000) } });
+  return requestId;
+}
+
+/** Waits for the result of an invoke. */
+async function answered(page: Page, requestId: number): Promise<PapPageResult> {
   let result: PapPageResult | undefined;
   await expect
     .poll(async () => {
@@ -152,6 +151,17 @@ async function invoke(
     }, { timeout: 15_000 })
     .toBe(true);
   return result!;
+}
+
+/** Sends an invoke to the tab's editor, and waits for its result. */
+async function invoke(
+  page: Page,
+  tab: number,
+  action: number,
+  params: Record<string, string | number | boolean>,
+  node?: number,
+): Promise<PapPageResult> {
+  return answered(page, await begin(page, tab, action, params, node));
 }
 
 const book = (page: Page) => page.evaluate(() => ({ ...window.__mockApp!.book!.cells }));
@@ -520,6 +530,90 @@ test("a_sheet_token_is_refused_once_another_workbook_is_shown", async ({ page })
   expect(u.status).toBe("refused");
   expect(await book(page)).toEqual(before);
 });
+
+test("an_editor_refuses_an_undo_token_it_did_not_issue", async ({ page }) => {
+  // Two tabs of each kind. The second one is offered what the first was given
+  // (a tab number is used again, so agentd may ask the wrong tab): it says no
+  // and changes nothing, and the first still takes its own change back.
+  await mount(page);
+  const kinds = [
+    { kind: "document", namespace: "doc", verb: "doc.insert_text", params: { text: "Water" }, prefix: "doc" },
+    { kind: "spreadsheet", namespace: "sheet", verb: "sheet.insert_row", params: { above: 2 }, prefix: "sheet" },
+    { kind: "presentation", namespace: "slides", verb: "slides.add_slide", params: {}, prefix: "slides" },
+  ] as const;
+  for (const [i, k] of kinds.entries()) {
+    const [first, second] = [2 * i, 2 * i + 1];
+    await newTab(page, k.kind);
+    const change = await verb(page, first, k.verb);
+    const r = await invoke(page, first, change, k.params);
+    expect(r.status, k.kind).toBe("done");
+    // It can't be guessed, and no other page gives the same one.
+    expect(r.undoToken, k.kind).toMatch(new RegExp(`^${k.prefix}-[0-9a-f]{32}-[0-9]+$`));
+    await newTab(page, k.kind);
+    const undo = await verb(page, second, `${k.namespace}.undo`);
+    // The second has a change of its own that its first token would name.
+    const own = await invoke(page, second, await verb(page, second, k.verb), k.params);
+    expect(own.undoToken, k.kind).not.toBe(r.undoToken);
+    const frames = page.locator("iframe.editor");
+    const shown = async () => [
+      await frames.nth(first).contentFrame().locator(".ProseMirror, .sorter-item").allTextContents(),
+      await frames.nth(second).contentFrame().locator(".ProseMirror, .sorter-item").allTextContents(),
+      await book(page),
+    ];
+    const before = await shown();
+    const writes = async () => (await appCalls(page)).filter((c) => c.call === "sheets_apply").length;
+    const wrote = await writes();
+    for (const token of [r.undoToken!, `${k.prefix}-1`, `${k.prefix}-${"0".repeat(32)}-1`, ""]) {
+      expect((await invoke(page, second, undo, { token })).status, `${k.kind} "${token}"`).toBe("refused");
+    }
+    expect(await shown(), k.kind).toEqual(before);
+    expect(await writes(), k.kind).toBe(wrote);
+    // The issuers still know their own. The mock's tabs share one workbook, so
+    // the newer change goes back first.
+    expect((await invoke(page, second, undo, { token: own.undoToken! })).status, k.kind).toBe("done");
+    expect((await invoke(page, first, await verb(page, first, `${k.namespace}.undo`), { token: r.undoToken! })).status, k.kind).toBe("done");
+  }
+});
+
+/** Opens another workbook in the same tab, over the unsaved one. */
+async function openOver(page: Page) {
+  const frame = page.frameLocator('iframe[title^="Spreadsheet"]');
+  await frame.getByRole("button", { name: "Open", exact: true }).click();
+  await frame.getByRole("button", { name: "Don't save" }).click();
+  await expect.poll(async () => (await appCalls(page)).some((c) => c.call === "sheets_open" && c.args.token === "tok-other")).toBe(true);
+}
+
+for (const slow of ["sheets_window", "sheets_open"] as const) {
+  test(`a_sheet_undo_never_writes_into_a_workbook_opened_meanwhile (slow ${slow})`, async ({ page }) => {
+    // The other workbook holds the same cells, so what they hold can't tell
+    // the two apart. With slow reads it is opened while undo reads; with a
+    // slow answer the host has it open before the page shows it.
+    await mount(page);
+    await openBook(page);
+    const insertRow = await verb(page, 0, "sheet.insert_row");
+    const undo = await verb(page, 0, "sheet.undo");
+    const r = await invoke(page, 0, insertRow, { above: 2 });
+    expect(r.status).toBe("done");
+    await page.evaluate((call) => {
+      window.__mockApp!.replies.sheets_pick_open = { token: "tok-other" };
+      window.__mockApp!.delays[call] = 3000;
+    }, slow);
+    const before = await book(page);
+    const writes = async () => (await appCalls(page)).filter((c) => c.call === "sheets_apply").length;
+    const wrote = await writes();
+    let request: number;
+    if (slow === "sheets_window") {
+      request = await begin(page, 0, undo, { token: r.undoToken! });
+      await openOver(page);
+    } else {
+      await openOver(page);
+      request = await begin(page, 0, undo, { token: r.undoToken! });
+    }
+    expect((await answered(page, request)).status).toBe("refused");
+    expect(await book(page)).toEqual(before);
+    expect(await writes()).toBe(wrote);
+  });
+}
 
 /** Marks, plus `more`. */
 const marksWith = (more: Partial<MockBook>): MockBook => ({ ...marks(), ...more });

@@ -19,6 +19,11 @@
 //! a click on its ref, with the seq of the tree it was found in). The node's
 //! states and bounds go to stderr.
 //!
+//! `{"PapUndo": {"app_id": ID, "namespace": NS, "token": TOKEN}}` takes back a
+//! change as agentd does when the student presses Undo: through its computer
+//! service, with the same helper. It prints `{"kind":"app_undo","value":
+//! "done"}`, or `{"kind":"error","value":WORDS}`.
+//!
 //! `pap-dump` sends one `PapRead` (a snapshot; SCOPE is `focused`, `all`,
 //! the default, or `app:<app id>`) and prints each frame of the answer as
 //! one line of `pap_schema::frame_to_json`, its string refs resolved
@@ -37,12 +42,20 @@
 //! beside this example's folder, or at `$PIKKO_INPUT_HELPER`.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use pikko_agent::computer::consent::ScreenAccess;
 use pikko_agent::computer::helper_protocol::handle;
+use pikko_agent::computer::pap::undo::AppUndo;
 use pikko_agent::computer::pap::{PapInvoke, PapRead, PapScope, PapUpdate};
+use pikko_agent::computer::service::{ComputerService, HelperFactory, VisionSource};
 use pikko_agent::computer::{
-    Button, ChildLauncher, ComputerAction, ElementId, InputHelper, RemoteHelper, Request, Target,
+    Button, ChildLauncher, ComputerAction, ElementId, InputHelper, RemoteHelper, Request,
+    SystemClock, Target,
 };
+use pikko_agent::events::EventHub;
+use pikko_agent::lock::NeverLocked;
+use pikko_agent::model::{VisionRoute, VisionSetupError};
 
 fn helper_binary() -> Result<PathBuf, String> {
     if let Some(p) = std::env::var_os("PIKKO_INPUT_HELPER") {
@@ -101,6 +114,14 @@ async fn main() -> std::process::ExitCode {
             requests.push(Req::Wait(file.into()));
             continue;
         }
+        if let Some(undo) = undo_request(text) {
+            let Some(u) = undo else {
+                eprintln!("Not an undo: {text}");
+                return std::process::ExitCode::from(2);
+            };
+            requests.push(Req::Undo(u));
+            continue;
+        }
         if let Some(named) = named_action(text) {
             match named {
                 Ok(n) => {
@@ -128,12 +149,12 @@ async fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
-    let remote = RemoteHelper::new(Box::new(
+    let remote = Arc::new(RemoteHelper::new(Box::new(
         // As agentd: the frames on fd 4, on Linux.
         ChildLauncher::new(program)
             .with_args(helper_args)
             .with_pap_fd(cfg!(target_os = "linux")),
-    ));
+    )));
     if let Some(scope) = dump {
         if let Some(ms) = wait {
             if let Err(e) = remote.pap_config(Default::default()).await {
@@ -181,6 +202,10 @@ async fn main() -> std::process::ExitCode {
                     return std::process::ExitCode::from(1);
                 }
             },
+            Req::Undo(u) => {
+                println!("{}", u.ask(&remote).await);
+                continue;
+            }
             Req::Named(n) => match n.request(&remote).await {
                 Ok(request) => request,
                 Err(e) => {
@@ -189,7 +214,7 @@ async fn main() -> std::process::ExitCode {
                 }
             },
         };
-        let response = handle(&remote, request).await;
+        let response = handle(&*remote, request).await;
         match serde_json::to_string(&response) {
             Ok(line) => println!("{line}"),
             Err(e) => {
@@ -206,6 +231,7 @@ async fn main() -> std::process::ExitCode {
 enum Req {
     Plain(Request),
     Named(Named),
+    Undo(Undo),
     Tree,
     Wait(PathBuf),
 }
@@ -258,6 +284,79 @@ async fn read_tree(
             "windows": windows,
         },
     }))
+}
+
+/// One undo of an app's change, as the history asks for it.
+struct Undo {
+    app_id: String,
+    namespace: String,
+    token: String,
+}
+
+/// `{"PapUndo": {...}}`, if `text` is one; `Some(None)` when it isn't whole.
+fn undo_request(text: &str) -> Option<Option<Undo>> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let o = v.get("PapUndo")?;
+    let str_of = |k: &str| o.get(k).and_then(|v| v.as_str()).map(str::to_string);
+    Some((|| {
+        Some(Undo {
+            app_id: str_of("app_id")?,
+            namespace: str_of("namespace")?,
+            token: str_of("token")?,
+        })
+    })())
+}
+
+impl Undo {
+    /// What agentd's computer service makes of it, on this helper.
+    async fn ask(&self, remote: &Arc<RemoteHelper>) -> serde_json::Value {
+        let service = ComputerService::new(
+            Arc::new(Allowed),
+            Arc::new(NeverLocked),
+            Arc::new(EventHub::new()),
+            Arc::new(NoVision),
+            Arc::new(Same(remote.clone())),
+            Arc::new(SystemClock),
+            std::time::Duration::from_secs(30),
+        );
+        let key = format!("window.{}", self.app_id);
+        let answer = service
+            .undo(&self.app_id, &self.namespace, &key, self.token.as_bytes())
+            .await;
+        match answer {
+            Ok(()) => serde_json::json!({"kind": "app_undo", "value": "done"}),
+            Err(e) => serde_json::json!({"kind": "error", "value": e.to_string()}),
+        }
+    }
+}
+
+struct Allowed;
+impl ScreenAccess for Allowed {
+    fn allowed(&self) -> bool {
+        true
+    }
+    fn set(&self, _on: bool) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct NoVision;
+#[async_trait::async_trait]
+impl VisionSource for NoVision {
+    fn device_only(&self) -> bool {
+        true
+    }
+    async fn cloud_route(&self) -> Result<VisionRoute, VisionSetupError> {
+        Err(VisionSetupError("none here".into()))
+    }
+}
+
+/// The helper already started.
+struct Same(Arc<RemoteHelper>);
+impl HelperFactory for Same {
+    fn start(&self) -> Result<Arc<dyn InputHelper>, String> {
+        Ok(self.0.clone())
+    }
 }
 
 /// One named action, as `t_pap_office.sh` writes it.

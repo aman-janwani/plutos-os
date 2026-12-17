@@ -488,6 +488,7 @@ pub fn files(desktop: &Desktop, sources: &Sources, q: &PapFilesQuery) -> PapFile
         .unwrap_or_default();
     PapFiles {
         documents,
+        shared: false,
         tokens: vec![None; q.tokens.len()],
     }
 }
