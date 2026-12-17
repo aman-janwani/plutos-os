@@ -1,0 +1,454 @@
+//! Wait-for in the helper (Task 28): a condition is checked on the apps'
+//! own trees on every frame the helper applies, named as the desktop tree
+//! names them, and answered once. It reads no more than a read would send.
+//! The helper is a binary crate, so the modules are included from `src/`.
+#![allow(dead_code, unused_imports)]
+
+#[path = "../src/logic.rs"]
+mod logic;
+#[path = "../src/pap/mod.rs"]
+mod pap;
+#[path = "support/pikko_mods.rs"]
+mod pikko;
+#[path = "../src/walk.rs"]
+mod walk;
+
+use std::sync::Mutex;
+use std::time::Duration;
+
+use pap::desktop::{Desktop, View};
+use pap::serve::{serve, serve_wait};
+use pap::sources::{NativeSource, SharedSources, Taken};
+use pap::wait::{CANT_WAIT, prepare, wait};
+use pap_schema::{Body, Frame, StringTable, decode_frame, encode_frame, encode_parts, pb};
+use pap_tree::{Mirror, Node, NodeValue, RectI, Role, Shape, States, WaitOutcome, diff};
+use pikko::atspi::{AtspiTree, FixtureAtspi};
+use pikko::config::RingLimits;
+use pikko::windows::CompWindow;
+use pikko_agent::computer::pap::{PapRead, PapScope};
+use pikko_agent::computer::{HelperError, NeverShow, Rect};
+use tokio::sync::mpsc;
+
+const SCREENS: &[Rect] = &[Rect {
+    x: 0.0,
+    y: 0.0,
+    width: 1440.0,
+    height: 900.0,
+}];
+const NOTES: &str = "org.pikkoos.Notes";
+const MAIL: &str = "org.pikkoos.CcPractice";
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+/// Notes at the front, focused.
+fn notes_window() -> CompWindow {
+    CompWindow {
+        id: 1,
+        pid: 41,
+        app_id: NOTES.into(),
+        title: "Notes".into(),
+        rect: Rect {
+            x: 100.0,
+            y: 50.0,
+            width: 400.0,
+            height: 300.0,
+        },
+        output: "HEADLESS-1".into(),
+        stacking: 0,
+        state: 1,
+    }
+}
+
+/// The practice mail window (the bridge's fixture), behind Notes.
+fn mail_window() -> CompWindow {
+    CompWindow {
+        id: 2,
+        pid: 46,
+        app_id: MAIL.into(),
+        title: "Practice Mail".into(),
+        rect: Rect {
+            x: 600.0,
+            y: 50.0,
+            width: 480.0,
+            height: 360.0,
+        },
+        output: "HEADLESS-1".into(),
+        stacking: 1,
+        state: 0,
+    }
+}
+
+fn no_scope(_: i32) -> Option<String> {
+    None
+}
+
+fn fixture(name: &str) -> String {
+    let path = format!("{}/tests/fixtures/atspi/{name}", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+/// One kept read of the desktop (All scope): agentd's copy of the answer.
+/// Windows without a source are read by the bridge (the practice mail
+/// fixture).
+fn read(d: &Mutex<Desktop>, windows: &[CompWindow], native: &SharedSources) -> Mirror {
+    let reader = FixtureAtspi::from_json(&fixture("practice-mail.json")).expect("fixture");
+    let mut tree = AtspiTree::new(reader, windows.to_vec());
+    let never_show = NeverShow::default();
+    let view = View {
+        windows,
+        screens: SCREENS,
+        never_show: &never_show,
+        scope_of: &no_scope,
+        system_prompt: false,
+        protected: &[],
+        native: Some(native),
+    };
+    let req = PapRead {
+        keep: true,
+        since: None,
+        scope: PapScope::All,
+        shape: Shape::default(),
+    };
+    let u = serve(&mut d.lock().unwrap(), Some(&mut tree), &view, &req).expect("a read");
+    let mut m = Mirror::new();
+    for f in &u.frames {
+        m.apply(&decode_frame(f, usize::MAX).unwrap()).unwrap();
+    }
+    m
+}
+
+fn keyed(m: &Mirror, key: &str) -> u64 {
+    m.iter()
+        .find(|n| n.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("no [{key}]"))
+        .id
+}
+
+// ---- a provider -------------------------------------------------------------
+
+/// One surface's provider: its frames, numbered as a real one numbers them.
+struct Provider {
+    tree: Mirror,
+    strings: StringTable,
+    seq: u64,
+}
+
+impl Provider {
+    fn new() -> Provider {
+        Provider {
+            tree: Mirror::new(),
+            strings: StringTable::default(),
+            seq: 0,
+        }
+    }
+
+    fn snapshot(&mut self, nodes: Vec<Node>) -> Vec<Frame> {
+        let root = nodes[0].id;
+        self.tree = Mirror::from_tree(0, root, nodes, None);
+        let parts = self.tree.to_snapshot(&mut self.strings);
+        let first = self.seq + 1;
+        self.seq += parts.len() as u64;
+        encode_parts(first, &parts)
+            .iter()
+            .map(|f| decode_frame(f, usize::MAX).unwrap())
+            .collect()
+    }
+
+    /// The tree as `nodes` now, as one diff.
+    fn change(&mut self, nodes: Vec<Node>) -> Frame {
+        let root = nodes[0].id;
+        let new = Mirror::from_tree(0, root, nodes, None);
+        let d = diff(&self.tree, &new, &mut self.strings);
+        self.tree = new;
+        self.frame(Body::Diff(d))
+    }
+
+    fn frame(&mut self, body: Body) -> Frame {
+        let f = encode_frame(self.seq + 1, self.seq, &body);
+        self.seq += 1;
+        decode_frame(&f, usize::MAX).unwrap()
+    }
+}
+
+/// Notes: a window (1) holding Save (2, key `save`), a status line (3,
+/// key `status`, its value `status`), and a password box (4, secure)
+/// holding a hint (5, key `hint`).
+fn notes_nodes(save: States, status: &str) -> Vec<Node> {
+    vec![
+        Node {
+            name: "Notes".into(),
+            bounds: Some(RectI {
+                x: 0,
+                y: 0,
+                w: 400,
+                h: 300,
+            }),
+            children: vec![2, 3, 4],
+            ..Node::new(1, Role::Window)
+        },
+        Node {
+            key: Some("save".into()),
+            name: "Save".into(),
+            states: save,
+            actions: vec![1],
+            ..Node::new(2, Role::Button)
+        },
+        Node {
+            key: Some("status".into()),
+            name: "Status".into(),
+            value: Some(NodeValue::Text(status.into())),
+            ..Node::new(3, Role::TextInput)
+        },
+        Node {
+            name: "Password".into(),
+            states: States::SECURE,
+            children: vec![5],
+            ..Node::new(4, Role::PasswordInput)
+        },
+        Node {
+            key: Some("hint".into()),
+            name: "Hint".into(),
+            ..Node::new(5, Role::Label)
+        },
+    ]
+}
+
+struct World {
+    desktop: Mutex<Desktop>,
+    native: SharedSources,
+    notes: Mutex<Provider>,
+    /// agentd's copy of the first read.
+    seen: Mirror,
+}
+
+impl World {
+    /// Applies `f` to the Notes source, as its ring's reader does.
+    fn take(&self, f: &Frame) {
+        let mut s = self.native.lock().unwrap();
+        assert!(matches!(s.get_mut(1).unwrap().take(f), Taken::Applied(_)));
+    }
+
+    fn change(&self, save: States, status: &str) {
+        let f = self.notes.lock().unwrap().change(notes_nodes(save, status));
+        self.take(&f);
+    }
+
+    fn frame(&self, body: Body) {
+        let f = self.notes.lock().unwrap().frame(body);
+        self.take(&f);
+    }
+}
+
+/// Notes from its own provider (rights `rights`), Save disabled, read once.
+fn world_with(rights: u32) -> World {
+    let native = SharedSources::default();
+    let (tx, _rx) = mpsc::channel(8);
+    let mut s = NativeSource::window(1, NOTES.into(), rights, tx);
+    let mut notes = Provider::new();
+    for f in notes.snapshot(notes_nodes(States::empty(), "Saving")) {
+        assert!(matches!(s.take(&f), Taken::Applied(_)));
+    }
+    assert!(
+        native
+            .lock()
+            .unwrap()
+            .add_ring(1, s, &RingLimits::default())
+            .is_ok()
+    );
+    let desktop = Mutex::new(Desktop::new());
+    let seen = read(&desktop, &[notes_window()], &native);
+    World {
+        desktop,
+        native,
+        notes: Mutex::new(notes),
+        seen,
+    }
+}
+
+fn world() -> World {
+    world_with(1 | 2 | 4)
+}
+
+async fn wait_for(w: &World, cond: &str, timeout: Duration) -> Result<WaitOutcome, HelperError> {
+    serve_wait(&w.desktop, &w.native, cond, timeout).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_frame_that_makes_it_true_wakes_the_wait_once() {
+    let w = world();
+    let save = keyed(&w.seen, "save");
+    for cond in [
+        "node save enabled".to_string(),
+        format!("node #{save} enabled"),
+        r#"all(node save enabled, value status = "Saved")"#.to_string(),
+    ] {
+        let (out, ()) = tokio::join!(wait_for(&w, &cond, ms(2000)), async {
+            tokio::time::sleep(ms(30)).await;
+            w.change(States::empty(), "Still saving");
+            tokio::time::sleep(ms(40)).await;
+            w.change(States::ENABLED, "Saved");
+        });
+        assert_eq!(out, Ok(WaitOutcome::True { after_ms: 70 }), "{cond}");
+        w.change(States::empty(), "Saving");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_changing_times_out() {
+    let w = world();
+    let start = tokio::time::Instant::now();
+    let out = wait_for(&w, "node save enabled", ms(500)).await;
+    assert_eq!(out, Ok(WaitOutcome::TimedOut));
+    assert_eq!(start.elapsed(), ms(500));
+    // Never longer than the helper's own bound, whoever asks.
+    let start = tokio::time::Instant::now();
+    let out = wait_for(&w, "node save enabled", Duration::from_secs(3600)).await;
+    assert_eq!(out, Ok(WaitOutcome::TimedOut));
+    assert_eq!(start.elapsed(), ms(10_000));
+}
+
+#[tokio::test(start_paused = true)]
+async fn settled_counts_the_apps_frames_and_busy_signals() {
+    let w = world();
+    let (out, ()) = tokio::join!(wait_for(&w, "settled 150", ms(5000)), async {
+        // Typing: a frame every 50 ms for 200 ms.
+        for _ in 0..4 {
+            tokio::time::sleep(ms(50)).await;
+            w.change(States::empty(), "Typing");
+        }
+        // Then a save: busy for 300 ms, no frames meanwhile.
+        w.frame(Body::Settle(pb::Settle { busy: true }));
+        tokio::time::sleep(ms(300)).await;
+        w.frame(Body::Settle(pb::Settle { busy: false }));
+    });
+    // Quiet for 150 ms after the idle frame, at 500 ms.
+    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 650 }));
+    // In a window: Notes' frames count, and a window it doesn't name
+    // has none.
+    let out = wait_for(&w, "settled 100 in window.org.pikkoos.Notes", ms(5000)).await;
+    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 100 }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn pressed_counts_the_students_presses_only() {
+    let w = world();
+    let save = 2;
+    let (out, ()) = tokio::join!(wait_for(&w, "pressed save", ms(2000)), async {
+        tokio::time::sleep(ms(10)).await;
+        // The agent's own invoke pressed it.
+        w.frame(Body::Activated(pb::Activated {
+            node: save,
+            by_user: false,
+        }));
+        tokio::time::sleep(ms(10)).await;
+        // The student pressed the status line.
+        w.frame(Body::Activated(pb::Activated {
+            node: 3,
+            by_user: true,
+        }));
+        tokio::time::sleep(ms(10)).await;
+        // The student pressed Save.
+        w.frame(Body::Activated(pb::Activated {
+            node: save,
+            by_user: true,
+        }));
+    });
+    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 30 }));
+    // A press before the wait began doesn't count.
+    let out = wait_for(&w, "pressed save", ms(100)).await;
+    assert_eq!(out, Ok(WaitOutcome::TimedOut));
+    // By its desktop id too.
+    let id = keyed(&w.seen, "save");
+    let (out, ()) = tokio::join!(wait_for(&w, &format!("pressed #{id}"), ms(2000)), async {
+        tokio::time::sleep(ms(5)).await;
+        w.frame(Body::Activated(pb::Activated {
+            node: save,
+            by_user: true,
+        }));
+    });
+    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 5 }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn it_reads_no_more_than_a_read_would_send() {
+    let w = world();
+    // Nothing under a secure node is there.
+    assert_eq!(
+        wait_for(&w, "gone hint", ms(100)).await,
+        Ok(WaitOutcome::True { after_ms: 0 })
+    );
+    assert_eq!(
+        wait_for(&w, "exists hint", ms(100)).await,
+        Ok(WaitOutcome::TimedOut)
+    );
+    // A value is compared only where a read sends it.
+    assert_eq!(
+        wait_for(&w, r#"value status = "Saving""#, ms(100)).await,
+        Ok(WaitOutcome::True { after_ms: 0 })
+    );
+    w.desktop.lock().unwrap().set_see_text(NOTES, false);
+    assert_eq!(
+        wait_for(&w, r#"value status = "Saving""#, ms(100)).await,
+        Ok(WaitOutcome::TimedOut),
+        "see text is off for the app"
+    );
+    let w = world_with(1);
+    assert_eq!(
+        wait_for(&w, r#"value status = "Saving""#, ms(100)).await,
+        Ok(WaitOutcome::TimedOut),
+        "the scene has no see text right"
+    );
+    assert_eq!(
+        wait_for(&w, "exists save", ms(100)).await,
+        Ok(WaitOutcome::True { after_ms: 0 }),
+        "its tree is still seen"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_source_that_goes_takes_its_nodes_with_it() {
+    let w = world();
+    let save = keyed(&w.seen, "save");
+    let (out, ()) = tokio::join!(wait_for(&w, &format!("gone #{save}"), ms(2000)), async {
+        tokio::time::sleep(ms(25)).await;
+        w.native.lock().unwrap().remove(1);
+    });
+    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 25 }));
+    assert_eq!(
+        wait_for(&w, "gone save", ms(100)).await,
+        Ok(WaitOutcome::True { after_ms: 0 })
+    );
+}
+
+#[tokio::test]
+async fn what_cant_be_watched_is_refused_in_words() {
+    // Notes from its own tree; the practice mail window from the bridge.
+    let w = world();
+    let mail = read(&w.desktop, &[notes_window(), mail_window()], &w.native);
+    let bridge_node = mail
+        .iter()
+        .find(|n| n.name == "To")
+        .expect("the bridge's To field")
+        .id;
+    let d = w.desktop.lock().unwrap();
+    let cant = Err(HelperError::Failed(CANT_WAIT.into()));
+    assert_eq!(prepare(&d, "wait a bit").map(|_| ()), cant);
+    assert_eq!(
+        prepare(&d, &format!("exists #{bridge_node}")).map(|_| ()),
+        cant,
+        "a node the bridge read sends no frames"
+    );
+    assert_eq!(
+        prepare(&d, &format!("settled 150 in #{}", mail.root_id())).map(|_| ()),
+        cant,
+        "the desktop is the helper's own"
+    );
+    assert!(prepare(&d, "node save enabled").is_ok());
+    assert!(prepare(&d, &format!("gone #{}", keyed(&mail, "save"))).is_ok());
+    assert!(
+        prepare(&d, "gone #999999999").is_ok(),
+        "a node gone is gone"
+    );
+}

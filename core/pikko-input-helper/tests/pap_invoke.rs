@@ -1701,3 +1701,68 @@ fn a_bridge_window_names_no_files() {
     let got = files(&d.lock().unwrap(), &native.lock().unwrap(), &q);
     assert!(got.documents.is_empty());
 }
+
+// ---- wait_for (Task 28) -----------------------------------------------------
+
+#[tokio::test(start_paused = true)]
+async fn wait_for_is_read_first_and_waited_for_after_the_action() {
+    let mut w = world();
+    let env = Env::default();
+    let ids = RequestIds::new();
+    let new_note = keyed(&w.seen, "notes.new");
+    let ms = std::time::Duration::from_millis;
+
+    // A condition it can't wait for: refused, and nothing sent or pressed.
+    let mut i = inv(&w.seen, Some(new_note), "press");
+    i.wait_for = Some("wait a bit".into());
+    assert_eq!(
+        run(&w, &env, &ids, i).await,
+        PapInvokeOutcome::Refused("I can't wait for that.".into())
+    );
+    assert!(sent(&mut w.rx).is_empty());
+    env.no_input();
+
+    // Done, then the answer waits until the app's tree shows the condition.
+    let mut i = inv(&w.seen, Some(new_note), "press");
+    i.wait_for = Some("node notes.new focused".into());
+    let start = tokio::time::Instant::now();
+    let (rx, provider, native) = (&mut w.rx, &mut w.provider, &w.native);
+    let (out, ()) = tokio::join!(invoke(&w.desktop, native, &ids, &env, i), async move {
+        answer_next(rx, provider, native, pb::InvokeStatus::Done, None).await;
+        tokio::time::sleep(ms(40)).await;
+        let (mut nodes, actions) = mail_nodes();
+        nodes[1].states |= States::FOCUSED;
+        let mut new = Mirror::from_tree(0, 1, nodes, None);
+        new.set_actions(actions);
+        let d = diff(&provider.tree, &new, &mut provider.strings);
+        provider.tree = new;
+        let f = provider.frame(Body::Diff(d));
+        let mut sources = native.lock().unwrap();
+        assert!(matches!(
+            sources.get_mut(1).unwrap().take(&f),
+            Taken::Applied(_)
+        ));
+    });
+    assert!(matches!(out.unwrap(), PapInvokeOutcome::Done { .. }));
+    assert_eq!(start.elapsed(), ms(40), "answered once it held");
+
+    // One that never holds: the answer is the same, after the invoke's
+    // own timeout.
+    let mut i = inv(&w.seen, Some(new_note), "press");
+    i.wait_for = Some("node notes.new busy".into());
+    i.timeout_ms = 1500;
+    let start = tokio::time::Instant::now();
+    let (out, ()) = tokio::join!(
+        invoke(&w.desktop, &w.native, &ids, &env, i),
+        answer_next(
+            &mut w.rx,
+            &mut w.provider,
+            &w.native,
+            pb::InvokeStatus::Done,
+            None
+        )
+    );
+    assert!(matches!(out.unwrap(), PapInvokeOutcome::Done { .. }));
+    assert_eq!(start.elapsed(), ms(1500));
+    env.no_input();
+}

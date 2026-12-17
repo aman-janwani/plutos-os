@@ -1444,3 +1444,165 @@ async fn agentd_waits_for_an_invoke_past_the_helpers_last_input() {
         "an ordinary request is slow"
     );
 }
+
+#[tokio::test]
+async fn pap_wait_round_trips_and_is_recorded() {
+    use pap_tree::{CANT_WAIT, WaitOutcome};
+    let fake = Arc::new(FakeHelper::new());
+    let (remote, _) = in_process(fake.clone());
+    // With nothing scripted, the fake answers true at once.
+    assert_eq!(
+        remote
+            .pap_wait("settled 150", Duration::from_millis(1000))
+            .await,
+        Ok(WaitOutcome::True { after_ms: 0 })
+    );
+    fake.push_wait(Ok(WaitOutcome::True { after_ms: 40 }));
+    fake.push_wait(Ok(WaitOutcome::TimedOut));
+    fake.push_wait(Err(HelperError::Failed(CANT_WAIT.into())));
+    assert_eq!(
+        remote
+            .pap_wait("node save enabled", Duration::from_millis(800))
+            .await,
+        Ok(WaitOutcome::True { after_ms: 40 })
+    );
+    assert_eq!(
+        remote.pap_wait("gone #4", Duration::from_secs(2)).await,
+        Ok(WaitOutcome::TimedOut)
+    );
+    assert_eq!(
+        remote.pap_wait("wait a bit", Duration::from_secs(2)).await,
+        Err(HelperError::Failed("I can't wait for that.".into())),
+        "a bad condition is refused in words"
+    );
+    assert_eq!(
+        fake.pap_waits(),
+        vec![
+            ("settled 150".to_string(), Duration::from_millis(1000)),
+            ("node save enabled".to_string(), Duration::from_millis(800)),
+            ("gone #4".to_string(), Duration::from_secs(2)),
+            ("wait a bit".to_string(), Duration::from_secs(2)),
+        ]
+    );
+
+    // The wire shape is pinned: other processes speak it.
+    let line = serde_json::to_string(&Envelope {
+        id: 3,
+        body: Request::PapWait {
+            cond: "settled 150".into(),
+            timeout_ms: 1000,
+        },
+    })
+    .unwrap();
+    assert_eq!(
+        line,
+        r#"{"id":3,"op":"pap_wait","cond":"settled 150","timeout_ms":1000}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&Response::PapWaited {
+            outcome: WaitOutcome::True { after_ms: 40 }
+        })
+        .unwrap(),
+        r#"{"kind":"pap_waited","value":{"outcome":{"true":{"after_ms":40}}}}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&Response::PapWaited {
+            outcome: WaitOutcome::TimedOut
+        })
+        .unwrap(),
+        r#"{"kind":"pap_waited","value":{"outcome":"timed_out"}}"#
+    );
+}
+
+#[tokio::test]
+async fn old_helper_says_it_cant_wait() {
+    use pikko_agent::computer::pap::wire::CANT_WAIT_HERE;
+    let launcher = Arc::new(Scripted {
+        launches: AtomicUsize::new(0),
+        what: |_, s| {
+            answer_each_request_with(
+                s,
+                r#""kind":"error","value":{"error":"failed","detail":"The screen helper didn't understand that request."}"#,
+            )
+        },
+    });
+    let remote = RemoteHelper::new(Box::new(ArcLaunch(launcher.clone())));
+    assert_eq!(
+        remote.pap_wait("settled 150", Duration::from_secs(1)).await,
+        Err(HelperError::Failed(CANT_WAIT_HERE.into()))
+    );
+    assert_eq!(CANT_WAIT_HERE, "This helper can't wait for the screen.");
+    assert_eq!(
+        launcher.launches.load(Ordering::SeqCst),
+        1,
+        "an old helper is not a broken one"
+    );
+}
+
+#[tokio::test]
+async fn agentd_waits_as_long_as_the_wait_asked_for() {
+    use pap_tree::WaitOutcome;
+    use pikko_agent::computer::pap::wire::MAX_WAIT_MS;
+    // A helper that answers each request after 300 ms: too slow for an
+    // ordinary request with a 100 ms limit, in time for a 1 s wait.
+    let launcher = Arc::new(Scripted {
+        launches: AtomicUsize::new(0),
+        what: |_, s| {
+            answer_each(s, Duration::from_millis(300), &|_| {
+                r#""kind":"pap_waited","value":{"outcome":"timed_out"}"#.to_string()
+            })
+        },
+    });
+    let remote = RemoteHelper::new(Box::new(ArcLaunch(launcher.clone())))
+        .with_timeout(Duration::from_millis(100));
+    assert_eq!(
+        remote.pap_wait("settled 150", Duration::from_secs(1)).await,
+        Ok(WaitOutcome::TimedOut)
+    );
+    assert!(
+        remote.events().await.is_err(),
+        "an ordinary request is slow"
+    );
+    // The longest wait sent is the helper's own bound.
+    assert_eq!(MAX_WAIT_MS, 10_000);
+}
+
+#[tokio::test]
+async fn default_pap_wait_says_it_cant() {
+    use pikko_agent::computer::pap::wire::CANT_WAIT_HERE;
+    struct Bare;
+    #[async_trait::async_trait]
+    impl InputHelper for Bare {
+        async fn screens(&self) -> Result<Vec<Rect>, HelperError> {
+            Ok(vec![])
+        }
+        async fn capture(&self, _: Option<&str>) -> Result<Capture, HelperError> {
+            Err(HelperError::Unreachable)
+        }
+        async fn elements(&self) -> Result<Vec<Element>, HelperError> {
+            Ok(vec![])
+        }
+        async fn element_at(&self, _: Point) -> Result<Option<Element>, HelperError> {
+            Ok(None)
+        }
+        async fn focused(&self) -> Result<Option<Element>, HelperError> {
+            Ok(None)
+        }
+        async fn perform(&self, _: &ComputerAction) -> Result<(), HelperError> {
+            Ok(())
+        }
+        async fn user_active_since(&self, _: Instant) -> Result<bool, HelperError> {
+            Ok(false)
+        }
+        async fn bar(&self, _: BarState) -> Result<(), HelperError> {
+            Ok(())
+        }
+        async fn events(&self) -> Result<Vec<HelperEvent>, HelperError> {
+            Ok(vec![])
+        }
+    }
+    assert_eq!(
+        Bare.pap_wait("settled 150", Duration::from_secs(1)).await,
+        Err(HelperError::Failed(CANT_WAIT_HERE.into()))
+    );
+}
