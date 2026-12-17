@@ -457,10 +457,14 @@ function Docs({ app }: { app: AppApi }) {
       c.drafting = true;
       const { doc } = c;
       uploadText(doc, text, (upload) => appCall({ call: "docs_draft_end", args: { doc, upload } }))
-        .then(() => setDraftAt(clock(new Date())))
+        .then(() => {
+          if (c.doc === doc) setDraftAt(clock(new Date()));
+        })
         .catch((e: unknown) => {
-          c.changed = true;
           report("docs_draft_end", e);
+          // Another document is shown by now: nothing in it was changed.
+          if (c.doc !== doc) return;
+          c.changed = true;
           if (words(e) === AUTOSAVE_OFF) setAutosaveOff(true);
         })
         .finally(() => {
