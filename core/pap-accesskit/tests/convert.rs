@@ -302,6 +302,37 @@ fn click_invoke_becomes_click_request() {
 }
 
 #[test]
+fn a_press_is_answered_with_the_frame_that_shows_it() {
+    let mut r = Rig::new(two_buttons());
+    let save = r.named("Save").id;
+    r.p.invoke(&ask(1, save, 1), NOW, &mut r.app);
+    assert_eq!(r.app.asked.len(), 1);
+    // AccessKit's app does what it was asked in its own time, and says so
+    // with its next update.
+    assert!(
+        r.read().is_empty(),
+        "answered before the app showed what the press did"
+    );
+    let frames = r.update(part(vec![(1, button("Saved"))], 0));
+    let shows = frames
+        .iter()
+        .find(|f| matches!(f.body, Body::Diff(_)))
+        .expect("a diff")
+        .header
+        .seq;
+    let got = frames
+        .iter()
+        .find_map(|f| match &f.body {
+            Body::InvokeResult(r) => Some(r.clone()),
+            _ => None,
+        })
+        .expect("the answer");
+    assert_eq!(status(&got), pb::InvokeStatus::Done);
+    assert_eq!(got.result_seq, shows);
+    assert!(r.has("Saved"));
+}
+
+#[test]
 fn focus_is_sent_every_update_but_diffed() {
     let mut r = Rig::new(two_buttons());
     assert_eq!(r.mirror.focus(), None, "focus on the root is no focus");
@@ -1019,21 +1050,28 @@ fn a_late_invoke_says_late_and_a_repeated_one_runs_once() {
 // ---- the stream -------------------------------------------------------------
 
 #[test]
-fn nothing_is_built_or_sent_until_someone_reads() {
+fn nothing_is_sent_until_someone_reads_but_the_tree_is_kept() {
     let wire = Wire::default();
     let mut p = Provider::new(wire.clone());
-    p.update_if_active(|| panic!("the app was asked for a tree nobody reads"))
-        .unwrap();
-    // An app that has no tree yet sends it when it has.
+    // The app is asked while nobody reads (see
+    // a_password_shown_while_nobody_reads_stays_secret), and what it says is
+    // only kept.
+    let asked = Cell::new(0);
+    p.update_if_active(|| {
+        asked.set(asked.get() + 1);
+        two_buttons()
+    })
+    .unwrap();
+    assert_eq!(asked.get(), 1, "the app was not asked");
+    assert!(wire.sent.borrow().is_empty());
+    // A reader gets the tree kept when the app has none to give.
     let mut app = App::default();
     p.activate(&mut app).unwrap();
-    assert!(wire.sent.borrow().is_empty());
-    p.update_if_active(two_buttons).unwrap();
     assert_eq!(wire.sent.borrow().len(), 1);
     p.deactivate();
-    p.update_if_active(|| panic!("nobody reads any more"))
+    p.update_if_active(|| part(vec![(1, button("Save as"))], 0))
         .unwrap();
-    assert_eq!(wire.sent.borrow().len(), 1);
+    assert_eq!(wire.sent.borrow().len(), 1, "nobody reads any more");
 }
 
 #[test]
@@ -1115,7 +1153,9 @@ fn run(words: &str) -> Node {
     n
 }
 
-/// A node that says the secret in every way AccessKit has but its label.
+/// A node that says the secret in every way AccessKit has but its label,
+/// and a password field's author id: that is its key, which is sent
+/// (a_password_field_keeps_its_key_and_nothing_else_of_a_secret_does).
 fn telling(role: Role, children: &[u64]) -> Node {
     let mut n = parent(role, children);
     n.set_value(SECRET);
@@ -1124,7 +1164,9 @@ fn telling(role: Role, children: &[u64]) -> Node {
     n.set_tooltip(SECRET);
     n.set_role_description(SECRET);
     n.set_class_name(SECRET);
-    n.set_author_id(SECRET);
+    if role != Role::PasswordInput {
+        n.set_author_id(SECRET);
+    }
     n
 }
 
@@ -1152,6 +1194,86 @@ impl Rig {
         let held = format!("{:?}", self.mirror);
         assert!(!held.contains(SECRET), "{what}: in the mirror: {held}");
     }
+}
+
+#[test]
+fn a_password_field_keeps_its_key_and_nothing_else_of_a_secret_does() {
+    // A key is the app's name for a node (the spec's "stable meaning set by
+    // the app"): a password field has one as any field does, and a reader
+    // finds it by it. What is typed in it never goes.
+    let mut field = parent(Role::PasswordInput, &[3]);
+    field.set_label("Password");
+    field.set_author_id("login.password");
+    field.set_value(SECRET);
+    let mut text = run(SECRET);
+    text.set_author_id("login.password.text");
+    let mut r = Rig::new(full(vec![
+        (0, parent(Role::Window, &[2])),
+        (2, field),
+        (3, text),
+    ]));
+    let n = r.named("Password").clone();
+    assert!(n.is_secure());
+    assert_eq!(n.key.as_deref(), Some("login.password"));
+    r.keeps_the_secret("a password field with a key");
+    assert!(!r.leaked("login.password.text"), "what is inside has none");
+    // Shown, it is no password field any more: a secret all the same, it
+    // keeps nothing but its label.
+    let mut shown = parent(Role::TextInput, &[3]);
+    shown.set_label("Password");
+    shown.set_author_id("login.password");
+    shown.set_value(SECRET);
+    r.update(part(vec![(2, shown)], 0));
+    let n = r.named("Password");
+    assert!(n.is_secure());
+    assert_eq!(n.key, None);
+    r.keeps_the_secret("shown");
+}
+
+#[test]
+fn a_password_shown_while_nobody_reads_stays_secret() {
+    // AccessKit sends an adapter nobody reads no updates. So a field made a
+    // password and then shown before anybody reads would come to the first
+    // reader as a plain field, unless the provider follows the app all the
+    // time.
+    let wire = Wire::default();
+    let mut p = Provider::new(wire.clone());
+    p.update_if_active(|| full(login(telling(Role::PasswordInput, &[3]), &[])))
+        .unwrap();
+    p.update_if_active(|| part(vec![(2, telling(Role::TextInput, &[3]))], 0))
+        .unwrap();
+    assert!(wire.sent.borrow().is_empty(), "nobody reads yet");
+    // The reader comes, and the app gives its whole tree as it is now.
+    let mut r = Rig {
+        p,
+        wire,
+        mirror: Mirror::new(),
+        app: App {
+            first: Some(full(login(telling(Role::TextInput, &[3]), &[]))),
+            ..App::default()
+        },
+        all: Vec::new(),
+    };
+    r.p.activate(&mut r.app).unwrap();
+    r.read();
+    assert!(r.mirror.len() > 1, "the tree came");
+    r.keeps_the_secret("shown before anybody read");
+}
+
+#[test]
+fn a_long_document_is_counted_by_the_nodes_sent() {
+    // 60,000 lines, each a label with its text run: 120,001 of the app's
+    // nodes, but 60,001 for the reader, whose limit is 100,000.
+    let many = 60_000;
+    let ids: Vec<u64> = (1..=many).collect();
+    let mut nodes = vec![(0, parent(Role::Document, &ids))];
+    for &i in &ids {
+        nodes.push((i, parent(Role::Label, &[many + i])));
+        nodes.push((many + i, run(&format!("line {i}"))));
+    }
+    let r = Rig::new(full(nodes));
+    assert_eq!(r.mirror.len() as u64, many + 1);
+    assert!(r.has("line 60000"));
 }
 
 #[test]
@@ -1502,7 +1624,10 @@ impl Shuffler {
         sometimes(|n, w| n.set_placeholder(w));
         sometimes(|n, w| n.set_role_description(w));
         sometimes(|n, w| n.set_class_name(w));
-        sometimes(|n, w| n.set_author_id(w));
+        if role != Role::PasswordInput {
+            // A password field's author id is its key, which is sent.
+            sometimes(|n, w| n.set_author_id(w));
+        }
         sometimes(|n, w| n.set_state_description(w));
         sometimes(|n, w| n.set_html_tag(w));
         let mut other = || NodeId(self.dice.roll(SHUFFLED as usize) as u64);
@@ -1687,8 +1812,8 @@ fn naming_many_nodes_by_one_long_text_is_linear() {
 #[test]
 fn nodes_are_counted_before_anything_is_built() {
     // None of these would be sent, so only a count of the app's own nodes
-    // can stop them.
-    let many = 100_000;
+    // can stop them: four for each node the reader takes.
+    let many = 4 * 100_000;
     let ids: Vec<u64> = (2..2 + many).collect();
     let mut hidden = parent(Role::Group, &ids);
     hidden.set_hidden();

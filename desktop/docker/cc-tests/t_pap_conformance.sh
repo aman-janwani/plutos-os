@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# The PAP conformance app (Task 26, core/pap-conformance) against the two
+# The PAP conformance app (Task 26, core/pap-conformance) against the three
 # providers Plutos ships. Each must pass every scenario; pap-conformance exits
 # 0 only then, and its JSON report must name all thirteen.
 #   web_provider_passes: pap-web, in the conformance page
 #     (desktop/ui/src/apps/testapp/pap-conformance) of a pikko-app window
 #   reference_provider_passes: the Rust reference, `probe pap-provider APP_ID
 #     reference`
+#   accesskit_provider_passes: pap-accesskit (Task 40), in a small AccessKit
+#     app of its own (`core/pap-accesskit/examples/conformance.rs`)
 #   a_broken_provider_fails: the reference with its rules broken on purpose
 #     (`probe pap-provider APP_ID broken`: it runs late invokes and unknown
 #     verbs, sends a secure value, resends what didn't change, counts text
@@ -39,7 +41,9 @@ fail() { echo "$*" >&2; exit 1; }
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 cargo build --quiet --manifest-path core/Cargo.toml -p pikko-wl-protocols --example probe
 cargo build --quiet --manifest-path core/Cargo.toml -p pap-conformance
+cargo build --quiet --manifest-path core/Cargo.toml -p pap-accesskit --example conformance
 PROBE="$PWD/core/target/debug/examples/probe"
+AK_APP="$PWD/core/target/debug/examples/conformance"
 # labwc knows the checker by its program's name.
 CONF="$PWD/core/target/debug/pap-conformance"
 
@@ -55,19 +59,26 @@ shell_ui_ready || fail "no UI build"
 app_build
 WEB_APP="$(pap_app_bin "$APP_BIN")"
 
-# The reference provider as an app of its own, in a Flatpak scope.
+# The reference provider, and the AccessKit app, each an app of its own in a
+# Flatpak scope.
 REF_ID=org.plutos.PapReference
-cat >"$PAP_DIR/bin/as-ref" <<E2
+AK_ID=org.plutos.PapAccessKit
+as_app() { # SCRIPT APP_ID: SCRIPT runs its command as APP_ID
+  cat >"$PAP_DIR/bin/$1" <<E2
 #!/usr/bin/env bash
-printf '0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-$REF_ID-%s.scope\n' "\$\$" >"$PAP_DIR/cgroups/\$\$"
+printf '0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-$2-%s.scope\n' "\$\$" >"$PAP_DIR/cgroups/\$\$"
 exec "\$@"
 E2
-chmod +x "$PAP_DIR/bin/as-ref"
+  chmod +x "$PAP_DIR/bin/$1"
+}
+as_app as-ref "$REF_ID"
+as_app as-ak "$AK_ID"
 
 rig_up --trusted
 pap_admin_up
 pap_grant org.pikkoos.Notes 7
 pap_grant "$REF_ID" 7
+pap_grant "$AK_ID" 7
 export XDG_SESSION_TYPE=wayland HOME="$TMP/home" XDG_DATA_HOME="$TMP/data"
 mkdir -p "$HOME/Documents"
 
@@ -84,13 +95,15 @@ names() { jq -c '[.scenarios[].name]' "$TMP/$1.json"; }
 failed() { jq -c '[.scenarios[] | select(.pass | not) | .name] | sort' "$TMP/$1.json"; }
 
 # Every provider is checked before anything is judged, so a failure shows all
-# three reports.
+# four reports.
 conform web "env PIKKO_APP_TEST_PAGE=testapp/pap-conformance '$WEB_APP' notes"
 WEB_RC=$RC
 conform reference "'$PAP_DIR/bin/as-ref' '$PROBE' pap-provider org.plutos.PapReferenceWindow reference"
 REF_RC=$RC
 conform broken "'$PAP_DIR/bin/as-ref' '$PROBE' pap-provider org.plutos.PapReferenceWindow broken"
 BROKEN_RC=$RC
+conform accesskit "'$PAP_DIR/bin/as-ak' '$AK_APP' org.plutos.PapAccessKitWindow"
+AK_RC=$RC
 
 # ---- web_provider_passes
 rig_assert_eq "$(names web)" "$SCENARIOS" "the report names every scenario, in order"
@@ -103,6 +116,12 @@ rig_assert_eq "$(names reference)" "$SCENARIOS" "the report names every scenario
 rig_assert_eq "$(failed reference)" "[]" "the Rust reference passes every scenario"
 rig_assert_eq "$REF_RC" 0 "and the checker says so with its exit code"
 echo "ok: reference_provider_passes"
+
+# ---- accesskit_provider_passes
+rig_assert_eq "$(names accesskit)" "$SCENARIOS" "the report names every scenario, in order"
+rig_assert_eq "$(failed accesskit)" "[]" "pap-accesskit passes every scenario"
+rig_assert_eq "$AK_RC" 0 "and the checker says so with its exit code"
+echo "ok: accesskit_provider_passes"
 
 # ---- a_broken_provider_fails
 rig_assert_eq "$(failed broken)" '["late_invoke_is_refused_late_and_not_run","overflow_sets_resync_and_next_commit_is_snapshot","secure_nodes_have_no_value","text_delta_matches_value","unknown_verb_is_refused","upserts_carry_only_changed_fields"]' "the broken rules, and only they, fail"
