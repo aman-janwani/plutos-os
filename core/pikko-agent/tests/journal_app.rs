@@ -726,7 +726,7 @@ fn a_crash_between_link_and_unlink_while_putting_back_leaves_one_name() {
     assert_eq!(names(&e).len(), 1, "one name: {:?}", names(&e));
     let run = j.app_runs()[0].run;
     j.undo_all(run).unwrap();
-    assert_eq!(names(&e), [a.clone()]);
+    assert_eq!(names(&e), std::slice::from_ref(&a));
     assert_eq!(read(&a), "A");
 }
 
