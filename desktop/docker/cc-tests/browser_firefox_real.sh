@@ -6,7 +6,7 @@
 # with exactly its Environment) for `firefox --private-window <address>`.
 #   private_window_joins_the_running_firefox  the address opens in the
 #       running Firefox (its window list, read over Marionette, has it), in a
-#       private window, and the first window stays a normal one
+#       private window, and the normal window stays a normal one
 # Prints "REAL FIREFOX OK" on success.
 # shellcheck source-path=SCRIPTDIR
 set -euo pipefail
@@ -31,14 +31,13 @@ mkdir -p "$XDG_RUNTIME_DIR/pikko"
 echo "WAYLAND_DISPLAY=$WAYLAND_DISPLAY" >"$XDG_RUNTIME_DIR/pikko/apps.env"
 export HOME="$TMP/home" MOZ_ENABLE_WAYLAND=1
 mkdir -p "$HOME" "$TMP/www"
-echo '<!doctype html><title>Plutos normal</title><p>normal' >"$TMP/www/normal.html"
 echo '<!doctype html><title>Plutos private</title><p>private' >"$TMP/www/private.html"
 PORT=18765
 rig_spawn python3 -m http.server --bind 127.0.0.1 --directory "$TMP/www" "$PORT" >"$TMP/http.log" 2>&1
 
 # The normal window, on the default profile, with Marionette on (and its
 # chrome scope, to ask each window whether it is private).
-MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 rig_spawn firefox --marionette --remote-allow-system-access "http://127.0.0.1:$PORT/normal.html" >"$TMP/firefox.log" 2>&1
+MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 rig_spawn firefox --marionette --remote-allow-system-access >"$TMP/firefox.log" 2>&1
 
 cat >"$TMP/windows.py" <<'PY'
 """Prints Firefox's windows as JSON: [[address, private], ...] (Marionette)."""
@@ -101,12 +100,15 @@ cmd("WebDriver:DeleteSession", {})
 print(json.dumps(out))
 PY
 
-normal="http://127.0.0.1:$PORT/normal.html"
 private="http://127.0.0.1:$PORT/private.html"
 windows() { python3 -I "$TMP/windows.py"; }
 has() { windows | python3 -I -c 'import json,sys; w=json.load(sys.stdin); sys.exit(0 if [sys.argv[1], sys.argv[2] == "1"] in w else 1)' "$1" "$2"; }
+# A normal (not private) window is open, whatever it shows. (Under
+# Marionette, Firefox opens its home page, not the address it was started
+# with.)
+normal_open() { windows | python3 -I -c 'import json,sys; w=json.load(sys.stdin); sys.exit(0 if any(not p for _, p in w) else 1)'; }
 
-rig_wait "has '$normal' 0" 120 || { echo "windows: $(windows || true)"; tail -30 "$TMP/firefox.log"; echo "FAIL: the normal window never showed" >&2; exit 1; }
+rig_wait "normal_open" 120 || { echo "windows: $(windows || true)"; tail -30 "$TMP/firefox.log"; echo "FAIL: the normal window never showed" >&2; exit 1; }
 echo "ok: a normal Firefox window is open"
 
 rig_mock_systemd
@@ -119,7 +121,7 @@ if ! rig_wait "has '$private' 1" 60; then
   echo "FAIL: the address never opened privately in the running Firefox" >&2
   exit 1
 fi
-has "$normal" 0 || { echo "FAIL: the first window is no longer a normal one: $(windows)" >&2; exit 1; }
+normal_open || { echo "FAIL: the first window is no longer a normal one: $(windows)" >&2; exit 1; }
 echo "windows: $(windows)"
 echo "ok: private_window_joins_the_running_firefox"
 echo "REAL FIREFOX OK"
