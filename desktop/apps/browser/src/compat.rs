@@ -3,19 +3,25 @@
 //! Firefox" button all take.
 //!
 //! What goes is `pikko_browser_core::handoff`'s: the page's address and
-//! nothing else, to a Firefox private window from a private window. Firefox
-//! is started directly from those words (no shell), with nothing on its
-//! input or output and in a process group of its own, and the browser never
-//! waits for it.
+//! nothing else, to a Firefox private window from a private window.
+//!
+//! Firefox is never the browser's child. It starts as a systemd unit of its
+//! own (`app-pikko-firefox-<rand>.service`), the way the shell starts apps,
+//! so it never shares Plutos Browser's cgroup: the compositor names its
+//! windows as Firefox's, never as the browser's, and they never get the
+//! browser's rights. The unit runs the hand-off's words directly (no shell),
+//! with the browser's environment less what the shell never passes to an
+//! app. When the unit can't be made, Firefox is not opened at all (there is
+//! no fallback that starts it from the browser).
 
-use std::ffi::OsStr;
 use std::fmt;
-use std::io::ErrorKind;
-use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
 
 use pikko_browser_core::Origin;
 use pikko_browser_core::handoff::{self, Handoff, Needs};
+use pikko_shell_core::appstart::{app_env, app_unit_name};
+
+#[path = "../../../shell/src/app_unit.rs"]
+mod app_unit;
 
 /// The known-sites bar.
 pub const BAR: &str = "This site needs features Plutos Browser doesn't have yet. Open in Firefox?";
@@ -23,6 +29,11 @@ pub const BAR: &str = "This site needs features Plutos Browser doesn't have yet.
 pub const OPEN_IN_FIREFOX: &str = "Open in Firefox";
 /// When there is no `firefox` to run.
 pub const MISSING: &str = "Firefox isn't installed.";
+/// When Firefox's own unit couldn't be made.
+pub const NO_UNIT: &str =
+    "Firefox couldn't be started apart from Plutos Browser, so it wasn't opened.";
+/// The desktop entry Firefox's unit is named after.
+pub const FIREFOX_DESKTOP_ID: &str = "firefox.desktop";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FirefoxError {
@@ -31,9 +42,7 @@ pub enum FirefoxError {
     NotWeb,
     /// No `firefox` on `PATH`.
     Missing,
-    /// `firefox` is there but couldn't be started.
-    Failed,
-    /// Stub (red): not made yet.
+    /// systemd didn't make Firefox's own unit: nothing was started.
     NoUnit,
 }
 
@@ -42,8 +51,7 @@ impl fmt::Display for FirefoxError {
         f.write_str(match self {
             FirefoxError::NotWeb => "Only web pages can be opened in Firefox.",
             FirefoxError::Missing => MISSING,
-            FirefoxError::Failed => "Firefox couldn't be started.",
-            FirefoxError::NoUnit => "",
+            FirefoxError::NoUnit => NO_UNIT,
         })
     }
 }
@@ -55,51 +63,79 @@ pub fn bar_for(url: &str) -> Option<Needs> {
     Origin::from_url(url).and_then(|o| handoff::known_site(&o))
 }
 
-/// Stub (red): what systemd would be asked to start.
+/// What systemd is asked to start for a hand-off.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launch {
+    /// `app-pikko-firefox-<rand>.service`.
     pub unit: String,
+    /// `firefox`'s absolute path, from `PATH` in `env`.
     pub program: String,
+    /// The words, the program's name first: `firefox [--private-window] [address]`.
     pub argv: Vec<String>,
+    /// The browser's environment less what the shell never passes to an app
+    /// (`PIKKO_*` among them), on the same Wayland socket.
     pub env: Vec<(String, String)>,
 }
 
-/// Stub (red).
+/// The unit for `h`, from the browser's environment `base`. `Missing` when
+/// `PATH` in `base` has no `firefox`.
 pub fn launch_plan(
-    _h: &Handoff,
-    _base: &[(String, String)],
-    _rand: u32,
+    h: &Handoff,
+    base: &[(String, String)],
+    rand: u32,
 ) -> Result<Launch, FirefoxError> {
-    Err(FirefoxError::NoUnit)
+    let display = base
+        .iter()
+        .find(|(k, _)| k == "WAYLAND_DISPLAY")
+        .map(|(_, v)| v.clone());
+    let mut env = app_env(base, display.as_deref().unwrap_or(""), None);
+    if display.is_none() {
+        env.retain(|(k, _)| k != "WAYLAND_DISPLAY");
+    }
+    let program = app_unit::program_path(h.program, &env).ok_or(FirefoxError::Missing)?;
+    let mut argv = vec![h.program.to_owned()];
+    argv.extend(h.args.iter().cloned());
+    Ok(Launch {
+        unit: app_unit_name(FIREFOX_DESKTOP_ID, rand),
+        program,
+        argv,
+        env,
+    })
 }
 
-/// Starts the hand-off. `search_path` replaces `PATH` for finding the
-/// program and for Firefox itself (tests only; the browser passes `None`).
-/// Returns once Firefox has started; a thread reaps it when it exits.
-pub fn run(h: &Handoff, search_path: Option<&OsStr>) -> Result<(), FirefoxError> {
-    let mut cmd = Command::new(h.program);
-    cmd.args(&h.args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        // Its own process group: a signal meant for the browser's group
-        // (Ctrl+C in a terminal) never reaches Firefox.
-        .process_group(0);
-    if let Some(p) = search_path {
-        cmd.env("PATH", p);
+/// Four random bytes for the unit's name (a time-based value if the kernel
+/// can't give any).
+fn unit_rand() -> u32 {
+    use std::io::Read;
+    let mut b = [0u8; 4];
+    if std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut b))
+        .is_ok()
+    {
+        return u32::from_ne_bytes(b);
     }
-    match cmd.spawn() {
-        Ok(mut child) => {
-            // Firefox outlives this call (and may outlive the browser);
-            // only its exit status is collected, so no zombie is left.
-            let _ = std::thread::Builder::new()
-                .name("firefox-reaper".into())
-                .spawn(move || child.wait());
-            Ok(())
-        }
-        Err(e) if e.kind() == ErrorKind::NotFound => Err(FirefoxError::Missing),
-        Err(_) => Err(FirefoxError::Failed),
-    }
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    t ^ std::process::id()
+}
+
+/// Starts the hand-off as Firefox's own systemd unit, on the session bus's
+/// user manager. Returns once systemd has taken the unit; any error from it
+/// means nothing was started.
+pub fn run(h: &Handoff) -> Result<(), FirefoxError> {
+    let base: Vec<(String, String)> = std::env::vars().collect();
+    let l = launch_plan(h, &base, unit_rand())?;
+    zbus::block_on(app_unit::start_service(
+        &l.unit,
+        FIREFOX_DESKTOP_ID,
+        &l.program,
+        &l.argv,
+        &l.env,
+        None,
+    ))
+    .map_err(|_| FirefoxError::NoUnit)
 }
 
 /// The menu item and the known-sites bar: the front tab's address, to
@@ -107,7 +143,7 @@ pub fn run(h: &Handoff, search_path: Option<&OsStr>) -> Result<(), FirefoxError>
 /// falls back from a private window to a normal one.
 pub fn open_in_firefox(url: &str, private: bool) -> Result<(), FirefoxError> {
     let h = handoff::handoff(url, private).ok_or(FirefoxError::NotWeb)?;
-    run(&h, None)
+    run(&h)
 }
 
 /// What the refusal screen's button hands over: the address the person
@@ -120,7 +156,7 @@ pub fn refusal_handoff(url: Option<&str>, private: bool) -> Handoff {
 /// The refusal screen's "Open Firefox" ("This computer can't run web pages
 /// safely.").
 pub fn open_firefox(url: Option<&str>, private: bool) -> Result<(), FirefoxError> {
-    run(&refusal_handoff(url, private), None)
+    run(&refusal_handoff(url, private))
 }
 
 /// Test rig only: `pikko-browser --test-firefox menu|refusal [--private]
