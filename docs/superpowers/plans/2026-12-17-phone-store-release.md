@@ -50,7 +50,7 @@ Test tracks with invited people don't need the review, so they come first.
 | C4 | **Release workflow** on a `mobile-v*` tag: build, sign, upload to TestFlight and Play internal testing. It must stop with a clear message when a secret is missing | The design's section 8 | F2, F3, F4 |
 | C5 | **iPhone signing set-up**: team, distribution certificate, profile. The project has no team set | No upload without it | F2 |
 | C6 | **Real phones.** The fingerprint and Face ID prompts have never been tried on a real phone; emulators can't prove them | The approval is the heart of the app | A phone of each kind, and a Plutos PC |
-| C7 | **Check the final Android package** for permissions added by libraries and for [16 KB memory pages](https://developer.android.com/guide/practices/page-sizes), which Play requires of apps that target Android 15 or higher. The build tools in use do it by default, but ML Kit and other ready-made libraries need checking | Play blocks updates that fail it from 1 February 2027 | Nothing |
+| C7 | **Check the final Android package again before the first upload.** Checked on 17 December, for emulator phones (x86_64): every native library meets the [16 KB memory page rule](https://developer.android.com/guide/practices/page-sizes) that Play enforces from 1 February 2027. Permissions: internet, camera and fingerprint, plus network state from ML Kit. One more, about where an install came from, was brought by a library and is now removed. The same check is due on the real upload, which is built for real phones (arm64) | A library update can change both | Nothing |
 | C8 | **iPad.** The project says it supports iPad, so Apple asks for [13-inch iPad screenshots](https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications) and reviews it there | The app is only laid out for phones | Decision D4 |
 | C9 | **Push notifications** (the design's section 7) | See section 2 | The relay, F5 |
 | C10 | **A light look.** The app is dark always, by design (`src/ui/theme.ts`) | No store asks for it | Founder's wish only |
@@ -132,11 +132,11 @@ Each step waits only for what its last column names.
 
 | Step | What | Waits for |
 |---|---|---|
-| 1 | Merge this branch. Do C7 | Nothing |
+| 1 | Merge this branch | Nothing |
 | 2 | Decide D1 to D4. Start F1 (the reviewer may have a queue) and F3 (the identity check takes Google's time, not ours) | The founder |
 | 3 | C2, C8 | D3, D4 |
 | 4 | Relay server and domain; privacy and support pages. Then C1 | F5, F6 |
-| 5 | Signing and the release workflow: C4, C5 | F2, F3, F4 |
+| 5 | Signing and the release workflow, with C7 as one of its steps: C4, C5 | F2, F3, F4 |
 | 6 | **TestFlight, internal testers** (up to [100 people, no review by Apple](https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview)) and **Play internal testing** (up to [100 people, ready within minutes](https://support.google.com/googleplay/android-developer/answer/9845334?hl=en)). The demo works here even before the relay does | Step 5, F7 |
 | 7 | C6: the design's real-phone test, start to finish | Steps 4 and 6, a Plutos PC |
 | 8 | Push notifications (C9), then the test in step 7 again | Step 4, the push keys (F5) |

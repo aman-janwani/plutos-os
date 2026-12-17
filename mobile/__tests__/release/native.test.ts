@@ -70,5 +70,8 @@ describe("permissions", () => {
     expect(asked).toEqual(["INTERNET", "CAMERA"]);
   });
 
+  it("drops the install-referrer permission a library brings", () =>
+    expect(manifest).toMatch(/BIND_GET_INSTALL_REFERRER_SERVICE" tools:node="remove"/));
+
   it("keeps the pairing out of Android backups", () => expect(manifest).toContain('android:allowBackup="false"'));
 });

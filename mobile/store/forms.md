@@ -60,8 +60,8 @@ Say that parts of the app are restricted, because the real use needs a paired co
 | Question | Answer | Evidence |
 |---|---|---|
 | Ads | No | `mobile/package.json` |
-| Advertising ID | No. OPEN: confirm in the final package (plan, C7) | as above |
-| Sensitive permissions | None. The app's own list is internet and camera; the key storage library adds fingerprint | `mobile/android/app/src/main/AndroidManifest.xml:3` |
+| Advertising ID | No. The built package doesn't ask for it | as above |
+| Sensitive permissions | None. The app's own list is internet and camera; the key storage library adds fingerprint, and ML Kit adds network state. Checked in a built package | `mobile/android/app/src/main/AndroidManifest.xml:3` |
 | Account creation and deletion | No accounts | there is no sign-in screen: `mobile/src/ui/Root.tsx` |
 | Target audience | OPEN. Suggested: 18 and over, which avoids the children's rules. The app suits younger people too, so this is the founder's choice | |
 | News, health, finance, government | None | |
