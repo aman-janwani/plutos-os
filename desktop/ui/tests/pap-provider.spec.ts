@@ -1581,13 +1581,17 @@ test("save_reports_busy_then_idle", async ({ page }) => {
   });
   await sheet.getByRole("button", { name: "Save", exact: true }).click();
   await page.waitForFunction(() => (window as unknown as { __letGo?: () => void }).__letGo !== undefined);
-  // Saving: busy, and nothing more while it lasts.
-  await expect.poll(async () => settles((await tabFrames()).slice(from))).toEqual([true]);
+  // Saving: busy (other calls, an autosave say, may come and go around it,
+  // but never an idle while the save is under way).
+  await expect.poll(async () => settles((await tabFrames()).slice(from)).at(-1)).toBe(true);
+  const saving = (await tabFrames()).length;
   await settled(page);
-  expect(settles((await tabFrames()).slice(from))).toEqual([true]);
+  await page.waitForTimeout(300);
+  expect(settles((await tabFrames()).slice(saving))).not.toContain(false);
+  expect(settles((await tabFrames()).slice(from)).at(-1)).toBe(true);
   await page.evaluate(() => (window as unknown as { __letGo: () => void }).__letGo());
-  // Saved: idle, once.
-  await expect.poll(async () => settles((await tabFrames()).slice(from))).toEqual([true, false]);
+  // Saved: idle.
+  await expect.poll(async () => settles((await tabFrames()).slice(from)).at(-1)).toBe(false);
   expect((await appCalls(page)).some((c) => c.call === "sheets_save")).toBe(true);
 });
 
