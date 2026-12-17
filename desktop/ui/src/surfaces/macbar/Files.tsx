@@ -5,7 +5,7 @@
 // stays text and a right-to-left mark in a name can't turn the row around.
 import type { ComponentChildren } from "preact";
 import type { Where } from "../../gen/mac/Where";
-import { PLACE_WORDS, tileLetter, type Row } from "./state";
+import { PLACE_WORDS, tileLetter, visible, type Row } from "./state";
 
 export const rowId = (i: number) => `row-${i}`;
 
@@ -41,8 +41,8 @@ function RowBody({ row }: { row: Row }) {
       return (
         <>
           <Tile letter={tileLetter(row.file.name)} tone="plain" />
-          <bdi class="name">{row.file.name}</bdi>
-          <bdi class="folder">{row.file.folder}</bdi>
+          <bdi class="name">{visible(row.file.name)}</bdi>
+          <bdi class="folder">{visible(row.file.folder)}</bdi>
           <span class="hint" data-hint="↩ Open" aria-hidden="true" />
         </>
       );

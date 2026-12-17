@@ -51,10 +51,18 @@ function lookedIn(state: PageState | null, refused: Folder[]): Folder[] {
 
 /** What is said when an answer arrives. */
 function foundWords(state: PageState | null, f: Found): string {
-  if (f.files.length > 0) return fileCount(f.files.length);
+  const refused = f.refused.map(refusedWords).join(" ");
+  if (f.files.length > 0) return refused === "" ? fileCount(f.files.length) : `${fileCount(f.files.length)}. ${refused}`;
+  return foundMessage(state, f) ?? refused;
+}
+
+/** What the body shows when nothing was found: still looking, or nothing in
+ * the folders looked in. When every allowed folder was refused, the refused
+ * rows say it instead (null). */
+function foundMessage(state: PageState | null, f: Found): string | null {
   if (!f.ready) return LOOKING;
   const looked = lookedIn(state, f.refused);
-  if (looked.length === 0 && f.refused.length > 0) return f.refused.map(refusedWords).join(" ");
+  if (looked.length === 0 && f.refused.length > 0) return null;
   return nothingFound(looked);
 }
 
@@ -213,8 +221,7 @@ export function Bar() {
 
   let message = "";
   if (!showingJobs && trouble === null && mode !== "write" && found && found.files.length === 0) {
-    const looked = lookedIn(state, found.refused);
-    message = !found.ready ? LOOKING : looked.length > 0 ? nothingFound(looked) : "";
+    message = foundMessage(state, found) ?? "";
   }
 
   // ------------------------------------------------------------- doing
@@ -243,6 +250,8 @@ export function Bar() {
     letter.current = null;
     setText(value);
     setSel(0);
+    // Back to the jobs: their question comes back too.
+    if (value.trim() === "") setMode("any");
     if (mode === "write" || value.trim() === "") {
       wanted.current = null;
       setFound(null);
@@ -276,9 +285,16 @@ export function Bar() {
         e.preventDefault();
         act(current, e.metaKey);
         return;
+      case "Backspace":
+      case "Delete":
+        // The letter is taken back: it won't return with the next key.
+        letter.current = null;
+        return;
     }
     if (!plain || e.key.length !== 1) return;
-    if (showingJobs && input?.value === "") {
+    // A second job letter right after one is a word ("two", "twitter"):
+    // only the first letter of an empty field chooses.
+    if (showingJobs && letter.current === null && input?.value === "") {
       const at = jobs.findIndex((j) => j.letter === e.key.toUpperCase());
       if (at >= 0) {
         e.preventDefault();

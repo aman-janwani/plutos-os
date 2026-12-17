@@ -96,6 +96,16 @@ export const PLACE_WORDS: Record<Where, string> = {
   cloud: "cloud",
 };
 
+/** Marks that turn text around (U+202A–202E, U+2066–2069). In a file name
+ * they are shown, not obeyed: "invoice<RLO>fdp.exe" must not pass for a PDF. */
+const TURNING = /[\u202A-\u202E\u2066-\u2069]/g;
+
+/** `text` with each turning mark shown as U+FFFD. Joiners (U+200C, U+200D)
+ * and plain direction marks stay. */
+export function visible(text: string): string {
+  return text.replace(TURNING, "\uFFFD");
+}
+
 /** The tile's letter: the first letter or digit of the extension, else of
  * the name ("D" for a .docx, "P" for a .pdf). */
 export function tileLetter(name: string): string {
