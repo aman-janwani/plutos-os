@@ -57,7 +57,10 @@ fn firefox_gets_a_unit_of_its_own_with_only_the_address() {
     // inside the one address word).
     assert_eq!(
         l.argv,
-        ["firefox", "https://example.com/a%20b?x=1;rm%20-rf%20~#$(id)"]
+        [
+            "firefox",
+            "https://example.com/a%20b?x=1;rm%20-rf%20~#$(id)"
+        ]
     );
 }
 
@@ -70,7 +73,11 @@ fn firefox_gets_an_apps_environment_not_the_browsers_own() {
     assert_eq!(get("WAYLAND_DISPLAY"), Some("wayland-apps"));
     assert_eq!(get("HOME"), Some("/home/me"));
     assert_eq!(get("LANG"), Some("ta_IN.UTF-8"));
-    for gone in ["PIKKO_BROWSER_TEST_SANDBOX", "INVOCATION_ID", "XDG_ACTIVATION_TOKEN"] {
+    for gone in [
+        "PIKKO_BROWSER_TEST_SANDBOX",
+        "INVOCATION_ID",
+        "XDG_ACTIVATION_TOKEN",
+    ] {
         assert_eq!(get(gone), None, "{gone} reached Firefox");
     }
 }
@@ -80,7 +87,10 @@ fn private_runs_a_private_window() {
     let dir = tempfile::tempdir().unwrap();
     let bin = fake_firefox(dir.path());
     let l = plan("https://example.com/", true, &env_with(&bin)).unwrap();
-    assert_eq!(l.argv, ["firefox", "--private-window", "https://example.com/"]);
+    assert_eq!(
+        l.argv,
+        ["firefox", "--private-window", "https://example.com/"]
+    );
 }
 
 #[test]
