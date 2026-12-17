@@ -1,0 +1,31 @@
+[package]
+name = "pikko-browser"
+description = "Plutos Browser: Plutos's own web browser on Ubuntu's WebKitGTK (never patched), with WebKit's sandbox always on. Linux only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+# Task 45j stub: Task 45a owns this crate (its build.rs, GTK and WebKit
+# dependencies, env.rs and doctor.rs). 45j adds only the pikko-browser-core
+# dependency, src/compat.rs, the `pub mod compat` line in lib.rs and one hook
+# line in main.rs.
+
+[features]
+default = []
+# Test rig only, never packaged.
+test-hooks = []
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "pikko-browser"
+path = "src/main.rs"
+
+[dependencies]
+pikko-browser-core = { path = "../browser-core" }
+
+[dev-dependencies]
+tempfile = "3"

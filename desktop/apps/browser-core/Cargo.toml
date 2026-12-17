@@ -1,0 +1,14 @@
+[package]
+name = "pikko-browser-core"
+description = "Plutos Browser's pure parts (origins, the Firefox hand-off and the known-sites list): no GTK, builds on every platform."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+# The known-sites list (data/known-sites.toml), compiled in.
+toml = "~1.2"
+url = "~2.5"
