@@ -143,6 +143,12 @@ impl SceneStream {
         self.committed = self.committed.max(seq);
     }
 
+    /// Whether `s` has the tree of the newest picture, or no tree that will
+    /// become it.
+    pub fn caught_up(&self, s: &NativeSource) -> bool {
+        self.skipping || s.mirror.seq() >= self.committed
+    }
+
     /// Applies the oldest waiting frame if its picture is on screen; false
     /// when there is none. One at a time, so the caller can stop between.
     pub fn apply_next(&mut self, s: &mut NativeSource, now: Instant) -> bool {

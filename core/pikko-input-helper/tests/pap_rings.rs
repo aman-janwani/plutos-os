@@ -21,10 +21,10 @@ use pap::interim::{
     InvokeError, MAX_RING_INVOKE, NativeSource, RING_PID, Refusal, SharedSources, Sources,
     SurfaceName, window_sources,
 };
-use pap::pace::{Ask, Feed, Share, Turns, Worked};
+use pap::pace::{Ask, Feed, Share, Shown, Turns, Worked};
 use pap::scene::{SceneStream, Unanswered};
 use pap_schema::{Body, StringTable, encode_frame, encode_parts, pb};
-use pap_tree::{Mirror, Node, NodeValue, Role, diff};
+use pap_tree::{Mirror, Node, NodeValue, RectI, Role, diff};
 use pikko::config::RingLimits;
 use pikko::windows::CompWindow;
 use pikko_agent::computer::Rect;
@@ -594,6 +594,11 @@ impl Big {
     }
 }
 
+/// The picture of `seq` is on screen.
+fn seen(seq: u64) -> Shown {
+    Shown { seq, place: None }
+}
+
 fn shared() -> SharedSources {
     SharedSources::default()
 }
@@ -605,12 +610,12 @@ fn ring_feed(
     app: &str,
     turns: &Arc<Turns>,
     l: &RingLimits,
-) -> (Feed, watch::Sender<u64>, mpsc::UnboundedReceiver<Ask>) {
+) -> (Feed, watch::Sender<Shown>, mpsc::UnboundedReceiver<Ask>) {
     let (tx, rx) = mpsc::channel(8);
     std::mem::forget(rx);
     let s = NativeSource::from_ring(u64::from(tag), app.into(), 3, tx);
     all.lock().unwrap().add_ring(tag, s, l).unwrap();
-    let (committed, commits) = watch::channel(0);
+    let (committed, commits) = watch::channel(Shown::default());
     let (asks, asked) = mpsc::unbounded_channel();
     let f = Feed::new(
         tag,
@@ -656,7 +661,7 @@ async fn a_flood_of_small_diffs_on_a_big_tree_lets_other_work_through() {
         let (mut big, committed, _asked) = ring_feed(&all, 1, NOTES, &turns, &l);
         let mut app = Big::new(7000);
         let start = app.seq;
-        committed.send_replace(start);
+        committed.send_replace(seen(start));
         let first = std::mem::take(&mut app.first);
         assert!(matches!(big.work(|| (first, false)).await, Worked::Done));
         assert_eq!(seq_of(&all, 1), start);
@@ -667,7 +672,7 @@ async fn a_flood_of_small_diffs_on_a_big_tree_lets_other_work_through() {
             assert!(matches!(big.work(|| (held, false)).await, Worked::Done));
             assert_eq!(seq_of(&all, 1), start, "none is on screen yet");
         }
-        committed.send_replace(start + N);
+        committed.send_replace(seen(start + N));
         let flood = tokio::spawn(async move { big.work(|| (swaps, false)).await });
 
         // It is under way before anybody else comes.
@@ -678,7 +683,7 @@ async fn a_flood_of_small_diffs_on_a_big_tree_lets_other_work_through() {
         // Another app's change, and a read.
         let (mut small, shown, _asked) = ring_feed(&all, 2, "org.example.Other", &turns, &l);
         let mut p = Provider::new(&["Save"]);
-        shown.send_replace(1);
+        shown.send_replace(seen(1));
         let f = p.snapshot();
         assert!(matches!(small.work(|| (f, false)).await, Worked::Done));
         assert_eq!(seq_of(&all, 2), 1);
@@ -708,7 +713,7 @@ async fn an_app_over_its_share_of_time_is_dropped_and_rests() {
     let (mut f, committed, _asked) = ring_feed(&all, 1, NOTES, &turns, &l);
     let mut app = Big::new(2000);
     let start = app.seq;
-    committed.send_replace(u64::MAX);
+    committed.send_replace(seen(u64::MAX));
     let first = std::mem::take(&mut app.first);
     assert!(matches!(f.work(|| (first, false)).await, Worked::Done));
     let swaps = app.swaps(20_000);
@@ -873,7 +878,7 @@ async fn a_ring_over_its_budget_is_stopped() {
     let all = shared();
     let turns = Arc::new(Turns::new(l.clone()));
     let (mut f, committed, mut asked) = ring_feed(&all, 9, NOTES, &turns, &l);
-    committed.send_replace(u64::MAX);
+    committed.send_replace(seen(u64::MAX));
     let first = Big::new(2000).first;
     assert!(matches!(f.work(|| (first, false)).await, Worked::Gone));
     assert!(all.lock().unwrap().get(RING_PID, 9).unwrap().unread);
@@ -901,4 +906,68 @@ fn a_ring_that_isnt_read_any_more_answers_and_takes_no_invoke() {
     assert!(matches!(s.send_invoke(inv(2)), Err(InvokeError::Gone)));
     assert!(!s.awaits(1) && !s.awaits(2));
     drop(rx);
+}
+
+/// Where one of the shell's surfaces is changes with the tree of the same
+/// picture: never before it, and never after.
+#[tokio::test]
+async fn a_shell_surfaces_place_goes_with_its_picture() {
+    let l = limits();
+    let all = shared();
+    let turns = Arc::new(Turns::new(l.clone()));
+    let at = |y| {
+        Some(RectI {
+            x: 0,
+            y,
+            w: 800,
+            h: 60,
+        })
+    };
+    let (tx, _invokes) = mpsc::channel(8);
+    let s = NativeSource::from_shell_ring("dock".into(), at(0).unwrap(), 3, tx);
+    assert!(s.is_ring() && s.window_id.is_none());
+    all.lock().unwrap().add_ring(1, s, &l).unwrap();
+    let (shown, now) = watch::channel(Shown {
+        seq: 0,
+        place: at(0),
+    });
+    let (asks, _asked) = mpsc::unbounded_channel();
+    let mut f = Feed::new(1, "shell.dock".into(), all.clone(), turns, now, asks, l);
+    let place = || all.lock().unwrap().get(RING_PID, 1).unwrap().place;
+    let mut p = Provider::new(&["Files"]);
+    let first = p.snapshot();
+    shown.send_replace(Shown {
+        seq: p.seq,
+        place: at(0),
+    });
+    f.work(|| (first, false)).await;
+    assert_eq!(place(), at(0));
+
+    // The dock moves, and its next frame's tree is still in the ring.
+    let next = p.change(&["Files", "Notes"]);
+    shown.send_replace(Shown {
+        seq: p.seq,
+        place: at(700),
+    });
+    f.work(|| (Vec::new(), false)).await;
+    assert_eq!(place(), at(0), "the old tree is at the old place");
+    f.work(|| (vec![next], false)).await;
+    assert_eq!(seq_of(&all, 1), p.seq);
+    assert_eq!(place(), at(700), "the new one at the new place");
+
+    // A move with no change in the tree counts at once, and one for a
+    // stream that has no tree to go with it too.
+    shown.send_replace(Shown {
+        seq: p.seq,
+        place: at(720),
+    });
+    f.work(|| (Vec::new(), false)).await;
+    assert_eq!(place(), at(720));
+    f.work(|| (Vec::new(), true)).await;
+    shown.send_replace(Shown {
+        seq: p.seq + 5,
+        place: at(740),
+    });
+    f.work(|| (Vec::new(), false)).await;
+    assert_eq!(place(), at(740));
 }

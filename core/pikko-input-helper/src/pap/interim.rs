@@ -46,7 +46,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pap_schema::{Body, Frame, HEADER_LEN, MAX_PART_BYTES, decode_frame, encode_frame, pb};
-use pap_tree::{Applied, Mirror, MirrorError};
+use pap_tree::{Applied, Mirror, MirrorError, RectI};
 use prost::Message;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -488,7 +488,7 @@ fn valid_app_id(s: &str) -> bool {
 /// `pikko_bridge::pap_surface_name` gives them (desktop/bridge).
 pub const SHELL_SURFACES: [&str; 4] = ["dock", "menubar", "appgrid", "home"];
 
-fn valid_shell(s: &str) -> bool {
+pub fn valid_shell(s: &str) -> bool {
     SHELL_SURFACES.contains(&s)
 }
 
@@ -518,6 +518,10 @@ pub struct NativeSource {
     pub rights: Option<u32>,
     /// The shell surface's name (`dock`, …); None for an app window.
     pub shell_surface: Option<String>,
+    /// Where a shell surface is on the screen, from the compositor, as of
+    /// the picture the tree belongs to; None for a window (the window list
+    /// has it) and on the interim carrier.
+    pub place: Option<RectI>,
     pub mirror: Mirror,
     /// Where invokes for the surface go.
     pub invoke: mpsc::Sender<pb::Invoke>,
@@ -593,6 +597,7 @@ impl NativeSource {
             window_id: None,
             rights: None,
             shell_surface,
+            place: None,
             mirror: Mirror::new(),
             invoke,
             pending: HashMap::new(),
@@ -614,6 +619,25 @@ impl NativeSource {
             rights: Some(rights),
             ..NativeSource::new(RING_PID, SurfaceName::App(app_id), invoke)
         }
+    }
+
+    /// The source of one of the shell's surfaces (`shell_scene_added`).
+    pub fn from_shell_ring(
+        surface: String,
+        place: RectI,
+        rights: u32,
+        invoke: mpsc::Sender<pb::Invoke>,
+    ) -> NativeSource {
+        NativeSource {
+            place: Some(place),
+            rights: Some(rights),
+            ..NativeSource::new(RING_PID, SurfaceName::Shell(surface), invoke)
+        }
+    }
+
+    /// Whether it comes from a ring.
+    pub fn is_ring(&self) -> bool {
+        self.pid == RING_PID
     }
 
     /// The name of the surface's root node, once it has a tree.
@@ -701,7 +725,7 @@ impl NativeSource {
         if self.pending.len() >= MAX_PENDING {
             return Err(InvokeError::Busy);
         }
-        if self.window_id.is_some() && inv.encoded_len() > MAX_RING_INVOKE {
+        if self.is_ring() && inv.encoded_len() > MAX_RING_INVOKE {
             return Err(InvokeError::TooLong);
         }
         let id = inv.request_id;
@@ -795,7 +819,7 @@ impl Sources {
             let mut total = 0;
             let mut apps: HashMap<&str, (usize, usize, u32)> = HashMap::new();
             for (&(_, tag), s) in &self.map {
-                if s.window_id.is_none() || s.unread {
+                if !s.is_ring() || s.unread {
                     continue;
                 }
                 let bytes = s.memory();
@@ -821,7 +845,7 @@ impl Sources {
 
     /// The sources that come from rings, read or not.
     pub fn rings(&self) -> impl Iterator<Item = &NativeSource> {
-        self.map.values().filter(|s| s.window_id.is_some())
+        self.map.values().filter(|s| s.is_ring())
     }
 
     pub fn remove(&mut self, pid: i32, tag: u32) -> Option<NativeSource> {
@@ -881,7 +905,7 @@ pub fn window_sources(sources: &Sources, windows: &[CompWindow]) -> HashMap<u32,
     }
     let by_ring: HashSet<u32> = claims.keys().copied().collect();
     for (&key, s) in with_tree() {
-        if s.shell_surface.is_some() || s.window_id.is_some() {
+        if s.shell_surface.is_some() || s.is_ring() {
             continue;
         }
         let mine: Vec<&CompWindow> = windows

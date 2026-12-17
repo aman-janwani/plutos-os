@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pap_schema::pb;
+use pap_tree::RectI;
 use tokio::sync::{Mutex, MutexGuard, mpsc, watch};
 
 use super::interim::SharedSources;
@@ -33,6 +34,15 @@ pub enum Ask {
     Snapshot(u32),
     /// This ring isn't read any more.
     Stop(u32),
+}
+
+/// What the compositor shows of a scene now.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Shown {
+    /// The newest seq that is on screen.
+    pub seq: u64,
+    /// Where one of the shell's surfaces is with that picture.
+    pub place: Option<RectI>,
 }
 
 /// The time one app has for its rings' frames.
@@ -164,8 +174,7 @@ pub struct Feed {
     app: String,
     sources: SharedSources,
     turns: Arc<Turns>,
-    /// The newest seq that is on screen.
-    commits: watch::Receiver<u64>,
+    shown: watch::Receiver<Shown>,
     asks: mpsc::UnboundedSender<Ask>,
     limits: RingLimits,
     stream: SceneStream,
@@ -183,7 +192,7 @@ impl Feed {
         app: String,
         sources: SharedSources,
         turns: Arc<Turns>,
-        commits: watch::Receiver<u64>,
+        shown: watch::Receiver<Shown>,
         asks: mpsc::UnboundedSender<Ask>,
         limits: RingLimits,
     ) -> Feed {
@@ -192,7 +201,7 @@ impl Feed {
             app,
             sources,
             turns,
-            commits,
+            shown,
             asks,
             stream: SceneStream::new(limits.clone(), Instant::now()),
             limits,
@@ -254,7 +263,8 @@ impl Feed {
         let mut all = self.sources.lock().unwrap_or_else(|e| e.into_inner());
         let s = all.read_ring(self.tag)?;
         let began = Instant::now();
-        self.stream.committed(*self.commits.borrow());
+        let shown = *self.shown.borrow();
+        self.stream.committed(shown.seq);
         let more = self.stream.apply_next(s, began)
             || match self.in_hand.pop_front() {
                 Some(f) => {
@@ -264,6 +274,10 @@ impl Feed {
                 }
                 None => false,
             };
+        if self.stream.caught_up(s) {
+            // Not before: the old tree goes with the old place.
+            s.place = shown.place;
+        }
         s.queued = self.in_hand_bytes
             + self.stream.waiting_bytes()
             + self.stream.waiting() * FRAME_OVERHEAD;

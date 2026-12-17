@@ -798,9 +798,10 @@ impl Native<'_, '_> {
                 title = Some(label(&w.title));
                 (r, (r.x, r.y), key)
             }
-            // A shell surface's root carries its screen bounds (F15).
+            // The compositor says where a shell surface is (F15); on the
+            // interim carrier its root does.
             Place::Shell { key, screen } => {
-                let b = root.bounds.or(screen)?;
+                let b = s.place.or(root.bounds).or(screen)?;
                 let clip = match screen {
                     Some(sc) => place_rect(b, (0, 0), sc)?,
                     None => b,

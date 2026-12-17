@@ -2295,3 +2295,36 @@ fn see_text_taken_away_during_a_read_counts() {
         all_frames_lack(&u, &["my diary"]);
     }
 }
+
+/// The compositor says where a shell surface is, not its tree: its root is
+/// at (0, 0) like any surface's.
+#[test]
+fn a_shell_ring_is_where_the_compositor_says() {
+    let mut d = Desktop::new();
+    let (tx, _rx) = tokio::sync::mpsc::channel(4);
+    let at = rect(0, 850, 1440, 50).unwrap();
+    let mut dock = NativeSource::from_shell_ring("dock".into(), at, SEE | 2, tx);
+    let nodes = vec![
+        Node {
+            name: "Dock".into(),
+            bounds: rect(0, 0, 1440, 50),
+            children: vec![2],
+            ..Node::new(1, Role::Toolbar)
+        },
+        Node {
+            name: "Files".into(),
+            bounds: rect(10, 5, 40, 40),
+            actions: vec![1],
+            ..Node::new(2, Role::Button)
+        },
+    ];
+    feed(&mut dock, &Provider::new().snapshot(nodes, vec![]));
+    let native = ring(dock);
+    let (u, _) = read_native(&mut d, &[mail_window()], &native, &req(None, PapScope::All));
+    let m = mirror_of(&u);
+    let shell = keyed(&m, "shell.dock");
+    assert_eq!(shell.bounds, rect(0, 850, 1440, 50));
+    let files = m.node(shell.children[0]).unwrap();
+    assert_eq!(files.bounds, rect(10, 855, 40, 40));
+    assert!(files.actions.is_empty(), "see only");
+}

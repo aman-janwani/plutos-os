@@ -13,6 +13,9 @@
 //!   most every `drain_gap`. How much time and memory it may take is
 //!   `pace`'s, what the frames mean [`SceneStream`](super::scene)'s.
 //! - The ring of a never-show app isn't even subscribed to.
+//! - The shell's dock, menu bar, app grid and home come by name with their
+//!   place on the screen, which changes together with the tree of the same
+//!   picture.
 //! - Whose window a ring is (`window_id`), which app's (`app_id`, its
 //!   cgroup's) and what it allows (`rights`) is the compositor's word.
 //! - A fresh snapshot is asked for by unsubscribing and subscribing again:
@@ -30,6 +33,7 @@ use std::time::{Duration, Instant};
 
 use pap_schema::pb;
 use pap_schema::ring::RingConsumer;
+use pap_tree::RectI;
 use pikko_agent::computer::NeverShow;
 use pikko_wl_protocols::plutos_agent::client::plutos_agent_consumer_v1::{
     self, InvokeRefusal, PlutosAgentConsumerV1,
@@ -49,9 +53,10 @@ use wayland_client::{
 };
 
 use super::interim::{
-    INVOKE_QUEUE, LogGate, NativeSource, RING_PID, Refusal, SEE, SharedSources, Sources,
+    INVOKE_QUEUE, LogGate, NativeSource, RING_PID, Refusal, SEE, SHELL_KEY, SharedSources, Sources,
+    valid_shell,
 };
-use super::pace::{Ask, Feed, Turns, Worked};
+use super::pace::{Ask, Feed, Shown, Turns, Worked};
 use super::scene::Unanswered;
 use crate::pikko::config::RingLimits;
 use crate::walk::hidden_whole_app;
@@ -70,6 +75,17 @@ enum Event {
         wake: OwnedFd,
         size: u32,
     },
+    /// One of the shell's own surfaces, by name, and where it is.
+    ShellAdded {
+        handle: PlutosAgentSceneHandleV1,
+        surface: String,
+        place: Option<RectI>,
+        rights: u32,
+        ring: OwnedFd,
+        wake: OwnedFd,
+        size: u32,
+    },
+    Place(ObjectId, Option<RectI>),
     Committed(ObjectId, u64),
     Removed(PlutosAgentSceneHandleV1),
     Rights(ObjectId, u32),
@@ -138,6 +154,33 @@ impl Dispatch<PlutosAgentConsumerV1, ()> for State {
                 wake,
                 size,
             },
+            E::ShellSceneAdded {
+                scene_handle,
+                surface,
+                x,
+                y,
+                width,
+                height,
+                rights,
+                ring,
+                wake,
+                size,
+            } => Event::ShellAdded {
+                handle: scene_handle,
+                surface,
+                place: place(x, y, width, height),
+                rights,
+                ring,
+                wake,
+                size,
+            },
+            E::ShellSceneGeometry {
+                scene_handle,
+                x,
+                y,
+                width,
+                height,
+            } => Event::Place(scene_handle.id(), place(x, y, width, height)),
             E::SceneCommitted {
                 scene_handle,
                 seq_hi,
@@ -170,13 +213,28 @@ impl Dispatch<PlutosAgentConsumerV1, ()> for State {
 
     event_created_child!(State, PlutosAgentConsumerV1, [
         plutos_agent_consumer_v1::EVT_SCENE_ADDED_OPCODE => (PlutosAgentSceneHandleV1, ()),
+        plutos_agent_consumer_v1::EVT_SHELL_SCENE_ADDED_OPCODE => (PlutosAgentSceneHandleV1, ()),
     ]);
+}
+
+/// A place the compositor gave, None for one no screen has.
+fn place(x: i32, y: i32, width: u32, height: u32) -> Option<RectI> {
+    Some(RectI {
+        x,
+        y,
+        w: i32::try_from(width).ok()?,
+        h: i32::try_from(height).ok()?,
+    })
 }
 
 /// A scene the helper follows, as the connection's task holds it.
 struct Scene {
     handle: PlutosAgentSceneHandleV1,
-    committed: watch::Sender<u64>,
+    /// What is on screen, as the compositor said it last, and as the ring's
+    /// task has it: a place and the seq of the same picture go there
+    /// together ([`Link::publish`]).
+    latest: Shown,
+    shown: watch::Sender<Shown>,
     unanswered: Unanswered,
     /// Its ring's task, while the ring is read.
     ring: Option<AbortHandle>,
@@ -276,6 +334,7 @@ impl Consumer {
         for e in state.events.drain(..) {
             link.on(e);
         }
+        link.publish();
         let task = tokio::spawn(async move {
             let why = run(&mut link, queue, state, socket, asked).await;
             eprintln!("pap rings: the compositor's connection ended: {why}");
@@ -349,6 +408,7 @@ async fn run(
         for e in state.events.drain(..) {
             link.on(e);
         }
+        link.publish();
         let unsent = match link.conn.flush() {
             Ok(()) => false,
             Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => true,
@@ -423,33 +483,37 @@ impl Link {
                 wake,
                 size,
             } => {
-                let tag = next_tag();
                 let (tx, invokes) = mpsc::channel(INVOKE_QUEUE);
                 let source = NativeSource::from_ring(window_id, app_id.clone(), rights, tx);
-                let committed = watch::Sender::new(0);
-                self.tags.insert(handle.id(), tag);
-                let ring = self.ring(tag, source, &app_id, &committed, invokes, || {
-                    let r = RingConsumer::open_sized(ring, wake, size as usize)
-                        .map_err(|e| e.to_string())?;
-                    let wake = r.wake_fd().try_clone_to_owned();
-                    wake.and_then(|fd| watched(fd, Interest::READABLE))
-                        .map(|w| (r, w))
-                        .map_err(|e| e.to_string())
-                });
-                if ring.is_some() {
-                    self.consumer.subscribe(&handle);
-                }
-                let scene = Scene {
-                    handle,
-                    committed,
-                    unanswered: Unanswered::default(),
-                    ring,
+                self.add(handle, source, &app_id, invokes, (ring, wake, size));
+            }
+            Event::ShellAdded {
+                handle,
+                surface,
+                place,
+                rights,
+                ring,
+                wake,
+                size,
+            } => {
+                // One without a place on the screen can't be used.
+                let Some(place) = place.filter(|_| valid_shell(&surface)) else {
+                    handle.destroy();
+                    return;
                 };
-                self.scenes.insert(tag, scene);
+                let name = format!("{SHELL_KEY}{surface}");
+                let (tx, invokes) = mpsc::channel(INVOKE_QUEUE);
+                let source = NativeSource::from_shell_ring(surface, place, rights, tx);
+                self.add(handle, source, &name, invokes, (ring, wake, size));
+            }
+            Event::Place(id, place) => {
+                if let Some(s) = self.scene(&id) {
+                    s.latest.place = place;
+                }
             }
             Event::Committed(id, seq) => {
                 if let Some(s) = self.scene(&id) {
-                    s.committed.send_replace(seq);
+                    s.latest.seq = seq;
                 }
             }
             Event::Removed(handle) => {
@@ -496,6 +560,53 @@ impl Link {
         }
     }
 
+    /// A new scene, of `app` (for the log): its ring is followed and
+    /// subscribed to, unless it isn't to be read.
+    fn add(
+        &mut self,
+        handle: PlutosAgentSceneHandleV1,
+        source: NativeSource,
+        app: &str,
+        invokes: mpsc::Receiver<pb::Invoke>,
+        (ring, wake, size): (OwnedFd, OwnedFd, u32),
+    ) {
+        let tag = next_tag();
+        let latest = Shown {
+            seq: 0,
+            place: source.place,
+        };
+        let shown = watch::Sender::new(latest);
+        self.tags.insert(handle.id(), tag);
+        let ring = self.ring(tag, source, app, &shown, invokes, || {
+            let r =
+                RingConsumer::open_sized(ring, wake, size as usize).map_err(|e| e.to_string())?;
+            let wake = r.wake_fd().try_clone_to_owned();
+            wake.and_then(|fd| watched(fd, Interest::READABLE))
+                .map(|w| (r, w))
+                .map_err(|e| e.to_string())
+        });
+        if ring.is_some() {
+            self.consumer.subscribe(&handle);
+        }
+        let scene = Scene {
+            handle,
+            latest,
+            shown,
+            unanswered: Unanswered::default(),
+            ring,
+        };
+        self.scenes.insert(tag, scene);
+    }
+
+    /// Gives the rings' tasks what the events just handled said is on screen
+    /// now. The compositor sends a place and then the seq it belongs to.
+    fn publish(&mut self) {
+        for s in self.scenes.values() {
+            s.shown
+                .send_if_modified(|now| std::mem::replace(now, s.latest) != s.latest);
+        }
+    }
+
     fn scene(&mut self, id: &ObjectId) -> Option<&mut Scene> {
         self.scenes.get_mut(self.tags.get(id)?)
     }
@@ -507,7 +618,7 @@ impl Link {
         tag: u32,
         source: NativeSource,
         app: &str,
-        committed: &watch::Sender<u64>,
+        shown: &watch::Sender<Shown>,
         mut invokes: mpsc::Receiver<pb::Invoke>,
         open: impl FnOnce() -> Result<(RingConsumer, AsyncFd<OwnedFd>), String>,
     ) -> Option<AbortHandle> {
@@ -547,13 +658,13 @@ impl Link {
         let ring = Ring {
             ring,
             wake,
-            commits: committed.subscribe(),
+            shown: shown.subscribe(),
             feed: Feed::new(
                 tag,
                 app.to_owned(),
                 self.sources.clone(),
                 self.turns.clone(),
-                committed.subscribe(),
+                shown.subscribe(),
                 self.asks.clone(),
                 self.limits.clone(),
             ),
@@ -620,7 +731,7 @@ impl Link {
 struct Ring {
     ring: RingConsumer,
     wake: AsyncFd<OwnedFd>,
-    commits: watch::Receiver<u64>,
+    shown: watch::Receiver<Shown>,
     feed: Feed,
     drain_gap: Duration,
 }
@@ -655,8 +766,8 @@ impl Ring {
                     due = true;
                 }
                 () = tokio::time::sleep_until(next_drain), if due => {}
-                commit = self.commits.changed() => {
-                    if commit.is_err() {
+                changed = self.shown.changed() => {
+                    if changed.is_err() {
                         return;
                     }
                     match self.feed.work(|| (Vec::new(), false)).await {
