@@ -600,3 +600,107 @@ fn a_long_list_is_read_in_batches_not_one_object_at_a_time() {
         reader.raw_calls.len()
     );
 }
+
+/// One read as the helper makes it: begin, the apps (where what is still
+/// true is kept), then the window.
+fn read_list_again(tree: &mut AtspiTree<FixtureAtspi>, windows: &[NodeRef]) -> walk::AppRead {
+    let ns = NeverShow::default();
+    tree.reader_mut().raw_calls.clear();
+    tree.begin_read(FixtureWindows::one(PID, "Practice List", 480.0, 360.0));
+    tree.apps().expect("apps");
+    read_app(tree, windows, &ctx(&ns), &mut plenty())
+}
+
+fn names(read: &walk::AppRead) -> Vec<String> {
+    read.elements.iter().map(|e| e.name.clone()).collect()
+}
+
+#[test]
+fn a_second_read_asks_only_for_what_the_apps_said_changed() {
+    // Task 8's working cost: each settle and step read the 200-row list
+    // again in full.
+    let (mut tree, windows) = open(
+        &list_fixture(200),
+        FixtureWindows::one(PID, "Practice List", 480.0, 360.0),
+    );
+    tree.reader_mut().listen();
+    let first = read_list_again(&mut tree, &windows);
+    assert!(tree.stats().full, "nothing kept yet: {:?}", tree.stats());
+    assert!(tree.reader_mut().raw_calls.len() >= 402);
+
+    // Nothing said it changed: nothing is asked again in full; every object
+    // kept has its states and extents asked again, in one batch.
+    let second = read_list_again(&mut tree, &windows);
+    assert_eq!(tree.reader_mut().raw_calls, Vec::<NodeRef>::new());
+    assert_eq!(tree.reader_mut().refreshed.last(), Some(&402));
+    assert_eq!(tree.stats().kept, 402, "{:?}", tree.stats());
+    assert!(!tree.stats().full);
+    assert_eq!(names(&first), names(&second));
+    assert!(second.surfaces.iter().all(|s| s.complete));
+
+    // A label renamed, and the app says so: that label alone is read.
+    let label = tree.reader_mut().find("label", "Item 7").unwrap();
+    tree.reader_mut()
+        .edit(&label, true, |r| r.name = "Item seven".into());
+    let third = read_list_again(&mut tree, &windows);
+    assert_eq!(tree.reader_mut().raw_calls, vec![label.clone()]);
+    assert!(
+        names(&third).contains(&"Item seven".to_string()),
+        "{:?}",
+        names(&third)
+    );
+
+    // A row moved without a word (a scroll): its extents are fresh anyway.
+    let row = tree.reader_mut().find("list item", "").unwrap();
+    tree.reader_mut().edit(&row, false, |r| {
+        r.rel_extents = Some(Rect {
+            x: 0.0,
+            y: 2000.0,
+            width: 480.0,
+            height: 24.0,
+        })
+    });
+    read_list_again(&mut tree, &windows);
+    assert_eq!(
+        tree.cached(&row).and_then(|r| r.rel_extents).map(|e| e.y),
+        Some(2000.0)
+    );
+    // A state changed without a word: fresh too.
+    tree.reader_mut()
+        .edit(&row, false, |r| r.states.push("selected".into()));
+    read_list_again(&mut tree, &windows);
+    assert!(
+        tree.cached(&row)
+            .is_some_and(|r| r.states.iter().any(|s| s == "selected"))
+    );
+}
+
+#[test]
+fn everything_is_read_again_every_few_seconds_or_when_the_reader_cant_tell() {
+    let (mut tree, windows) = open(
+        &list_fixture(50),
+        FixtureWindows::one(PID, "Practice List", 480.0, 360.0),
+    );
+    // A reader that can't tell what changed: every read is whole.
+    read_list_again(&mut tree, &windows);
+    read_list_again(&mut tree, &windows);
+    assert!(tree.stats().full);
+    assert!(tree.reader_mut().raw_calls.len() >= 102);
+    assert!(tree.reader_mut().refreshed.is_empty());
+
+    // A name changed without a word is seen at the safety net's read.
+    tree.reader_mut().listen();
+    read_list_again(&mut tree, &windows);
+    let label = tree.reader_mut().find("label", "Item 3").unwrap();
+    tree.reader_mut()
+        .edit(&label, false, |r| r.name = "Item three".into());
+    let kept = read_list_again(&mut tree, &windows);
+    assert!(
+        !names(&kept).contains(&"Item three".to_string()),
+        "kept for now"
+    );
+    tree.set_full_read_every(std::time::Duration::ZERO);
+    let whole = read_list_again(&mut tree, &windows);
+    assert!(tree.stats().full);
+    assert!(names(&whole).contains(&"Item three".to_string()));
+}
