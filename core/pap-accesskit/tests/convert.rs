@@ -1264,18 +1264,24 @@ fn a_password_shown_while_nobody_reads_stays_secret() {
 
 #[test]
 fn a_long_document_is_counted_by_the_nodes_sent() {
-    // 60,000 lines, each a label with its text run: 120,001 of the app's
-    // nodes, but 60,001 for the reader, whose limit is 100,000.
-    let many = 60_000;
-    let ids: Vec<u64> = (1..=many).collect();
-    let mut nodes = vec![(0, parent(Role::Document, &ids))];
-    for &i in &ids {
-        nodes.push((i, parent(Role::Label, &[many + i])));
-        nodes.push((many + i, run(&format!("line {i}"))));
+    // 60,000 lines on 60 pages (one list that long would be cut to fit a
+    // frame), each line a label with its text run: 120,061 of the app's
+    // nodes, but 60,061 for the reader, whose limit is 100,000.
+    let (pages, lines) = (60, 1_000);
+    let page_ids: Vec<u64> = (1..=pages).map(|p| p * 10_000).collect();
+    let mut nodes = vec![(0, parent(Role::Document, &page_ids))];
+    for &page in &page_ids {
+        let line_ids: Vec<u64> = (1..=lines).map(|l| page + l).collect();
+        nodes.push((page, parent(Role::Group, &line_ids)));
+        for &line in &line_ids {
+            let n = (page / 10_000 - 1) * lines + (line - page);
+            nodes.push((line, parent(Role::Label, &[1_000_000 + line])));
+            nodes.push((1_000_000 + line, run(&format!("line {n}"))));
+        }
     }
     let r = Rig::new(full(nodes));
-    assert_eq!(r.mirror.len() as u64, many + 1);
-    assert!(r.has("line 60000"));
+    assert_eq!(r.mirror.len() as u64, 1 + pages + pages * lines);
+    assert!(r.has("line 1") && r.has("line 60000"));
 }
 
 #[test]
