@@ -971,3 +971,167 @@ async fn a_shell_surfaces_place_goes_with_its_picture() {
     f.work(|| (Vec::new(), false)).await;
     assert_eq!(place(), at(740));
 }
+
+// ---- what time changes, whoever has the turn --------------------------------
+
+/// A snapshot that stopped half way, for a stream that gave it up: its parts
+/// can't become a tree any more, so nothing of them is kept.
+#[test]
+fn a_snapshot_given_up_takes_no_memory() {
+    let now = Instant::now();
+    let l = limits();
+    let (mut st, mut s, mut p) = started(&["Save"], now);
+    p.tree = tree(&(0..9000).map(|i| format!("row {i}")).collect::<Vec<_>>());
+    let mut parts = p.snapshot();
+    assert!(parts.len() > 1, "more than one part");
+    parts.pop();
+    for f in parts {
+        st.frame(&mut s, f, now);
+    }
+    let held = s.mirror.memory();
+    st.tick(&mut s, now + l.stale_after);
+    assert!(s.mirror.is_empty());
+    let left = s.mirror.memory();
+    assert!(left <= Mirror::new().memory(), "{left} of {held} is kept");
+}
+
+/// Waits (a second at most) until `yes`, letting everything else run.
+async fn soon(mut yes: impl FnMut() -> bool) -> bool {
+    for _ in 0..200 {
+        if yes() {
+            return true;
+        }
+        tokio::time::sleep(5 * MS).await;
+    }
+    false
+}
+
+/// Reading takes long enough for the turn to be over after it, and then
+/// the rest is longer than any of these tests.
+fn long_rests() -> RingLimits {
+    RingLimits {
+        turn_time: 20 * MS,
+        turn_rest: 1000,
+        ..no_share()
+    }
+}
+
+fn slowly(frames: Vec<Vec<u8>>) -> impl FnOnce() -> (Vec<Vec<u8>>, bool) {
+    move || {
+        std::thread::sleep(25 * MS);
+        (frames, false)
+    }
+}
+
+#[tokio::test]
+async fn a_stale_tree_goes_while_its_ring_waits_for_a_turn() {
+    let l = RingLimits {
+        stale_after: 100 * MS,
+        ..long_rests()
+    };
+    let all = shared();
+    let turns = Arc::new(Turns::new(l.clone()));
+    let (mut a, shown, _asked_a) = ring_feed(&all, 1, NOTES, &turns, &l);
+    let first = Provider::new(&["Save"]).snapshot();
+    shown.send_replace(seen(1));
+    assert!(matches!(a.work(|| (first, false)).await, Worked::Done));
+    assert!(matches!(a.work(|| (Vec::new(), true)).await, Worked::Done));
+    let empty = || {
+        let all = all.lock().unwrap();
+        all.get(RING_PID, 1).unwrap().mirror.is_empty()
+    };
+    assert!(!empty(), "the last good tree, for now");
+
+    // Another ring has the turn, and rests.
+    let (mut b, _shown_b, _asked_b) = ring_feed(&all, 2, "org.example.Other", &turns, &l);
+    let (read, mut was_read) = tokio::sync::oneshot::channel();
+    let other = tokio::spawn(async move {
+        b.work(|| {
+            let _ = read.send(());
+            slowly(Vec::new())()
+        })
+        .await
+    });
+    assert!(soon(|| was_read.try_recv().is_ok()).await);
+    let mine = tokio::spawn(async move { a.work(|| (Vec::new(), false)).await });
+    assert!(soon(empty).await, "it stays while its ring is in line");
+    assert!(!other.is_finished() && !mine.is_finished());
+    other.abort();
+    mine.abort();
+}
+
+#[tokio::test]
+async fn a_stale_tree_goes_while_its_ring_is_worked_through() {
+    let l = RingLimits {
+        stale_after: 10 * MS,
+        turn_time: Duration::from_secs(3600),
+        ..no_share()
+    };
+    let all = shared();
+    let turns = Arc::new(Turns::new(l.clone()));
+    let (mut f, shown, _asked) = ring_feed(&all, 1, NOTES, &turns, &l);
+    let mut p = Provider::new(&["Save"]);
+    let first = p.snapshot();
+    shown.send_replace(seen(u64::MAX));
+    assert!(matches!(f.work(|| (first, false)).await, Worked::Done));
+    let late = p.change(&["Open"]);
+    let read = || {
+        let (frames, _) = slowly(vec![late])();
+        (frames, true)
+    };
+    assert!(matches!(f.work(read).await, Worked::Done));
+    // `resync` counts from the start of the read, 25 ms ago.
+    let all = all.lock().unwrap();
+    assert!(all.get(RING_PID, 1).unwrap().mirror.is_empty());
+}
+
+/// What was read counts before the rest that may come right after it.
+#[tokio::test]
+async fn what_was_read_counts_at_once() {
+    let l = RingLimits {
+        app_bytes: 300_000,
+        ..long_rests()
+    };
+    let all = shared();
+    let turns = Arc::new(Turns::new(l.clone()));
+    let (mut f, _shown, mut asked) = ring_feed(&all, 9, NOTES, &turns, &l);
+    let frames = vec![vec![0; 200_000]; 2];
+    let work = tokio::spawn(async move { f.work(slowly(frames)).await });
+    let stopped = soon(|| matches!(asked.try_recv(), Ok(Ask::Stop(9)))).await;
+    assert!(stopped, "it is let hold too much for the length of a rest");
+    assert!(all.lock().unwrap().get(RING_PID, 9).unwrap().unread);
+    work.abort();
+}
+
+/// The app did what it was asked and said so, in the very read that used up
+/// its share: whoever asked hears it, whatever else of it is dropped.
+#[tokio::test]
+async fn an_answer_is_heard_from_an_app_over_its_share() {
+    let l = RingLimits {
+        app_burst: 5 * MS,
+        app_share: 1_000_000,
+        ..limits()
+    };
+    let all = shared();
+    let turns = Arc::new(Turns::new(l.clone()));
+    let (mut f, _shown, _asked) = ring_feed(&all, 1, NOTES, &turns, &l);
+    let mut heard = {
+        let mut all = all.lock().unwrap();
+        let s = all.get_mut(RING_PID, 1).unwrap();
+        let inv = pb::Invoke {
+            request_id: 5,
+            action: 1,
+            ..Default::default()
+        };
+        s.send_invoke(inv).unwrap()
+    };
+    let mut p = Provider::new(&["Save"]);
+    let mut frames = p.snapshot();
+    frames.push(p.frame(Body::InvokeResult(pb::InvokeResult {
+        request_id: 5,
+        ..Default::default()
+    })));
+    let worked = f.work(slowly(frames)).await;
+    assert!(matches!(worked, Worked::RestUntil(_)));
+    assert_eq!(heard.try_recv().map(|r| r.request_id), Ok(5));
+}

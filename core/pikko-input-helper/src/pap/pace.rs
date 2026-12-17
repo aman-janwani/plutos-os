@@ -23,8 +23,8 @@ use pap_schema::pb;
 use pap_tree::RectI;
 use tokio::sync::{Mutex, MutexGuard, mpsc, watch};
 
-use super::interim::SharedSources;
-use super::scene::SceneStream;
+use super::interim::{SharedSources, Sources};
+use super::scene::{self, SceneStream};
 use crate::pikko::config::RingLimits;
 
 /// What a ring's tasks ask of the connection's.
@@ -186,6 +186,14 @@ pub struct Feed {
 /// What a frame in hand takes beside its bytes.
 const FRAME_OVERHEAD: usize = 64;
 
+/// At `at`; never when there is no such time.
+async fn until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at.into()).await,
+        None => std::future::pending().await,
+    }
+}
+
 impl Feed {
     pub fn new(
         tag: u32,
@@ -217,7 +225,19 @@ impl Feed {
         let (turns, app) = (self.turns.clone(), self.app.clone());
         let mut read = Some(read);
         loop {
-            let mut turn = turns.next(&app).await;
+            let mut next = std::pin::pin!(turns.next(&app));
+            let mut turn = loop {
+                // Others may have the turn for longer than an old tree is good.
+                let wake = match self.drop_stale() {
+                    Some(at) => at,
+                    None => return Worked::Gone,
+                };
+                tokio::select! {
+                    biased;
+                    turn = &mut next => break turn,
+                    () = until(wake) => {}
+                }
+            };
             if let Some(read) = read.take() {
                 let began = Instant::now();
                 let (frames, dropped) = read();
@@ -226,7 +246,13 @@ impl Feed {
                 }
                 self.in_hand_bytes = frames.iter().map(|f| f.len() + FRAME_OVERHEAD).sum();
                 self.in_hand = frames.into();
+                // It counts from now on: a rest may come before the first step.
+                let there = self.count();
                 turn.spent(began.elapsed());
+                if !there {
+                    turn.end().await;
+                    return Worked::Gone;
+                }
             }
             let mut more = true;
             while more && !turn.over() {
@@ -238,6 +264,7 @@ impl Feed {
                 turn.spent(took);
             }
             if !turn.within {
+                self.hear_answers();
                 self.in_hand = VecDeque::new();
                 self.in_hand_bytes = 0;
                 let until = self.stream.overworked(Instant::now());
@@ -278,6 +305,17 @@ impl Feed {
             // Not before: the old tree goes with the old place.
             s.place = shown.place;
         }
+        // After the frame: it may be what the stream waited for.
+        self.stream.tick(s, began);
+        self.count_in(&mut all).then(|| (more, began.elapsed()))
+    }
+
+    /// Says what this ring's frames take, and stops the rings that are over
+    /// the memory budgets. False when this one is.
+    fn count_in(&self, all: &mut Sources) -> bool {
+        let Some(s) = all.read_ring(self.tag) else {
+            return false;
+        };
         s.queued = self.in_hand_bytes
             + self.stream.waiting_bytes()
             + self.stream.waiting() * FRAME_OVERHEAD;
@@ -286,7 +324,33 @@ impl Feed {
             there &= tag != self.tag;
             let _ = self.asks.send(Ask::Stop(tag));
         }
-        there.then(|| (more, began.elapsed()))
+        there
+    }
+
+    fn count(&self) -> bool {
+        let mut all = self.sources.lock().unwrap_or_else(|e| e.into_inner());
+        self.count_in(&mut all)
+    }
+
+    /// The answers among the frames in hand, which are about to be dropped:
+    /// what the app did is done, and its asker has to hear so.
+    fn hear_answers(&mut self) {
+        let mut all = self.sources.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = all.read_ring(self.tag) {
+            for f in &self.in_hand {
+                scene::hear(s, f);
+            }
+        }
+    }
+
+    /// A tree out of step for too long goes. Returns when to look again;
+    /// None when the source has gone. A snapshot isn't given up here: its
+    /// next parts may be in hand, or in the ring.
+    fn drop_stale(&mut self) -> Option<Option<Instant>> {
+        let now = Instant::now();
+        let mut all = self.sources.lock().unwrap_or_else(|e| e.into_inner());
+        self.stream.drop_stale(all.read_ring(self.tag)?, now);
+        Some(self.stream.stale_after(now))
     }
 
     /// What time alone changes, and the question for a fresh snapshot when

@@ -26,6 +26,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use pap_schema::{Body, FrameKind, Header};
+use pap_tree::Mirror;
 
 use super::interim::{NativeSource, Taken, frame_of};
 use crate::pikko::config::RingLimits;
@@ -95,11 +96,7 @@ impl SceneStream {
         let Ok(h) = Header::decode(&f) else {
             return self.out_of_step(now, now);
         };
-        if h.kind == FrameKind::InvokeResult as u16
-            && let Some(Body::InvokeResult(r)) = frame_of(&f).map(|f| f.body)
-        {
-            s.answered(&r);
-        }
+        hear(s, &f);
         if h.kind == FrameKind::Snapshot as u16 {
             return self.snapshot_part(s, h, f, now);
         }
@@ -261,9 +258,28 @@ impl SceneStream {
         {
             self.out_of_step(now, now);
         }
-        if self.stale_at().is_some_and(|t| now >= t) && !s.mirror.is_empty() {
+        self.drop_stale(s, now);
+    }
+
+    /// The part of [`Self::tick`] that holds whatever of the ring hasn't been
+    /// looked at yet: a tree out of step for too long goes.
+    pub fn drop_stale(&mut self, s: &mut NativeSource, now: Instant) {
+        if self.stale_at().is_none_or(|t| now < t) {
+            return;
+        }
+        if self.skipping {
+            // Nothing that came can become a tree any more.
+            if s.mirror.memory() > 0 {
+                s.mirror = Mirror::new();
+            }
+        } else if !s.mirror.is_empty() {
             s.mirror.forget_tree();
         }
+    }
+
+    /// When to call [`Self::drop_stale`] again.
+    pub fn stale_after(&self, now: Instant) -> Option<Instant> {
+        self.stale_at().filter(|t| *t > now)
     }
 
     fn stale_at(&self) -> Option<Instant> {
@@ -273,8 +289,20 @@ impl SceneStream {
     /// When to call `tick` and `ask` again if nothing comes before.
     pub fn wake_at(&self, now: Instant) -> Option<Instant> {
         let given_up = self.open.map(|t| t + self.limits.stale_after);
-        let stale = self.stale_at().filter(|t| *t > now);
-        [self.ask_at(), given_up, stale].into_iter().flatten().min()
+        [self.ask_at(), given_up, self.stale_after(now)]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+}
+
+/// Whoever waits for the invoke that `f` answers hears it; other frames are
+/// left alone.
+pub fn hear(s: &mut NativeSource, f: &[u8]) {
+    if Header::decode(f).is_ok_and(|h| h.kind == FrameKind::InvokeResult as u16)
+        && let Some(Body::InvokeResult(r)) = frame_of(f).map(|f| f.body)
+    {
+        s.answered(&r);
     }
 }
 
