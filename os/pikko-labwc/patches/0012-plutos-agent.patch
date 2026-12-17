@@ -44,9 +44,26 @@ core/pap-schema/src/ring.rs (seals, tmpfs, size, eventfd), and a ring that
 breaks one is the bad_ring protocol error; so is a semaphore-mode wake eventfd
 (when fdinfo shows the mode) and one the kernel will not read with
 RWF_NOWAIT, as the consumer reads it. A ring is accepted only on a surface
-with the xdg_toplevel role (not_a_toplevel), and one client holds at most 32
+with the xdg_toplevel role (not_a_toplevel) or on one of the shell's four
+below, and one client holds at most 32
 (too_many_scenes), so an app cannot run the compositor out of fds. A scene is
 an addon of its surface (one per surface, found without a scan).
+
+The shell's dock, menu bar, app grid and home (layer surfaces of the
+namespaces pikko-dock, pikko-menubar, pikko-appsgrid and pikko-home) are scenes
+too, from pikko-shell only (the admin's check, and no security context); every
+other layer surface, and those four from any other program, stay refused.
+Consumers get them as shell_scene_added with the surface's name and its place on
+the screen, taken from the scene graph, then shell_scene_geometry for each new
+place, sent before the scene_committed of the same surface commit. The scene is
+live only while the surface is shown: an unmap, or labwc hiding the top layer
+under a fullscreen window, is scene_removed. Its rights are fixed at see and
+see_text, whatever the table says, so an invoke is refused (no_act). What
+pikko-shell gets wrong on one of the four (a bad ring, a second scene, a role
+that went while set_ring was on its way) is an inert scene and a line in the
+log, not a protocol error: that would end the desktop's connection. Hooks:
+layers.c (arrange, map, unmap, commit, node destroy) and desktop.c (the top
+layer's visibility).
 
 commit(seq) is double-buffered with wlr_surface_synced: the seq moves with
 the surface state it was committed with (also through cached states) and
@@ -60,7 +77,7 @@ surface's view maps with a ring and its app has see, and leaves them
 Test-hook builds read a process's cgroup text from
 $PIKKO_LABWC_TEST_CGROUP_DIR/<pid> when that file exists (the rig has no
 systemd), and answer `pap scope PATH` and `pap bind WHICH EXE COMM` on the
-test socket, so the rig checks the C identity rule against the shared vectors
+test socket (and `pap count`, for the leak test), so the rig checks the C identity rule against the shared vectors
 and the bind rule with the test-hooks flag on and off.
 
 The protocol XML has one source, os/pikko-labwc/protocols/ in the Plutos
@@ -68,7 +85,7 @@ tree; build.sh copies it to protocols/.
 
 --- a/include/protocols/plutos-agent.h
 +++ b/include/protocols/plutos-agent.h
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,98 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef LABWC_PLUTOS_AGENT_H
 +#define LABWC_PLUTOS_AGENT_H
@@ -79,6 +96,7 @@ tree; build.sh copies it to protocols/.
 +struct view;
 +struct wl_client;
 +struct wl_global;
++struct wlr_surface;
 +
 +/*
 + * plutos_agent_v1: apps hand the compositor a sealed memfd ring of PAP frames
@@ -98,6 +116,9 @@ tree; build.sh copies it to protocols/.
 + *   never its own xdg app_id. The admin keeps a rights table by that
 + *   identity; a ring is passed on only while the scene's app
 + *   has `see`, and an invoke only while it has `act`.
++ * - Four layer surfaces of the shell are scenes too, from pikko-shell only
++ *   (the admin's check): the dock, the menu bar, the app grid and the home.
++ *   Their rights are fixed at see and see_text; the table can't raise them.
 + * - Never readable: session-lock surfaces and layer-shell surfaces of
 + *   Plutos's lock and prompt namespaces never become scenes (their inert
 + *   scene still marks the surface, so a second get_scene is scene_exists).
@@ -106,8 +127,9 @@ tree; build.sh copies it to protocols/.
 + * - The compositor never maps a ring. It checks the ring's seals, file system,
 + *   size and wake fd with the rules of core/pap-schema/src/ring.rs, so a ring
 + *   that reaches the helper is one its RingConsumer accepts.
-+ * - Limits: a ring only on a surface with the xdg_toplevel role, and at most
-+ *   32 rings per client, so an app cannot run the compositor out of fds; an
++ * - Limits: a ring only on a surface with the xdg_toplevel role (or one of
++ *   the shell's four), and at most 32 rings per client, so an app cannot run
++ *   the compositor out of fds; an
 + *   invoke payload of at most 4000 bytes (more is a protocol error) and at
 + *   most 64 invokes a second per scene (more are refused).
 + */
@@ -117,6 +139,17 @@ tree; build.sh copies it to protocols/.
 +void plutos_agent_view_mapped(struct view *view);
 +/* A view unmapped or is being destroyed: consumers get scene_removed. Idempotent. */
 +void plutos_agent_view_gone(struct view *view);
++
++/*
++ * The shell's surfaces (layers.c, desktop.c). layers_changed: layer surfaces
++ * were arranged, mapped, unmapped, hidden or shown; the shell's scenes follow.
++ * layer_committed: at the end of a layer surface's commit, so that its place
++ * goes out before the seq latched with it. layer_gone: the surface's scene
++ * node is being destroyed; its scene goes inert.
++ */
++void plutos_agent_layers_changed(void);
++void plutos_agent_layer_committed(struct wlr_surface *surface);
++void plutos_agent_layer_gone(struct wlr_surface *surface);
 +
 +/*
 + * The session lock ended (session-lock.c, once locked is false): each
@@ -140,6 +173,9 @@ tree; build.sh copies it to protocols/.
 + *   scope PATH                  {"id":…}: the identity the cgroup text in
 + *                               PATH names (null for none), read as
 + *                               /proc/<pid>/cgroup is
++ *   count                       {"live":…,"shell":…,"handles":…}: scenes on
++ *                               screen with a ring, the shell's scenes, and
++ *                               the handles consumers hold
 + *   bind consumer|admin EXE COMM  {"hooks_on":…,"hooks_off":…}: the bind
 + *                               rule for that executable name and parent
 + *                               comm, with the test-hooks flag on and off
@@ -150,7 +186,7 @@ tree; build.sh copies it to protocols/.
 +#endif /* LABWC_PLUTOS_AGENT_H */
 --- a/protocols/meson.build
 +++ b/protocols/meson.build
-@@ -29,6 +29,7 @@
+@@ -29,6 +29,7 @@ server_protocols = [
  	'pikko-input-activity-v1.xml',
  	'pikko-shell-control-v1.xml',
  	'pikko-toplevel-info-v1.xml',
@@ -160,7 +196,7 @@ tree; build.sh copies it to protocols/.
  	'wlr-output-power-management-unstable-v1.xml',
 --- a/src/protocols/meson.build
 +++ b/src/protocols/meson.build
-@@ -2,6 +2,7 @@
+@@ -2,6 +2,7 @@ labwc_sources += files(
    'pikko-input-activity.c',
    'pikko-shell-control.c',
    'pikko-toplevel-info.c',
@@ -170,7 +206,7 @@ tree; build.sh copies it to protocols/.
  
 --- a/src/protocols/plutos-agent.c
 +++ b/src/protocols/plutos-agent.c
-@@ -0,0 +1,2070 @@
+@@ -0,0 +1,2335 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * plutos_agent_v1: scenes, ring hand-over, latched commits, `observed`, app
@@ -182,6 +218,14 @@ tree; build.sh copies it to protocols/.
 + * view; a live scene whose app has the `see` right is announced: it has one
 + * handle per consumer, made with scene_added. Everything an app sends is
 + * checked here: the ring before it is kept, the rest by libwayland's typing.
++ *
++ * Four layer surfaces of the shell (the dock, the menu bar, the app grid and
++ * the home) are scenes too, from pikko-shell only: announced by name with
++ * their place on the screen (shell_scene_added), live while they are mapped
++ * and shown, and with fixed rights (see and see_text, never act) that the
++ * rights table does not touch. What pikko-shell gets wrong on one of these is
++ * an inert scene and a line in the log, never a protocol error: an error
++ * would take the whole desktop's connection with it.
 + *
 + * Apps are hostile. An app is named by the cgroup unit (an app scope, or an
 + * app-…@….service) of the process that connected (read once, at its first
@@ -223,9 +267,12 @@ tree; build.sh copies it to protocols/.
 +#include <wayland-server-core.h>
 +#include <wlr/types/wlr_compositor.h>
 +#include <wlr/types/wlr_layer_shell_v1.h>
++#include <wlr/types/wlr_scene.h>
++#include <wlr/types/wlr_security_context_v1.h>
 +#include <wlr/types/wlr_session_lock_v1.h>
 +#include <wlr/types/wlr_xdg_shell.h>
 +#include <wlr/util/addon.h>
++#include <wlr/util/box.h>
 +#include <wlr/util/log.h>
 +#include "common/macros.h"
 +#include "common/mem.h"
@@ -297,6 +344,7 @@ tree; build.sh copies it to protocols/.
 +	struct wl_global *consumer_global;
 +	struct wl_global *admin_global;
 +	struct wl_list live;      /* struct plutos_scene.live_link */
++	struct wl_list shell;     /* struct plutos_scene.shell_link */
 +	struct wl_list consumers; /* struct plutos_consumer.link */
 +	struct wl_list rights;    /* struct plutos_rights.link */
 +	uint32_t rights_count;
@@ -343,8 +391,18 @@ tree; build.sh copies it to protocols/.
 +	bool committed_set;
 +	uint64_t committed_seq;
 +	char *hello;
-+	struct view *live;        /* the mapped view while live, else NULL */
++	bool live;                /* on screen with a ring: see scene_try_live */
 +	struct wl_list live_link; /* struct plutos_agent.live while live */
++	struct view *view;        /* a window's mapped view while live, else NULL */
++	/*
++	 * A layer surface of the shell: its name for consumers (else NULL),
++	 * where it was last said to be, and whether a seq was latched by the
++	 * surface commit being handled now (sent after that commit's geometry).
++	 */
++	const char *shell;
++	struct wl_list shell_link; /* struct plutos_agent.shell while shell */
++	struct wlr_box box;
++	bool commit_due;
 +	uint32_t announced;       /* the rights consumers were told; 0: none */
 +	bool held;                /* a seq was latched or asked for while locked */
 +	uint64_t invoke_window_ms; /* when this second of invokes began */
@@ -1160,6 +1218,11 @@ tree; build.sh copies it to protocols/.
 +static uint32_t
 +scene_rights(struct plutos_scene *scene)
 +{
++	if (scene->shell) {
++		/* Fixed: the table has no say, and the assistant never acts here. */
++		return PLUTOS_AGENT_CONSUMER_V1_RIGHTS_SEE
++			| PLUTOS_AGENT_CONSUMER_V1_RIGHTS_SEE_TEXT;
++	}
 +	if (!scene->owner || !scene->owner->identity) {
 +		return 0;
 +	}
@@ -1203,6 +1266,75 @@ tree; build.sh copies it to protocols/.
 +		}
 +	}
 +	return false;
++}
++
++/* ---- the shell's surfaces */
++
++/*
++ * The shell's layer surfaces that may be scenes, by namespace, and what
++ * consumers know them as. Every other layer surface is refused.
++ */
++static const struct {
++	const char *namespace;
++	const char *name;
++} shell_surfaces[] = {
++	{ "pikko-dock", "dock" },
++	{ "pikko-menubar", "menubar" },
++	{ "pikko-appsgrid", "appgrid" },
++	{ "pikko-home", "home" },
++};
++
++/* The surface's name if it is one of those (a layer surface now), or NULL. */
++static const char *
++shell_surface_name(struct wlr_surface *surface)
++{
++	struct wlr_layer_surface_v1 *layer =
++		wlr_layer_surface_v1_try_from_wlr_surface(surface);
++	if (!layer || !layer->namespace) {
++		return NULL;
++	}
++	for (size_t i = 0; i < ARRAY_SIZE(shell_surfaces); i++) {
++		if (!strcmp(layer->namespace, shell_surfaces[i].namespace)) {
++			return shell_surfaces[i].name;
++		}
++	}
++	return NULL;
++}
++
++/* The client is pikko-shell, as for the admin, on the trusted socket. */
++static bool
++client_is_shell(struct plutos_agent *agent, struct wl_client *client)
++{
++	return !wlr_security_context_manager_v1_lookup_client(
++			agent->server->security_context_manager_v1, client)
++		&& peer_may_bind(client, PLUTOS_PRIVILEGED_ADMIN);
++}
++
++/*
++ * Where the shell scene's surface is on the screen (layout coordinates, the
++ * surface's current size). False unless it is shown: mapped, still the layer
++ * surface it was, and in no hidden part of the scene graph (labwc hides the
++ * top layer under a fullscreen window).
++ */
++static bool
++shell_scene_box(struct plutos_scene *scene, struct wlr_box *box)
++{
++	struct wlr_surface *surface = scene->surface;
++	if (!surface || !surface->mapped) {
++		return false;
++	}
++	const char *name = shell_surface_name(surface);
++	if (!name || strcmp(name, scene->shell)) {
++		return false;
++	}
++	/* layers.c keeps the surface's scene tree here. */
++	struct wlr_scene_tree *tree = surface->data;
++	if (!tree || !wlr_scene_node_coords(&tree->node, &box->x, &box->y)) {
++		return false;
++	}
++	box->width = surface->current.width;
++	box->height = surface->current.height;
++	return box->width > 0 && box->height > 0;
 +}
 +
 +/* ---- observed */
@@ -1314,7 +1446,6 @@ tree; build.sh copies it to protocols/.
 +	h->consumer = consumer;
 +	wl_list_insert(scene->handles.prev, &h->scene_link);
 +	wl_list_insert(consumer->handles.prev, &h->consumer_link);
-+	struct view *view = scene->live;
 +	/*
 +	 * libwayland sends duplicates of the fds; the scene keeps its own. A
 +	 * duplicate shares the app's open file description. For the memfd that
@@ -1329,8 +1460,16 @@ tree; build.sh copies it to protocols/.
 +	 * message limit), never the window's own xdg app_id: an app that
 +	 * claims another app's id gets nothing by it.
 +	 */
++	if (scene->shell) {
++		plutos_agent_consumer_v1_send_shell_scene_added(
++			consumer->resource, h->resource, scene->shell,
++			scene->box.x, scene->box.y,
++			(uint32_t)scene->box.width, (uint32_t)scene->box.height,
++			rights, scene->ring_fd, scene->wake_fd, scene->size);
++		return;
++	}
 +	plutos_agent_consumer_v1_send_scene_added(consumer->resource, h->resource,
-+		(uint32_t)view->creation_id, scene->owner->identity,
++		(uint32_t)scene->view->creation_id, scene->owner->identity,
 +		rights, scene->ring_fd, scene->wake_fd, scene->size);
 +}
 +
@@ -1346,6 +1485,7 @@ tree; build.sh copies it to protocols/.
 +	scene->announced = 0;
 +	scene->committed_set = false;
 +	scene->held = false;
++	scene->commit_due = false;
 +	struct plutos_handle *h, *tmp;
 +	wl_list_for_each(h, &scene->handles, scene_link) {
 +		h->subscribed = false;
@@ -1392,7 +1532,7 @@ tree; build.sh copies it to protocols/.
 +	} else if (!has && scene->live) {
 +		wlr_log(WLR_DEBUG, "plutos_agent: window %u's app has no see "
 +			"right; its ring is not passed on",
-+			(uint32_t)scene->live->creation_id);
++			(uint32_t)scene->view->creation_id);
 +	}
 +}
 +
@@ -1409,18 +1549,29 @@ tree; build.sh copies it to protocols/.
 +	}
 +}
 +
-+/* Makes the scene live if it can be: a ring, and a mapped view of its own. */
++/*
++ * Makes the scene live if it can be: a ring, and a mapped view of its own or,
++ * for the shell's, a surface that is shown.
++ */
 +static void
 +scene_try_live(struct plutos_scene *scene)
 +{
 +	if (scene->live || scene->ring_fd < 0 || !scene->surface) {
 +		return;
 +	}
-+	struct view *view = view_from_wlr_surface(scene->surface);
-+	if (!view || !view->mapped || view->surface != scene->surface) {
-+		return;
++	struct view *view = NULL;
++	if (scene->shell) {
++		if (!shell_scene_box(scene, &scene->box)) {
++			return;
++		}
++	} else {
++		view = view_from_wlr_surface(scene->surface);
++		if (!view || !view->mapped || view->surface != scene->surface) {
++			return;
++		}
 +	}
-+	scene->live = view;
++	scene->live = true;
++	scene->view = view;
 +	wl_list_insert(scene->agent->live.prev, &scene->live_link);
 +	scene_apply_rights(scene);
 +}
@@ -1433,8 +1584,43 @@ tree; build.sh copies it to protocols/.
 +		wl_list_remove(&scene->live_link);
 +		wl_list_init(&scene->live_link);
 +	}
-+	scene->live = NULL;
++	scene->live = false;
++	scene->view = NULL;
 +	scene_withdraw(scene);
++}
++
++/*
++ * Brings a shell scene in line with its surface now: live while it is shown,
++ * withdrawn when it is not (so nobody keeps the place of something that is
++ * gone), and every consumer told of a new place. While the session is locked
++ * the place is held back with the commits it belongs to.
++ */
++static void
++scene_follow_layer(struct plutos_scene *scene)
++{
++	struct wlr_box box;
++	if (!shell_scene_box(scene, &box)) {
++		if (scene->live) {
++			scene_unlive(scene);
++		}
++		return;
++	}
++	if (!scene->live) {
++		scene_try_live(scene);
++		return;
++	}
++	if (wlr_box_equal(&box, &scene->box) || session_locked(scene->agent)) {
++		return;
++	}
++	scene->box = box;
++	struct plutos_handle *h;
++	wl_list_for_each(h, &scene->handles, scene_link) {
++		if (h->consumer) {
++			plutos_agent_consumer_v1_send_shell_scene_geometry(
++				h->consumer->resource, h->resource, box.x, box.y,
++				(uint32_t)box.width, (uint32_t)box.height);
++		}
++	}
 +}
 +
 +/* ---- the commit latch, synced with the surface state */
@@ -1481,6 +1667,11 @@ tree; build.sh copies it to protocols/.
 +		scene->held = true;
 +		return;
 +	}
++	if (scene->shell) {
++		/* After this commit's geometry: plutos_agent_layer_committed. */
++		scene->commit_due = true;
++		return;
++	}
 +	scene_send_committed(scene);
 +}
 +
@@ -1501,6 +1692,8 @@ tree; build.sh copies it to protocols/.
 +	wlr_surface_synced_finish(&scene->synced);
 +	wlr_addon_finish(&scene->addon);
 +	scene->surface = NULL;
++	wl_list_remove(&scene->shell_link);
++	wl_list_init(&scene->shell_link);
 +}
 +
 +/* The surface is being destroyed: the scene goes inert. */
@@ -1653,6 +1846,25 @@ tree; build.sh copies it to protocols/.
 +	wl_resource_destroy(resource);
 +}
 +
++/*
++ * The name of the scene's surface if it is one of the shell's and the client
++ * is pikko-shell, else NULL. inert is set when a failure must not be an error:
++ * the client is pikko-shell, and the surface is one of the four or has no role
++ * now (it was unmapped, or its role is gone, while the request was on its way).
++ */
++static const char *
++shell_may_publish(struct plutos_scene *scene, struct wl_client *client,
++		bool *inert)
++{
++	const char *name = shell_surface_name(scene->surface);
++	bool roleless = !wlr_layer_surface_v1_try_from_wlr_surface(scene->surface);
++	if ((!name && !roleless) || !client_is_shell(scene->agent, client)) {
++		return NULL;
++	}
++	*inert = true;
++	return name;
++}
++
 +static void
 +scene_set_ring(struct wl_client *client, struct wl_resource *resource,
 +		int32_t ring, int32_t wake, uint32_t size)
@@ -1661,9 +1873,12 @@ tree; build.sh copies it to protocols/.
 +	uint32_t code = 0;
 +	const char *why = NULL;
 +	struct plutos_client *pc = NULL;
++	const char *shell = NULL; /* the shell surface's name, if it is one */
++	bool inert = false;       /* pikko-shell's: no error, whatever is wrong */
 +	if (scene->ring_fd >= 0) {
 +		code = PLUTOS_AGENT_SCENE_V1_ERROR_RING_ALREADY_SET;
 +		why = "set_ring was already sent";
++		inert = scene->shell;
 +	} else if (!scene->surface) {
 +		/* Inert: the surface is gone, or was never readable. */
 +		close(ring);
@@ -1684,7 +1899,8 @@ tree; build.sh copies it to protocols/.
 +		scene_detach_surface(scene);
 +		scene_mark(scene, surface);
 +		return;
-+	} else if (!wlr_xdg_toplevel_try_from_wlr_surface(scene->surface)) {
++	} else if (!wlr_xdg_toplevel_try_from_wlr_surface(scene->surface)
++			&& !(shell = shell_may_publish(scene, client, &inert))) {
 +		code = PLUTOS_AGENT_SCENE_V1_ERROR_NOT_A_TOPLEVEL;
 +		why = "the scene's surface is not an xdg_toplevel";
 +	} else if ((pc = client_record(client))->rings >= PLUTOS_RINGS_PER_CLIENT) {
@@ -1696,6 +1912,13 @@ tree; build.sh copies it to protocols/.
 +	if (why) {
 +		close(ring);
 +		close(wake);
++		if (inert) {
++			wlr_log(WLR_ERROR, "plutos_agent: a scene of the shell's "
++				"goes inert: %s", why);
++			scene_unlive(scene);
++			scene_detach_surface(scene);
++			return;
++		}
 +		wl_resource_post_error(resource, code, "%s", why);
 +		return;
 +	}
@@ -1704,6 +1927,10 @@ tree; build.sh copies it to protocols/.
 +	scene->ring_fd = ring;
 +	scene->wake_fd = wake;
 +	scene->size = size;
++	if (shell) {
++		scene->shell = shell;
++		wl_list_insert(scene->agent->shell.prev, &scene->shell_link);
++	}
 +	scene_try_live(scene);
 +}
 +
@@ -1748,7 +1975,9 @@ tree; build.sh copies it to protocols/.
 +{
 +	struct plutos_agent *agent = wl_resource_get_user_data(resource);
 +	struct wlr_surface *surface = wlr_surface_from_resource(surface_resource);
-+	if (surface_has_scene(agent, surface)) {
++	bool second = surface_has_scene(agent, surface);
++	if (second && !(shell_surface_name(surface)
++			&& client_is_shell(agent, client))) {
 +		wl_resource_post_error(resource,
 +			PLUTOS_AGENT_PROVIDER_V1_ERROR_SCENE_EXISTS,
 +			"the surface already has a scene");
@@ -1768,6 +1997,15 @@ tree; build.sh copies it to protocols/.
 +	scene->wake_fd = -1;
 +	wl_list_init(&scene->handles);
 +	wl_list_init(&scene->live_link);
++	wl_list_init(&scene->shell_link);
++	if (second) {
++		/* Inert, with no surface: the shell keeps its connection. */
++		wlr_log(WLR_ERROR, "plutos_agent: a second scene on one of the "
++			"shell's surfaces stays inert");
++		wl_resource_set_implementation(scene->resource, &scene_impl, scene,
++			scene_resource_destroy);
++		return;
++	}
 +	if (surface_never_readable(surface)) {
 +		/*
 +		 * Inert from the start: no scene addon, so never a ring, never
@@ -2112,7 +2350,7 @@ tree; build.sh copies it to protocols/.
 +	/* Live scenes only: one per mapped window that publishes. */
 +	struct plutos_scene *scene, *tmp;
 +	wl_list_for_each_safe(scene, tmp, &agent->live, live_link) {
-+		if (scene->live == view) {
++		if (scene->view == view) {
 +			scene_unlive(scene);
 +		}
 +	}
@@ -2125,8 +2363,12 @@ tree; build.sh copies it to protocols/.
 +	if (!agent) {
 +		return;
 +	}
-+	/* Only live scenes can be held: scene_withdraw clears it. */
 +	struct plutos_scene *scene;
++	/* The shell's places held back, before the commits they belong to. */
++	wl_list_for_each(scene, &agent->shell, shell_link) {
++		scene_follow_layer(scene);
++	}
++	/* Only live scenes can be held: scene_withdraw clears it. */
 +	wl_list_for_each(scene, &agent->live, live_link) {
 +		if (scene->held) {
 +			scene->held = false;
@@ -2134,6 +2376,49 @@ tree; build.sh copies it to protocols/.
 +				scene_send_committed(scene);
 +			}
 +		}
++	}
++}
++
++/* ---- layer-shell hooks: the shell's surfaces */
++
++void
++plutos_agent_layers_changed(void)
++{
++	struct plutos_agent *agent = g_agent;
++	if (!agent) {
++		return;
++	}
++	struct plutos_scene *scene;
++	wl_list_for_each(scene, &agent->shell, shell_link) {
++		scene_follow_layer(scene);
++	}
++}
++
++void
++plutos_agent_layer_committed(struct wlr_surface *surface)
++{
++	struct plutos_agent *agent = g_agent;
++	struct plutos_scene *scene =
++		agent ? scene_of_surface(agent, surface) : NULL;
++	if (!scene || !scene->shell) {
++		return;
++	}
++	scene_follow_layer(scene);
++	if (scene->commit_due) {
++		scene->commit_due = false;
++		scene_send_committed(scene);
++	}
++}
++
++void
++plutos_agent_layer_gone(struct wlr_surface *surface)
++{
++	struct plutos_agent *agent = g_agent;
++	struct plutos_scene *scene =
++		agent ? scene_of_surface(agent, surface) : NULL;
++	if (scene && scene->shell) {
++		scene_unlive(scene);
++		scene_detach_surface(scene);
 +	}
 +}
 +
@@ -2162,6 +2447,7 @@ tree; build.sh copies it to protocols/.
 +	struct plutos_agent *agent = znew(*agent);
 +	agent->server = server;
 +	wl_list_init(&agent->live);
++	wl_list_init(&agent->shell);
 +	wl_list_init(&agent->consumers);
 +	wl_list_init(&agent->rights);
 +	agent->provider_global = wl_global_create(server->wl_display,
@@ -2228,6 +2514,21 @@ tree; build.sh copies it to protocols/.
 +		free(json);
 +		return reply;
 +	}
++	if (!strcmp(line, "count")) {
++		int live = 0, shell = 0, handles = 0;
++		if (g_agent) {
++			live = wl_list_length(&g_agent->live);
++			shell = wl_list_length(&g_agent->shell);
++			struct plutos_consumer *consumer;
++			wl_list_for_each(consumer, &g_agent->consumers, link) {
++				handles += wl_list_length(&consumer->handles);
++			}
++		}
++		snprintf(out, sizeof(out),
++			"{\"live\":%d,\"shell\":%d,\"handles\":%d}\n",
++			live, shell, handles);
++		return xstrdup(out);
++	}
 +	char what[16], exe[64], comm[64];
 +	if (sscanf(line, "bind %15s %63s %63s", what, exe, comm) == 3
 +			&& (!strcmp(what, "consumer") || !strcmp(what, "admin"))) {
@@ -2251,7 +2552,7 @@ tree; build.sh copies it to protocols/.
  
  struct hook_server {
  	struct server *server;
-@@ -90,6 +91,11 @@
+@@ -90,6 +91,11 @@ run_command(struct hook_client *c, const char *line)
  			started, finished, frames, active, declined,
  			rc.animations ? "true" : "false");
  		reply(c->fd, out);
@@ -2273,7 +2574,7 @@ tree; build.sh copies it to protocols/.
  #include "layers.h"
  #include "magnifier.h"
  #include "menu/menu.h"
-@@ -245,6 +246,9 @@
+@@ -245,6 +246,9 @@ protocol_is_privileged(const struct wl_interface *iface)
  		"pikko_toplevel_info_manager_v1",
  		"pikko_input_activity_manager_v1",
  		"pikko_shell_control_manager_v1",
@@ -2283,7 +2584,7 @@ tree; build.sh copies it to protocols/.
  	};
  	for (size_t i = 0; i < ARRAY_SIZE(rejected); i++) {
  		if (!strcmp(iface->name, rejected[i])) {
-@@ -301,6 +305,8 @@
+@@ -301,6 +305,8 @@ allow_for_sandbox(const struct wlr_security_context_v1_state *security_state,
  		"zwp_idle_inhibit_manager_v1",
  		"zwp_pointer_constraints_v1",
  		"zxdg_output_manager_v1",
@@ -2292,7 +2593,7 @@ tree; build.sh copies it to protocols/.
  	};
  
  	for (size_t i = 0; i < ARRAY_SIZE(allowed_protocols); i++) {
-@@ -359,6 +365,11 @@
+@@ -359,6 +365,11 @@ server_global_filter(const struct wl_client *client, const struct wl_global *glo
  		return allow;
  	}
  
@@ -2304,7 +2605,7 @@ tree; build.sh copies it to protocols/.
  	return true;
  }
  
-@@ -686,6 +697,8 @@
+@@ -686,6 +697,8 @@ server_init(struct server *server)
  	pikko_input_activity_create(server);
  	pikko_shell_control_create(server);
  	pikko_keymonitor_create(server);
@@ -2323,7 +2624,7 @@ tree; build.sh copies it to protocols/.
  
  struct session_lock_output {
  	struct wlr_scene_tree *tree;
-@@ -288,6 +289,8 @@
+@@ -288,6 +289,8 @@ handle_lock_unlock(struct wl_listener *listener, void *data)
  		wl_container_of(listener, manager, lock_unlock);
  	session_lock_destroy(manager);
  	manager->locked = false;
@@ -2342,7 +2643,7 @@ tree; build.sh copies it to protocols/.
  #include "view.h"
  #include "window-rules.h"
  
-@@ -34,6 +35,7 @@
+@@ -34,6 +35,7 @@ view_impl_map(struct view *view)
  	}
  
  	pikko_toplevel_view_mapped(view);
@@ -2350,7 +2651,7 @@ tree; build.sh copies it to protocols/.
  
  	wlr_log(WLR_DEBUG, "[map] identifier=%s, title=%s",
  		view->app_id, view->title);
-@@ -44,6 +46,7 @@
+@@ -44,6 +46,7 @@ view_impl_unmap(struct view *view)
  {
  	view_update_visibility(view);
  	pikko_toplevel_view_gone(view);
@@ -2368,7 +2669,7 @@ tree; build.sh copies it to protocols/.
  #include "regions.h"
  #include "resize-indicator.h"
  #include "session-lock.h"
-@@ -2557,6 +2558,7 @@
+@@ -2557,6 +2558,7 @@ view_destroy(struct view *view)
  	wl_signal_emit_mutable(&view->events.destroy, NULL);
  	pikko_anim_view_destroyed(view);
  	pikko_toplevel_view_gone(view);
@@ -2376,3 +2677,82 @@ tree; build.sh copies it to protocols/.
  	snap_constraints_invalidate(view);
  
  	if (view->mappable.connected) {
+--- a/src/desktop.c
++++ b/src/desktop.c
+@@ -15,6 +15,7 @@
+ #include "node.h"
+ #include "output.h"
+ #include "pikko-placement.h"
++#include "protocols/plutos-agent.h"
+ #include "ssd.h"
+ #include "view.h"
+ #include "workspaces.h"
+@@ -245,6 +246,8 @@ desktop_update_top_layer_visibility(struct server *server)
+ 		}
+ 		outputs_covered |= view->outputs;
+ 	}
++	/* Pikko: what the shell shows there is hidden, or back. */
++	plutos_agent_layers_changed();
+ }
+ 
+ /*
+--- a/src/layers.c
++++ b/src/layers.c
+@@ -23,6 +23,7 @@
+ #include "labwc.h"
+ #include "node.h"
+ #include "output.h"
++#include "protocols/plutos-agent.h"
+ 
+ #define LAB_LAYERSHELL_VERSION 4
+ 
+@@ -116,6 +117,8 @@ layers_arrange(struct output *output)
+ 	}
+ 
+ 	output->usable_area = usable_area;
++	/* Pikko: the shell's surfaces may have a new place. */
++	plutos_agent_layers_changed();
+ }
+ 
+ static void
+@@ -259,6 +262,7 @@ handle_surface_commit(struct wl_listener *listener, void *data)
+ 		layer->scene_layer_surface->layer_surface->output;
+ 
+ 	if (!wlr_output) {
++		plutos_agent_layer_committed(layer_surface->surface);
+ 		return;
+ 	}
+ 
+@@ -304,6 +308,8 @@ out:
+ 		 */
+ 		cursor_update_focus(layer->server);
+ 	}
++	/* Pikko: this frame's place, then its seq, go to PAP consumers. */
++	plutos_agent_layer_committed(layer_surface->surface);
+ }
+ 
+ static void
+@@ -332,6 +338,7 @@ handle_node_destroy(struct wl_listener *listener, void *data)
+ 	 * random free'd memory.
+ 	 */
+ 	layer->scene_layer_surface = NULL;
++	plutos_agent_layer_gone(layer->layer_surface->surface);
+ 
+ 	struct wlr_xdg_popup *popup, *tmp;
+ 	wl_list_for_each_safe(popup, tmp, &layer->layer_surface->popups, link) {
+@@ -380,6 +387,7 @@ handle_unmap(struct wl_listener *listener, void *data)
+ 	}
+ 
+ 	layer->being_unmapped = false;
++	plutos_agent_layers_changed();
+ }
+ 
+ static void
+@@ -401,6 +409,7 @@ handle_map(struct wl_listener *listener, void *data)
+ 
+ 	struct seat *seat = &layer->server->seat;
+ 	layer_try_set_focus(seat, layer->scene_layer_surface->layer_surface);
++	plutos_agent_layers_changed();
+ }
+ 
+ static void
