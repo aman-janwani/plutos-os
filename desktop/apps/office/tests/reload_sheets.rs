@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use pikko_app_bridge::roots::Roots;
+use pikko_apps_core::drafts::DraftStore;
 use pikko_doc::editing::{EditorLocks, LockState};
 use pikko_office::SheetsModule;
 
@@ -186,4 +187,28 @@ fn opening_another_workbook_in_the_window_lets_go_of_the_first() {
         LockState::Open { .. }
     ));
     let _ = Path::new("");
+}
+
+#[test]
+fn opening_a_recovered_workbook_lets_go_of_the_file_before_it() {
+    let h = Home::new("recovered");
+    let f = h.book("a.pikkosheet", "1");
+    let m = h.sheets(true);
+    // Text a program that is gone kept.
+    let book = id_of(&m.new_book(2).unwrap());
+    m.set_cell(2, book, 0, 0, 0, "kept").unwrap();
+    m.autosave(2, book).unwrap();
+    let drafts = h.0.join("state/drafts");
+    let (pid, gone) = (std::process::id(), u32::MAX - 1);
+    let kept = DraftStore::new(&drafts, "sheets", pid, 0)
+        .read(&format!("w{pid}-2"))
+        .unwrap();
+    DraftStore::new(&drafts, "sheets", gone, 1)
+        .write("w0-1", &kept.text, 1)
+        .unwrap();
+
+    m.open(1, &f, &h.roots()).unwrap();
+    assert_eq!(m.recover_take(1).unwrap()["name"], "Recovered workbook");
+    assert!(cells(&m).contains("kept"));
+    assert_eq!(h.locks().status(&f, &alive), LockState::Free);
 }

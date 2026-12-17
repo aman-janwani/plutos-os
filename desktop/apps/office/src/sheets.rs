@@ -1275,6 +1275,7 @@ impl SheetsModule {
         let mut s = Session::from_workbook(&wb, "Recovered workbook");
         s.dirty = true;
         let info = s.info("Recovered workbook", false);
+        self.release(win);
         self.install(win, s)?;
         let _ = self.drafts.clear(&draft.doc);
         Ok(info)
