@@ -811,6 +811,9 @@ def self_test():
     assert pap[11] == "1/4", pap
     assert pap[12] == "guessed_point 1, point 1", pap
     assert pap[6] == "1 / 1" and pap[10] == "75,500", pap
+    # The helper's cost while each task ran (its sample files).
+    assert shot[13] == "3.3%, 33/s", shot
+    assert pap[13] == "—", pap
     text = render_per_task(load(d))
     assert text.count("\n| t |") == 2, text
     assert "| Task | Path | Success |" in text
