@@ -4,7 +4,7 @@
 
 use pikko_browser_core::Origin;
 use pikko_browser_core::handoff::{
-    Handoff, Needs, firefox_alone, handoff, known_site, known_sites,
+    Handoff, MAX_ADDRESS, Needs, firefox_alone, handoff, known_site, known_sites,
 };
 
 /// The whole hand-off, taken apart field by field: a field added to
@@ -200,4 +200,42 @@ fn known_sites_list_is_well_formed() {
             "{h:?}: lowercase ASCII host names only (no scheme, port, path or upper case)"
         );
     }
+}
+
+#[test]
+fn a_nul_byte_never_reaches_firefox() {
+    // Inside the address it is escaped; at either end it is dropped. Either
+    // way the one word Firefox gets holds no NUL (which no argument can).
+    for (url, want) in [
+        ("https://example.com/a\0b", "https://example.com/a%00b"),
+        ("https://example.com/?q=\0x", "https://example.com/?q=%00x"),
+        ("\0https://example.com/", "https://example.com/"),
+    ] {
+        for private in [false, true] {
+            let args = goes(url, private);
+            assert_eq!(args.last().map(String::as_str), Some(want), "{url:?}");
+            assert!(args.iter().all(|a| !a.contains('\0')), "{url:?} -> {args:?}");
+        }
+    }
+    // A NUL in the host is no address at all.
+    assert!(handoff("https://exa\0mple.com/", false).is_none());
+}
+
+#[test]
+fn an_over_long_address_never_hands_off() {
+    assert_eq!(MAX_ADDRESS, 32 * 1024);
+    let base = "https://example.com/";
+    let at_limit = format!("{base}{}", "a".repeat(MAX_ADDRESS - base.len()));
+    assert_eq!(at_limit.len(), MAX_ADDRESS);
+    assert_eq!(goes(&at_limit, false), [at_limit.clone()]);
+    let over = format!("{at_limit}a");
+    for private in [false, true] {
+        assert!(handoff(&over, private).is_none(), "{} bytes handed off", over.len());
+    }
+    // Escaping counts: 11,000 spaces are 33,000 bytes once written as %20.
+    let spaces = format!("{base}{}x", " ".repeat(11_000));
+    assert!(spaces.len() < MAX_ADDRESS);
+    assert!(handoff(&spaces, false).is_none());
+    // Far past the kernel's limit for one argument: refused, not truncated.
+    assert!(handoff(&format!("{base}{}", "a".repeat(200 * 1024)), false).is_none());
 }

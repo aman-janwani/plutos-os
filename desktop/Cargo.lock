@@ -2336,6 +2336,7 @@ dependencies = [
 name = "pikko-browser"
 version = "0.1.0"
 dependencies = [
+ "gtk4",
  "pikko-browser-core",
  "pikko-shell-core",
  "tempfile",

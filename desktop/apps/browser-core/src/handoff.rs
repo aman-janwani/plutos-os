@@ -22,6 +22,10 @@ use crate::Origin;
 pub const FIREFOX: &str = "firefox";
 /// Firefox's option for a private window.
 pub const PRIVATE_WINDOW: &str = "--private-window";
+/// The longest address handed over, in bytes (in its normal form). Longer
+/// ones stay in the browser: an argument past the kernel's limit (128 KiB)
+/// would make Firefox's start fail after systemd accepted it, unseen.
+pub const MAX_ADDRESS: usize = 32 * 1024;
 
 /// A program and its words, to be run directly (never through a shell).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,8 +36,9 @@ pub struct Handoff {
 
 /// `firefox <address>`, or `firefox --private-window <address>` from a
 /// private window. `None` for anything but an http or https address with a
-/// host. The address is in its normal form (as the `url` crate writes it),
-/// without any user name or password.
+/// host, or one longer than [`MAX_ADDRESS`]. The address is in its normal
+/// form (as the `url` crate writes it, a NUL byte escaped as `%00`), without
+/// any user name or password.
 pub fn handoff(url: &str, private: bool) -> Option<Handoff> {
     let address = web_address(url)?;
     let mut h = firefox_alone(private);
@@ -70,7 +75,8 @@ fn web_address(url: &str) -> Option<String> {
     u.set_password(None).ok()?;
     let address = String::from(u);
     // The serialization starts with the scheme: it can never be an option.
-    (address.starts_with("http://") || address.starts_with("https://")).then_some(address)
+    let web = address.starts_with("http://") || address.starts_with("https://");
+    web.then_some(address)
 }
 
 /// What a known site needs that Plutos Browser doesn't have yet.

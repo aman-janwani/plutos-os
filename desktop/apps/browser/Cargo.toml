@@ -9,7 +9,7 @@ publish = false
 
 # Task 45j stub: Task 45a owns this crate (its build.rs, GTK and WebKit
 # dependencies, env.rs and doctor.rs). 45j adds only the pikko-browser-core
-# dependency, pikko-shell-core and zbus (Firefox starts as a systemd unit of
+# dependency, pikko-shell-core, zbus and gtk4 (Firefox starts as a systemd unit of
 # its own, as the shell starts apps), src/compat.rs, the `pub mod compat`
 # line in lib.rs and one hook line in main.rs.
 
@@ -31,6 +31,8 @@ pikko-browser-core = { path = "../browser-core" }
 pikko-shell-core = { path = "../../shell-core" }
 # StartTransientUnit (the shell's app_unit.rs, included by #[path]).
 zbus.workspace = true
+# The activation token for Firefox's window (GDK's launch context).
+gtk4.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
