@@ -735,13 +735,14 @@ fn shellctl_verbs_are_fixed_shell1_calls() {
         assert_eq!(Shell1::from_call(call.method(), call.step()), Some(call));
     }
     // Called by other Pikko programs (agentd's approvals, presenting mode, canned asks, the
-    // display tools), never by a `pikko-shellctl` verb.
+    // display tools, the screen-share card), never by a `pikko-shellctl` verb.
     let not_verbs = [
         "ShowApproval",
         "SetPresenting",
         "CannedAsk",
         "Heads",
         "ReapplyDisplays",
+        "SharePickerOpen",
     ];
     for m in methods.iter().filter(|m| !not_verbs.contains(m)) {
         assert!(

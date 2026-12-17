@@ -283,12 +283,13 @@ mod bus {
             let Ok(conn) = self.connection().await else {
                 return Ok(());
             };
+            let body = (until,);
             let call = conn.call_method(
                 Some(BUS_NAME),
                 OBJECT_PATH,
                 Some(INTERFACE),
                 "TeachShow",
-                &(until,),
+                &body,
             );
             match tokio::time::timeout(TEACH_TIMEOUT, call).await {
                 Ok(Ok(_)) => Ok(()),
