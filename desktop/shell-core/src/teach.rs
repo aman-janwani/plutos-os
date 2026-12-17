@@ -340,8 +340,8 @@ mod tests {
         ]}"#,
         )
         .unwrap();
-        let left = for_screen(&marks, r(0.0, 0.0, 1440.0, 900.0));
-        let right = for_screen(&marks, r(1440.0, 0.0, 1440.0, 900.0));
+        let left = for_screen(&marks, r(0.0, 0.0, 1440.0, 900.0), &[]);
+        let right = for_screen(&marks, r(1440.0, 0.0, 1440.0, 900.0), &[]);
         assert_eq!(left.len(), 2);
         assert_eq!(left[0].rect, r(100.0, 100.0, 10.0, 10.0));
         assert_eq!(left[1].rect, r(1430.0, 10.0, 20.0, 20.0));
@@ -349,7 +349,107 @@ mod tests {
         assert_eq!(right[0].rect, r(60.0, 50.0, 20.0, 20.0));
         // Across the edge: drawn on both, each in its own points.
         assert_eq!(right[1].rect, r(-10.0, 10.0, 20.0, 20.0));
-        assert!(for_screen(&marks, r(0.0, 900.0, 1440.0, 900.0)).is_empty());
+        assert!(for_screen(&marks, r(0.0, 900.0, 1440.0, 900.0), &[]).is_empty());
+    }
+
+    /// Review fix 1: a mark never covers one of Plutos's own protected
+    /// surfaces (an approval card, the bar, a prompt), nor reaches over one
+    /// with its arrow or its note.
+    #[test]
+    fn marks_over_a_protected_rect_are_dropped() {
+        let marks = parse(
+            r#"{"marks":[
+            {"kind":"highlight","rect":{"x":100,"y":100,"w":50,"h":20}},
+            {"kind":"arrow","rect":{"x":400,"y":400,"w":50,"h":20}},
+            {"kind":"note","rect":{"x":800,"y":100,"w":50,"h":20},"text":"Here"},
+            {"kind":"steps","rect":{"x":1200,"y":700,"w":50,"h":20},"n":1}
+        ]}"#,
+        )
+        .unwrap();
+        let screen = r(0.0, 0.0, 1440.0, 900.0);
+        // A card right on the highlight.
+        let on = for_screen(&marks, screen, &[r(90.0, 90.0, 100.0, 50.0)]);
+        assert_eq!(kinds(&on), ["arrow", "note", "steps"]);
+        // A bar where the arrow's body would be (left of its target).
+        let arrow = for_screen(&marks, screen, &[r(340.0, 400.0, 20.0, 20.0)]);
+        assert_eq!(kinds(&arrow), ["highlight", "note", "steps"]);
+        // A card where the note's words would go (below its target).
+        let note = for_screen(&marks, screen, &[r(900.0, 150.0, 100.0, 40.0)]);
+        assert_eq!(kinds(&note), ["highlight", "arrow", "steps"]);
+        // Far from everything: all stay.
+        let none = for_screen(&marks, screen, &[r(0.0, 860.0, 50.0, 40.0)]);
+        assert_eq!(none.len(), 4);
+        // Protected rects are in screen points, like the marks: on a screen
+        // to the right, the card is matched before the marks are moved.
+        let moved =
+            parse(r#"{"marks":[{"kind":"highlight","rect":{"x":1540,"y":100,"w":50,"h":20}}]}"#)
+                .unwrap();
+        let second = r(1440.0, 0.0, 1440.0, 900.0);
+        assert!(for_screen(&moved, second, &[r(1530.0, 90.0, 80.0, 40.0)]).is_empty());
+        assert_eq!(
+            for_screen(&moved, second, &[r(100.0, 100.0, 50.0, 20.0)]).len(),
+            1
+        );
+    }
+
+    fn kinds(m: &[TeachMark]) -> Vec<&'static str> {
+        m.iter()
+            .map(|m| match m.kind {
+                TeachKind::Arrow => "arrow",
+                TeachKind::Highlight => "highlight",
+                TeachKind::Note => "note",
+                TeachKind::Steps => "steps",
+            })
+            .collect()
+    }
+
+    /// Review fix 2: marks only while a session or a look shows; a clear
+    /// is always taken.
+    #[test]
+    fn marks_need_a_session() {
+        use crate::cc::{BarState, BarView};
+        let view = |state, bar, looking| BarView {
+            state,
+            bar,
+            looking,
+            ..BarView::default()
+        };
+        assert!(!marks_allowed(&view(BarState::Hidden, false, false)));
+        assert!(marks_allowed(&view(BarState::Working, true, false)));
+        assert!(marks_allowed(&view(BarState::Paused, true, false)));
+        assert!(marks_allowed(&view(BarState::NeedsYou, true, false)));
+        assert!(marks_allowed(&view(BarState::Looking, false, true)));
+        assert_eq!(
+            TeachError::NoSession.words(),
+            "Teaching marks are shown only during a session."
+        );
+    }
+
+    /// Review fix 4: the layer is hidden about as long as a picture takes.
+    #[test]
+    fn the_hide_is_short() {
+        assert!(HIDE_FOR <= Duration::from_millis(200));
+        assert!(HIDE_FOR >= Duration::from_millis(100));
+    }
+
+    /// Review fix 5: what `TeachHide` does with each layer, and how a second
+    /// hide while hidden moves the end.
+    #[test]
+    fn hide_parks_shown_layers_and_closes_loading_ones() {
+        // On screen: hidden, and shown again after.
+        assert_eq!(on_hide(true, false), HideAction::Park);
+        // Still loading: closed (it would show itself once loaded), and
+        // opened again after.
+        assert_eq!(on_hide(false, false), HideAction::Close);
+        // Hidden already by an earlier hide: left as it is.
+        assert_eq!(on_hide(false, true), HideAction::Keep);
+        let now = std::time::Instant::now();
+        let first = hold_until(None, now);
+        assert_eq!(first, now + HIDE_FOR);
+        // A second hide soon after pushes the end back, never forward.
+        let later = now + Duration::from_millis(50);
+        assert_eq!(hold_until(Some(first), later), later + HIDE_FOR);
+        assert_eq!(hold_until(Some(first + HIDE_FOR), later), first + HIDE_FOR);
     }
 
     #[test]
