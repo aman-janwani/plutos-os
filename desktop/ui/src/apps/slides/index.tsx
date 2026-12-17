@@ -105,12 +105,21 @@ function Slides({ app }: { app: AppApi }) {
     fileToken.current = t;
     documentsChanged();
   };
-  const cur = useRef({ deck: null as Deck | null, index: 0, dirty: false, hasFile: false, showing: null as Showing });
+  const cur = useRef({ deck: null as Deck | null, index: 0, dirty: false, hasFile: false, showing: null as Showing, saving: false, shown: 0 });
   cur.current.deck = deck;
   cur.current.index = index;
   cur.current.dirty = dirty;
   cur.current.hasFile = hasFile;
   cur.current.showing = showing;
+
+  /** The deck is `d` from now on (handlers see it before the next render);
+   * `unsaved` says whether its file lacks it. */
+  const put = (d: Deck, unsaved: boolean) => {
+    cur.current.deck = d;
+    cur.current.dirty = unsaved;
+    setDeck(d);
+    setDirty(unsaved);
+  };
 
   useEffect(() => {
     app.setTitle(`${name}${dirty ? " (not saved)" : ""} - Slides`);
@@ -123,8 +132,7 @@ function Slides({ app }: { app: AppApi }) {
       if (undo.current.length > MAX_UNDO) undo.current.shift();
     }
     redo.current = [];
-    setDeck(next);
-    setDirty(true);
+    put(next, true);
     if (select !== undefined) setIndex(select);
     else setIndex((i) => Math.min(i, next.slides.length - 1));
   }, []);
@@ -134,8 +142,7 @@ function Slides({ app }: { app: AppApi }) {
     const now = cur.current.deck;
     if (!d || !now) return;
     to.push(now);
-    setDeck(d);
-    setDirty(true);
+    put(d, true);
     setIndex((i) => Math.min(i, d.slides.length - 1));
   };
 
@@ -149,19 +156,20 @@ function Slides({ app }: { app: AppApi }) {
     undo.current = [];
     redo.current = [];
     tokens.clear();
-    setDeck(body);
+    cur.current.shown++;
+    put(body, false);
     setIndex(0);
     setName(r.name ?? "Untitled");
     setHasFile(!!r.saved);
-    setDirty(false);
     setNotice(null);
     return true;
   };
 
   /** Saves the deck; Save As first when it has no file. Resolves true when it is on disk. */
   const save = async (): Promise<boolean> => {
-    const d = cur.current.deck;
-    if (!d) return false;
+    // One at a time: an older deck must not land on a newer one.
+    if (!cur.current.deck || cur.current.saving) return false;
+    cur.current.saving = true;
     setBusy(true);
     try {
       if (!cur.current.hasFile) {
@@ -170,10 +178,19 @@ function Slides({ app }: { app: AppApi }) {
         // Another file now, whose token this page was never given.
         setFileToken(null);
       }
-      const r = await upload(d);
+      // As it is now: it may have changed while the dialog was open.
+      const { deck: sent, shown } = cur.current;
+      const r = await upload(sent);
+      // Another deck is shown by now: the name and file are the last one's.
+      if (cur.current.shown !== shown) return true;
       setName((r.name ?? name).replace(/\.pikkoslides$/, ""));
+      cur.current.hasFile = true;
       setHasFile(true);
-      setDirty(false);
+      // Changed while the save ran: still unsaved.
+      if (cur.current.deck === sent) {
+        cur.current.dirty = false;
+        setDirty(false);
+      }
       setNotice({ text: "Saved.", bad: false });
       return true;
     } catch (e) {
@@ -181,6 +198,7 @@ function Slides({ app }: { app: AppApi }) {
       setNotice({ text: words(e), bad: true });
       return false;
     } finally {
+      cur.current.saving = false;
       setBusy(false);
     }
   };
@@ -193,7 +211,8 @@ function Slides({ app }: { app: AppApi }) {
         setConfirm(null);
         if (c === "cancel") resolve(false);
         else if (c === "discard") resolve(true);
-        else resolve(await save());
+        // Changed again while it was saved: asked again.
+        else resolve((await save()) && (await guard()));
       });
     });
   };

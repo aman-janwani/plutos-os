@@ -88,6 +88,8 @@ const OFFICE_EXTENSIONS: &[&str] = &["doc", "odt", "rtf", "xls", "ods", "pptx", 
 static TMP_SEQ: AtomicU32 = AtomicU32::new(0);
 
 struct Session {
+    /// Names what this window holds now (see [`next_session`]).
+    id: u32,
     /// The file the document lives in; `None` until the first save.
     target: Option<PathBuf>,
     /// Where `DocsSaveAs` chose; becomes `target` once a save succeeds.
@@ -113,6 +115,7 @@ struct Origin {
 impl Session {
     fn new(used: u64) -> Session {
         Session {
+            id: next_session(),
             target: None,
             pending: None,
             assets: BTreeMap::new(),
@@ -700,7 +703,21 @@ impl DocsModule {
     /// from a Word file goes back into that file, changing only what was changed; Save As in
     /// Plutos format writes a Plutos document and the Word file is left as it was.
     pub fn save_end(&self, win: u32, upload: u32, roots: &Roots) -> Result<Value, String> {
+        self.save_end_then(win, upload, roots, || {})
+    }
+
+    /// `save_end`, with `written` run once the file is on disk and before the
+    /// window's document hears of it (tests put an open there).
+    fn save_end_then(
+        &self,
+        win: u32,
+        upload: u32,
+        roots: &Roots,
+        written: impl FnOnce(),
+    ) -> Result<Value, String> {
+        let mut id = 0;
         let (target, bytes, word) = self.with(win, |s| {
+            id = s.id;
             let text = s.uploads.finish(UploadId(upload)).map_err(chunk_words)?;
             let doc: Document =
                 serde_json::from_str(&text).map_err(|_| NOT_UNDERSTOOD.to_owned())?;
@@ -751,8 +768,13 @@ impl DocsModule {
         };
         let target = save_target(roots, &target, &ext)?;
         write_atomic(&target, &bytes).map_err(|e| save_words(&e))?;
+        written();
         let name = file_name(&target);
-        self.with(win, |s| {
+        let still = self.with(win, |s| {
+            // Another document was opened meanwhile: this file isn't its.
+            if s.id != id {
+                return Ok(false);
+            }
             if let Some(old) = s.watching.take() {
                 self.editors.close(win, &old);
             }
@@ -763,9 +785,11 @@ impl DocsModule {
                 // Saved in Plutos format: from here the document is a Plutos document.
                 s.origin = None;
             }
-            Ok(())
+            Ok(true)
         })?;
-        let _ = self.drafts.clear(&self.draft_key(win));
+        if still {
+            let _ = self.drafts.clear(&self.draft_key(win));
+        }
         Ok(json!({ "name": name, "saved": true }))
     }
 
@@ -1192,5 +1216,57 @@ fn container_of_blank(doc: Document) -> Container {
         kind: Kind::Doc,
         body: Body::Doc(doc),
         assets: BTreeMap::new(),
+    }
+}
+
+/// The next name for what a window holds: a file opened or made later never has
+/// the name of one before it, whichever window or editor it is in.
+pub(crate) fn next_session() -> u32 {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_document_opened_while_a_save_runs_keeps_its_own_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap();
+        let roots = Roots {
+            home: home.clone(),
+            drives: vec![],
+        };
+        let m = DocsModule::new_with_agent_mode(
+            home.join("state/drafts"),
+            std::process::id(),
+            0,
+            PathBuf::from("/nonexistent"),
+            false,
+        );
+        let body = serde_json::to_string(&blank()).unwrap();
+        let upload = || {
+            let u = m.save_begin(1, body.len() as u32).unwrap()["upload"]
+                .as_u64()
+                .unwrap() as u32;
+            m.save_chunk(1, u, 0, &body).unwrap();
+            u
+        };
+        let (a, b) = (home.join("a.pikkodoc"), home.join("b.pikkodoc"));
+        for f in [&b, &a] {
+            m.new_doc(1).unwrap();
+            m.choose_target(1, f.clone()).unwrap();
+            m.save_end(1, upload(), &roots).unwrap();
+        }
+        m.save_end_then(1, upload(), &roots, || {
+            m.open(1, &b, &roots).unwrap();
+        })
+        .unwrap();
+        // The next save is of the document that is open now, in its own file.
+        assert_eq!(
+            m.save_end(1, upload(), &roots).unwrap()["name"],
+            "b.pikkodoc"
+        );
     }
 }

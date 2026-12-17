@@ -113,7 +113,8 @@ function Sheets({ app }: { app: AppApi }) {
   // What handlers must see now, not as of the render that made them.
   // `changes` counts every change to what the page shows (an edit, another
   // workbook or sheet): a verb that read the sheet checks it before writing.
-  const cur = useRef({ sheet: 0, row: 0, col: 0, draft: null as string | null, dirty: false, changed: false, hasFile: false, saving: false, drafting: false, busy: false, goneSaid: false, changes: 0 });
+  // `edits` counts the edits alone, and `books` the workbooks shown.
+  const cur = useRef({ sheet: 0, row: 0, col: 0, draft: null as string | null, dirty: false, changed: false, hasFile: false, saving: false, drafting: false, busy: false, goneSaid: false, changes: 0, edits: 0, books: 0 });
   /** Changes made for the agent, kept for `sheet.undo` (one workbook's). */
   const tokens = useRef(new UndoTokens<AgentChange>("sheet")).current;
   /** The calls under way that may put another workbook in this window: the
@@ -130,6 +131,7 @@ function Sheets({ app }: { app: AppApi }) {
   const bump = () => setVersion((v) => v + 1);
   const markChanged = () => {
     cur.current.changes++;
+    cur.current.edits++;
     cur.current.dirty = true;
     cur.current.changed = true;
     setDirty(true);
@@ -223,6 +225,7 @@ function Sheets({ app }: { app: AppApi }) {
     // Another workbook: the agent's changes to the last one can't be taken back here.
     tokens.clear();
     cur.current.changes++;
+    cur.current.books++;
     cur.current.sheet = 0;
     cur.current.dirty = r.dirty === true;
     cur.current.changed = r.dirty === true;
@@ -391,7 +394,8 @@ function Sheets({ app }: { app: AppApi }) {
     const choice = await askUnsaved();
     setConfirm(null);
     if (choice === "cancel") return false;
-    if (choice === "save") return save(false);
+    // Changed again while it was saved: asked again.
+    if (choice === "save") return (await save(false)) && guard();
     return true;
   };
 
@@ -407,13 +411,18 @@ function Sheets({ app }: { app: AppApi }) {
         // Another file now, whose token this page was never given.
         setFileToken(null);
       }
-      const r = (await appCall({ call: "sheets_save" })) as { name: string };
+      const { edits, books } = cur.current;
+      const r = (await appCall({ call: "sheets_save" })) as { name: string; dirty?: boolean };
+      // Another workbook is shown by now: the name and file are the last one's.
+      if (cur.current.books !== books) return true;
       cur.current.hasFile = true;
       setHasFile(true);
       setName(r.name.replace(/\.pikkosheet$/i, ""));
-      cur.current.dirty = false;
-      cur.current.changed = false;
-      setDirty(false);
+      // Changed while the save ran: still unsaved.
+      const late = r.dirty === true || cur.current.edits !== edits;
+      cur.current.dirty = late;
+      cur.current.changed = late;
+      setDirty(late);
       setNotice({ text: "Saved.", bad: false });
       return true;
     } catch (e) {

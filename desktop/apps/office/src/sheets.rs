@@ -44,8 +44,8 @@ use pikko_shell_core::agent::AgentClient;
 use serde_json::{Value, json};
 
 use crate::docs::{
-    CHOOSE_FIRST, GENERIC, SAVE_FIRST, file_name, lock, now_unix, plain_or, save_words, stem,
-    text_of, where_of, write_atomic,
+    CHOOSE_FIRST, GENERIC, SAVE_FIRST, file_name, lock, next_session, now_unix, plain_or,
+    save_words, stem, text_of, where_of, write_atomic,
 };
 use crate::onlyoffice::Handoff;
 use crate::watch::{self, Editors, Watching};
@@ -136,6 +136,8 @@ struct SheetData {
 }
 
 struct Session {
+    /// Names the workbook this window holds now.
+    id: u32,
     title: String,
     sheets: Vec<SheetData>,
     engine: Engine,
@@ -145,6 +147,8 @@ struct Session {
     pending: Option<PathBuf>,
     /// Changed since the last save or open.
     dirty: bool,
+    /// Counts its changes: a save tells by it whether one landed meanwhile.
+    edits: u64,
     /// Set when the workbook was opened from an Excel file: the file itself, kept as it was,
     /// and the workbook as it read when it was opened or last saved.
     origin: Option<Origin>,
@@ -189,16 +193,24 @@ impl Session {
             })
             .collect();
         Session {
+            id: next_session(),
             title: title.to_owned(),
             sheets,
             engine,
             target: None,
             pending: None,
             dirty: false,
+            edits: 0,
             origin: None,
             watching: None,
             used: 0,
         }
+    }
+
+    /// Its contents changed.
+    fn changed(&mut self) {
+        self.dirty = true;
+        self.edits += 1;
     }
 
     fn workbook(&self) -> Workbook {
@@ -726,7 +738,7 @@ impl SheetsModule {
             match s.engine.set(sheet as usize, row, col, input) {
                 Ok(changed) => {
                     s.store(sheet, row, col, input);
-                    s.dirty = true;
+                    s.changed();
                     Ok(json!({ "cells": s.changed_json(&changed) }))
                 }
                 Err(e) => match calc_words(e) {
@@ -763,7 +775,7 @@ impl SheetsModule {
             if cell.is_default() {
                 data.cells.remove(&(row, col));
             }
-            s.dirty = true;
+            s.changed();
             Ok(json!({ "cells": [s.cell_json(sheet, row, col)] }))
         })
     }
@@ -841,7 +853,7 @@ impl SheetsModule {
                     }
                 }
             }
-            s.dirty = true;
+            s.changed();
             Ok(json!({ "cells": s.changed_json(&touched) }))
         })
     }
@@ -989,7 +1001,7 @@ impl SheetsModule {
             })
             .map_err(|e| e.to_string())?;
             s.sheets[sheet as usize].charts.push(chart);
-            s.dirty = true;
+            s.changed();
             Ok(Value::Null)
         })
         .and_then(|_| self.charts(win, sheet))
@@ -1068,9 +1080,18 @@ impl SheetsModule {
 
     /// Writes the workbook: validated, a temporary file beside, renamed over. A workbook opened
     /// from an Excel file goes back into that file, changing only what was changed; Save As in
-    /// Plutos format writes a Plutos workbook and the Excel file is left as it was.
+    /// Plutos format writes a Plutos workbook and the Excel file is left as it was. The reply's
+    /// `dirty` says whether a change landed while it ran: that change isn't in the file.
     pub fn save(&self, win: u32, roots: &Roots) -> Result<Value, String> {
+        self.save_then(win, roots, || {})
+    }
+
+    /// [`SheetsModule::save`], with `written` run once the file is on disk and
+    /// before the window's workbook hears of it (tests put an edit there).
+    fn save_then(&self, win: u32, roots: &Roots, written: impl FnOnce()) -> Result<Value, String> {
+        let mut taken = (0, 0);
         let (target, bytes, excel) = self.with(win, |s| {
+            taken = (s.id, s.edits);
             let target = s
                 .pending
                 .clone()
@@ -1120,23 +1141,32 @@ impl SheetsModule {
         };
         let target = save_target(roots, &target, &ext)?;
         write_atomic(&target, &bytes).map_err(|e| save_words(&e))?;
+        written();
         let name = file_name(&target);
-        self.with(win, |s| {
+        let dirty = self.with(win, |s| {
+            // Another workbook was opened meanwhile: this file isn't its.
+            if s.id != taken.0 {
+                return Ok(s.dirty);
+            }
             if let Some(old) = s.watching.take() {
                 self.editors.close(win, &old);
             }
             s.watching = self.editors.saved(win, &target, &bytes);
             s.target = Some(target);
             s.pending = None;
-            s.dirty = false;
+            // A change that landed since the bytes were taken isn't in the file.
+            s.dirty = s.edits != taken.1;
             if !excel {
                 // Saved in Plutos format: from here the workbook is a Plutos workbook.
                 s.origin = None;
             }
-            Ok(())
+            Ok(s.dirty)
         })?;
-        let _ = self.drafts.clear(&self.draft_key(win));
-        Ok(json!({ "name": name, "saved": true }))
+        // The draft may be all that has a change made meanwhile.
+        if !dirty {
+            let _ = self.drafts.clear(&self.draft_key(win));
+        }
+        Ok(json!({ "name": name, "saved": true, "dirty": dirty }))
     }
 
     // -------------------------------------------------------------- drafts
@@ -1441,5 +1471,89 @@ impl SheetsModule {
                 )
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A home with one saved workbook (A1 "1"), open in window 1.
+    fn saved(dir: &Path) -> (Arc<SheetsModule>, Roots, PathBuf) {
+        let home = std::fs::canonicalize(dir).unwrap();
+        let roots = Roots {
+            home: home.clone(),
+            drives: vec![],
+        };
+        let m = SheetsModule::new_with_agent_mode(
+            home.join("state/drafts"),
+            std::process::id(),
+            0,
+            PathBuf::from("/nonexistent"),
+            false,
+        );
+        let f = home.join("a.pikkosheet");
+        m.new_book(1).unwrap();
+        m.set_cell(1, 0, 0, 0, "1").unwrap();
+        m.choose_target(1, f.clone()).unwrap();
+        m.save(1, &roots).unwrap();
+        (m, roots, f)
+    }
+
+    /// What A1 and A2 hold in the file.
+    fn in_file(roots: &Roots, f: &Path) -> Vec<String> {
+        let m = SheetsModule::new_with_agent_mode(
+            roots.home.join("other/drafts"),
+            std::process::id(),
+            0,
+            PathBuf::from("/nonexistent"),
+            false,
+        );
+        m.open(9, f, roots).unwrap();
+        m.with(9, |s| Ok(vec![s.input_at(0, 0, 0), s.input_at(0, 1, 0)]))
+            .unwrap()
+    }
+
+    #[test]
+    fn an_edit_made_while_a_save_runs_is_still_unsaved() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, roots, f) = saved(dir.path());
+        m.set_cell(1, 0, 0, 0, "2").unwrap();
+        // Autosave keeps the edit too, before the save ends.
+        let r = m
+            .save_then(1, &roots, || {
+                m.set_cell(1, 0, 1, 0, "late").unwrap();
+                m.autosave(1).unwrap();
+            })
+            .unwrap();
+        assert_eq!(r["dirty"], true, "the page hears it too");
+        assert_eq!(m.current(1).unwrap()["dirty"], true);
+        assert_eq!(in_file(&roots, &f), ["2", ""]);
+        // Its draft is kept: nothing else has the edit.
+        let draft = m.drafts.read(&m.draft_key(1)).unwrap();
+        assert!(draft.text.contains("late"));
+        // Saved again, it is in the file and nothing is unsaved.
+        assert_eq!(m.save(1, &roots).unwrap()["dirty"], false);
+        assert_eq!(m.current(1).unwrap()["dirty"], false);
+        assert_eq!(in_file(&roots, &f), ["2", "late"]);
+    }
+
+    #[test]
+    fn a_workbook_opened_while_a_save_runs_keeps_its_own_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, roots, f) = saved(dir.path());
+        let other = roots.home.join("b.pikkosheet");
+        std::fs::copy(&f, &other).unwrap();
+        m.set_cell(1, 0, 0, 0, "2").unwrap();
+        m.save_then(1, &roots, || {
+            m.open(1, &other, &roots).unwrap();
+            m.set_cell(1, 0, 0, 0, "other").unwrap();
+        })
+        .unwrap();
+        assert_eq!(m.current(1).unwrap()["name"], "b");
+        assert_eq!(m.current(1).unwrap()["dirty"], true);
+        m.save(1, &roots).unwrap();
+        assert_eq!(in_file(&roots, &f), ["2", ""], "the first file is as saved");
+        assert_eq!(in_file(&roots, &other), ["other", ""]);
     }
 }

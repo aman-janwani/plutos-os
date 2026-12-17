@@ -44,8 +44,8 @@ use uuid::Uuid;
 use crate::onlyoffice::Handoff;
 
 use crate::docs::{
-    DocsModule, GENERIC, MakeStart, Waiter, file_name, lock, mime_of, save_words, stem,
-    write_atomic,
+    DocsModule, GENERIC, MakeStart, Waiter, file_name, lock, mime_of, next_session, save_words,
+    stem, write_atomic,
 };
 
 /// The extension of Pikko's own deck files.
@@ -124,6 +124,8 @@ impl PresentingHold for ShellHold {
 }
 
 struct Session {
+    /// Names what this window holds now.
+    id: u32,
     /// The file the deck lives in; `None` until the first save.
     target: Option<PathBuf>,
     /// Where `SlidesSaveAs` chose; becomes `target` once a save succeeds.
@@ -138,6 +140,7 @@ struct Session {
 impl Session {
     fn new(used: u64) -> Session {
         Session {
+            id: next_session(),
             target: None,
             pending: None,
             assets: BTreeMap::new(),
@@ -377,7 +380,21 @@ impl SlidesModule {
 
     /// The upload is whole: parse, validate and write the deck's file.
     pub fn save_end(&self, win: u32, upload: u32, roots: &Roots) -> Result<Value, String> {
+        self.save_end_then(win, upload, roots, || {})
+    }
+
+    /// `save_end`, with `written` run once the file is on disk and before the
+    /// window's deck hears of it (tests put an open there).
+    fn save_end_then(
+        &self,
+        win: u32,
+        upload: u32,
+        roots: &Roots,
+        written: impl FnOnce(),
+    ) -> Result<Value, String> {
+        let mut id = 0;
         let (target, bytes) = self.with(win, |s| {
+            id = s.id;
             let text = s.uploads.finish(UploadId(upload)).map_err(chunk_words)?;
             let deck: Deck = serde_json::from_str(&text).map_err(|_| NOT_UNDERSTOOD.to_owned())?;
             let c = container_of(s, deck);
@@ -394,8 +411,13 @@ impl SlidesModule {
         // our own extension, and not a link or a folder.
         let target = save_target(roots, &target, EXTENSION)?;
         write_atomic(&target, &bytes).map_err(|e| save_words(&e))?;
+        written();
         let name = file_name(&target);
         self.with(win, |s| {
+            // Another deck was opened meanwhile: this file isn't its.
+            if s.id != id {
+                return Ok(());
+            }
             s.target = Some(target);
             s.pending = None;
             Ok(())
@@ -624,5 +646,64 @@ fn container_of(s: &Session, deck: Deck) -> Container {
         kind: Kind::Deck,
         body: Body::Deck(deck),
         assets,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoHold;
+    impl PresentingHold for NoHold {
+        fn set_presenting(
+            &self,
+            _on: bool,
+        ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[test]
+    fn a_deck_opened_while_a_save_runs_keeps_its_own_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap();
+        let roots = Roots {
+            home: home.clone(),
+            drives: vec![],
+        };
+        let m = SlidesModule::new(
+            DocsModule::new_with_agent_mode(
+                home.join("state/drafts"),
+                std::process::id(),
+                0,
+                PathBuf::from("/nonexistent"),
+                false,
+            ),
+            PathBuf::from("/nonexistent"),
+            Arc::new(NoHold),
+        );
+        let body = serde_json::to_string(&blank()).unwrap();
+        let upload = || {
+            let u = m.save_begin(1, body.len() as u32).unwrap()["upload"]
+                .as_u64()
+                .unwrap() as u32;
+            m.save_chunk(1, u, 0, &body).unwrap();
+            u
+        };
+        let (a, b) = (home.join("a.pikkoslides"), home.join("b.pikkoslides"));
+        for f in [&b, &a] {
+            m.new_deck(1).unwrap();
+            m.choose_target(1, f.clone()).unwrap();
+            m.save_end(1, upload(), &roots).unwrap();
+        }
+        m.save_end_then(1, upload(), &roots, || {
+            m.open(1, &b, &roots).unwrap();
+        })
+        .unwrap();
+        // The next save is of the deck that is open now, in its own file.
+        assert_eq!(
+            m.save_end(1, upload(), &roots).unwrap()["name"],
+            "b.pikkoslides"
+        );
     }
 }

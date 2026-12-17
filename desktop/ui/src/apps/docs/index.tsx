@@ -122,7 +122,7 @@ function Docs({ app }: { app: AppApi }) {
   const [outside, setOutside] = useState<"ask" | "gone" | null>(null);
 
   // What handlers must see now, not as of the render that made them.
-  const cur = useRef({ dirty: false, changed: false, hasFile: false, saving: false, drafting: false, name: "Untitled", goneSaid: false });
+  const cur = useRef({ dirty: false, changed: false, hasFile: false, saving: false, drafting: false, name: "Untitled", goneSaid: false, shown: 0 });
   /** The token of the file shown, when it was opened by one (the agent's
    * snapshot names it); a new or saved-as document has none. */
   const fileToken = useRef<string | null>(null);
@@ -189,6 +189,7 @@ function Docs({ app }: { app: AppApi }) {
       for (const b of body.blocks) if (b.type === "image") knownAssets.add(b.asset);
       showEditorState(freshState(fromInternal(body)));
       verbs.reset();
+      cur.current.shown++;
       cur.current.dirty = false;
       cur.current.changed = false;
       cur.current.hasFile = r.saved === true;
@@ -219,7 +220,8 @@ function Docs({ app }: { app: AppApi }) {
     const choice = await askUnsaved();
     setConfirm(null);
     if (choice === "cancel") return false;
-    if (choice === "save") return save(false);
+    // Changed again while it was saved: asked again.
+    if (choice === "save") return (await save(false)) && guard();
     try {
       await appCall({ call: "docs_draft_clear" });
     } catch (e) {
@@ -244,8 +246,11 @@ function Docs({ app }: { app: AppApi }) {
         setFileToken(null);
       }
       const sent = view.state.doc;
+      const { shown } = cur.current;
       const text = JSON.stringify(toInternal(sent));
       const r = (await uploadText(text, (upload) => appCall({ call: "docs_save_end", args: { upload } }))) as { name: string };
+      // Another document is shown by now: the name and file are the last one's.
+      if (cur.current.shown !== shown) return true;
       cur.current.hasFile = true;
       cur.current.name = r.name.replace(/\.pikkodoc$/i, "");
       setHasFile(true);
