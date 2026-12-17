@@ -201,6 +201,14 @@ machine (CPU and RAM), and any kept `[pap]` tuning keys.
 The practice app's lines for each run: `click:`, `field:`, `toggle:`, `row:`
 and `scroll:` lines with labels only, never what was typed.
 
+### AT-SPI read counts in `agentd.log`
+
+In script mode the harness sets `PIKKO_ATSPI_STATS=1`, so the helper logs one
+line per AT-SPI read: `atspi read: asked A, kept K, changed C, full F`. A is
+the objects read in full, K the objects kept from the last read (their states
+and extents asked again), C the objects the apps' events said changed, and F
+whether everything was read again. Counts only, never names.
+
 ### `agentd.log` and `dump/<path>-<task>-<run>/`
 
 These are written in script mode only. `dump/…/outline.txt` is what the

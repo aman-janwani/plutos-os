@@ -17,20 +17,31 @@
 //! `IN_FLIGHT` objects at once, so a 200-row list costs a few dozen round
 //! trips instead of thousands (Task 8's bench: 5.6 s, one call at a time).
 
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use pikko_agent::computer::{HelperError, Rect};
-use zbus::{Connection, Message, OwnedObjectPath, OwnedVariant};
+use zbus::export::futures_core::Stream;
+use zbus::{Connection, Message, MessageStream, OwnedObjectPath, OwnedVariant};
 
-use super::{AtspiApp, AtspiRead, NodeRef, Raw, may_read_text};
+use super::{AtspiApp, AtspiRead, Changes, Fresh, NodeRef, Raw, may_read_text};
 
 pub const CALL_TIMEOUT: Duration = Duration::from_millis(300);
 pub const READ_BUDGET: Duration = Duration::from_secs(3);
 /// Most objects `raw_many` asks about at once.
 pub const IN_FLIGHT: usize = 64;
+/// The AT-SPI object events (state, children, name, text, bounds...).
+const EVENT_RULE: &str = "type='signal',interface='org.a11y.atspi.Event.Object'";
+/// Most events held between two reads. More than this and some may be lost:
+/// the next read then reads everything.
+const EVENT_QUEUE: usize = 1 << 16;
+const REGISTRY_PATH: &str = "/org/a11y/atspi/registry";
+const IFACE_REGISTRY: &str = "org.a11y.atspi.Registry";
+const IFACE_APPLICATION: &str = "org.a11y.atspi.Application";
 
 const REGISTRY_BUS: &str = "org.a11y.atspi.Registry";
 const REGISTRY_ROOT: &str = "/org/a11y/atspi/accessible/root";
@@ -225,6 +236,13 @@ pub struct ZbusAtspi {
     read_started: Option<Instant>,
     /// This read also asks for the detail fields (`AtspiRead::set_detail`).
     detail: bool,
+    /// The apps' object events, when the bus let us listen.
+    events: Option<MessageStream>,
+    /// The apps (bus names) that sent an event since we listen.
+    heard: HashSet<String>,
+    /// Per app: GTK 4, whose tree and events don't depend on the
+    /// accessibility switch the helper turns on only for a read (R16).
+    steady: HashMap<String, bool>,
 }
 
 impl ZbusAtspi {
@@ -264,11 +282,53 @@ impl ZbusAtspi {
                 .await
                 .map_err(|e| fail("accessibility bus", &e))
         })?;
+        // Listen to the apps' object events, and tell the registry someone
+        // does: GTK 4 sends them only while a listener is registered.
+        let events = rt.block_on(async {
+            let stream =
+                MessageStream::for_match_rule(EVENT_RULE, &conn, NonZeroUsize::new(EVENT_QUEUE))
+                    .await
+                    .ok()?;
+            // Newer registries take the event, its properties and our name;
+            // older ones the event alone.
+            let newer_args = ("object:", Vec::<String>::new(), "");
+            let older_args = ("object:",);
+            let newer = tokio::time::timeout(
+                Duration::from_secs(1),
+                conn.call_method(
+                    Some(REGISTRY_BUS),
+                    REGISTRY_PATH,
+                    Some(IFACE_REGISTRY),
+                    "RegisterEvent",
+                    &newer_args,
+                ),
+            )
+            .await;
+            let registered = matches!(newer, Ok(Ok(_)))
+                || matches!(
+                    tokio::time::timeout(
+                        Duration::from_secs(1),
+                        conn.call_method(
+                            Some(REGISTRY_BUS),
+                            REGISTRY_PATH,
+                            Some(IFACE_REGISTRY),
+                            "RegisterEvent",
+                            &older_args,
+                        ),
+                    )
+                    .await,
+                    Ok(Ok(_))
+                );
+            registered.then_some(stream)
+        });
         Ok(ZbusAtspi {
             rt,
             conn,
             read_started: None,
             detail: false,
+            events,
+            heard: HashSet::new(),
+            steady: HashMap::new(),
         })
     }
 
@@ -634,6 +694,52 @@ async fn read_raw(conn: &Connection, n: &NodeRef, detail: bool) -> Option<Raw> {
     Some(raw)
 }
 
+/// An object's states and extents now (`AtspiRead::refresh_many`): two
+/// calls, together. None if it didn't answer in time.
+async fn read_fresh(conn: &Connection, n: &NodeRef) -> Option<Fresh> {
+    let window_coords = (COORD_WINDOW,);
+    let (bits, extents) = tokio::join!(
+        read_state_bits(conn, n),
+        call(
+            conn,
+            &n.bus,
+            &n.path,
+            IFACE_COMPONENT,
+            "GetExtents",
+            &window_coords,
+        ),
+    );
+    let bits = bits?;
+    let rel_extents = match extents {
+        Ok(m) => m
+            .body()
+            .deserialize::<(i32, i32, i32, i32)>()
+            .ok()
+            .map(|(x, y, w, h)| Rect {
+                x: f64::from(x),
+                y: f64::from(y),
+                width: f64::from(w),
+                height: f64::from(h),
+            }),
+        Err(Miss::Timeout) => return None,
+        Err(Miss::Error) => None,
+    };
+    Some(Fresh {
+        states: state_names(&bits),
+        rel_extents,
+    })
+}
+
+/// Whether the app at `root` is GTK 4 (`Application.ToolkitName` "GTK",
+/// `Version` 4.x). None if it didn't say.
+async fn gtk4(conn: &Connection, root: &NodeRef) -> Option<bool> {
+    let (name, version) = tokio::join!(
+        property_string(conn, root, IFACE_APPLICATION, "ToolkitName"),
+        property_string(conn, root, IFACE_APPLICATION, "Version"),
+    );
+    Some(name.ok()? == "GTK" && version.ok()?.starts_with("4."))
+}
+
 async fn pid_of(conn: &Connection, bus: &str) -> Option<i32> {
     let m = call(
         conn,
@@ -668,8 +774,82 @@ impl AtspiRead for ZbusAtspi {
                 break;
             }
             let (conn, detail) = (self.conn.clone(), self.detail);
-            let got = self.rt.block_on(join_raws(
+            let got = self.rt.block_on(join_all(
                 chunk.iter().map(|n| read_raw(&conn, n, detail)).collect(),
+            ));
+            out.extend(got);
+        }
+        out
+    }
+
+    /// The events since the last call, all in by now: `app_roots` asked
+    /// every app something, and an app's answer comes after the events it
+    /// sent before it. Apps are trusted when they are GTK 4 and have sent at
+    /// least one event since we listen.
+    fn changes(&mut self) -> Changes {
+        let ZbusAtspi {
+            rt,
+            events,
+            heard,
+            steady,
+            ..
+        } = self;
+        let Some(stream) = events.as_mut() else {
+            return Changes::Unknown;
+        };
+        let mut objects = HashSet::new();
+        let (mut got, mut lost, mut closed) = (0usize, false, false);
+        rt.block_on(async {
+            loop {
+                let next =
+                    std::future::poll_fn(|cx| Poll::Ready(Pin::new(&mut *stream).poll_next(cx)))
+                        .await;
+                match next {
+                    Poll::Ready(Some(Ok(m))) => {
+                        got += 1;
+                        let h = m.header();
+                        if let (Some(bus), Some(path)) = (h.sender(), h.path()) {
+                            heard.insert(bus.to_string());
+                            objects.insert(NodeRef {
+                                bus: bus.to_string(),
+                                path: path.to_string(),
+                            });
+                        }
+                    }
+                    Poll::Ready(Some(Err(_))) => lost = true,
+                    Poll::Ready(None) => {
+                        closed = true;
+                        break;
+                    }
+                    Poll::Pending => break,
+                }
+            }
+        });
+        if closed {
+            *events = None;
+        }
+        // A full queue may have dropped some.
+        if lost || closed || got >= EVENT_QUEUE - 1 {
+            return Changes::Unknown;
+        }
+        let steady = steady
+            .iter()
+            .filter(|(bus, gtk4)| **gtk4 && heard.contains(*bus))
+            .map(|(bus, _)| bus.clone())
+            .collect();
+        Changes::Known { objects, steady }
+    }
+
+    fn refresh_many(&mut self, ns: &[NodeRef]) -> Vec<Option<Fresh>> {
+        let mut out: Vec<Option<Fresh>> = Vec::with_capacity(ns.len());
+        for chunk in ns.chunks(IN_FLIGHT) {
+            if self.out_of_time() {
+                out.resize(ns.len(), None);
+                break;
+            }
+            let conn = self.conn.clone();
+            let got = self.rt.block_on(join_all(
+                chunk.iter().map(|n| read_fresh(&conn, n)).collect(),
             ));
             out.extend(got);
         }
@@ -678,7 +858,7 @@ impl AtspiRead for ZbusAtspi {
 
     fn app_roots(&mut self) -> Option<Vec<AtspiApp>> {
         let conn = self.conn.clone();
-        self.rt.block_on(async move {
+        let apps = self.rt.block_on(async move {
             let m = call(
                 &conn,
                 REGISTRY_BUS,
@@ -704,7 +884,23 @@ impl AtspiRead for ZbusAtspi {
                 apps.push(AtspiApp { root, name, pid });
             }
             Some(apps)
-        })
+        })?;
+        // Each app's toolkit, once: GTK 4's events can be trusted.
+        let new: Vec<NodeRef> = apps
+            .iter()
+            .filter(|a| !self.steady.contains_key(&a.root.bus))
+            .map(|a| a.root.clone())
+            .collect();
+        if self.events.is_some() && !new.is_empty() {
+            let conn = self.conn.clone();
+            let found = self
+                .rt
+                .block_on(join_all(new.iter().map(|root| gtk4(&conn, root)).collect()));
+            for (root, gtk4) in new.into_iter().zip(found) {
+                self.steady.insert(root.bus, gtk4.unwrap_or(false));
+            }
+        }
+        Some(apps)
     }
 
     fn insert_text(&mut self, n: &NodeRef, text: &str) -> Result<(), String> {
@@ -761,9 +957,9 @@ impl AtspiRead for ZbusAtspi {
 }
 
 /// Runs `reads` together on this thread and gives their answers in order.
-async fn join_raws<F: Future<Output = Option<Raw>>>(reads: Vec<F>) -> Vec<Option<Raw>> {
+async fn join_all<T, F: Future<Output = Option<T>>>(reads: Vec<F>) -> Vec<Option<T>> {
     let mut reads: Vec<Pin<Box<F>>> = reads.into_iter().map(Box::pin).collect();
-    let mut got: Vec<Option<Option<Raw>>> = reads.iter().map(|_| None).collect();
+    let mut got: Vec<Option<Option<T>>> = reads.iter().map(|_| None).collect();
     std::future::poll_fn(|cx| {
         let mut waiting = false;
         for (read, out) in reads.iter_mut().zip(got.iter_mut()) {

@@ -169,6 +169,8 @@ if [ "$model" = script ]; then
   PIKKO="$REPO/core/target/debug/pikko"
   AGENTD_BIN="$REPO/core/target/debug/agentd"
   export GTK_A11Y=atspi
+  # The helper logs each AT-SPI read's counts (never names) to agentd.log.
+  export PIKKO_ATSPI_STATS=1
   rig_up --trusted --outputs 1
   export XDG_SESSION_TYPE=wayland HOME="$TMP/home"
   mkdir -p "$HOME"
