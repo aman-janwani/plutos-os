@@ -46,7 +46,7 @@ Test tracks with invited people don't need the review, so they come first.
 |---|---|---|---|
 | C1 | **A privacy policy link inside the app** | Apple: the policy must be linked "within the app in an easily accessible manner" ([5.1.1(i)](https://developer.apple.com/app-store/review/guidelines/#5.1.1)) | The page's address (F6) |
 | C2 | **Remove ML Kit from Android, or declare it.** The QR scanner's library sends device details, identifiers and performance data to Google for diagnostics ([ML Kit's own list](https://developers.google.com/ml-kit/android-data-disclosure)), and names no general way to turn that off | Otherwise the Google form must say the app collects data, and "nothing is collected" is untrue on Android | Decision D3 |
-| C3 | **Fix a sentence that isn't true.** In view-only mode the app says "You can change that in Plutos settings" (`src/ui/Tasks.tsx`). The link service has the setting, but the desktop's Settings page only shows it | A reader would look for a control that isn't there | Add the control to the desktop, or change the sentence |
+| C3 | **A control for view-only phones on the desktop**, or drop the mode. The link service can hold a phone to looking only, but the desktop's Settings page only shows the level and can't change it. The app no longer says it can | The listing doesn't mention view-only until a person can choose it | The desktop's phone page |
 | C4 | **Release workflow** on a `mobile-v*` tag: build, sign, upload to TestFlight and Play internal testing. It must stop with a clear message when a secret is missing | The design's section 8 | F2, F3, F4 |
 | C5 | **iPhone signing set-up**: team, distribution certificate, profile. The project has no team set | No upload without it | F2 |
 | C6 | **Real phones.** The fingerprint and Face ID prompts have never been tried on a real phone; emulators can't prove them | The approval is the heart of the app | A phone of each kind, and a Plutos PC |
@@ -132,7 +132,7 @@ Each step waits only for what its last column names.
 
 | Step | What | Waits for |
 |---|---|---|
-| 1 | Merge this branch. Do C3 and C7 | Nothing |
+| 1 | Merge this branch. Do C7 | Nothing |
 | 2 | Decide D1 to D4. Start F1 (the reviewer may have a queue) and F3 (the identity check takes Google's time, not ours) | The founder |
 | 3 | C2, C8 | D3, D4 |
 | 4 | Relay server and domain; privacy and support pages. Then C1 | F5, F6 |

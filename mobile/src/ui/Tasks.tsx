@@ -168,7 +168,7 @@ export function Tasks({ app, state }: { app: App; state: AppState }) {
       ) : (
         <View style={s.off}>
           <T v="small" style={s.grey}>
-            This phone can look but not send tasks. You can change that in Plutos settings.
+            This phone can look but not send tasks.
           </T>
         </View>
       )}
