@@ -279,7 +279,7 @@ fn open(rig: &Shared, url: &str) {
     let view = new_view(rig, id);
     {
         let mut r = rig.borrow_mut();
-        r.stack.add_named(&view, Some(&id.to_string()));
+        r.stack.add_named(&view, Some(id.to_string().as_str()));
         let now = r.now_ms();
         r.tabs.push(Tab {
             id,
@@ -310,7 +310,7 @@ fn wake(rig: &Shared, id: u32) {
     let view = new_view(rig, id);
     {
         let mut r = rig.borrow_mut();
-        r.stack.add_named(&view, Some(&id.to_string()));
+        r.stack.add_named(&view, Some(id.to_string().as_str()));
         if let Some(t) = r.tab(id) {
             t.view = Some(view.clone());
             t.note = Some(Note::Reloaded);
