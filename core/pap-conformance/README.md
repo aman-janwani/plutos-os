@@ -41,8 +41,8 @@ when the check could not run (no consumer to bind, bad arguments). CMD's
 process group is stopped at the end.
 
 In this repository `desktop/docker/cc-tests/t_pap_conformance.sh` runs it in
-the rig against pap-web and against the Rust reference provider, and against a
-reference with its rules broken on purpose, which must fail.
+the rig against pap-web, the Rust reference provider and pap-accesskit, and
+against a reference with its rules broken on purpose, which must fail.
 
 ## The target
 
@@ -73,11 +73,12 @@ and describe these app verbs (dotted ids; their indices are the provider's):
 | `conf.flood` | `bytes`: number, `token`: string | Renames rows (any nodes) round after round, until about `bytes` bytes of changes went out; then names `conf.status` `flooded TOKEN`. It answers done at once. |
 | `conf.tick` | `on`: boolean | Starts (on) or stops renaming `conf.tick` `tick N+1` every 200 ms or so. |
 
-Each verb answers `done` when it did what it says. Two targets ship with
+Each verb answers `done` when it did what it says. Three targets ship with
 Plutos: the Rust reference (`probe pap-provider APP_ID reference`, in
-`core/pikko-wl-protocols/examples/probe.rs`) and pap-web's
+`core/pikko-wl-protocols/examples/probe.rs`), pap-web's
 (`desktop/ui/src/apps/testapp/pap-conformance`, opened as a test page of
-`pikko-app`).
+`pikko-app`) and pap-accesskit's (`core/pap-accesskit/examples/conformance.rs`,
+an AccessKit app whose verbs are its own app verbs, as AccessKit has none).
 
 ## The scenarios
 

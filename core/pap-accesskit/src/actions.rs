@@ -1,8 +1,9 @@
-//! PAP invokes as AccessKit action requests.
+//! PAP invokes as AccessKit action requests, and as the app's own verbs.
 //!
 //! Only the standard verbs AccessKit has an action for are offered, and only
 //! what is offered runs. An AccessKit custom action has a label and no risk,
-//! so it is never offered: nothing would say what it does.
+//! so it is never offered: nothing would say what it does. The app's own
+//! verbs (`Provider::set_verbs`) are PAP's, with their risk and params.
 
 use accesskit::{Action, ActionData, ActionRequest, Node, TreeId};
 use pap_schema::pb;
@@ -81,4 +82,54 @@ fn value(node: &Node, p: &pb::ParamValue) -> Result<ActionData, &'static str> {
         .filter(|x: &f64| x.is_finite())
         .map(ActionData::NumericValue)
         .ok_or("It needs a number.")
+}
+
+/// App verbs' indices start here (`ActionDescriptor.index`).
+pub(crate) const FIRST_APP_VERB: u32 = 100;
+
+/// Whether `a` may be offered as one of the app's own verbs.
+pub(crate) fn verb_ok(a: &pap_tree::Action) -> bool {
+    let known =
+        |kind: i32| pb::ParamKind::try_from(kind).is_ok_and(|k| k != pb::ParamKind::Unspecified);
+    a.index >= FIRST_APP_VERB && a.id.contains('.') && a.params.iter().all(|p| known(p.kind))
+}
+
+/// The id of the app verb `inv` calls, among `verbs`. `Err` says why not, in
+/// plain words.
+pub(crate) fn verb<'a>(
+    inv: &pb::Invoke,
+    verbs: &'a [pap_tree::Action],
+) -> Result<&'a str, &'static str> {
+    let verb = verbs
+        .iter()
+        .find(|a| a.index == inv.action)
+        .ok_or("It can't do that.")?;
+    // The app's verbs are the app's, not a node's.
+    if inv.node.is_some() {
+        return Err("It can't do that.");
+    }
+    let fits = |spec: &pb::ParamSpec, v: &pb::ParamValue| {
+        use pb::param_value::Value;
+        match (pb::ParamKind::try_from(spec.kind), &v.value) {
+            (Ok(pb::ParamKind::String), Some(Value::Text(_)))
+            | (Ok(pb::ParamKind::Boolean), Some(Value::Flag(_)))
+            | (Ok(pb::ParamKind::FileToken), Some(Value::FileToken(_))) => true,
+            (Ok(pb::ParamKind::Number), Some(Value::Number(x))) => x.is_finite(),
+            (Ok(pb::ParamKind::OneOf), Some(Value::Text(t))) => spec.choices.contains(t),
+            _ => false,
+        }
+    };
+    let each = verb.params.iter().all(|spec| {
+        let mut given = inv.params.iter().filter(|v| v.name == spec.name);
+        matches!((given.next(), given.next()), (Some(v), None) if fits(spec, v))
+    });
+    let known = inv
+        .params
+        .iter()
+        .all(|v| verb.params.iter().any(|spec| spec.name == v.name));
+    if each && known {
+        Ok(&verb.id)
+    } else {
+        Err("It needs other values.")
+    }
 }

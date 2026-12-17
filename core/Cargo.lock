@@ -3019,8 +3019,13 @@ name = "pap-accesskit"
 version = "0.4.0"
 dependencies = [
  "accesskit",
+ "libc",
  "pap-schema",
  "pap-tree",
+ "pikko-wl-protocols",
+ "prost",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]

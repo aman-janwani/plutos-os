@@ -11,7 +11,7 @@ use accesskit::{
     Action, ActionHandler, ActionRequest, ActivationHandler, Node, NodeId, Role, TreeId, TreeInfo,
     TreeUpdate,
 };
-use pap_accesskit::{Delivery, Provider, Transport};
+use pap_accesskit::{Carry, Delivery, Provider, Transport};
 use pap_schema::{MAX_PART_BYTES, decode_frame, pb};
 use pap_tree::{Mirror, Refs, Shape, compact_outline, outline_diff};
 
@@ -32,7 +32,7 @@ struct Reader {
 struct Wire(Rc<RefCell<Reader>>);
 
 impl Transport for Wire {
-    fn send(&mut self, frame: Vec<u8>) -> Delivery {
+    fn send(&mut self, frame: Vec<u8>, _: Carry) -> Delivery {
         let mut r = self.0.borrow_mut();
         r.bytes += frame.len();
         let frame = decode_frame(&frame, MAX_PART_BYTES).expect("a frame that reads");
@@ -155,6 +155,7 @@ fn main() {
         ..pb::Invoke::default()
     };
     provider.invoke(&press, now, &mut app);
+    // The answer goes with the update that shows the press.
     provider
         .update_if_active(|| app.tree())
         .expect("a good tree");

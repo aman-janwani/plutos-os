@@ -12,3 +12,15 @@ rust-version.workspace = true
 accesskit = "~0.25.2"
 pap-schema = { path = "../pap-schema" }
 pap-tree = { path = "../pap-tree" }
+
+# The Wayland half (PapAdapter): plutos_agent_v1 and a ring, on Linux only;
+# elsewhere the conversion builds alone.
+[target.'cfg(target_os = "linux")'.dependencies]
+pikko-wl-protocols = { path = "../pikko-wl-protocols" }
+wayland-client = "~0.31"
+prost = "~0.14"
+libc = "~0.2"
+
+# The conformance example opens a window of its own.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-protocols = { version = "~0.32", features = ["client"] }

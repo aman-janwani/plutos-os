@@ -39,8 +39,10 @@ pub enum UpdateError {
     Unattached(NodeId),
     /// The focused node is not in the tree.
     MissingFocus(NodeId),
-    /// The tree breaks one of PAP's limits: 64 MB, or 100,000 nodes, where
-    /// the app's own count, sent or not.
+    /// The tree breaks one of PAP's limits: 64 MB, or 100,000 nodes sent.
+    /// Text runs and hidden nodes are not sent, so they don't count there;
+    /// but no more than [`MAX_APP_NODES`] of the app's own nodes are looked
+    /// at.
     TooBig(String),
 }
 
@@ -60,6 +62,11 @@ impl fmt::Display for UpdateError {
 }
 
 impl std::error::Error for UpdateError {}
+
+/// The most of the app's own nodes a tree may have: four for each node the
+/// reader takes, so that a text of many lines, each a label with its text
+/// run, still goes.
+pub const MAX_APP_NODES: usize = 4 * MAX_NODES;
 
 /// The most secret nodes remembered one by one (about 2 MB).
 const MAX_SECRETS: usize = 100_000;
@@ -125,6 +132,11 @@ impl Tree {
             secrets: Secrets::These(HashSet::new()),
             scale: 1.0,
         }
+    }
+
+    /// Whether there is a tree.
+    pub fn has_tree(&self) -> bool {
+        self.root.is_some()
     }
 
     /// Forgets the nodes. Ids go on, and what was secret stays so.
@@ -196,18 +208,20 @@ impl Tree {
     }
 
     /// The nodes in reading order, each with its parent's place in the list.
-    /// No more than the reader takes: nothing is built for a tree over that.
+    /// No more than [`MAX_APP_NODES`]: nothing is built for a tree over that.
     fn order(&self, root: NodeId) -> Result<Vec<(NodeId, Option<usize>)>, UpdateError> {
         if !self.nodes.contains_key(&root) {
             return Err(UpdateError::MissingRoot(root));
         }
-        let mut out = Vec::with_capacity(self.nodes.len().min(MAX_NODES));
+        let mut out = Vec::with_capacity(self.nodes.len().min(MAX_APP_NODES));
         let mut seen = HashSet::from([root]);
         let mut stack = vec![(root, None)];
         while let Some((id, parent)) = stack.pop() {
             let at = out.len();
-            if at == MAX_NODES {
-                return Err(UpdateError::TooBig(format!("over {MAX_NODES} nodes")));
+            if at == MAX_APP_NODES {
+                return Err(UpdateError::TooBig(format!(
+                    "over {MAX_APP_NODES} of the app's nodes"
+                )));
             }
             out.push((id, parent));
             let children = self.nodes[&id].children();
@@ -239,21 +253,30 @@ impl Tree {
     }
 
     /// The tree in PAP's terms; `None` while there is none.
-    pub fn mirror(&self) -> Option<Mirror> {
-        let root = self.root?;
-        let order = self.order(root).ok()?;
+    pub fn mirror(&self) -> Result<Option<Mirror>, UpdateError> {
+        let Some(root) = self.root else {
+            return Ok(None);
+        };
+        let order = self.order(root)?;
         let view = View::new(self, &order);
+        let sent: Vec<usize> = (0..order.len()).filter(|&i| view.sent(i)).collect();
+        if sent.len() > MAX_NODES {
+            return Err(UpdateError::TooBig(format!(
+                "{} nodes to send, over {MAX_NODES}",
+                sent.len()
+            )));
+        }
         let focus = view.focus();
-        let nodes = (0..order.len())
-            .filter(|&i| view.sent(i))
+        let nodes = sent
+            .into_iter()
             .map(|i| view.node(i, focus == Some(i)))
             .collect();
-        Some(Mirror::from_tree(
+        Ok(Some(Mirror::from_tree(
             0,
             self.ids[&root],
             nodes,
             focus.map(|i| self.ids[&order[i].0]),
-        ))
+        )))
     }
 }
 
@@ -452,14 +475,24 @@ impl<'a> View<'a> {
         let s = &self.seen[i];
         let n = s.node;
         let mut out = pap_tree::Node::new(self.tree.ids[&s.id], role(n.role()));
-        if let Some(n) = self.words(i) {
-            out.key = n.author_id().map(|k| wire_text(k).to_owned());
-            if n.role() == Role::Unknown {
-                out.role_raw = n
-                    .role_description()
-                    .or(n.class_name())
-                    .map(|r| wire_text(r).to_owned());
+        match self.words(i) {
+            Some(n) => {
+                out.key = n.author_id().map(|k| wire_text(k).to_owned());
+                if n.role() == Role::Unknown {
+                    out.role_raw = n
+                        .role_description()
+                        .or(n.class_name())
+                        .map(|r| wire_text(r).to_owned());
+                }
             }
+            // A password field's author id is the app's name for the field
+            // (PAP's key: "stable meaning set by the app"), never what is
+            // typed in it, and the reader finds the field by it. A node that
+            // is secret for any other reason has none.
+            None if n.role() == Role::PasswordInput => {
+                out.key = n.author_id().map(|k| wire_text(k).to_owned());
+            }
+            None => {}
         }
         let name = self.name(i);
         out.description = self.description(i, &name);

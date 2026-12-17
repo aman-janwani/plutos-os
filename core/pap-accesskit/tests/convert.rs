@@ -13,7 +13,7 @@ use accesskit::{
     Invalid, Node, NodeId, Rect, Role, TextPosition, TextSelection, Toggled, TreeId, TreeInfo,
     TreeUpdate, Uuid,
 };
-use pap_accesskit::{Delivery, Provider, ROLES, Transport, UpdateError, role};
+use pap_accesskit::{Carry, Delivery, Provider, ROLES, Transport, UpdateError, role};
 use pap_schema::{Body, Frame, MAX_PART_BYTES, decode_frame, pb};
 use pap_tree::{Mirror, NodeValue, RectI, RelationKind, States, outline_line};
 
@@ -28,7 +28,7 @@ struct Wire {
 }
 
 impl Transport for Wire {
-    fn send(&mut self, frame: Vec<u8>) -> Delivery {
+    fn send(&mut self, frame: Vec<u8>, _: Carry) -> Delivery {
         if self.lose.get() {
             return Delivery::Lost;
         }
@@ -125,8 +125,10 @@ impl Rig {
         self.mirror.iter().any(|n| n.name == name)
     }
 
+    /// Its answer, not waiting for the app's next update.
     fn invoke(&mut self, inv: pb::Invoke) -> pb::InvokeResult {
         self.p.invoke(&inv, NOW, &mut self.app);
+        self.p.poll(u64::MAX);
         match self.read().as_slice() {
             [
                 Frame {

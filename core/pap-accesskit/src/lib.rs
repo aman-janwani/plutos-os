@@ -5,15 +5,30 @@
 //! much of a node the toolkit sends again. An invoke comes back as an
 //! [`accesskit::ActionRequest`].
 //!
-//! This is the part that needs no desktop. Frames go to a [`Transport`];
-//! the one over Wayland (`plutos_agent_v1` and its ring) is not here yet.
+//! A [`Provider`] needs no desktop: its frames go to a [`Transport`]. On
+//! Linux, `PapAdapter` puts them on a window's `plutos_agent_v1` ring, as
+//! AccessKit's own adapters put a tree on the platform's accessibility bus.
 //!
+//! - **Followed all the time.** AccessKit's adapters ask the app for updates
+//!   only while a reader is there. A provider asks always, keeps the tree,
+//!   and builds and sends nothing while nobody reads. Otherwise a password
+//!   field made and then shown while nobody read would come to the first
+//!   reader as a plain field. What it costs the app is building the updates;
+//!   the provider's part is a walk of the tree per update.
+//! - **Answers.** An action asked of an AccessKit app happens in the app's
+//!   own time, and its next update shows it. So an answer waits for that
+//!   update (at most [`ANSWER_HOLD_MS`], and never past the invoke's
+//!   deadline), and then names the frame that shows it (`result_seq`).
+//! - **The app's own verbs.** AccessKit has no word for them: an app that
+//!   wants PAP's dotted verbs describes them with [`Provider::set_verbs`]
+//!   and runs them in a [`VerbHandler`].
 //! - **Ids.** PAP ids are the provider's own, from 1 on, and none is used
 //!   twice, whatever the app does with its AccessKit ids.
 //! - **Passwords.** A `PasswordInput` is secret, and so is everything inside
 //!   it. A secret node is sent as secure, without what is in it, and the one
 //!   text it has is its name: its own label, or that of a node which is not
-//!   secret. No other node gets its words. That is so for the provider's
+//!   secret. A node that is a password field now also has its key (its
+//!   author id, the app's name for it). No other node gets its words. That is so for the provider's
 //!   life, by AccessKit id: when the app shows the password, moves the text
 //!   elsewhere, or uses the id again for something harmless. After 100,000
 //!   such nodes every node the provider hasn't seen before is secret. A
@@ -23,6 +38,9 @@
 //!   declared", and Plutos judges by its own rules alone, from the node's
 //!   name. So a node that can be pressed is named by the words on it when it
 //!   has no label; with a label, the label alone counts.
+//! - **Size.** The reader takes 100,000 nodes; text runs and hidden nodes
+//!   are not sent, so they don't count. Four of the app's nodes per node the
+//!   reader takes are looked at, no more.
 //! - **Broken updates.** Where AccessKit would panic, an update is an
 //!   [`UpdateError`], the reader's tree becomes empty (what it showed no
 //!   longer follows the app, so none of it may be pressed) and the next
@@ -31,8 +49,12 @@
 //!   holds one has no children.
 
 mod actions;
+#[cfg(target_os = "linux")]
+mod ring;
 mod roles;
 mod update;
+#[cfg(target_os = "linux")]
+mod wayland;
 
 use std::collections::VecDeque;
 
@@ -42,30 +64,71 @@ use pap_schema::{
 };
 use pap_tree::{Mirror, NodeValue, diff, fits_in_one_frame};
 
+#[cfg(target_os = "linux")]
+pub use ring::RingTransport;
 pub use roles::{ROLES, role};
-pub use update::UpdateError;
+pub use update::{MAX_APP_NODES, UpdateError};
+#[cfg(target_os = "linux")]
+pub use wayland::{PapAdapter, RING_BYTES_VAR};
 
 /// Where a provider's frames go.
 ///
-/// A provider has no clock and no thread: it sends only inside a call. So
-/// when a frame is lost, it is the transport's side that has to act, or the
-/// reader of an app that goes idle waits for good:
+/// A provider has no thread: it sends only inside a call. So when a frame is
+/// lost, it is the transport's side that has to act, or the reader of an
+/// app that goes idle waits for good:
 ///
 /// 1. **Hold what can wait.** A frame that is kept to be written later, in
-///    order, is [`Taken`](Delivery::Taken). A snapshot's parts may be more
-///    than a ring holds, so they have to wait for room rather than be lost.
-/// 2. **Never lose an answer.** A `Body::InvokeResult` is sent once, and a
-///    whole tree doesn't say it again: hold it, also when the frames around
-///    it are dropped. (Were it lost, the reader could only ask again with the
-///    same request id before the deadline: it then gets the same answer, and
-///    the action doesn't run twice.)
-/// 3. **After [`Lost`](Delivery::Lost), call [`Provider::resync`]** once there
-///    is room, whether or not the app has anything new, and after `send` has
-///    returned. If a frame of that is lost too, do it again.
+///    order, is [`Taken`](Delivery::Taken). A whole tree's parts may be more
+///    than a ring holds, so [`Carry::Part`] has to wait for room rather than
+///    be lost.
+/// 2. **Never lose an answer.** A [`Carry::Answer`] is sent once, and a whole
+///    tree doesn't say it again. If it goes with the frames around it, give
+///    it back with [`Provider::resend_answer`] after the resync below.
+///    (Were it lost, the reader could only ask again with the same request
+///    id before the deadline: it then gets the same answer, and the action
+///    doesn't run twice.)
+/// 3. **After [`Lost`](Delivery::Lost), call [`Provider::resync`]**, whether
+///    or not the app has anything new, and after `send` has returned. If a
+///    frame of that is lost too, do it again.
+///
+/// [`RingTransport`] does 1 itself; `PapAdapter` does 2 and 3.
 pub trait Transport {
     /// Takes one encoded frame (header and body). Frames come in order.
-    fn send(&mut self, frame: Vec<u8>) -> Delivery;
+    fn send(&mut self, frame: Vec<u8>, carry: Carry) -> Delivery;
 }
+
+/// How a frame may travel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Carry {
+    /// A part of a whole tree: a snapshot part, or a text delta between two.
+    /// It waits for room.
+    Part,
+    /// An invoke's answer. It waits for room.
+    Answer,
+    /// A change: a diff, or a text delta after a whole tree. It may be lost.
+    Change,
+}
+
+/// Runs the app's own verbs (see [`Provider::set_verbs`]).
+pub trait VerbHandler {
+    /// Runs the verb with the dotted id `verb`. `params` hold one value of
+    /// the declared kind for each declared param, and no others. Like
+    /// AccessKit's `do_action`, it says nothing back: what the verb changed
+    /// comes with the app's next update.
+    fn do_verb(&mut self, verb: &str, params: &[pb::ParamValue]);
+}
+
+/// The verbs of an app that has none.
+pub struct NoVerbs;
+
+impl VerbHandler for NoVerbs {
+    fn do_verb(&mut self, _: &str, _: &[pb::ParamValue]) {}
+}
+
+/// How long an answer waits for the app's next update, at most (ms). An app
+/// that draws at all updates within a frame or two of doing what it was
+/// asked; an action that changes nothing is answered after this time.
+pub const ANSWER_HOLD_MS: u64 = 250;
 
 /// What became of a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +143,16 @@ pub enum Delivery {
 
 /// Answered invokes remembered, so that one that comes twice runs once.
 const MAX_ANSWERED: usize = 256;
+
+/// An invoke that ran, its answer waiting for the tree that shows it.
+struct Held {
+    result: pb::InvokeResult,
+    deadline: u64,
+    /// When it goes without that tree.
+    until: u64,
+    /// `tree_seq` when it ran.
+    since: u64,
+}
 
 /// One surface's tree, from an AccessKit app to its reader.
 pub struct Provider<T> {
@@ -98,8 +171,15 @@ pub struct Provider<T> {
     broken: bool,
     /// The last frame's seq.
     seq: u64,
+    /// The seq of the last frame that changed the reader's tree.
+    tree_seq: u64,
     /// Invokes answered before their deadline, and that deadline.
     answered: VecDeque<(u64, pb::InvokeResult)>,
+    /// Invokes whose answer waits.
+    held: Vec<Held>,
+    hold_ms: u64,
+    /// The app's own verbs.
+    verbs: Vec<pap_tree::Action>,
 }
 
 impl<T: Transport> Provider<T> {
@@ -114,39 +194,88 @@ impl<T: Transport> Provider<T> {
             fresh: true,
             broken: false,
             seq: 0,
+            tree_seq: 0,
             answered: VecDeque::new(),
+            held: Vec::new(),
+            hold_ms: ANSWER_HOLD_MS,
+            verbs: Vec::new(),
         }
     }
 
-    /// Someone starts to read (`observed(true)`): the app is asked for its
-    /// whole tree. An app that has none yet sends it with its next
-    /// [`update_if_active`](Self::update_if_active).
-    pub fn activate(&mut self, app: &mut impl ActivationHandler) -> Result<(), UpdateError> {
-        self.active = true;
-        self.tree.clear();
-        self.fresh = true;
-        self.broken = false;
+    /// Asks the app for its whole tree now, if the provider has none, before
+    /// anybody reads: from then on it knows each password field the app
+    /// makes (see the crate docs). An app that has no tree to give sends it
+    /// with its next [`update_if_active`](Self::update_if_active).
+    pub fn start(
+        &mut self,
+        app: &mut (impl ActivationHandler + ?Sized),
+    ) -> Result<(), UpdateError> {
+        if self.tree.has_tree() {
+            return Ok(());
+        }
         match app.request_initial_tree() {
             Some(u) => self.update(u),
             None => Ok(()),
         }
     }
 
-    /// Nobody reads any more: the tree goes, and no update is asked for.
-    pub fn deactivate(&mut self) {
-        self.active = false;
-        self.tree.clear();
-        self.sent = Mirror::new();
+    /// Someone starts to read (`observed(true)`): the reader gets the whole
+    /// tree. The app is asked for it afresh; an app that has none to give
+    /// leaves the one kept.
+    pub fn activate(
+        &mut self,
+        app: &mut (impl ActivationHandler + ?Sized),
+    ) -> Result<(), UpdateError> {
+        self.active = true;
         self.fresh = true;
+        match app.request_initial_tree() {
+            Some(u) => self.update(u),
+            None => {
+                let done = self.publish();
+                self.checked(done)
+            }
+        }
     }
 
-    /// Asks `f` for an update if someone reads, and sends what it changes.
+    /// Nobody reads any more: nothing is sent until someone does, and no
+    /// answer that waits is sent. The tree is still kept.
+    pub fn deactivate(&mut self) {
+        self.active = false;
+        self.sent = Mirror::new();
+        self.fresh = true;
+        self.held.clear();
+    }
+
+    /// Whether someone reads.
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// Asks `f` for an update, keeps it, and sends what it changes if
+    /// someone reads. Unlike AccessKit's own adapters, this asks whether or
+    /// not anyone reads (see the crate docs).
     pub fn update_if_active(&mut self, f: impl FnOnce() -> TreeUpdate) -> Result<(), UpdateError> {
-        if self.active {
-            self.update(f())
-        } else {
-            Ok(())
-        }
+        let done = self.update(f());
+        // What the app did when asked shows now, if at all.
+        self.release(|_| true);
+        done
+    }
+
+    /// The app's own verbs, which the reader sees with the tree. Each needs
+    /// an index from 100 on that no other verb ever had, a dotted id (such
+    /// as `doc.export_pdf`) and params of kinds PAP knows; other verbs are
+    /// left out. An invoke of one goes to the [`VerbHandler`] given to
+    /// [`invoke_with`](Self::invoke_with), without a node.
+    pub fn set_verbs(&mut self, verbs: Vec<pap_tree::Action>) -> Result<(), UpdateError> {
+        self.verbs = verbs.into_iter().filter(actions::verb_ok).collect();
+        let done = self.publish();
+        self.checked(done)
+    }
+
+    /// How long an answer waits for the app's next update, at most, in ms
+    /// ([`ANSWER_HOLD_MS`] unless set).
+    pub fn set_answer_hold(&mut self, ms: u64) {
+        self.hold_ms = ms;
     }
 
     /// How many of AccessKit's pixels one surface point has. AccessKit
@@ -174,15 +303,53 @@ impl<T: Transport> Provider<T> {
         self.seq
     }
 
+    /// The transport.
+    pub fn transport(&self) -> &T {
+        &self.transport
+    }
+
+    /// The transport, to change.
+    pub fn transport_mut(&mut self) -> &mut T {
+        &mut self.transport
+    }
+
+    /// [`invoke_with`](Self::invoke_with) for an app without verbs of its
+    /// own.
+    pub fn invoke(
+        &mut self,
+        inv: &pb::Invoke,
+        now_unix_ms: u64,
+        app: &mut (impl ActionHandler + ?Sized),
+    ) {
+        self.invoke_with(inv, now_unix_ms, app, &mut NoVerbs);
+    }
+
     /// Runs an invoke and answers it. `now_unix_ms` is the wall clock's time,
     /// which the invoke's deadline is in.
     ///
-    /// AccessKit doesn't say whether an action worked, or when: `DONE` means
-    /// the app was asked, and `result_seq` is 0. What it changed comes with
-    /// the app's next update.
-    pub fn invoke(&mut self, inv: &pb::Invoke, now_unix_ms: u64, app: &mut impl ActionHandler) {
+    /// AccessKit doesn't say whether an action worked: `DONE` means the app
+    /// was asked. The answer waits for the app's next update, and its
+    /// `result_seq` is the last frame that update sent, or 0 if it sent none
+    /// or none came in time (see [`poll`](Self::poll)). A refusal goes at
+    /// once.
+    pub fn invoke_with(
+        &mut self,
+        inv: &pb::Invoke,
+        now_unix_ms: u64,
+        app: &mut (impl ActionHandler + ?Sized),
+        verbs: &mut (impl VerbHandler + ?Sized),
+    ) {
         self.answered
             .retain(|(deadline, _)| *deadline >= now_unix_ms);
+        if inv.request_id != 0
+            && self
+                .held
+                .iter()
+                .any(|h| h.result.request_id == inv.request_id)
+        {
+            // It ran: its answer comes.
+            return;
+        }
         if let Some((_, r)) = self
             .answered
             .iter()
@@ -195,34 +362,88 @@ impl<T: Transport> Provider<T> {
             Err("Bad invoke.")
         } else if now_unix_ms > inv.deadline_unix_ms {
             Err("late")
+        } else if inv.action >= actions::FIRST_APP_VERB {
+            actions::verb(inv, &self.verbs).map(|id| Run::Verb(id.to_owned()))
         } else {
             let target = inv.node.filter(|_| self.active).and_then(|id| {
                 let (key, node) = self.tree.find(id)?;
                 Some((self.sent.node(id)?, key, node))
             });
-            actions::request(inv, target)
+            actions::request(inv, target).map(Run::Action)
         };
-        let (status, message) = match asked {
-            Ok(request) => {
-                app.do_action(request);
-                (pb::InvokeStatus::Done, None)
-            }
-            Err(why) => (pb::InvokeStatus::Refused, Some(why.to_owned())),
-        };
-        let result = pb::InvokeResult {
+        let mut result = pb::InvokeResult {
             request_id: inv.request_id,
-            status: status as i32,
-            message,
             ..pb::InvokeResult::default()
         };
-        if inv.deadline_unix_ms >= now_unix_ms {
-            if self.answered.len() >= MAX_ANSWERED {
-                self.answered.pop_front();
+        match asked {
+            Ok(run) => {
+                match run {
+                    Run::Action(request) => app.do_action(request),
+                    Run::Verb(id) => verbs.do_verb(&id, &inv.params),
+                }
+                result.status = pb::InvokeStatus::Done as i32;
+                self.held.push(Held {
+                    result,
+                    deadline: inv.deadline_unix_ms,
+                    until: now_unix_ms
+                        .saturating_add(self.hold_ms)
+                        .min(inv.deadline_unix_ms),
+                    since: self.tree_seq,
+                });
             }
-            self.answered
-                .push_back((inv.deadline_unix_ms, result.clone()));
+            Err(why) => {
+                result.status = pb::InvokeStatus::Refused as i32;
+                result.message = Some(why.to_owned());
+                if inv.deadline_unix_ms >= now_unix_ms {
+                    self.remember(inv.deadline_unix_ms, result.clone());
+                }
+                self.answer(result);
+            }
         }
-        self.answer(result);
+    }
+
+    /// Answers the invokes whose answer has waited its time for the app's
+    /// next update. Returns when to call again (Unix ms), while one waits.
+    pub fn poll(&mut self, now_unix_ms: u64) -> Option<u64> {
+        self.release(|h| h.until <= now_unix_ms);
+        self.held.iter().map(|h| h.until).min()
+    }
+
+    /// Sends again an answer the transport lost (see [`Transport`]), after
+    /// [`resync`](Self::resync): one that named a frame now names the last
+    /// frame of the tree, which shows it.
+    pub fn resend_answer(&mut self, mut r: pb::InvokeResult) {
+        if !self.active {
+            return;
+        }
+        if r.result_seq != 0 {
+            r.result_seq = self.tree_seq;
+        }
+        self.answer(r);
+    }
+
+    /// Answers the waiting invokes `due` picks.
+    fn release(&mut self, due: impl Fn(&Held) -> bool) {
+        if self.held.is_empty() {
+            return;
+        }
+        let (go, keep): (Vec<Held>, Vec<Held>) =
+            std::mem::take(&mut self.held).into_iter().partition(due);
+        self.held = keep;
+        for mut h in go {
+            if self.tree_seq > h.since {
+                h.result.result_seq = self.tree_seq;
+            }
+            self.remember(h.deadline, h.result.clone());
+            self.answer(h.result);
+        }
+    }
+
+    fn remember(&mut self, deadline: u64, r: pb::InvokeResult) {
+        if self.answered.len() >= MAX_ANSWERED {
+            self.answered.pop_front();
+        }
+        self.answered.push_back((deadline, r));
     }
 
     fn answer(&mut self, r: pb::InvokeResult) {
@@ -260,11 +481,12 @@ impl<T: Transport> Provider<T> {
         if !self.active {
             return Ok(());
         }
-        let new = match self.tree.mirror() {
+        let mut new = match self.tree.mirror()? {
             Some(m) => m,
             None if self.broken => self.tree.empty(),
             None => return Ok(()),
         };
+        new.set_actions(self.verbs.clone());
         if !self.fresh {
             self.send_changes(&new)?;
         }
@@ -316,12 +538,25 @@ impl<T: Transport> Provider<T> {
     /// rules and limits: what it would refuse is not sent.
     fn send(&mut self, bodies: Vec<Body>) -> Result<(), UpdateError> {
         let mut frames = Vec::with_capacity(bodies.len());
-        let mut seq = self.seq;
+        let (mut seq, mut tree_seq) = (self.seq, self.tree_seq);
+        let mut in_parts = false;
         for (i, body) in bodies.into_iter().enumerate() {
             // A snapshot starts over.
             let first = i == 0 && matches!(body, Body::Snapshot(_));
             let base_seq = if first { 0 } else { seq };
             seq += 1;
+            let carry = match &body {
+                Body::Snapshot(s) => {
+                    in_parts = s.more;
+                    Carry::Part
+                }
+                Body::InvokeResult(_) => Carry::Answer,
+                _ if in_parts => Carry::Part,
+                _ => Carry::Change,
+            };
+            if carry != Carry::Answer {
+                tree_seq = seq;
+            }
             let bytes = encode_frame(seq, base_seq, &body);
             let header = Header {
                 version: SCHEMA_VERSION,
@@ -333,17 +568,23 @@ impl<T: Transport> Provider<T> {
             self.sent
                 .apply(&Frame { header, body })
                 .map_err(|e| UpdateError::TooBig(e.to_string()))?;
-            frames.push(bytes);
+            frames.push((bytes, carry));
         }
-        self.seq = seq;
-        for f in frames {
-            if self.transport.send(f) == Delivery::Lost {
+        (self.seq, self.tree_seq) = (seq, tree_seq);
+        for (f, carry) in frames {
+            if self.transport.send(f, carry) == Delivery::Lost {
                 self.fresh = true;
                 break;
             }
         }
         Ok(())
     }
+}
+
+/// What an invoke runs.
+enum Run {
+    Action(accesskit::ActionRequest),
+    Verb(String),
 }
 
 /// The edit that makes `from` into `to`, what they share at both ends left
