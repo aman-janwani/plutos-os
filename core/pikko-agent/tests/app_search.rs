@@ -206,7 +206,7 @@ fn eight_results_at_most() {
     assert_eq!(index.find("holiday", 3).files.len(), 3);
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn only_allowed_folders() {
     let dir = tempfile::tempdir().unwrap();
     let h = home(dir.path());
@@ -221,7 +221,7 @@ async fn only_allowed_folders() {
     assert_eq!(refused, vec![]);
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_folder_taken_away_is_not_searched() {
     let dir = tempfile::tempdir().unwrap();
     let h = home(dir.path());
@@ -382,6 +382,25 @@ fn a_file_gone_since_the_index_is_not_shown() {
     );
 }
 
+/// A big folder emptied since the names were read must not mean a look at
+/// every name: at most four per file shown, and then fewer are shown.
+#[test]
+fn gone_files_are_looked_for_at_most_four_times_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = home(dir.path()).join("Downloads");
+    for i in 0..40 {
+        file(&d.join(format!("holiday {i}.jpg")), 10 + i);
+    }
+    let index = index(dir.path(), &[Folder::Downloads]);
+    for i in 0..32 {
+        std::fs::remove_file(d.join(format!("holiday {i}.jpg"))).unwrap();
+    }
+    assert_eq!(find(&index, "holiday"), Vec::<String>::new());
+    // One more allowed look reaches the first file still there.
+    std::fs::remove_file(d.join("holiday 39.jpg")).unwrap();
+    assert_eq!(index.find("holiday", 9).files.len(), 4);
+}
+
 #[test]
 fn nothing_is_ready_before_the_names_are_read() {
     let index = NameIndex::default();
@@ -411,11 +430,14 @@ fn deep_folders_stop_at_twelve() {
 }
 
 /// Release build only: `cargo test --release ... -- --include-ignored`.
-#[test]
+/// Timed as the app asks: `Search` through agentd, on a runtime with one
+/// thread as agentd's, with all three folders allowed.
+#[tokio::test]
 #[ignore]
-fn a_big_folder_answers_fast() {
+async fn a_big_folder_answers_fast() {
     let dir = tempfile::tempdir().unwrap();
-    let d = home(dir.path()).join("Downloads");
+    let h = home(dir.path());
+    let d = h.join("Downloads");
     let words = ["holiday", "rental", "street", "party", "photo", "contract"];
     for group in 0..100 {
         let folder = d.join(format!("{} {group}", words[group % words.len()]));
@@ -426,21 +448,31 @@ fn a_big_folder_answers_fast() {
             std::fs::File::create(folder.join(format!("{a} {b} {group}-{i}.pdf"))).unwrap();
         }
     }
-    let index = index(dir.path(), &[Folder::Downloads]);
-    for query in [
+    file(&h.join("Documents/rental contract.pdf"), 1);
+    file(&h.join("Desktop/street party.docx"), 1);
+    let svc = with_app(dir.path());
+    set_folders(&svc, &Folder::ALL).await;
+    search_when_ready(&svc, "rental").await;
+    let queries = [
         "rental contract",
         "p",
         "par",
         "ty",
         "street 42-17",
         "nowhere",
-    ] {
-        index.find(query, 8);
+    ];
+    let mut seq = 1_000;
+    for query in queries {
+        seq += 1;
+        search(&svc, seq, query).await;
         let started = Instant::now();
-        let found = index.find(query, 8);
+        let (files, ready, _) = search(&svc, seq, query).await;
         let took = started.elapsed();
         assert!(took < Duration::from_millis(30), "{query:?} took {took:?}");
-        assert!(found.ready);
+        assert!(ready);
+        if query != "nowhere" {
+            assert!(!files.is_empty(), "{query:?}");
+        }
     }
     // Every name was read: one from the last folder is found by its own words.
     let last = format!(
@@ -448,10 +480,29 @@ fn a_big_folder_answers_fast() {
         words[999 % 6],
         words[(999 / 6 + 99) % 6]
     );
-    assert!(find(&index, &last).contains(&last), "{last}");
+    let (files, _, _) = search(&svc, 1, &last).await;
+    assert!(files.contains(&last), "{last}");
+
+    // Emptied since the names were read: still quick, and nothing gone shown.
+    std::fs::remove_dir_all(&d).unwrap();
+    for query in queries {
+        seq += 1;
+        let started = Instant::now();
+        let (files, _, _) = search(&svc, seq, query).await;
+        let took = started.elapsed();
+        assert!(
+            took < Duration::from_millis(30),
+            "emptied: {query:?} took {took:?}"
+        );
+        assert!(
+            files
+                .iter()
+                .all(|f| !f.ends_with(".pdf") || f == "rental contract.pdf")
+        );
+    }
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn file_names_never_reach_subscribers() {
     let dir = tempfile::tempdir().unwrap();
     file(&home(dir.path()).join("Downloads/rental contract.pdf"), 1);

@@ -5,7 +5,7 @@ mod folders;
 mod search;
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::Duration;
@@ -82,7 +82,7 @@ impl AppPart {
             ),
             AppRequest::Approve { id, .. } => problem(Some(id), AppProblem::ListExpired, NO_LIST),
             AppRequest::List { .. } => problem(None, AppProblem::ListExpired, NO_LIST),
-            AppRequest::Search { seq, query } => self.search(seq, &query),
+            AppRequest::Search { seq, query } => self.search(seq, query).await,
             AppRequest::Ask { id, job } => problem(
                 Some(id),
                 AppProblem::Other,
@@ -104,25 +104,34 @@ impl AppPart {
 
     /// Files whose names have the words of `query`, from the names read
     /// last. Only folders allowed now are shown, even when the names were
-    /// read while more were allowed.
-    fn search(&self, seq: u64, query: &str) -> AppReply {
+    /// read while more were allowed. All of it runs off the async thread
+    /// (agentd has one), so a search never holds up another request.
+    async fn search(&self, seq: u64, query: String) -> AppReply {
         // Reading again is for `State`, as the bar opens, not for every
         // letter typed; this only covers an app that never asked for it.
         if self.names.index.age().is_none() {
             self.read_names(false);
         }
-        let allowed = self.folders.allowed();
-        let inside = |path: &str| {
-            allowed
-                .iter()
-                .any(|(_, at)| Path::new(path).starts_with(at))
-        };
+        let (names, folders) = (self.names.clone(), self.folders.clone());
+        let found = tokio::task::spawn_blocking(move || {
+            let allowed: Vec<Folder> = folders.allowed().into_iter().map(|(f, _)| f).collect();
+            let mut found = names
+                .index
+                .find_where(&query, RESULTS, |f| allowed.contains(&f));
+            found.refused.retain(|f| allowed.contains(f));
+            found
+        })
+        .await;
+        // Only if the search itself broke: the app shows "still looking".
         let Found {
             files,
             ready,
-            mut refused,
-        } = self.names.index.find_where(query, RESULTS, inside);
-        refused.retain(|f| allowed.iter().any(|(a, _)| a == f));
+            refused,
+        } = found.unwrap_or(Found {
+            files: vec![],
+            ready: false,
+            refused: vec![],
+        });
         AppReply::Found {
             seq,
             files,
@@ -146,20 +155,11 @@ impl AppPart {
         if now {
             names.again.store(true, SeqCst);
         }
-        if names.busy.swap(true, SeqCst) {
+        let Some(reading) = Reading::start(&self.names) else {
             return;
-        }
-        let (names, folders) = (self.names.clone(), self.folders.clone());
-        tokio::task::spawn_blocking(move || {
-            loop {
-                names.again.store(false, SeqCst);
-                names.index.refresh(folders.allowed());
-                names.busy.store(false, SeqCst);
-                if !names.again.load(SeqCst) || names.busy.swap(true, SeqCst) {
-                    break;
-                }
-            }
-        });
+        };
+        let folders = self.folders.clone();
+        tokio::task::spawn_blocking(move || reading.run(|| folders.allowed()));
     }
 
     async fn state(&self, service: &Service) -> AppState {
@@ -178,6 +178,74 @@ impl AppPart {
             // Nothing can be started yet.
             running: None,
         }
+    }
+}
+
+/// The one reading going on. However it ends, even by a panic or by never
+/// being run, the next one can start.
+struct Reading {
+    names: Arc<Names>,
+    /// Whether this still holds `busy`.
+    holds: bool,
+}
+
+impl Reading {
+    /// `None` when a reading is going on already.
+    fn start(names: &Arc<Names>) -> Option<Reading> {
+        (!names.busy.swap(true, SeqCst)).then(|| Reading {
+            names: names.clone(),
+            holds: true,
+        })
+    }
+
+    /// Reads, and again for as long as the folders changed meanwhile.
+    fn run(mut self, allowed: impl Fn() -> Vec<(Folder, PathBuf)>) {
+        let names = self.names.clone();
+        loop {
+            names.again.store(false, SeqCst);
+            names.index.refresh(allowed());
+            names.busy.store(false, SeqCst);
+            self.holds = false;
+            if !names.again.load(SeqCst) || names.busy.swap(true, SeqCst) {
+                break;
+            }
+            self.holds = true;
+        }
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        if self.holds {
+            self.names.busy.store(false, SeqCst);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reading_that_breaks_lets_the_next_one_start() {
+        let names = Arc::new(Names::default());
+        let reading = Reading::start(&names).unwrap();
+        assert!(Reading::start(&names).is_none(), "one at a time");
+        let broke = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            reading.run(|| panic!("the disk went away"))
+        }));
+        assert!(broke.is_err());
+        assert!(Reading::start(&names).is_some());
+    }
+
+    #[test]
+    fn a_reading_never_run_lets_the_next_one_start() {
+        let names = Arc::new(Names::default());
+        drop(Reading::start(&names).unwrap());
+        let next = Reading::start(&names).unwrap();
+        next.run(Vec::new);
+        assert!(names.index.age().is_some());
+        assert!(Reading::start(&names).is_some(), "it let go when done");
     }
 }
 
