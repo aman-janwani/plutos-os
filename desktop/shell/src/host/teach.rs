@@ -14,10 +14,11 @@
 //! - **Hidden for pictures.** `TeachHide` unmaps every teach layer that is
 //!   on screen and closes any whose page is still loading (it would show
 //!   itself when loaded); the compositor has the change before the answer
-//!   goes (a round trip). It answers when the layer comes back
-//!   ([`HIDE_FOR`](pikko_shell_core::teach::HIDE_FOR), in Unix
-//!   milliseconds). The helper waits one frame and copies the screen before
-//!   then. Marks sent meanwhile are kept, and drawn when it is over.
+//!   goes (a round trip). It answers when the layer comes back at the
+//!   latest ([`HIDE_FOR`](pikko_shell_core::teach::HIDE_FOR), in Unix
+//!   milliseconds). The helper waits one frame, copies the screen, and says
+//!   `TeachShow`, which brings the marks back at once. Marks sent meanwhile
+//!   are kept, and drawn when it is over.
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -247,6 +248,16 @@ impl Host {
             old.remove();
         }
         unix_ms(SystemTime::now() + (until - now))
+    }
+
+    /// `TeachShow`: the helper's picture is taken, so a hide for it ends
+    /// now (the marks come back unless a prompt keeps them off screen).
+    pub fn teach_show(self: &Rc<Self>) {
+        let hold = self.teach.borrow_mut().hidden.take();
+        if let Some((_, timer)) = hold {
+            timer.remove();
+            self.teach_sync(&current_monitors());
+        }
     }
 
     /// The session's bar and the look's dot are gone: the marks go with

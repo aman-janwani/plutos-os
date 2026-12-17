@@ -45,6 +45,7 @@ pub const XML: &str = r#"<node>
     <method name="TeachHide">
       <arg name="teach_hidden_until" type="t" direction="out"/>
     </method>
+    <method name="TeachShow"/>
   </interface>
 </node>"#;
 

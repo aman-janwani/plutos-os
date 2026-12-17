@@ -143,6 +143,11 @@ pub trait ShellGuard: Send + Sync {
     async fn teach_hide(&self) -> Result<u64, HelperError> {
         Ok(0)
     }
+    /// `TeachShow`: the picture is taken, the shell may show its marks
+    /// again. Best effort: the shell's hold ends by itself anyway.
+    async fn teach_show(&self) -> Result<(), HelperError> {
+        Ok(())
+    }
 }
 
 /// `do --even-while-sharing`: wraps the shell's guard so that, while the flag
@@ -183,6 +188,9 @@ impl ShellGuard for SharedOk {
     async fn teach_hide(&self) -> Result<u64, HelperError> {
         self.inner.teach_hide().await
     }
+    async fn teach_show(&self) -> Result<(), HelperError> {
+        self.inner.teach_show().await
+    }
 }
 
 /// The guard of a helper that has no way to reach the shell: it never
@@ -217,6 +225,7 @@ struct FakeInner {
     teach_until: u64,
     teach_fails: bool,
     teach_hides: u32,
+    teach_shows: u32,
 }
 
 /// A scripted guard, like `FakeHelper`: it answers what it was told and
@@ -275,6 +284,11 @@ impl FakeGuard {
         self.lock().teach_hides
     }
 
+    /// How many times `teach_show` was asked.
+    pub fn teach_shows(&self) -> u32 {
+        self.lock().teach_shows
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, FakeInner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -310,6 +324,10 @@ impl ShellGuard for FakeGuard {
             return Err(HelperError::Failed("the shell said no".into()));
         }
         Ok(i.teach_until)
+    }
+    async fn teach_show(&self) -> Result<(), HelperError> {
+        self.lock().teach_shows += 1;
+        Ok(())
     }
 }
 

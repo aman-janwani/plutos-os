@@ -25,10 +25,13 @@ pub const JSON_MAX: usize = 64 * 1024;
 pub const COORD_MAX: f64 = 100_000.0;
 /// Highest step number.
 pub const STEP_MAX: u32 = 99;
-/// How long the layer stays hidden for one picture the helper takes: the
-/// helper waits a frame (34 ms), then copies the screen (tens of
-/// milliseconds), inside this. A copy that ends later is taken again.
-pub const HIDE_FOR: Duration = Duration::from_millis(150);
+/// The longest the layer stays hidden for one picture the helper takes.
+/// The helper waits a frame (34 ms), copies the screen, and then says it is
+/// done (`TeachShow`), so the marks are back as soon as the picture is
+/// taken; this hold only ends a hide whose helper never says so. (A copy
+/// on a busy machine can take over 100 ms, and one that ends after the
+/// hold is taken again.)
+pub const HIDE_FOR: Duration = Duration::from_secs(1);
 
 /// Why a `TeachMarks` call was refused, in plain words.
 #[derive(Debug, Clone, PartialEq, Eq)]

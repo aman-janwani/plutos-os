@@ -4,7 +4,7 @@
 //! (`DBusShellGuard`) is Linux only.
 //!
 //! No answer within the time means refuse (R5): `Guard()` gets 200 ms, `Bar`
-//! 1 s, `OpenApp` 2 s, `TakeEvents` 1 s, `TeachHide` 1 s (PAP Task 31). A
+//! 1 s, `OpenApp` 2 s, `TakeEvents` 1 s, `TeachHide` and `TeachShow` 1 s (PAP Task 31). A
 //! shell that isn't on the bus, or doesn't know `TeachHide`, draws no marks:
 //! that is 0, nothing to hide.
 
@@ -276,6 +276,23 @@ mod bus {
                     Ok(0)
                 }
                 Ok(Err(_)) | Err(_) => Err(HelperError::Failed(NO_ANSWER.into())),
+            }
+        }
+
+        async fn teach_show(&self) -> Result<(), HelperError> {
+            let Ok(conn) = self.connection().await else {
+                return Ok(());
+            };
+            let call = conn.call_method(
+                Some(BUS_NAME),
+                OBJECT_PATH,
+                Some(INTERFACE),
+                "TeachShow",
+                &(),
+            );
+            match tokio::time::timeout(TEACH_TIMEOUT, call).await {
+                Ok(Ok(_)) => Ok(()),
+                _ => Err(HelperError::Failed(NO_ANSWER.into())),
             }
         }
     }

@@ -2,8 +2,9 @@
 //! teach layer over every window; the assistant must never see it, so each
 //! screen copy is taken while the shell has the layer hidden: `TeachHide`
 //! hides it and says until when, the helper waits one frame for the
-//! compositor to draw the screen without it, then copies. A copy that ends
-//! after the layer came back may show it, so it is taken again, once.
+//! compositor to draw the screen without it, then copies, then says
+//! `TeachShow` so the marks come back at once. A copy that ends after the
+//! shell's hold may show them, so it is taken again, once.
 //!
 //! Pure apart from the clock and the guard it is given, so it is tested on
 //! every system; `capture.rs` (Linux) runs every copy through it.
@@ -56,12 +57,20 @@ where
             return copy().await;
         }
         tokio::time::sleep(TEACH_FRAME).await;
-        let picture = copy().await?;
-        if now() < until {
-            return Ok(picture);
+        let picture = copy().await;
+        if picture.is_err() || now() < until {
+            show(guard).await;
+            return picture;
         }
     }
+    show(guard).await;
     Err(HelperError::Failed(NOT_CLEAN.into()))
+}
+
+/// The picture is taken: the marks may come back now (`TeachShow`). Best
+/// effort; the shell's hold ends by itself anyway.
+async fn show(guard: &dyn ShellGuard) {
+    let _ = tokio::time::timeout(HIDE_TIMEOUT, guard.teach_show()).await;
 }
 
 #[cfg(test)]
