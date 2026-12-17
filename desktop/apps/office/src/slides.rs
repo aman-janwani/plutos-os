@@ -61,6 +61,8 @@ const MAX_SESSIONS: usize = 16;
 const MAX_PICTURE_BYTES: usize = MAX_UNPACKED_BYTES - MAX_BODY_BYTES - 1024 * 1024;
 const MAX_EXPORT_NAMES: u32 = 99;
 
+/// Said to a call for a deck this window no longer holds: nothing was written.
+const ANOTHER_DECK: &str = "Another deck is open here now, so nothing was saved.";
 const TOO_BIG_TO_SAVE: &str = "This deck is too big to save. The limit is 5 MB of text, so remove some slides or split it into two decks.";
 const SAVE_FIRST: &str = "Save the deck first.";
 const CHOOSE_FIRST: &str = "Choose where to save first.";
@@ -124,7 +126,7 @@ impl PresentingHold for ShellHold {
 }
 
 struct Session {
-    /// Names what this window holds now.
+    /// Names what this window holds now; 0 until something is opened.
     id: u32,
     /// The file the deck lives in; `None` until the first save.
     target: Option<PathBuf>,
@@ -234,7 +236,12 @@ impl SlidesModule {
             {
                 inner.sessions.remove(&oldest);
             }
-            inner.sessions.insert(win, Session::new(tick));
+            // Nothing was opened in it yet (or it was dropped): it has no name.
+            let s = Session {
+                id: 0,
+                ..Session::new(tick)
+            };
+            inner.sessions.insert(win, s);
         }
         let s = inner
             .sessions
@@ -242,6 +249,32 @@ impl SlidesModule {
             .ok_or_else(|| GENERIC.to_owned())?;
         s.used = tick;
         f(s)
+    }
+
+    /// [`SlidesModule::with`], for a call about the deck `doc` names (the `doc`
+    /// of the reply that opened it): refused once the window holds another one.
+    fn with_doc<T>(
+        &self,
+        win: u32,
+        doc: u32,
+        f: impl FnOnce(&mut Session) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.with(win, |s| {
+            // Its session was dropped: the page still has the deck, and Save
+            // As can still keep it (there is no file to write over).
+            if s.id == 0 {
+                s.id = doc;
+            }
+            if s.id != doc {
+                return Err(ANOTHER_DECK.to_owned());
+            }
+            f(s)
+        })
+    }
+
+    /// Refuses, before a dialog is shown for it, a deck that isn't open any more.
+    pub fn still_open(&self, win: u32, doc: u32) -> Result<(), String> {
+        self.with_doc(win, doc, |_| Ok(()))
     }
 
     /// A file for the dynamic resolver: `slides/body/<token>` or
@@ -271,28 +304,35 @@ impl SlidesModule {
 
     // ------------------------------------------------------ open and new
 
-    /// The reply for a deck now open in `win`. The body is served as a script
-    /// that hands the text to `JSON.parse` (the page may not fetch).
-    fn hand_over(s: &mut Session, deck: &Deck, name: &str, saved: bool) -> Result<Value, String> {
+    /// `deck` as the page loads it: a script that hands the text to
+    /// `JSON.parse` (the page may not fetch). Made before the window lets go of
+    /// what it holds, so a deck that can't be shown never takes its place.
+    fn script_of(deck: &Deck) -> Result<Vec<u8>, String> {
         let body = serde_json::to_vec(deck).map_err(|_| GENERIC.to_owned())?;
         if body.len() > MAX_BODY_BYTES {
             return Err("That deck is too big to open.".to_owned());
         }
         let text = String::from_utf8(body).map_err(|_| GENERIC.to_owned())?;
         let literal = serde_json::to_string(&text).map_err(|_| GENERIC.to_owned())?;
-        let script = format!("window.__pikkoSlidesBody=JSON.parse({literal});");
+        Ok(format!("window.__pikkoSlidesBody=JSON.parse({literal});").into_bytes())
+    }
+
+    /// The reply for a deck now open in a window. Its `doc` names it: the calls
+    /// that write carry it back.
+    fn hand_over(s: &mut Session, script: Vec<u8>, name: &str, saved: bool) -> Value {
         let token = Uuid::new_v4().simple().to_string();
         let url = format!("pikko://app/slides/body/{token}");
-        s.body = Some((token, script.into_bytes()));
-        Ok(json!({ "body_url": url, "name": name, "saved": saved }))
+        s.body = Some((token, script));
+        json!({ "doc": s.id, "body_url": url, "name": name, "saved": saved })
     }
 
     /// A new, blank, unsaved deck.
     pub fn new_deck(&self, win: u32) -> Result<Value, String> {
+        let script = Self::script_of(&blank())?;
         self.with(win, |s| {
             let used = s.used;
             *s = Session::new(used);
-            Self::hand_over(s, &blank(), "Untitled", false)
+            Ok(Self::hand_over(s, script, "Untitled", false))
         })
     }
 
@@ -304,11 +344,12 @@ impl SlidesModule {
         let Body::Deck(deck) = c.body else {
             return Err("That template isn't a slide deck.".to_owned());
         };
+        let script = Self::script_of(&deck)?;
         self.with(win, |s| {
             let used = s.used;
             *s = Session::new(used);
             s.assets = c.assets;
-            Self::hand_over(s, &deck, title, false)
+            Ok(Self::hand_over(s, script, title, false))
         })
     }
 
@@ -346,21 +387,22 @@ impl SlidesModule {
             return Err("That file isn't a slide deck.".to_owned());
         };
         let name = stem(&path);
+        let script = Self::script_of(&deck)?;
         self.with(win, |s| {
             let used = s.used;
             *s = Session::new(used);
             s.assets = c.assets;
             s.target = Some(path);
-            Self::hand_over(s, &deck, &name, true)
+            Ok(Self::hand_over(s, script, &name, true))
         })
     }
 
     // ------------------------------------------------------------- uploads
 
-    /// Opens an upload of exactly `total` bytes; `{ upload }`. Over the cap is
-    /// refused in plain words and nothing is opened.
-    pub fn save_begin(&self, win: u32, total: u32) -> Result<Value, String> {
-        self.with(win, |s| {
+    /// Opens an upload of exactly `total` bytes of the deck `doc` names;
+    /// `{ upload }`. Over the cap is refused in plain words and nothing is opened.
+    pub fn save_begin(&self, win: u32, doc: u32, total: u32) -> Result<Value, String> {
+        self.with_doc(win, doc, |s| {
             let id = s
                 .uploads
                 .begin(total as usize, MAX_BODY_BYTES)
@@ -369,8 +411,15 @@ impl SlidesModule {
         })
     }
 
-    pub fn save_chunk(&self, win: u32, upload: u32, seq: u32, text: &str) -> Result<Value, String> {
-        self.with(win, |s| {
+    pub fn save_chunk(
+        &self,
+        win: u32,
+        doc: u32,
+        upload: u32,
+        seq: u32,
+        text: &str,
+    ) -> Result<Value, String> {
+        self.with_doc(win, doc, |s| {
             s.uploads
                 .put(UploadId(upload), seq, text)
                 .map_err(chunk_words)?;
@@ -378,9 +427,12 @@ impl SlidesModule {
         })
     }
 
-    /// The upload is whole: parse, validate and write the deck's file.
-    pub fn save_end(&self, win: u32, upload: u32, roots: &Roots) -> Result<Value, String> {
-        self.save_end_then(win, upload, roots, || {})
+    /// The upload is whole: parse, validate and write the deck's file. `id`
+    /// names the deck it was made from; the file to write is taken in the same
+    /// step that checks it is still the one open, so the write can't go to the
+    /// file of one opened later.
+    pub fn save_end(&self, win: u32, id: u32, upload: u32, roots: &Roots) -> Result<Value, String> {
+        self.save_end_then(win, id, upload, roots, || {})
     }
 
     /// `save_end`, with `written` run once the file is on disk and before the
@@ -388,13 +440,12 @@ impl SlidesModule {
     fn save_end_then(
         &self,
         win: u32,
+        id: u32,
         upload: u32,
         roots: &Roots,
         written: impl FnOnce(),
     ) -> Result<Value, String> {
-        let mut id = 0;
-        let (target, bytes) = self.with(win, |s| {
-            id = s.id;
+        let (target, bytes) = self.with_doc(win, id, |s| {
             let text = s.uploads.finish(UploadId(upload)).map_err(chunk_words)?;
             let deck: Deck = serde_json::from_str(&text).map_err(|_| NOT_UNDERSTOOD.to_owned())?;
             let c = container_of(s, deck);
@@ -425,10 +476,11 @@ impl SlidesModule {
         Ok(json!({ "name": name, "saved": true }))
     }
 
-    /// Keeps a place chosen by the Save As dialog for the next save.
-    pub fn choose_target(&self, win: u32, path: PathBuf) -> Result<Value, String> {
+    /// Keeps a place chosen by the Save As dialog for the next save of the
+    /// deck `doc` names.
+    pub fn choose_target(&self, win: u32, doc: u32, path: PathBuf) -> Result<Value, String> {
         let name = file_name(&path);
-        self.with(win, |s| {
+        self.with_doc(win, doc, |s| {
             s.pending = Some(path);
             Ok(json!({ "name": name }))
         })
@@ -484,15 +536,16 @@ impl SlidesModule {
 
     // -------------------------------------------------------------- export
 
-    /// Writes a PowerPoint or PDF copy beside the saved deck. Never over
-    /// another file: a taken name gets a number. No assistant is involved.
+    /// Writes a PowerPoint or PDF copy beside the saved deck `doc` names. Never
+    /// over another file: a taken name gets a number. No assistant is involved.
     pub async fn export(
         &self,
         win: u32,
+        doc: u32,
         format: SlideExportFormat,
         roots: &Roots,
     ) -> Result<Value, String> {
-        let target = self.with(win, |s| {
+        let target = self.with_doc(win, doc, |s| {
             s.target.clone().ok_or_else(|| SAVE_FIRST.to_owned())
         })?;
         let input = existing_file(roots, &target).map_err(|_| SAVE_FIRST.to_owned())?;
@@ -683,26 +736,29 @@ mod tests {
             Arc::new(NoHold),
         );
         let body = serde_json::to_string(&blank()).unwrap();
-        let upload = || {
-            let u = m.save_begin(1, body.len() as u32).unwrap()["upload"]
+        let id = |r: Value| r["doc"].as_u64().unwrap() as u32;
+        let upload = |doc: u32| {
+            let u = m.save_begin(1, doc, body.len() as u32).unwrap()["upload"]
                 .as_u64()
                 .unwrap() as u32;
-            m.save_chunk(1, u, 0, &body).unwrap();
+            m.save_chunk(1, doc, u, 0, &body).unwrap();
             u
         };
         let (a, b) = (home.join("a.pikkoslides"), home.join("b.pikkoslides"));
+        let mut shown = 0;
         for f in [&b, &a] {
-            m.new_deck(1).unwrap();
-            m.choose_target(1, f.clone()).unwrap();
-            m.save_end(1, upload(), &roots).unwrap();
+            shown = id(m.new_deck(1).unwrap());
+            m.choose_target(1, shown, f.clone()).unwrap();
+            m.save_end(1, shown, upload(shown), &roots).unwrap();
         }
-        m.save_end_then(1, upload(), &roots, || {
-            m.open(1, &b, &roots).unwrap();
+        let mut next = 0;
+        m.save_end_then(1, shown, upload(shown), &roots, || {
+            next = id(m.open(1, &b, &roots).unwrap());
         })
         .unwrap();
         // The next save is of the deck that is open now, in its own file.
         assert_eq!(
-            m.save_end(1, upload(), &roots).unwrap()["name"],
+            m.save_end(1, next, upload(next), &roots).unwrap()["name"],
             "b.pikkoslides"
         );
     }

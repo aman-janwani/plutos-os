@@ -447,6 +447,28 @@ function answerFs(fs: MockFs, body: AppCall): { ok: unknown } | null {
   return null;
 }
 
+/** The document or deck each tab holds, by the tab's number; another number
+ * each time one is opened or made, as the host names them. */
+const docIds = new Map<number | undefined, number>();
+let nextDoc = 1;
+
+/** `answer`, with the host's rule for Docs and Slides: a call for a document
+ * the tab doesn't hold any more is refused, and does nothing. */
+function answerDoc(body: AppCall): unknown {
+  const tab = mock.tabs.at(-1);
+  const args: object = "args" in body ? body.args : {};
+  if (/^(docs|slides)_/.test(body.call) && "doc" in args && args.doc !== (docIds.get(tab) ?? 0)) {
+    const kind = body.call.startsWith("docs") ? "document" : "deck";
+    throw new HostErr(`Another ${kind} is open here now, so nothing was saved.`);
+  }
+  const r = answer(body);
+  if (/^(docs|slides)_/.test(body.call) && r && typeof r === "object" && "body_url" in r) {
+    docIds.set(tab, nextDoc++);
+    return { ...r, doc: docIds.get(tab) };
+  }
+  return r;
+}
+
 function answer(body: AppCall): unknown {
   if (Object.prototype.hasOwnProperty.call(mock.replies, body.call)) {
     const r = mock.replies[body.call] as { err?: unknown } | null;
@@ -566,7 +588,7 @@ window.webkit = {
         mock.calls.push(env.body);
         mock.tabs.push(env.tab);
         try {
-          const ok = answer(env.body);
+          const ok = answerDoc(env.body);
           const delay = mock.delays[env.body.call] ?? (env.body.call === "sheets_window" ? (mock.book?.windowDelayMs ?? 0) : 0);
           if (delay > 0) return new Promise((resolve) => setTimeout(() => resolve({ id: env.id, ok, err: null }), delay));
           return Promise.resolve({ id: env.id, ok, err: null });

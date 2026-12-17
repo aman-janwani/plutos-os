@@ -268,15 +268,19 @@ impl AppBackend for SlidesApp {
                 self.blocking(move |m| m.new_from_template(win, &path, template.title()))
                     .await
             }
-            AppCall::SlidesSaveBegin { total } => self.module.save_begin(win, total),
-            AppCall::SlidesSaveChunk { upload, seq, text } => {
-                self.module.save_chunk(win, upload, seq, &text)
-            }
-            AppCall::SlidesSaveEnd { upload } => {
-                self.blocking(move |m| m.save_end(win, upload, &roots))
+            AppCall::SlidesSaveBegin { doc, total } => self.module.save_begin(win, doc, total),
+            AppCall::SlidesSaveChunk {
+                doc,
+                upload,
+                seq,
+                text,
+            } => self.module.save_chunk(win, doc, upload, seq, &text),
+            AppCall::SlidesSaveEnd { doc, upload } => {
+                self.blocking(move |m| m.save_end(win, doc, upload, &roots))
                     .await
             }
-            AppCall::SlidesSaveAs => {
+            AppCall::SlidesSaveAs { doc } => {
+                self.module.still_open(win, doc)?;
                 let chooser = GtkChooser {
                     parent: ctx.window.parent(),
                 };
@@ -284,7 +288,7 @@ impl AppBackend for SlidesApp {
                     None => Ok(json!({ "cancelled": true })),
                     Some(token) => {
                         let path = resolve_save_path(ctx, &token, EXTENSION)?;
-                        self.module.choose_target(win, path)
+                        self.module.choose_target(win, doc, path)
                     }
                 }
             }
@@ -330,10 +334,10 @@ impl AppBackend for SlidesApp {
                     .await
                     .unwrap_or_else(|_| Err(INTERRUPTED.to_owned()))
             }
-            AppCall::SlidesExport { format } => {
+            AppCall::SlidesExport { doc, format } => {
                 let module = self.module.clone();
                 self.rt()?
-                    .spawn(async move { module.export(win, format, &roots).await })
+                    .spawn(async move { module.export(win, doc, format, &roots).await })
                     .await
                     .unwrap_or_else(|_| Err(INTERRUPTED.to_owned()))
             }

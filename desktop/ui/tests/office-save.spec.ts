@@ -214,3 +214,122 @@ test("Docs: New asks again when the document changed while it was saved", async 
   expect(await sent(page, "docs_save_chunk")).not.toContain("Two");
   expect(await count(page, "docs_new")).toBe(1);
 });
+
+// ---- the host has opened another file; this page still shows the last one ------------------------
+
+const docOf = (text: string) => ({ format_version: 1, title: "", page: "A4", blocks: [{ type: "paragraph", align: "Left", runs: [run(text)] }] });
+const deckOf = (text: string) => ({ ...DECK, slides: [{ ...DECK.slides[0], title: [run(text)] }] });
+
+const EDITORS = [
+  {
+    ns: "docs",
+    kind: "document",
+    first: { docs_new: { name: "Untitled", saved: false, body_url: "/__fixture/first.js" } },
+    body: (text: string) => `window.__pikkoDocsBody = ${JSON.stringify(docOf(text))};`,
+    frame: docs,
+    editor: (page: Page) => docs(page).locator(".ProseMirror"),
+    shows: (page: Page, text: string) => expect(docs(page).locator(".ProseMirror")).toHaveText(text),
+    refused: "Another document is open here now, so nothing was saved.",
+    gone: "That document isn't available any more. Open a document, or make a new one.",
+    ending: "pikkodoc",
+  },
+  {
+    ns: "slides",
+    kind: "presentation",
+    first: { slides_new: { name: "Untitled", saved: false, body_url: "/__fixture/first.js" } },
+    body: (text: string) => `window.__pikkoSlidesBody = ${JSON.stringify(deckOf(text))};`,
+    frame: slides,
+    editor: title,
+    shows: (page: Page, text: string) => expect(title(page)).toHaveValue(text),
+    refused: "Another deck is open here now, so nothing was saved.",
+    gone: "That deck isn't available any more. Open a deck, or make a new one.",
+    ending: "pikkoslides",
+  },
+] as const;
+
+for (const e of EDITORS) {
+  /** "First" saved in its file, then changed; "Second" opened over it without
+   * saving. Its body waits for `arrive`, or never comes when `lost`. */
+  const openOver = async (page: Page, lost: boolean) => {
+    let arrive = () => {};
+    const gate = new Promise<void>((ok) => (arrive = ok));
+    await page.route("**/__fixture/first.js", (r) => r.fulfill({ contentType: "text/javascript", body: e.body("First") }));
+    await page.route("**/__fixture/second.js", async (r) => {
+      await gate;
+      if (lost) await r.fulfill({ status: 404, contentType: "text/plain", body: "" });
+      else await r.fulfill({ contentType: "text/javascript", body: e.body("Second") });
+    });
+    await mount(page, e.kind, {
+      ...e.first,
+      [`${e.ns}_pick_open`]: { token: "tok-second" },
+      [`${e.ns}_open`]: { name: "Second", saved: true, body_url: "/__fixture/second.js" },
+      [`${e.ns}_save_as`]: { name: `First.${e.ending}` },
+      [`${e.ns}_save_end`]: { name: `First.${e.ending}`, saved: true },
+      [`${e.ns}_save_begin`]: { upload: 1 },
+    });
+    await e.shows(page, "First");
+    await e.editor(page).fill("First, saved");
+    await e.frame(page).getByRole("button", { name: "Save", exact: true }).click();
+    await expect(tab(page, "First")).toBeVisible();
+    await e.editor(page).fill("First, not saved");
+    await expect(tab(page, "First (not saved)")).toBeVisible();
+    await e.frame(page).getByRole("button", { name: "Open", exact: true }).click();
+    await e.frame(page).getByRole("button", { name: "Don't save" }).click();
+    await expect.poll(() => count(page, `${e.ns}_open`)).toBe(1);
+    return arrive;
+  };
+  /** How many saves the host took to the end. */
+  const saves = (page: Page) => count(page, `${e.ns}_save_end`);
+
+  test(`${e.ns}: Ctrl+S while another file is on its way leaves that file alone`, async ({ page }) => {
+    const arrive = await openOver(page, false);
+    await e.frame(page).locator("body").press("Control+s");
+    await page.waitForTimeout(300);
+    expect(await saves(page)).toBe(1);
+    await expect(e.frame(page).getByText(e.refused)).toBeVisible();
+    // It is still there, still not saved.
+    await e.shows(page, "First, not saved");
+    await expect(tab(page, "First (not saved)")).toBeVisible();
+    arrive();
+    await e.shows(page, "Second");
+    await expect(tab(page, "Second")).toBeVisible();
+    // The new one is saved as itself.
+    await e.editor(page).fill("Second, changed");
+    await e.frame(page).getByRole("button", { name: "Save", exact: true }).click();
+    await expect(e.frame(page).getByText("Saved.")).toBeVisible();
+    expect(await saves(page)).toBe(2);
+    expect(await sent(page, `${e.ns}_save_chunk`)).toContain("Second, changed");
+  });
+
+  test(`${e.ns}: nothing can be typed in a file that is about to go`, async ({ page }) => {
+    const arrive = await openOver(page, false);
+    const locked = () => e.editor(page).evaluate((el) => el.closest("[inert]") !== null || el.getAttribute("contenteditable") === "false");
+    await expect.poll(locked).toBe(true);
+    arrive();
+    await e.shows(page, "Second");
+    expect(await locked()).toBe(false);
+  });
+
+  test(`${e.ns}: when the file opened can't be shown, the last one isn't saved over it`, async ({ page }) => {
+    const arrive = await openOver(page, true);
+    const answered = page.waitForResponse("**/__fixture/second.js");
+    arrive();
+    await answered;
+    await page.waitForTimeout(300);
+    await e.frame(page).locator("body").press("Control+s");
+    await page.waitForTimeout(300);
+    expect(await saves(page)).toBe(1);
+    await expect(e.frame(page).getByText(e.gone)).toBeVisible();
+    await expect(e.editor(page)).toBeHidden();
+    await expect(e.frame(page).getByText("First, not saved")).toHaveCount(0);
+    await expect(page.getByRole("tab", { name: /not saved/ })).toHaveCount(0);
+    // A new one works as ever.
+    await e.frame(page).getByRole("button", { name: "New", exact: true }).click();
+    await e.shows(page, "First");
+    await expect(e.frame(page).getByText(e.gone)).toHaveCount(0);
+    await e.editor(page).fill("Third");
+    await e.frame(page).getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => saves(page)).toBe(2);
+    expect(await sent(page, `${e.ns}_save_chunk`)).toContain("Third");
+  });
+}

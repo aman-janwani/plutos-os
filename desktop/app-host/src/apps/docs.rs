@@ -197,27 +197,31 @@ impl AppBackend for DocsApp {
                 self.blocking(move |m| m.new_from_template(win, &path, template.title()))
                     .await
             }
-            AppCall::DocsSaveBegin { total } => self.module.save_begin(win, total),
-            AppCall::DocsSaveChunk { upload, seq, text } => {
-                self.module.save_chunk(win, upload, seq, &text)
-            }
-            AppCall::DocsSaveEnd { upload } => {
-                self.blocking(move |m| m.save_end(win, upload, &roots))
+            AppCall::DocsSaveBegin { doc, total } => self.module.save_begin(win, doc, total),
+            AppCall::DocsSaveChunk {
+                doc,
+                upload,
+                seq,
+                text,
+            } => self.module.save_chunk(win, doc, upload, seq, &text),
+            AppCall::DocsSaveEnd { doc, upload } => {
+                self.blocking(move |m| m.save_end(win, doc, upload, &roots))
                     .await
             }
-            AppCall::DocsDraftEnd { upload } => {
-                self.blocking(move |m| m.draft_end(win, upload)).await
+            AppCall::DocsDraftEnd { doc, upload } => {
+                self.blocking(move |m| m.draft_end(win, doc, upload)).await
             }
             AppCall::DocsLook { unsaved } => {
                 self.blocking(move |m| m.look(win, unsaved, &roots)).await
             }
             AppCall::DocsKeepMine => self.module.keep_mine(win),
             AppCall::DocsTakeTheirs => self.blocking(move |m| m.take_theirs(win, &roots)).await,
-            AppCall::DocsDraftClear => self.module.draft_clear(win),
+            AppCall::DocsDraftClear { doc } => self.module.draft_clear(win, doc),
             AppCall::DocsRecoverFind => self.blocking(move |m| Ok(m.recover_find(win))).await,
             AppCall::DocsRecoverTake => self.blocking(move |m| m.recover_take(win)).await,
             AppCall::DocsRecoverDrop => self.blocking(|m| Ok(m.recover_drop())).await,
-            AppCall::DocsSaveAs => {
+            AppCall::DocsSaveAs { doc } => {
+                self.module.still_open(win, doc)?;
                 let chooser = GtkChooser {
                     parent: ctx.window.parent(),
                 };
@@ -233,7 +237,7 @@ impl AppBackend for DocsApp {
                     None => Ok(json!({ "cancelled": true })),
                     Some(token) => {
                         let path = resolve_save_path(ctx, &token, EXTENSION)?;
-                        self.module.choose_target(win, path)
+                        self.module.choose_target(win, doc, path)
                     }
                 }
             }
@@ -279,10 +283,10 @@ impl AppBackend for DocsApp {
                     .await
                     .unwrap_or_else(|_| Err(INTERRUPTED.to_owned()))
             }
-            AppCall::DocsExport { format } => {
+            AppCall::DocsExport { doc, format } => {
                 let module = self.module.clone();
                 self.rt()?
-                    .spawn(async move { module.export(win, format, &roots).await })
+                    .spawn(async move { module.export(win, doc, format, &roots).await })
                     .await
                     .unwrap_or_else(|_| Err(INTERRUPTED.to_owned()))
             }

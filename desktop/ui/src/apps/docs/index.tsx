@@ -50,6 +50,8 @@ function report(what: string, e: unknown): void {
 }
 
 interface OpenReply {
+  /** Names the document the host now holds; every call that writes one says which it is for. */
+  doc?: number;
   body_url?: string;
   name?: string;
   saved?: boolean;
@@ -120,9 +122,13 @@ function Docs({ app }: { app: AppApi }) {
   const [started, setStarted] = useState(false);
   /** The file changed from outside while this window holds unsaved edits (`ask`), or is gone. */
   const [outside, setOutside] = useState<"ask" | "gone" | null>(null);
+  /** Why no document is shown: the one the host opened couldn't be. */
+  const [none, setNone] = useState<string | null>(null);
 
   // What handlers must see now, not as of the render that made them.
-  const cur = useRef({ dirty: false, changed: false, hasFile: false, saving: false, drafting: false, name: "Untitled", goneSaid: false, shown: 0 });
+  // `doc` names the document shown, `held` the last one the host said it holds,
+  // and `opening` counts the bodies on their way here.
+  const cur = useRef({ doc: 0, held: 0, opening: 0, none: false, dirty: false, changed: false, hasFile: false, saving: false, drafting: false, name: "Untitled", goneSaid: false, shown: 0 });
   /** The token of the file shown, when it was opened by one (the agent's
    * snapshot names it); a new or saved-as document has none. */
   const fileToken = useRef<string | null>(null);
@@ -131,7 +137,7 @@ function Docs({ app }: { app: AppApi }) {
     fileToken.current = t;
     documentsChanged();
   };
-  const verbs = useRef(new DocVerbs(() => viewRef.current)).current;
+  const verbs = useRef(new DocVerbs(() => (cur.current.none ? null : viewRef.current))).current;
 
   // ---- the editor -------------------------------------------------------------
 
@@ -189,12 +195,26 @@ function Docs({ app }: { app: AppApi }) {
       return false;
     }
     if (!r.body_url) return false;
+    // What is still on screen is not the host's any more: nothing typed in it
+    // now could be kept, so nothing can be typed.
+    const doc = r.doc ?? 0;
+    cur.current.held = Math.max(cur.current.held, doc);
+    cur.current.opening++;
+    editable();
     try {
-      const body = await loadBody(r.body_url);
+      const body = await loadBody(r.body_url).finally(() => {
+        cur.current.opening--;
+        editable();
+      });
+      // One opened after it is on its way, or shown already.
+      if (doc < cur.current.held) return false;
       for (const b of body.blocks) if (b.type === "image") knownAssets.add(b.asset);
       showEditorState(freshState(fromInternal(body)));
       verbs.reset();
       cur.current.shown++;
+      cur.current.doc = doc;
+      cur.current.none = false;
+      setNone(null);
       cur.current.dirty = false;
       cur.current.changed = false;
       cur.current.hasFile = r.saved === true;
@@ -210,9 +230,30 @@ function Docs({ app }: { app: AppApi }) {
       viewRef.current?.focus();
       return true;
     } catch (e) {
-      setNotice({ text: words(e), bad: true });
+      report("show", e);
+      if (doc >= cur.current.held) showNone(words(e));
       return false;
     }
+  };
+
+  const editable = () => viewRef.current?.setProps({ editable: () => cur.current.opening === 0 });
+
+  /** The host holds a document that can't be shown. The last one goes from the
+   * screen too: its window's file is another's now, so it could never be saved. */
+  const showNone = (why: string) => {
+    showEditorState(freshState(schema.nodes.doc!.create(null, [schema.nodes.paragraph!.create()])));
+    verbs.reset();
+    Object.assign(cur.current, { doc: 0, none: true, shown: cur.current.shown + 1, dirty: false, changed: false, hasFile: false, name: "No document" });
+    setNone(why);
+    setFileToken(null);
+    setDirty(false);
+    setHasFile(false);
+    setName(cur.current.name);
+    setAutosaveOff(false);
+    setDraftAt(null);
+    setNotice(null);
+    setOutside(null);
+    setAsk({ kind: "idle" });
   };
 
   // ---- unsaved changes ----------------------------------------------------------
@@ -228,7 +269,7 @@ function Docs({ app }: { app: AppApi }) {
     // Changed again while it was saved: asked again.
     if (choice === "save") return (await save(false)) && guard();
     try {
-      await appCall({ call: "docs_draft_clear" });
+      await appCall({ call: "docs_draft_clear", args: { doc: cur.current.doc } });
     } catch (e) {
       report("docs_draft_clear", e);
     }
@@ -240,20 +281,20 @@ function Docs({ app }: { app: AppApi }) {
   /** Saves the document; `asNew` always asks where. Resolves true when it is on disk. */
   const save = async (asNew: boolean): Promise<boolean> => {
     const view = viewRef.current;
-    if (!view || cur.current.saving) return false;
+    if (!view || cur.current.saving || cur.current.none) return false;
     cur.current.saving = true;
     setBusy(true);
     try {
       if (asNew || !cur.current.hasFile) {
-        const r = (await appCall({ call: "docs_save_as" })) as { cancelled?: boolean };
+        const r = (await appCall({ call: "docs_save_as", args: { doc: cur.current.doc } })) as { cancelled?: boolean };
         if (r.cancelled) return false;
         // Another file now, whose token this page was never given.
         setFileToken(null);
       }
       const sent = view.state.doc;
-      const { shown } = cur.current;
+      const { shown, doc } = cur.current;
       const text = JSON.stringify(toInternal(sent));
-      const r = (await uploadText(text, (upload) => appCall({ call: "docs_save_end", args: { upload } }))) as { name: string };
+      const r = (await uploadText(doc, text, (upload) => appCall({ call: "docs_save_end", args: { doc, upload } }))) as { name: string };
       // Another document is shown by now: the name and file are the last one's.
       if (cur.current.shown !== shown) return true;
       cur.current.hasFile = true;
@@ -313,13 +354,14 @@ function Docs({ app }: { app: AppApi }) {
   };
 
   const exportAs = async (format: "docx" | "pdf") => {
+    const { doc } = cur.current;
     // The copy is made from the saved file, so save first.
     if (cur.current.dirty || !cur.current.hasFile) {
       if (!(await save(false))) return;
     }
     setBusy(true);
     try {
-      const r = (await appCall({ call: "docs_export", args: { format } })) as { name: string };
+      const r = (await appCall({ call: "docs_export", args: { doc, format } })) as { name: string };
       setNotice({ text: `Made ${r.name} next to your document.`, bad: false });
     } catch (e) {
       report("docs_export", e);
@@ -336,10 +378,11 @@ function Docs({ app }: { app: AppApi }) {
     if (!cur.current.hasFile || fileToken.current === null) {
       return refused("I can only export a document that was opened from a file, so it can be undone. Export it with the Export PDF button.");
     }
+    const { doc } = cur.current;
     if (cur.current.dirty && !(await save(false))) return failed("The document couldn't be saved, so it wasn't exported.");
     setBusy(true);
     try {
-      const r = (await appCall({ call: "docs_export", args: { format: "pdf" } })) as { name: string };
+      const r = (await appCall({ call: "docs_export", args: { doc, format: "pdf" } })) as { name: string };
       setNotice({ text: `Made ${r.name} next to your document.`, bad: false });
       return done();
     } catch (e) {
@@ -412,7 +455,8 @@ function Docs({ app }: { app: AppApi }) {
       setAutosaveOff(false);
       c.changed = false;
       c.drafting = true;
-      uploadText(text, (upload) => appCall({ call: "docs_draft_end", args: { upload } }))
+      const { doc } = c;
+      uploadText(doc, text, (upload) => appCall({ call: "docs_draft_end", args: { doc, upload } }))
         .then(() => setDraftAt(clock(new Date())))
         .catch((e: unknown) => {
           c.changed = true;
@@ -716,7 +760,8 @@ function Docs({ app }: { app: AppApi }) {
 
   const state = viewRef.current?.state;
   const selected = state && !state.selection.empty ? state.doc.textBetween(state.selection.from, state.selection.to, "\n").length : 0;
-  const status = dirty ? "Not saved yet" : hasFile ? "Saved" : "New document";
+  const off = busy || none !== null ? "true" : undefined;
+  const status = none !== null ? "No document is open" : dirty ? "Not saved yet" : hasFile ? "Saved" : "New document";
 
   return (
     <div class="docs">
@@ -730,16 +775,16 @@ function Docs({ app }: { app: AppApi }) {
         <button type="button" class="quiet" onClick={() => void openDialog()}>
           Open
         </button>
-        <button type="button" class="primary" data-pap-key="save" aria-disabled={busy ? "true" : undefined} onClick={() => void save(false)}>
+        <button type="button" class="primary" data-pap-key="save" aria-disabled={off} onClick={() => void save(false)}>
           {word("save")}
         </button>
-        <button type="button" class="quiet" aria-disabled={busy ? "true" : undefined} onClick={() => void save(true)}>
+        <button type="button" class="quiet" aria-disabled={off} onClick={() => void save(true)}>
           Save as
         </button>
-        <button type="button" class="quiet" data-pap-key="export" aria-disabled={busy ? "true" : undefined} onClick={() => void exportAs("docx")}>
+        <button type="button" class="quiet" data-pap-key="export" aria-disabled={off} onClick={() => void exportAs("docx")}>
           {word("exportWord")}
         </button>
-        <button type="button" class="quiet" data-pap-key="export.pdf" aria-disabled={busy ? "true" : undefined} onClick={() => void exportAs("pdf")}>
+        <button type="button" class="quiet" data-pap-key="export.pdf" aria-disabled={off} onClick={() => void exportAs("pdf")}>
           {word("exportPdf")}
         </button>
         <OnlyOfficeButton
@@ -752,7 +797,7 @@ function Docs({ app }: { app: AppApi }) {
             return true;
           }}
           buttonClass="quiet"
-          disabled={busy}
+          disabled={busy || none !== null}
           onNotice={(text, bad) => setNotice({ text, bad })}
           words={words}
         />
@@ -765,7 +810,9 @@ function Docs({ app }: { app: AppApi }) {
         </button>
       </div>
 
-      <Toolbar view={viewRef.current} rev={rev} onAddImage={() => void addImage()} onProblem={(text) => setNotice({ text, bad: true })} />
+      {none === null && (
+        <Toolbar view={viewRef.current} rev={rev} onAddImage={() => void addImage()} onProblem={(text) => setNotice({ text, bad: true })} />
+      )}
 
       {recover && (
         <div class="banner" role="status">
@@ -815,7 +862,12 @@ function Docs({ app }: { app: AppApi }) {
 
       <div class="body">
         <div class="scroll">
-          <div class="paper">
+          {none !== null && (
+            <p class="none" role="alert">
+              {none} Open a document, or make a new one.
+            </p>
+          )}
+          <div class="paper" hidden={none !== null}>
             <div ref={host} />
           </div>
         </div>
@@ -843,7 +895,7 @@ function Docs({ app }: { app: AppApi }) {
         <span class="state">{status}</span>
         {draftAt && dirty && <span>Autosaved at {draftAt}</span>}
         {autosaveOff && <span class="autosave-off">{AUTOSAVE_OFF}</span>}
-        {notice && !notice.bad && <span>{notice.text}</span>}
+        {notice && !notice.bad && none === null && <span>{notice.text}</span>}
       </div>
 
       {confirm && (

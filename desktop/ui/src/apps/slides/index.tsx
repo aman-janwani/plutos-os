@@ -29,6 +29,8 @@ type Choice = "save" | "discard" | "cancel";
 type Showing = null | { mode: "show" | "presenter"; index: number };
 
 interface OpenReply {
+  /** Names the deck the host now holds; every call that writes one says which it is for. */
+  doc?: number;
   body_url?: string;
   name?: string;
   saved?: boolean;
@@ -69,17 +71,17 @@ function loadBody(url: string): Promise<Deck> {
   });
 }
 
-/** Sends the deck up in chunks and makes the closing call. */
-async function upload(deck: Deck): Promise<{ name?: string }> {
+/** Sends the deck `doc` names up in chunks and makes the closing call. */
+async function upload(doc: number, deck: Deck): Promise<{ name?: string }> {
   const text = JSON.stringify(deck);
   const total = byteLength(text);
   if (total > MAX_BODY_BYTES) throw new Error(TOO_BIG);
-  const begun = (await appCall({ call: "slides_save_begin", args: { total } })) as { upload: number };
+  const begun = (await appCall({ call: "slides_save_begin", args: { doc, total } })) as { upload: number };
   const chunks = splitChunks(text);
   for (let seq = 0; seq < chunks.length; seq++) {
-    await appCall({ call: "slides_save_chunk", args: { upload: begun.upload, seq, text: chunks[seq] ?? "" } });
+    await appCall({ call: "slides_save_chunk", args: { doc, upload: begun.upload, seq, text: chunks[seq] ?? "" } });
   }
-  return (await appCall({ call: "slides_save_end", args: { upload: begun.upload } })) as { name?: string };
+  return (await appCall({ call: "slides_save_end", args: { doc, upload: begun.upload } })) as { name?: string };
 }
 
 function Slides({ app }: { app: AppApi }) {
@@ -90,6 +92,8 @@ function Slides({ app }: { app: AppApi }) {
   const [hasFile, setHasFile] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
   const [busy, setBusy] = useState(false);
+  /** Another deck is on its way here: the one still shown can't be changed. */
+  const [opening, setOpening] = useState(false);
   const [showing, setShowing] = useState<Showing>(null);
   const [confirm, setConfirm] = useState<((c: Choice) => void) | null>(null);
   const [make, setMake] = useState<string | null>(null);
@@ -105,7 +109,9 @@ function Slides({ app }: { app: AppApi }) {
     fileToken.current = t;
     documentsChanged();
   };
-  const cur = useRef({ deck: null as Deck | null, index: 0, dirty: false, hasFile: false, showing: null as Showing, saving: false, shown: 0 });
+  // `doc` names the deck shown, `held` the last one the host said it holds,
+  // and `opening` counts the bodies on their way here.
+  const cur = useRef({ doc: 0, held: 0, opening: 0, deck: null as Deck | null, index: 0, dirty: false, hasFile: false, showing: null as Showing, saving: false, shown: 0 });
   cur.current.deck = deck;
   cur.current.index = index;
   cur.current.dirty = dirty;
@@ -114,7 +120,7 @@ function Slides({ app }: { app: AppApi }) {
 
   /** The deck is `d` from now on (handlers see it before the next render);
    * `unsaved` says whether its file lacks it. */
-  const put = (d: Deck, unsaved: boolean) => {
+  const put = (d: Deck | null, unsaved: boolean) => {
     cur.current.deck = d;
     cur.current.dirty = unsaved;
     setDeck(d);
@@ -157,12 +163,36 @@ function Slides({ app }: { app: AppApi }) {
       return false;
     }
     if (!r.body_url) return false;
-    const body = await loadBody(r.body_url);
+    // What is still on screen is not the host's any more: nothing changed in it
+    // now could be kept, so nothing can be changed.
+    const doc = r.doc ?? 0;
+    cur.current.held = Math.max(cur.current.held, doc);
+    setOpening(++cur.current.opening > 0);
+    let body: Deck | null = null;
+    let wrong: unknown = null;
+    try {
+      body = await loadBody(r.body_url);
+    } catch (e) {
+      wrong = e;
+    }
+    setOpening(--cur.current.opening > 0);
+    // One opened after it is on its way, or shown already.
+    if (doc < cur.current.held) return false;
     undo.current = [];
     redo.current = [];
     tokens.clear();
     cur.current.shown++;
+    cur.current.doc = body ? doc : 0;
     put(body, false);
+    if (!body) {
+      // The last deck goes from the screen too: its window's file is another's
+      // now, so it could never be saved.
+      cur.current.hasFile = false;
+      setHasFile(false);
+      setName("No deck");
+      setFileToken(null);
+      throw wrong;
+    }
     setIndex(0);
     setName(r.name ?? "Untitled");
     setHasFile(!!r.saved);
@@ -178,14 +208,15 @@ function Slides({ app }: { app: AppApi }) {
     setBusy(true);
     try {
       if (!cur.current.hasFile) {
-        const r = (await appCall({ call: "slides_save_as" })) as { name?: string; cancelled?: boolean };
+        const r = (await appCall({ call: "slides_save_as", args: { doc: cur.current.doc } })) as { name?: string; cancelled?: boolean };
         if (r.cancelled) return false;
         // Another file now, whose token this page was never given.
         setFileToken(null);
       }
       // As it is now: it may have changed while the dialog was open.
-      const { deck: sent, shown } = cur.current;
-      const r = await upload(sent);
+      const { deck: sent, shown, doc } = cur.current;
+      if (!sent) return false;
+      const r = await upload(doc, sent);
       // Another deck is shown by now: the name and file are the last one's.
       if (cur.current.shown !== shown) return true;
       setName((r.name ?? name).replace(/\.pikkoslides$/, ""));
@@ -251,12 +282,13 @@ function Slides({ app }: { app: AppApi }) {
   };
 
   const doExport = async (format: "pptx" | "pdf") => {
+    const { doc } = cur.current;
     if (!cur.current.hasFile || cur.current.dirty) {
       if (!(await save())) return;
     }
     setBusy(true);
     try {
-      const r = (await appCall({ call: "slides_export", args: { format } })) as { name?: string };
+      const r = (await appCall({ call: "slides_export", args: { doc, format } })) as { name?: string };
       setNotice({ text: `Made ${r.name ?? "a copy"} beside your deck.`, bad: false });
     } catch (e) {
       setNotice({ text: words(e), bad: true });
@@ -360,10 +392,11 @@ function Slides({ app }: { app: AppApi }) {
     if (!cur.current.hasFile || fileToken.current === null) {
       return refused("I can only export a deck that was opened from a file, so it can be undone. Export it with the Export PDF button.");
     }
+    const { doc } = cur.current;
     if (cur.current.dirty && !(await save())) return failed("The deck couldn't be saved, so it wasn't exported.");
     setBusy(true);
     try {
-      const r = (await appCall({ call: "slides_export", args: { format: "pdf" } })) as { name?: string };
+      const r = (await appCall({ call: "slides_export", args: { doc, format: "pdf" } })) as { name?: string };
       setNotice({ text: `Made ${r.name ?? "a copy"} beside your deck.`, bad: false });
       return done();
     } catch (e) {
@@ -482,7 +515,26 @@ function Slides({ app }: { app: AppApi }) {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  if (!deck) return <div class="slides" aria-busy="true" />;
+  // Nothing to show yet, or what was opened couldn't be.
+  if (!deck && !notice) return <div class="slides" aria-busy="true" />;
+  if (!deck) {
+    return (
+      <div class="slides">
+        <div class="slides-toolbar" role="toolbar" aria-label="Deck">
+          <span class="name">{name}</span>
+          <button type="button" class="slides-key" onClick={() => void newDeck()}>
+            New
+          </button>
+          <button type="button" class="slides-key" onClick={() => void openDeck()}>
+            Open
+          </button>
+        </div>
+        <div class="notice" role="alert" data-bad="true">
+          {notice?.text} Open a deck, or make a new one.
+        </div>
+      </div>
+    );
+  }
 
   if (showing) {
     return showing.mode === "presenter" ? (
@@ -513,6 +565,7 @@ function Slides({ app }: { app: AppApi }) {
           <select
             aria-label="Theme"
             value={deck.theme}
+            disabled={opening}
             onChange={(e) => change({ ...deck, theme: e.currentTarget.value as Theme })}
           >
             {THEMES.map((t) => (
@@ -579,7 +632,9 @@ function Slides({ app }: { app: AppApi }) {
           </button>
         </div>
       )}
-      <Editor deck={deck} index={index} change={change} select={setIndex} addPicture={() => void addPicture()} />
+      <div class="editor-holder" inert={opening}>
+        <Editor deck={deck} index={index} change={change} select={setIndex} addPicture={() => void addPicture()} />
+      </div>
     </div>
   );
 }

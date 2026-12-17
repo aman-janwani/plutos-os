@@ -422,9 +422,12 @@ pub enum AppCall {
     /// Docs: open the document a host token names (a token from the launch
     /// arguments, the open dialog or the Files hand-off, never a path). The
     /// body comes back at `pikko://app/docs/body/<token>` (at most 5 MiB), with
-    /// the document's pictures as `pikko://app/docs/asset/<sha256>`. A Word or
-    /// other Office file is not imported: the reply says so and names the
-    /// OnlyOffice hand-off instead.
+    /// the document's pictures as `pikko://app/docs/asset/<sha256>`. The reply's
+    /// `doc` names the document now open in the window: each call that saves,
+    /// keeps or exports it carries that number, and is refused, with nothing
+    /// written, once the window holds another one. A Word or other Office file
+    /// is not imported: the reply says so and names the OnlyOffice hand-off
+    /// instead.
     DocsOpen {
         token: String,
     },
@@ -441,10 +444,12 @@ pub enum AppCall {
     /// byte length of the whole text. The reply is `{ upload }`. Over 5 MiB is
     /// refused in plain words.
     DocsSaveBegin {
+        doc: u32,
         total: u32,
     },
     /// Docs: chunk number `seq` (the first is 0) of an upload.
     DocsSaveChunk {
+        doc: u32,
         upload: u32,
         seq: u32,
         text: String,
@@ -453,16 +458,20 @@ pub enum AppCall {
     /// writes the file the window's document lives in (chosen with
     /// `DocsSaveAs` the first time).
     DocsSaveEnd {
+        doc: u32,
         upload: u32,
     },
     /// Docs: the upload is the autosave text; it goes to the window's draft
     /// slot, never to the document's file.
     DocsDraftEnd {
+        doc: u32,
         upload: u32,
     },
     /// Docs: this window's draft is not needed any more (saved, or the person
     /// chose not to keep the changes).
-    DocsDraftClear,
+    DocsDraftClear {
+        doc: u32,
+    },
     /// Docs: is there unsaved text kept from an earlier run whose owner is
     /// gone? (`{ found, message }`).
     DocsRecoverFind,
@@ -484,7 +493,9 @@ pub enum AppCall {
     DocsTakeTheirs,
     /// Docs: the native Save As dialog. The place chosen is kept by the host
     /// for the next `DocsSaveEnd`; the reply is `{ name }` or `{ cancelled }`.
-    DocsSaveAs,
+    DocsSaveAs {
+        doc: u32,
+    },
     /// Docs: the native open dialog for a picture. The module sniffs PNG or
     /// JPEG, keeps it and answers `{ asset, url }`.
     DocsAddImage,
@@ -498,6 +509,7 @@ pub enum AppCall {
     /// Docs: write a Word or PDF copy beside the saved document (never over
     /// another file). No assistant is involved.
     DocsExport {
+        doc: u32,
         format: ExportFormat,
     },
     /// Docs: heavy editing in OnlyOffice, on a copy (see [`HandoffStep`]).
@@ -635,8 +647,10 @@ pub enum AppCall {
     /// Slides: open the deck a host token names (launch argument, the open
     /// dialog or the Files hand-off, never a path). The body comes back at
     /// `pikko://app/slides/body/<token>` (at most 5 MiB), with the deck's
-    /// pictures as `pikko://app/slides/asset/<sha256>`. A PowerPoint or other
-    /// Office file is not imported: the reply names the OnlyOffice hand-off.
+    /// pictures as `pikko://app/slides/asset/<sha256>`. The reply's `doc` names
+    /// the deck now open in the window, as `DocsOpen`'s does. A PowerPoint or
+    /// other Office file is not imported: the reply names the OnlyOffice
+    /// hand-off.
     SlidesOpen {
         token: String,
     },
@@ -652,10 +666,12 @@ pub enum AppCall {
     /// at most 48 KB). `total` is the exact byte length of the whole text. The
     /// reply is `{ upload }`; over 5 MiB is refused in plain words.
     SlidesSaveBegin {
+        doc: u32,
         total: u32,
     },
     /// Slides: chunk number `seq` (the first is 0) of an upload.
     SlidesSaveChunk {
+        doc: u32,
         upload: u32,
         seq: u32,
         text: String,
@@ -665,10 +681,13 @@ pub enum AppCall {
     /// `SlidesSaveAs` the first time). The saved deck is also what a
     /// slideshow shows.
     SlidesSaveEnd {
+        doc: u32,
         upload: u32,
     },
     /// Slides: the native Save As dialog; `{ name }` or `{ cancelled }`.
-    SlidesSaveAs,
+    SlidesSaveAs {
+        doc: u32,
+    },
     /// Slides: the native open dialog for a deck; `{ token, name }` or
     /// `{ cancelled }`.
     SlidesPickOpen,
@@ -681,6 +700,7 @@ pub enum AppCall {
     /// Slides: write a PowerPoint or PDF copy beside the saved deck (never
     /// over another file). No assistant is involved.
     SlidesExport {
+        doc: u32,
         format: SlideExportFormat,
     },
     /// Slides: heavy editing in OnlyOffice, on a copy (see [`HandoffStep`]).
@@ -1990,14 +2010,14 @@ impl AppCall {
             | AppCall::DocsSaveChunk { .. }
             | AppCall::DocsSaveEnd { .. }
             | AppCall::DocsDraftEnd { .. }
-            | AppCall::DocsDraftClear
+            | AppCall::DocsDraftClear { .. }
             | AppCall::DocsLook { .. }
             | AppCall::DocsKeepMine
             | AppCall::DocsTakeTheirs
             | AppCall::DocsRecoverFind
             | AppCall::DocsRecoverTake
             | AppCall::DocsRecoverDrop
-            | AppCall::DocsSaveAs
+            | AppCall::DocsSaveAs { .. }
             | AppCall::DocsAddImage
             | AppCall::DocsPickOpen
             | AppCall::DocsPickSource
@@ -2034,7 +2054,7 @@ impl AppCall {
             | AppCall::SlidesSaveBegin { .. }
             | AppCall::SlidesSaveChunk { .. }
             | AppCall::SlidesSaveEnd { .. }
-            | AppCall::SlidesSaveAs
+            | AppCall::SlidesSaveAs { .. }
             | AppCall::SlidesPickOpen
             | AppCall::SlidesAddImage
             | AppCall::SlidesPickDocument

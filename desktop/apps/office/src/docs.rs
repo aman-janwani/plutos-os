@@ -69,6 +69,8 @@ pub const KEPT_TEXT: &str = "I kept your unsaved text.";
 const SAVE_FAILED: &str = "I couldn't save, so nothing was changed.";
 pub(crate) const SAVE_FIRST: &str = "Save the document first.";
 pub(crate) const CHOOSE_FIRST: &str = "Choose where to save first.";
+/// Said to a call for a document this window no longer holds: nothing was written.
+const ANOTHER_DOC: &str = "Another document is open here now, so nothing was saved.";
 const TOO_BIG_TO_SAVE: &str = "This document is too big to save. The limit is 5 MB of text, so remove some of it or split it into two documents.";
 pub(crate) const NOT_UNDERSTOOD: &str =
     "That document couldn't be understood, so nothing was saved.";
@@ -88,7 +90,7 @@ const OFFICE_EXTENSIONS: &[&str] = &["doc", "odt", "rtf", "xls", "ods", "pptx", 
 static TMP_SEQ: AtomicU32 = AtomicU32::new(0);
 
 struct Session {
-    /// Names what this window holds now (see [`next_session`]).
+    /// Names what this window holds now (see [`next_session`]); 0 until something is opened.
     id: u32,
     /// The file the document lives in; `None` until the first save.
     target: Option<PathBuf>,
@@ -433,7 +435,12 @@ impl DocsModule {
             {
                 inner.sessions.remove(&oldest);
             }
-            inner.sessions.insert(win, Session::new(tick));
+            // Nothing was opened in it yet (or it was dropped): it has no name.
+            let s = Session {
+                id: 0,
+                ..Session::new(tick)
+            };
+            inner.sessions.insert(win, s);
         }
         let s = inner
             .sessions
@@ -441,6 +448,33 @@ impl DocsModule {
             .ok_or_else(|| GENERIC.to_owned())?;
         s.used = tick;
         f(s)
+    }
+
+    /// [`DocsModule::with`], for a call about the document `doc` names (the
+    /// `doc` of the reply that opened it): refused once the window holds
+    /// another one.
+    fn with_doc<T>(
+        &self,
+        win: u32,
+        doc: u32,
+        f: impl FnOnce(&mut Session) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.with(win, |s| {
+            // Its session was dropped: the page still has the document, and Save
+            // As can still keep it (there is no file to write over).
+            if s.id == 0 {
+                s.id = doc;
+            }
+            if s.id != doc {
+                return Err(ANOTHER_DOC.to_owned());
+            }
+            f(s)
+        })
+    }
+
+    /// Refuses, before a dialog is shown for it, a document that isn't open any more.
+    pub fn still_open(&self, win: u32, doc: u32) -> Result<(), String> {
+        self.with_doc(win, doc, |_| Ok(()))
     }
 
     /// A file for the dynamic resolver: `docs/body/<token>` or
@@ -470,13 +504,9 @@ impl DocsModule {
 
     // ------------------------------------------------------ open and new
 
-    /// The reply for a document now open in `win`.
-    fn hand_over(
-        s: &mut Session,
-        doc: &Document,
-        name: &str,
-        saved: bool,
-    ) -> Result<Value, String> {
+    /// `doc` as the page loads it. Made before the window lets go of what it
+    /// holds, so a document that can't be shown never takes its place.
+    fn script_of(doc: &Document) -> Result<Vec<u8>, String> {
         let body = serde_json::to_vec(doc).map_err(|_| GENERIC.to_owned())?;
         if body.len() > MAX_BODY_BYTES {
             return Err("That document is too big to open.".to_owned());
@@ -486,18 +516,24 @@ impl DocsModule {
         // string literal can't end early, whatever the document says.
         let text = String::from_utf8(body).map_err(|_| GENERIC.to_owned())?;
         let literal = serde_json::to_string(&text).map_err(|_| GENERIC.to_owned())?;
-        let script = format!("window.__pikkoDocsBody=JSON.parse({literal});");
+        Ok(format!("window.__pikkoDocsBody=JSON.parse({literal});").into_bytes())
+    }
+
+    /// The reply for a document now open in a window. Its `doc` names it: the
+    /// calls that write carry it back.
+    fn hand_over(s: &mut Session, script: Vec<u8>, name: &str, saved: bool) -> Value {
         let token = Uuid::new_v4().simple().to_string();
         let url = format!("pikko://app/docs/body/{token}");
-        s.body = Some((token, script.into_bytes()));
-        Ok(json!({ "body_url": url, "name": name, "saved": saved }))
+        s.body = Some((token, script));
+        json!({ "doc": s.id, "body_url": url, "name": name, "saved": saved })
     }
 
     /// A new, blank, unsaved document.
     pub fn new_doc(&self, win: u32) -> Result<Value, String> {
+        let script = Self::script_of(&blank())?;
         self.with(win, |s| {
             self.reset(win, s);
-            Self::hand_over(s, &blank(), "Untitled", false)
+            Ok(Self::hand_over(s, script, "Untitled", false))
         })
     }
 
@@ -509,10 +545,11 @@ impl DocsModule {
         let Body::Doc(doc) = c.body else {
             return Err("That template isn't a document.".to_owned());
         };
+        let script = Self::script_of(&doc)?;
         self.with(win, |s| {
             self.reset(win, s);
             s.assets = c.assets;
-            Self::hand_over(s, &doc, title, false)
+            Ok(Self::hand_over(s, script, title, false))
         })
     }
 
@@ -556,12 +593,13 @@ impl DocsModule {
             return Err("That file isn't a document.".to_owned());
         };
         let name = stem(&path);
+        let script = Self::script_of(&doc)?;
         self.with(win, |s| {
             self.reset(win, s);
             s.assets = c.assets;
             s.watching = self.editors.opened(win, &path, before, &bytes);
             s.target = Some(path);
-            Self::hand_over(s, &doc, &name, true)
+            Ok(Self::hand_over(s, script, &name, true))
         })
     }
 
@@ -605,6 +643,7 @@ impl DocsModule {
         }
         let name = file_name(path);
         let read_only = file.read_only().is_some();
+        let script = Self::script_of(&doc)?;
         self.with(win, |s| {
             self.reset(win, s);
             s.assets = assets;
@@ -612,9 +651,9 @@ impl DocsModule {
             s.target = Some(path.to_path_buf());
             s.origin = Some(Origin {
                 file,
-                baseline: doc.clone(),
+                baseline: doc,
             });
-            let mut r = Self::hand_over(s, &doc, &name, true)?;
+            let mut r = Self::hand_over(s, script, &name, true);
             r["format"] = json!("docx");
             r["read_only"] = json!(read_only);
             if !notes.is_empty() {
@@ -679,9 +718,9 @@ impl DocsModule {
 
     // ------------------------------------------------------------- uploads
 
-    /// Opens an upload of exactly `total` bytes; `{ upload }`.
-    pub fn save_begin(&self, win: u32, total: u32) -> Result<Value, String> {
-        self.with(win, |s| {
+    /// Opens an upload of exactly `total` bytes of the document `doc` names; `{ upload }`.
+    pub fn save_begin(&self, win: u32, doc: u32, total: u32) -> Result<Value, String> {
+        self.with_doc(win, doc, |s| {
             let id = s
                 .uploads
                 .begin(total as usize, MAX_BODY_BYTES)
@@ -690,8 +729,15 @@ impl DocsModule {
         })
     }
 
-    pub fn save_chunk(&self, win: u32, upload: u32, seq: u32, text: &str) -> Result<Value, String> {
-        self.with(win, |s| {
+    pub fn save_chunk(
+        &self,
+        win: u32,
+        doc: u32,
+        upload: u32,
+        seq: u32,
+        text: &str,
+    ) -> Result<Value, String> {
+        self.with_doc(win, doc, |s| {
             s.uploads
                 .put(UploadId(upload), seq, text)
                 .map_err(chunk_words)?;
@@ -699,11 +745,13 @@ impl DocsModule {
         })
     }
 
-    /// The upload is whole: parse, validate and write the document's file. A document opened
+    /// The upload is whole: parse, validate and write the document's file. `id` names the
+    /// document it was made from; the file to write is taken in the same step that checks it is
+    /// still the one open, so the write can't go to the file of one opened later. One opened
     /// from a Word file goes back into that file, changing only what was changed; Save As in
     /// Plutos format writes a Plutos document and the Word file is left as it was.
-    pub fn save_end(&self, win: u32, upload: u32, roots: &Roots) -> Result<Value, String> {
-        self.save_end_then(win, upload, roots, || {})
+    pub fn save_end(&self, win: u32, id: u32, upload: u32, roots: &Roots) -> Result<Value, String> {
+        self.save_end_then(win, id, upload, roots, || {})
     }
 
     /// `save_end`, with `written` run once the file is on disk and before the
@@ -711,13 +759,12 @@ impl DocsModule {
     fn save_end_then(
         &self,
         win: u32,
+        id: u32,
         upload: u32,
         roots: &Roots,
         written: impl FnOnce(),
     ) -> Result<Value, String> {
-        let mut id = 0;
-        let (target, bytes, word) = self.with(win, |s| {
-            id = s.id;
+        let (target, bytes, word) = self.with_doc(win, id, |s| {
             let text = s.uploads.finish(UploadId(upload)).map_err(chunk_words)?;
             let doc: Document =
                 serde_json::from_str(&text).map_err(|_| NOT_UNDERSTOOD.to_owned())?;
@@ -770,10 +817,11 @@ impl DocsModule {
         write_atomic(&target, &bytes).map_err(|e| save_words(&e))?;
         written();
         let name = file_name(&target);
-        let still = self.with(win, |s| {
-            // Another document was opened meanwhile: this file isn't its.
+        self.with(win, |s| {
+            // Another document was opened meanwhile: neither this file nor the
+            // window's draft is this one's.
             if s.id != id {
-                return Ok(false);
+                return Ok(());
             }
             if let Some(old) = s.watching.take() {
                 self.editors.close(win, &old);
@@ -785,19 +833,17 @@ impl DocsModule {
                 // Saved in Plutos format: from here the document is a Plutos document.
                 s.origin = None;
             }
-            Ok(true)
-        })?;
-        if still {
             let _ = self.drafts.clear(&self.draft_key(win));
-        }
+            Ok(())
+        })?;
         Ok(json!({ "name": name, "saved": true }))
     }
 
-    /// Keeps a place chosen by the Save As dialog for the next save. `path`
-    /// came from a save token the host resolved.
-    pub fn choose_target(&self, win: u32, path: PathBuf) -> Result<Value, String> {
+    /// Keeps a place chosen by the Save As dialog for the next save of the
+    /// document `doc` names. `path` came from a save token the host resolved.
+    pub fn choose_target(&self, win: u32, doc: u32, path: PathBuf) -> Result<Value, String> {
         let name = file_name(&path);
-        self.with(win, |s| {
+        self.with_doc(win, doc, |s| {
             s.pending = Some(path);
             Ok(json!({ "name": name }))
         })
@@ -806,23 +852,27 @@ impl DocsModule {
     // -------------------------------------------------------------- drafts
 
     /// The upload is the autosave text; it goes to this window's draft slot.
-    /// Text over the draft journal's cap is not kept, and says so.
-    pub fn draft_end(&self, win: u32, upload: u32) -> Result<Value, String> {
-        let text = self.with(win, |s| {
-            s.uploads.finish(UploadId(upload)).map_err(chunk_words)
-        })?;
-        if text.len() > MAX_DRAFT_BYTES {
-            return Err(AUTOSAVE_OFF.to_owned());
-        }
-        self.drafts
-            .write(&self.draft_key(win), &text, now_unix())
-            .map_err(|_| "I couldn't keep your changes just now.".to_owned())?;
-        Ok(Value::Null)
+    /// Text over the draft journal's cap is not kept, and says so. The slot is
+    /// the window's, whatever it holds, so it is written while `doc` can't be
+    /// replaced: a later document never finds this one's text there.
+    pub fn draft_end(&self, win: u32, doc: u32, upload: u32) -> Result<Value, String> {
+        self.with_doc(win, doc, |s| {
+            let text = s.uploads.finish(UploadId(upload)).map_err(chunk_words)?;
+            if text.len() > MAX_DRAFT_BYTES {
+                return Err(AUTOSAVE_OFF.to_owned());
+            }
+            self.drafts
+                .write(&self.draft_key(win), &text, now_unix())
+                .map_err(|_| "I couldn't keep your changes just now.".to_owned())?;
+            Ok(Value::Null)
+        })
     }
 
-    pub fn draft_clear(&self, win: u32) -> Result<Value, String> {
-        let _ = self.drafts.clear(&self.draft_key(win));
-        Ok(Value::Null)
+    pub fn draft_clear(&self, win: u32, doc: u32) -> Result<Value, String> {
+        self.with_doc(win, doc, |_| {
+            let _ = self.drafts.clear(&self.draft_key(win));
+            Ok(Value::Null)
+        })
     }
 
     /// The newest draft of ours whose owner is gone.
@@ -866,9 +916,10 @@ impl DocsModule {
         let dropped = drop_missing_pictures(&mut doc, &BTreeMap::new());
         validate(&container_of_blank(doc.clone()))
             .map_err(|_| "The kept text couldn't be read, so I left it where it is.".to_owned())?;
+        let script = Self::script_of(&doc)?;
         let reply = self.with(win, |s| {
             self.reset(win, s);
-            let mut r = Self::hand_over(s, &doc, "Recovered text", false)?;
+            let mut r = Self::hand_over(s, script, "Recovered text", false);
             r["pictures_lost"] = json!(dropped);
             Ok(r)
         })?;
@@ -894,7 +945,7 @@ impl DocsModule {
                 Some(p) => (stem(p), true),
                 None => ("Untitled".to_owned(), false),
             };
-            let mut r = Self::hand_over(s, &doc, &name, has_file)?;
+            let mut r = Self::hand_over(s, Self::script_of(&doc)?, &name, has_file);
             r["pictures_lost"] = json!(lost);
             r["resumed"] = json!(true);
             Ok(r)
@@ -957,15 +1008,16 @@ impl DocsModule {
 
     // -------------------------------------------------------------- export
 
-    /// Writes a Word or PDF copy beside the saved document. Never over
-    /// another file: a taken name gets a number. No assistant is involved.
+    /// Writes a Word or PDF copy beside the saved document `doc` names. Never
+    /// over another file: a taken name gets a number. No assistant is involved.
     pub async fn export(
         &self,
         win: u32,
+        doc: u32,
         format: ExportFormat,
         roots: &Roots,
     ) -> Result<Value, String> {
-        let target = self.with(win, |s| {
+        let target = self.with_doc(win, doc, |s| {
             s.target.clone().ok_or_else(|| SAVE_FIRST.to_owned())
         })?;
         let input = existing_file(roots, &target).map_err(|_| SAVE_FIRST.to_owned())?;
@@ -1246,26 +1298,29 @@ mod tests {
             false,
         );
         let body = serde_json::to_string(&blank()).unwrap();
-        let upload = || {
-            let u = m.save_begin(1, body.len() as u32).unwrap()["upload"]
+        let id = |r: Value| r["doc"].as_u64().unwrap() as u32;
+        let upload = |doc: u32| {
+            let u = m.save_begin(1, doc, body.len() as u32).unwrap()["upload"]
                 .as_u64()
                 .unwrap() as u32;
-            m.save_chunk(1, u, 0, &body).unwrap();
+            m.save_chunk(1, doc, u, 0, &body).unwrap();
             u
         };
         let (a, b) = (home.join("a.pikkodoc"), home.join("b.pikkodoc"));
+        let mut shown = 0;
         for f in [&b, &a] {
-            m.new_doc(1).unwrap();
-            m.choose_target(1, f.clone()).unwrap();
-            m.save_end(1, upload(), &roots).unwrap();
+            shown = id(m.new_doc(1).unwrap());
+            m.choose_target(1, shown, f.clone()).unwrap();
+            m.save_end(1, shown, upload(shown), &roots).unwrap();
         }
-        m.save_end_then(1, upload(), &roots, || {
-            m.open(1, &b, &roots).unwrap();
+        let mut next = 0;
+        m.save_end_then(1, shown, upload(shown), &roots, || {
+            next = id(m.open(1, &b, &roots).unwrap());
         })
         .unwrap();
         // The next save is of the document that is open now, in its own file.
         assert_eq!(
-            m.save_end(1, upload(), &roots).unwrap()["name"],
+            m.save_end(1, next, upload(next), &roots).unwrap()["name"],
             "b.pikkodoc"
         );
     }
