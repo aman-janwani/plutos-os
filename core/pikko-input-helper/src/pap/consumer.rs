@@ -713,9 +713,12 @@ impl Link {
             Ask::Invoke(tag, inv) => {
                 // Nobody waits for it any more: the asker gave up (and may
                 // have done it another way), or the source went.
+                // Nor does one asked of a tree the source no longer has (it
+                // was observed again, or took a new snapshot): it is
+                // answered "gone" there.
                 let wanted = lock(&self.sources)
-                    .get(tag)
-                    .is_some_and(|s| s.awaits(inv.request_id));
+                    .get_mut(tag)
+                    .is_some_and(|s| s.pass(inv.request_id));
                 if wanted && let Some(s) = self.scenes.get_mut(&tag) {
                     self.consumer.invoke(&s.handle, inv.encode_to_vec());
                     self.conn.display().sync(&self.qh, (tag, inv.request_id));

@@ -100,6 +100,9 @@ pub struct NativeSource {
     pub queued: usize,
     /// Invokes the compositor refused, until the asker takes the reason.
     refusals: HashMap<u64, Refusal>,
+    /// Invokes on their way to the compositor, with the serial of the tree
+    /// they were asked of ([`Self::pass`]).
+    asked: HashMap<u64, u64>,
 }
 
 /// `plutos_agent_v1` rights: the tree may be read, and the text in it.
@@ -168,6 +171,7 @@ impl NativeSource {
             unread: false,
             queued: 0,
             refusals: HashMap::new(),
+            asked: HashMap::new(),
         }
     }
 
@@ -194,7 +198,17 @@ impl NativeSource {
             self.answered(r);
         }
         match self.mirror.apply(f) {
-            Ok(a) => Taken::Applied(a),
+            Ok(a) => {
+                // A whole new tree: a new serial with it. A provider's ids
+                // hold for one observation only (spec, Node), and a
+                // snapshot may be the first of a new one, so no helper id or
+                // verb index of the tree before it may name a node of this
+                // one. The old tree was read under the old serial up to now.
+                if matches!(f.body, Body::Snapshot(_)) && a.complete {
+                    self.serial = next_serial();
+                }
+                Taken::Applied(a)
+            }
             Err(e) => Taken::OutOfStep(e),
         }
     }
@@ -213,24 +227,49 @@ impl NativeSource {
         self.pending.get(&id).is_some_and(|tx| !tx.is_closed())
     }
 
-    /// Its ring isn't read from now on ([`Self::unread`]): the tree goes,
-    /// whoever waits for an answer stops waiting, and it takes no invoke.
     /// The source is subscribed to again (a fresh snapshot is asked for).
     /// A provider's ids hold for one observation only, from subscribe to
     /// unsubscribe (spec, Node), and pap-web numbers them afresh: so the
     /// source takes a new serial and drops the tree it had. Every helper id
     /// and verb index of the old observation then names nothing, never a
-    /// node of the new one.
+    /// node of the new one. No invoke asked of the old one reaches the new:
+    /// one not yet passed to the compositor is answered "gone" (it never
+    /// ran); one passed on may have run, so its asker stops waiting, as when
+    /// the ring stops being read.
     pub fn reobserve(&mut self) {
         self.serial = next_serial();
         self.mirror = Mirror::new();
+        let waiting: Vec<u64> = self.asked.drain().map(|(id, _)| id).collect();
+        for id in waiting {
+            self.refuse(id, Refusal::Gone);
+        }
+        self.pending.clear();
     }
 
+    /// Whether invoke `id` is to be passed to the compositor now: somebody
+    /// waits for it, and the tree it was asked of is still the source's (its
+    /// serial). One asked of an earlier tree never reaches this one: its
+    /// asker hears "gone", since it never ran.
+    pub fn pass(&mut self, id: u64) -> bool {
+        let asked = self.asked.remove(&id);
+        if !self.awaits(id) {
+            return false;
+        }
+        if asked == Some(self.serial) {
+            return true;
+        }
+        self.refuse(id, Refusal::Gone);
+        false
+    }
+
+    /// Its ring isn't read from now on ([`Self::unread`]): the tree goes,
+    /// whoever waits for an answer stops waiting, and it takes no invoke.
     pub fn stop_reading(&mut self) {
         self.unread = true;
         self.mirror = Mirror::new();
         self.queued = 0;
         self.pending.clear();
+        self.asked.clear();
         self.invoke = mpsc::channel(1).0;
     }
 
@@ -271,6 +310,7 @@ impl NativeSource {
     ) -> Result<oneshot::Receiver<pb::InvokeResult>, InvokeError> {
         // Askers that stopped waiting hold no place.
         self.pending.retain(|_, tx| !tx.is_closed());
+        self.asked.retain(|id, _| self.pending.contains_key(id));
         if self.pending.contains_key(&inv.request_id) {
             return Err(InvokeError::Again);
         }
@@ -285,6 +325,7 @@ impl NativeSource {
             Ok(()) => {
                 let (tx, rx) = oneshot::channel();
                 self.pending.insert(id, tx);
+                self.asked.insert(id, self.serial);
                 Ok(rx)
             }
             Err(mpsc::error::TrySendError::Full(_)) => Err(InvokeError::Busy),
