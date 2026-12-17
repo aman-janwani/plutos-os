@@ -404,7 +404,8 @@ async fn risky_click_on_node_still_asks_first() {
 
 #[tokio::test(start_paused = true)]
 async fn switch_off_keeps_todays_loop() {
-    let r = rig(PapSettings::default());
+    // `text_loop = false` (the loop is on by default).
+    let r = rig(load_pap_settings("[pap]\ntext_loop = false\n"));
     r.helper.push_pap(snap(&desk(), 10));
     let mut s = session();
     step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
