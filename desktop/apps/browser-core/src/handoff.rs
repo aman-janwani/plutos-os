@@ -76,7 +76,7 @@ fn web_address(url: &str) -> Option<String> {
     let address = String::from(u);
     // The serialization starts with the scheme: it can never be an option.
     let web = address.starts_with("http://") || address.starts_with("https://");
-    web.then_some(address)
+    (web && address.len() <= MAX_ADDRESS && !address.contains('\0')).then_some(address)
 }
 
 /// What a known site needs that Plutos Browser doesn't have yet.

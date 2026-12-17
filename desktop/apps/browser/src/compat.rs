@@ -132,15 +132,12 @@ pub fn launch_plan(
     activation_token: Option<&str>,
     rand: u32,
 ) -> Result<Launch, FirefoxError> {
-    // Red: the browser's own socket, no token, PLUTOS_ kept, no exec check.
-    let _ = (apps_socket, activation_token, DROP_PREFIXES, runnable as fn(&str) -> bool);
-    let program = app_unit::program_path(h.program, base).ok_or(FirefoxError::Missing)?;
-    let own = base
-        .iter()
-        .find(|(k, _)| k == "WAYLAND_DISPLAY")
-        .map(|(_, v)| v.clone())
-        .unwrap_or_default();
-    let env = app_env(base, &own, None);
+    let program = app_unit::program_path(h.program, base)
+        .filter(|p| runnable(p))
+        .ok_or(FirefoxError::Missing)?;
+    let apps_socket = apps_socket.ok_or(FirefoxError::NoScreen)?;
+    let mut env = app_env(base, apps_socket, activation_token);
+    env.retain(|(k, _)| !DROP_PREFIXES.iter().any(|p| k.starts_with(p)));
     let mut argv = vec![h.program.to_owned()];
     argv.extend(h.args.iter().cloned());
     Ok(Launch {
@@ -174,8 +171,10 @@ fn unit_rand() -> u32 {
 /// [`UNIT_TIMEOUT`].
 fn start_unit(l: &Launch) -> Result<(), FirefoxError> {
     zbus::block_on(async {
-        // Red: no timeout.
-        let conn = zbus::Connection::session().await?;
+        let conn = zbus::connection::Builder::session()
+            .method_timeout(UNIT_TIMEOUT)
+            .build()
+            .await?;
         let props = app_unit::service_props(FIREFOX_DESKTOP_ID, &l.program, &l.argv, &l.env, None);
         let aux: Vec<(&str, Vec<(&str, zbus::Variant)>)> = Vec::new();
         conn.call_method(
