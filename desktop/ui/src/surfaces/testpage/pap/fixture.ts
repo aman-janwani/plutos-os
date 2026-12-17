@@ -19,6 +19,8 @@ declare global {
     __papVerbs?: { registerVerb: typeof registerVerb; registerUndoVerb: typeof registerUndoVerb };
     /** What the actions fixture's controls saw, in order. */
     __papLog?: string[];
+    /** The app bridge's `appCall`, on the app carrier: a call to the host. */
+    __papAppCall?: (c: unknown) => Promise<unknown>;
   }
 }
 
@@ -212,6 +214,7 @@ export function mountPapFixture(name: string, observe: boolean, maxPartBytes?: n
   if (carrier === "app") {
     // Loaded only here: the app bridge takes over the page's host events.
     void import("../../../lib/appbridge").then((b) => {
+      window.__papAppCall = (c) => b.appCall(c as Parameters<typeof b.appCall>[0]);
       window.__papProvider = b.startAppProvider({ root: host, maxPartBytes });
     });
     return;

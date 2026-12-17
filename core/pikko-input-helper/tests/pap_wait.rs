@@ -21,13 +21,14 @@ use async_trait::async_trait;
 use pap::desktop::{Desktop, View};
 use pap::serve::{serve, serve_wait};
 use pap::sources::{NativeSource, SharedSources, Taken};
+use pap::bridge::{Glance, SettleGuess};
 use pap::wait::{CANT_WAIT, NoWatch, WaitLimits, WaitWatch, prepare, wait};
 use pap_schema::{Body, Frame, StringTable, decode_frame, encode_frame, encode_parts, pb};
 use pap_tree::{Mirror, Node, NodeValue, RectI, Role, Shape, States, WaitOutcome, diff};
 use pikko::atspi::{AtspiTree, FixtureAtspi};
 use pikko::config::RingLimits;
 use pikko::windows::CompWindow;
-use pikko_agent::computer::pap::{PapRead, PapScope};
+use pikko_agent::computer::pap::{PapConfig, PapRead, PapScope, SettleView};
 use pikko_agent::computer::{HelperError, NeverShow, Rect};
 use tokio::sync::mpsc;
 
@@ -301,13 +302,25 @@ async fn wait_watched(
 }
 
 /// What the helper knows besides the trees: the student's own input, the
-/// bar's Stop and Pause, and the shell's guard.
+/// bar's Stop and Pause, the shell's guard, and the bridge's looks.
 #[derive(Default)]
 struct FakeWatch {
-    /// What the input monitor says since any time (None: it can't tell).
+    /// What the input monitor says for any span (None: it can't tell),
+    /// unless `heard` holds times.
     input: Mutex<Option<bool>>,
+    /// When the monitor heard the student's input: then it answers from
+    /// these, for the span asked.
+    heard: Mutex<Option<Vec<Instant>>>,
     /// From now on: stopped, paused, or a screen that may not be read.
     end: Mutex<Option<Result<WaitOutcome, HelperError>>>,
+    /// The shell never answers: `ended` never comes back.
+    hang: Mutex<bool>,
+    /// What the bridge shows from each time on (ms since `from`), and how
+    /// far apart its looks are (`PapConfig::settle_ms`).
+    glances: Mutex<Vec<(u64, Glance)>>,
+    from: Mutex<Option<Instant>>,
+    looks: Mutex<Vec<u64>>,
+    config: PapConfig,
 }
 
 impl FakeWatch {
@@ -316,6 +329,14 @@ impl FakeWatch {
     }
     fn end(&self, e: Result<WaitOutcome, HelperError>) {
         *self.end.lock().unwrap() = Some(e);
+    }
+    /// The student's input is heard now.
+    fn hear(&self) {
+        self.heard
+            .lock()
+            .unwrap()
+            .get_or_insert_with(Vec::new)
+            .push(tokio::time::Instant::now().into_std());
     }
 }
 
@@ -326,6 +347,9 @@ impl WaitWatch for FakeWatch {
         _since: Instant,
         input_expected: bool,
     ) -> Result<Option<WaitOutcome>, HelperError> {
+        if *self.hang.lock().unwrap() {
+            std::future::pending::<()>().await;
+        }
         if let Some(e) = self.end.lock().unwrap().clone() {
             return e.map(Some);
         }
@@ -334,8 +358,27 @@ impl WaitWatch for FakeWatch {
         }
         Ok(None)
     }
-    fn input_since(&self, _t: Instant) -> Option<bool> {
+    fn input_between(&self, from: Instant, to: Instant) -> Option<bool> {
+        if let Some(heard) = &*self.heard.lock().unwrap() {
+            return Some(heard.iter().any(|t| *t >= from && *t <= to));
+        }
         *self.input.lock().unwrap()
+    }
+    async fn glance(&self) -> Option<Glance> {
+        let now = tokio::time::Instant::now().into_std();
+        let from = *self.from.lock().unwrap().get_or_insert(now);
+        let at = now.duration_since(from).as_millis() as u64;
+        self.looks.lock().unwrap().push(at);
+        self.glances
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(t, _)| *t <= at)
+            .map(|(_, g)| g.clone())
+    }
+    fn settle_ms(&self) -> u32 {
+        self.config.settle_ms
     }
 }
 
@@ -703,3 +746,186 @@ async fn a_lock_or_prompt_during_a_wait_ends_it_and_says_nothing_of_the_trees() 
     );
     assert_eq!(out, locked());
 }
+
+// ---- Task 29 ----------------------------------------------------------------
+
+fn press(w: &World) {
+    w.frame(Body::Activated(pb::Activated {
+        node: 2,
+        by_user: true,
+    }));
+}
+
+/// A press the input monitor hasn't vouched for yet is held, not lost: the
+/// student's key is often heard after the app's frame. It counts once its
+/// input is heard, within `press_input_within` of it.
+#[tokio::test(start_paused = true)]
+async fn a_doubted_press_is_held_until_its_input_comes() {
+    let w = world();
+    let watch = FakeWatch::default();
+    watch.heard.lock().unwrap().replace(Vec::new());
+    let (out, ()) = tokio::join!(
+        wait_watched(&w, "pressed save", ms(2000), &watch, ms(50)),
+        async {
+            tokio::time::sleep(ms(20)).await;
+            press(&w);
+            // The key's own event, heard 40 ms after the app's frame.
+            tokio::time::sleep(ms(40)).await;
+            watch.hear();
+        }
+    );
+    // Counted at the next look after the input was heard.
+    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 100 }));
+}
+
+/// Input counts only near the press: the student's typing a while after a
+/// press the app claims doesn't make it theirs.
+#[tokio::test(start_paused = true)]
+async fn input_long_after_a_press_doesnt_prove_it() {
+    let w = world();
+    let watch = FakeWatch::default();
+    watch.heard.lock().unwrap().replace(Vec::new());
+    let within = WaitLimits::default().press_input_within;
+    let (out, ()) = tokio::join!(
+        wait_watched(&w, "pressed save", ms(3000), &watch, ms(50)),
+        async {
+            tokio::time::sleep(ms(20)).await;
+            press(&w);
+            tokio::time::sleep(within + ms(200)).await;
+            watch.hear();
+        }
+    );
+    assert_eq!(out, Ok(WaitOutcome::TimedOut));
+}
+
+/// The shell not answering can't hold a wait open past its own timeout.
+#[tokio::test(start_paused = true)]
+async fn a_hung_watch_cant_hold_a_wait_open() {
+    let w = world();
+    let watch = FakeWatch::default();
+    *watch.hang.lock().unwrap() = true;
+    let start = tokio::time::Instant::now();
+    let out = tokio::time::timeout(
+        ms(5000),
+        wait_watched(&w, "node save enabled", ms(300), &watch, ms(50)),
+    )
+    .await
+    .expect("the wait answers by its own timeout");
+    assert_eq!(out, Ok(WaitOutcome::TimedOut));
+    assert_eq!(start.elapsed(), ms(300));
+    // True meanwhile, with the shell still hung: nothing is said of the
+    // trees it couldn't vouch for.
+    let start = tokio::time::Instant::now();
+    let (out, ()) = tokio::join!(
+        async {
+            tokio::time::timeout(
+                ms(5000),
+                wait_watched(&w, "node save enabled", ms(300), &watch, ms(1000)),
+            )
+            .await
+            .expect("the wait answers")
+        },
+        async {
+            tokio::time::sleep(ms(20)).await;
+            w.change(States::ENABLED, "Saved");
+        }
+    );
+    assert_eq!(out, Ok(WaitOutcome::TimedOut));
+    assert!(start.elapsed() <= ms(1000), "{:?}", start.elapsed());
+}
+
+/// Two looks at what the bridge shows: `title` in its focused window.
+fn bridge_glance(title: &str, busy: bool) -> Glance {
+    let nodes = vec![
+        Node {
+            children: vec![2],
+            ..Node::new(1, Role::Desktop)
+        },
+        Node {
+            name: title.into(),
+            states: States::FOCUSED,
+            children: vec![3],
+            ..Node::new(2, Role::Window)
+        },
+        Node {
+            name: "Status".into(),
+            value: Some(NodeValue::Text(title.into())),
+            states: if busy { States::BUSY } else { States::empty() },
+            ..Node::new(3, Role::Label)
+        },
+    ];
+    let m = Mirror::from_tree(0, 1, nodes, Some(3));
+    Glance {
+        view: SettleView::of(&m),
+        busy,
+    }
+}
+
+/// Apps the accessibility bridge reads send no frames, so the helper
+/// guesses (Task 29): it looks every `settle_ms` (`PapConfig`, F28); a
+/// node with `busy` is busy, and a look that differs from the last is a
+/// change. `settled` holds only after two equal looks `settle_ms` apart.
+#[tokio::test(start_paused = true)]
+async fn bridge_settle_guess_uses_settle_ms() {
+    let config = PapConfig {
+        settle_ms: 300,
+        ..PapConfig::default()
+    };
+    let w = world();
+    let watched = |glances: Vec<(u64, Glance)>| FakeWatch {
+        glances: Mutex::new(glances),
+        config: config.clone(),
+        ..FakeWatch::default()
+    };
+    // The same from the start: two equal looks 300 ms apart.
+    let watch = watched(vec![(0, bridge_glance("Draft", false))]);
+    let out = wait_watched(&w, "settled 300", ms(5000), &watch, ms(1000)).await;
+    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 300 }));
+    assert_eq!(*watch.looks.lock().unwrap(), vec![0, 300]);
+    // A change seen at the second look: two more equal looks after it.
+    let watch = watched(vec![
+        (0, bridge_glance("Draft", false)),
+        (200, bridge_glance("Saved", false)),
+    ]);
+    let out = wait_watched(&w, "settled 300", ms(5000), &watch, ms(1000)).await;
+    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 600 }));
+    // Busy while a node says so, whatever stays the same.
+    let watch = watched(vec![
+        (0, bridge_glance("Saving", true)),
+        (700, bridge_glance("Saving", false)),
+    ]);
+    let out = wait_watched(&w, "settled 300", ms(5000), &watch, ms(1000)).await;
+    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 1200 }));
+    // Nothing read by the bridge: the apps' own frames alone, as before.
+    let watch = watched(vec![]);
+    let out = wait_watched(&w, "settled 150", ms(5000), &watch, ms(1000)).await;
+    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 150 }));
+    // A wait in one app's window doesn't look at the bridge at all.
+    let watch = watched(vec![(0, bridge_glance("Saving", true))]);
+    let out = wait_watched(
+        &w,
+        "settled 100 in window.org.pikkoos.Notes",
+        ms(5000),
+        &watch,
+        ms(1000),
+    )
+    .await;
+    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 100 }));
+    assert!(watch.looks.lock().unwrap().is_empty());
+
+    // The guess on its own.
+    let t0 = tokio::time::Instant::now().into_std();
+    let mut g = SettleGuess::new(config.settle_ms);
+    assert!(g.due(t0));
+    g.look(Some(bridge_glance("Draft", false)), t0);
+    assert_eq!((g.changes(), g.busy()), (0, false));
+    assert_eq!(g.next_at(), Some(t0 + ms(300)));
+    assert!(!g.due(t0 + ms(299)));
+    g.look(Some(bridge_glance("Saved", true)), t0 + ms(300));
+    assert_eq!((g.changes(), g.busy()), (1, true));
+    g.look(Some(bridge_glance("Saved", true)), t0 + ms(600));
+    assert_eq!(g.changes(), 1);
+    g.look(None, t0 + ms(900));
+    assert_eq!((g.changes(), g.busy()), (2, false));
+}
+

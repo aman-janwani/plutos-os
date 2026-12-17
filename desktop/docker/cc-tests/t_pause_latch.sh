@@ -7,6 +7,8 @@
 #   hardware_event_sets_bar_paused_within_100ms
 #   hardware_event_during_look_does_nothing
 #   virtual_input_does_not_pause
+#   a_wait_ends_at_once_on_input_stop_or_lock (Task 28's live watch)
+#   a_wait_for_the_students_press_doesnt_pause (Task 29)
 #
 # The shell's ComputerControl1 service is Task 20, not built yet, so the helper
 # runs with `--fake-guard FILE` in the shell's place; every `Bar` it sends is
@@ -146,5 +148,67 @@ sleep 0.5
 rig_assert_eq "$(paused_bars)" 1 "Plutos's own virtual pointer does not pause"
 rig_assert_eq "$(events)" '[]' "and queues nothing"
 echo "virtual_input_does_not_pause OK"
+
+# ---- a_wait_ends_at_once_on_input_stop_or_lock
+# A wait (Task 28) is one request; the test sends it, acts, then reads the
+# answer. The fake guard's Stop and Pause are lines in FILE.events.
+wait_send() { printf '{"op":"pap_wait","cond":"%s","timeout_ms":%s}\n' "$1" "$2" >&7; }
+wait_answer() { IFS= read -r -t 30 ANSWER <&8; printf '%s' "$ANSWER"; }
+now_ms() { date +%s%3N; }
+
+bar working
+sleep 0.2
+events >/dev/null
+t0="$(now_ms)"
+wait_send "settled 1000" 3000
+sleep 0.2
+hw motion
+got="$(wait_answer)"
+took=$(( $(now_ms) - t0 ))
+rig_assert_eq "$(printf '%s' "$got" | jq -c .value.outcome)" '"interrupted"' "input ends a settle wait (helper said: $got)"
+[ "$took" -le 700 ] || { echo "the wait took ${took} ms after input at 200 ms, want it at once" >&2; exit 1; }
+rig_assert_eq "$(events)" '["pause"]' "the latch's Pause still reaches the daemon, once"
+rig_assert_eq "$(events)" '[]' "and only once"
+echo "input during a wait: interrupted after ${took} ms"
+
+bar working
+sleep 0.2
+wait_send "settled 1000" 3000
+sleep 0.2
+echo stop >>"$TMP/guard.json.events"
+got="$(wait_answer)"
+rig_assert_eq "$(printf '%s' "$got" | jq -c .value.outcome)" '"stopped"' "a Stop ends the wait (helper said: $got)"
+rig_assert_eq "$(events)" '["stop"]' "the Stop is kept for the daemon"
+rig_assert_eq "$(events)" '[]' "and given once"
+
+bar working
+sleep 0.2
+wait_send "settled 1000" 3000
+sleep 0.2
+echo '{"locked":true}' >"$TMP/guard.json"
+got="$(wait_answer)"
+rig_assert_eq "$(printf '%s' "$got" | jq -r .kind)" "error" "a lock mid-wait is refused (helper said: $got)"
+case "$got" in *locked*) ;; *) echo "the refusal doesn't say locked: $got" >&2; exit 1 ;; esac
+echo '{}' >"$TMP/guard.json"
+echo "a_wait_ends_at_once_on_input_stop_or_lock OK"
+
+# ---- a_wait_for_the_students_press_doesnt_pause
+# A wait for the student's own press: their key is what it waits for, so it
+# neither pauses the session nor ends the wait. Nothing here sends trees, so
+# the press is never counted and the wait times out.
+bar working
+sleep 0.2
+events >/dev/null
+before="$(paused_bars)"
+wait_send "pressed save" 800
+sleep 0.2
+hw key
+got="$(wait_answer)"
+rig_assert_eq "$(printf '%s' "$got" | jq -c .value.outcome)" '"timed_out"' "the student's key doesn't end a pressed wait (helper said: $got)"
+rig_assert_eq "$(paused_bars)" "$before" "nor pause the session"
+rig_assert_eq "$(events)" '[]' "nor queue a Pause"
+hw key; sleep 0.3
+rig_assert_eq "$(events)" '["pause"]' "after the wait, a key pauses again"
+echo "a_wait_for_the_students_press_doesnt_pause OK"
 
 echo "pause_latch OK"

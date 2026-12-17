@@ -568,31 +568,28 @@ fn jsonl_sink_appends_one_line_per_step_and_is_private() {
     JsonlSink(dir.path().join("no/such/dir/b.jsonl")).step(&t);
 }
 
-/// The settle's reads are timed on their own (they were the next step's
-/// read before): how many, how long, and how often the screen changed.
+/// The settle is one wait in the helper (Task 29): one call, timed on its
+/// own; agentd sees no changes, so it counts none.
 #[tokio::test(start_paused = true)]
-async fn the_settles_reads_and_changes_are_logged() {
+async fn the_settles_wait_is_logged() {
     let mut r = rig(true);
     r.deps.pap = PapSettings {
         settle_ms: 300,
         ..r.deps.pap.clone()
     };
-    let (a, b) = (desk(), desk_with(|n| n[1].name = "Changed".into()));
-    r.helper.push_pap(snap(&a, 10));
-    for m in [&a, &a, &b] {
-        r.helper.push_pap_look(snap(m, 1));
-    }
+    r.helper.push_pap(snap(&desk(), 10));
     let mut s = session();
     step(&r, &mut s, SCROLL, scroll()).await;
     step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
     let got = steps(&r.log);
-    // 0 to 400 ms, every 50 ms; the change at 100 ms starts the wait again.
-    assert_eq!(got[0]["settle_reads"], 9, "{:?}", got[0]);
-    assert_eq!(got[0]["settle_changes"], 1, "{:?}", got[0]);
+    assert_eq!(got[0]["settle_reads"], 1, "{:?}", got[0]);
+    assert_eq!(got[0]["settle_changes"], 0, "{:?}", got[0]);
     assert!(got[0]["settle_read_ms"].as_f64().unwrap() >= 0.0);
+    assert_eq!(r.helper.pap_waits().len(), 1);
     // The next step reads the whole desktop again: its own read.
     let reads = r.helper.pap_reads();
-    assert!(reads[10].keep, "{reads:?}");
+    assert_eq!(reads.len(), 2, "{reads:?}");
+    assert!(reads[1].keep, "{reads:?}");
     // A step that did nothing on screen has no settle.
     assert_eq!(got[1]["settle_reads"], 0, "{:?}", got[1]);
     assert_eq!(got[1]["settle_changes"], 0);

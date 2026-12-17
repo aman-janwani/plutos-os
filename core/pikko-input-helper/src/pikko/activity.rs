@@ -554,4 +554,50 @@ mod tests {
         hw(&l, &g);
         assert!(flag.is_tripped());
     }
+
+    /// Task 29: a wait asks about input in one span (around a press), not
+    /// up to now.
+    #[test]
+    fn input_between_counts_only_its_span() {
+        let (l, _) = latch();
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        l.note(t0 + ms(10));
+        l.note(t0 + ms(500));
+        assert_eq!(l.input_between(t0, t0 + ms(5)), Some(false));
+        assert_eq!(l.input_between(t0, t0 + ms(10)), Some(true));
+        assert_eq!(l.input_between(t0 + ms(20), t0 + ms(400)), Some(false));
+        assert_eq!(l.input_between(t0 + ms(20), t0 + ms(600)), Some(true));
+        // The compositor's answer counts as input heard then.
+        let (l, _) = latch();
+        l.seed_last(t0 + ms(100), Some(ms(50)));
+        assert_eq!(l.input_between(t0 + ms(40), t0 + ms(60)), Some(true));
+        assert_eq!(l.input_between(t0 + ms(60), t0 + ms(100)), Some(false));
+        // Not watching: unknown.
+        let l = PauseLatch::new(BreakFlag::new());
+        assert_eq!(l.input_between(t0, t0 + ms(10)), None);
+    }
+
+    /// Task 29: while a wait is for the student's own press, their input
+    /// is what is waited for: it doesn't latch, whatever the bar shows.
+    #[test]
+    fn expected_input_doesnt_latch() {
+        for bar in [BarState::Working, BarState::NeedsYou("Press Save".into())] {
+            let (l, flag) = latch();
+            let g = FakeGuard::default();
+            l.bar_sent(&bar);
+            {
+                let _expecting = l.expect_input();
+                hw(&l, &g);
+                assert!(!l.latched() && !flag.is_tripped(), "{bar:?}");
+                assert!(l.take_events().is_empty(), "{bar:?}");
+                assert!(g.bars().is_empty(), "{bar:?}");
+                // Still heard, for the press it goes with.
+                assert_eq!(l.since(Instant::now() - Duration::from_secs(1)), Some(true));
+            }
+            // Once the wait is over, input pauses again.
+            hw(&l, &g);
+            assert!(l.latched(), "{bar:?}");
+        }
+    }
 }
