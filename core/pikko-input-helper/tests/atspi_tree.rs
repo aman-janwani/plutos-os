@@ -625,49 +625,57 @@ fn a_second_read_asks_only_for_what_the_apps_said_changed() {
     );
     tree.reader_mut().listen();
     let first = read_list_again(&mut tree, &windows);
-    assert!(tree.stats().full, "nothing kept yet: {:?}", tree.stats());
+    assert_eq!(tree.stats().kept, 0, "nothing kept yet: {:?}", tree.stats());
     assert!(tree.reader_mut().raw_calls.len() >= 402);
 
-    // Nothing said it changed: nothing is asked again in full; every object
-    // kept has its states and extents asked again, in one batch.
+    // Nothing said it changed: nothing is asked again at all.
     let second = read_list_again(&mut tree, &windows);
     assert_eq!(tree.reader_mut().raw_calls, Vec::<NodeRef>::new());
-    assert_eq!(tree.reader_mut().refreshed.last(), Some(&402));
+    assert!(
+        tree.reader_mut().refreshed.is_empty(),
+        "a quiet app: nothing asked"
+    );
     assert_eq!(tree.stats().kept, 402, "{:?}", tree.stats());
     assert!(!tree.stats().full);
     assert_eq!(names(&first), names(&second));
     assert!(second.surfaces.iter().all(|s| s.complete));
 
-    // A label renamed, and the app says so: that label alone is read.
+    // A label renamed, and the app says so: that label alone is read, and
+    // the rest of that app's objects have their extents asked again (a
+    // scroll moves rows without a word of their own).
     let label = tree.reader_mut().find("label", "Item 7").unwrap();
     tree.reader_mut()
         .edit(&label, true, |r| r.name = "Item seven".into());
     let third = read_list_again(&mut tree, &windows);
     assert_eq!(tree.reader_mut().raw_calls, vec![label.clone()]);
+    assert_eq!(tree.reader_mut().refreshed.last(), Some(&401));
     assert!(
         names(&third).contains(&"Item seven".to_string()),
         "{:?}",
         names(&third)
     );
 
-    // A row moved without a word (a scroll): its extents are fresh anyway.
+    // A row moved without a word: fresh once its app says anything.
     let row = tree.reader_mut().find("list item", "").unwrap();
-    tree.reader_mut().edit(&row, false, |r| {
-        r.rel_extents = Some(Rect {
-            x: 0.0,
-            y: 2000.0,
-            width: 480.0,
-            height: 24.0,
-        })
-    });
+    let moved = Rect {
+        x: 0.0,
+        y: 2000.0,
+        width: 480.0,
+        height: 24.0,
+    };
+    tree.reader_mut()
+        .edit(&row, false, |r| r.rel_extents = Some(moved));
+    let other = tree.reader_mut().find("label", "Item 8").unwrap();
+    tree.reader_mut()
+        .edit(&other, true, |r| r.name = "Item eight".into());
     read_list_again(&mut tree, &windows);
     assert_eq!(
         tree.cached(&row).and_then(|r| r.rel_extents).map(|e| e.y),
         Some(2000.0)
     );
-    // A state changed without a word: fresh too.
+    // A state the app says changed is read again.
     tree.reader_mut()
-        .edit(&row, false, |r| r.states.push("selected".into()));
+        .edit(&row, true, |r| r.states.push("selected".into()));
     read_list_again(&mut tree, &windows);
     assert!(
         tree.cached(&row)
