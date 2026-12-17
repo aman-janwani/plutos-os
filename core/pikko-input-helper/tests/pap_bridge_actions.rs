@@ -1,0 +1,852 @@
+//! Named actions and change signals for apps on the AT-SPI bridge (Task
+//! 41, route C): a press is the app's own accessibility action and the
+//! pointer stays put; the helper is the only gate for those actions; a
+//! second read follows the apps' change signals and asks the bus for
+//! nothing else; a window is matched to the tree its app names; a password
+//! field stays secure. The helper is a binary crate, so the modules are
+//! included from `src/`; the bus is the recording fixture reader.
+#![allow(dead_code, unused_imports)]
+
+#[path = "../src/logic.rs"]
+mod logic;
+#[path = "../src/pap/mod.rs"]
+mod pap;
+#[path = "support/pikko_mods.rs"]
+mod pikko;
+#[path = "../src/walk.rs"]
+mod walk;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use pap::bridge::{BridgeCtx, BridgeRead, bridge_windows};
+use pap::bridge_act::{BridgeBus, BridgeJob, BridgeRate, BusDone, Gate, act, window_gate};
+use pap::desktop::{Desktop, SourceRef, View};
+use pap::ids::IdAlloc;
+use pap::invoke::{InvokeEnv, LATE_HAND_OVER, RequestIds, TIMED_OUT, invoke};
+use pap::serve::serve;
+use pap::sources::{NativeSource, SharedSources};
+use pap_schema::decode_frame;
+use pap_tree::{Mirror, Node, NodeValue, Risk, Role, Shape, States};
+use pikko::atspi::{AtspiTree, CallMiss, FixtureAnswer, FixtureAtspi, NodeRef, Raw};
+use pikko::windows::CompWindow;
+use pikko_agent::computer::bench::Fallback;
+use pikko_agent::computer::pap::{CHANGED, PapInvoke, PapInvokeOutcome, PapRead, PapScope};
+use pikko_agent::computer::{HelperError, NeverShow, Rect};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+const SCREENS: &[Rect] = &[Rect {
+    x: 0.0,
+    y: 0.0,
+    width: 1440.0,
+    height: 900.0,
+}];
+const APP: &str = "org.example.Mail";
+const LOCKED: &str = "Your screen is locked, so I stopped.";
+const NOT_ALLOWED: &str = "I'm not allowed to do things in that app.";
+const PASSWORD: &str = "This needs you: This is a password box.";
+const BRIDGE_HAND_OVER: &str =
+    "This needs you: this app can't do it for me, and I never send, delete or pay by clicking.";
+
+fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
+    Rect {
+        x,
+        y,
+        width: w,
+        height: h,
+    }
+}
+
+fn win(id: u32, pid: i32, title: &str) -> CompWindow {
+    CompWindow {
+        id,
+        pid,
+        app_id: APP.into(),
+        title: title.into(),
+        rect: r(100.0, 50.0, 480.0, 360.0),
+        output: "HEADLESS-1".into(),
+        stacking: id - 1,
+        state: u32::from(id == 1),
+    }
+}
+
+fn node(role: &str, name: &str, states: &[&str], y: i32) -> Value {
+    json!({"role": role, "name": name, "states": states,
+           "extents": {"x": 10, "y": y, "width": 200, "height": 30}, "children": []})
+}
+
+const FIELD: &[&str] = &["editable", "focusable", "sensitive", "showing", "visible"];
+const BUTTON: &[&str] = &["focusable", "sensitive", "showing", "visible"];
+
+/// A GTK-like mail window: fields, buttons, a slider and a password field,
+/// all under one panel (`/0/0/0/<i>`).
+fn mail_json() -> String {
+    let mut to = node("text", "To", FIELD, 10);
+    to["value"] = json!("friend@example.org");
+    let mut save = node("button", "Save draft", BUTTON, 50);
+    save["actions"] = json!(["click"]);
+    let mut send = node("button", "Send", BUTTON, 90);
+    send["actions"] = json!(["click"]);
+    send["accessible_id"] = json!("send-btn");
+    let mut volume = node("slider", "Volume", &["focusable", "sensitive", "showing"], 130);
+    volume["value"] = json!(30.0);
+    let mut password = node("password text", "Password", FIELD, 170);
+    password["value"] = json!("hunter2");
+    let mut more = node("button", "More", &["expandable", "sensitive", "showing"], 210);
+    more["actions"] = json!(["expand or contract"]);
+    json!({"apps": [{"name": "mail", "pid": 46, "root": {
+        "role": "application", "name": "mail", "states": [], "extents": null,
+        "children": [{
+            "role": "frame", "name": "Mail", "states": ["active", "sensitive", "showing"],
+            "extents": {"x": 0, "y": 0, "width": 480, "height": 360},
+            "children": [{
+                "role": "panel", "name": "", "states": ["sensitive", "showing"],
+                "extents": {"x": 0, "y": 0, "width": 480, "height": 360},
+                "children": [to, save, send, volume, password, more]
+            }]
+        }]
+    }}]})
+    .to_string()
+}
+
+fn at(path: &str) -> NodeRef {
+    NodeRef {
+        bus: ":fixture.0".into(),
+        path: path.into(),
+    }
+}
+
+const TO: &str = "/0/0/0/0";
+const SAVE: &str = "/0/0/0/1";
+const SEND: &str = "/0/0/0/2";
+const VOLUME: &str = "/0/0/0/3";
+const PASSWORD_FIELD: &str = "/0/0/0/4";
+const PANEL: &str = "/0/0/0";
+
+fn no_scope(_: i32) -> Option<String> {
+    None
+}
+
+/// One desktop, one accessibility bus, the compositor's windows and its
+/// scenes: what the helper holds.
+struct World {
+    desktop: Mutex<Desktop>,
+    native: SharedSources,
+    tree: Arc<Mutex<AtspiTree<FixtureAtspi>>>,
+    windows: Vec<CompWindow>,
+}
+
+impl World {
+    fn new(json: &str, windows: Vec<CompWindow>) -> World {
+        let reader = FixtureAtspi::from_json(json).expect("fixture");
+        World {
+            desktop: Mutex::new(Desktop::new()),
+            native: SharedSources::default(),
+            tree: Arc::new(Mutex::new(AtspiTree::new(reader, windows.clone()))),
+            windows,
+        }
+    }
+
+    fn mail() -> World {
+        World::new(&mail_json(), vec![win(1, 46, "Mail")])
+    }
+
+    /// One read of the whole desktop: agentd's copy of the answer.
+    fn read(&self) -> Mirror {
+        let never_show = NeverShow::default();
+        let view = View {
+            windows: &self.windows,
+            screens: SCREENS,
+            never_show: &never_show,
+            scope_of: &no_scope,
+            system_prompt: false,
+            protected: &[],
+            native: Some(&self.native),
+        };
+        let req = PapRead {
+            keep: true,
+            since: None,
+            scope: PapScope::All,
+            shape: Shape::default(),
+        };
+        let mut d = self.desktop.lock().unwrap();
+        let mut tree = self.tree.lock().unwrap();
+        let u = serve(&mut d, Some(&mut tree), &view, &req).expect("a read");
+        let mut m = Mirror::new();
+        for f in &u.frames {
+            m.apply(&decode_frame(f, usize::MAX).unwrap()).unwrap();
+        }
+        m
+    }
+
+    fn bus(&self) -> std::sync::MutexGuard<'_, AtspiTree<FixtureAtspi>> {
+        self.tree.lock().unwrap()
+    }
+
+    /// The bus calls the reader made, since the last time.
+    fn raw_calls(&self) -> Vec<NodeRef> {
+        std::mem::take(&mut self.bus().reader_mut().raw_calls)
+    }
+
+    fn acted(&self) -> Vec<(&'static str, NodeRef, String)> {
+        self.bus().reader_mut().acted.clone()
+    }
+
+    fn edit(&self, path: &str, signal: bool, f: impl FnOnce(&mut Raw)) {
+        self.bus().reader_mut().edit(&at(path), signal, f);
+    }
+
+    fn answer(&self, path: &str, a: FixtureAnswer) {
+        self.bus().reader_mut().answer(&at(path), a);
+    }
+}
+
+fn named<'a>(m: &'a Mirror, name: &str) -> &'a Node {
+    m.iter()
+        .find(|n| n.name == name)
+        .unwrap_or_else(|| panic!("no {name:?}"))
+}
+
+// ---- the helper's live side, standing in --------------------------------------
+
+/// The accessibility bus and the helper's gates: the real `act` on the
+/// fixture reader, the real window gate on the world's windows and scenes.
+struct Bus {
+    tree: Arc<Mutex<AtspiTree<FixtureAtspi>>>,
+    native: SharedSources,
+    windows: Vec<CompWindow>,
+    locked: Mutex<Option<String>>,
+    rate: BridgeRate,
+}
+
+#[async_trait]
+impl BridgeBus for Bus {
+    async fn locked(&self) -> Result<Option<String>, HelperError> {
+        Ok(self.locked.lock().unwrap().clone())
+    }
+    async fn gate(&self, window: u32) -> Result<Gate, HelperError> {
+        let sources = self.native.lock().unwrap();
+        Ok(window_gate(&self.windows, &sources, window))
+    }
+    fn rate(&self) -> &BridgeRate {
+        &self.rate
+    }
+    async fn run(&self, job: BridgeJob) -> Result<BusDone, HelperError> {
+        let mut tree = self.tree.lock().unwrap();
+        Ok(act(tree.reader_mut(), &job))
+    }
+}
+
+/// The pointer and keyboard (recorded), and the bus, if any.
+struct Env {
+    presses: Mutex<Vec<(u64, String)>>,
+    keys: Mutex<Vec<String>>,
+    bus: Option<Bus>,
+}
+
+impl Env {
+    fn with_bus(w: &World) -> Env {
+        Env {
+            presses: Mutex::new(Vec::new()),
+            keys: Mutex::new(Vec::new()),
+            bus: Some(Bus {
+                tree: w.tree.clone(),
+                native: w.native.clone(),
+                windows: w.windows.clone(),
+                locked: Mutex::new(None),
+                rate: BridgeRate::default(),
+            }),
+        }
+    }
+
+    fn without_bus() -> Env {
+        Env {
+            presses: Mutex::new(Vec::new()),
+            keys: Mutex::new(Vec::new()),
+            bus: None,
+        }
+    }
+
+    fn pointer_never_moved(&self) {
+        assert!(
+            self.presses.lock().unwrap().is_empty(),
+            "pressed {:?}",
+            self.presses.lock().unwrap()
+        );
+        assert!(self.keys.lock().unwrap().is_empty(), "keys");
+    }
+
+    fn presses(&self) -> Vec<(u64, String)> {
+        self.presses.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl InvokeEnv for Env {
+    fn now_unix_ms(&self) -> u64 {
+        1_765_000_000_123
+    }
+    async fn user_active_since(&self, _t: Instant) -> Result<bool, HelperError> {
+        Ok(false)
+    }
+    async fn press_node(&self, id: u64, _seq: u64, name: &str) -> Result<(), HelperError> {
+        self.presses.lock().unwrap().push((id, name.to_string()));
+        Ok(())
+    }
+    async fn shortcut(&self, _src: &SourceRef, combo: &str) -> Result<bool, HelperError> {
+        self.keys.lock().unwrap().push(combo.to_string());
+        Ok(true)
+    }
+    fn bridge(&self) -> Option<&dyn BridgeBus> {
+        self.bus.as_ref().map(|b| b as &dyn BridgeBus)
+    }
+}
+
+/// What agentd sends after judging `action` on `node` in `seen` (and the
+/// student said yes to, when it asks), at risk `risk`.
+fn inv(seen: &Mirror, node: &Node, action: &str, params: Value, risk: Risk) -> PapInvoke {
+    PapInvoke {
+        node: Some(node.id),
+        action: action.into(),
+        params,
+        change_id: Uuid::new_v4(),
+        pap_seq: seen.seq(),
+        risk,
+        wait_for: None,
+        timeout_ms: 2000,
+    }
+}
+
+async fn run(w: &World, env: &Env, i: PapInvoke) -> PapInvokeOutcome {
+    invoke(&w.desktop, &w.native, &RequestIds::new(), env, i)
+        .await
+        .expect("an outcome")
+}
+
+fn done() -> PapInvokeOutcome {
+    PapInvokeOutcome::Done {
+        result_seq: 0,
+        undo_token: None,
+    }
+}
+
+// ---- named actions ------------------------------------------------------------
+
+#[tokio::test]
+async fn bridge_press_calls_do_action_not_the_pointer() {
+    let w = World::mail();
+    let env = Env::with_bus(&w);
+    let seen = w.read();
+    let save = named(&seen, "Save draft");
+    assert_eq!(save.actions, vec![1], "click is press");
+
+    let out = run(&w, &env, inv(&seen, save, "press", json!({}), Risk::Read)).await;
+    assert_eq!(out, done());
+    assert_eq!(w.acted(), vec![("DoAction", at(SAVE), "0".to_string())]);
+    env.pointer_never_moved();
+
+    // Expand is the app's own "expand or contract", by its index.
+    let more = named(&seen, "More");
+    assert_eq!(more.actions, vec![5]);
+    let out = run(&w, &env, inv(&seen, more, "expand", json!({}), Risk::Read)).await;
+    assert_eq!(out, done());
+    assert_eq!(w.acted()[1], ("DoAction", at("/0/0/0/5"), "0".to_string()));
+    env.pointer_never_moved();
+}
+
+#[tokio::test]
+async fn bridge_set_value_uses_editable_text() {
+    let w = World::mail();
+    let env = Env::with_bus(&w);
+    let seen = w.read();
+    let to = named(&seen, "To");
+    assert!(to.actions.contains(&3), "a field that takes text: set_value");
+    assert!(to.actions.contains(&2), "and focus");
+
+    let value = json!({"value": "teacher@example.org"});
+    let out = run(&w, &env, inv(&seen, to, "set_value", value, Risk::Read)).await;
+    assert_eq!(out, done());
+    assert_eq!(
+        w.acted(),
+        vec![(
+            "SetTextContents",
+            at(TO),
+            "teacher@example.org".to_string()
+        )]
+    );
+    assert!(
+        w.bus().reader_mut().inserted.is_empty(),
+        "nothing typed at the caret"
+    );
+    env.pointer_never_moved();
+
+    // A slider takes a number.
+    let volume = named(&seen, "Volume");
+    assert!(volume.actions.contains(&3));
+    let out = run(&w, &env, inv(&seen, volume, "set_value", json!({"value": 55}), Risk::Read)).await;
+    assert_eq!(out, done());
+    assert_eq!(w.acted()[1], ("SetCurrentValue", at(VOLUME), "55".to_string()));
+    // Focus on a field without a focus action: GrabFocus.
+    let out = run(&w, &env, inv(&seen, to, "focus", json!({}), Risk::Read)).await;
+    assert_eq!(out, done());
+    assert_eq!(w.acted()[2], ("GrabFocus", at(TO), String::new()));
+    env.pointer_never_moved();
+}
+
+#[tokio::test]
+async fn bridge_node_without_action_falls_back_as_today() {
+    // The app turns the action down (no such method): nothing happened, so
+    // the press is done with input as before Task 41.
+    let w = World::mail();
+    let env = Env::with_bus(&w);
+    let seen = w.read();
+    let save = named(&seen, "Save draft");
+    w.answer(SAVE, FixtureAnswer::Miss(CallMiss::Error));
+    let out = run(&w, &env, inv(&seen, save, "press", json!({}), Risk::Read)).await;
+    assert_eq!(out, PapInvokeOutcome::FellBack(Fallback::Point));
+    assert_eq!(env.presses(), vec![(save.id, "Save draft".to_string())]);
+    assert!(w.acted().is_empty());
+
+    // The object has no actions at all any more: nothing is asked of it.
+    let env = Env::with_bus(&w);
+    w.edit(SAVE, true, |raw| raw.actions.clear());
+    let out = run(&w, &env, inv(&seen, save, "press", json!({}), Risk::Read)).await;
+    assert_eq!(out, PapInvokeOutcome::FellBack(Fallback::Point));
+    assert_eq!(env.presses().len(), 1);
+    assert!(w.acted().is_empty());
+
+    // Without a bus, as Task 17 did.
+    let env = Env::without_bus();
+    let out = run(&w, &env, inv(&seen, save, "press", json!({}), Risk::Read)).await;
+    assert_eq!(out, PapInvokeOutcome::FellBack(Fallback::Point));
+
+    // A verb input can't stand in for is refused, not typed.
+    let to = named(&seen, "To");
+    w.answer(TO, FixtureAnswer::No);
+    let env = Env::with_bus(&w);
+    let out = run(&w, &env, inv(&seen, to, "set_value", json!({"value": "x"}), Risk::Read)).await;
+    assert_eq!(out, PapInvokeOutcome::Refused("The app couldn't do it.".into()));
+    env.pointer_never_moved();
+}
+
+#[tokio::test]
+async fn bridge_invoke_needs_act_and_an_unlocked_session() {
+    let w = World::mail();
+    let env = Env::with_bus(&w);
+    let seen = w.read();
+    let save = named(&seen, "Save draft");
+    let press = || inv(&seen, save, "press", json!({}), Risk::Read);
+
+    // Locked: asked again just before the action.
+    *env.bus.as_ref().unwrap().locked.lock().unwrap() = Some(LOCKED.into());
+    let out = run(&w, &env, press()).await;
+    assert_eq!(out, PapInvokeOutcome::Refused(LOCKED.into()));
+    *env.bus.as_ref().unwrap().locked.lock().unwrap() = None;
+
+    // The compositor's rights for the app (a scene it sent, read or not)
+    // without `act`: nothing, by name or by input.
+    let (tx, _rx) = mpsc::channel(4);
+    w.native
+        .lock()
+        .unwrap()
+        .add_unread(9, NativeSource::window(1, APP.into(), 1 | 2, tx.clone()));
+    let out = run(&w, &env, press()).await;
+    assert_eq!(out, PapInvokeOutcome::Refused(NOT_ALLOWED.into()));
+    assert!(w.acted().is_empty());
+    env.pointer_never_moved();
+
+    // With `act`, it is done.
+    w.native.lock().unwrap().remove(9);
+    w.native
+        .lock()
+        .unwrap()
+        .add_unread(9, NativeSource::window(1, APP.into(), 1 | 2 | 4, tx));
+    assert_eq!(run(&w, &env, press()).await, done());
+
+    // The window has gone.
+    let mut gone = Env::with_bus(&w);
+    gone.bus.as_mut().unwrap().windows.clear();
+    assert_eq!(run(&w, &gone, press()).await, PapInvokeOutcome::Gone);
+
+    // The rate limit: 64 a second for one app.
+    for _ in 0..63 {
+        assert_eq!(run(&w, &env, press()).await, done());
+    }
+    assert_eq!(
+        run(&w, &env, press()).await,
+        PapInvokeOutcome::Refused("The app is busy, so I didn't do it.".into())
+    );
+    assert_eq!(w.acted().len(), 64);
+    env.pointer_never_moved();
+}
+
+#[tokio::test]
+async fn bridge_action_renamed_since_judged_is_refused() {
+    let w = World::mail();
+    let env = Env::with_bus(&w);
+    let seen = w.read();
+    let save = named(&seen, "Save draft");
+    let press = || inv(&seen, save, "press", json!({}), Risk::Read);
+
+    // Its action is another one now.
+    w.edit(SAVE, true, |raw| raw.actions = vec!["send message".into()]);
+    assert_eq!(run(&w, &env, press()).await, PapInvokeOutcome::Refused(CHANGED.into()));
+    // Its name.
+    w.edit(SAVE, true, |raw| {
+        raw.actions = vec!["click".into()];
+        raw.name = "Send now".into();
+    });
+    assert_eq!(run(&w, &env, press()).await, PapInvokeOutcome::Refused(CHANGED.into()));
+    // Its role.
+    w.edit(SAVE, true, |raw| {
+        raw.name = "Save draft".into();
+        raw.role = "link".into();
+    });
+    assert_eq!(run(&w, &env, press()).await, PapInvokeOutcome::Refused(CHANGED.into()));
+    // An expander that is expanded now has no "expand" left.
+    let more = named(&seen, "More");
+    w.edit("/0/0/0/5", true, |raw| raw.states.push("expanded".into()));
+    let out = run(&w, &env, inv(&seen, more, "expand", json!({}), Risk::Read)).await;
+    assert_eq!(out, PapInvokeOutcome::Refused(CHANGED.into()));
+
+    assert!(w.acted().is_empty(), "nothing asked of the app");
+    env.pointer_never_moved();
+    // Back as it was judged: done.
+    w.edit(SAVE, true, |raw| raw.role = "button".into());
+    assert_eq!(run(&w, &env, press()).await, done());
+}
+
+#[tokio::test]
+async fn bridge_change_that_timed_out_is_never_clicked() {
+    let w = World::mail();
+    let env = Env::with_bus(&w);
+    let seen = w.read();
+    let to = named(&seen, "To");
+    w.answer(TO, FixtureAnswer::Miss(CallMiss::Timeout));
+    let value = json!({"value": "teacher@example.org"});
+    let out = run(&w, &env, inv(&seen, to, "set_value", value, Risk::Read)).await;
+    assert_eq!(out, PapInvokeOutcome::Failed(TIMED_OUT.into()));
+    assert_eq!(w.acted().len(), 1, "asked once, never again");
+
+    // A press that wasn't answered may still happen: never clicked either.
+    let save = named(&seen, "Save draft");
+    w.answer(SAVE, FixtureAnswer::Miss(CallMiss::Timeout));
+    let out = run(&w, &env, inv(&seen, save, "press", json!({}), Risk::Read)).await;
+    assert_eq!(out, PapInvokeOutcome::Failed(TIMED_OUT.into()));
+    assert_eq!(w.acted().len(), 2);
+    env.pointer_never_moved();
+}
+
+#[tokio::test]
+async fn bridge_send_never_falls_back() {
+    let w = World::mail();
+    let seen = w.read();
+    let send = named(&seen, "Send");
+    assert_eq!(send.key.as_deref(), Some("send-btn"));
+    // agentd judged it send (asked first, and the student said yes).
+    let press = || inv(&seen, send, "press", json!({}), Risk::Send);
+
+    // The app said no: the student finishes it.
+    let env = Env::with_bus(&w);
+    w.answer(SEND, FixtureAnswer::No);
+    let out = run(&w, &env, press()).await;
+    assert_eq!(out, PapInvokeOutcome::HandOver(BRIDGE_HAND_OVER.into()));
+    // It didn't answer in time.
+    w.answer(SEND, FixtureAnswer::Miss(CallMiss::Timeout));
+    let out = run(&w, &env, press()).await;
+    assert_eq!(out, PapInvokeOutcome::HandOver(LATE_HAND_OVER.into()));
+    // No bus at all.
+    let bare = Env::without_bus();
+    assert_eq!(
+        run(&w, &bare, press()).await,
+        PapInvokeOutcome::HandOver(BRIDGE_HAND_OVER.into())
+    );
+    env.pointer_never_moved();
+    bare.pointer_never_moved();
+
+    // Judged lower than its words say: refused before anything is asked.
+    let before = w.acted().len();
+    let out = run(&w, &env, inv(&seen, send, "press", json!({}), Risk::Read)).await;
+    assert_eq!(out, PapInvokeOutcome::Refused(CHANGED.into()));
+    assert_eq!(w.acted().len(), before);
+
+    // By name, when the app does it, after the student said yes: done.
+    w.answer(SEND, FixtureAnswer::Yes);
+    assert_eq!(run(&w, &env, press()).await, done());
+    env.pointer_never_moved();
+}
+
+// ---- change signals -----------------------------------------------------------
+
+#[test]
+fn second_read_follows_signals_and_walks_nothing() {
+    let w = World::mail();
+    w.bus().reader_mut().follow_signals();
+    let first = w.read();
+    assert!(!w.raw_calls().is_empty(), "the first read walks");
+    assert!(!w.bus().followed_last());
+
+    let second = w.read();
+    assert_eq!(w.raw_calls(), Vec::<NodeRef>::new(), "nothing asked of the bus");
+    assert!(w.bus().followed_last());
+    let names = |m: &Mirror| m.iter().map(|n| n.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&first), names(&second));
+
+    // A change the app signals: that object only is asked again.
+    w.edit(SAVE, true, |raw| raw.name = "Save as draft".into());
+    let third = w.read();
+    assert_eq!(w.raw_calls(), vec![at(SAVE)]);
+    named(&third, "Save as draft");
+
+    // A child added: its parent signals, and the new child is read.
+    let added = at("/0/0/0/9");
+    {
+        let mut bus = w.bus();
+        let reader = bus.reader_mut();
+        let mut raw = reader.get(&at(SAVE)).unwrap().clone();
+        raw.name = "Discard".into();
+        reader.put(&added, raw);
+        reader.edit(&at(PANEL), true, |p| p.children.push(added.clone()));
+    }
+    let fourth = w.read();
+    let mut asked = w.raw_calls();
+    asked.sort_by(|a, b| a.path.cmp(&b.path));
+    assert_eq!(asked, vec![at(PANEL), added]);
+    named(&fourth, "Discard");
+}
+
+#[test]
+fn missed_signal_is_caught_by_a_fresh_walk() {
+    let w = World::mail();
+    w.bus().reader_mut().follow_signals();
+    w.read();
+    w.read();
+    w.raw_calls();
+
+    // A change without a signal, and signals lost: the next read walks.
+    w.edit(SAVE, false, |raw| raw.name = "Save for later".into());
+    w.bus().reader_mut().miss_signals();
+    let m = w.read();
+    assert!(w.raw_calls().len() > 5, "walked afresh");
+    assert!(!w.bus().followed_last());
+    named(&m, "Save for later");
+
+    // An app that changes without saying so is caught within
+    // `fresh_every`.
+    w.edit(SAVE, false, |raw| raw.name = "Keep".into());
+    w.bus().set_fresh_every(Duration::ZERO);
+    let m = w.read();
+    assert!(w.raw_calls().len() > 5);
+    named(&m, "Keep");
+
+    // A window that changed size: its objects' extents may have moved.
+    w.bus().set_fresh_every(Duration::from_secs(3600));
+    w.read();
+    w.raw_calls();
+    let mut grown = w.windows.clone();
+    grown[0].rect.width += 1.0;
+    let w2 = World {
+        desktop: Mutex::new(Desktop::new()),
+        native: SharedSources::default(),
+        tree: w.tree.clone(),
+        windows: grown,
+    };
+    w2.read();
+    assert!(!w2.bus().followed_last());
+    assert!(!w2.raw_calls().is_empty());
+
+    // A gap (the accessibility switch was off between reads).
+    w2.read();
+    w2.raw_calls();
+    w2.bus().note_gap();
+    w2.read();
+    assert!(!w2.raw_calls().is_empty());
+}
+
+// ---- windows ------------------------------------------------------------------
+
+#[test]
+fn gtk_window_is_matched_by_its_own_tree_not_its_title() {
+    // Two windows of one app, the same size at the same place, both called
+    // "Mail" by the compositor and by their trees: titles can't tell them.
+    let frame = |kid: Value| {
+        json!({"role": "frame", "name": "Mail", "states": ["sensitive", "showing"],
+               "extents": {"x": 0, "y": 0, "width": 480, "height": 360},
+               "children": [kid]})
+    };
+    let mut inbox = node("button", "Inbox", BUTTON, 10);
+    inbox["actions"] = json!(["click"]);
+    let mut compose = node("button", "Discard draft", BUTTON, 10);
+    compose["actions"] = json!(["click"]);
+    let json = json!({"apps": [{"name": "mail", "pid": 46, "root": {
+        "role": "application", "name": "mail", "states": [], "extents": null,
+        "children": [frame(inbox), frame(compose)]
+    }}]})
+    .to_string();
+    let windows = vec![win(1, 46, "Mail"), win(2, 46, "Mail")];
+    let w = World::new(&json, windows.clone());
+    let m = w.read();
+    let hidden = m
+        .iter()
+        .filter(|n| n.role == Role::Window && n.states.contains(States::HIDDEN))
+        .count();
+    assert_eq!(hidden, 2, "by title, neither can be told apart");
+
+    // GTK told the compositor which object each window is. Window 2's
+    // title even says what window 1 is.
+    let mut titled = windows.clone();
+    titled[1].title = "Inbox".into();
+    let w = World::new(&json, titled);
+    w.bus().set_window_refs(HashMap::from([(1, at("/0/0")), (2, at("/0/1"))]));
+    let m = w.read();
+    let under = |name: &str| {
+        let id = named(&m, name).id;
+        m.iter()
+            .find(|n| n.role == Role::Window && pap_tree_path_has(&m, n.id, id))
+            .map(|n| n.id)
+            .expect("in a window")
+    };
+    let inbox_window = under("Inbox");
+    let compose_window = under("Discard draft");
+    assert_ne!(inbox_window, compose_window);
+    let d = w.desktop.lock().unwrap();
+    assert_eq!(d.window_of_node(inbox_window), Some(1));
+    assert_eq!(d.window_of_node(compose_window), Some(2));
+    drop(d);
+
+    // A window that names another app's object is believed in nothing:
+    // that tree is never shown as its own.
+    let mut balance = node("label", "Balance", BUTTON, 10);
+    balance["actions"] = json!([]);
+    let two = json!({"apps": [
+        {"name": "mail", "pid": 46, "root": {
+            "role": "application", "name": "mail", "states": [], "extents": null,
+            "children": [frame(json!(node("button", "Inbox", BUTTON, 10)))]}},
+        {"name": "bank", "pid": 47, "root": {
+            "role": "application", "name": "bank", "states": [], "extents": null,
+            "children": [frame(balance)]}}
+    ]})
+    .to_string();
+    let mut bank = win(1, 47, "Mail");
+    bank.app_id = "org.example.Bank".into();
+    let w = World::new(&two, vec![bank]);
+    w.bus().set_window_refs(HashMap::from([(1, at("/0/0"))]));
+    let m = w.read();
+    assert!(m.iter().all(|n| n.name != "Inbox" && n.name != "Balance"));
+}
+
+/// True when node `id` is `top` or under it in `m`.
+fn pap_tree_path_has(m: &Mirror, top: u64, id: u64) -> bool {
+    if top == id {
+        return true;
+    }
+    m.node(top)
+        .is_some_and(|n| n.children.iter().any(|c| pap_tree_path_has(m, *c, id)))
+}
+
+// ---- passwords ----------------------------------------------------------------
+
+fn assert_secure(m: &Mirror, name: &str) {
+    let n = named(m, name);
+    assert!(n.states.contains(States::SECURE), "{name} is secure");
+    assert_eq!(n.value, None, "{name} has no value");
+    assert!(!n.actions.contains(&3), "{name} can't be written");
+}
+
+fn text_read_of(w: &World, path: &str) -> bool {
+    w.bus()
+        .reader_mut()
+        .detail_calls
+        .iter()
+        .any(|(call, n)| *call == "Text.GetText" && n.path == path)
+}
+
+#[tokio::test]
+async fn password_shown_as_text_stays_secure() {
+    let w = World::mail();
+    w.bus().reader_mut().follow_signals();
+    let m = w.read();
+    assert_secure(&m, "Password");
+
+    // "Show password": the toolkit makes it a plain text field.
+    w.edit(PASSWORD_FIELD, true, |raw| raw.role = "text".into());
+    let m = w.read();
+    assert_secure(&m, "Password");
+    assert!(!text_read_of(&w, PASSWORD_FIELD), "its text is never asked for");
+
+    // The same with a reader that walks afresh.
+    w.bus().reader_mut().miss_signals();
+    let m = w.read();
+    assert_secure(&m, "Password");
+    assert!(!text_read_of(&w, PASSWORD_FIELD));
+
+    // And nothing is written into it, judged or not.
+    let env = Env::with_bus(&w);
+    let field = named(&m, "Password");
+    let out = run(&w, &env, inv(&m, field, "set_value", json!({"value": "x"}), Risk::Read)).await;
+    assert_eq!(out, PapInvokeOutcome::HandOver(PASSWORD.into()));
+    let job = BridgeJob {
+        node: at(PASSWORD_FIELD),
+        window: 1,
+        role: Role::TextInput,
+        name: "Password".into(),
+        call: pap::bridge_act::Call::SetText("x".into()),
+        wait: Duration::from_secs(2),
+    };
+    assert_eq!(act(w.bus().reader_mut(), &job), BusDone::Secure);
+    assert!(w.acted().is_empty());
+}
+
+#[test]
+fn password_removed_and_added_again_stays_secure() {
+    let w = World::mail();
+    w.bus().reader_mut().follow_signals();
+    let m = w.read();
+    assert_secure(&m, "Password");
+    let field = at(PASSWORD_FIELD);
+
+    // Taken out.
+    w.edit(PANEL, true, |p| p.children.retain(|c| *c != field));
+    let m = w.read();
+    assert!(m.iter().all(|n| n.name != "Password"));
+
+    // Put back as the same object, shown as text now.
+    w.edit(PASSWORD_FIELD, false, |raw| raw.role = "text".into());
+    w.edit(PANEL, true, |p| p.children.push(field.clone()));
+    let m = w.read();
+    assert_secure(&m, "Password");
+    assert!(!text_read_of(&w, PASSWORD_FIELD));
+
+    // Put back as a new object (a web page re-renders it), shown as text.
+    let again = at("/0/0/0/8");
+    {
+        let mut bus = w.bus();
+        let reader = bus.reader_mut();
+        let raw = reader.get(&field).unwrap().clone();
+        reader.put(&again, raw);
+        reader.edit(&at(PANEL), true, |p| {
+            p.children.retain(|c| *c != field);
+            p.children.push(again.clone());
+        });
+    }
+    let m = w.read();
+    assert_secure(&m, "Password");
+    assert!(!text_read_of(&w, "/0/0/0/8"));
+}
+
+// ---- the window gate ----------------------------------------------------------
+
+#[test]
+fn window_gate_refuses_settings_and_gone_windows() {
+    let sources = pap::sources::Sources::default();
+    let mut settings = win(3, 47, "Settings");
+    settings.app_id = "org.pikkoos.Settings".into();
+    let windows = vec![win(1, 46, "Mail"), settings];
+    assert_eq!(window_gate(&windows, &sources, 1), Gate::Go);
+    assert!(matches!(window_gate(&windows, &sources, 3), Gate::No(_)));
+    assert_eq!(window_gate(&windows, &sources, 7), Gate::Gone);
+}
