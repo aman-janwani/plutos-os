@@ -275,6 +275,17 @@ fn subtree(m: &Mirror, top: u64) -> Vec<&Node> {
 /// (Task 34: a canvas is where pixels must still be read; overlapping ones
 /// count once).
 pub fn is_thin(m: &Mirror, focused_window: u64, min_nodes: u16) -> bool {
+    thin(m, focused_window, min_nodes, true)
+}
+
+/// As [`is_thin`], with canvas nodes counted as tree: true when the window
+/// is thin for any reason but its canvases. A step thin only because of
+/// its canvases sends their pixels only with the pixels right (Task 34).
+pub fn is_thin_without_canvas(m: &Mirror, focused_window: u64, min_nodes: u16) -> bool {
+    thin(m, focused_window, min_nodes, false)
+}
+
+fn thin(m: &Mirror, focused_window: u64, min_nodes: u16, canvas: bool) -> bool {
     let Some(window) = m.node(focused_window) else {
         return true;
     };
@@ -300,7 +311,7 @@ pub fn is_thin(m: &Mirror, focused_window: u64, min_nodes: u16) -> bool {
     );
     let pixels: Vec<Area> = nodes
         .iter()
-        .filter(|n| n.states.contains(States::HIDDEN) || n.role == Role::Canvas)
+        .filter(|n| n.states.contains(States::HIDDEN) || (canvas && n.role == Role::Canvas))
         .filter_map(|n| {
             let b = n.bounds?;
             let a = Area {
@@ -428,6 +439,35 @@ pub fn tree_elements(m: &Mirror) -> Vec<Element> {
         }
     }
     out
+}
+
+/// The canvases of every window whose app `may_capture` says no to, as
+/// elements `redact` always hides: until each canvas is captured on its own
+/// (Task 35), a picture of the screen shows a canvas only with its app's
+/// pixels right. A window with no app id counts as no.
+pub fn canvas_elements(m: &Mirror, may_capture: impl Fn(&str) -> bool) -> Vec<Element> {
+    let Some(root) = m.root() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for w in root.children.iter().filter_map(|c| m.node(*c)) {
+        if window_app_of(w).is_some_and(&may_capture) {
+            continue;
+        }
+        for n in subtree(m, w.id) {
+            if n.role == Role::Canvas && n.bounds.is_some() {
+                let mut e = node_to_element(n, w);
+                e.secure = true;
+                out.push(e);
+            }
+        }
+    }
+    out
+}
+
+/// The app id of window node `w` (its `window.<app id>` key).
+fn window_app_of(w: &Node) -> Option<&str> {
+    w.key.as_deref()?.strip_prefix("window.").filter(|a| !a.is_empty())
 }
 
 /// What a picture taken beside the tree blacks out, as elements `redact`

@@ -105,6 +105,8 @@ pub struct NativeSource {
 /// `plutos_agent_v1` rights: the tree may be read, and the text in it.
 pub const SEE: u32 = 1;
 pub const SEE_TEXT: u32 = 2;
+/// The `pixels` right: the window may be captured.
+pub const PIXELS: u32 = 8;
 /// The longest invoke the compositor passes on.
 pub const MAX_RING_INVOKE: usize = 4000;
 

@@ -1,6 +1,6 @@
 //! One computer-control job: look, decide, check, act, until done or stopped.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,8 +18,8 @@ use super::pap::read::{fence, read_window};
 use super::pap::undo::{CANT_UNDO_THIS, NoChanges, ScreenChanges, ScreenStep, ScreenToken};
 use super::pap::{
     CANT_INVOKE, CANT_READ_TREES, PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead, PapScope,
-    PapSettings, PapUpdate, SettleView, TextContext, Turn, focused_window, hidden_elements,
-    is_thin, node_to_element, tree_elements,
+    PapSettings, PapUpdate, SettleView, TextContext, Turn, canvas_elements, focused_window,
+    hidden_elements, is_thin, is_thin_without_canvas, node_to_element, tree_elements,
 };
 use super::redact::{is_notification_owner, redact};
 use super::rules::{
@@ -177,6 +177,10 @@ pub struct SessionDeps {
     /// Where the task's file copy and its changes are kept (Task 17a);
     /// by default nowhere, so nothing can be put back.
     pub changes: Arc<dyn ScreenChanges>,
+    /// The apps (by app id) whose pixels right is on. Until each canvas is
+    /// captured on its own (Task 35), the text loop shows a canvas's pixels
+    /// only for these. Empty by default: none (fail closed).
+    pub pixels: HashSet<String>,
 }
 
 impl SessionDeps {
@@ -200,6 +204,7 @@ impl SessionDeps {
             policy: Policy::defaults(),
             bench: Arc::new(NoBench),
             changes: Arc::new(NoChanges),
+            pixels: HashSet::new(),
         }
     }
 }
@@ -761,7 +766,18 @@ impl Session {
         self.lap.screen_bytes = screen;
 
         // A picture only when the tree can't show enough, or the model asked.
-        let thin = focus.is_none_or(|w| is_thin(&tree, w, deps.pap.thin_min_nodes));
+        // A window thin only because of its canvases sends their pixels only
+        // with its app's pixels right (Task 34; Task 35 crops each canvas).
+        let may_capture = |app: &str| deps.pixels.contains(app);
+        let min = deps.pap.thin_min_nodes;
+        let thin = focus.is_none_or(|w| {
+            is_thin_without_canvas(&tree, w, min)
+                || (is_thin(&tree, w, min)
+                    && tree
+                        .node(w)
+                        .and_then(|n| n.key.as_deref()?.strip_prefix("window."))
+                        .is_some_and(may_capture))
+        });
         let look = std::mem::take(&mut self.look_next);
         let window = self.window.take();
         let picture = if thin || look {
@@ -773,6 +789,8 @@ impl Session {
             // The tree's hidden windows and password fields are blacked out
             // too, whatever the helper's element list says.
             hide.extend(hidden_elements(&tree));
+            // So are the canvases of apps without the pixels right.
+            hide.extend(canvas_elements(&tree, may_capture));
             let png = redact(&capture, &hide, &deps.never_show);
             drop(capture);
             self.lap.redact += t.elapsed();

@@ -69,7 +69,7 @@ use super::bridge::{
 use super::ids::{FIRST_APP_VERB, IdAlloc, KEEP_READS, SourceKey, VerbAlloc};
 pub use super::sources::SourceRef;
 use super::sources::{
-    NativeSource, SEE_TEXT, SharedSources, Sources, shell_sources, window_sources,
+    NativeSource, PIXELS, SEE_TEXT, SharedSources, Sources, shell_sources, window_sources,
 };
 use crate::pikko::atspi::{AtspiRead, AtspiTree};
 use crate::pikko::read_plan::private;
@@ -88,9 +88,6 @@ pub const DESKTOP_KEY: &str = "desktop";
 pub const SYSTEM_PROMPT_NAME: &str = "A system prompt is open";
 pub const PROTECTED_NAME: &str = "Plutos";
 const WINDOW_KEY: &str = "window.";
-
-/// `plutos_agent_v1` right: the window may be captured.
-const PIXELS: u32 = 8;
 
 /// What a mirror node costs in memory: about `pap_tree`'s own estimate.
 const NODE_COST: usize = 320 + 8;

@@ -640,6 +640,11 @@ pub fn on_canvas(path: &[&Node]) -> bool {
             .any(|n| n.is_secure() || n.states.intersects(States::SECURE | States::HIDDEN))
 }
 
+/// The innermost canvas node on `path`, by id.
+fn canvas_of(path: &[&Node]) -> Option<u64> {
+    path.iter().rev().find(|n| n.role == Role::Canvas).map(|n| n.id)
+}
+
 /// A Plutos surface the shell protects: a pane right under the root that
 /// isn't a shell surface (`shell.<name>`).
 fn protected(path: &[&Node]) -> bool {
@@ -997,7 +1002,7 @@ pub fn judge_pap(
 /// - A click, drag or typing that would land in a Settings window or a
 ///   see-only part is refused; scrolling isn't.
 /// - A click or drag at a point is for a canvas (Task 34): one that ends
-///   anywhere else asks first. (A click on a node with a press is made that
+///   anywhere else, or a drag from one canvas to another, asks first. (A click on a node with a press is made that
 ///   press before it is judged, so it never gets here.)
 /// - Reading a password box, or anything hidden, is refused.
 pub fn judge_pap_in(
@@ -1088,7 +1093,9 @@ pub fn judge_pap_in(
             if let Some(w) = input_refused(&a).or_else(|| input_refused(&b)) {
                 return reject(w);
             }
-            if on_canvas(&a) && on_canvas(&b) {
+            // Both ends in one canvas: a drag from one to another (another
+            // window's, even) asks.
+            if on_canvas(&a) && canvas_of(&a) == canvas_of(&b) {
                 return Verdict::Allow;
             }
             Verdict::AskFirst {
