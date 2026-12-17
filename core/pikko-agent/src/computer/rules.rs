@@ -1085,7 +1085,7 @@ pub fn judge_pap_in(
         },
         ComputerAction::Drag { from, to } => {
             let (a, b) = (path_at(m, *from), path_at(m, *to));
-            if let Some(w) = input_refused(&a).or(input_refused(&b)) {
+            if let Some(w) = input_refused(&a).or_else(|| input_refused(&b)) {
                 return reject(w);
             }
             if on_canvas(&a) && on_canvas(&b) {
