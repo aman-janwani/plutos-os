@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# The shell's see-only PAP trees on a live session (Task 15): the dock, the
-# menu bar, the app grid and the home publish what they show through the
-# interim carrier, each a child of the desktop root keyed `shell.<surface>`
-# with the layer surface's screen bounds, and none offers an action. The cc
+# The shell's see-only PAP trees on a live session (Task 15, over rings since
+# Task 23): the dock, the menu bar, the app grid and the home publish what
+# they show, each a child of the desktop root keyed `shell.<surface>` with the
+# screen bounds the compositor says it has, and none offers an action. The cc
 # bar, banners, dialogs, cards, the lock screen and the polkit and secret
 # prompts never publish anything. The helper runs under the test driver
-# (`drive pap-dump all WAIT_MS`), its log in $TMP/dump*.err; the shell is the
-# rig's test build, accepted by the helper through
-# PIKKO_PAP_INTERIM_SHELL_EXE.
+# (`drive pap-dump all WAIT_MS`), its log in $TMP/dump*.err.
+#   nothing_is_read_until_somebody_looks
 #   dock_items_are_listed_without_actions
 #   ccbar_and_cards_never_appear
 #   never_show_apps_and_window_titles_never_appear (the dock, the menu bar,
@@ -28,6 +27,8 @@ cd "$(dirname "$0")/../../.."
 . desktop/docker/session-tests/shell.sh
 # shellcheck source=cc_lib.sh
 . desktop/docker/cc-tests/cc_lib.sh
+# shellcheck source=pap_lib.sh
+. desktop/docker/cc-tests/pap_lib.sh
 
 TMP="$(mktemp -d /tmp/cc-pap-shell.XXXXXX)"
 # shellcheck disable=SC2154
@@ -65,18 +66,11 @@ SCREEN_H=900
 SHELL_TREES='["shell.dock","shell.menubar","shell.appgrid","shell.home"]'
 
 shell_build
-cargo build --quiet --manifest-path core/Cargo.toml -p pikko-input-helper --features test-hooks --bins --examples
-DRIVE="$PWD/core/target/debug/examples/drive"
-export PIKKO_INPUT_HELPER="$PWD/core/target/debug/pikko-input-helper"
+pap_build "$TMP/pap"
 
 rig_up --trusted
 export XDG_SESSION_TYPE=wayland
 echo '{}' >"$TMP/guard.json"
-# The helper takes the shell's surfaces: the test build, as /proc/<pid>/exe
-# names it. The shell's carrier takes the helper (PIKKO_PAP_HELPER_EXE, set
-# by rig_up).
-export PIKKO_PAP_INTERIM=1 PIKKO_PAP_INTERIM_SHELL_EXE
-PIKKO_PAP_INTERIM_SHELL_EXE="$(readlink -f "$SHELL_BIN")"
 # A home of the test's own: its never-show list is written below.
 export HOME="$TMP/home"
 mkdir -p "$HOME/.config/pikko"
@@ -121,11 +115,15 @@ shell_test ShowCard '{"kind":"needs_approval","id":"6f1c2b9e-3d4a-4f5b-8c7d-9e0f
 notify-send -t 0 -a Mail "New mail" "Lunch at 1?" >/dev/null
 rig_wait '[ "$(shell_json "s[\"banners\"]")" = 1 ]' 20 || { echo "the banner did not show" >&2; exit 1; }
 
+# ---- nothing_is_read_until_somebody_looks
+# The dock and the menu bar have a scene each, and not a byte in their rings.
+rig_wait '[ "$(pap_hook "pap count" | jq .shell)" = 2 ]' 20 || { echo "not two shell scenes: $(pap_hook "pap count")" >&2; exit 1; }
+rig_assert_eq "$(pap_rings | sort -u)" "0 4096" "every ring is empty, and takes one page"
+echo "ok: nothing_is_read_until_somebody_looks"
+
 # ---- dock_items_are_listed_without_actions
 dump_bg dump1 7000
 dump_done
-grep -q "pap interim: shell dock surface [0-9]* connected" "$TMP/dump1.err" || { echo "the dock's tree never reached the helper" >&2; exit 1; }
-grep -q "pap interim: shell menubar surface [0-9]* connected" "$TMP/dump1.err" || { echo "the menu bar's tree never reached the helper" >&2; exit 1; }
 ROOT="$(jq -r 'select(.kind == "snapshot") | .root' "$TMP/dump1.jsonl" | head -n 1)"
 DESKTOP="$(nodes dump1 | jq -c --argjson r "$ROOT" 'select(.id == $r)')"
 DOCK="$(nodes dump1 | jq -c 'select(.key == "shell.dock")')"
@@ -164,7 +162,7 @@ rig_assert_eq "$(nodes dump1 | jq -r 'select(.key // "" | startswith("shell.")) 
 for k in shell.ccbar shell.banners shell.dialog shell.lock shell.greeter shell.firstrun shell.control_centre shell.notification_history; do
   rig_assert_eq "$(nodes dump1 | jq -c --arg k "$k" 'select(.key == $k)' | grep -c . || true)" 0 "no $k"
 done
-grep -q "pap interim: shell ccbar\|pap interim: shell banners" "$TMP/dump1.err" && { echo "a cc bar or banner surface reached the helper" >&2; exit 1; }
+rig_assert_eq "$(pap_hook "pap count" | jq .shell)" 2 "only the dock and the menu bar have a scene"
 rig_assert_eq "$(grep -c "pap read: [0-9]* window(s) and 2 shell surface(s)" "$TMP/dump1.err" || true)" 1 \
   "the helper has the dock's and the menu bar's trees, nothing else"
 # No text of the card, the bar or the banner anywhere in the read of the
@@ -179,7 +177,7 @@ rig_wait '[ "$(shell_json "len([x for x in s[\"surfaces\"] if x[\"kind\"] == \"c
   || { echo "the cc bar did not show" >&2; exit 1; }
 dump_bg dump_bar 7000
 dump_done
-grep -q "pap interim: shell ccbar" "$TMP/dump_bar.err" && { echo "the cc bar reached the helper" >&2; exit 1; }
+rig_assert_eq "$(pap_hook "pap count" | jq .shell)" 2 "the cc bar has no scene"
 rig_assert_eq "$(nodes dump_bar | jq -c 'select(.key == "shell.ccbar")' | grep -c . || true)" 0 "no shell.ccbar"
 rig_assert_eq "$(grep -c "pap read: [0-9]* window(s) and 2 shell surface(s)" "$TMP/dump_bar.err" || true)" 1 \
   "with the bar up, still the dock's and the menu bar's trees only"
@@ -224,7 +222,8 @@ echo "ok: never_show_apps_and_window_titles_never_appear"
 # has none of it.
 FRAME='{"kind":"snapshot","seq":1,"root":1,"nodes":[{"id":1,"role":"Pane","name":"Injected dock","children":[2],"actions":[1],"bounds":{"x":0,"y":0,"w":1440,"h":96}},{"id":2,"role":"Button","name":"Press me","actions":[1],"bounds":{"x":10,"y":10,"w":40,"h":40}}],"actions":[{"index":100,"id":"dock.open","label":"Open","params":[],"risk":"change","undo":"none"}],"more":false}'
 dump_bg dump2 7000
-rig_wait "grep -q 'pap interim: shell dock surface [0-9]* connected' '$TMP/dump2.err'" 8 || { echo "the dock did not reach the helper again" >&2; exit 1; }
+rig_wait '[ "$(pap_hook "pap count" | jq .handles)" -ge 2 ]' 8 || { echo "the helper did not come back" >&2; exit 1; }
+sleep 1
 shell_test PapInject dock "$FRAME" || { echo "the shell refused the frame" >&2; exit 1; }
 dump_done
 PRESS="$(subtree dump2 shell.dock | jq -c 'select(.name == "Press me")')"

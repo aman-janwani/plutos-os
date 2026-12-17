@@ -2599,7 +2599,6 @@ dependencies = [
  "gtk4",
  "gtk4-layer-shell",
  "libc",
- "pap-schema",
  "pikko-app-bridge",
  "pikko-appmenu",
  "pikko-bridge",

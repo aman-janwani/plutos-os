@@ -9,15 +9,15 @@
 //!   and secret prompts are native windows with no page at all. A menu bar
 //!   is on every screen; only the main screen's publishes, so there is one
 //!   `shell.menubar`.
-//! - One `PapSurface` and one interim carrier (both from `pikko-web-host`,
+//! - One `PapSurface` and one ring carrier (both from `pikko-web-host`,
 //!   F14) per layer surface, made when its page first opens its tree and
 //!   dropped with the window (or the app grid's view): the helper then
 //!   drops the tree.
 //! - Every frame is held to the app bridge's PAP rules
-//!   (`decode_pap_frame`), then made see-only and placed ([`frames`]): no
-//!   actions, no verbs, the root at the layer surface's screen bounds
-//!   (F15). When the surface moves or changes size and no frame says so,
-//!   the page is asked for a fresh snapshot (`pap_resync`).
+//!   (`decode_pap_frame`), then made see-only ([`frames`]): no actions and
+//!   no verbs. Where the surface is on the screen isn't the shell's to say:
+//!   the helper hears it from the compositor, with the picture it belongs to
+//!   (F15).
 //! - A shell page never gets an invoke: the host answers each one refused
 //!   itself, in Plutos's own words. The page learns only `pap_observed`
 //!   and `pap_resync`.
@@ -40,14 +40,14 @@ use std::time::Duration;
 
 use gtk4::glib;
 use gtk4::prelude::*;
-use pikko_app_bridge::{PapHostEvent, PapInvokeStatus, PapPageResult, PapRect, decode_pap_frame};
+use pikko_app_bridge::{PapHostEvent, PapInvokeStatus, PapPageResult, decode_pap_frame};
 use pikko_bridge::{Event, Surface, pap_surface_name};
-use pikko_web_host::pap::{Carrier, PapSurface};
-use pikko_web_host::{layer, pap_interim, view};
+use pikko_web_host::pap::{PapSurface, WaylandCarrier};
+use pikko_web_host::view;
 use serde_json::Value;
 
 use crate::host::Host;
-use frames::SeeOnly;
+use frames::see_only;
 
 /// What a PAP call from a surface that publishes no tree is told (the
 /// bridge refuses them first).
@@ -67,15 +67,12 @@ struct Entry {
     /// The page is held (test hooks only): what it sends is dropped and it
     /// hears nothing, so a test speaks for it.
     held: Rc<Cell<bool>>,
-    see: SeeOnly,
-    /// The page was asked for a fresh snapshot and has not opened again.
-    resync_asked: bool,
 }
 
 thread_local! {
     static TREES: RefCell<Vec<Entry>> = const { RefCell::new(Vec::new()) };
-    /// Windows whose size and place are followed (once each).
-    static FOLLOWED: RefCell<Vec<glib::WeakRef<gtk4::Window>>> = const { RefCell::new(Vec::new()) };
+    /// Windows whose tree goes when they are destroyed (hooked once each).
+    static HOOKED: RefCell<Vec<glib::WeakRef<gtk4::Window>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The page of `surface` in `window` (re)starts its tree (`pap_open`);
@@ -95,8 +92,6 @@ fn open_tree(
         if from_page && e.held.get() {
             return Ok(false);
         }
-        e.see.reset();
-        e.resync_asked = false;
         Ok(e.surface.page_open())
     })
 }
@@ -120,18 +115,16 @@ fn frame_tree(
 ) -> Result<(), String> {
     let name = publishing(host, surface, window)?;
     let f = decode_pap_frame(frame).map_err(|e| e.words())?;
-    let at = screen_bounds(window);
     with_entry(host, surface, name, window, |e| {
         if from_page && e.held.get() {
             return Ok(());
         }
-        let f = e.see.frame(f, at);
-        e.surface.page_frame(f).map_err(|e| e.words())
+        e.surface.page_frame(see_only(f)).map_err(|e| e.words())
     })
 }
 
 /// `window`'s tree goes (its window closed, or its view was freed): the
-/// carrier's connection closes and the helper drops the tree.
+/// scene goes and the helper drops the tree.
 pub fn release(window: &gtk4::Window) {
     let gone: Vec<Entry> = TREES.with(|t| {
         let mut t = t.borrow_mut();
@@ -235,9 +228,14 @@ fn with_entry<R>(
 }
 
 fn new_entry(host: &Rc<Host>, kind: Surface, name: &'static str, window: &gtk4::Window) -> Entry {
-    let carrier: Rc<dyn Carrier> = pap_interim::shell_carrier(name);
-    let surface = PapSurface::new(&format!("shell {name}"), carrier);
     let (h, w) = (Rc::downgrade(host), window.downgrade());
+    let shown = {
+        let (h, w) = (h.clone(), w.clone());
+        move || h.upgrade()?.view_in(&w.upgrade()?)
+    };
+    let log_name = format!("shell {name}");
+    let carrier = WaylandCarrier::new(&log_name, window, shown);
+    let surface = PapSurface::new(&log_name, carrier);
     let held = Rc::new(Cell::new(false));
     let page_held = held.clone();
     surface.set_page_sink(move |_source, json| {
@@ -279,14 +277,12 @@ fn new_entry(host: &Rc<Host>, kind: Surface, name: &'static str, window: &gtk4::
             }
         });
     });
-    follow(host, window);
+    release_with(window);
     Entry {
         window: window.downgrade(),
         kind,
         surface,
         held,
-        see: SeeOnly::new(),
-        resync_asked: false,
     }
 }
 
@@ -325,23 +321,9 @@ fn refuse(window: &glib::WeakRef<gtk4::Window>, request_id: u64) {
     });
 }
 
-/// The layer surface's place on the screen, in layout points, once it is
-/// mapped on a known screen.
-fn screen_bounds(window: &gtk4::Window) -> Option<PapRect> {
-    let origin = layer::surface_origin(window)?;
-    let (w, h) = (window.width(), window.height());
-    (w > 0 && h > 0).then(|| PapRect {
-        x: origin.x.round() as i32,
-        y: origin.y.round() as i32,
-        w,
-        h,
-    })
-}
-
-/// Follows `window`'s size (and so its place) from now on: when its tree
-/// was sent at other bounds, its page is asked for a fresh snapshot.
-fn follow(host: &Rc<Host>, window: &gtk4::Window) {
-    let new = FOLLOWED.with(|f| {
+/// `window`'s tree goes when it is destroyed.
+fn release_with(window: &gtk4::Window) {
+    let new = HOOKED.with(|f| {
         let mut f = f.borrow_mut();
         f.retain(|w| w.upgrade().is_some());
         if f.iter().any(|w| w.upgrade().as_ref() == Some(window)) {
@@ -350,53 +332,7 @@ fn follow(host: &Rc<Host>, window: &gtk4::Window) {
         f.push(window.downgrade());
         true
     });
-    if !new {
-        return;
-    }
-    let h = Rc::downgrade(host);
-    let hook = move |w: &gtk4::Window| {
-        let Some(gdk_surface) = w.surface() else {
-            return;
-        };
-        let (h, weak) = (h.clone(), w.downgrade());
-        gdk_surface.connect_layout(move |_, _, _| {
-            // After the compositor's configure has been applied.
-            let (h, weak) = (h.clone(), weak.clone());
-            glib::idle_add_local_once(move || moved(&h, &weak));
-        });
-    };
-    if window.is_realized() {
-        hook(window);
-    }
-    window.connect_realize(hook);
-    window.connect_destroy(release);
-}
-
-/// The surface may have moved: ask its page for a fresh snapshot if its
-/// tree was sent at other bounds (once, until the page opens again).
-fn moved(host: &std::rc::Weak<Host>, window: &glib::WeakRef<gtk4::Window>) {
-    let Some(w) = window.upgrade() else {
-        return;
-    };
-    let at = screen_bounds(&w);
-    let ask = TREES.with(|t| {
-        let Ok(mut t) = t.try_borrow_mut() else {
-            return false;
-        };
-        match t
-            .iter_mut()
-            .find(|e| e.window.upgrade().as_ref() == Some(&w))
-        {
-            Some(e)
-                if !e.resync_asked && !e.held.get() && e.surface.observed() && e.see.moved(at) =>
-            {
-                e.resync_asked = true;
-                true
-            }
-            _ => false,
-        }
-    });
-    if ask {
-        emit(host, window, &Event::PapResync);
+    if new {
+        window.connect_destroy(release);
     }
 }

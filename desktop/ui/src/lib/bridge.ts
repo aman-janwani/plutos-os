@@ -172,7 +172,7 @@ export function startShellProvider(surface: ShellTree): Provider | undefined {
       setObserved(d.on);
     }),
     on("pap_resync", () => {
-      // The host lost a change, or the surface moved: start over.
+      // The host lost a change: start over.
       void open().catch(() => undefined);
       if (observed) provider.snapshot();
     }),

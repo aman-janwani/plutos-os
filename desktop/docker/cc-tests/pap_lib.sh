@@ -13,6 +13,9 @@
 # pap_grant ID RIGHTS  see 1, see_text 2, act 4, pixels 8, teach 16
 # pap_app_bin BIN      prints a program that runs BIN as a Plutos app would be
 #                      run: in the unit of the app its first argument names
+# pap_hook COMMAND     the test labwc's answer, e.g. pap_hook "pap count"
+# pap_rings            one line for every ring labwc holds: the bytes ever
+#                      written to it, and the memory it takes
 
 pap_build() { # DIR
   PAP_DIR="$1"
@@ -67,4 +70,33 @@ exec "$1" "\$@"
 E2
   chmod +x "$PAP_DIR/bin/as-app"
   echo "$PAP_DIR/bin/as-app"
+}
+
+pap_hook() { # COMMAND
+  python3 -I - "$PIKKO_LABWC_TEST_SOCK" "$1" <<'PY'
+import socket, sys
+
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(5)
+s.connect(sys.argv[1])
+s.sendall(sys.argv[2].encode() + b"\n")
+print(s.makefile().readline().strip())
+PY
+}
+
+pap_rings() {
+  python3 -I - "$RIG_LABWC_PID" <<'PY'
+import os, sys
+
+folder = f"/proc/{sys.argv[1]}/fd"
+for fd in os.listdir(folder):
+    path = f"{folder}/{fd}"
+    try:
+        if not os.readlink(path).startswith("/memfd:pap-ring"):
+            continue
+        with open(path, "rb") as f:
+            print(int.from_bytes(f.read(8), sys.byteorder), os.fstat(f.fileno()).st_blocks * 512)
+    except OSError:
+        pass
+PY
 }

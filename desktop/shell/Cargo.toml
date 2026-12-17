@@ -27,8 +27,6 @@ pikko-session = { path = "../session" }
 pikko-shell-core = { path = "../shell-core" }
 pikko-syscore = { path = "../syscore" }
 pikko-web-host = { path = "../web-host" }
-# PAP (src/pap.rs): the frames' limits.
-pap-schema = { path = "../../core/pap-schema" }
 async-channel = "2"
 async-trait.workspace = true
 chrono = { workspace = true }
