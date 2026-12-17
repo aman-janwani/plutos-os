@@ -71,6 +71,7 @@ REPORT=0
 BUDGET_MB=1536
 STOPPED="This page used too much memory, so it was stopped."
 RELOADED="Reloaded to save memory"
+# shellcheck disable=SC2034 # used inside rig_wait's quoted commands
 HEAVY="This page is using a lot of memory"
 RESUBMIT="Reload to send the form again?"
 PORT=8765

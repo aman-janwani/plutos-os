@@ -38,8 +38,7 @@ use webkit6::prelude::*;
 use webkit6::{
     LoadEvent, MediaCaptureState, MemoryPressureSettings, NavigationPolicyDecision,
     NavigationType, PolicyDecisionType, ScriptDialogType, UserContentInjectedFrames, UserScript,
-    UserScriptInjectionTime, WebContext, WebProcessTerminationReason, WebView,
-    WebViewSessionState,
+    UserScriptInjectionTime, WebContext, WebProcessTerminationReason, WebView, WebViewSessionState,
 };
 
 /// How often the browser looks at its tabs and at memory (and at once when a
@@ -189,7 +188,10 @@ fn is_typing(key: Key, state: ModifierType) -> bool {
     if state.intersects(shortcut) {
         return matches!(key, Key::v | Key::V | Key::x | Key::X);
     }
-    let editing = matches!(key, Key::BackSpace | Key::Delete | Key::Return | Key::KP_Enter);
+    let editing = matches!(
+        key,
+        Key::BackSpace | Key::Delete | Key::Return | Key::KP_Enter
+    );
     editing || key.to_unicode().is_some_and(|c| !c.is_control())
 }
 
@@ -676,7 +678,7 @@ mod tests {
         }
         assert!(is_typing(Key::v, ModifierType::CONTROL_MASK), "paste");
         assert!(!is_typing(Key::c, ModifierType::CONTROL_MASK), "copy");
-        assert!(!is_typing(Key::t, ModifierType::CONTROL_MASK), "a new tab");
+        assert!(!is_typing(Key::t, ModifierType::CONTROL_MASK), "new tab");
     }
 
     #[test]

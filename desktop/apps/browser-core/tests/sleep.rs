@@ -382,15 +382,24 @@ const LIMIT_KB: u64 = 1024 * 1024;
 fn front_tab_over_the_limit_gets_a_notice_never_a_stop() {
     let t = front(1);
     assert_eq!(memory_use(&t, Some(582 * 1024), LIMIT_KB), MemoryUse::Fine);
-    assert_eq!(memory_use(&t, Some(LIMIT_KB + 1), LIMIT_KB), MemoryUse::Notice);
-    assert_eq!(memory_use(&t, Some(8 * LIMIT_KB), LIMIT_KB), MemoryUse::Notice);
+    assert_eq!(
+        memory_use(&t, Some(LIMIT_KB + 1), LIMIT_KB),
+        MemoryUse::Notice
+    );
+    assert_eq!(
+        memory_use(&t, Some(8 * LIMIT_KB), LIMIT_KB),
+        MemoryUse::Notice
+    );
 }
 
 #[test]
 fn background_runaway_is_stopped_unless_in_use() {
     let t = tab(2, MIN);
     assert_eq!(memory_use(&t, Some(900 * 1024), LIMIT_KB), MemoryUse::Fine);
-    assert_eq!(memory_use(&t, Some(LIMIT_KB + 1), LIMIT_KB), MemoryUse::Stop);
+    assert_eq!(
+        memory_use(&t, Some(LIMIT_KB + 1), LIMIT_KB),
+        MemoryUse::Stop
+    );
     // Not known yet: nothing is done.
     assert_eq!(memory_use(&t, None, LIMIT_KB), MemoryUse::Fine);
     // Something the person is using is never stopped: a notice instead.
@@ -439,7 +448,10 @@ fn background_runaway_is_stopped_unless_in_use() {
         awake: false,
         ..tab(2, MIN)
     };
-    assert_eq!(memory_use(&asleep, Some(2 * LIMIT_KB), LIMIT_KB), MemoryUse::Fine);
+    assert_eq!(
+        memory_use(&asleep, Some(2 * LIMIT_KB), LIMIT_KB),
+        MemoryUse::Fine
+    );
 }
 
 #[test]
