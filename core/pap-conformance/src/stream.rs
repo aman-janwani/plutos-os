@@ -734,6 +734,33 @@ mod tests {
         assert!(s.fault(IDS).unwrap_err().contains("id 2 came back"));
     }
 
+    /// A provider keeps its ids for the life of its surface, across
+    /// observations too: an id that left before an unsubscribe never comes
+    /// back after the next subscribe.
+    #[test]
+    fn ids_are_judged_across_observations() {
+        let mut strings = StringTable::default();
+        let a = tree("label A", "");
+        let (mut s, seq) = read(&a, &mut strings);
+        let gone = pb::Diff {
+            removed: vec![2],
+            upserts: vec![pb::Node {
+                id: 1,
+                children: Some(pb::IdList { ids: vec![3] }),
+                ..pb::Node::default()
+            }],
+            ..pb::Diff::default()
+        };
+        s.ingest(&encode_frame(seq + 1, seq, &Body::Diff(gone)));
+        s.unobserved(0);
+        s.observed();
+        // Observed again, the provider gives id 2 to a node once more.
+        for f in pap_schema::encode_parts(seq + 2, &a.to_snapshot(&mut strings)) {
+            s.ingest(&f);
+        }
+        assert!(s.fault(IDS).unwrap_err().contains("id 2 came back"));
+    }
+
     #[test]
     fn a_long_value_comes_as_deltas_in_the_parts() {
         let mut nodes = tree("label A", "").iter().cloned().collect::<Vec<_>>();

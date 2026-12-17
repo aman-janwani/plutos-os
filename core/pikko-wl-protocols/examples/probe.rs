@@ -56,12 +56,14 @@
 //!                            writes nothing while unobserved, and sends
 //!                            typing as text deltas and its long value in
 //!                            snapshot parts. `broken` is the same with
-//!                            six rules broken on purpose: it runs late
+//!                            seven rules broken on purpose: it runs late
 //!                            invokes, says done to unknown verbs, puts the
 //!                            secure field's value in its snapshots,
 //!                            resends every upsert's role, counts text
-//!                            offsets in UTF-16 units and sends one diff
-//!                            after a drop before its snapshot
+//!                            offsets in UTF-16 units, sends one diff
+//!                            after a drop before its snapshot and gives
+//!                            its item the first item's id again when
+//!                            observed again
 //!   probe pap-tree-provider APP_ID TITLE SAYS  a provider as an app's toolkit
 //!                            is one: a window titled TITLE whose tree (its
 //!                            root says it is SAYS) has a button keyed
@@ -2399,6 +2401,8 @@ mod linux {
             behind: bool,
             /// A frame was dropped since the last snapshot was queued.
             dropped: bool,
+            /// It has been observed at least once.
+            observed_before: bool,
             broken: bool,
             count: u64,
             text: String,
@@ -2426,6 +2430,7 @@ mod linux {
                     on: false,
                     behind: true,
                     dropped: false,
+                    observed_before: false,
                     broken,
                     count: 0,
                     // Astral and other non-ASCII text, so offsets in code
@@ -2725,6 +2730,14 @@ mod linux {
             }
 
             fn observe(&mut self, on: bool) {
+                // Ids hold for the life of the surface. Broken on purpose:
+                // observed again, it numbers its item afresh, so the item
+                // takes the id the first item had.
+                if on && self.broken && self.observed_before {
+                    self.item = rid::FIRST_ITEM;
+                    self.tree = self.build();
+                }
+                self.observed_before |= on;
                 self.on = on;
                 // Observed or not, what is queued is for a consumer that
                 // no longer waits for it; observed again, the whole tree.

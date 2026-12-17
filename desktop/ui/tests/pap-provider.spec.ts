@@ -895,6 +895,31 @@ test("press_clicks_without_focusing_window", async ({ page }) => {
   expect(await log(page)).toEqual(["count clicked"]);
 });
 
+// A provider keeps each node's id for the life of its surface (Task 26): an
+// invoke resolved against the tree from before a re-observe reaches the same
+// element after it, even when what is around it changed meanwhile.
+test("a node keeps its id when observed again, and an invoke from before still reaches it", async ({ page }) => {
+  await open(page, "actions");
+  const seq = await firstSnapshot(page);
+  const count = keyed(seq, "count");
+  await settled(page);
+  await page.evaluate(() => window.__papProvider!.observed(false));
+  // While nobody looks, a button appears before it.
+  await page.evaluate(() => {
+    const b = document.createElement("button");
+    b.textContent = "Early";
+    document.querySelector("[data-pap-key=count]")!.before(b);
+  });
+  const from = (await frames(page)).length;
+  await page.evaluate(() => window.__papProvider!.observed(true));
+  const again = await firstSnapshot(page, from);
+  expect(keyed(again, "count").id).toBe(count.id);
+  const early = nodesOf(again).find((n) => n.name === "Early")!;
+  expect(nodesOf(seq).some((n) => n.id === early.id)).toBe(false);
+  expect(await invoke(page, { node: count.id, action: V.press })).toMatchObject({ status: "done" });
+  expect(await log(page)).toEqual(["count clicked"]);
+});
+
 test("set_value_fires_input_and_change", async ({ page }) => {
   await open(page, "actions");
   const seq = await firstSnapshot(page);

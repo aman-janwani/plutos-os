@@ -9,8 +9,9 @@
 #   a_broken_provider_fails: the reference with its rules broken on purpose
 #     (`probe pap-provider APP_ID broken`: it runs late invokes and unknown
 #     verbs, sends a secure value, resends what didn't change, counts text
-#     offsets in UTF-16 units and sends a diff after a drop before its
-#     snapshot) fails exactly those scenarios, so a pass above means
+#     offsets in UTF-16 units, sends a diff after a drop before its
+#     snapshot and renumbers its item when observed again) fails exactly
+#     those scenarios, so a pass above means
 #     something
 #
 # The checker binds the consumer on the trusted socket, which the test-hook
@@ -105,6 +106,6 @@ rig_assert_eq "$REF_RC" 0 "and the checker says so with its exit code"
 echo "ok: reference_provider_passes"
 
 # ---- a_broken_provider_fails
-rig_assert_eq "$(failed broken)" '["late_invoke_is_refused_late_and_not_run","overflow_sets_resync_and_next_commit_is_snapshot","secure_nodes_have_no_value","text_delta_matches_value","unknown_verb_is_refused","upserts_carry_only_changed_fields"]' "the broken rules, and only they, fail"
+rig_assert_eq "$(failed broken)" '["ids_never_reused","late_invoke_is_refused_late_and_not_run","overflow_sets_resync_and_next_commit_is_snapshot","secure_nodes_have_no_value","text_delta_matches_value","unknown_verb_is_refused","upserts_carry_only_changed_fields"]' "the broken rules, and only they, fail"
 rig_assert_eq "$BROKEN_RC" 1 "and the exit code says so"
 echo "ok: a_broken_provider_fails"
