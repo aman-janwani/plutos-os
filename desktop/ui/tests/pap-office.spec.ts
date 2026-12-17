@@ -747,6 +747,24 @@ test("a_change_to_a_version_that_went_meanwhile_is_never_called_done", async ({ 
   expect((await answered(page, asked)).status).toBe("refused");
 });
 
+test("a_change_a_reload_is_about_to_replace_is_never_called_done", async ({ page }) => {
+  await mount(page, marks(), { sheets_look: { state: "same" } });
+  await openBook(page);
+  const setCell = await verb(page, 0, "sheet.set_cell");
+  // The host is reading the file's newer version, and still holds this one.
+  await hold(page, "sheets_look", "asked");
+  await held(page);
+  const asked = await begin(page, 0, setCell, { cell: "B2", value: "99" });
+  await expect.poll(async () => (await appCalls(page)).filter((c) => c.call === "sheets_apply").length).toBe(1);
+  await page.waitForTimeout(300);
+  await page.evaluate(() => {
+    window.__mockApp!.replies.sheets_look = { state: "reloaded", open: true, book: 99, name: "Marks", saved: true, dirty: false, sheets: [{ name: "Sheet1", rows: 4, cols: 2 }] };
+  });
+  await letGo(page);
+  expect((await answered(page, asked)).status).toBe("refused");
+  await expect(page.frameLocator('iframe[title^="Spreadsheet"]').getByText("What you typed just now wasn't kept.")).toBeVisible();
+});
+
 /** A run of plain text, and a document of one paragraph, as a body holds them. */
 const SLOW_URL = "/__fixture/slow.js";
 const doc = (text: string) => ({ format_version: 1, title: "", page: "A4", blocks: [{ type: "paragraph", align: "Left", runs: [run(text)] }] });

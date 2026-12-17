@@ -139,7 +139,7 @@ function Sheets({ app }: { app: AppApi }) {
   const cur = useRef({ opening: 0, leaving: null as number | null, sheet: 0, row: 0, col: 0, draft: null as string | null, dirty: false, changed: false, hasFile: false, saving: false, drafting: false, busy: false, goneSaid: false, changes: 0, edits: 0, book: 0 });
   /** The edits sent to the host, until what it answers is dealt with here. */
   const writing: Underway = useRef<Promise<void> | null>(null);
-  /** The workbooks on their way here. */
+  /** The workbooks on their way here, and a look at the file, which may open its newer version. */
   const loading: Underway = useRef<Promise<void> | null>(null);
   /** Changes made for the agent, kept for `sheet.undo` (one workbook's). */
   const tokens = useRef(new UndoTokens<AgentChange>("sheet")).current;
@@ -631,7 +631,7 @@ function Sheets({ app }: { app: AppApi }) {
       if (panel === "charts") void refreshCharts(sh);
       return cells;
     });
-    // One that opens over it meanwhile ("Use the other version") decides whether it is done.
+    // One that opens over it meanwhile (a reload, "Use the other version") decides whether it is done.
     while (loading.current !== null) await loading.current;
     stays(book);
     const kept = new Map(got.filter((c) => c.sheet === sh).map((c) => [keyOf(c.row, c.col), c.input]));
@@ -852,9 +852,12 @@ function Sheets({ app }: { app: AppApi }) {
       if (off || looking || document.hidden || cur.current.saving || cur.current.draft !== null || cur.current.opening > 0) return;
       looking = true;
       try {
-        const r = (await appCall({ call: "sheets_look" })) as BookInfo;
+        const r = await track(loading, async () => {
+          const said = (await appCall({ call: "sheets_look" })) as BookInfo;
+          if (said.state === "reloaded") reload(said);
+          return said;
+        });
         if (r.state === "off") off = true;
-        else if (r.state === "reloaded") reload(r);
         else if (r.state === "ask") setOutside("ask");
         else if (r.state === "gone") {
           if (!cur.current.goneSaid) setOutside("gone");
