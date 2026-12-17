@@ -2,7 +2,7 @@
 // file or still unsaved: it never shows as saved when it isn't. The host is
 // src/lib/mock-appbridge.ts; the real one is Rust (apps/office).
 import { expect, test, type Page } from "@playwright/test";
-import { appCalls, mountApp } from "./harness";
+import { appCalls, emitApp, mountApp } from "./harness";
 
 const BOOK = { name: "Untitled", saved: false, dirty: false, sheets: [{ name: "Sheet1", rows: 100, cols: 26 }] };
 const DECK_URL = "/__fixture/deck.js";
@@ -461,6 +461,41 @@ test("Docs: text the person said not to save isn't kept while they choose the ne
   await letGo(page);
   await expect.poll(() => count(page, "docs_draft_end"), { timeout: 8000 }).toBeGreaterThan(kept);
 });
+
+for (const why of ["its body doesn't come", "the host can't read it"]) {
+  test(`Docs: a page that starts again opens nothing over its own text when ${why}`, async ({ page }) => {
+    const unreadable = why === "the host can't read it";
+    let there = false;
+    await page.route("**/__fixture/own.js", (r) =>
+      there ? r.fulfill({ contentType: "text/javascript", body: EDITORS[0].body("My own") }) : r.fulfill({ status: 404, contentType: "text/plain", body: "" }),
+    );
+    await mountApp(page, "office", {
+      replies: {
+        ...replies,
+        docs_recover_find: { found: false, own: true },
+        docs_recover_take: unreadable ? { err: "Your unsaved text couldn't be read, so I left it where it is." } : { name: "Plan", saved: true, resumed: true, body_url: "/__fixture/own.js" },
+        docs_open: { name: "First", saved: true, body_url: "/__fixture/first.js" },
+      },
+    });
+    await page.route("**/__fixture/first.js", (r) => r.fulfill({ contentType: "text/javascript", body: EDITORS[0].body("First") }));
+    await expect.poll(async () => (await appCalls(page)).some((c) => c.call === "office_dirty")).toBe(true);
+    await emitApp(page, { event: "office_open", data: { open: [{ kind: "doc", token: "tok-first", name: "First" }] } });
+    await expect(docs(page).getByText("No document is open")).toBeVisible();
+    if (unreadable) await expect(docs(page).getByText("Your unsaved text couldn't be read")).toBeVisible();
+    expect(await count(page, "docs_open")).toBe(0);
+    expect(await count(page, "docs_new")).toBe(0);
+    if (unreadable) return;
+    // It is still there to be asked for again, as often as it takes.
+    for (there of [false, true]) {
+      const takes = await count(page, "docs_recover_take");
+      await docs(page).getByRole("button", { name: "Open it" }).click();
+      await expect.poll(() => count(page, "docs_recover_take")).toBe(takes + 1);
+    }
+    await EDITORS[0].shows(page, "My own");
+    await expect(tab(page, "Plan (not saved)")).toBeVisible();
+    await expect(docs(page).getByText("I kept your unsaved text.")).toHaveCount(0);
+  });
+}
 
 test("Docs: text a reload took is said to be gone", async ({ page }) => {
   await page.route("**/__fixture/second.js", (r) => r.fulfill({ contentType: "text/javascript", body: EDITORS[0].body("Second") }));

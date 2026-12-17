@@ -120,6 +120,8 @@ function Docs({ app }: { app: AppApi }) {
   const [make, setMake] = useState<MakeState>({ kind: "idle" });
   const [sources, setSources] = useState<Source[]>([]);
   const [recover, setRecover] = useState<string | null>(null);
+  /** The kept text is this window's own, which it started again with and couldn't show. */
+  const [ownKept, setOwnKept] = useState(false);
   const [confirm, setConfirm] = useState<((c: Choice) => void) | null>(null);
   const [autosaveOff, setAutosaveOff] = useState(false);
   const [draftAt, setDraftAt] = useState<string | null>(null);
@@ -717,19 +719,16 @@ function Docs({ app }: { app: AppApi }) {
         await locked(async () => {
           // A page that started again after being hidden: this window's own
           // unsaved text is still kept, so put it back instead of starting over.
-          let resumed = false;
+          let own = false;
           try {
-            const own = (await appCall({ call: "docs_recover_find" })) as { own?: boolean };
-            if (own.own) {
-              if (await load({ call: "docs_recover_take" })) {
-                markChanged();
-                resumed = true;
-              }
-            }
+            own = ((await appCall({ call: "docs_recover_find" })) as { own?: boolean }).own === true;
+            if (own && (await load({ call: "docs_recover_take" }))) markChanged();
           } catch (e) {
             report("docs_resume", e);
+            if (own) showNone(words(e));
           }
-          if (!resumed) {
+          // Nothing takes the place of text that is kept but couldn't be shown.
+          if (!own) {
             const launch = app.launch as { open?: string[]; template?: OfficeTemplate | null } | null;
             const token = launch?.open?.[0];
             if (token) await openToken(token);
@@ -741,8 +740,10 @@ function Docs({ app }: { app: AppApi }) {
         setNotice({ text: words(e), bad: true });
       }
       try {
-        const r = (await appCall({ call: "docs_recover_find" })) as { found?: boolean; message?: string };
-        if (r.found) setRecover(r.message ?? "I kept your unsaved text.");
+        const r = (await appCall({ call: "docs_recover_find" })) as { found?: boolean; own?: boolean; message?: string };
+        const own = r.own === true && cur.current.none;
+        setOwnKept(own);
+        if (r.found || own) setRecover(r.message ?? "I kept your unsaved text.");
       } catch (e) {
         report("docs_recover_find", e);
       }
@@ -755,20 +756,22 @@ function Docs({ app }: { app: AppApi }) {
     if (!(await guard())) return;
     try {
       let lost = 0;
+      let named = false;
       const shown = await loads.run(() =>
         locked(async () => {
           const r = (await appCall({ call: "docs_recover_take" })) as OpenReply & { pictures_lost?: number };
           lost = r.pictures_lost ?? 0;
+          named = r.token !== undefined;
           return show(r);
         }),
       );
       if (shown) {
-        // Opened as a new, unsaved document.
-        setFileToken(null);
+        // Opened as a new, unsaved document, unless it is the window's own.
+        if (!named) setFileToken(null);
         markChanged();
         if (lost) setNotice({ text: "Some pictures couldn't be kept; a line of text stands in for each.", bad: false });
       }
-      setRecover(null);
+      if (shown || !ownKept) setRecover(null);
     } catch (e) {
       setNotice({ text: words(e), bad: true });
     }
@@ -874,15 +877,17 @@ function Docs({ app }: { app: AppApi }) {
         <Toolbar view={viewRef.current} rev={rev} onAddImage={() => void addImage()} onProblem={(text) => setNotice({ text, bad: true })} />
       )}
 
-      {recover && (
+      {recover && (!ownKept || none !== null) && (
         <div class="banner" role="status">
           <p>{recover}</p>
           <button type="button" class="primary" onClick={() => void takeRecovered()}>
             Open it
           </button>
-          <button type="button" class="quiet" onClick={() => void dropRecovered()}>
-            Throw it away
-          </button>
+          {!ownKept && (
+            <button type="button" class="quiet" onClick={() => void dropRecovered()}>
+              Throw it away
+            </button>
+          )}
         </div>
       )}
       {outside === "ask" && none === null && (
