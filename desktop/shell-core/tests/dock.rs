@@ -648,13 +648,16 @@ fn shellctl_verbs_are_fixed_shell1_calls() {
             "ScreenshotBar",
             "CannedAsk",
             "Heads",
-            "ReapplyDisplays"
+            "ReapplyDisplays",
+            "SharePickerOpen"
         ]
     );
     // The two step methods take one i32 each; ShowApproval a strict, size-capped JSON
     // payload, SetPresenting a bool, CannedAsk a kind from a closed set, and Heads returns
     // one string. The rest take nothing.
-    assert_eq!(shellctl::XML.matches("<arg ").count(), 6);
+    // SharePickerOpen a bool too (the screen-share card opened or closed).
+    assert_eq!(shellctl::XML.matches("<arg ").count(), 7);
+    assert_eq!(shellctl::SHARE_PICKER_OPEN, "SharePickerOpen");
     assert_eq!(
         shellctl::XML
             .matches(r#"<arg name="step" type="i" direction="in"/>"#)

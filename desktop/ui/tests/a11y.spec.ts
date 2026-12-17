@@ -269,6 +269,7 @@ const FIXTURES: Fixture[] = [
             { kind: "steps", rect: { x: 300, y: 300, w: 80, h: 32 }, text: "", n: 1 },
             { kind: "steps", rect: { x: 300, y: 500, w: 80, h: 32 }, text: "", n: 2 },
           ],
+          keep_clear: [],
         },
       },
     ],

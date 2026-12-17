@@ -142,6 +142,15 @@ mod tests {
         assert_eq!(g.teach_shows(), 0);
     }
 
+    /// Re-review: `TeachShow` names the hold it ends (the `until` of the
+    /// hide it follows), so another hide's hold is never cut short.
+    #[tokio::test]
+    async fn the_shell_is_told_which_hold_ended() {
+        let g = guard(Some(1_000));
+        let _ = without_teach(&g, || 500, || async { Ok::<_, HelperError>(()) }).await;
+        assert_eq!(g.teach_shown_untils(), vec![1_000]);
+    }
+
     #[tokio::test]
     async fn a_copy_after_the_layer_came_back_is_taken_again_once() {
         let g = guard(Some(1_000));

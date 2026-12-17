@@ -24,6 +24,10 @@
 #                                       opened under marks: the teach layer is off
 #                                       screen while it is up, back after Cancel
 #                                       (review fix 1)
+#   share_picker_is_never_covered       a screen-share request (the real picker) opened
+#                                       under marks: the teach layer is off screen
+#                                       while it is up, back after Cancel, and back
+#                                       when a picker dies (re-review)
 #   marks_go_with_the_helper            the helper goes quiet: the watchdog takes the
 #                                       bar and the marks with it, a look's marks too
 #                                       (review fix 2)
@@ -310,6 +314,29 @@ rig_wait '[ "$(guard_flag 3)" = false ]' 10 || rig_assert_eq "$(cc_call Guard)" 
 kill "$ASK_PID" 2>/dev/null || true
 rig_wait '[ "$(teach_shown)" = 1 ]' 10 || rig_assert_eq "$(teach_shown)" 1 "the marks are back after the prompt"
 echo "ok: prompt_is_never_covered"
+
+# ---- share_picker_is_never_covered
+PICKER="$PWD/desktop/target/debug/pikko-share-picker"
+picker_up() {
+  printf 'Monitor: HEADLESS-1\n' | "$PICKER" >"$TMP/picker.out" 2>"$TMP/picker.err" &
+  PICKER_PID=$!
+}
+rig_assert_eq "$(teach_shown)" 1 "marks up before the share request"
+picker_up
+rig_wait '[ "$(teach_shown)" = 0 ]' 10 || rig_assert_eq "$(teach_shown)" 0 "no teach layer on screen while the share card is up"
+teach "$CENTRE" >/dev/null
+sleep 1
+rig_assert_eq "$(teach_shown)" 0 "new marks wait for the share card to go"
+rig_wait 'press Cancel' 10 || rig_assert_eq "no button" "Cancel" "the share card's Cancel is pressable"
+wait "$PICKER_PID" 2>/dev/null || true
+rig_wait '[ "$(teach_shown)" = 1 ]' 10 || rig_assert_eq "$(teach_shown)" 1 "the marks are back after Cancel"
+# A picker that dies without a word: the shell sees its name go.
+picker_up
+rig_wait '[ "$(teach_shown)" = 0 ]' 10 || rig_assert_eq "$(teach_shown)" 0 "off screen for the second card"
+kill -9 "$PICKER_PID" 2>/dev/null || true
+wait "$PICKER_PID" 2>/dev/null || true
+rig_wait '[ "$(teach_shown)" = 1 ]' 10 || rig_assert_eq "$(teach_shown)" 1 "the marks are back when the picker died"
+echo "ok: share_picker_is_never_covered"
 
 # ---- hide_while_the_page_loads
 teach '{"marks":[]}' >/dev/null

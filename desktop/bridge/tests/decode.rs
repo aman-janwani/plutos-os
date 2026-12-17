@@ -3656,12 +3656,18 @@ fn teach_marks_have_the_documented_shape() {
             text: String::new(),
             n: 2,
         }],
+        keep_clear: vec![TeachRect {
+            x: 0.0,
+            y: 0.0,
+            w: 720.0,
+            h: 40.0,
+        }],
     };
     assert_eq!(
         serde_json::to_value(&ev).unwrap(),
         serde_json::json!({"event":"teach_marks","data":{"marks":[
             {"kind":"steps","rect":{"x":10.0,"y":20.5,"w":30.0,"h":40.0},"text":"","n":2}
-        ]}})
+        ],"keep_clear":[{"x":0.0,"y":0.0,"w":720.0,"h":40.0}]}})
     );
     assert_eq!(serde_json::to_value(Surface::Teach).unwrap(), "teach");
     for ns in ALL_NAMESPACES {

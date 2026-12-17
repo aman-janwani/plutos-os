@@ -23,7 +23,10 @@ const mark = (kind: Kind, x: number, y: number, w: number, h: number, text = "",
 });
 
 // The event is built loosely so this file runs before the type exists.
-const marks = (...m: Mark[]) => ({ event: "teach_marks", data: { marks: m } }) as unknown as Event;
+type Rect = { x: number; y: number; w: number; h: number };
+const marks = (...m: Mark[]) => ({ event: "teach_marks", data: { marks: m, keep_clear: [] } }) as unknown as Event;
+const marksClear = (keep: Rect[], ...m: Mark[]) =>
+  ({ event: "teach_marks", data: { marks: m, keep_clear: keep } }) as unknown as Event;
 
 const a11y = (high_contrast: boolean, reduce_motion: boolean): Event => ({
   event: "a11y",
@@ -99,6 +102,26 @@ test("notes_are_text_only", async ({ page }) => {
   await expect(page.locator("#root b")).toHaveCount(0);
   await expect(page.locator("#root a")).toHaveCount(0);
   expect(await page.evaluate(() => (window as unknown as { __hit?: number }).__hit)).toBeUndefined();
+});
+
+// Re-review: the page measures where it actually drew a note (shifted left
+// near the right edge, taller with large text) and never shows one over a
+// keep-clear rectangle (one of Plutos's own surfaces), before it is painted.
+test("a note never covers a keep-clear rectangle", async ({ page }) => {
+  const words = "Press Send when the mail is ready, then wait for the tick";
+  // Near the right edge: the note is shifted left, under its target.
+  await open(page, marksClear([{ x: 1150, y: 140, w: 100, h: 40 }], mark("note", 1400, 100, 30, 20, words)));
+  await expect(page.locator('[data-mark="note"]')).toBeHidden();
+  // Somewhere else, the same note shows.
+  await emit(page, marksClear([{ x: 0, y: 800, w: 100, h: 40 }], mark("note", 1400, 100, 30, 20, words)));
+  await expect(page.getByText(words)).toBeVisible();
+  // Large text makes it taller: a card further down is reached and hides it.
+  await emit(page, a11y(false, false), { event: "a11y", data: { high_contrast: false, reduce_motion: false, text_scale: 3 } } as Event);
+  await emit(page, marksClear([{ x: 1150, y: 380, w: 100, h: 40 }], mark("note", 1400, 100, 30, 20, words)));
+  await expect(page.locator('[data-mark="note"]')).toBeHidden();
+  // Other marks are the host's to keep clear; the page draws them as sent.
+  await emit(page, marksClear([{ x: 1150, y: 380, w: 100, h: 40 }], mark("highlight", 100, 100, 30, 20)));
+  await expect(page.locator('[data-mark="highlight"]')).toBeVisible();
 });
 
 test("the layer never takes a click", async ({ page }) => {

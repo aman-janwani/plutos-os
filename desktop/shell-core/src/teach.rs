@@ -487,6 +487,35 @@ mod tests {
             .collect()
     }
 
+    /// Re-review: a note is drawn left of its target near the right edge
+    /// (the page keeps it on screen), so a card there keeps it away too.
+    #[test]
+    fn notes_near_the_right_edge_keep_clear_of_a_card() {
+        let marks = parse(
+            r#"{"marks":[{"kind":"note","rect":{"x":1400,"y":100,"w":30,"h":20},"text":"Here"}]}"#,
+        )
+        .unwrap();
+        let screen = r(0.0, 0.0, 1440.0, 900.0);
+        // A card where the shifted note goes: left of the target, below it.
+        assert!(for_screen(&marks, screen, &[r(1100.0, 140.0, 60.0, 40.0)]).is_empty());
+        // A card far below, where a tall note (large text) may still reach.
+        assert!(for_screen(&marks, screen, &[r(1300.0, 330.0, 60.0, 40.0)]).is_empty());
+        // Nowhere near: the note stays.
+        assert_eq!(
+            for_screen(&marks, screen, &[r(0.0, 800.0, 60.0, 40.0)]).len(),
+            1
+        );
+    }
+
+    /// Re-review: a `TeachShow` ends only the hold it was given (its
+    /// `until`), never a later one.
+    #[test]
+    fn show_ends_only_its_own_hold() {
+        assert!(show_ends(Some(1_000), 1_000));
+        assert!(!show_ends(Some(2_000), 1_000));
+        assert!(!show_ends(None, 1_000));
+    }
+
     /// Review fix 2: marks only while a session or a look shows; a clear
     /// is always taken.
     #[test]
