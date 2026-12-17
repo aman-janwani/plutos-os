@@ -61,7 +61,7 @@ Test tracks with invited people don't need the review, so they come first.
 
 | Piece | State | What happens in the app today without it |
 |---|---|---|
-| **The relay** (`plutos-relay`) | Written, tested and tagged v0.1.0, with its set-up files. Its README says "Not deployed yet" | On the computer, Settings says "Phone control isn't available yet." and shows no code. So nobody can pair, and the app can only show its first screen and the demo |
+| **The relay** (`plutos-relay`) | Written, tested and tagged v0.1.0, with its set-up files. Its README says "Not deployed yet" | On the computer, Settings says "Phone control isn't available yet." and shows no code. So nobody can pair unless they run a relay of their own, and for everyone else the app is its first screen and the demo |
 | **Its domain** | None. The relay needs a public name for its certificate, and release builds of the app accept only secure addresses (`src/config.ts`) | As above |
 | **The page behind the QR code** | None. The code is a web address; a person who scans it with the phone's own camera should land on a page that says "Get the Plutos app" | The app's own scanner still works, because it reads only the part after `#` |
 | **Push notifications** | Not written: not in the relay, the link service or the app (`pushEnabled` is always false) | The app learns of a new question only while it is open. A question lasts 10 minutes, so one can run out unseen |
