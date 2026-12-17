@@ -81,22 +81,28 @@ conform() { # NAME PROVIDER
 names() { jq -c '[.scenarios[].name]' "$TMP/$1.json"; }
 failed() { jq -c '[.scenarios[] | select(.pass | not) | .name] | sort' "$TMP/$1.json"; }
 
-# ---- web_provider_passes
+# Every provider is checked before anything is judged, so a failure shows all
+# three reports.
 conform web "env PIKKO_APP_TEST_PAGE=testapp/pap-conformance '$WEB_APP' notes"
+WEB_RC=$RC
+conform reference "'$PAP_DIR/bin/as-ref' '$PROBE' pap-provider org.plutos.PapReferenceWindow reference"
+REF_RC=$RC
+conform broken "'$PAP_DIR/bin/as-ref' '$PROBE' pap-provider org.plutos.PapReferenceWindow broken"
+BROKEN_RC=$RC
+
+# ---- web_provider_passes
 rig_assert_eq "$(names web)" "$SCENARIOS" "the report names every scenario, in order"
 rig_assert_eq "$(failed web)" "[]" "pap-web passes every scenario"
-rig_assert_eq "$RC" 0 "and the checker says so with its exit code"
+rig_assert_eq "$WEB_RC" 0 "and the checker says so with its exit code"
 echo "ok: web_provider_passes"
 
 # ---- reference_provider_passes
-conform reference "'$PAP_DIR/bin/as-ref' '$PROBE' pap-provider org.plutos.PapReferenceWindow reference"
 rig_assert_eq "$(names reference)" "$SCENARIOS" "the report names every scenario, in order"
 rig_assert_eq "$(failed reference)" "[]" "the Rust reference passes every scenario"
-rig_assert_eq "$RC" 0 "and the checker says so with its exit code"
+rig_assert_eq "$REF_RC" 0 "and the checker says so with its exit code"
 echo "ok: reference_provider_passes"
 
 # ---- a_broken_provider_fails
-conform broken "'$PAP_DIR/bin/as-ref' '$PROBE' pap-provider org.plutos.PapReferenceWindow broken"
 rig_assert_eq "$(failed broken)" '["late_invoke_is_refused_late_and_not_run","secure_nodes_have_no_value","unknown_verb_is_refused","upserts_carry_only_changed_fields"]' "the broken rules, and only they, fail"
-rig_assert_eq "$RC" 1 "and the exit code says so"
+rig_assert_eq "$BROKEN_RC" 1 "and the exit code says so"
 echo "ok: a_broken_provider_fails"

@@ -36,12 +36,15 @@ function Target({ app }: { app: AppApi }) {
   const text = useRef<HTMLTextAreaElement>(null);
   const secret = useRef<HTMLInputElement>(null);
   const long = useRef<HTMLTextAreaElement>(null);
+  const custom = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     app.setTitle("PAP conformance");
     if (text.current) text.current.value = "Hello";
     if (secret.current) secret.current.value = SECRET;
     if (long.current) long.current.value = LONG;
+    // A role no ARIA list has (JSX only takes the listed ones).
+    custom.current?.setAttribute("role", "sparkline");
     const unregister = [
       registerVerb({ id: "conf.type", label: "Type", params: [{ name: "text", kind: "string" }], risk: "change", undo: "none" }, async (p) => {
         const ta = text.current;
@@ -113,7 +116,7 @@ function Target({ app }: { app: AppApi }) {
       </p>
       <textarea data-pap-key="conf.text" aria-label="Text" ref={text} rows={2} />
       <input type="password" data-pap-key="conf.secret" aria-label="Secret" ref={secret} />
-      <div role="sparkline" data-pap-key="conf.custom" aria-label="Marks" style={fixed} />
+      <div data-pap-key="conf.custom" aria-label="Marks" ref={custom} style={fixed} />
       <p data-pap-key="conf.label" aria-label={label} style={fixed}>
         {label}
       </p>

@@ -1984,6 +1984,25 @@ mod tests {
     }
 
     #[test]
+    fn a_late_invoke_is_refused_late_and_never_reaches_the_page() {
+        let (s, rec, events) = surface(Layout::Single);
+        let (mut s, _clock) = clocked(s, 10_000);
+        s.page_frame(page(save_snapshot(1))).unwrap();
+        rec.take();
+        invoke_at(&rec, 1, T0 - 1);
+        assert!(events.borrow().is_empty(), "the page never hears of it");
+        let refused = pb::InvokeStatus::Refused as i32;
+        assert_eq!(
+            statuses(&rec.take()),
+            [(1, refused, 0, Some("late".to_owned()))]
+        );
+        // At its deadline it is still in time.
+        invoke_at(&rec, 2, T0);
+        assert_eq!(events.borrow().len(), 1);
+        assert!(rec.take().is_empty());
+    }
+
+    #[test]
     fn undo_token_with_control_characters_fails() {
         let (mut s, rec, _) = surface(Layout::Single);
         s.page_frame(page(save_snapshot(1))).unwrap();
