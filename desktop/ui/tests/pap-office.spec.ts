@@ -584,34 +584,121 @@ async function openOver(page: Page) {
 }
 
 for (const slow of ["sheets_window", "sheets_open"] as const) {
-  test(`a_sheet_undo_never_writes_into_a_workbook_opened_meanwhile (slow ${slow})`, async ({ page }) => {
-    // The other workbook holds the same cells, so what they hold can't tell
-    // the two apart. With slow reads it is opened while undo reads; with a
-    // slow answer the host has it open before the page shows it.
+  for (const id of ["sheet.undo", "sheet.set_cell", "sheet.insert_row"] as const) {
+    test(`a_sheet_verb_never_writes_into_a_workbook_opened_meanwhile (${id}, slow ${slow})`, async ({ page }) => {
+      // The other workbook holds the same cells, so what they hold can't tell
+      // the two apart. With slow reads it is opened while the verb reads; with
+      // a slow answer the host has it open before the page shows it.
+      await mount(page);
+      await openBook(page);
+      const action = await verb(page, 0, id);
+      const r = await invoke(page, 0, await verb(page, 0, "sheet.insert_row"), { above: 2 });
+      expect(r.status).toBe("done");
+      const params: Record<string, string | number> =
+        id === "sheet.undo" ? { token: r.undoToken! } : id === "sheet.set_cell" ? { cell: "B3", value: "99" } : { above: 2 };
+      await page.evaluate((call) => {
+        window.__mockApp!.replies.sheets_pick_open = { token: "tok-other" };
+        window.__mockApp!.delays[call] = 3000;
+      }, slow);
+      const before = await book(page);
+      let request: number;
+      if (slow === "sheets_window") {
+        request = await begin(page, 0, action, params);
+        await openOver(page);
+      } else {
+        await openOver(page);
+        request = await begin(page, 0, action, params);
+      }
+      const answer = await answered(page, request);
+      expect(answer.status, answer.message).toBe("refused");
+      expect(await book(page)).toEqual(before);
+      // Nor is the workbook shown now called changed.
+      await page.waitForTimeout(3100);
+      await expect(page.getByRole("tab", { name: "Marks", exact: true })).toBeVisible();
+    });
+  }
+}
+
+/** A run of plain text, and a document of one paragraph, as a body holds them. */
+const SLOW_URL = "/__fixture/slow.js";
+const doc = (text: string) => ({ format_version: 1, title: "", page: "A4", blocks: [{ type: "paragraph", align: "Left", runs: [run(text)] }] });
+
+for (const k of [
+  { kind: "document", frame: "Document", ns: "docs", change: "doc.insert_text", params: { text: "Water" }, undo: "doc.undo", global: "__pikkoDocsBody", body: doc("Second") },
+  {
+    kind: "presentation",
+    frame: "Presentation",
+    ns: "slides",
+    change: "slides.add_slide",
+    params: {},
+    undo: "slides.undo",
+    global: "__pikkoSlidesBody",
+    body: { ...DECK, slides: [{ ...DECK.slides[0], title: [run("Second")] }] },
+  },
+] as const) {
+  test(`a_verb_is_refused_while_another_${k.kind}_loads`, async ({ page }) => {
+    // The host has the next file open; its body is still on its way here.
+    let arrive = () => {};
+    const gate = new Promise<void>((ok) => (arrive = ok));
+    await page.route(`**${SLOW_URL}`, async (r) => {
+      await gate;
+      await r.fulfill({ contentType: "text/javascript", body: `window.${k.global} = ${JSON.stringify(k.body)};` });
+    });
+    await page.route("**/__fixture/first.js", (r) => r.fulfill({ contentType: "text/javascript", body: `window.__pikkoDocsBody = ${JSON.stringify(doc("First"))};` }));
     await mount(page);
-    await openBook(page);
-    const insertRow = await verb(page, 0, "sheet.insert_row");
-    const undo = await verb(page, 0, "sheet.undo");
-    const r = await invoke(page, 0, insertRow, { above: 2 });
+    await page.evaluate(
+      ([ns, url]) => {
+        const replies = window.__mockApp!.replies;
+        replies.docs_new = { name: "Untitled", saved: false, body_url: "/__fixture/first.js" };
+        replies[`${ns}_pick_open`] = { token: "tok-next" };
+        replies[`${ns}_open`] = { name: "Next", saved: true, body_url: url };
+      },
+      [k.ns, SLOW_URL],
+    );
+    await newTab(page, k.kind);
+    const frame = page.frameLocator(`iframe[title^="${k.frame}"]`);
+    const change = await verb(page, 0, k.change);
+    const undo = await verb(page, 0, k.undo);
+    const r = await invoke(page, 0, change, k.params);
     expect(r.status).toBe("done");
-    await page.evaluate((call) => {
-      window.__mockApp!.replies.sheets_pick_open = { token: "tok-other" };
-      window.__mockApp!.delays[call] = 3000;
-    }, slow);
-    const before = await book(page);
-    const writes = async () => (await appCalls(page)).filter((c) => c.call === "sheets_apply").length;
-    const wrote = await writes();
-    let request: number;
-    if (slow === "sheets_window") {
-      request = await begin(page, 0, undo, { token: r.undoToken! });
-      await openOver(page);
-    } else {
-      await openOver(page);
-      request = await begin(page, 0, undo, { token: r.undoToken! });
-    }
-    expect((await answered(page, request)).status).toBe("refused");
-    expect(await book(page)).toEqual(before);
-    expect(await writes()).toBe(wrote);
+    await frame.getByRole("button", { name: "Open", exact: true }).click();
+    await frame.getByRole("button", { name: "Don't save" }).click();
+    await expect.poll(async () => (await appCalls(page)).some((c) => c.call === `${k.ns}_open`)).toBe(true);
+    // Taken back on the old one it would be lost with it; nor is it changed.
+    expect((await invoke(page, 0, undo, { token: r.undoToken! })).status).toBe("refused");
+    expect((await invoke(page, 0, change, k.params)).status).toBe("refused");
+    // One asked just before the load ends isn't done to the next file.
+    const late = await begin(page, 0, change, k.params);
+    arrive();
+    expect((await answered(page, late)).status).toBe("refused");
+    await expect(page.getByRole("tab", { name: "Next", exact: true })).toBeVisible();
+    await expect(frame.getByText("Water")).toHaveCount(0);
+    // It takes verbs again.
+    expect((await invoke(page, 0, change, k.params)).status).toBe("done");
+  });
+}
+
+for (const k of [
+  { kind: "presentation", change: "slides.add_slide", params: {}, undo: "slides.undo", end: "slides_save_end", frame: "Presentation" },
+  { kind: "spreadsheet", change: "sheet.set_cell", params: { cell: "C1", value: "x" }, undo: "sheet.undo", end: "sheets_save", frame: "Spreadsheet" },
+] as const) {
+  test(`an_undo_during_a_save_is_still_unsaved (${k.kind})`, async ({ page }) => {
+    await mount(page);
+    await page.evaluate((end) => {
+      const m = window.__mockApp!;
+      Object.assign(m.replies, { slides_save_as: { name: "Talk" }, slides_save_begin: { upload: 1 }, slides_save_end: { name: "Talk" } });
+      m.delays[end] = 2000;
+    }, k.end);
+    await newTab(page, k.kind);
+    const r = await invoke(page, 0, await verb(page, 0, k.change), k.params);
+    expect(r.status).toBe("done");
+    const undo = await verb(page, 0, k.undo);
+    const frame = page.frameLocator(`iframe[title^="${k.frame}"]`);
+    await frame.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(async () => (await appCalls(page)).some((c) => c.call === k.end)).toBe(true);
+    expect((await invoke(page, 0, undo, { token: r.undoToken! })).status).toBe("done");
+    await expect(frame.getByText("Saved.")).toBeVisible();
+    await expect(page.getByRole("tab", { name: /\(not saved\)/ })).toBeVisible();
   });
 }
 

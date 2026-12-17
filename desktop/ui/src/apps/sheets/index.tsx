@@ -76,6 +76,10 @@ const MAX_INPUT_CHARS = 32_767;
 export const LOOK_MS = 2000;
 /** What a save says (its start) when the file changed from outside and was not answered. */
 export const CHANGED_OUTSIDE = "changed_outside";
+/** What the host says to edits for a workbook this window no longer holds: none was made. */
+const ANOTHER_BOOK = "Another workbook is open in this window now, so I left it as it is.";
+/** A verb's answer to a call that went wrong. */
+const notDone = (e: unknown): VerbResult => (words(e) === ANOTHER_BOOK ? refused(ANOTHER_BOOK) : failed(words(e)));
 
 const report = (what: string, e: unknown): void => console.log(`sheets: ${what} failed: ${words(e)}`);
 const two = (n: number): string => String(n).padStart(2, "0");
@@ -113,13 +117,10 @@ function Sheets({ app }: { app: AppApi }) {
   // What handlers must see now, not as of the render that made them.
   // `changes` counts every change to what the page shows (an edit, another
   // workbook or sheet): a verb that read the sheet checks it before writing.
-  // `edits` counts the edits alone, and `books` the workbooks shown.
-  const cur = useRef({ sheet: 0, row: 0, col: 0, draft: null as string | null, dirty: false, changed: false, hasFile: false, saving: false, drafting: false, busy: false, goneSaid: false, changes: 0, edits: 0, books: 0 });
+  // `edits` counts the edits alone, and `book` names the workbook shown.
+  const cur = useRef({ sheet: 0, row: 0, col: 0, draft: null as string | null, dirty: false, changed: false, hasFile: false, saving: false, drafting: false, busy: false, goneSaid: false, changes: 0, edits: 0, book: 0 });
   /** Changes made for the agent, kept for `sheet.undo` (one workbook's). */
   const tokens = useRef(new UndoTokens<AgentChange>("sheet")).current;
-  /** The calls under way that may put another workbook in this window: the
-   * host may have done it already, before the page shows it. */
-  const swapping = useRef<Promise<unknown> | null>(null);
   /** The token of the workbook shown, when it was opened by one (the agent's
    * snapshot names it); a new or saved-as workbook has none. */
   const fileToken = useRef<string | null>(null);
@@ -202,17 +203,6 @@ function Sheets({ app }: { app: AppApi }) {
     }
   };
 
-  /** A call that may put another workbook (or another version of this one)
-   * in this window; what it gives goes to `show`. */
-  const swapCall = async (body: Parameters<typeof appCall>[0]): Promise<unknown> => {
-    const call = appCall(body);
-    const all = Promise.allSettled([swapping.current, call]).then(() => {
-      if (swapping.current === all) swapping.current = null;
-    });
-    swapping.current = all;
-    return call;
-  };
-
   /** Shows a workbook the host opened or made; false for a hand-off. */
   const show = (r: BookInfo): boolean => {
     if (r.handoff) {
@@ -225,7 +215,7 @@ function Sheets({ app }: { app: AppApi }) {
     // Another workbook: the agent's changes to the last one can't be taken back here.
     tokens.clear();
     cur.current.changes++;
-    cur.current.books++;
+    cur.current.book = r.book ?? 0;
     cur.current.sheet = 0;
     cur.current.dirty = r.dirty === true;
     cur.current.changed = r.dirty === true;
@@ -346,7 +336,7 @@ function Sheets({ app }: { app: AppApi }) {
     const step = undo.current.pop();
     if (!step) return;
     try {
-      const r = (await appCall({ call: "sheets_apply", args: { sheet: step.sheet, edits: step.back } })) as { cells?: CellData[] };
+      const r = (await appCall({ call: "sheets_apply", args: { book: cur.current.book, sheet: step.sheet, edits: step.back } })) as { cells?: CellData[] };
       put(r.cells ?? []);
       markChanged();
       void refreshInfo();
@@ -411,10 +401,10 @@ function Sheets({ app }: { app: AppApi }) {
         // Another file now, whose token this page was never given.
         setFileToken(null);
       }
-      const { edits, books } = cur.current;
+      const { edits, book } = cur.current;
       const r = (await appCall({ call: "sheets_save" })) as { name: string; dirty?: boolean };
       // Another workbook is shown by now: the name and file are the last one's.
-      if (cur.current.books !== books) return true;
+      if (cur.current.book !== book) return true;
       cur.current.hasFile = true;
       setHasFile(true);
       setName(r.name.replace(/\.pikkosheet$/i, ""));
@@ -438,7 +428,7 @@ function Sheets({ app }: { app: AppApi }) {
 
   const openToken = async (token: string) => {
     try {
-      if (show((await swapCall({ call: "sheets_open", args: { token } })) as BookInfo)) setFileToken(token);
+      if (show((await appCall({ call: "sheets_open", args: { token } })) as BookInfo)) setFileToken(token);
     } catch (e) {
       report("sheets_open", e);
       setNotice({ text: words(e), bad: true });
@@ -458,7 +448,7 @@ function Sheets({ app }: { app: AppApi }) {
   const newBook = async () => {
     if (!(await guard())) return;
     try {
-      if (show((await swapCall({ call: "sheets_new" })) as BookInfo)) setFileToken(null);
+      if (show((await appCall({ call: "sheets_new" })) as BookInfo)) setFileToken(null);
     } catch (e) {
       report("sheets_new", e);
       setNotice({ text: words(e), bad: true });
@@ -528,11 +518,26 @@ function Sheets({ app }: { app: AppApi }) {
     return out;
   };
 
-  /** Writes `edits` to sheet `sh` as one step; `back` takes it back, and is
-   * the student's Ctrl+Z step too when `history`. Returns the edits as the
-   * module kept them. */
-  const writeStep = async (sh: number, edits: CellInput[], back: CellInput[], history: boolean): Promise<CellInput[]> => {
-    const r = (await appCall({ call: "sheets_apply", args: { sheet: sh, edits } })) as { cells?: CellData[] };
+  /** `readAt`, again while anything the page shows moves meanwhile; null when
+   * another workbook is shown by then. */
+  const readStill = async (sh: number, at: readonly { row: number; col: number }[]): Promise<Map<string, string> | null> => {
+    const { book } = cur.current;
+    for (;;) {
+      const { changes } = cur.current;
+      const now = await readAt(sh, at);
+      if (cur.current.book !== book) return null;
+      if (cur.current.changes === changes) return now;
+    }
+  };
+
+  /** Writes `edits` to sheet `sh` of workbook `book` as one step (the host
+   * refuses it when the window holds another by then); `back` takes it back,
+   * and is the student's Ctrl+Z step too when `history`. Returns the edits as
+   * the module kept them. */
+  const writeStep = async (book: number, sh: number, edits: CellInput[], back: CellInput[], history: boolean): Promise<CellInput[]> => {
+    const r = (await appCall({ call: "sheets_apply", args: { book, sheet: sh, edits } })) as { cells?: CellData[] };
+    // Another workbook is shown by now: these cells aren't its.
+    if (cur.current.book !== book) return edits;
     const got = r.cells ?? [];
     put(got);
     if (history) {
@@ -551,7 +556,7 @@ function Sheets({ app }: { app: AppApi }) {
     if (!Number.isInteger(above) || above < 1 || above > MAX_ROWS) return refused(`Give a row number from 1 to ${MAX_ROWS}.`);
     if (cur.current.draft !== null) return refused(BUSY_TYPING);
     const sh = cur.current.sheet;
-    const stamp = cur.current.changes;
+    const { changes: stamp, book: shown } = cur.current;
     const mark = tokens.mark();
     try {
       const book = (await appCall({ call: "sheets_current" })) as BookInfo;
@@ -590,18 +595,18 @@ function Sheets({ app }: { app: AppApi }) {
       if (plan.edits.length > MAX_EDITS) return refused(`That would change more than ${MAX_EDITS} cells at once, so insert this row by hand.`);
       // The plan is of the sheet as it was read: not if it changed since,
       // here, in the file on disk (another window), or in the module.
-      const look = (await swapCall({ call: "sheets_look" })) as BookInfo;
+      const look = (await appCall({ call: "sheets_look" })) as BookInfo;
       if (look.state === "reloaded") show(look);
       if (look.state === "ask") setOutside("ask");
       if (look.state === "reloaded" || look.state === "ask") return refused(CHANGED_ON_DISK);
       const now = await readAt(sh, plan.back);
       if (plan.back.some((b) => (now.get(keyOf(b.row, b.col)) ?? "") !== b.input)) return refused(CHANGED_WHILE_READING);
       if (cur.current.draft !== null || cur.current.changes !== stamp || cur.current.sheet !== sh) return refused(CHANGED_WHILE_READING);
-      const applied = await writeStep(sh, plan.edits, plan.back, true);
+      const applied = await writeStep(shown, sh, plan.edits, plan.back, true);
       return done(tokens.issue({ sheet: sh, applied, back: plan.back }, mark));
     } catch (e) {
       report("sheet.insert_row", e);
-      return failed(words(e));
+      return notDone(e);
     }
   };
 
@@ -611,17 +616,20 @@ function Sheets({ app }: { app: AppApi }) {
     if (!at) return refused("Name a cell the way the sheet does, such as B7.");
     if ([...value].length > MAX_INPUT_CHARS) return refused(`That is longer than a cell can hold (${MAX_INPUT_CHARS.toLocaleString("en")} characters).`);
     if (cur.current.draft !== null) return refused(BUSY_TYPING);
-    const sh = cur.current.sheet;
+    const { sheet: sh, book } = cur.current;
     const mark = tokens.mark();
     try {
-      const was = (await readAt(sh, [at])).get(keyOf(at.row, at.col)) ?? "";
+      const now = await readStill(sh, [at]);
+      if (!now) return refused(ANOTHER_BOOK);
+      if (cur.current.draft !== null) return refused(BUSY_TYPING);
+      const was = now.get(keyOf(at.row, at.col)) ?? "";
       if (was === value) return done();
       const back = [{ ...at, input: was }];
-      const applied = await writeStep(sh, [{ ...at, input: value }], back, true);
+      const applied = await writeStep(book, sh, [{ ...at, input: value }], back, true);
       return done(tokens.issue({ sheet: sh, applied, back }, mark));
     } catch (e) {
       report("sheet.set_cell", e);
-      return failed(words(e));
+      return notDone(e);
     }
   };
 
@@ -656,30 +664,23 @@ function Sheets({ app }: { app: AppApi }) {
       tokens.keep(token, c);
       return refused(BUSY_TYPING);
     }
-    const mark = tokens.mark();
+    const { book } = cur.current;
     try {
-      for (;;) {
-        while (swapping.current) await swapping.current;
-        if (tokens.mark() !== mark) return refused("That change can't be undone here any more.");
-        const stamp = cur.current.changes;
-        const now = await readAt(c.sheet, c.applied);
-        // Read again if anything moved while it was read.
-        if (swapping.current || cur.current.changes !== stamp) continue;
-        if (c.applied.some((e) => (now.get(keyOf(e.row, e.col)) ?? "") !== e.input)) {
-          return refused("Those cells changed since, so I left them as they are.");
-        }
-        break;
+      const now = await readStill(c.sheet, c.applied);
+      if (!now) return refused(ANOTHER_BOOK);
+      if (c.applied.some((e) => (now.get(keyOf(e.row, e.col)) ?? "") !== e.input)) {
+        return refused("Those cells changed since, so I left them as they are.");
       }
       if (cur.current.draft !== null) {
         tokens.keep(token, c);
         return refused(BUSY_TYPING);
       }
-      await writeStep(c.sheet, c.back, c.applied, false);
+      await writeStep(book, c.sheet, c.back, c.applied, false);
       return done();
     } catch (e) {
       tokens.keep(token, c);
       report("sheet.undo", e);
-      return failed(words(e));
+      return notDone(e);
     }
   };
 
@@ -754,7 +755,7 @@ function Sheets({ app }: { app: AppApi }) {
       if (off || looking || document.hidden || cur.current.saving || cur.current.draft !== null) return;
       looking = true;
       try {
-        const r = (await swapCall({ call: "sheets_look" })) as BookInfo;
+        const r = (await appCall({ call: "sheets_look" })) as BookInfo;
         if (r.state === "off") off = true;
         else if (r.state === "reloaded") show(r);
         else if (r.state === "ask") setOutside("ask");
@@ -795,7 +796,7 @@ function Sheets({ app }: { app: AppApi }) {
 
   const takeTheirs = async () => {
     try {
-      if (show((await swapCall({ call: "sheets_take_theirs" })) as BookInfo)) {
+      if (show((await appCall({ call: "sheets_take_theirs" })) as BookInfo)) {
         setNotice({ text: "Opened the other version. Your unsaved changes were not kept.", bad: false });
       }
     } catch (e) {
@@ -835,7 +836,7 @@ function Sheets({ app }: { app: AppApi }) {
     try {
       const r = (await appCall({
         call: "sheets_apply",
-        args: { sheet: sh, edits: edits.map((e) => ({ row: e.row, col: e.col, input: e.input })) },
+        args: { book: cur.current.book, sheet: sh, edits: edits.map((e) => ({ row: e.row, col: e.col, input: e.input })) },
       })) as { cells?: CellData[] };
       put(r.cells ?? []);
       undo.current.push({ sheet: sh, back: edits.map((e) => ({ row: e.row, col: e.col, input: e.before })) });
@@ -881,8 +882,8 @@ function Sheets({ app }: { app: AppApi }) {
         } else {
           const token = launch?.open?.[0];
           if (token) await openToken(token);
-          else if (launch?.template) show((await swapCall({ call: "sheets_new_from_template", args: { template: launch.template } })) as BookInfo);
-          else show((await swapCall({ call: "sheets_new" })) as BookInfo);
+          else if (launch?.template) show((await appCall({ call: "sheets_new_from_template", args: { template: launch.template } })) as BookInfo);
+          else show((await appCall({ call: "sheets_new" })) as BookInfo);
         }
       } catch (e) {
         setNotice({ text: words(e), bad: true });
@@ -901,7 +902,7 @@ function Sheets({ app }: { app: AppApi }) {
   const takeRecovered = async () => {
     if (!(await guard())) return;
     try {
-      const r = (await swapCall({ call: "sheets_recover_take" })) as BookInfo;
+      const r = (await appCall({ call: "sheets_recover_take" })) as BookInfo;
       if (show(r)) {
         setFileToken(null);
         markChanged();

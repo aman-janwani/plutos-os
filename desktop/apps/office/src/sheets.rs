@@ -76,6 +76,8 @@ pub const AUTOSAVE_OFF: &str = "Autosave is off for this large workbook.";
 pub const KEPT_TEXT: &str = "I kept your unsaved workbook.";
 const CYCLE: &str = "That would make a cell depend on itself, so I left it as it was.";
 const NO_SUCH_CELL: &str = "That cell doesn't exist.";
+/// Said (and matched by the page) when edits name a workbook the window no longer holds.
+const ANOTHER_BOOK: &str = "Another workbook is open in this window now, so I left it as it is.";
 const NO_SUCH_SHEET: &str = "That sheet doesn't exist.";
 const TOO_BIG_TO_SAVE: &str =
     "This workbook is too big to save. Remove some of it or split it into two workbooks.";
@@ -337,7 +339,7 @@ impl Session {
                 json!({ "name": s.name, "rows": rows, "cols": cols })
             })
             .collect();
-        json!({ "open": true, "name": name, "saved": saved, "dirty": self.dirty, "sheets": sheets })
+        json!({ "open": true, "book": self.id, "name": name, "saved": saved, "dirty": self.dirty, "sheets": sheets })
     }
 
     fn display_name(&self) -> String {
@@ -810,12 +812,22 @@ impl SheetsModule {
     }
 
     /// Applies a checked list of edits as one step: all of them or none.
-    /// `old` values are put back when one of them is refused.
-    pub fn apply(&self, win: u32, sheet: u32, edits: &[SheetEdit]) -> Result<Value, String> {
+    /// `old` values are put back when one of them is refused. They are for the
+    /// workbook `book` names (`info`'s), and never land in another one.
+    pub fn apply(
+        &self,
+        win: u32,
+        book: u32,
+        sheet: u32,
+        edits: &[SheetEdit],
+    ) -> Result<Value, String> {
         if edits.len() > MAX_EDITS {
             return Err("That is too many changes at once.".to_owned());
         }
         self.with(win, |s| {
+            if s.id != book {
+                return Err(ANOTHER_BOOK.to_owned());
+            }
             s.sheet(sheet)?;
             let names: Vec<String> = s.sheets.iter().map(|d| d.name.clone()).collect();
             let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -1555,5 +1567,31 @@ mod tests {
         m.save(1, &roots).unwrap();
         assert_eq!(in_file(&roots, &f), ["2", ""], "the first file is as saved");
         assert_eq!(in_file(&roots, &other), ["other", ""]);
+    }
+
+    #[test]
+    fn edits_for_the_last_workbook_never_land_in_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, roots, f) = saved(dir.path());
+        let book = |r: Value| r["book"].as_u64().unwrap() as u32;
+        let edit = |input: &str| SheetEdit {
+            row: 0,
+            col: 0,
+            input: input.into(),
+        };
+        let first = book(m.current(1).unwrap());
+        m.apply(1, first, 0, &[edit("2")]).unwrap();
+        // The same file opened again is another workbook: what it held went.
+        let again = book(m.open(1, &f, &roots).unwrap());
+        assert_ne!(first, again);
+        let e = m.apply(1, first, 0, &[edit("3")]).unwrap_err();
+        assert_eq!(e, ANOTHER_BOOK);
+        assert_eq!(m.current(1).unwrap()["dirty"], false);
+        assert_eq!(m.with(1, |s| Ok(s.input_at(0, 0, 0))).unwrap(), "1");
+        // The one it holds now takes them, under any later look at it.
+        assert_eq!(book(m.current(1).unwrap()), again);
+        m.apply(1, again, 0, &[edit("3")]).unwrap();
+        // Another window's workbook has another name.
+        assert_ne!(book(m.new_book(2).unwrap()), again);
     }
 }

@@ -32,6 +32,8 @@ export interface SheetInfo {
 
 export interface BookInfo {
   open?: boolean;
+  /** Names this workbook: the edits made for it carry it. */
+  book?: number;
   name?: string;
   saved?: boolean;
   dirty?: boolean;

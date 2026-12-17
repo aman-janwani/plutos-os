@@ -34,6 +34,45 @@ export const done = (undoToken?: string): VerbResult => (undoToken === undefined
 export const refused = (message: string): VerbResult => ({ status: "refused", message });
 export const failed = (message: string): VerbResult => ({ status: "failed", message });
 
+const ANOTHER_SHOWN = "Another file is open here now, so I left it as it is.";
+const OPENING = "Another file is being opened here. Try again once it is.";
+/** How long a verb waits for a load to end (a look at the file that changes
+ * nothing is over in a moment). */
+const LOAD_WAIT_MS = 2000;
+
+/** The loads under way in a page whose host opens a file before the page shows
+ * it: meanwhile the page still shows the last one, which is about to go. */
+export class Loads {
+  private now: Promise<void> | null = null;
+
+  /** `shown` names what the page shows: it changes with each file shown, and
+   * is 0 until the first. */
+  constructor(private readonly shown: () => number) {}
+
+  /** Runs `load`, which ends once the page shows what the host opened. */
+  run<T>(load: () => Promise<T>): Promise<T> {
+    const going = load();
+    const all: Promise<void> = Promise.allSettled([this.now, going]).then(() => {
+      if (this.now === all) this.now = null;
+    });
+    this.now = all;
+    return going;
+  }
+
+  /** Runs a verb meant for the file shown now: never while another is loaded
+   * or once another is shown. */
+  async verb(run: () => VerbResult | Promise<VerbResult>): Promise<VerbResult> {
+    const was = this.shown();
+    if (this.now !== null) {
+      let over = false;
+      const timer = new Promise<void>((ok) => setTimeout(() => ((over = true), ok()), LOAD_WAIT_MS));
+      while (this.now !== null && !over) await Promise.race([this.now, timer]);
+      if (this.now !== null) return refused(OPENING);
+    }
+    return was === 0 || this.shown() === was ? run() : refused(ANOTHER_SHOWN);
+  }
+}
+
 /** Changes kept for undo, newest last, at most this many. */
 const MAX_TOKENS = 64;
 

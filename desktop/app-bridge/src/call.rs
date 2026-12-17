@@ -611,8 +611,11 @@ pub enum AppCall {
         cols: u32,
     },
     /// Sheets: apply a checked list of edits as one step (all or none, at most
-    /// 500). The reply is the cells that changed.
+    /// 500) to the workbook `book` names (its `book` when it was opened or
+    /// made): refused when the window holds another one by then. The reply is
+    /// the cells that changed.
     SheetsApply {
+        book: u32,
         sheet: u32,
         edits: Vec<SheetEdit>,
     },

@@ -131,8 +131,9 @@ impl AppBackend for SheetsApp {
                 self.blocking(move |m| m.window(win, sheet, row0, rows, col0, cols))
                     .await
             }
-            AppCall::SheetsApply { sheet, edits } => {
-                self.blocking(move |m| m.apply(win, sheet, &edits)).await
+            AppCall::SheetsApply { book, sheet, edits } => {
+                self.blocking(move |m| m.apply(win, book, sheet, &edits))
+                    .await
             }
             AppCall::SheetsCharts { sheet } => self.blocking(move |m| m.charts(win, sheet)).await,
             AppCall::SheetsChartAdd {

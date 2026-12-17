@@ -26,7 +26,7 @@ import { registerUndoVerb, registerVerb, type VerbResult } from "../../lib/pap/v
 import type { OfficeTemplate } from "../../gen/apps/OfficeTemplate";
 import { type AppApi, startApp } from "../_shell";
 import { OnlyOfficeButton } from "../office/OnlyOffice";
-import { documentsChanged, done, failed, refused, startPap } from "../_shell/pap";
+import { documentsChanged, done, failed, Loads, refused, startPap } from "../_shell/pap";
 import { word } from "../office/words";
 import { AskPanel, type AskResult, type MakeState, type Range, type Source } from "./AskPanel";
 import { plugins } from "./commands";
@@ -177,6 +177,11 @@ function Docs({ app }: { app: AppApi }) {
     // The editor is made once.
   }, []);
 
+  /** The files being opened here; the agent's verbs wait for them. */
+  const loads = useRef(new Loads(() => cur.current.shown)).current;
+  /** Asks the host for another document with `body` and shows it (see `show`). */
+  const load = (body: Parameters<typeof appCall>[0]): Promise<boolean> => loads.run(async () => show((await appCall(body)) as OpenReply));
+
   /** Shows a document the host opened or made; false when it was a hand-off or could not be read. */
   const show = async (r: OpenReply): Promise<boolean> => {
     if (r.handoff) {
@@ -276,7 +281,7 @@ function Docs({ app }: { app: AppApi }) {
 
   const openToken = async (token: string) => {
     try {
-      if (await show((await appCall({ call: "docs_open", args: { token } })) as OpenReply)) setFileToken(token);
+      if (await load({ call: "docs_open", args: { token } })) setFileToken(token);
     } catch (e) {
       report("docs_open", e);
       setNotice({ text: words(e), bad: true });
@@ -296,7 +301,7 @@ function Docs({ app }: { app: AppApi }) {
   const newDoc = async () => {
     if (!(await guard())) return;
     try {
-      if (await show((await appCall({ call: "docs_new" })) as OpenReply)) setFileToken(null);
+      if (await load({ call: "docs_new" })) setFileToken(null);
     } catch (e) {
       report("docs_new", e);
       setNotice({ text: words(e), bad: true });
@@ -354,11 +359,11 @@ function Docs({ app }: { app: AppApi }) {
     const off = [
       registerVerb(
         { id: "doc.export_pdf", label: word("verbDocExportPdf"), params: [], risk: "change", undo: "files" },
-        () => latest.current.exportPdf(),
+        () => loads.verb(() => latest.current.exportPdf()),
       ),
       registerVerb(
         { id: "doc.insert_text", label: word("verbDocInsertText"), params: [{ name: "text", kind: "string" }], risk: "change", undo: "app" },
-        async (p) => verbs.insertText(p.text as string),
+        (p) => loads.verb(() => verbs.insertText(p.text as string)),
       ),
       registerVerb(
         {
@@ -368,9 +373,9 @@ function Docs({ app }: { app: AppApi }) {
           risk: "change",
           undo: "app",
         },
-        async (p) => verbs.setStyle(p.style as Style),
+        (p) => loads.verb(() => verbs.setStyle(p.style as Style)),
       ),
-      registerUndoVerb("doc", word("verbUndo"), async (token) => verbs.undo(token)),
+      registerUndoVerb("doc", word("verbUndo"), (token) => loads.verb(() => verbs.undo(token))),
     ];
     return () => off.forEach((f) => f());
     // Once: the verbs read the latest state through refs.
@@ -433,9 +438,12 @@ function Docs({ app }: { app: AppApi }) {
       if (off || looking || document.hidden || cur.current.saving) return;
       looking = true;
       try {
-        const r = (await appCall({ call: "docs_look", args: { unsaved: cur.current.dirty } })) as OpenReply;
+        const r = await loads.run(async () => {
+          const said = (await appCall({ call: "docs_look", args: { unsaved: cur.current.dirty } })) as OpenReply;
+          if (said.state === "reloaded") await show(said);
+          return said;
+        });
         if (r.state === "off") off = true;
-        else if (r.state === "reloaded") await show(r);
         else if (r.state === "ask") setOutside("ask");
         else if (r.state === "gone") {
           if (!cur.current.goneSaid) setOutside("gone");
@@ -474,7 +482,7 @@ function Docs({ app }: { app: AppApi }) {
 
   const takeTheirs = async () => {
     try {
-      await show((await appCall({ call: "docs_take_theirs" })) as OpenReply);
+      await load({ call: "docs_take_theirs" });
       setNotice({ text: "Opened the other version. Your unsaved changes were not kept.", bad: false });
     } catch (e) {
       report("docs_take_theirs", e);
@@ -609,8 +617,7 @@ function Docs({ app }: { app: AppApi }) {
         try {
           const own = (await appCall({ call: "docs_recover_find" })) as { own?: boolean };
           if (own.own) {
-            const r = (await appCall({ call: "docs_recover_take" })) as OpenReply;
-            if (await show(r)) {
+            if (await load({ call: "docs_recover_take" })) {
               markChanged();
               resumed = true;
               // This window's own text, of the file it was started for.
@@ -625,8 +632,8 @@ function Docs({ app }: { app: AppApi }) {
           const launch = app.launch as { open?: string[]; template?: OfficeTemplate | null } | null;
           const token = launch?.open?.[0];
           if (token) await openToken(token);
-          else if (launch?.template) await show((await appCall({ call: "docs_new_from_template", args: { template: launch.template } })) as OpenReply);
-          else await show((await appCall({ call: "docs_new" })) as OpenReply);
+          else if (launch?.template) await load({ call: "docs_new_from_template", args: { template: launch.template } });
+          else await load({ call: "docs_new" });
         }
       } catch (e) {
         setNotice({ text: words(e), bad: true });
@@ -645,12 +652,17 @@ function Docs({ app }: { app: AppApi }) {
   const takeRecovered = async () => {
     if (!(await guard())) return;
     try {
-      const r = (await appCall({ call: "docs_recover_take" })) as OpenReply & { pictures_lost?: number };
-      if (await show(r)) {
+      let lost = 0;
+      const shown = await loads.run(async () => {
+        const r = (await appCall({ call: "docs_recover_take" })) as OpenReply & { pictures_lost?: number };
+        lost = r.pictures_lost ?? 0;
+        return show(r);
+      });
+      if (shown) {
         // Opened as a new, unsaved document.
         setFileToken(null);
         markChanged();
-        if (r.pictures_lost) setNotice({ text: "Some pictures couldn't be kept; a line of text stands in for each.", bad: false });
+        if (lost) setNotice({ text: "Some pictures couldn't be kept; a line of text stands in for each.", bad: false });
       }
       setRecover(null);
     } catch (e) {

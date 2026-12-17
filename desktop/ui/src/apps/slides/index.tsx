@@ -13,7 +13,7 @@ import type { OfficeTemplate } from "../../gen/apps/OfficeTemplate";
 import { type AppApi, startApp } from "../_shell";
 import { byteLength, MAX_BODY_BYTES, splitChunks } from "../docs/upload";
 import { OnlyOfficeButton } from "../office/OnlyOffice";
-import { documentsChanged, done, failed, refused, startPap, UndoTokens } from "../_shell/pap";
+import { documentsChanged, done, failed, Loads, refused, startPap, UndoTokens } from "../_shell/pap";
 import { word } from "../office/words";
 import { Editor } from "./Editor";
 import { Present } from "./Present";
@@ -146,6 +146,11 @@ function Slides({ app }: { app: AppApi }) {
     setIndex((i) => Math.min(i, d.slides.length - 1));
   };
 
+  /** The files being opened here; the agent's verbs wait for them. */
+  const loads = useRef(new Loads(() => cur.current.shown)).current;
+  /** Asks the host for another deck with `body` and shows it (see `show`). */
+  const load = (body: Parameters<typeof appCall>[0]): Promise<boolean> => loads.run(async () => show((await appCall(body)) as OpenReply));
+
   const show = async (r: OpenReply): Promise<boolean> => {
     if (r.handoff) {
       setNotice({ text: r.message ?? "Open that in OnlyOffice.", bad: false });
@@ -219,7 +224,7 @@ function Slides({ app }: { app: AppApi }) {
 
   const openToken = async (token: string) => {
     try {
-      if (await show((await appCall({ call: "slides_open", args: { token } })) as OpenReply)) setFileToken(token);
+      if (await load({ call: "slides_open", args: { token } })) setFileToken(token);
     } catch (e) {
       report("slides_open", e);
       setNotice({ text: words(e), bad: true });
@@ -229,7 +234,7 @@ function Slides({ app }: { app: AppApi }) {
   const newDeck = async () => {
     if (!(await guard())) return;
     try {
-      if (await show((await appCall({ call: "slides_new" })) as OpenReply)) setFileToken(null);
+      if (await load({ call: "slides_new" })) setFileToken(null);
     } catch (e) {
       setNotice({ text: words(e), bad: true });
     }
@@ -281,7 +286,7 @@ function Slides({ app }: { app: AppApi }) {
       return;
     }
     try {
-      if (await show((await appCall({ call: "slides_open", args: { token } })) as OpenReply)) {
+      if (await load({ call: "slides_open", args: { token } })) {
         setFileToken(token);
         setNotice({
           text: place === "cloud" ? "Made in the cloud, as you agreed." : "Made on this device. Fill in the highlighted parts.",
@@ -375,14 +380,14 @@ function Slides({ app }: { app: AppApi }) {
   useEffect(() => {
     startPap(() => (fileToken.current ? [fileToken.current] : []));
     const off = [
-      registerVerb({ id: "slides.add_slide", label: word("verbSlidesAddSlide"), params: [], risk: "change", undo: "app" }, async () =>
-        latest.current.addSlide(),
+      registerVerb({ id: "slides.add_slide", label: word("verbSlidesAddSlide"), params: [], risk: "change", undo: "app" }, () =>
+        loads.verb(() => latest.current.addSlide()),
       ),
       registerVerb(
         { id: "slides.export_pdf", label: word("verbSlidesExportPdf"), params: [], risk: "change", undo: "files" },
-        () => latest.current.exportPdf(),
+        () => loads.verb(() => latest.current.exportPdf()),
       ),
-      registerUndoVerb("slides", word("verbUndo"), async (token) => latest.current.undoChange(token)),
+      registerUndoVerb("slides", word("verbUndo"), (token) => loads.verb(() => latest.current.undoChange(token))),
     ];
     return () => off.forEach((f) => f());
     // Once: the verbs read the latest state through refs.
@@ -450,8 +455,8 @@ function Slides({ app }: { app: AppApi }) {
         const launch = app.launch as { open?: string[]; template?: OfficeTemplate | null } | null;
         const token = launch?.open?.[0];
         if (token) await openToken(token);
-        else if (launch?.template) await show((await appCall({ call: "slides_new_from_template", args: { template: launch.template } })) as OpenReply);
-          else await show((await appCall({ call: "slides_new" })) as OpenReply);
+        else if (launch?.template) await load({ call: "slides_new_from_template", args: { template: launch.template } });
+          else await load({ call: "slides_new" });
       } catch (e) {
         setNotice({ text: words(e), bad: true });
       }

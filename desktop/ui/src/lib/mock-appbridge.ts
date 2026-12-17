@@ -304,9 +304,17 @@ function setCell(book: MockBook, sheet: number, row: number, col: number, input:
   return cellData(sheet, row, col, input, sheet === 0 ? (book.formats?.[name] ?? "general") : "general");
 }
 
+/** The workbook each tab holds, by the tab's number: another number each time
+ * one is opened or made, as the host names them. */
+const bookIds = new Map<number | undefined, number>();
+let nextBook = 1;
+
 /** The Sheets calls, answered from `mock.book` (null: not a Sheets call). */
 function answerBook(book: MockBook, body: AppCall): { ok: unknown } | null {
   const base = book.name.replace(/\.[^.]*$/, "");
+  const tab = mock.tabs.at(-1);
+  if (body.call === "sheets_open" || body.call === "sheets_new" || !bookIds.has(tab)) bookIds.set(tab, nextBook++);
+  const id = bookIds.get(tab)!;
   switch (body.call) {
     case "sheets_current":
     case "sheets_open": {
@@ -315,7 +323,7 @@ function answerBook(book: MockBook, body: AppCall): { ok: unknown } | null {
         const cells = bookCells(book, i);
         return { name, rows: Math.max(0, ...cells.map((c) => c.row + 1)), cols: Math.max(0, ...cells.map((c) => c.col + 1)) };
       });
-      return { ok: { open: true, name: book.name, saved: true, dirty: false, sheets } };
+      return { ok: { open: true, book: id, name: book.name, saved: true, dirty: false, sheets } };
     }
     case "sheets_window": {
       const a = body.args;
@@ -327,6 +335,7 @@ function answerBook(book: MockBook, body: AppCall): { ok: unknown } | null {
     case "sheets_set_cell":
       return { ok: { cells: [setCell(book, body.args.sheet, body.args.row, body.args.col, body.args.input)] } };
     case "sheets_apply":
+      if (body.args.book !== id) throw new HostErr("Another workbook is open in this window now, so I left it as it is.");
       if (body.args.edits.length > 500) throw new HostErr("That is too many changes at once.");
       return { ok: { cells: body.args.edits.map((e) => setCell(book, body.args.sheet, e.row, e.col, e.input)) } };
     case "sheets_save":
