@@ -323,6 +323,11 @@ struct FakeWatch {
     /// Each look takes this long (the accessibility bus starting).
     slow: Mutex<Option<Duration>>,
     config: PapConfig,
+    /// Whether keys go to the window asked about (None: can't be told).
+    focused: Mutex<Option<bool>>,
+    /// The press-wait calls, in order, times in ms from `expect`.
+    log: Mutex<Vec<String>>,
+    expect_at: Mutex<Option<Instant>>,
 }
 
 impl FakeWatch {
@@ -385,6 +390,33 @@ impl WaitWatch for FakeWatch {
     }
     fn settle_ms(&self) -> u32 {
         self.config.settle_ms
+    }
+    fn expect_press(&self) {
+        *self.expect_at.lock().unwrap() = Some(tokio::time::Instant::now().into_std());
+        self.log.lock().unwrap().push("expect".into());
+    }
+    async fn keys_go_to(&self, window: u64) -> Option<bool> {
+        let f = *self.focused.lock().unwrap();
+        self.log.lock().unwrap().push(format!("focus of {window}?"));
+        f
+    }
+    fn keys_expected(&self, on: bool) {
+        let mut log = self.log.lock().unwrap();
+        let line = format!("keys {on}");
+        if log.iter().rev().find(|l| l.starts_with("keys")) != Some(&line) {
+            log.push(line);
+        }
+    }
+    fn press_over(&self, press: Option<Instant>, within: Duration) {
+        let from = self.expect_at.lock().unwrap().unwrap();
+        let at = press.map(|p| p.duration_since(from).as_millis());
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("over {at:?} within {}", within.as_millis()));
+    }
+    async fn your_turn(&self, name: Option<&str>) {
+        self.log.lock().unwrap().push(format!("turn {name:?}"));
     }
 }
 
@@ -952,4 +984,105 @@ async fn a_slow_bridge_look_doesnt_hold_off_a_stop() {
     );
     assert_eq!(out, Ok(WaitOutcome::Stopped));
     assert!(start.elapsed() <= ms(40), "{:?}", start.elapsed());
+}
+
+// ---- Task 29 fix round 1 ------------------------------------------------------
+
+/// A `pressed` ref must name one node of an app's own tree when the wait
+/// begins: else nothing could be pressed, and the student's input would be
+/// expected for nothing.
+#[tokio::test(start_paused = true)]
+async fn a_pressed_ref_that_names_no_one_node_is_refused() {
+    let w = world();
+    let cant = || Err(HelperError::Failed(CANT_WAIT.into()));
+    let start = tokio::time::Instant::now();
+    for cond in [
+        "pressed nosuch",
+        "any(pressed nosuch, settled 100)",
+        "pressed #999999999",
+    ] {
+        assert_eq!(wait_for(&w, cond, ms(1000)).await, cant(), "{cond}");
+    }
+    assert_eq!(start.elapsed(), ms(0), "refused at once");
+    // Two apps' nodes share the key: which one is meant can't be told.
+    let _other = add_other_app(&w);
+    assert_eq!(wait_for(&w, "pressed save", ms(1000)).await, cant());
+}
+
+/// The wait begins before the bar says it is the student's turn, keys are
+/// expected only while the node's window has the focus, and the wait ends
+/// with the press it believed. A press 5 s in counts: it waits for a person.
+#[tokio::test(start_paused = true)]
+async fn a_press_wait_expects_keys_into_its_window_and_ends_with_its_press() {
+    let w = world();
+    let watch = FakeWatch::default();
+    *watch.focused.lock().unwrap() = Some(true);
+    let (out, ()) = tokio::join!(
+        wait_watched(&w, "pressed save", ms(60_000), &watch, ms(50)),
+        async {
+            tokio::time::sleep(ms(5000)).await;
+            press(&w);
+        }
+    );
+    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 5000 }));
+    let log = watch.log.lock().unwrap().clone();
+    assert_eq!(log[0], "expect", "{log:?}");
+    assert_eq!(log[1], r#"turn Some("Save")"#, "{log:?}");
+    assert!(log.contains(&"focus of 1?".to_string()), "{log:?}");
+    assert!(log.contains(&"keys true".to_string()), "{log:?}");
+    let within = WaitLimits::default().press_input_within.as_millis();
+    assert_eq!(
+        log.last().unwrap(),
+        &format!("over Some(5000) within {within}")
+    );
+    assert_eq!(log.iter().filter(|l| l.starts_with("over")).count(), 1);
+
+    // Another window has the focus, or it can't be told: no keys expected;
+    // with no press the wait ends with none.
+    for focus in [Some(false), None] {
+        let watch = FakeWatch::default();
+        *watch.focused.lock().unwrap() = focus;
+        let out = wait_watched(&w, "pressed save", ms(300), &watch, ms(50)).await;
+        assert_eq!(out, Ok(WaitOutcome::TimedOut));
+        let log = watch.log.lock().unwrap().clone();
+        assert!(
+            !log.contains(&"keys true".to_string()),
+            "{focus:?}: {log:?}"
+        );
+        assert!(
+            log.contains(&"keys false".to_string()),
+            "{focus:?}: {log:?}"
+        );
+        assert_eq!(log.last().unwrap(), &format!("over None within {within}"));
+    }
+    // A Stop ends it the same way.
+    let watch = FakeWatch::default();
+    let (out, ()) = tokio::join!(
+        wait_watched(&w, "pressed save", ms(60_000), &watch, ms(10)),
+        async {
+            tokio::time::sleep(ms(30)).await;
+            watch.end(Ok(WaitOutcome::Stopped));
+        }
+    );
+    assert_eq!(out, Ok(WaitOutcome::Stopped));
+    assert!(
+        watch
+            .log
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .starts_with("over None")
+    );
+}
+
+/// A press wait has its own cap (it waits for a person), and a plain wait
+/// keeps the screen's.
+#[tokio::test(start_paused = true)]
+async fn a_press_wait_is_capped_at_five_minutes() {
+    let w = world();
+    let start = tokio::time::Instant::now();
+    let out = wait_for(&w, "pressed save", Duration::from_secs(3600)).await;
+    assert_eq!(out, Ok(WaitOutcome::TimedOut));
+    assert_eq!(start.elapsed(), ms(300_000));
 }

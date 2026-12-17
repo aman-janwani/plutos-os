@@ -8,7 +8,7 @@
 #   hardware_event_during_look_does_nothing
 #   virtual_input_does_not_pause
 #   a_wait_ends_at_once_on_input_stop_or_lock (Task 28's live watch)
-#   a_wait_for_the_students_press_doesnt_pause (Task 29)
+#   a_press_wait_on_nothing_is_refused_and_input_still_pauses (Task 29)
 #
 # The shell's ComputerControl1 service is Task 20, not built yet, so the helper
 # runs with `--fake-guard FILE` in the shell's place; every `Bar` it sends is
@@ -156,14 +156,10 @@ wait_send() { printf '{"op":"pap_wait","cond":"%s","timeout_ms":%s}\n' "$1" "$2"
 wait_answer() { IFS= read -r -t 30 ANSWER <&8; printf '%s' "$ANSWER"; }
 now_ms() { date +%s%3N; }
 
-# The first wait that needs the screen settled starts the accessibility bus
-# (the bridge's first look): timed here, then waits are measured warm.
+# The session's first wait, cold: input must end it at once too. The
+# helper's wait-trace lines (test-hooks builds) say where its time went.
 bar working
 sleep 0.2
-t0="$(now_ms)"
-wait_send "settled 100" 3000
-got="$(wait_answer)"
-echo "first settle wait (cold): $(( $(now_ms) - t0 )) ms: $got"
 events >/dev/null
 t0="$(now_ms)"
 wait_send "settled 1000" 3000
@@ -172,6 +168,7 @@ hw motion
 got="$(wait_answer)"
 took=$(( $(now_ms) - t0 ))
 rig_assert_eq "$(printf '%s' "$got" | jq -c .value.outcome)" '"interrupted"' "input ends a settle wait (helper said: $got)"
+grep '^wait-trace' "$TMP/sess.err" | sed 's/^/  /' || true
 [ "$took" -le 700 ] || { echo "the wait took ${took} ms after input at 200 ms, want it at once" >&2; exit 1; }
 rig_assert_eq "$(events)" '["pause"]' "the latch's Pause still reaches the daemon, once"
 rig_assert_eq "$(events)" '[]' "and only once"
@@ -198,23 +195,21 @@ case "$got" in *locked*) ;; *) echo "the refusal doesn't say locked: $got" >&2; 
 echo '{}' >"$TMP/guard.json"
 echo "a_wait_ends_at_once_on_input_stop_or_lock OK"
 
-# ---- a_wait_for_the_students_press_doesnt_pause
-# A wait for the student's own press: their key is what it waits for, so it
-# neither pauses the session nor ends the wait. Nothing here sends trees, so
-# the press is never counted and the wait times out.
+# ---- a_press_wait_on_nothing_is_refused_and_input_still_pauses
+# A wait for the student's press on a node that isn't there is refused: no
+# input is ever expected for it. (Nothing here sends trees, so a press wait
+# that is taken can't be made in this rig; the unit tests cover it.)
 bar working
 sleep 0.2
 events >/dev/null
-before="$(paused_bars)"
 wait_send "pressed save" 800
-sleep 0.2
-hw key
 got="$(wait_answer)"
-rig_assert_eq "$(printf '%s' "$got" | jq -c .value.outcome)" '"timed_out"' "the student's key doesn't end a pressed wait (helper said: $got)"
-rig_assert_eq "$(paused_bars)" "$before" "nor pause the session"
-rig_assert_eq "$(events)" '[]' "nor queue a Pause"
+rig_assert_eq "$(printf '%s' "$got" | jq -r .kind)" "error" "a press wait on nothing is refused (helper said: $got)"
+case "$got" in *"can't wait for that"*) ;; *) echo "the refusal isn't in words: $got" >&2; exit 1 ;; esac
+before="$(paused_bars)"
 hw key; sleep 0.3
-rig_assert_eq "$(events)" '["pause"]' "after the wait, a key pauses again"
-echo "a_wait_for_the_students_press_doesnt_pause OK"
+rig_assert_eq "$(events)" '["pause"]' "and a key pauses as ever"
+[ "$(paused_bars)" -gt "$before" ] || { echo "the bar didn't say paused" >&2; exit 1; }
+echo "a_press_wait_on_nothing_is_refused_and_input_still_pauses OK"
 
 echo "pause_latch OK"

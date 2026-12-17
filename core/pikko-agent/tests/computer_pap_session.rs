@@ -1054,20 +1054,23 @@ async fn a_pause_from_a_wait_is_acted_on_once() {
     assert!(matches!(st, SessionState::Paused { .. }), "{st:?}");
 }
 
-/// A wait for the student's own press shows NeedsYou while it waits, so
-/// their click is expected: it doesn't pause the session after.
+/// A wait for the student's own press waits for a person (`press_wait_ms`,
+/// 60 s by default, not `settle_max_ms`). The helper shows NeedsYou and
+/// excuses only the press's own keys; agentd doesn't start `since` again,
+/// so any other input during the wait still pauses the session, and its
+/// own bar comes back after.
 #[tokio::test(start_paused = true)]
-async fn a_pressed_wait_shows_needs_you_and_the_press_doesnt_pause() {
+async fn a_pressed_wait_waits_for_a_person_and_other_input_still_pauses() {
     let clock = Arc::new(FakeClock::new());
     let mut r = rig(text_on());
     r.deps.clock = clock.clone();
     r.helper.push_pap(snap(&desk(), 10));
     let (helper, at) = (r.helper.clone(), clock.clone());
     r.helper.push_wait_doing(
-        Ok(pap_tree::WaitOutcome::True { after_ms: 800 }),
+        Ok(pap_tree::WaitOutcome::True { after_ms: 5000 }),
         move || {
-            // The student clicks Apply during the wait.
-            at.advance(Duration::from_millis(800));
+            // Input the helper didn't excuse, during the wait.
+            at.advance(Duration::from_millis(5000));
             helper.set_user_active_from(at.now());
         },
     );
@@ -1080,20 +1083,12 @@ async fn a_pressed_wait_shows_needs_you_and_the_press_doesnt_pause() {
     )
     .await;
     assert_eq!(st, SessionState::Running);
-    let during = r.helper.bar_during_waits();
-    assert!(
-        matches!(&during[..], [Some(BarState::NeedsYou(text))] if text.contains("Apply")),
-        "{during:?}"
+    assert_eq!(
+        r.helper.pap_waits(),
+        vec![("pressed apply".to_string(), Duration::from_secs(60))]
     );
-    assert_eq!(r.helper.bar_states().last(), Some(&BarState::Working));
-    // The next step goes on: the click was the one asked for.
-    let st = step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
-    assert!(matches!(st, SessionState::Done { .. }), "{st:?}");
-    // A wait that isn't for the student keeps the bar as it is.
-    let r = rig(text_on());
-    r.helper.push_pap(snap(&desk(), 10));
-    let mut s = session();
-    step(&r, &mut s, SCROLL, scroll()).await;
+    // agentd shows no NeedsYou of its own (the helper does, once its wait
+    // has begun), and its bar goes up again after.
     let during = r.helper.bar_during_waits();
     assert!(
         !during
@@ -1101,6 +1096,35 @@ async fn a_pressed_wait_shows_needs_you_and_the_press_doesnt_pause() {
             .any(|b| matches!(b, Some(BarState::NeedsYou(_)))),
         "{during:?}"
     );
+    let bars = r.helper.bar_states();
+    assert_eq!(
+        bars.iter().filter(|b| **b == BarState::Working).count(),
+        2,
+        "{bars:?}"
+    );
+    // The input during the wait pauses the next step.
+    r.model.push(DONE, json!({ "summary": "ok" }));
+    let st = s.step(&r.deps).await;
+    assert!(matches!(st, SessionState::Paused { .. }), "{st:?}");
+    // A plain wait keeps the screen's cap.
+    let r = rig(PapSettings {
+        settle_max_ms: 900,
+        ..text_on()
+    });
+    r.helper.push_pap(snap(&desk(), 10));
+    let mut s = session();
+    step(&r, &mut s, SCROLL, scroll()).await;
+    assert_eq!(r.helper.pap_waits()[0].1, Duration::from_millis(900));
+}
+
+#[test]
+fn press_wait_ms_has_its_own_range() {
+    assert_eq!(PapSettings::default().press_wait_ms, 60_000);
+    let at = |v: i64| load_pap_settings(&format!("[pap]\npress_wait_ms = {v}\n")).press_wait_ms;
+    assert_eq!(at(300_000), 300_000);
+    assert_eq!(at(1000), 1000);
+    assert_eq!(at(300_001), 60_000);
+    assert_eq!(at(999), 60_000);
 }
 
 #[tokio::test(start_paused = true)]
