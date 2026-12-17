@@ -855,7 +855,8 @@ mod linux {
         use super::{emit, esc};
         use pap_schema::ring::{RingConsumer, RingProducer, WriteOutcome};
         use pap_schema::{
-            Body, DEFAULT_RING_BYTES, HEADER_LEN, StringTable, encode_frame, encode_parts, pb,
+            Body, DEFAULT_RING_BYTES, HEADER_LEN, MAX_PART_BYTES, StringTable, decode_frame,
+            encode_frame, encode_parts, pb,
         };
         use pap_tree::{Mirror, Node, NodeValue, RectI, Role, States, diff};
         use pikko_wl_protocols::plutos_agent::client::plutos_agent_admin_v1::PlutosAgentAdminV1;
@@ -919,11 +920,65 @@ mod linux {
             lock_finished: bool,
             /// The consumer's scene handles.
             handles: Vec<PlutosAgentSceneHandleV1>,
+            /// The consumer's `follow KEY`: the key, and each scene's ring as
+            /// read since.
+            follow: Option<String>,
+            followed: Vec<Followed>,
             /// `pap-tree-provider`: the newest `observed` not yet acted on,
             /// and the invokes that came.
             observed: Option<bool>,
             keep_invokes: bool,
             invokes: Vec<Vec<u8>>,
+        }
+
+        /// One scene's ring, and the tree its frames make.
+        struct Followed {
+            handle: u32,
+            ring: RingConsumer,
+            tree: Mirror,
+            /// What its node with the followed key was last called.
+            said: String,
+        }
+
+        impl Followed {
+            fn new(handle: u32, ring: RingConsumer) -> Followed {
+                Followed {
+                    handle,
+                    ring,
+                    tree: Mirror::new(),
+                    said: String::new(),
+                }
+            }
+
+            /// Reads what has come and prints `{"said":…}` for every frame
+            /// that names the node with `key` anew: from that seq on, it is
+            /// called so. Frames from before a snapshot are passed over.
+            fn read(&mut self, key: &str) {
+                for bytes in self.ring.read() {
+                    let Ok(f) = decode_frame(&bytes, MAX_PART_BYTES) else {
+                        emit("{\"unreadable\":true}");
+                        continue;
+                    };
+                    let seq = f.header.seq;
+                    if self.tree.apply(&f).is_err() {
+                        continue;
+                    }
+                    let name = self
+                        .tree
+                        .iter()
+                        .find(|n| n.key.as_deref() == Some(key))
+                        .map(|n| n.name.clone())
+                        .unwrap_or_default();
+                    if name != self.said {
+                        emit(&format!(
+                            "{{\"said\":{{\"handle\":{},\"seq\":{seq},\"name\":{}}}}}",
+                            self.handle,
+                            esc(&name)
+                        ));
+                        self.said = name;
+                    }
+                }
+            }
         }
 
         /// The answer to the sync sent right after invoke number `i`.
@@ -1124,6 +1179,8 @@ mod linux {
                                                 .into_owned()
                                         })
                                         .unwrap_or_default();
+                                    let handle = scene_handle.id().protocol_id();
+                                    state.followed.push(Followed::new(handle, c));
                                     ("ok".to_string(), first)
                                 }
                                 Err(e) => (e.to_string(), String::new()),
@@ -1150,7 +1207,11 @@ mod linux {
                         size,
                     } => {
                         let opened = match RingConsumer::open_sized(ring, wake, size as usize) {
-                            Ok(_) => "ok".to_string(),
+                            Ok(c) => {
+                                let handle = scene_handle.id().protocol_id();
+                                state.followed.push(Followed::new(handle, c));
+                                "ok".to_string()
+                            }
                             Err(e) => e.to_string(),
                         };
                         emit(&format!(
@@ -1186,6 +1247,8 @@ mod linux {
                             scene_handle.id().protocol_id()
                         ));
                         state.handles.retain(|h| h != &scene_handle);
+                        let gone = scene_handle.id().protocol_id();
+                        state.followed.retain(|f| f.handle != gone);
                         scene_handle.destroy();
                     }
                     E::SceneRights {
@@ -2314,6 +2377,7 @@ mod linux {
                     let (verb, rest) = cmd.split_once(' ').unwrap_or((cmd.as_str(), ""));
                     match verb {
                         "features" => consumer.set_features(rest.to_string()),
+                        "follow" => state.follow = Some(rest.to_string()),
                         "subscribe" => state.handles.iter().for_each(|h| consumer.subscribe(h)),
                         "unsubscribe" => state.handles.iter().for_each(|h| consumer.unsubscribe(h)),
                         "invoke" => {
@@ -2361,6 +2425,9 @@ mod linux {
                 }
                 if !roundtrip(&mut queue, &mut state)? {
                     return Ok(());
+                }
+                if let Some(key) = &state.follow {
+                    state.followed.iter_mut().for_each(|f| f.read(key));
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }

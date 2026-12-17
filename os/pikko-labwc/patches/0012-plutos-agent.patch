@@ -77,7 +77,8 @@ surface's view maps with a ring and its app has see, and leaves them
 Test-hook builds read a process's cgroup text from
 $PIKKO_LABWC_TEST_CGROUP_DIR/<pid> when that file exists (the rig has no
 systemd), and answer `pap scope PATH` and `pap bind WHICH EXE COMM` on the
-test socket (and `pap count`, for the leak test), so the rig checks the C identity rule against the shared vectors
+test socket (and `pap count`, for the leak test;
+PIKKO_LABWC_TEST_PAP_PIXELS notes which picture each seq went with), so the rig checks the C identity rule against the shared vectors
 and the bind rule with the test-hooks flag on and off.
 
 The protocol XML has one source, os/pikko-labwc/protocols/ in the Plutos
@@ -206,7 +207,7 @@ tree; build.sh copies it to protocols/.
  
 --- a/src/protocols/plutos-agent.c
 +++ b/src/protocols/plutos-agent.c
-@@ -0,0 +1,2335 @@
+@@ -0,0 +1,2392 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * plutos_agent_v1: scenes, ring hand-over, latched commits, `observed`, app
@@ -247,6 +248,7 @@ tree; build.sh copies it to protocols/.
 +#define _GNU_SOURCE
 +#include "protocols/plutos-agent.h"
 +#include <assert.h>
++#include <drm_fourcc.h>
 +#include <errno.h>
 +#include <fcntl.h>
 +#include <limits.h>
@@ -265,6 +267,7 @@ tree; build.sh copies it to protocols/.
 +#include <time.h>
 +#include <unistd.h>
 +#include <wayland-server-core.h>
++#include <wlr/render/wlr_texture.h>
 +#include <wlr/types/wlr_compositor.h>
 +#include <wlr/types/wlr_layer_shell_v1.h>
 +#include <wlr/types/wlr_scene.h>
@@ -1633,11 +1636,6 @@ tree; build.sh copies it to protocols/.
 +	s->set = false;
 +}
 +
-+/*
-+ * Runs when a surface state becomes current, so a seq goes out with exactly
-+ * the frame its commit request was double-buffered with, also when wlroots
-+ * holds that state back (cached states).
-+ */
 +/* The latched seq to every subscriber. */
 +static void
 +scene_send_committed(struct plutos_scene *scene)
@@ -1653,6 +1651,63 @@ tree; build.sh copies it to protocols/.
 +	}
 +}
 +
++#ifdef PIKKO_TEST_HOOKS
++/*
++ * PIKKO_LABWC_TEST_PAP_PIXELS=FILE: for every seq that takes effect, a line
++ * "SEQ RRGGBB" with the colour in the middle of the picture the surface has
++ * from that very commit, so the rig can tell which picture a tree went with.
++ */
++static void
++test_note_pixel(struct plutos_scene *scene)
++{
++	const char *path = getenv("PIKKO_LABWC_TEST_PAP_PIXELS");
++	struct wlr_texture *texture = scene->surface
++		? wlr_surface_get_texture(scene->surface) : NULL;
++	if (!path || !*path || !texture) {
++		return;
++	}
++	uint32_t pixel = 0;
++	uint32_t format = wlr_texture_preferred_read_format(texture);
++	bool ok = wlr_texture_read_pixels(texture,
++		&(struct wlr_texture_read_pixels_options) {
++			.data = &pixel,
++			.format = format,
++			.stride = sizeof(pixel),
++			.src_box = {
++				.x = (int)texture->width / 2,
++				.y = (int)texture->height / 2,
++				.width = 1,
++				.height = 1,
++			},
++		});
++	if (format == DRM_FORMAT_ABGR8888 || format == DRM_FORMAT_XBGR8888) {
++		pixel = (pixel & 0xff) << 16 | (pixel & 0xff00)
++			| (pixel >> 16 & 0xff);
++	} else if (format != DRM_FORMAT_ARGB8888
++			&& format != DRM_FORMAT_XRGB8888) {
++		ok = false;
++	}
++	FILE *f = fopen(path, "ae");
++	if (!f) {
++		return;
++	}
++	if (ok) {
++		fprintf(f, "%llu %06x\n",
++			(unsigned long long)scene->committed_seq,
++			pixel & 0xffffff);
++	} else {
++		fprintf(f, "%llu unread %08x\n",
++			(unsigned long long)scene->committed_seq, format);
++	}
++	fclose(f);
++}
++#endif
++
++/*
++ * Runs when a surface state becomes current, so a seq goes out with exactly
++ * the frame its commit request was double-buffered with, also when wlroots
++ * holds that state back (cached states).
++ */
 +static void
 +seq_commit(struct wlr_surface_synced *synced)
 +{
@@ -1662,6 +1717,9 @@ tree; build.sh copies it to protocols/.
 +	}
 +	scene->committed_set = true;
 +	scene->committed_seq = scene->current.seq;
++#ifdef PIKKO_TEST_HOOKS
++	test_note_pixel(scene);
++#endif
 +	if (session_locked(scene->agent)) {
 +		/* Sent on unlock: plutos_agent_session_unlocked. */
 +		scene->held = true;
