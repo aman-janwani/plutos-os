@@ -523,6 +523,9 @@ pub struct NativeSource {
     pub invoke: mpsc::Sender<pb::Invoke>,
     /// Invokes sent and not yet answered, by request id.
     pub pending: HashMap<u64, oneshot::Sender<pb::InvokeResult>>,
+    /// A scene whose ring isn't read (too many, or it can't be opened). It
+    /// never has a tree, but its window's identity and rights still count.
+    pub unread: bool,
     /// Invokes the compositor refused, until the asker takes the reason.
     refusals: HashMap<u64, Refusal>,
 }
@@ -590,6 +593,7 @@ impl NativeSource {
             mirror: Mirror::new(),
             invoke,
             pending: HashMap::new(),
+            unread: false,
             refusals: HashMap::new(),
         }
     }
@@ -726,26 +730,37 @@ impl Sources {
         true
     }
 
-    /// Adds a ring's source as (`RING_PID`, `tag`), unless there are too
-    /// many of them, or of this app's.
+    /// Adds a ring's source as (`RING_PID`, `tag`), to be read. When too
+    /// many are read already, or too many of this app's, it is added unread
+    /// (see [`Self::add_unread`]).
     pub fn add_ring(
         &mut self,
         tag: u32,
         s: NativeSource,
         limits: &RingLimits,
     ) -> Result<(), TooMany> {
-        let same_app = self.rings().filter(|r| r.app_id == s.app_id).count();
-        if self.rings().count() >= limits.max_scenes
-            || same_app >= limits.max_scenes_per_app
-            || self.map.contains_key(&(RING_PID, tag))
-        {
+        let read = || self.rings().filter(|r| !r.unread);
+        let same_app = read().filter(|r| r.app_id == s.app_id).count();
+        if read().count() >= limits.max_scenes || same_app >= limits.max_scenes_per_app {
+            self.add_unread(tag, s);
             return Err(TooMany);
         }
         self.map.insert((RING_PID, tag), s);
         Ok(())
     }
 
-    /// The sources that come from rings.
+    /// Adds the source of a scene whose ring isn't read. The compositor
+    /// limits how many scenes there are.
+    pub fn add_unread(&mut self, tag: u32, s: NativeSource) {
+        let s = NativeSource {
+            unread: true,
+            mirror: Mirror::new(),
+            ..s
+        };
+        self.map.insert((RING_PID, tag), s);
+    }
+
+    /// The sources that come from rings, read or not.
     pub fn rings(&self) -> impl Iterator<Item = &NativeSource> {
         self.map.values().filter(|s| s.window_id.is_some())
     }

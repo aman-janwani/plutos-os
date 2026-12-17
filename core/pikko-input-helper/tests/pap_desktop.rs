@@ -2212,6 +2212,29 @@ fn a_scene_without_see_text_sends_no_value_from_either_source() {
     assert!(m.iter().all(|n| n.value.is_none()));
 }
 
+/// A ring the helper has no place for isn't read, but what the compositor
+/// said about its window still holds for the bridge.
+#[test]
+fn a_scene_whose_ring_isnt_read_keeps_its_rights_and_identity() {
+    let limits = pikko::config::RingLimits {
+        max_scenes: 0,
+        ..Default::default()
+    };
+    let read_as = |app: &str| {
+        let native = SharedSources::default();
+        let s = ring_source(app, SEE);
+        assert!(native.lock().unwrap().add_ring(1, s, &limits).is_err());
+        let r = req(None, PapScope::All);
+        let (u, _) = read_native(&mut Desktop::new(), &[mail_window()], &native, &r);
+        mirror_of(&u)
+    };
+    let m = read_as(APP);
+    assert!(named(&m, Role::Button, "Send").id > 0, "the bridge's tree");
+    assert!(m.iter().all(|n| n.value.is_none()), "without see_text");
+    let m = read_as(KEEPASS);
+    assert!(root_children(&m)[0].states.contains(States::HIDDEN));
+}
+
 #[test]
 fn a_never_show_app_is_hidden_by_its_real_identity() {
     // The window calls itself the practice app; the compositor knows it is

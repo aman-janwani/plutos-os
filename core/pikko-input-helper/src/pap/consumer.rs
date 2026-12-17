@@ -298,7 +298,9 @@ impl Consumer {
     /// tree for now.
     pub async fn ready(&self) {
         let until = tokio::time::Instant::now() + self.limits.first_trees_within;
-        while lock(&self.sources).rings().any(|s| s.mirror.is_empty())
+        while lock(&self.sources)
+            .rings()
+            .any(|s| !s.unread && s.mirror.is_empty())
             && tokio::time::Instant::now() < until
         {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -409,13 +411,17 @@ impl Link {
                 ring,
                 wake,
                 size,
-            } => match RingConsumer::open_sized(ring, wake, size as usize) {
-                Ok(ring) => self.added(handle, window_id, app_id, rights, ring),
-                Err(e) => {
-                    eprintln!("pap rings: {app_id}'s ring isn't used: {e}");
-                    handle.destroy();
-                }
-            },
+            } => {
+                let opened = RingConsumer::open_sized(ring, wake, size as usize)
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| {
+                        let wake = r.wake_fd().try_clone_to_owned();
+                        wake.and_then(|fd| watched(fd, Interest::READABLE))
+                            .map(|w| (r, w))
+                            .map_err(|e| e.to_string())
+                    });
+                self.added(handle, window_id, app_id, rights, opened);
+            }
             Event::Committed(id, seq) => {
                 if let Some(s) = self.scene(&id) {
                     s.committed.send_replace(seq);
@@ -475,33 +481,12 @@ impl Link {
         window_id: u64,
         app_id: String,
         rights: u32,
-        ring: RingConsumer,
+        opened: Result<(RingConsumer, AsyncFd<OwnedFd>), String>,
     ) {
-        let wake = match ring
-            .wake_fd()
-            .try_clone_to_owned()
-            .and_then(|fd| watched(fd, Interest::READABLE))
-        {
-            Ok(w) => w,
-            Err(e) => {
-                eprintln!("pap rings: can't wait for {app_id}'s ring: {e}");
-                handle.destroy();
-                return;
-            }
-        };
         let tag = next_tag();
         let (tx, invokes) = mpsc::channel(INVOKE_QUEUE);
         let source = NativeSource::from_ring(window_id, app_id.clone(), rights, tx);
-        if lock(&self.sources)
-            .add_ring(tag, source, &self.limits)
-            .is_err()
-        {
-            eprintln!("pap rings: too many windows; one of {app_id}'s isn't used");
-            handle.destroy();
-            return;
-        }
         let (committed, commits) = watch::channel(0);
-        self.consumer.subscribe(&handle);
         self.tags.insert(handle.id(), tag);
         self.scenes.insert(
             tag,
@@ -511,6 +496,25 @@ impl Link {
                 unanswered: Unanswered::default(),
             },
         );
+        // Not read, it isn't subscribed to; its window's identity and
+        // rights are kept all the same.
+        let mut sources = lock(&self.sources);
+        let (ring, wake) = match opened {
+            Ok(r) => {
+                if sources.add_ring(tag, source, &self.limits).is_err() {
+                    eprintln!("pap rings: too many windows; one of {app_id}'s isn't read");
+                    return;
+                }
+                r
+            }
+            Err(e) => {
+                sources.add_unread(tag, source);
+                eprintln!("pap rings: {app_id}'s ring isn't read: {e}");
+                return;
+            }
+        };
+        drop(sources);
+        self.consumer.subscribe(&self.scenes[&tag].handle);
         self.rings.spawn(
             Ring {
                 tag,
