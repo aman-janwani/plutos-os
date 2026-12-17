@@ -105,13 +105,13 @@ echo "ok: no_tree_work_while_unobserved"
 dump notes
 grep -Eq "pap read: 1 window\(s\)" "$TMP/notes.err" || fail "Notes's own tree was not read: $(grep 'pap read' "$TMP/notes.err")"
 rig_assert_eq "$(by_key notes notes.new | jq -r .role)" Button "its New button is there"
-rig_assert_eq "$(by_key notes notes.body | jq -r '.value.text' | grep -c "nobody reads this")" 1 "and what was typed before anybody read"
+rig_assert_eq "$(by_key notes notes.body | jq -r '.value' | grep -c "nobody reads this")" 1 "and what was typed before anybody read"
 rig_assert_eq "$(by_key notes notes.new | jq '(.actions // []) | index(1) != null')" true "a press may be asked of it"
 [ "$(pap_rings | sort -n | tail -n 1 | cut -d' ' -f1)" -gt 1000 ] || fail "nothing went through a ring"
 rig_type " and more"
 sleep 1
 dump notes2
-rig_assert_eq "$(by_key notes2 notes.body | jq -r '.value.text' | grep -c "nobody reads this and more")" 1 "the tree follows the typing"
+rig_assert_eq "$(by_key notes2 notes.body | jq -r '.value' | grep -c "nobody reads this and more")" 1 "the tree follows the typing"
 AFTER="$(idle_cpu 10)"
 echo "after the reader left: $AFTER ms of processor time in 10 s"
 [ "$AFTER" -le 200 ] || fail "Notes goes on working after its reader left: $AFTER ms in 10 s"
@@ -167,7 +167,7 @@ echo "ok: ring_size_env_override_applies"
 # ---- sheets_tree_arrives_over_ring
 sheets_read() {
   dump sheets
-  [ -n "$(by_key sheets tab.0)" ] && nodes sheets | jq -r '.name // empty, .value.text // empty' | grep -q "R3C2 x"
+  [ -n "$(by_key sheets tab.0)" ] && nodes sheets | jq -r '.name // empty, (.value | strings)' | grep -q "R3C2 x"
 }
 rig_wait sheets_read 40 || fail "the workbook's cells were not read"
 grep -Eq "pap read: [12] window\(s\)" "$TMP/sheets.err" || fail "Office's own tree was not read"

@@ -144,7 +144,7 @@ rig_assert_eq "$(printf '%s\n' "$UNDER" | jq -c 'select((.actions // []) | lengt
 rig_assert_eq "$(subtree dump1 shell.menubar | jq -c 'select((.actions // []) | length > 0)' | grep -c . || true)" 0 \
   "nothing in the menu bar offers an action"
 # An ordinary app is named, its window title (hover text) is not.
-SHELL_TEXT1="$( (subtree dump1 shell.dock; subtree dump1 shell.menubar) | jq -r '[.name, .description, .value.text] | map(select(. != null)) | .[]')"
+SHELL_TEXT1="$( (subtree dump1 shell.dock; subtree dump1 shell.menubar) | jq -r '[.name, .description, (.value | strings)] | map(select(. != null)) | .[]')"
 rig_assert_eq "$([ "$(printf '%s\n' "$SHELL_TEXT1" | grep -c "^$PRACTICE_NAME" || true)" -ge 1 ] && echo yes || echo no)" yes \
   "the practice app is in the shell's trees, by name"
 for t in "$PRACTICE_TITLE" "$PRACTICE"; do
@@ -167,7 +167,7 @@ rig_assert_eq "$(grep -c "pap read: [0-9]* window(s) and 2 shell surface(s)" "$T
   "the helper has the dock's and the menu bar's trees, nothing else"
 # No text of the card, the bar or the banner anywhere in the read of the
 # shell trees (the bar and the banner are not even shell trees).
-SHELL_TEXT="$( (subtree dump1 shell.dock; subtree dump1 shell.menubar) | jq -r '[.name, .description, .value.text] | map(select(. != null)) | .[]')"
+SHELL_TEXT="$( (subtree dump1 shell.dock; subtree dump1 shell.menubar) | jq -r '[.name, .description, (.value | strings)] | map(select(. != null)) | .[]')"
 for t in "Free up 22 GB" "Browser cache" "Opening Files" "Lunch at 1?" "New mail"; do
   rig_assert_eq "$(printf '%s\n' "$SHELL_TEXT" | grep -cF "$t" || true)" 0 "no \"$t\" in the shell's trees"
 done
@@ -202,7 +202,7 @@ sleep 1
 dump_bg dump3 7000
 dump_done
 SHELL_TEXT3="$(nodes dump3 | jq -r 'select(.key // "" | startswith("shell.")) | .key' | while read -r k; do subtree dump3 "$k"; done |
-  jq -r '[.name, .description, .key, .value.text] | map(select(. != null)) | .[]')"
+  jq -r '[.name, .description, .key, (.value | strings)] | map(select(. != null)) | .[]')"
 printf '%s\n' "$SHELL_TEXT3" | grep -qF "All apps" || { echo "no dock tree in the read" >&2; exit 1; }
 for t in "$PRACTICE_NAME" "$PRACTICE_TITLE" "$PRACTICE"; do
   rig_assert_eq "$(printf '%s\n' "$SHELL_TEXT3" | grep -cF "$t" || true)" 0 "no \"$t\" (a never-show app) in the shell's trees"

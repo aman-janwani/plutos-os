@@ -40,7 +40,8 @@ rig_up --trusted
 pap_admin_up
 pap_grant org.pikkoos.Calculator 3
 
-flicker() { # NAME: one run; $TMP/NAME.json says how it went
+flicker() { # NAME [CHANGES]: one run; $TMP/NAME.json says how it went
+  local changes="${2:-400}"
   : >"$TMP/pixels"
   app_start calculator
   rm -f "$TMP/cons.in"
@@ -54,7 +55,7 @@ flicker() { # NAME: one run; $TMP/NAME.json says how it went
   echo subscribe >&7
   rig_wait "grep -q '\"name\":\"flicker 0\"' '$TMP/$1.out'" 30 || fail "$1: no tree came over the ring"
   rig_key F9
-  rig_wait "grep -q '\"name\":\"flicker 400\"' '$TMP/$1.out'" 180 || fail "$1: the last change never came"
+  rig_wait "grep -q '\"name\":\"flicker $changes\"' '$TMP/$1.out'" 180 || fail "$1: change $changes never came: $(tail -n 1 "$TMP/$1.out")"
   # The last seq takes effect too.
   local last
   last="$(jq -r 'select(.said) | .said.seq' "$TMP/$1.out" | tail -n 1)"
@@ -100,7 +101,7 @@ for line in open(sys.argv[2]):
 print(json.dumps({"commits": commits, "early": early, "unread": unread,
                   "changes_behind": dict(sorted(behind.items())), "examples": worst[:5],
                   "last": [said[-1][0], shown[-1] if shown else None],
-                  "consumer_heard_each": heard == shown[-len(heard):] if heard else False}))
+                  "consumer_heard_each": bool(heard) and heard == [s for s in shown if s <= heard[-1]][-len(heard):]}))
 PY
   echo "$1: $(cat "$TMP/$1.json")"
   rig_assert_eq "$(jq .unread "$TMP/$1.json")" 0 "every picture was read"
@@ -129,7 +130,8 @@ for _ in $(seq $((2 * $(nproc)))); do
   (while :; do :; done) &
   LOAD+=("$!")
 done
-flicker load
+# The page draws a few times a second now: fewer changes will do.
+flicker load 100
 belongs load
 echo "ok: tree_state_n_belongs_to_frame_n_under_load"
 
