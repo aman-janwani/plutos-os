@@ -40,6 +40,14 @@
 #   long_xdg_app_id_is_not_sent
 #   lock_surface_has_no_scene (session lock, and the prompt namespace)
 #   never_readable_scene_cannot_be_asked_for_twice
+#   shell_surfaces_reach_the_consumer_by_name
+#   only_pikko_shell_publishes_shell_surfaces
+#   shell_geometry_comes_before_its_commit
+#   shell_rights_are_fixed
+#   shell_scene_goes_when_it_is_not_shown
+#   the_lock_holds_a_shell_scenes_place
+#   the_shells_mistakes_are_inert_scenes
+#   shell_scenes_leak_nothing
 # Session 2, the shipped build (the .deb's labwc):
 #   pap_conformance_binds_consumer_only_with_test_hooks (release half)
 #   release_build_passes_no_ring_without_identity
@@ -602,7 +610,7 @@ wait_n "$TMP/prompt.out" 'select(.mapped)' 1 "the pikko-prompt layer surface did
 out="$TMP/dock.out"
 (as_app app-org.pikkoos.PapDock-6.scope timeout 20 "$PROBE" pap-layer pikko-dock) </dev/null >"$out" 2>"$TMP/dock.err" \
   || fail "the dock layer probe failed: $(cat "$TMP/dock.err")"
-rig_assert_eq "$(head -n 1 "$out")" "protocol_error code=2 interface=plutos_agent_scene_v1" "a ring on an ordinary layer surface is not_a_toplevel"
+rig_assert_eq "$(head -n 1 "$out")" "protocol_error code=2 interface=plutos_agent_scene_v1" "a ring on a layer surface that is not the shell's is not_a_toplevel"
 mkfifo "$TMP/lock.in"
 exec 4<>"$TMP/lock.in"
 (as_app app-org.pikkoos.PapLock-7.scope "$PROBE" pap-lock) <"$TMP/lock.in" >"$TMP/lock.out" 2>"$TMP/lock.err" &
@@ -629,6 +637,200 @@ for mode in again early-again; do
 done
 kill -0 "$RIG_LABWC_PID" 2>/dev/null || fail "labwc died"
 echo "ok: never_readable_scene_cannot_be_asked_for_twice"
+
+# ---- the shell's own surfaces: its dock, menu bar, app grid and home are
+# scenes by name, with their place on the screen and fixed rights.
+SHELL_ADDED='select(.shell_scene_added) | .shell_scene_added'
+PLACE='select(.shell_scene_geometry) | .shell_scene_geometry'
+GONE='select(.scene_removed) | .scene_removed'
+
+# start_shell NAMESPACE: pikko-shell shows that surface, its commands on fd 6.
+start_shell() {
+  SHELL_OUT="$TMP/shell-$1-$RANDOM.out"
+  rm -f "$TMP/shell.in"
+  mkfifo "$TMP/shell.in"
+  exec 6<>"$TMP/shell.in"
+  "$BIN/pikko-shell" pap-shell "$1" <"$TMP/shell.in" >"$SHELL_OUT" 2>"$SHELL_OUT.err" &
+  SHELL_PID=$!
+  RIG_PIDS+=("$SHELL_PID")
+  wait_n "$SHELL_OUT" 'select(.mapped)' 1 "pikko-shell's $1 did not map: $(cat "$SHELL_OUT" "$SHELL_OUT.err")"
+}
+stop_shell() { kill "$SHELL_PID" 2>/dev/null || true; exec 6>&-; }
+shell_cmd() { cmd 6 "$SHELL_OUT" "$1" "select(.done == \"${1%% *}\")"; }
+last() { jq -c "$2" "$1" | tail -n 1; }
+# The last N lines of consumer A about shell scenes' places and commits.
+tail_places() { jq -c 'select(.shell_scene_geometry or .scene_committed) | if .shell_scene_geometry then {place: .shell_scene_geometry.place} else {seq: .scene_committed.seq} end' "$CONS" | tail -n "$1" | tr '\n' ' '; }
+
+# shell_surfaces_reach_the_consumer_by_name
+n=0
+for pair in pikko-dock:dock pikko-menubar:menubar pikko-appsgrid:appgrid pikko-home:home; do
+  n=$((n + 1))
+  start_shell "${pair%%:*}"
+  wait_n "$CONS" "$SHELL_ADDED" "$n" "the consumer got no shell_scene_added for ${pair%%:*}"
+  rig_assert_eq "$(last "$CONS" "$SHELL_ADDED | [.surface, .place, .rights, .size, .ring]")" \
+    "[\"${pair##*:}\",[0,0,200,150],3,$RING_BYTES,\"ok\"]" "${pair%%:*}: its name, place, rights and ring"
+  g="$(count "$CONS" "$GONE")"
+  stop_shell
+  wait_n "$CONS" "$GONE" "$((g + 1))" "no scene_removed when the shell went"
+done
+rig_assert_eq "$(count "$CONS" 'select((.scene_added.app_id // "") | test("pikko-shell"))')" 0 "a shell surface is never a scene_added"
+echo "ok: shell_surfaces_reach_the_consumer_by_name"
+
+# only_pikko_shell_publishes_shell_surfaces: those four from any other
+# program, and any other layer surface from pikko-shell, stay refused. A
+# sandboxed pikko-shell is not offered a layer shell at all.
+for ns in pikko-dock pikko-menubar pikko-appsgrid pikko-home; do
+  for exe in "$PROBE" "$BIN/pap-conformance"; do
+    out="$TMP/not-shell.out"
+    timeout 20 "$exe" pap-layer "$ns" </dev/null >"$out" 2>&1 || true
+    rig_assert_eq "$(head -n 1 "$out")" "protocol_error code=2 interface=plutos_agent_scene_v1" "$ns from $(basename "$exe") is not_a_toplevel"
+  done
+done
+for ns in pikko-ccbar pikko-notif pikko-dock2 pikko-doc ""; do
+  out="$TMP/other-ns.out"
+  timeout 20 "$BIN/pikko-shell" pap-layer "$ns" </dev/null >"$out" 2>&1 || true
+  rig_assert_eq "$(head -n 1 "$out")" "protocol_error code=2 interface=plutos_agent_scene_v1" "pikko-shell's '$ns' is not_a_toplevel"
+done
+grep -qx zwlr_layer_shell_v1 "$TMP/apps.globals" && fail "the apps socket offers a layer shell: test a sandboxed pikko-shell's dock here"
+rig_assert_eq "$(count "$CONS" "$SHELL_ADDED")" "$n" "none of them reached the consumer"
+# A prompt of pikko-shell's own is still never readable: no error, no scene.
+timeout 3 "$BIN/pikko-shell" pap-layer pikko-prompt </dev/null >"$TMP/shell-prompt.out" 2>&1 || true
+rig_assert_eq "$(cat "$TMP/shell-prompt.out")" '{"mapped":true}' "pikko-shell's prompt maps and its scene is inert"
+rig_assert_eq "$(count "$CONS" "$SHELL_ADDED")" "$n" "a prompt never reaches the consumer"
+echo "ok: only_pikko_shell_publishes_shell_surfaces"
+
+# shell_geometry_comes_before_its_commit
+start_shell pikko-dock
+n=$((n + 1))
+wait_n "$CONS" "$SHELL_ADDED" "$n" "the dock did not come back"
+DOCK="$(last "$CONS" "$SHELL_ADDED | .handle")"
+cmd 7 "$CONS" subscribe 'select(.done == "subscribe")'
+p="$(count "$CONS" "$PLACE")"
+shell_cmd "move 30 40"
+wait_n "$CONS" "$PLACE" "$((p + 1))" "no new place after the move"
+rig_assert_eq "$(last "$CONS" "$PLACE")" "{\"handle\":$DOCK,\"place\":[30,40,200,150]}" "the dock's new place"
+c="$(count "$CONS" "$COMMITTED")"
+shell_cmd "size 260 90 7"
+wait_n "$CONS" "$COMMITTED" "$((c + 1))" "no scene_committed for the resized frame"
+rig_assert_eq "$(tail_places 2)" '{"place":[30,40,260,90]} {"seq":7} ' "the frame's place, then its seq"
+shell_cmd "seq 8"
+shell_cmd surface-commit
+wait_n "$CONS" "$COMMITTED" "$((c + 2))" "no scene_committed for 8"
+rig_assert_eq "$(count "$CONS" "$PLACE")" "$((p + 2))" "a commit in the same place says nothing about the place"
+echo "ok: shell_geometry_comes_before_its_commit"
+
+# shell_rights_are_fixed: no entry of the table raises them, whatever name it
+# uses, and an invoke is refused with no_act.
+for id in pikko-shell pikko-dock dock shell.dock; do grant "$id" 31; done
+r="$(count "$CONS" 'select(.scene_rights)')"
+x="$(count "$CONS" "$REFUSED")"
+cmd 7 "$CONS" "invoke 0a" 'select(.done == "invoke")'
+wait_n "$CONS" "$REFUSED" "$((x + 1))" "an invoke to the dock was not refused"
+# Handle ids are used again, so only the refusals of this invoke count.
+dock_refusal() { jq -c "$REFUSED" "$CONS" | tail -n "+$((x + 1))" | jq -c "select(.handle == $DOCK) | .reason"; }
+rig_wait '[ -n "$(dock_refusal)" ]' 10 || fail "the invoke to the dock was not refused"
+rig_assert_eq "$(dock_refusal)" 0 "it was refused with no_act"
+rig_assert_eq "$(count "$CONS" 'select(.scene_rights)')" "$r" "the dock's rights did not change"
+rig_assert_eq "$(count "$SHELL_OUT" "$INVOKED")" 0 "pikko-shell's dock never gets an invoke"
+# A pikko-shell that runs in an app's unit with every right is no different.
+grant org.pikkoos.PapShellish 31
+(as_app app-org.pikkoos.PapShellish-11.scope timeout 4 "$BIN/pikko-shell" pap-layer pikko-home) </dev/null >"$TMP/shellish.out" 2>&1 || true
+n=$((n + 1))
+rig_assert_eq "$(last "$CONS" "$SHELL_ADDED | [.surface, .rights]")" '["home",3]' "see and see_text, whatever the unit's rights"
+sleep 1
+echo "ok: shell_rights_are_fixed"
+
+# shell_scene_goes_when_it_is_not_shown: an unmap, and a fullscreen window
+# over it (labwc hides the top layer then). It comes back as a new scene.
+g="$(count "$CONS" "$GONE")"
+shell_cmd unmap
+wait_n "$CONS" "$GONE" "$((g + 1))" "no scene_removed after the dock's unmap"
+rig_assert_eq "$(last "$CONS" "$GONE | .handle")" "$DOCK" "it names the dock"
+shell_cmd remap
+n=$((n + 1))
+wait_n "$CONS" "$SHELL_ADDED" "$n" "no shell_scene_added after the remap"
+rig_assert_eq "$(last "$CONS" "$SHELL_ADDED | .place")" "[30,40,260,90]" "back where it is now"
+DOCK="$(last "$CONS" "$SHELL_ADDED | .handle")"
+# A window of its own, the newest, so that nothing is above it.
+rm -f "$TMP/full.in"
+mkfifo "$TMP/full.in"
+exec 4<>"$TMP/full.in"
+WAYLAND_DISPLAY="$APPS" "$PROBE" pap-provider org.pikkoos.PapFull good <"$TMP/full.in" >"$TMP/full.out" 2>"$TMP/full.err" &
+FULL=$!
+RIG_PIDS+=("$FULL")
+wait_n "$TMP/full.out" 'select(.mapped)' 1 "the fullscreen window did not map"
+g="$(count "$CONS" "$GONE")"
+cmd 4 "$TMP/full.out" "fullscreen on" 'select(.fullscreen == "on")'
+wait_n "$CONS" "$GONE" "$((g + 1))" "the dock under a fullscreen window still has a scene"
+rig_assert_eq "$(last "$CONS" "$GONE | .handle")" "$DOCK" "it names the dock"
+cmd 4 "$TMP/full.out" "fullscreen off" 'select(.fullscreen == "off")'
+n=$((n + 1))
+wait_n "$CONS" "$SHELL_ADDED" "$n" "the dock did not come back after the fullscreen window"
+DOCK="$(last "$CONS" "$SHELL_ADDED | .handle")"
+kill "$FULL"
+exec 4>&-
+echo "ok: shell_scene_goes_when_it_is_not_shown"
+
+# the_lock_holds_a_shell_scenes_place: the place moves with the commits.
+cmd 7 "$CONS" subscribe 'select(.done == "subscribe")'
+rm -f "$TMP/lock2.in"
+mkfifo "$TMP/lock2.in"
+exec 4<>"$TMP/lock2.in"
+(as_app app-org.pikkoos.PapLock-12.scope "$PROBE" pap-lock) <"$TMP/lock2.in" >"$TMP/lock2.out" 2>"$TMP/lock2.err" &
+RIG_PIDS+=("$!")
+wait_n "$TMP/lock2.out" 'select(.locked)' 1 "the session did not lock"
+p="$(count "$CONS" "$PLACE")"
+c="$(count "$CONS" "$COMMITTED")"
+shell_cmd "size 300 80 12"
+sleep 1
+rig_assert_eq "$(count "$CONS" "$PLACE") $(count "$CONS" "$COMMITTED")" "$p $c" "no place and no commit while locked"
+cmd 4 "$TMP/lock2.out" unlock 'select(.unlocked)'
+exec 4>&-
+wait_n "$CONS" "$COMMITTED" "$((c + 1))" "no scene_committed on unlock"
+rig_assert_eq "$(tail_places 2)" '{"place":[30,40,300,80]} {"seq":12} ' "on unlock the place comes before its seq"
+echo "ok: the_lock_holds_a_shell_scenes_place"
+
+# the_shells_mistakes_are_inert_scenes: none of them costs its connection,
+# and the scene that is up stays up.
+g="$(count "$CONS" "$GONE")"
+shell_cmd late-ring
+shell_cmd second-scene
+for kind in unsealed size-lie pipe-wake; do shell_cmd "bad-ring $kind"; done
+sleep 0.5
+rig_assert_eq "$(count "$CONS" "$SHELL_ADDED")" "$n" "none of them became a scene"
+rig_assert_eq "$(count "$CONS" "$GONE")" "$g" "the dock's own scene is still there"
+c="$(count "$CONS" "$COMMITTED")"
+shell_cmd "seq 13"
+shell_cmd surface-commit
+wait_n "$CONS" "$COMMITTED" "$((c + 1))" "the dock's scene no longer commits"
+rig_assert_eq "$(last "$CONS" "$COMMITTED")" "{\"handle\":$DOCK,\"seq\":13}" "the first scene's seq, not the second's"
+shell_cmd ring-again
+wait_n "$CONS" "$GONE" "$((g + 1))" "a scene whose ring was sent twice is still there"
+shell_cmd "seq 14"
+shell_cmd surface-commit
+kill -0 "$SHELL_PID" 2>/dev/null || fail "pikko-shell lost its connection: $(cat "$SHELL_OUT")"
+grep -q protocol_error "$SHELL_OUT" && fail "pikko-shell got a protocol error: $(cat "$SHELL_OUT")"
+echo "ok: the_shells_mistakes_are_inert_scenes"
+
+# shell_scenes_leak_nothing: 100 rounds of unmap and map on one scene, then
+# 100 with a new surface, scene and ring each.
+shell_cmd "rounds 1"
+n=$((n + 1))
+wait_n "$CONS" "$SHELL_ADDED" "$n" "the dock did not come back"
+sleep 1
+BASE="$(fds)"
+COUNTS="$(hook "pap count")"
+shell_cmd "unmap-rounds 100"
+shell_cmd "rounds 100"
+n=$((n + 200))
+wait_n "$CONS" "$SHELL_ADDED" "$n" "a round did not reach the consumer"
+rig_wait '[ "$(fds)" -le "$BASE" ]' 15 || fail "200 rounds left fds: $BASE before, $(fds) after"
+rig_wait '[ "$(hook "pap count")" = "$COUNTS" ]' 10 || fail "200 rounds left scenes or handles: $COUNTS before, $(hook "pap count") after"
+stop_shell
+rig_wait '[ "$(hook "pap count" | jq .shell)" = 0 ]' 10 || fail "a shell scene outlived the shell: $(hook "pap count")"
+kill -0 "$RIG_LABWC_PID" 2>/dev/null || fail "labwc died"
+cmd 7 "$CONS" unsubscribe 'select(.done == "unsubscribe")'
+echo "ok: shell_scenes_leak_nothing ($BASE fds, $COUNTS)"
 
 # ---- session 2: the shipped build (the .deb's labwc)
 DEB="$(find os/pikko-labwc/out -maxdepth 1 -name 'pikko-labwc_*.deb' | head -n 1)"

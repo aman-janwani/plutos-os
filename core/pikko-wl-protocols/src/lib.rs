@@ -252,4 +252,24 @@ mod tests {
             .collect();
         assert_eq!(names, ["observed", "invoke", "teach_anchor"]);
     }
+
+    /// The consumer's events in the protocol's order: the compositor and the
+    /// input helper are built from the same file, so an event is only ever
+    /// added at the end.
+    #[test]
+    fn plutos_agent_consumer_events_keep_their_numbers() {
+        use super::plutos_agent::client::plutos_agent_consumer_v1 as c;
+        assert_eq!(
+            [
+                c::EVT_SCENE_ADDED_OPCODE,
+                c::EVT_SCENE_COMMITTED_OPCODE,
+                c::EVT_SCENE_REMOVED_OPCODE,
+                c::EVT_SCENE_RIGHTS_OPCODE,
+                c::EVT_INVOKE_REFUSED_OPCODE,
+                c::EVT_SHELL_SCENE_ADDED_OPCODE,
+                c::EVT_SHELL_SCENE_GEOMETRY_OPCODE,
+            ],
+            [0, 1, 2, 3, 4, 5, 6]
+        );
+    }
 }

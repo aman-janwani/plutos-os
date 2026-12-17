@@ -52,7 +52,9 @@
 
     What it may do: the admin (the shell) sets each app's rights. A scene
     reaches consumers only while its app has the see right, and an invoke
-    reaches it only while its app has act. Surfaces that are never readable
+    reaches it only while its app has act. The shell's dock, menu bar, app
+    grid and home are scenes as well, with rights the compositor fixes at
+    see and see_text (shell_scene_added). Surfaces that are never readable
     (the session lock's, and the layer-shell surfaces of Plutos's lock and
     prompt namespaces) never become scenes. While the session is locked,
     no invoke reaches any app and no scene_committed is sent; rings stay
@@ -70,7 +72,8 @@
   <interface name="plutos_agent_provider_v1" version="1">
     <description summary="makes scenes">
       One scene per wl_surface. The scene goes to consumers while the surface
-      is a mapped window and the scene has a ring.
+      is a mapped window (or one of the shell's own surfaces, see get_scene)
+      and the scene has a ring.
     </description>
 
     <enum name="error">
@@ -87,13 +90,17 @@
     <request name="get_scene">
       <description summary="make the scene of a window's surface">
         The surface is the window's own wl_surface (the one with the
-        xdg_toplevel role). A scene on any other surface is accepted but
-        never reaches a consumer. A scene on a surface that is never
+        xdg_toplevel role), or one of four layer-shell surfaces of Plutos's
+        shell (a process whose executable is named pikko-shell, with no
+        security context): the namespaces pikko-dock, pikko-menubar,
+        pikko-appsgrid and pikko-home. A scene on any other surface is
+        accepted but never reaches a consumer. A scene on a surface that is never
         readable (a session-lock surface, or a layer-shell surface of
         Plutos's lock or prompt namespaces) is inert from the start: no
         error, but its ring is closed unread and no consumer hears of it.
         It still counts as the surface's scene: a second get_scene on that
-        surface is the scene_exists error.
+        surface is the scene_exists error. A second get_scene by the shell on
+        one of its four surfaces is no error; the new scene is inert.
       </description>
       <arg name="id" type="new_id" interface="plutos_agent_scene_v1"/>
       <arg name="surface" type="object" interface="wl_surface"/>
@@ -114,7 +121,7 @@
       <entry name="ring_already_set" value="1"
         summary="set_ring was sent twice"/>
       <entry name="not_a_toplevel" value="2"
-        summary="set_ring on a surface without the xdg_toplevel role"/>
+        summary="set_ring on a surface that may not publish"/>
       <entry name="too_many_scenes" value="3"
         summary="the client already holds 32 rings"/>
     </enum>
@@ -127,8 +134,8 @@
 
     <request name="set_ring">
       <description summary="hand over the ring">
-        Sent once, and only when the surface has the xdg_toplevel role
-        (else not_a_toplevel). One client may hold at most 32 rings at a
+        Sent once, and only when the surface has the xdg_toplevel role or is
+        one of the shell's four (else not_a_toplevel). One client may hold at most 32 rings at a
         time, counting every scene of its that has one; one more is the
         too_many_scenes error. The ring must be a memfd on tmpfs (not hugetlbfs) whose
         seals include F_SEAL_SEAL, F_SEAL_GROW and F_SEAL_SHRINK and include
@@ -138,7 +145,10 @@
         the kernel shows the mode), that the kernel reads with RWF_NOWAIT.
         Anything else is the bad_ring error. On a surface that is never
         readable (see get_scene) both fds are closed and the scene goes
-        inert, with no error and before any other check.
+        inert, with no error and before any other check. For the shell, on
+        one of its four surfaces or on a surface that has lost its role,
+        every error above is instead an inert scene (both fds closed), so a
+        race with an unmap never costs the desktop its connection.
       </description>
       <arg name="ring" type="fd"/>
       <arg name="wake" type="fd"/>
@@ -353,6 +363,42 @@
       </description>
       <arg name="scene_handle" type="object" interface="plutos_agent_scene_handle_v1"/>
       <arg name="reason" type="uint" enum="invoke_refusal"/>
+    </event>
+
+    <event name="shell_scene_added">
+      <description summary="one of the shell's own surfaces">
+        A layer surface of the shell is shown and publishes its tree.
+        surface is its name: "dock", "menubar", "appgrid" or "home". x, y,
+        width and height are where it is on the screen, in the compositor's
+        layout coordinates. rights is always see and see_text: the rights
+        table does not touch these scenes, and an invoke is refused (no_act).
+        ring, wake and size are as in scene_added. scene_committed and
+        scene_removed follow as for a window; scene_removed also when the
+        surface is hidden (unmapped, or under a fullscreen window).
+      </description>
+      <arg name="scene_handle" type="new_id" interface="plutos_agent_scene_handle_v1"/>
+      <arg name="surface" type="string"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+      <arg name="rights" type="uint"/>
+      <arg name="ring" type="fd"/>
+      <arg name="wake" type="fd"/>
+      <arg name="size" type="uint"/>
+    </event>
+
+    <event name="shell_scene_geometry">
+      <description summary="a shell surface has a new place">
+        Sent to every consumer, subscribed or not. When the surface commit
+        that changed it also latched a seq, this comes before that
+        scene_committed. Held back while the session is locked.
+      </description>
+      <arg name="scene_handle" type="object" interface="plutos_agent_scene_handle_v1"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
     </event>
   </interface>
 

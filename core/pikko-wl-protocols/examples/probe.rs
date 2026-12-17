@@ -44,8 +44,8 @@
 //!                            reads commands from stdin: `seq N` (scene
 //!                            commit), `surface-commit`, `seq-commit-seq A B`
 //!                            (commit A, surface commit, commit B, in one
-//!                            flush), `unmap`, `remap`; each is answered by
-//!                            a JSON line
+//!                            flush), `fullscreen on|off`, `unmap`, `remap`;
+//!                            each is answered by a JSON line
 //!   probe pap-tree-provider APP_ID TITLE SAYS  a provider as an app's toolkit
 //!                            is one: a window titled TITLE whose tree (its
 //!                            root says it is SAYS) has a button keyed
@@ -95,6 +95,19 @@
 //!                            the surface ({"again":"accepted"} or
 //!                            `protocol_error ...`); then holds the surface
 //!                            until killed
+//!   probe pap-shell NAMESPACE  the shell's side (run as pikko-shell): a
+//!                            layer surface in that namespace at the screen's
+//!                            top left, with a scene and a good ring; prints
+//!                            {"mapped":true}, then reads commands from stdin,
+//!                            each answered by {"done":"<command>"}: `seq N`,
+//!                            `surface-commit`, `move X Y` (its margins),
+//!                            `size W H N` (a new size, seq N with the frame
+//!                            that has it), `unmap`, `remap`, `unmap-rounds N`
+//!                            (same scene), `rounds N` (a new surface, scene
+//!                            and ring each time); and what the shell can get
+//!                            wrong: `late-ring` (the role goes before
+//!                            set_ring), `second-scene`, `bad-ring KIND`,
+//!                            `ring-again`
 //!   probe pap-lock           locks the session (ext-session-lock) with one
 //!                            lock surface that has a scene (made before the
 //!                            role, its ring set after) and a good ring;
@@ -1124,6 +1137,40 @@ mod linux {
                         ));
                         state.handles.push(scene_handle);
                     }
+                    E::ShellSceneAdded {
+                        scene_handle,
+                        surface,
+                        x,
+                        y,
+                        width,
+                        height,
+                        rights,
+                        ring,
+                        wake,
+                        size,
+                    } => {
+                        let opened = match RingConsumer::open_sized(ring, wake, size as usize) {
+                            Ok(_) => "ok".to_string(),
+                            Err(e) => e.to_string(),
+                        };
+                        emit(&format!(
+                            "{{\"shell_scene_added\":{{\"handle\":{},\"surface\":{},\"place\":[{x},{y},{width},{height}],\"rights\":{rights},\"size\":{size},\"ring\":{}}}}}",
+                            scene_handle.id().protocol_id(),
+                            esc(&surface),
+                            esc(&opened)
+                        ));
+                        state.handles.push(scene_handle);
+                    }
+                    E::ShellSceneGeometry {
+                        scene_handle,
+                        x,
+                        y,
+                        width,
+                        height,
+                    } => emit(&format!(
+                        "{{\"shell_scene_geometry\":{{\"handle\":{},\"place\":[{x},{y},{width},{height}]}}}}",
+                        scene_handle.id().protocol_id()
+                    )),
                     E::SceneCommitted {
                         scene_handle,
                         seq_hi,
@@ -1162,6 +1209,7 @@ mod linux {
 
             event_created_child!(Pap, PlutosAgentConsumerV1, [
                 plutos_agent_consumer_v1::EVT_SCENE_ADDED_OPCODE => (PlutosAgentSceneHandleV1, ()),
+                plutos_agent_consumer_v1::EVT_SHELL_SCENE_ADDED_OPCODE => (PlutosAgentSceneHandleV1, ()),
             ]);
         }
 
@@ -1427,6 +1475,242 @@ mod linux {
             hold(&mut queue, &mut state)
         }
 
+        /// One layer surface of the shell, with a scene and a ring.
+        struct ShellSurface {
+            surface: WlSurface,
+            layer: ZwlrLayerSurfaceV1,
+            scene: PlutosAgentSceneV1,
+            /// Keeps the memfd's frame there.
+            _ring: Option<RingProducer>,
+            at: (i32, i32),
+            size: (i32, i32),
+        }
+
+        struct ShellSide {
+            queue: EventQueue<Pap>,
+            state: Pap,
+            compositor: WlCompositor,
+            shm: WlShm,
+            shell: ZwlrLayerShellV1,
+            provider: PlutosAgentProviderV1,
+            namespace: String,
+        }
+
+        impl ShellSide {
+            /// False once the connection has had a protocol error.
+            fn turn(&mut self) -> Result<bool, String> {
+                roundtrip(&mut self.queue, &mut self.state)
+            }
+
+            /// The layer role on a new surface, at the screen's top left
+            /// corner, and its scene; no ring and no buffer yet.
+            fn role(&mut self) -> (WlSurface, ZwlrLayerSurfaceV1, PlutosAgentSceneV1) {
+                let qh = self.queue.handle();
+                let surface = self.compositor.create_surface(&qh, ());
+                let layer = self.shell.get_layer_surface(
+                    &surface,
+                    None,
+                    zwlr_layer_shell_v1::Layer::Top,
+                    self.namespace.clone(),
+                    &qh,
+                    (),
+                );
+                layer.set_size(WIDTH as u32, HEIGHT as u32);
+                let scene = self.provider.get_scene(&surface, &qh, ());
+                (surface, layer, scene)
+            }
+
+            /// Commits, acks the configure and shows `size` at `at`. None
+            /// after a protocol error.
+            fn show(
+                &mut self,
+                surface: &WlSurface,
+                layer: &ZwlrLayerSurfaceV1,
+                at: (i32, i32),
+                size: (i32, i32),
+                seq: Option<(&PlutosAgentSceneV1, u64)>,
+            ) -> Result<Option<()>, String> {
+                use zwlr_layer_surface_v1::Anchor;
+                // All of it each time: an unmap forgets the role's state.
+                layer.set_size(size.0 as u32, size.1 as u32);
+                layer.set_anchor(Anchor::Top | Anchor::Left);
+                layer.set_exclusive_zone(-1);
+                layer.set_margin(at.1, 0, 0, at.0);
+                self.state.configure = None;
+                surface.commit();
+                let Some(serial) = await_configure(&mut self.queue, &mut self.state)? else {
+                    return Ok(None);
+                };
+                layer.ack_configure(serial);
+                let buf = buffer_sized(&self.shm, &self.queue.handle(), size.0, size.1)?;
+                surface.attach(Some(&buf), 0, 0);
+                surface.damage_buffer(0, 0, size.0, size.1);
+                if let Some((scene, n)) = seq {
+                    scene.commit((n >> 32) as u32, n as u32);
+                }
+                surface.commit();
+                Ok(self.turn()?.then_some(()))
+            }
+
+            /// A surface with its scene and a `kind` ring, on screen.
+            fn surface(&mut self, kind: &str) -> Result<Option<ShellSurface>, String> {
+                let (surface, layer, scene) = self.role();
+                let (ring, memfd, wake, size) = make_ring(kind, &self.namespace.clone())?;
+                scene.set_ring(memfd.as_fd(), wake.as_fd(), size);
+                let shown = self.show(&surface, &layer, (0, 0), (WIDTH, HEIGHT), None)?;
+                Ok(shown.map(|()| ShellSurface {
+                    surface,
+                    layer,
+                    scene,
+                    _ring: ring,
+                    at: (0, 0),
+                    size: (WIDTH, HEIGHT),
+                }))
+            }
+        }
+
+        impl ShellSurface {
+            fn destroy(self) {
+                self.scene.destroy();
+                self.layer.destroy();
+                self.surface.destroy();
+            }
+        }
+
+        /// The shell's side of one of its surfaces, driven from stdin.
+        pub fn shell_surface(namespace: &str) -> Result<(), String> {
+            let conn = Connection::connect_to_env().map_err(|e| format!("cannot connect: {e}"))?;
+            let (globals, queue) =
+                registry_queue_init::<Pap>(&conn).map_err(|e| format!("registry: {e}"))?;
+            let qh = queue.handle();
+            let mut me = ShellSide {
+                compositor: globals
+                    .bind(&qh, 1..=4, ())
+                    .map_err(|_| "no wl_compositor".to_string())?,
+                shm: globals
+                    .bind(&qh, 1..=1, ())
+                    .map_err(|_| "no wl_shm".to_string())?,
+                shell: globals
+                    .bind(&qh, 1..=4, ())
+                    .map_err(|_| "no zwlr_layer_shell_v1".to_string())?,
+                provider: globals.bind(&qh, 1..=1, ()).map_err(|_| {
+                    "this compositor does not offer plutos_agent_provider_v1".to_string()
+                })?,
+                namespace: namespace.to_string(),
+                queue,
+                state: Pap::default(),
+            };
+            let Some(mut s) = me.surface("good")? else {
+                return Ok(());
+            };
+            emit("{\"mapped\":true}");
+            let rx = commands();
+            loop {
+                while let Ok(cmd) = rx.try_recv() {
+                    let words: Vec<&str> = cmd.split_whitespace().collect();
+                    let n = |i: usize| -> Result<i32, String> {
+                        words
+                            .get(i)
+                            .and_then(|w| w.parse().ok())
+                            .ok_or_else(|| format!("bad number in `{cmd}`"))
+                    };
+                    let mut ok = true;
+                    match words.first().copied().unwrap_or("") {
+                        "seq" => s.scene.commit(0, n(1)? as u32),
+                        "surface-commit" => s.surface.commit(),
+                        // Where the surface is: its margins, with no new size.
+                        "move" => {
+                            s.at = (n(1)?, n(2)?);
+                            s.layer.set_margin(s.at.1, 0, 0, s.at.0);
+                            s.surface.commit();
+                        }
+                        // A new size, and the seq of the frame that has it.
+                        "size" => {
+                            s.size = (n(1)?, n(2)?);
+                            let seq = Some((&s.scene, n(3)? as u64));
+                            ok = me.show(&s.surface, &s.layer, s.at, s.size, seq)?.is_some();
+                        }
+                        "unmap" => {
+                            s.surface.attach(None, 0, 0);
+                            s.surface.commit();
+                        }
+                        "remap" => {
+                            ok = me.show(&s.surface, &s.layer, s.at, s.size, None)?.is_some();
+                        }
+                        // N times: gone and shown again, on the same scene.
+                        "unmap-rounds" => {
+                            for _ in 0..n(1)? {
+                                s.surface.attach(None, 0, 0);
+                                s.surface.commit();
+                                ok = me.turn()?
+                                    && me.show(&s.surface, &s.layer, s.at, s.size, None)?.is_some();
+                                if !ok {
+                                    break;
+                                }
+                            }
+                        }
+                        // N times: a new surface, role, scene and ring.
+                        "rounds" => {
+                            for _ in 0..n(1)? {
+                                s.destroy();
+                                let Some(next) = me.surface("good")? else {
+                                    return Ok(());
+                                };
+                                s = next;
+                            }
+                        }
+                        // What the shell can get wrong, each on its own
+                        // surface or on the one that is up.
+                        "late-ring" => {
+                            let (surface, layer, scene) = me.role();
+                            surface.commit();
+                            ok = me.turn()?;
+                            layer.destroy();
+                            let (_ring, memfd, wake, size) = make_ring("good", namespace)?;
+                            scene.set_ring(memfd.as_fd(), wake.as_fd(), size);
+                            scene.commit(0, 1);
+                            surface.commit();
+                            ok = ok && me.turn()?;
+                            scene.destroy();
+                            surface.destroy();
+                        }
+                        "second-scene" => {
+                            let again = me.provider.get_scene(&s.surface, &me.queue.handle(), ());
+                            let (_ring, memfd, wake, size) = make_ring("good", namespace)?;
+                            again.set_ring(memfd.as_fd(), wake.as_fd(), size);
+                            again.commit(0, 99);
+                            s.surface.commit();
+                            ok = me.turn()?;
+                            again.destroy();
+                        }
+                        "bad-ring" => {
+                            let kind = words.get(1).ok_or("bad-ring KIND")?;
+                            match me.surface(kind)? {
+                                Some(bad) => bad.destroy(),
+                                None => return Ok(()),
+                            }
+                        }
+                        "ring-again" => {
+                            let (_ring, memfd, wake, size) = make_ring("good", namespace)?;
+                            s.scene.set_ring(memfd.as_fd(), wake.as_fd(), size);
+                        }
+                        _ => {
+                            emit(&format!("{{\"unknown\":{}}}", esc(&cmd)));
+                            continue;
+                        }
+                    }
+                    if !ok || !me.turn()? {
+                        return Ok(());
+                    }
+                    emit(&format!("{{\"done\":{}}}", esc(words[0])));
+                }
+                if !me.turn()? {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
         /// Locks the session with one lock surface whose scene was made
         /// before the role and given its ring after it.
         pub fn lock() -> Result<(), String> {
@@ -1610,6 +1894,15 @@ mod linux {
                         (Some("surface-commit"), None) => {
                             surface.commit();
                             "{\"surface_committed\":true}".to_string()
+                        }
+                        (Some("fullscreen"), Some(on)) => {
+                            if on == "on" {
+                                top.set_fullscreen(None);
+                            } else {
+                                top.unset_fullscreen();
+                            }
+                            surface.commit();
+                            format!("{{\"fullscreen\":{}}}", esc(on))
                         }
                         (Some("seq-commit-seq"), Some(a)) => {
                             let a: u64 = a.parse().map_err(|_| format!("bad seq {a}"))?;
@@ -2121,10 +2414,14 @@ mod linux {
                 .get(1)
                 .ok_or_else(|| "NAMESPACE is missing".to_string())
                 .and_then(|n| pap::layer(n, args.get(2).map_or("", String::as_str))),
+            Some("pap-shell") => args
+                .get(1)
+                .ok_or_else(|| "NAMESPACE is missing".to_string())
+                .and_then(|n| pap::shell_surface(n)),
             Some("pap-lock") => pap::lock(),
             Some("pap-flood") => num(args.get(1), "N")
                 .and_then(|n| pap::flood(n, args.get(2).is_some_and(|a| a == "hold"))),
-            _ => Err("usage: probe toplevels | activity | last | vptr-move X Y [W H] | vptr-hold [clean MS] | vkbd-hold KEYCODE [clean MS] | shell-action APP_ID ACTION | shell-action-stale APP_ID ACTION | shell-action-not-window APP_ID ACTION | globals | sandbox-socket PATH | pap-provider APP_ID [RING] | pap-tree-provider APP_ID TITLE SAYS | pap-consumer | pap-admin | pap-layer NAMESPACE [again|early-again] | pap-lock | pap-flood N [hold]".to_string()),
+            _ => Err("usage: probe toplevels | activity | last | vptr-move X Y [W H] | vptr-hold [clean MS] | vkbd-hold KEYCODE [clean MS] | shell-action APP_ID ACTION | shell-action-stale APP_ID ACTION | shell-action-not-window APP_ID ACTION | globals | sandbox-socket PATH | pap-provider APP_ID [RING] | pap-tree-provider APP_ID TITLE SAYS | pap-consumer | pap-admin | pap-layer NAMESPACE [again|early-again] | pap-shell NAMESPACE | pap-lock | pap-flood N [hold]".to_string()),
         };
         if let Err(e) = result {
             eprintln!("probe: {e}");
