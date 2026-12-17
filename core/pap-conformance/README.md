@@ -40,6 +40,17 @@ The exit code is 0 only when every scenario passes, 1 when one fails, and 2
 when the check could not run (no consumer to bind, bad arguments). CMD's
 process group is stopped at the end.
 
+To look at what a provider sends instead of judging it:
+
+```
+pap-conformance --provider CMD --dump SECONDS [--raw FILE]
+```
+
+observes the window for SECONDS, then prints the tree it read, one JSON line
+per node (`id`, `key`, `role`, `role_raw`, `name`, `value`, `secure`,
+`actions`); with `--raw` every frame read goes to FILE as `[u32 len,
+little-endian][frame]`.
+
 In this repository `desktop/docker/cc-tests/t_pap_conformance.sh` runs it in
 the rig against pap-web and against the Rust reference provider, and against a
 reference with its rules broken on purpose, which must fail.
@@ -73,11 +84,12 @@ and describe these app verbs (dotted ids; their indices are the provider's):
 | `conf.flood` | `bytes`: number, `token`: string | Renames rows (any nodes) round after round, until about `bytes` bytes of changes went out; then names `conf.status` `flooded TOKEN`. It answers done at once. |
 | `conf.tick` | `on`: boolean | Starts (on) or stops renaming `conf.tick` `tick N+1` every 200 ms or so. |
 
-Each verb answers `done` when it did what it says. Two targets ship with
+Each verb answers `done` when it did what it says. Three targets ship with
 Plutos: the Rust reference (`probe pap-provider APP_ID reference`, in
-`core/pikko-wl-protocols/examples/probe.rs`) and pap-web's
+`core/pikko-wl-protocols/examples/probe.rs`), pap-web's
 (`desktop/ui/src/apps/testapp/pap-conformance`, opened as a test page of
-`pikko-app`).
+`pikko-app`) and pap-qt's (`desktop/docker/rig/practice/practice_qt.py --page
+conformance`, a PySide6 window read through the Qt plugin, `desktop/pap-qt`).
 
 ## The scenarios
 

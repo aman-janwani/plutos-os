@@ -131,5 +131,16 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends wvkbd \
  && rm -rf /var/lib/apt/lists/*
 
+# PAP's Qt 6 provider plugin (Task 42): desktop/pap-qt is built here
+# (CMake, Qt 6 with its private headers for the window's wl_surface,
+# protobuf-c, wayland-scanner) and read in a PySide6 practice app on Qt's
+# Wayland platform. Rig only: nothing of it ships in the OS image.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      cmake qt6-base-dev qt6-base-private-dev qt6-wayland qt6-qpa-plugins \
+      libprotobuf-c-dev protobuf-c-compiler libwayland-dev \
+      python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtwidgets \
+ && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /src
 CMD ["bash"]
