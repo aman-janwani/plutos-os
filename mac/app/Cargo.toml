@@ -13,9 +13,13 @@ name = "plutos_mac"
 [dependencies]
 pikko-ipc = { path = "../../core/pikko-ipc" }
 libc = "~0.2"
+serde = { version = "~1.0", features = ["derive"] }
 serde_json = "~1.0"
 tokio = { version = "~1.54", features = ["rt", "macros", "net", "io-util", "sync", "time", "process"] }
+# The page's types in TypeScript (calls.rs), as desktop/bridge makes its own.
+ts-rs = { version = "~12.0", features = ["uuid-impl", "no-serde-warnings"] }
+uuid = { version = "~1.29", features = ["serde"] }
 
 [dev-dependencies]
 tempfile = "~3.27"
-uuid = { version = "~1.29", features = ["v4"] }
+uuid = { version = "~1.29", features = ["serde", "v4"] }

@@ -163,3 +163,21 @@ fn main() -> glib::ExitCode {
 
     app.run_with_args::<&str>(&[])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::assets::ASSETS;
+
+    /// The Mac app's bar (dist/macbar) is the Mac app's alone: the Linux
+    /// shell serves its own surfaces and never that page.
+    #[test]
+    fn macbar_is_not_embedded_in_the_linux_shell() {
+        assert!(ASSETS.iter().any(|(key, _, _)| key.starts_with("cmdbar/")));
+        let mac: Vec<&str> = ASSETS
+            .iter()
+            .map(|(key, _, _)| *key)
+            .filter(|key| key.starts_with("macbar/"))
+            .collect();
+        assert!(mac.is_empty(), "{mac:?}");
+    }
+}

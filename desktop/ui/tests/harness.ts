@@ -12,6 +12,8 @@ import type { Page } from "@playwright/test";
 import type { Event } from "../src/gen/Event";
 import type { MockReply } from "../src/lib/mock-bridge";
 import type { MockBook, MockFs, MockNote } from "../src/lib/mock-appbridge";
+import type { MacCall } from "../src/gen/mac/MacCall";
+import type { MacEvent } from "../src/gen/mac/MacEvent";
 export type { MockApp, MockBook, MockFs, MockItem, MockNote } from "../src/lib/mock-appbridge";
 
 const UI = resolve(import.meta.dirname, "..");
@@ -77,22 +79,23 @@ function initScript(): string {
     format: "iife",
     target: "es2023",
   }).outputFiles[0]!.text;
-  // The wallpaper is an <img> from 'self', styled through the CSSOM (which
-  // the CSP allows), under everything the surface draws.
-  const wallpaper = `
-    document.addEventListener("DOMContentLoaded", () => {
-      const img = document.createElement("img");
-      img.src = "/__harness/wallpaper.svg";
-      img.alt = "";
-      img.setAttribute("aria-hidden", "true");
-      Object.assign(img.style, {
-        position: "fixed", inset: "0", width: "100vw", height: "100vh",
-        objectFit: "cover", zIndex: "-1", pointerEvents: "none",
-      });
-      document.body.prepend(img);
-    });`;
-  return `${mockScript}\n${wallpaper}`;
+  return `${mockScript}\n${WALLPAPER_SCRIPT}`;
 }
+
+// The wallpaper is an <img> from 'self', styled through the CSSOM (which
+// the CSP allows), under everything the surface draws.
+const WALLPAPER_SCRIPT = `
+  document.addEventListener("DOMContentLoaded", () => {
+    const img = document.createElement("img");
+    img.src = "/__harness/wallpaper.svg";
+    img.alt = "";
+    img.setAttribute("aria-hidden", "true");
+    Object.assign(img.style, {
+      position: "fixed", inset: "0", width: "100vw", height: "100vh",
+      objectFit: "cover", zIndex: "-1", pointerEvents: "none",
+    });
+    document.body.prepend(img);
+  });`;
 
 /** Every animation and transition takes no time (a constructed style sheet,
  * which the CSP allows: it is the CSSOM, not markup). Animations still start
@@ -276,4 +279,59 @@ export function appCalls(page: Page) {
 /** The tab each call named (Office), in the order the page made the calls. */
 export function appCallTabs(page: Page) {
   return page.evaluate(() => [...window.__mockApp!.tabs]);
+}
+
+let macMockScript: string | undefined;
+
+/** The Mac bar's window: as wide as the app makes its panel, and tall enough
+ * for the longest list (the page tells the app its height with `resize`). */
+export const MAC_BAR = { width: 680, height: 520 };
+
+export interface MountMacOptions {
+  /** Let the page's own motion run. By default it is made instant. */
+  motion?: boolean;
+}
+
+/**
+ * Opens the Mac app's bar (dist/macbar/) in its window, under the same CSP
+ * as the surfaces and over the sunrise wallpaper, with
+ * src/lib/mock-machost.ts in place of the app; waits until the page has said
+ * `ready`, then sends `events` in order, as the app does.
+ */
+export async function mountMac(page: Page, events: MacEvent[] = [], opts: MountMacOptions = {}) {
+  const base = await serve();
+  macMockScript ??= esbuild.buildSync({
+    entryPoints: [join(UI, "src/lib/mock-machost.ts")],
+    bundle: true,
+    write: false,
+    format: "iife",
+    target: "es2023",
+  }).outputFiles[0]!.text;
+  await page.setViewportSize(MAC_BAR);
+  await page.addInitScript({ content: `${macMockScript}\n${WALLPAPER_SCRIPT}` });
+  if (!opts.motion) await page.addInitScript({ content: NO_MOTION });
+  await page.goto(`${base}/macbar/index.html`);
+  await page.waitForFunction(() => window.__mockMac!.calls.some((c) => c.call === "ready"));
+  await macEmit(page, ...events);
+}
+
+/** Sends the app's events to the bar. */
+export async function macEmit(page: Page, ...events: MacEvent[]) {
+  await page.evaluate((evs) => {
+    for (const e of evs) window.__mockMac!.emit(e);
+  }, events);
+}
+
+/** Every call the bar made so far, in order. */
+export function macCalls(page: Page): Promise<MacCall[]> {
+  return page.evaluate(() => [...window.__mockMac!.calls]);
+}
+
+/** Every event the bar was sent so far, in order. */
+export function macEvents(page: Page): Promise<MacEvent[]> {
+  return page.evaluate(() => [...window.__mockMac!.events]);
+}
+
+export function macClear(page: Page) {
+  return page.evaluate(() => window.__mockMac!.clear());
 }
