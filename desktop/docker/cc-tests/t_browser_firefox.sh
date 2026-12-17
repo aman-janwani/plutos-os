@@ -50,8 +50,8 @@ browser() { PATH="$TMP/bin:$PATH" "$BROWSER" --test-firefox "$@"; }
 
 # Waits for the fake to have run, and fails unless it ran exactly once.
 ran_once() {
-  local i n
-  for i in $(seq 1 100); do
+  local _ n
+  for _ in $(seq 1 100); do
     [ -s "$TMP/runs" ] && break
     sleep 0.1
   done
