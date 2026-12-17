@@ -1,0 +1,17 @@
+[package]
+name = "pikko-browser-core"
+description = "Plutos Browser: tabs, history, bookmarks, the address bar, sessions and updates (GTK-free, builds on every platform)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+rusqlite = { version = "~0.32", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+url = "~2.5"
+
+[dev-dependencies]
+tempfile = "3"
