@@ -1593,8 +1593,11 @@ mod linux {
                 size: (i32, i32),
                 seq: Option<(&PlutosAgentSceneV1, u64)>,
             ) -> Result<Option<()>, String> {
-                use zwlr_layer_surface_v1::Anchor;
-                // All of it each time: an unmap forgets the role's state.
+                use zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity};
+                // labwc configures a surface that comes back only if its
+                // state changed, and wlroots keeps the state over an unmap:
+                // this one request counts as a change even when it isn't.
+                layer.set_keyboard_interactivity(KeyboardInteractivity::None);
                 layer.set_size(size.0 as u32, size.1 as u32);
                 layer.set_anchor(Anchor::Top | Anchor::Left);
                 layer.set_exclusive_zone(-1);
