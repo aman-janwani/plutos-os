@@ -18,7 +18,6 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gtk4::glib;
-use gtk4::prelude::*;
 use serde_json::{Map, Value, json};
 use webkit6::prelude::*;
 
@@ -177,18 +176,22 @@ pub struct Doctor {
     pub codecs: Vec<(String, bool)>,
 }
 
-/// Loads `about:blank` in a hidden view of its own (its own context and an
-/// ephemeral session, so nothing is stored), waits for its web process, and
-/// probes it. Needs a graphical session: without one it says so on stderr and
-/// reports the sandbox off (and WebKit's version as 0.0.0), since nothing
-/// could be checked.
+/// The hidden argument that runs [`probe_child_main`] (never shown in usage).
+pub const PROBE_ARG: &str = "--doctor-probe";
+
+/// Gathers the report. The live check runs in a child process (this program
+/// with [`PROBE_ARG`]): when WebKit's sandbox can't start (Ubuntu's
+/// user-namespace limit with no profile), WebKit aborts the whole process
+/// ("Failed to fully launch dbus-proxy"), so the doctor outlives it and says
+/// "off". Needs a graphical session: without one it says so on stderr and
+/// reports the sandbox off (and WebKit's version as 0.0.0).
 pub fn run_doctor() -> Doctor {
     let codecs = codecs();
     if let Err(e) = gtk4::init() {
         eprintln!("pikko-browser: can't start GTK ({e}), so no web process could be checked");
         return Doctor {
             webkit: (0, 0, 0),
-            sandbox: probe(std::process::id(), Path::new("/proc")),
+            sandbox: parse_probe_output(""),
             features: FEATURES.iter().map(|f| (f.to_string(), false)).collect(),
             codecs,
         };
@@ -198,21 +201,110 @@ pub fn run_doctor() -> Doctor {
         webkit6::functions::minor_version(),
         webkit6::functions::micro_version(),
     );
+    // A new view's settings are these defaults.
+    let features = features(Some(&webkit6::Settings::new()));
+    Doctor {
+        webkit,
+        sandbox: probe_in_child(),
+        features,
+        codecs,
+    }
+}
+
+/// Runs this program with [`PROBE_ARG`] and reads its one line of output.
+/// A child that dies (WebKit's abort) or says nothing reports the sandbox off.
+fn probe_in_child() -> SandboxReport {
+    let child = std::env::current_exe().and_then(|exe| {
+        std::process::Command::new(exe)
+            .arg(PROBE_ARG)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::inherit())
+            .output()
+    });
+    match child {
+        Ok(out) if out.status.success() => parse_probe_output(&String::from_utf8_lossy(&out.stdout)),
+        Ok(out) => {
+            eprintln!(
+                "pikko-browser: the check's web process could not start ({}), so the sandbox is off",
+                out.status
+            );
+            parse_probe_output("")
+        }
+        Err(e) => {
+            eprintln!("pikko-browser: can't run the check ({e}), so the sandbox is off");
+            parse_probe_output("")
+        }
+    }
+}
+
+/// The probe child's output: one line of JSON.
+pub fn probe_output(report: &SandboxReport) -> String {
+    let v = json!({
+        "web_process": report.web_process,
+        "own_pid_namespace": report.own_pid_namespace,
+        "seccomp": report.seccomp,
+    });
+    format!("{v}\n")
+}
+
+/// Reads [`probe_output`]. Anything else (nothing, a crash, a missing or
+/// mistyped field) is no web process, so the sandbox is off.
+pub fn parse_probe_output(out: &str) -> SandboxReport {
+    let none = SandboxReport {
+        web_process: None,
+        own_pid_namespace: false,
+        seccomp: None,
+    };
+    let Ok(v) = serde_json::from_str::<Value>(out.trim()) else {
+        return none;
+    };
+    if ["web_process", "own_pid_namespace", "seccomp"]
+        .iter()
+        .any(|k| v.get(k).is_none())
+    {
+        return none;
+    }
+    let pid = match &v["web_process"] {
+        Value::Null => None,
+        Value::Number(n) => match n.as_u64().and_then(|n| u32::try_from(n).ok()) {
+            Some(p) => Some(p),
+            None => return none,
+        },
+        _ => return none,
+    };
+    let Some(own_pid_namespace) = v["own_pid_namespace"].as_bool() else {
+        return none;
+    };
+    let seccomp = match &v["seccomp"] {
+        Value::Null => None,
+        Value::Number(n) => match n.as_u64().and_then(|n| u8::try_from(n).ok()) {
+            Some(m) => Some(m),
+            None => return none,
+        },
+        _ => return none,
+    };
+    SandboxReport {
+        web_process: pid,
+        own_pid_namespace,
+        seccomp,
+    }
+}
+
+/// `pikko-browser --doctor-probe`: loads `about:blank` in a hidden view of its
+/// own (its own context and an ephemeral session, so nothing is stored),
+/// waits for its web process, probes it and prints [`probe_output`].
+pub fn probe_child_main() -> std::process::ExitCode {
+    if gtk4::init().is_err() {
+        return std::process::ExitCode::from(1);
+    }
     let context = webkit6::WebContext::new();
     let session = webkit6::NetworkSession::new_ephemeral();
     let view = webkit6::WebView::builder()
         .web_context(&context)
         .network_session(&session)
         .build();
-    // WidgetExt has a `settings` too (GTK's).
-    let features = features(WebViewExt::settings(&view).as_ref());
-    let sandbox = live_probe(&view);
-    Doctor {
-        webkit,
-        sandbox,
-        features,
-        codecs,
-    }
+    print!("{}", probe_output(&live_probe(&view)));
+    std::process::ExitCode::SUCCESS
 }
 
 /// Loads `about:blank` in `view` and probes this process's web process once

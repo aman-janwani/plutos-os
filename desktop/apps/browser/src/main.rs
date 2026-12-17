@@ -14,6 +14,8 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let json = match args.as_slice() {
+        // The doctor's own child: the live check, which WebKit may abort.
+        [doctor::PROBE_ARG] => return doctor::probe_child_main(),
         ["--doctor"] => false,
         ["--doctor", "--json"] | ["--json", "--doctor"] => true,
         _ => {
