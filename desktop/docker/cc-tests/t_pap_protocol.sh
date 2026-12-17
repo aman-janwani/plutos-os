@@ -42,7 +42,8 @@
 #   never_readable_scene_cannot_be_asked_for_twice
 #   shell_surfaces_reach_the_consumer_by_name
 #   only_pikko_shell_publishes_shell_surfaces
-#   shell_geometry_comes_before_its_commit
+#   shell_geometry_comes_before_its_commit (and a place alone is followed by
+#     the seq on screen)
 #   shell_rights_are_fixed
 #   shell_scene_goes_when_it_is_not_shown
 #   the_lock_holds_a_shell_scenes_place
@@ -705,10 +706,19 @@ n=$((n + 1))
 wait_n "$CONS" "$SHELL_ADDED" "$n" "the dock did not come back"
 DOCK="$(last "$CONS" "$SHELL_ADDED | .handle")"
 cmd 7 "$CONS" subscribe 'select(.done == "subscribe")'
+c="$(count "$CONS" "$COMMITTED")"
+shell_cmd "seq 3"
+shell_cmd surface-commit
+wait_n "$CONS" "$COMMITTED" "$((c + 1))" "no scene_committed for 3"
 p="$(count "$CONS" "$PLACE")"
+c="$(count "$CONS" "$COMMITTED")"
 shell_cmd "move 30 40"
 wait_n "$CONS" "$PLACE" "$((p + 1))" "no new place after the move"
 rig_assert_eq "$(last "$CONS" "$PLACE")" "{\"handle\":$DOCK,\"place\":[30,40,200,150]}" "the dock's new place"
+# Only the place changed: the seq on screen follows it, so a consumer whose
+# reads split the two still takes them together.
+wait_n "$CONS" "$COMMITTED" "$((c + 1))" "no scene_committed after a place alone"
+rig_assert_eq "$(tail_places 2)" '{"place":[30,40,200,150]} {"seq":3} ' "the new place, then the seq on screen"
 c="$(count "$CONS" "$COMMITTED")"
 shell_cmd "size 260 90 7"
 wait_n "$CONS" "$COMMITTED" "$((c + 1))" "no scene_committed for the resized frame"
@@ -788,6 +798,8 @@ cmd 4 "$TMP/lock2.out" unlock 'select(.unlocked)'
 exec 4>&-
 wait_n "$CONS" "$COMMITTED" "$((c + 1))" "no scene_committed on unlock"
 rig_assert_eq "$(tail_places 2)" '{"place":[30,40,300,80]} {"seq":12} ' "on unlock the place comes before its seq"
+sleep 1
+rig_assert_eq "$(count "$CONS" "$COMMITTED")" "$((c + 1))" "and the seq comes once"
 echo "ok: the_lock_holds_a_shell_scenes_place"
 
 # the_shells_mistakes_are_inert_scenes: none of them costs its connection,

@@ -1156,6 +1156,12 @@ impl Inner {
         if inv.request_id == 0 || inv.request_id > MAX_PAP_REQUEST_ID {
             return self.answer(inv.request_id, refused, "Bad invoke.");
         }
+        // Past its deadline already: never run (F10). It is answered here,
+        // not left to the page, whose own refusal would come after the
+        // expiry below had answered it failed.
+        if inv.deadline_unix_ms != 0 && (self.clock)() > inv.deadline_unix_ms {
+            return self.answer(inv.request_id, refused, "late");
+        }
         let Some(route) = self.layout.route(inv.node, inv.action) else {
             return self.answer(inv.request_id, refused, "I can't find that on screen.");
         };

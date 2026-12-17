@@ -1,0 +1,799 @@
+//! The scenarios. What the checker learns from the frames, and the rules
+//! every frame is held to, are in stream.rs.
+//!
+//! [`run`] drives one provider through the scenarios with a [`Driver`] (the
+//! Wayland side, in `main.rs`). It needs nothing but PAP from the provider:
+//! everything it makes happen, it asks for with invokes of the target's app
+//! verbs (README.md, "The target").
+
+use std::collections::{HashMap, HashSet};
+
+use pap_schema::{LONG_VALUE_BYTES, pb};
+use pap_tree::{Node, Role};
+
+use crate::stream::Stream;
+
+/// Every scenario, in the order the report lists them.
+pub const SCENARIOS: [&str; 13] = [
+    HELLO,
+    APPLY,
+    UPSERTS,
+    TEXT,
+    PARTS,
+    OVERFLOW,
+    SECURE,
+    PRESS,
+    LATE,
+    UNKNOWN_VERB,
+    UNOBSERVED,
+    IDS,
+    ROLE,
+];
+
+pub const HELLO: &str = "hello_lists_features";
+pub const APPLY: &str = "snapshot_then_diffs_apply_cleanly";
+pub const UPSERTS: &str = "upserts_carry_only_changed_fields";
+pub const TEXT: &str = "text_delta_matches_value";
+pub const PARTS: &str = "snapshot_parts_complete";
+pub const OVERFLOW: &str = "overflow_sets_resync_and_next_commit_is_snapshot";
+pub const SECURE: &str = "secure_nodes_have_no_value";
+pub const PRESS: &str = "invoke_press_returns_done_with_result_seq";
+pub const LATE: &str = "late_invoke_is_refused_late_and_not_run";
+pub const UNKNOWN_VERB: &str = "unknown_verb_is_refused";
+pub const UNOBSERVED: &str = "no_frames_while_unobserved";
+pub const IDS: &str = "ids_never_reused";
+pub const ROLE: &str = "unknown_role_keeps_raw_string";
+
+/// The features the checker says it has (all of PAP's).
+pub const FEATURES: &str = "text_delta,wait_for,teach,canvas,snapshot_parts";
+/// The features a provider must list: the checker tests both.
+pub const NEEDED_FEATURES: [&str; 2] = ["text_delta", "snapshot_parts"];
+
+/// The target's keyed nodes (README.md, "The target").
+pub mod keys {
+    pub const COUNTER: &str = "conf.counter";
+    pub const COUNT: &str = "conf.count";
+    pub const TEXT: &str = "conf.text";
+    pub const SECRET: &str = "conf.secret";
+    pub const CUSTOM: &str = "conf.custom";
+    pub const LABEL: &str = "conf.label";
+    pub const ITEM: &str = "conf.item";
+    pub const TICK: &str = "conf.tick";
+    pub const STATUS: &str = "conf.status";
+    pub const LONG: &str = "conf.long";
+}
+
+/// The target's app verbs.
+pub mod verbs {
+    pub const TYPE: &str = "conf.type";
+    pub const RENAME: &str = "conf.rename";
+    pub const REPLACE: &str = "conf.replace";
+    pub const FLOOD: &str = "conf.flood";
+    pub const TICK: &str = "conf.tick";
+}
+
+/// What the secure field holds. It must never be in any frame.
+pub const SECRET: &str = "conformance-secret-7f3a";
+/// The raw role of the node keyed `conf.custom`.
+pub const RAW_ROLE: &str = "sparkline";
+/// What `conf.type` is asked to type: not only ASCII, so offsets in code
+/// points and bytes differ.
+pub const TYPED: &str = " typed ✓ 😀 ünï";
+/// What `conf.type` is asked to type in the middle, after the first astral
+/// character.
+pub const TYPED_MID: &str = "«mid 🎉»";
+/// The standard verb `press`.
+pub const PRESS_VERB: u32 = 1;
+
+/// The value of the node keyed `conf.long`: "00000 00001 … 05999 ", 36,000
+/// bytes, over `LONG_VALUE_BYTES`, so a snapshot sends it as text deltas.
+pub fn long_value() -> String {
+    (0..6000).map(|i| format!("{i:05} ")).collect()
+}
+
+/// How long the checker waits for things (ms).
+const OBSERVE_WITHIN: u64 = 20_000;
+const ANSWER_WITHIN: u64 = 5_000;
+/// The deadline an invoke gets: agentd's `[pap] invoke_timeout_ms` default.
+const DEADLINE: u64 = 2_000;
+/// After an unsubscribe, frames already on their way may still come.
+const UNOBSERVED_GRACE: u64 = 1_000;
+const UNOBSERVED_WATCH: u64 = 2_500;
+const FLOOD_FILLS_WITHIN: u64 = 20_000;
+const RESYNC_WITHIN: u64 = 30_000;
+
+/// What a scenario found: `Ok` or why it failed.
+pub type Verdict = Result<(), String>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    pub name: &'static str,
+    pub pass: bool,
+    pub detail: String,
+}
+
+/// The Wayland and process side of a check (main.rs), so the scenarios read
+/// as what they check.
+pub trait Driver {
+    /// Lets `ms` pass: Wayland events are handled, and the ring is drained
+    /// into the stream unless reading is paused.
+    fn pump(&mut self, ms: u64);
+    fn stream(&mut self) -> &mut Stream;
+    /// Subscribes to the scene (on) or unsubscribes.
+    fn subscribe(&mut self, on: bool);
+    /// Sends an invoke through the compositor.
+    fn invoke(&mut self, inv: &pb::Invoke);
+    /// Invokes the compositor refused since the last call
+    /// (`invoke_refusal` numbers).
+    fn take_refusals(&mut self) -> Vec<u32>;
+    /// The newest seq the compositor said is on screen (`scene_committed`).
+    fn committed(&self) -> Option<u64>;
+    /// Stops (true) or starts again draining the ring.
+    fn pause(&mut self, paused: bool);
+    /// Whether the provider has set the ring's resync flag (it dropped a
+    /// frame), looked at without draining.
+    fn ring_dropped(&self) -> bool;
+    /// The ring's size in bytes.
+    fn ring_size(&self) -> u32;
+    /// The features the provider said in its hello.
+    fn hello(&mut self) -> Result<String, String>;
+    /// Wall-clock Unix time in ms.
+    fn now_ms(&self) -> u64;
+}
+
+/// Pumps until `done` says so or `ms` pass; whether it did.
+fn wait(d: &mut dyn Driver, ms: u64, mut done: impl FnMut(&mut Stream) -> bool) -> bool {
+    let mut left = ms;
+    loop {
+        if done(d.stream()) {
+            return true;
+        }
+        if left == 0 {
+            return false;
+        }
+        let step = left.min(20);
+        d.pump(step);
+        left -= step;
+    }
+}
+
+/// Runs every scenario against the provider behind `d`, which has just
+/// found its window (not yet subscribed).
+pub fn run(d: &mut dyn Driver) -> Vec<Outcome> {
+    let mut verdicts: HashMap<&'static str, Verdict> = HashMap::new();
+    // What the ring held before anybody observed it counts too.
+    d.pump(200);
+    verdicts.insert(HELLO, hello(d));
+
+    let first = observe(d);
+    match first {
+        Err(why) => {
+            for name in SCENARIOS {
+                verdicts.entry(name).or_insert_with(|| Err(why.clone()));
+            }
+        }
+        Ok(()) => {
+            verdicts.insert(PARTS, parts(d));
+            verdicts.insert(PRESS, press(d));
+            verdicts.insert(LATE, late(d));
+            verdicts.insert(UNKNOWN_VERB, unknown_verb(d));
+            verdicts.insert(UPSERTS, rename(d));
+            verdicts.insert(TEXT, typing(d));
+            verdicts.insert(IDS, replace(d));
+            verdicts.insert(SECURE, secure(d));
+            verdicts.insert(ROLE, role(d));
+            verdicts.insert(UNOBSERVED, unobserved(d));
+            verdicts.insert(OVERFLOW, overflow(d));
+            let applied = if d.stream().diffs_applied == 0 {
+                Err("no diff came".to_string())
+            } else {
+                Ok(())
+            };
+            verdicts.insert(APPLY, applied);
+        }
+    }
+    d.subscribe(false);
+    d.pump(100);
+
+    // The rules every frame is held to come on top of each scenario's own.
+    SCENARIOS
+        .iter()
+        .map(|&name| {
+            let own = verdicts.remove(name).unwrap_or(Ok(()));
+            let rules = d.stream().fault(name);
+            let detail = match (own, rules) {
+                (Ok(()), Ok(())) => Ok(()),
+                (Err(a), Ok(())) | (Ok(()), Err(a)) => Err(a),
+                (Err(a), Err(b)) => Err(format!("{a}; {b}")),
+            };
+            Outcome {
+                name,
+                pass: detail.is_ok(),
+                detail: detail.err().unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
+fn hello(d: &mut dyn Driver) -> Verdict {
+    let features = d.hello()?;
+    let listed: Vec<&str> = features.split(',').filter(|f| !f.is_empty()).collect();
+    if let Some(bad) = listed.iter().find(|f| {
+        !f.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    }) {
+        return Err(format!("its hello lists \"{bad}\", not a feature name"));
+    }
+    let missing: Vec<&str> = NEEDED_FEATURES
+        .into_iter()
+        .filter(|f| !listed.contains(f))
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "its hello (\"{features}\") does not list {}",
+            missing.join(" or ")
+        ))
+    }
+}
+
+/// Subscribes and waits for the whole first snapshot, then for the target
+/// to be in the tree (a page may start its provider after its window shows:
+/// its tree comes later). A target that never comes is each scenario's to
+/// report.
+fn observe(d: &mut dyn Driver) -> Verdict {
+    let before = d.stream().snapshots.len();
+    d.stream().observed();
+    d.subscribe(true);
+    if !wait(d, OBSERVE_WITHIN, |s| s.snapshots.len() > before) {
+        return Err(format!(
+            "no whole snapshot came within {} s of being observed",
+            OBSERVE_WITHIN / 1000
+        ));
+    }
+    let long = long_value().len();
+    wait(d, OBSERVE_WITHIN, |s| {
+        s.key(keys::COUNTER).is_some()
+            && s.verb(verbs::TICK).is_some()
+            && s.key(keys::LONG)
+                .and_then(Node::value_text)
+                .is_some_and(|v| v.len() == long)
+    });
+    Ok(())
+}
+
+/// The node keyed `key`, its id.
+fn node(d: &mut dyn Driver, key: &str) -> Result<u64, String> {
+    d.stream()
+        .key(key)
+        .map(|n| n.id)
+        .ok_or_else(|| format!("the target has no node keyed {key}"))
+}
+
+fn verb(d: &mut dyn Driver, id: &str) -> Result<u32, String> {
+    d.stream()
+        .verb(id)
+        .ok_or_else(|| format!("the target describes no verb {id}"))
+}
+
+/// A text param.
+fn text(name: &str, value: &str) -> pb::ParamValue {
+    pb::ParamValue {
+        name: name.to_string(),
+        value: Some(pb::param_value::Value::Text(value.to_string())),
+    }
+}
+
+/// Sends an invoke with a deadline `deadline_in` ms from now (in the past
+/// when negative), and waits for its answer.
+fn call(
+    d: &mut dyn Driver,
+    node: Option<u64>,
+    action: u32,
+    params: Vec<pb::ParamValue>,
+    deadline_in: i64,
+) -> Result<pb::InvokeResult, String> {
+    let request_id = next_request();
+    let deadline = d.now_ms().saturating_add_signed(deadline_in);
+    d.take_refusals();
+    d.invoke(&pb::Invoke {
+        request_id,
+        node,
+        action,
+        params,
+        change_id: String::new(),
+        deadline_unix_ms: deadline,
+    });
+    let answered = wait(d, ANSWER_WITHIN, |s| s.results.contains_key(&request_id));
+    let refused = d.take_refusals();
+    if let Some(reason) = refused.first() {
+        return Err(format!(
+            "the compositor did not pass the invoke on (refusal {reason}: 0 is no act right)"
+        ));
+    }
+    if !answered {
+        return Err(format!(
+            "no answer to invoke {request_id} (action {action}) within {} s",
+            ANSWER_WITHIN / 1000
+        ));
+    }
+    Ok(d.stream().results[&request_id].clone())
+}
+
+fn next_request() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+fn status(r: &pb::InvokeResult) -> String {
+    let name = match pb::InvokeStatus::try_from(r.status) {
+        Ok(pb::InvokeStatus::Done) => "done",
+        Ok(pb::InvokeStatus::Refused) => "refused",
+        Ok(pb::InvokeStatus::Failed) => "failed",
+        _ => "unspecified",
+    };
+    match &r.message {
+        Some(m) => format!("{name} (\"{m}\")"),
+        None => name.to_string(),
+    }
+}
+
+fn is(r: &pb::InvokeResult, s: pb::InvokeStatus) -> bool {
+    r.status == s as i32
+}
+
+/// Calls verb `id` with `params` and waits for it to be done.
+fn run_verb(d: &mut dyn Driver, id: &str, params: Vec<pb::ParamValue>) -> Verdict {
+    let index = verb(d, id)?;
+    let r = call(d, None, index, params, DEADLINE as i64)?;
+    if is(&r, pb::InvokeStatus::Done) {
+        Ok(())
+    } else {
+        Err(format!("{id} answered {}", status(&r)))
+    }
+}
+
+fn parts(d: &mut dyn Driver) -> Verdict {
+    let s = d.stream();
+    // The snapshot that brought the target.
+    let Some(snap) = s.snapshots.last().cloned() else {
+        return Err("no snapshot came".to_string());
+    };
+    let long = s
+        .key(keys::LONG)
+        .ok_or_else(|| format!("the target has no node keyed {}", keys::LONG))?;
+    if long.value_text() != Some(long_value().as_str()) {
+        return Err(format!(
+            "after the snapshot, {}'s value is {} code points, not the {} the target holds",
+            keys::LONG,
+            long.value_text().map_or(0, |v| v.chars().count()),
+            long_value().chars().count()
+        ));
+    }
+    if !snap.inline_long.is_empty() {
+        return Err(format!(
+            "the snapshot sends node {}'s value of over {LONG_VALUE_BYTES} bytes inline, not as text deltas",
+            snap.inline_long[0]
+        ));
+    }
+    if snap.frames < 2 || snap.deltas == 0 {
+        return Err(format!(
+            "the snapshot from frame {} came in {} frame(s) with {} text delta(s): a long value needs parts",
+            snap.first_seq, snap.frames, snap.deltas
+        ));
+    }
+    Ok(())
+}
+
+/// Waits for the compositor to say `seq` is on screen; whether it did.
+fn committed(d: &mut dyn Driver, seq: u64) -> bool {
+    for _ in 0..ANSWER_WITHIN / 20 {
+        if d.committed().is_some_and(|c| c >= seq) {
+            return true;
+        }
+        d.pump(20);
+    }
+    false
+}
+
+/// The number in a name like "count 3".
+fn count_of(name: &str) -> Option<u64> {
+    name.rsplit(' ').next()?.parse().ok()
+}
+
+fn press(d: &mut dyn Driver) -> Verdict {
+    let counter = node(d, keys::COUNTER)?;
+    node(d, keys::COUNT)?;
+    let offers = d
+        .stream()
+        .mirror
+        .node(counter)
+        .is_some_and(|n| n.actions.contains(&PRESS_VERB));
+    if !offers {
+        return Err(format!("{} does not offer press", keys::COUNTER));
+    }
+    let before = d.stream().name(keys::COUNT).unwrap_or_default();
+    let n = count_of(&before).ok_or_else(|| format!("{} says \"{before}\"", keys::COUNT))?;
+    let want = format!("count {}", n + 1);
+    let r = call(d, Some(counter), PRESS_VERB, Vec::new(), DEADLINE as i64)?;
+    if !is(&r, pb::InvokeStatus::Done) {
+        return Err(format!("press answered {}", status(&r)));
+    }
+    if r.result_seq == 0 {
+        return Err("press answered done with result_seq 0, though the count changed".to_string());
+    }
+    let seq = r.result_seq;
+    if !wait(d, ANSWER_WITHIN, |s| s.mirror.seq() >= seq) {
+        return Err(format!("result_seq {seq} names a frame that never came"));
+    }
+    match d.stream().name_at(keys::COUNT, seq) {
+        Some(at) if at == want => {}
+        at => {
+            return Err(format!(
+                "at result_seq {seq} the count says {at:?}, not \"{want}\""
+            ));
+        }
+    }
+    if !committed(d, seq) {
+        return Err(format!(
+            "result_seq {seq} was never committed with a picture (newest commit {:?})",
+            d.committed()
+        ));
+    }
+    Ok(())
+}
+
+fn late(d: &mut dyn Driver) -> Verdict {
+    let counter = node(d, keys::COUNTER)?;
+    let before = d.stream().name(keys::COUNT).unwrap_or_default();
+    let r = call(d, Some(counter), PRESS_VERB, Vec::new(), -1_000)?;
+    if !is(&r, pb::InvokeStatus::Refused) || r.message.as_deref() != Some("late") {
+        return Err(format!(
+            "a press a second past its deadline answered {}, not refused \"late\"",
+            status(&r)
+        ));
+    }
+    d.pump(1_500);
+    let after = d.stream().name(keys::COUNT).unwrap_or_default();
+    if after != before {
+        return Err(format!(
+            "the late press ran anyway: the count went from \"{before}\" to \"{after}\""
+        ));
+    }
+    Ok(())
+}
+
+fn unknown_verb(d: &mut dyn Driver) -> Verdict {
+    let counter = node(d, keys::COUNTER)?;
+    let before = d.stream().name(keys::COUNT).unwrap_or_default();
+    // An index the surface never described, called alone and on a node.
+    let top = d
+        .stream()
+        .mirror
+        .actions()
+        .iter()
+        .map(|a| a.index)
+        .max()
+        .unwrap_or(100);
+    let unknown = top.max(100) + 1_000;
+    for on in [None, Some(counter)] {
+        let r = call(d, on, unknown, Vec::new(), DEADLINE as i64)?;
+        if !is(&r, pb::InvokeStatus::Refused) {
+            return Err(format!(
+                "verb {unknown}, which the surface never described, answered {}",
+                status(&r)
+            ));
+        }
+    }
+    // Verbs the surface knows, where the node doesn't offer them: a
+    // standard verb the counter lacks, and an app verb (which takes no
+    // node) on it.
+    let offered = d
+        .stream()
+        .mirror
+        .node(counter)
+        .map(|n| n.actions.clone())
+        .unwrap_or_default();
+    let label = d.stream().name(keys::LABEL).unwrap_or_default();
+    let lacking = (2..=9).find(|v| !offered.contains(v)).unwrap_or(5);
+    let rename = verb(d, verbs::RENAME)?;
+    for (action, what, params) in [
+        (
+            lacking,
+            "a standard verb the node doesn't offer",
+            Vec::new(),
+        ),
+        (
+            rename,
+            "an app verb asked of a node",
+            vec![text("name", "label Z")],
+        ),
+    ] {
+        let r = call(d, Some(counter), action, params, DEADLINE as i64)?;
+        if !is(&r, pb::InvokeStatus::Refused) {
+            return Err(format!(
+                "{what} (action {action} on {}) answered {}",
+                keys::COUNTER,
+                status(&r)
+            ));
+        }
+    }
+    d.pump(500);
+    let after = d.stream().name(keys::COUNT).unwrap_or_default();
+    if after != before {
+        return Err(format!(
+            "an unknown verb changed the count from \"{before}\" to \"{after}\""
+        ));
+    }
+    let label_after = d.stream().name(keys::LABEL).unwrap_or_default();
+    if label_after != label {
+        return Err(format!(
+            "an app verb asked of a node ran: the label went from \"{label}\" to \"{label_after}\""
+        ));
+    }
+    Ok(())
+}
+
+fn rename(d: &mut dyn Driver) -> Verdict {
+    let label = node(d, keys::LABEL)?;
+    let before = d.stream().name(keys::LABEL).unwrap_or_default();
+    // The same length, so nothing but the name changes.
+    let want = if before == "label B" {
+        "label A"
+    } else {
+        "label B"
+    };
+    run_verb(d, verbs::RENAME, vec![text("name", want)])?;
+    if !wait(d, ANSWER_WITHIN, |s| {
+        s.mirror.node(label).is_some_and(|n| n.name == want)
+    }) {
+        return Err(format!(
+            "after {} the label says {:?}, not \"{want}\"",
+            verbs::RENAME,
+            d.stream().name(keys::LABEL)
+        ));
+    }
+    Ok(())
+}
+
+fn typing(d: &mut dyn Driver) -> Verdict {
+    let field = node(d, keys::TEXT)?;
+    let value = |s: &mut Stream| {
+        s.mirror
+            .node(field)
+            .and_then(|n| n.value_text().map(str::to_string))
+    };
+    let before = value(d.stream()).unwrap_or_default();
+    // Offsets in code points, UTF-16 units and bytes all differ only in a
+    // value with astral and other non-ASCII characters before the insert.
+    if !before.chars().any(|c| u32::from(c) > 0xFFFF)
+        || !before
+            .chars()
+            .any(|c| !c.is_ascii() && u32::from(c) <= 0xFFFF)
+    {
+        return Err(format!(
+            "{} starts as {before:?}: it must hold astral and other non-ASCII text",
+            keys::TEXT
+        ));
+    }
+    let (deltas, upserts) = {
+        let s = d.stream();
+        (s.text_deltas.len(), s.value_upserts.len())
+    };
+    // At the end, then just after the first astral character.
+    let end = before.chars().count();
+    let first = insert_at(&before, end, TYPED);
+    let mid = first
+        .chars()
+        .position(|c| u32::from(c) > 0xFFFF)
+        .map_or(0, |i| i + 1);
+    let second = insert_at(&first, mid, TYPED_MID);
+    for (at, typed, want) in [(end, TYPED, &first), (mid, TYPED_MID, &second)] {
+        run_verb(
+            d,
+            verbs::TYPE,
+            vec![text("text", typed), number("at", at as f64)],
+        )?;
+        if !wait(d, ANSWER_WITHIN, |s| {
+            value(s).as_deref() == Some(want.as_str())
+        }) {
+            return Err(format!(
+                "after typing {typed:?} at code point {at}, {} holds {:?}, not {want:?}",
+                keys::TEXT,
+                value(d.stream())
+            ));
+        }
+    }
+    let s = d.stream();
+    if !s.text_deltas[deltas..].iter().any(|&(_, n)| n == field) {
+        return Err("the typing came with no text delta".to_string());
+    }
+    if let Some((seq, _)) = s.value_upserts[upserts..]
+        .iter()
+        .find(|&&(_, n)| n == field)
+    {
+        return Err(format!(
+            "diff frame {seq} resends the whole value of {} instead of a text delta",
+            keys::TEXT
+        ));
+    }
+    Ok(())
+}
+
+/// `text` with `typed` put in at code point `at`.
+fn insert_at(text: &str, at: usize, typed: &str) -> String {
+    let byte = text.char_indices().nth(at).map_or(text.len(), |(b, _)| b);
+    format!("{}{typed}{}", &text[..byte], &text[byte..])
+}
+
+fn number(name: &str, value: f64) -> pb::ParamValue {
+    pb::ParamValue {
+        name: name.to_string(),
+        value: Some(pb::param_value::Value::Number(value)),
+    }
+}
+
+/// Twice: a provider that hands out the new id before it frees the old one,
+/// or reuses a freed id, shows it the second time.
+fn replace(d: &mut dyn Driver) -> Verdict {
+    for round in 1..=2 {
+        let old = node(d, keys::ITEM)?;
+        let seen: HashSet<u64> = d.stream().ever.clone();
+        run_verb(d, verbs::REPLACE, Vec::new())?;
+        if !wait(d, ANSWER_WITHIN, |s| {
+            s.key(keys::ITEM).is_some_and(|n| n.id != old)
+        }) {
+            return Err(format!(
+                "{} kept id {old} after {} number {round}",
+                keys::ITEM,
+                verbs::REPLACE
+            ));
+        }
+        let new = node(d, keys::ITEM)?;
+        if seen.contains(&new) {
+            return Err(format!(
+                "replace number {round} gave the new item id {new}, which the tree had before"
+            ));
+        }
+        if d.stream().mirror.node(old).is_some() {
+            return Err(format!("the replaced item's id {old} is still in the tree"));
+        }
+    }
+    Ok(())
+}
+
+fn secure(d: &mut dyn Driver) -> Verdict {
+    let id = node(d, keys::SECRET)?;
+    let n = d.stream().mirror.node(id).cloned().unwrap_or_default();
+    if !n.is_secure() {
+        return Err(format!(
+            "{} is neither marked secure nor a password input",
+            keys::SECRET
+        ));
+    }
+    Ok(())
+}
+
+fn role(d: &mut dyn Driver) -> Verdict {
+    let id = node(d, keys::CUSTOM)?;
+    let n = d.stream().mirror.node(id).cloned().unwrap_or_default();
+    if n.role != Role::Unknown || n.role_raw.as_deref() != Some(RAW_ROLE) {
+        return Err(format!(
+            "{} is role {:?} with raw role {:?}, not Unknown with \"{RAW_ROLE}\"",
+            keys::CUSTOM,
+            n.role,
+            n.role_raw
+        ));
+    }
+    Ok(())
+}
+
+fn unobserved(d: &mut dyn Driver) -> Verdict {
+    let tick = verb(d, verbs::TICK)?;
+    node(d, keys::TICK)?;
+    let r = call(d, None, tick, vec![flag("on", true)], DEADLINE as i64)?;
+    if !is(&r, pb::InvokeStatus::Done) {
+        return Err(format!("{} on answered {}", verbs::TICK, status(&r)));
+    }
+    let changes = |s: &mut Stream| s.names.get(keys::TICK).map_or(0, Vec::len);
+    let at = changes(d.stream());
+    if !wait(d, ANSWER_WITHIN, |s| changes(s) >= at + 2) {
+        return Err(format!("{} does not tick while observed", keys::TICK));
+    }
+    let snapshots = d.stream().snapshots.len();
+    d.subscribe(false);
+    d.stream().unobserved(UNOBSERVED_GRACE);
+    d.pump(UNOBSERVED_GRACE + UNOBSERVED_WATCH);
+    // A frame in that time is a fault of this scenario (Stream::ingest).
+    d.stream().observed();
+    d.subscribe(true);
+    let fresh = wait(d, OBSERVE_WITHIN, |s| s.snapshots.len() > snapshots);
+    let off = call(d, None, tick, vec![flag("on", false)], DEADLINE as i64);
+    if !fresh {
+        return Err("observed again, it sent no fresh snapshot".to_string());
+    }
+    off.map(|_| ())
+}
+
+fn flag(name: &str, on: bool) -> pb::ParamValue {
+    pb::ParamValue {
+        name: name.to_string(),
+        value: Some(pb::param_value::Value::Flag(on)),
+    }
+}
+
+fn overflow(d: &mut dyn Driver) -> Verdict {
+    let flood = verb(d, verbs::FLOOD)?;
+    node(d, keys::STATUS)?;
+    let token = d.now_ms().to_string();
+    let bytes = f64::from(d.ring_size()) * 4.0;
+    let (snapshots, resyncs) = {
+        let s = d.stream();
+        (s.snapshots.len(), s.resyncs)
+    };
+    d.pause(true);
+    let request_id = next_request();
+    let deadline = d.now_ms() + DEADLINE;
+    d.invoke(&pb::Invoke {
+        request_id,
+        node: None,
+        action: flood,
+        params: vec![
+            pb::ParamValue {
+                name: "bytes".to_string(),
+                value: Some(pb::param_value::Value::Number(bytes)),
+            },
+            text("token", &token),
+        ],
+        change_id: String::new(),
+        deadline_unix_ms: deadline,
+    });
+    let mut full = false;
+    for _ in 0..FLOOD_FILLS_WITHIN / 20 {
+        d.pump(20);
+        if d.ring_dropped() {
+            full = true;
+            break;
+        }
+    }
+    d.pause(false);
+    if !full {
+        return Err(format!(
+            "{} of {bytes} bytes never filled the ring (no resync flag within {} s)",
+            verbs::FLOOD,
+            FLOOD_FILLS_WITHIN / 1000
+        ));
+    }
+    let want = format!("flooded {token}");
+    let back = wait(d, RESYNC_WITHIN, |s| {
+        s.resyncs > resyncs
+            && s.snapshots.len() > snapshots
+            && s.name(keys::STATUS).as_deref() == Some(want.as_str())
+    });
+    let s = d.stream();
+    if s.resyncs == resyncs {
+        return Err("the drained ring did not say resync".to_string());
+    }
+    if s.snapshots.len() == snapshots {
+        return Err(format!(
+            "no snapshot came within {} s of the drop",
+            RESYNC_WITHIN / 1000
+        ));
+    }
+    if !back {
+        return Err(format!(
+            "after the snapshot the status says {:?}, not \"{want}\"",
+            s.name(keys::STATUS)
+        ));
+    }
+    let last = s.snapshots[snapshots].last_seq;
+    if !committed(d, last) {
+        return Err(format!(
+            "the snapshot after the drop (to seq {last}) was never committed (newest commit {:?})",
+            d.committed()
+        ));
+    }
+    Ok(())
+}

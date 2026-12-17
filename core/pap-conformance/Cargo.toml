@@ -1,0 +1,20 @@
+[package]
+name = "pap-conformance"
+description = "Plutos Agent Protocol: the conformance checker every PAP provider must pass"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pap-schema = { path = "../pap-schema" }
+pap-tree = { path = "../pap-tree" }
+prost = "~0.14"
+
+# It reads rings from pikko-labwc, so it runs on Linux only; elsewhere the
+# binary says so and the unit tests of its checks still build.
+[target.'cfg(target_os = "linux")'.dependencies]
+pikko-wl-protocols = { path = "../pikko-wl-protocols" }
+wayland-client = "~0.31"
+libc = "~0.2"
+serde_json = "~1.0"

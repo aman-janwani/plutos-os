@@ -215,6 +215,17 @@ impl NativeSource {
 
     /// Its ring isn't read from now on ([`Self::unread`]): the tree goes,
     /// whoever waits for an answer stops waiting, and it takes no invoke.
+    /// The source is subscribed to again (a fresh snapshot is asked for).
+    /// A provider's ids hold for one observation only, from subscribe to
+    /// unsubscribe (spec, Node), and pap-web numbers them afresh: so the
+    /// source takes a new serial and drops the tree it had. Every helper id
+    /// and verb index of the old observation then names nothing, never a
+    /// node of the new one.
+    pub fn reobserve(&mut self) {
+        self.serial = next_serial();
+        self.mirror = Mirror::new();
+    }
+
     pub fn stop_reading(&mut self) {
         self.unread = true;
         self.mirror = Mirror::new();

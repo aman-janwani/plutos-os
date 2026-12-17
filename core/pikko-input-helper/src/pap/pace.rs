@@ -45,6 +45,40 @@ pub struct Shown {
     pub place: Option<RectI>,
 }
 
+/// What the compositor has said of a scene, as the connection pairs it up.
+/// A shell surface's new place is followed by a `scene_committed`: the seq
+/// its commit latched, or the one on screen again when only the place
+/// changed. The two may come in different reads of the socket, so a place
+/// waits for that seq and goes with it: a new place never pairs with an
+/// older tree.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Said {
+    pub shown: Shown,
+    place: Option<Option<RectI>>,
+}
+
+impl Said {
+    pub fn new(place: Option<RectI>) -> Said {
+        Said {
+            shown: Shown { seq: 0, place },
+            place: None,
+        }
+    }
+
+    /// `shell_scene_geometry`.
+    pub fn place(&mut self, place: Option<RectI>) {
+        self.place = Some(place);
+    }
+
+    /// `scene_committed`.
+    pub fn committed(&mut self, seq: u64) {
+        self.shown.seq = seq;
+        if let Some(p) = self.place.take() {
+            self.shown.place = p;
+        }
+    }
+}
+
 /// The time one app has for its rings' frames.
 #[derive(Debug)]
 pub struct Share {
@@ -365,5 +399,73 @@ impl Feed {
             self.asks.send(Ask::Snapshot(self.tag)).ok()?;
         }
         Some(self.stream.wake_at(now))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: i32) -> Option<RectI> {
+        Some(RectI {
+            x,
+            y: 0,
+            w: 10,
+            h: 10,
+        })
+    }
+
+    #[test]
+    fn a_place_waits_for_the_seq_after_it() {
+        let mut s = Said::new(rect(0));
+        s.committed(4);
+        assert_eq!(
+            s.shown,
+            Shown {
+                seq: 4,
+                place: rect(0)
+            }
+        );
+        // The socket was read between the two: the new place doesn't go with 4.
+        s.place(rect(30));
+        assert_eq!(
+            s.shown,
+            Shown {
+                seq: 4,
+                place: rect(0)
+            },
+            "not with the old tree"
+        );
+        s.committed(5);
+        assert_eq!(
+            s.shown,
+            Shown {
+                seq: 5,
+                place: rect(30)
+            }
+        );
+        // Only the place changed: the compositor says the seq on screen again.
+        s.place(rect(60));
+        s.committed(5);
+        assert_eq!(
+            s.shown,
+            Shown {
+                seq: 5,
+                place: rect(60)
+            }
+        );
+        // A commit in the same place leaves it.
+        s.committed(6);
+        assert_eq!(
+            s.shown,
+            Shown {
+                seq: 6,
+                place: rect(60)
+            }
+        );
+        // Shown nowhere any more.
+        s.place(None);
+        s.committed(6);
+        assert_eq!(s.shown.place, None);
     }
 }

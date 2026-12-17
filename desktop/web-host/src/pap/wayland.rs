@@ -7,10 +7,11 @@
 //! The scene, and its ring, are made when the window is mapped and go when
 //! it is unmapped. GDK owns the Wayland connection: this binds the provider
 //! over it, on a queue of its own, and reads nothing from the socket itself
-//! (GDK does; this only looks whether something came for its queue). Until
-//! somebody observes the window, a ring is one page of memory (its control
-//! block; a memfd takes memory only where it has been written), and nothing
-//! here runs.
+//! (GDK does; this only looks whether something came for its queue). Every
+//! mapped window has its ring, a memfd of [`RING_BYTES_VAR`] bytes (256 KiB
+//! unless set), but until somebody observes the window only its control
+//! block, one 4 KiB page, is ever touched (a memfd takes memory only where
+//! it has been written), and nothing here runs.
 //!
 //! # Which picture a tree belongs to
 //!
@@ -35,15 +36,29 @@
 //! own: GTK commits nothing when nothing changed. So a tree comes a few
 //! frames after its picture, and never before it. A window that isn't shown
 //! (minimised, or wholly covered) draws nothing, so its tree stays the one
-//! last seen until it is.
+//! last seen until it is. A question the page doesn't answer within
+//! [`DRAWN_WITHIN_VAR`]'s time (it went to another page, or hangs) counts as
+//! a no, and the page is asked again.
 //!
-//! The script runs in a world of its own, which the page can't reach.
+//! That surface commit is ours, on GTK's own `wl_surface`, after GTK has
+//! committed its frame (the frame clock's after-paint). It assumes what GTK
+//! 4 does today: GTK leaves nothing pending on the surface between its
+//! commit and after-paint (buffer, damage, opaque region and the rest are
+//! set and committed together in its paint phase), so our commit carries
+//! only `plutos_agent_scene_v1.commit`'s seq and changes nothing GTK set. If
+//! a later GTK set surface state outside its paint, that state would go out
+//! early with this commit; t_pap_frames would show a picture out of step.
+//!
+//! The script runs in a world of its own, so the page's scripts can't reach
+//! its variables or call it. Its canvas, though, is an element of the page's
+//! own document: the page's scripts and observers can see it (it is hidden
+//! from assistive technology, takes no pointer and changes no layout).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::os::fd::{AsFd, AsRawFd};
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gdk4_wayland::WaylandSurface;
 use gdk4_wayland::prelude::*;
@@ -77,8 +92,9 @@ const RETRY: Duration = Duration::from_millis(16);
 /// The world the question below is asked in.
 const WORLD: &str = "plutos-pap";
 /// Resolves when everything the page has done so far is drawn (see the
-/// module docs). A canvas, because painting on it changes nothing else: no
-/// layout, no style, nothing the page or its tree's provider observes.
+/// module docs). A canvas, because painting on it changes no layout and no
+/// style, and the tree's provider leaves an `aria-hidden` element out. It is
+/// in the page's document all the same, where the page can see it.
 const DRAWN: &str = r#"
 const frame = () => new Promise((done) => requestAnimationFrame(done));
 let c = globalThis.pixel;
@@ -99,6 +115,20 @@ if (globalThis.odd) { g.fillStyle = "rgba(0,0,0,0.004)"; g.fillRect(0, 0, 1, 1);
 await frame();
 return true;
 "#;
+
+/// The environment variable with how long a page has to say a picture is
+/// drawn, in milliseconds (100 to 60000): [`DRAWN_WITHIN`] otherwise.
+pub const DRAWN_WITHIN_VAR: &str = "PLUTOS_PAP_DRAWN_WITHIN_MS";
+/// The default for [`DRAWN_WITHIN_VAR`]: a page that paints at all answers
+/// in a few frames.
+pub const DRAWN_WITHIN: Duration = Duration::from_secs(2);
+
+/// How long a page has to answer, given what [`DRAWN_WITHIN_VAR`] holds.
+fn drawn_within(var: Option<&str>) -> Duration {
+    var.and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|ms| (100..=60_000).contains(ms))
+        .map_or(DRAWN_WITHIN, Duration::from_millis)
+}
 
 /// The size of a ring, given what [`RING_BYTES_VAR`] holds.
 fn ring_bytes(var: Option<&str>) -> usize {
@@ -212,8 +242,8 @@ impl Carrier for WaylandCarrier {
     fn send(&self, frame: Vec<u8>) {
         let next = {
             let mut showing = self.shared.showing.borrow_mut();
-            // Nobody reads: whoever comes next starts at a whole tree.
-            let Some(s) = showing.as_mut().filter(|s| s.observed) else {
+            // While nobody reads only an answer waits (see `Outbox`).
+            let Some(s) = showing.as_mut() else {
                 return;
             };
             s.outbox.send(frame)
@@ -289,7 +319,9 @@ impl Shared {
             clock,
             after_paint: Some(after_paint),
             outbox: Outbox::new(ring),
-            drawn: Drawn::default(),
+            drawn: Drawn::new(drawn_within(
+                std::env::var(DRAWN_WITHIN_VAR).ok().as_deref(),
+            )),
             observed: false,
         })
     }
@@ -302,16 +334,18 @@ impl Shared {
         }
     }
 
-    fn observe(&self, id: u64, on: bool) {
-        {
+    fn observe(self: &Rc<Self>, id: u64, on: bool) {
+        let next = {
             let mut showing = self.showing.borrow_mut();
             let Some(s) = showing.as_mut().filter(|s| s.id == id) else {
                 return;
             };
             s.observed = on;
-            s.outbox.clear();
-        }
+            // An answer that waits goes now, the rest never.
+            s.outbox.observe(on)
+        };
         call(&self.observed, on);
+        self.then(next);
     }
 
     /// What a write leaves to do.
@@ -344,23 +378,37 @@ impl Shared {
     /// Asks the page whether what is in the ring is drawn, unless it is
     /// being asked.
     fn ask(self: &Rc<Self>) {
-        let id = {
+        let (id, q, within) = {
             let mut showing = self.showing.borrow_mut();
             let Some(s) = showing.as_mut().filter(|s| s.observed) else {
                 return;
             };
-            if !s.drawn.ask(s.outbox.written()) {
+            let Some(q) = s.drawn.ask(s.outbox.written(), Instant::now()) else {
                 return;
-            }
-            s.id
+            };
+            (s.id, q, s.drawn.within())
         };
         #[cfg(feature = "test-hooks")]
         if test_commits_early() {
-            return self.answered(id, true);
+            return self.answered(id, q, true);
         }
         let Some(view) = (self.view)() else {
-            return self.answered(id, false);
+            return self.answered(id, q, false);
         };
+        // A page that never answers: asked again once its time is up.
+        let s = Rc::downgrade(self);
+        glib::timeout_add_local_once(within, move || {
+            let Some(s) = s.upgrade() else { return };
+            let overdue = s
+                .showing
+                .borrow_mut()
+                .as_mut()
+                .is_some_and(|w| w.id == id && w.drawn.overdue(q, Instant::now()));
+            if overdue {
+                glib::g_debug!("pikko-web-host", "pap: {} didn't say in time", s.name);
+                s.ask();
+            }
+        });
         let s = Rc::downgrade(self);
         view.call_async_javascript_function(
             DRAWN,
@@ -373,21 +421,21 @@ impl Shared {
                     if let Err(e) = &r {
                         glib::g_debug!("pikko-web-host", "pap: {} didn't say: {e}", s.name);
                     }
-                    s.answered(id, r.is_ok());
+                    s.answered(id, q, r.is_ok());
                 }
             },
         );
     }
 
-    /// The page's answer. After a no (it went away, or is another page now)
-    /// it is asked again with the next frame it sends.
-    fn answered(self: &Rc<Self>, id: u64, yes: bool) {
+    /// The page's answer to question `q`. After a no (it went away, or is
+    /// another page now) it is asked again with the next frame it sends.
+    fn answered(self: &Rc<Self>, id: u64, q: u64, yes: bool) {
         {
             let mut showing = self.showing.borrow_mut();
             let Some(s) = showing.as_mut().filter(|s| s.id == id) else {
                 return;
             };
-            s.drawn.answer(yes);
+            s.drawn.answer(q, yes);
             if !yes {
                 return;
             }
@@ -555,6 +603,15 @@ impl Dispatch<PlutosAgentSceneV1, u64> for Came {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drawn_within_env_override_applies() {
+        assert_eq!(drawn_within(None), DRAWN_WITHIN);
+        assert_eq!(drawn_within(Some("500")), Duration::from_millis(500));
+        for bad in ["", "0", "99", "60001", "-1", "soon"] {
+            assert_eq!(drawn_within(Some(bad)), DRAWN_WITHIN, "{bad}");
+        }
+    }
 
     #[test]
     fn ring_size_env_override_applies() {

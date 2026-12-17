@@ -4,8 +4,9 @@
 // shown in the window's title ("Count N"), which the rig reads. A restored
 // page takes the kept number back instead of starting a new one.
 //
-// F9 starts the flicker (t_pap_frames.sh): the page changes CHANGES times, at
-// uneven moments, and each change is both a colour over the whole window and
+// F9 starts the flicker (t_pap_frames.sh): the page changes 400 times (F8: 100
+// times, for a slow machine) and then stays as it is. It does so at uneven
+// moments, and each change is both a colour over the whole window and
 // the number it stands for, in the page's tree. A tree that says a number the
 // window doesn't show yet was sent with the wrong picture. A few thousand
 // spots change colour with it, so that a picture takes a while to paint.
@@ -14,7 +15,7 @@ import { Button } from "../../lib/components/Button";
 import { type AppApi, startApp } from "../_shell";
 import { startPap } from "../_shell/pap";
 
-const CHANGES = 400;
+const CHANGES: Record<string, number> = { F8: 100, F9: 400 };
 const SPOTS = 3000;
 
 /** The colour of change `n`: 6 bits of it in each of red and green, spread
@@ -23,19 +24,23 @@ const colour = (n: number) => `rgb(${(n & 63) * 4}, ${((n >> 6) & 63) * 4}, 128)
 
 function Flicker() {
   const [n, setN] = useState(0);
+  const [last, setLast] = useState(0);
   useEffect(() => {
     const start = (e: KeyboardEvent) => {
-      if (e.key === "F9" && n === 0) setN(1);
+      const changes = CHANGES[e.key];
+      if (changes === undefined || n !== 0) return;
+      setLast(changes);
+      setN(1);
     };
     document.addEventListener("keydown", start);
     return () => document.removeEventListener("keydown", start);
   }, [n]);
   useEffect(() => {
-    if (n === 0 || n >= CHANGES) return;
+    if (n === 0 || n >= last) return;
     // 4 to 67 ms: several in one frame, and frames with none.
     const t = setTimeout(() => setN(n + 1), 4 + ((n * 37) % 64));
     return () => clearTimeout(t);
-  }, [n]);
+  }, [n, last]);
   if (n === 0) return <p data-pap-key="flicker">flicker 0</p>;
   return (
     <>

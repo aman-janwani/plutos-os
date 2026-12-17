@@ -40,8 +40,8 @@ rig_up --trusted
 pap_admin_up
 pap_grant org.pikkoos.Calculator 3
 
-flicker() { # NAME [CHANGES]: one run; $TMP/NAME.json says how it went
-  local changes="${2:-400}"
+flicker() { # NAME [KEY CHANGES]: one run; $TMP/NAME.json says how it went
+  local key="${2:-F9}" changes="${3:-400}"
   : >"$TMP/pixels"
   app_start calculator
   rm -f "$TMP/cons.in"
@@ -54,9 +54,9 @@ flicker() { # NAME [CHANGES]: one run; $TMP/NAME.json says how it went
   echo "follow flicker" >&7
   echo subscribe >&7
   rig_wait "grep -q '\"name\":\"flicker 0\"' '$TMP/$1.out'" 30 || fail "$1: no tree came over the ring"
-  rig_key F9
+  rig_key "$key"
   rig_wait "grep -q '\"name\":\"flicker $changes\"' '$TMP/$1.out'" 180 || fail "$1: change $changes never came: $(tail -n 1 "$TMP/$1.out")"
-  # The last seq takes effect too.
+  # The page is done, and its last seq takes effect with nothing after it.
   local last
   last="$(jq -r 'select(.said) | .said.seq' "$TMP/$1.out" | tail -n 1)"
   rig_wait "[ \"\$(tail -n 1 '$TMP/pixels' | cut -d' ' -f1)\" -ge $last ]" 30 || fail "$1: seq $last was never committed"
@@ -131,7 +131,7 @@ for _ in $(seq $((2 * $(nproc)))); do
   LOAD+=("$!")
 done
 # The page draws a few times a second now: fewer changes will do.
-flicker load 100
+flicker load F8 100
 belongs load
 echo "ok: tree_state_n_belongs_to_frame_n_under_load"
 

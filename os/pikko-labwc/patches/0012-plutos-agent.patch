@@ -55,7 +55,9 @@ too, from pikko-shell only (the admin's check, and no security context); every
 other layer surface, and those four from any other program, stay refused.
 Consumers get them as shell_scene_added with the surface's name and its place on
 the screen, taken from the scene graph, then shell_scene_geometry for each new
-place, sent before the scene_committed of the same surface commit. The scene is
+place, sent before the scene_committed of the same surface commit, and always
+followed by one (the seq on screen again when only the place changed), so the
+consumer takes a place with its seq however its reads split them. The scene is
 live only while the surface is shown: an unmap, or labwc hiding the top layer
 under a fullscreen window, is scene_removed. Its rights are fixed at see and
 see_text, whatever the table says, so an invoke is refused (no_act). What
@@ -79,7 +81,9 @@ $PIKKO_LABWC_TEST_CGROUP_DIR/<pid> when that file exists (the rig has no
 systemd), and answer `pap scope PATH` and `pap bind WHICH EXE COMM` on the
 test socket (and `pap count`, for the leak test;
 PIKKO_LABWC_TEST_PAP_PIXELS notes which picture each seq went with), so the rig checks the C identity rule against the shared vectors
-and the bind rule with the test-hooks flag on and off.
+and the bind rule with the test-hooks flag on and off. `pap hello WINDOW_ID`
+gives the features a window's provider said in its hello, which no consumer
+hears: pap-conformance checks them there.
 
 The protocol XML has one source, os/pikko-labwc/protocols/ in the Plutos
 tree; build.sh copies it to protocols/.
@@ -207,7 +211,7 @@ tree; build.sh copies it to protocols/.
  
 --- a/src/protocols/plutos-agent.c
 +++ b/src/protocols/plutos-agent.c
-@@ -0,0 +1,2392 @@
+@@ -0,0 +1,2429 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * plutos_agent_v1: scenes, ring hand-over, latched commits, `observed`, app
@@ -1592,11 +1596,17 @@ tree; build.sh copies it to protocols/.
 +	scene_withdraw(scene);
 +}
 +
++static void scene_send_committed(struct plutos_scene *scene);
++
 +/*
 + * Brings a shell scene in line with its surface now: live while it is shown,
 + * withdrawn when it is not (so nobody keeps the place of something that is
-+ * gone), and every consumer told of a new place. While the session is locked
-+ * the place is held back with the commits it belongs to.
++ * gone), and every consumer told of a new place. A new place is always
++ * followed by a scene_committed, so a consumer can take the two together
++ * however its reads split them: the seq this commit latched
++ * (plutos_agent_layer_committed sends it), or else the one on screen again.
++ * While the session is locked the place is held back with the commits it
++ * belongs to.
 + */
 +static void
 +scene_follow_layer(struct plutos_scene *scene)
@@ -1623,6 +1633,11 @@ tree; build.sh copies it to protocols/.
 +				h->consumer->resource, h->resource, box.x, box.y,
 +				(uint32_t)box.width, (uint32_t)box.height);
 +		}
++	}
++	if (!scene->commit_due && scene->committed_set) {
++		/* The seq on screen, held back by a lock too: nothing is held now. */
++		scene->held = false;
++		scene_send_committed(scene);
 +	}
 +}
 +
@@ -2586,6 +2601,32 @@ tree; build.sh copies it to protocols/.
 +			"{\"live\":%d,\"shell\":%d,\"handles\":%d}\n",
 +			live, shell, handles);
 +		return xstrdup(out);
++	}
++	/*
++	 * `hello WINDOW_ID`: the features the provider of that window said in
++	 * its hello. Consumers never hear them; pap-conformance asks here.
++	 */
++	unsigned int window;
++	if (sscanf(line, "hello %u", &window) == 1) {
++		if (!g_agent) {
++			return xstrdup("{\"error\":\"no such window\"}\n");
++		}
++		struct plutos_scene *scene;
++		wl_list_for_each(scene, &g_agent->live, live_link) {
++			if (!scene->view || (uint32_t)scene->view->creation_id != window) {
++				continue;
++			}
++			if (!scene->hello) {
++				return xstrdup("{\"hello\":null}\n");
++			}
++			char *json = json_string(scene->hello, strlen(scene->hello));
++			size_t size = strlen(json) + 16;
++			char *reply = xmalloc(size);
++			snprintf(reply, size, "{\"hello\":%s}\n", json);
++			free(json);
++			return reply;
++		}
++		return xstrdup("{\"error\":\"no such window\"}\n");
 +	}
 +	char what[16], exe[64], comm[64];
 +	if (sscanf(line, "bind %15s %63s %63s", what, exe, comm) == 3
