@@ -78,6 +78,8 @@ export const LOOK_MS = 2000;
 export const CHANGED_OUTSIDE = "changed_outside";
 /** What the host says to edits for a workbook this window no longer holds: none was made. */
 const ANOTHER_BOOK = "Another workbook is open in this window now, so I left it as it is.";
+const OPENING = "Another file is being opened here. Try again once it is.";
+const LOST_TO_RELOAD = "Something else changed this file, so its new version is open. What you typed just now wasn't kept.";
 /** A verb's answer to a call that went wrong. */
 const notDone = (e: unknown): VerbResult => (words(e) === ANOTHER_BOOK ? refused(ANOTHER_BOOK) : failed(words(e)));
 
@@ -105,6 +107,8 @@ function Sheets({ app }: { app: AppApi }) {
   const [draftAt, setDraftAt] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [started, setStarted] = useState(false);
+  /** Another workbook is on its way here: the one still shown can't be changed. */
+  const [opening, setOpening] = useState(false);
   /** The file changed from outside while this window holds unsaved edits (`ask`), or is gone. */
   const [outside, setOutside] = useState<"ask" | "gone" | null>(null);
 
@@ -118,7 +122,9 @@ function Sheets({ app }: { app: AppApi }) {
   // `changes` counts every change to what the page shows (an edit, another
   // workbook or sheet): a verb that read the sheet checks it before writing.
   // `edits` counts the edits alone, and `book` names the workbook shown.
-  const cur = useRef({ sheet: 0, row: 0, col: 0, draft: null as string | null, dirty: false, changed: false, hasFile: false, saving: false, drafting: false, busy: false, goneSaid: false, changes: 0, edits: 0, book: 0 });
+  // `opening` counts the workbooks being opened, and `leaving` is `edits` when
+  // the person said "Don't save".
+  const cur = useRef({ opening: 0, leaving: null as number | null, sheet: 0, row: 0, col: 0, draft: null as string | null, dirty: false, changed: false, hasFile: false, saving: false, drafting: false, busy: false, goneSaid: false, changes: 0, edits: 0, book: 0 });
   /** Changes made for the agent, kept for `sheet.undo` (one workbook's). */
   const tokens = useRef(new UndoTokens<AgentChange>("sheet")).current;
   /** The token of the workbook shown, when it was opened by one (the agent's
@@ -203,6 +209,21 @@ function Sheets({ app }: { app: AppApi }) {
     }
   };
 
+  /** Runs `open` with the workbook shown locked: it goes once another is open,
+   * so what was typed meanwhile would be lost. It can be changed again if it stays. */
+  const locked = async <T,>(open: () => Promise<T>): Promise<T> => {
+    setOpening(++cur.current.opening > 0);
+    try {
+      return await open();
+    } finally {
+      setOpening(--cur.current.opening > 0);
+      cur.current.leaving = null;
+    }
+  };
+
+  /** Asks the host for another workbook with `body` and shows it (see `show`). */
+  const load = (body: Parameters<typeof appCall>[0]): Promise<boolean> => locked(async () => show((await appCall(body)) as BookInfo));
+
   /** Shows a workbook the host opened or made; false for a hand-off. */
   const show = (r: BookInfo): boolean => {
     if (r.handoff) {
@@ -250,6 +271,8 @@ function Sheets({ app }: { app: AppApi }) {
     const c = cur.current;
     const text = c.draft;
     if (text === null) return true;
+    // The text stays in the bar until the other workbook is open, or isn't.
+    if (c.opening > 0) return false;
     const { sheet: sh, row, col, book } = c;
     const before = cells.current.get(keyOf(row, col))?.input ?? "";
     if (text === before) {
@@ -301,6 +324,7 @@ function Sheets({ app }: { app: AppApi }) {
   };
 
   const startTyping = (first: string) => {
+    if (cur.current.opening > 0) return;
     if (first === "") {
       void clearCell();
       return;
@@ -312,6 +336,7 @@ function Sheets({ app }: { app: AppApi }) {
   };
 
   const startEdit = () => {
+    if (cur.current.opening > 0) return;
     setDraft(inputHere);
     cur.current.draft = inputHere;
     setMessage(null);
@@ -334,7 +359,7 @@ function Sheets({ app }: { app: AppApi }) {
   };
 
   const undoStep = async () => {
-    if (cur.current.draft !== null) return;
+    if (cur.current.draft !== null || cur.current.opening > 0) return;
     const step = undo.current.pop();
     if (!step) return;
     try {
@@ -349,7 +374,7 @@ function Sheets({ app }: { app: AppApi }) {
   };
 
   const setFormat = async (fmt: SheetFormat) => {
-    if (!(await commit())) return;
+    if (!(await commit()) || cur.current.opening > 0) return;
     const { sheet: sh, row, col, book } = cur.current;
     try {
       const r = (await appCall({ call: "sheets_set_format", args: { book, sheet: sh, row, col, fmt } })) as { cells?: CellData[] };
@@ -364,7 +389,7 @@ function Sheets({ app }: { app: AppApi }) {
   };
 
   const switchSheet = async (i: number) => {
-    if (i === cur.current.sheet || !(await commit())) return;
+    if (i === cur.current.sheet || !(await commit()) || cur.current.opening > 0) return;
     cells.current = new Map();
     fetched.current = new Set();
     undo.current = [];
@@ -381,15 +406,18 @@ function Sheets({ app }: { app: AppApi }) {
 
   const askUnsaved = () => new Promise<Choice>((resolve) => setConfirm(() => resolve));
 
+  /** True when it is fine to leave this workbook: nothing unsaved, or saved, or
+   * discarded on purpose (and not changed since). */
   const guard = async (): Promise<boolean> => {
     if (!(await commit())) return false;
-    if (!cur.current.dirty) return true;
+    if (!cur.current.dirty || cur.current.leaving === cur.current.edits) return true;
     const choice = await askUnsaved();
     setConfirm(null);
     if (choice === "cancel") return false;
     // Changed again while it was saved: asked again.
     if (choice === "save") return (await save(false)) && guard();
-    return true;
+    cur.current.leaving = cur.current.edits;
+    return guard();
   };
 
   const save = async (asNew: boolean): Promise<boolean> => {
@@ -432,7 +460,7 @@ function Sheets({ app }: { app: AppApi }) {
 
   const openToken = async (token: string) => {
     try {
-      if (show((await appCall({ call: "sheets_open", args: { token } })) as BookInfo)) setFileToken(token);
+      if (await load({ call: "sheets_open", args: { token } })) setFileToken(token);
     } catch (e) {
       report("sheets_open", e);
       setNotice({ text: words(e), bad: true });
@@ -443,16 +471,19 @@ function Sheets({ app }: { app: AppApi }) {
     if (!(await guard())) return;
     try {
       const r = (await appCall({ call: "sheets_pick_open" })) as { token?: string };
-      if (r.token) await openToken(r.token);
+      // Changed while the dialog was open: asked about too.
+      if (r.token && (await guard())) await openToken(r.token);
     } catch (e) {
       setNotice({ text: words(e), bad: true });
+    } finally {
+      cur.current.leaving = null;
     }
   };
 
   const newBook = async () => {
     if (!(await guard())) return;
     try {
-      if (show((await appCall({ call: "sheets_new" })) as BookInfo)) setFileToken(null);
+      if (await load({ call: "sheets_new" })) setFileToken(null);
     } catch (e) {
       report("sheets_new", e);
       setNotice({ text: words(e), bad: true });
@@ -762,12 +793,17 @@ function Sheets({ app }: { app: AppApi }) {
     let looking = false;
     const look = async () => {
       // Not while a cell is being typed in or a save runs: a reload would take the text away.
-      if (off || looking || document.hidden || cur.current.saving || cur.current.draft !== null) return;
+      if (off || looking || document.hidden || cur.current.saving || cur.current.draft !== null || cur.current.opening > 0) return;
       looking = true;
       try {
         const r = (await appCall({ call: "sheets_look" })) as BookInfo;
         if (r.state === "off") off = true;
-        else if (r.state === "reloaded") show(r);
+        else if (r.state === "reloaded") {
+          // Typed in the moment it took: the file's newer version is open by now.
+          const late = cur.current.draft !== null;
+          show(r);
+          if (late) setNotice({ text: LOST_TO_RELOAD, bad: true });
+        }
         else if (r.state === "ask") setOutside("ask");
         else if (r.state === "gone") {
           if (!cur.current.goneSaid) setOutside("gone");
@@ -806,7 +842,7 @@ function Sheets({ app }: { app: AppApi }) {
 
   const takeTheirs = async () => {
     try {
-      if (show((await appCall({ call: "sheets_take_theirs" })) as BookInfo)) {
+      if (await load({ call: "sheets_take_theirs" })) {
         setNotice({ text: "Opened the other version. Your unsaved changes were not kept.", bad: false });
       }
     } catch (e) {
@@ -840,7 +876,7 @@ function Sheets({ app }: { app: AppApi }) {
 
   /** Puts the suggested edits in as one step: all of them or none. */
   const applySuggestion = async () => {
-    if (ask.kind !== "suggestion") return;
+    if (ask.kind !== "suggestion" || cur.current.opening > 0) return;
     const sh = cur.current.sheet;
     const { edits } = ask;
     try {
@@ -863,6 +899,7 @@ function Sheets({ app }: { app: AppApi }) {
   };
 
   const addChart = async (kind: "bar" | "line" | "pie", title: string, values: string, labels: string): Promise<string | null> => {
+    if (cur.current.opening > 0) return OPENING;
     try {
       const r = (await appCall({
         call: "sheets_chart_add",
@@ -882,7 +919,8 @@ function Sheets({ app }: { app: AppApi }) {
     void (async () => {
       try {
         // A page that started again after being hidden: the host still holds this window's workbook.
-        const now = (await appCall({ call: "sheets_current" })) as BookInfo;
+        // Nothing typed before the first workbook shows would be in it.
+        const now = (await locked(() => appCall({ call: "sheets_current" }))) as BookInfo;
         const launch = app.launch as { open?: string[]; template?: OfficeTemplate | null } | null;
         if (now.open) {
           show(now);
@@ -892,8 +930,8 @@ function Sheets({ app }: { app: AppApi }) {
         } else {
           const token = launch?.open?.[0];
           if (token) await openToken(token);
-          else if (launch?.template) show((await appCall({ call: "sheets_new_from_template", args: { template: launch.template } })) as BookInfo);
-          else show((await appCall({ call: "sheets_new" })) as BookInfo);
+          else if (launch?.template) await load({ call: "sheets_new_from_template", args: { template: launch.template } });
+          else await load({ call: "sheets_new" });
         }
       } catch (e) {
         setNotice({ text: words(e), bad: true });
@@ -912,8 +950,7 @@ function Sheets({ app }: { app: AppApi }) {
   const takeRecovered = async () => {
     if (!(await guard())) return;
     try {
-      const r = (await appCall({ call: "sheets_recover_take" })) as BookInfo;
-      if (show(r)) {
+      if (await load({ call: "sheets_recover_take" })) {
         setFileToken(null);
         markChanged();
       }
@@ -964,7 +1001,7 @@ function Sheets({ app }: { app: AppApi }) {
 
   // ---- drawing -------------------------------------------------------------------------
 
-  const status = dirty ? "Not saved yet" : hasFile ? "Saved" : "New workbook";
+  const status = opening ? "Opening…" : dirty ? "Not saved yet" : hasFile ? "Saved" : "New workbook";
   const sheets = info.sheets ?? [];
 
   return (
@@ -1010,6 +1047,7 @@ function Sheets({ app }: { app: AppApi }) {
           <select
             aria-label="Number format"
             value={here?.fmt ?? "general"}
+            disabled={opening}
             onChange={(e) => void setFormat((e.target as HTMLSelectElement).value as SheetFormat)}
           >
             {FORMATS.map((f) => (
@@ -1040,6 +1078,7 @@ function Sheets({ app }: { app: AppApi }) {
         col={sel.col}
         value={draft ?? inputHere}
         editing={draft !== null}
+        locked={opening}
         message={message}
         inputRef={barRef}
         onChange={(v) => {

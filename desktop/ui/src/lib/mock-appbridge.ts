@@ -313,12 +313,15 @@ let nextBook = 1;
 function answerBook(book: MockBook, body: AppCall): { ok: unknown } | null {
   const base = book.name.replace(/\.[^.]*$/, "");
   const tab = mock.tabs.at(-1);
-  if (body.call === "sheets_open" || body.call === "sheets_new" || !bookIds.has(tab)) bookIds.set(tab, nextBook++);
+  if (/^sheets_(open|new|take_theirs|recover_take)$/.test(body.call) || !bookIds.has(tab)) bookIds.set(tab, nextBook++);
   const id = bookIds.get(tab)!;
   const args: object = "args" in body ? body.args : {};
   if ("book" in args && args.book !== id) throw new HostErr("Another workbook is open in this window now, so I left it as it is.");
   switch (body.call) {
     case "sheets_current":
+    case "sheets_new":
+    case "sheets_take_theirs":
+    case "sheets_recover_take":
     case "sheets_open": {
       const names = ["Sheet1", ...(book.others ?? []).map((o) => o.name)];
       const sheets = names.map((name, i) => {

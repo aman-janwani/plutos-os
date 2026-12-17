@@ -489,27 +489,6 @@ test("Docs: with no document open nothing is said of its file", async ({ page })
   await expect(docs(page).getByText("What you see stays here")).toHaveCount(0);
 });
 
-test("Sheets: what is typed while another workbook opens never lands in it", async ({ page }) => {
-  await mountApp(page, "office", {
-    replies: { office_recent: { files: [] }, sheets_pick_open: { token: "tok-second" } },
-    book: { name: "Marks.pikkosheet", cells: { A1: "1" } },
-  });
-  await expect.poll(async () => (await appCalls(page)).some((c) => c.call === "office_dirty")).toBe(true);
-  await page.getByRole("button", { name: "New spreadsheet" }).click();
-  await expect(sheets(page).locator('[data-cell="A1"]')).toHaveText("1");
-  // The host has the next one open; this page hasn't heard yet.
-  await hold(page, "sheets_open");
-  await sheets(page).getByRole("button", { name: "Open", exact: true }).click();
-  await held(page);
-  await type(page, "99");
-  await expect.poll(() => count(page, "sheets_set_cell")).toBe(1);
-  expect(await page.evaluate(() => window.__mockApp!.book!.cells)).toEqual({ A1: "1" });
-  await expect(sheets(page).getByText("Another workbook is open in this window now, so I left it as it is.")).toBeVisible();
-  await letGo(page);
-  await expect(sheets(page).getByText("Another workbook is open in this window now, so I left it as it is.")).toHaveCount(0);
-  await expect(page.getByRole("tab", { name: /not saved/ })).toHaveCount(0);
-});
-
 test("Docs: an autosave the next document cut short isn't tried again for that one", async ({ page }) => {
   const e = EDITORS[0];
   await page.route("**/__fixture/first.js", (r) => r.fulfill({ contentType: "text/javascript", body: e.body("First") }));
@@ -549,4 +528,118 @@ test("Sheets: a place chosen for one workbook isn't used for the next", async ({
   await letGo(page);
   await expect(sheets(page).getByText("Another workbook is open in this window now, so I left it as it is.")).toBeVisible();
   await expect(sheets(page).getByText("Saved.")).toHaveCount(0);
+});
+
+// ---- Sheets: the workbook shown is about to go ---------------------------------------------------
+
+const MARKS = { name: "Marks.pikkosheet", cells: { A1: "1" } };
+
+/** A workbook whose A1 is "1", in a tab of its own. */
+async function marks(page: Page, extra: Record<string, unknown> = {}, look?: "ask") {
+  await mountApp(page, "office", {
+    replies: { office_recent: { files: [] }, sheets_pick_open: { token: "tok-second" }, ...extra },
+    book: { ...structuredClone(MARKS), ...(look ? { look } : {}) },
+  });
+  await expect.poll(async () => (await appCalls(page)).some((c) => c.call === "office_dirty")).toBe(true);
+  await page.getByRole("button", { name: "New spreadsheet" }).click();
+  await expect(at(page, "A1")).toHaveText("1");
+}
+const unsaved = (page: Page) => page.getByRole("tab", { name: /^Marks.*\(not saved\)$/ });
+const at = (page: Page, cell: string) => sheets(page).locator(`[data-cell="${cell}"]`);
+const pressIn = (page: Page, name: string) => sheets(page).getByRole("button", { name, exact: true }).click();
+const formula = (page: Page) => sheets(page).getByLabel("Formula", { exact: true });
+
+for (const o of [
+  { what: "opens", call: "sheets_open", press: "Open" },
+  { what: "is made", call: "sheets_new", press: "New" },
+  { what: "is recovered", call: "sheets_recover_take", press: "Open it" },
+  { what: "is put back from the file", call: "sheets_take_theirs", press: "Use the other version" },
+] as const) {
+  test(`Sheets: nothing can be typed in a workbook that goes while another ${o.what}`, async ({ page }) => {
+    await marks(
+      page,
+      o.press === "Open it" ? { sheets_recover_find: { found: true, message: "I kept your unsaved workbook." } } : {},
+      o.press === "Use the other version" ? "ask" : undefined,
+    );
+    // The host has the next one open; this page hasn't heard yet.
+    await hold(page, o.call);
+    await pressIn(page, o.press);
+    await held(page);
+    await expect(sheets(page).getByText("Opening…")).toBeVisible();
+    await type(page, "99");
+    await formula(page).focus();
+    await page.keyboard.type("99");
+    await page.keyboard.press("Enter");
+    await at(page, "A1").click();
+    await expect(formula(page)).toHaveValue("1");
+    await expect(sheets(page).getByLabel("Number format")).toBeDisabled();
+    expect(await count(page, "sheets_set_cell")).toBe(0);
+    await letGo(page);
+    await expect(sheets(page).getByText("Opening…")).toHaveCount(0);
+    await type(page, "99");
+    await expect(at(page, "A1")).toHaveText("99");
+    await expect(unsaved(page)).toBeVisible();
+    expect(await count(page, "sheets_set_cell")).toBe(1);
+  });
+}
+
+test("Sheets: the workbook shown can be typed in again when the next one doesn't open", async ({ page }) => {
+  await marks(page, { sheets_open: { err: "That file isn't available any more." } });
+  await type(page, "5");
+  await expect(unsaved(page)).toBeVisible();
+  await hold(page, "sheets_open");
+  await pressIn(page, "Open");
+  await pressIn(page, "Don't save");
+  await held(page);
+  await letGo(page);
+  await expect(sheets(page).getByText("That file isn't available any more.")).toBeVisible();
+  await expect(at(page, "A1")).toHaveText("5");
+  await type(page, "6");
+  await expect(at(page, "A2")).toHaveText("6");
+  await expect(unsaved(page)).toBeVisible();
+});
+
+test("Sheets: what is typed while a workbook is being chosen is asked about", async ({ page }) => {
+  await marks(page);
+  await type(page, "5");
+  await expect(unsaved(page)).toBeVisible();
+  await hold(page, "sheets_pick_open");
+  await pressIn(page, "Open");
+  await pressIn(page, "Don't save");
+  await held(page);
+  // Not even kept in its cell yet.
+  await sheets(page).getByRole("grid").focus();
+  await page.keyboard.type("6");
+  await letGo(page);
+  // "Don't save" was said of less than this.
+  await pressIn(page, "Cancel");
+  expect(await count(page, "sheets_open")).toBe(0);
+  await expect(at(page, "A1")).toHaveText("5");
+  await expect(at(page, "A2")).toHaveText("6");
+});
+
+test('Sheets: "Don\'t save" counts for one time only', async ({ page }) => {
+  await marks(page, { sheets_pick_open: { cancelled: true } });
+  await type(page, "5");
+  await expect(unsaved(page)).toBeVisible();
+  for (let i = 1; i <= 2; i++) {
+    await pressIn(page, "Open");
+    await pressIn(page, "Don't save");
+    await expect.poll(() => count(page, "sheets_pick_open")).toBe(i);
+  }
+});
+
+test("Sheets: text a reload took is said to be gone", async ({ page }) => {
+  await marks(page, { sheets_look: { state: "same" } });
+  await hold(page, "sheets_look");
+  await page.evaluate(() => {
+    const sheets = [{ name: "Sheet1", rows: 1, cols: 1 }];
+    window.__mockApp!.replies.sheets_look = { state: "reloaded", open: true, book: 1, name: "Marks", saved: true, dirty: false, sheets };
+  });
+  await held(page);
+  await sheets(page).getByRole("grid").focus();
+  await page.keyboard.type("7");
+  await page.evaluate(() => (window.__mockApp!.replies.sheets_look = { state: "same" }));
+  await letGo(page);
+  await expect(sheets(page).getByText("What you typed just now wasn't kept.")).toBeVisible();
 });
