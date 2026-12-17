@@ -272,3 +272,60 @@ fn a_document_whose_session_was_dropped_can_be_saved_as() {
     .unwrap();
     assert!(f.exists() && g.exists());
 }
+
+/// "Don't save", and an autosave of the same document still comes round while
+/// the next one is being chosen. A page that starts again then must get the new
+/// document from its file, never the old one's text under the new one's name.
+#[test]
+fn text_kept_for_one_document_never_comes_back_as_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let (roots, export) = home(dir.path());
+    let m = docs(&roots, &export);
+    let (a, b) = (roots.home.join("a.pikkodoc"), roots.home.join("b.pikkodoc"));
+    for (f, title) in [(&a, "A"), (&b, "B")] {
+        let doc = num(&m.new_doc(1).unwrap(), "doc");
+        m.choose_target(1, doc, f.clone()).unwrap();
+        send!(m, 1, doc, doc_text(title), |u| m
+            .save_end(1, doc, u, &roots))
+        .unwrap();
+    }
+    let mut own = Vec::new();
+    for next in ["open", "new", "template"] {
+        let doc = num(&m.open(1, &a, &roots).unwrap(), "doc");
+        m.draft_clear(1, doc).unwrap();
+        send!(m, 1, doc, doc_text("A, not to be saved"), |u| m
+            .draft_end(1, doc, u))
+        .unwrap();
+        assert_eq!(m.recover_find(1)["own"], true, "A is still the window's");
+        match next {
+            "open" => m.open(1, &b, &roots),
+            "new" => m.new_doc(1),
+            _ => m.new_from_template(1, &b, "Essay"),
+        }
+        .unwrap();
+        if m.recover_find(1)["own"] == true {
+            own.push(next);
+        }
+    }
+    assert_eq!(own, Vec::<&str>::new(), "A's text is B's now");
+}
+
+/// The window's own text that can't be read is nobody's to lose: the next
+/// document doesn't take its place, and it isn't taken for that one's.
+#[test]
+fn own_text_that_cannot_be_read_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (roots, export) = home(dir.path());
+    let m = docs(&roots, &export);
+    let doc = num(&m.new_doc(1).unwrap(), "doc");
+    let text = "not a document".to_owned();
+    send!(m, 1, doc, text.clone(), |u| m.draft_end(1, doc, u)).unwrap();
+    m.recover_take(1).unwrap_err();
+    let next = num(&m.new_doc(1).unwrap(), "doc");
+    assert_eq!(m.recover_find(1), serde_json::json!({ "found": false }));
+    send!(m, 1, next, doc_text("next"), |u| m.draft_end(1, next, u)).unwrap();
+    let kept = files(&roots)
+        .into_values()
+        .any(|b| String::from_utf8_lossy(&b).contains(&text));
+    assert!(kept);
+}

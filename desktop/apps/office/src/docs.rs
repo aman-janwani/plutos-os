@@ -402,11 +402,14 @@ impl DocsModule {
         })
     }
 
-    /// Starts window `win`'s session over: it lets go of the file it had.
+    /// Starts window `win`'s session over for another document: it lets go of
+    /// the file it had and of the text kept for it. That text is the last
+    /// document's; a page that starts again would be given it as this one's.
     fn reset(&self, win: u32, s: &mut Session) {
         if let Some(w) = s.watching.take() {
             self.editors.close(win, &w);
         }
+        let _ = self.drafts.clear(&self.draft_key(win));
         let used = s.used;
         *s = Session::new(used);
     }
@@ -854,7 +857,8 @@ impl DocsModule {
     /// The upload is the autosave text; it goes to this window's draft slot.
     /// Text over the draft journal's cap is not kept, and says so. The slot is
     /// the window's, whatever it holds, so it is written while `doc` can't be
-    /// replaced: a later document never finds this one's text there.
+    /// replaced, and emptied in the step that replaces it (see
+    /// [`DocsModule::reset`]): a later document never finds this one's text there.
     pub fn draft_end(&self, win: u32, doc: u32, upload: u32) -> Result<Value, String> {
         self.with_doc(win, doc, |s| {
             let text = s.uploads.finish(UploadId(upload)).map_err(chunk_words)?;
@@ -906,7 +910,18 @@ impl DocsModule {
     /// by a line saying so.
     pub fn recover_take(&self, win: u32) -> Result<Value, String> {
         if let Some(draft) = self.own_draft(win) {
-            return self.resume_own(win, &draft.text);
+            return self.resume_own(win, &draft.text).inspect_err(|_| {
+                // Nothing may be lost: out of the window's slot, which the next
+                // document takes. A later run offers it as any kept text.
+                let aside = format!("{}-unread", self.draft_key(win));
+                if self
+                    .drafts
+                    .write(&aside, &draft.text, draft.saved_at)
+                    .is_ok()
+                {
+                    let _ = self.drafts.clear(&self.draft_key(win));
+                }
+            });
         }
         let Some(draft) = self.newest_orphan() else {
             return Err("There's no kept text to open.".to_owned());
