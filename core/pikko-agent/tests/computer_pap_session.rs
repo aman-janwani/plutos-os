@@ -631,7 +631,7 @@ async fn model_wait_for_is_passed_through() {
         "never sent with the invoke"
     );
     // Both named actions offer it, in the words the brief gives.
-    for name in ["computer.node.act", "computer.app.verb"] {
+    for name in ["computer__node__act", "computer__app__verb"] {
         let schema = pikko_agent::computer::vision::pap_tool_schemas()
             .into_iter()
             .find(|t| t.to_string().contains(name))

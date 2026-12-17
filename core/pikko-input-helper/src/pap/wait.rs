@@ -218,7 +218,31 @@ pub async fn wait(
         if let Some(g) = guess.as_mut()
             && g.due(now())
         {
-            let Some(glance) = bounded(deadline, every, watch.glance()).await else {
+            // A look may be slow (the accessibility bus): the watch is
+            // still looked at meanwhile, so Stop, Pause and input end the
+            // wait at once.
+            let glance = watch.glance();
+            tokio::pin!(glance);
+            let glance = loop {
+                tokio::select! {
+                    got = &mut glance => break Some(got),
+                    () = tokio::time::sleep_until(deadline.min(next_look)) => {
+                        if tokio::time::Instant::now() >= deadline {
+                            break None;
+                        }
+                        match bounded(deadline, every, watch.ended(began, input_expected)).await {
+                            Some(end) => {
+                                if let Some(end) = end? {
+                                    return Ok(end);
+                                }
+                            }
+                            None => return Ok(WaitOutcome::TimedOut),
+                        }
+                        next_look = tokio::time::Instant::now() + every;
+                    }
+                }
+            };
+            let Some(glance) = glance else {
                 return Ok(WaitOutcome::TimedOut);
             };
             g.look(glance, now());

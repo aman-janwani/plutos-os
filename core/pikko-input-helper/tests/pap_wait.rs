@@ -320,6 +320,8 @@ struct FakeWatch {
     glances: Mutex<Vec<(u64, Glance)>>,
     from: Mutex<Option<Instant>>,
     looks: Mutex<Vec<u64>>,
+    /// Each look takes this long (the accessibility bus starting).
+    slow: Mutex<Option<Duration>>,
     config: PapConfig,
 }
 
@@ -365,6 +367,10 @@ impl WaitWatch for FakeWatch {
         *self.input.lock().unwrap()
     }
     async fn glance(&self) -> Option<Glance> {
+        let slow = *self.slow.lock().unwrap();
+        if let Some(d) = slow {
+            tokio::time::sleep(d).await;
+        }
         let now = tokio::time::Instant::now().into_std();
         let from = *self.from.lock().unwrap().get_or_insert(now);
         let at = now.duration_since(from).as_millis() as u64;
@@ -927,4 +933,23 @@ async fn bridge_settle_guess_uses_settle_ms() {
     assert_eq!(g.changes(), 1);
     g.look(None, t0 + ms(900));
     assert_eq!((g.changes(), g.busy()), (2, false));
+}
+
+/// A slow look at the bridge doesn't hold off the watch: a Stop during it
+/// ends the wait at once.
+#[tokio::test(start_paused = true)]
+async fn a_slow_bridge_look_doesnt_hold_off_a_stop() {
+    let w = world();
+    let watch = FakeWatch::default();
+    *watch.slow.lock().unwrap() = Some(ms(2000));
+    let start = tokio::time::Instant::now();
+    let (out, ()) = tokio::join!(
+        wait_watched(&w, "settled 300", ms(5000), &watch, ms(10)),
+        async {
+            tokio::time::sleep(ms(30)).await;
+            watch.end(Ok(WaitOutcome::Stopped));
+        }
+    );
+    assert_eq!(out, Ok(WaitOutcome::Stopped));
+    assert!(start.elapsed() <= ms(40), "{:?}", start.elapsed());
 }
