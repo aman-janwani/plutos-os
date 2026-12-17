@@ -1572,6 +1572,65 @@ fn a_ref_from_before_a_reobserve_never_names_another_node() {
     );
 }
 
+/// The app's own resync snapshot, in its old numbering, may come after the
+/// helper asked for a new observation and before the app heard of it. Every
+/// snapshot gives the source a new serial, so one (serial, id) never names
+/// two nodes: the old-numbering tree and the new one never share an id.
+#[test]
+fn an_old_numbering_snapshot_after_a_reobserve_never_shares_ids_with_the_new() {
+    let mut d = Desktop::new();
+    let windows = [notes_window()];
+    let new_note_tree = || vec![root("Notes", vec![2]), new_note(2, vec![1])];
+    let native = shared(vec![app_source(5, NOTES, new_note_tree(), vec![])]);
+    read_native(&mut d, &windows, &native, &req(None, PapScope::All));
+    {
+        let mut s = native.lock().unwrap();
+        let src = s.get_mut(5).unwrap();
+        src.reobserve();
+        // The old numbering's snapshot lands first.
+        feed(src, &Provider::new().snapshot(new_note_tree(), vec![]));
+    }
+    let (u, _) = read_native(&mut d, &windows, &native, &req(None, PapScope::All));
+    let interim = keyed(&mirror_of(&u), "notes.new").id;
+    let interim_ref = format!("#{interim}");
+    let json = fixture("practice-mail.json");
+    {
+        // Then the new observation's, where the app's id 2 is another button.
+        let mut s = native.lock().unwrap();
+        let delete = Node {
+            name: "Delete".into(),
+            key: Some("notes.delete".into()),
+            states: States::ENABLED,
+            bounds: rect(10, 20, 100, 30),
+            actions: vec![1],
+            ..Node::new(2, Role::Button)
+        };
+        feed(
+            s.get_mut(5).unwrap(),
+            &Provider::new().snapshot(vec![root("Notes", vec![2]), delete], vec![]),
+        );
+    }
+    let (u2, _) = read_native(&mut d, &windows, &native, &req(None, PapScope::All));
+    let delete = keyed(&mirror_of(&u2), "notes.delete").id;
+    assert_ne!(
+        delete, interim,
+        "the Delete button never takes New note's id"
+    );
+    assert_eq!(d.node_source(interim), None);
+    assert!(
+        ref_now_with(
+            &mut d,
+            &json,
+            &windows,
+            Some(&native),
+            &interim_ref,
+            Some(last_seq(&u2))
+        )
+        .is_none(),
+        "the interim ref names nothing"
+    );
+}
+
 fn ids_of(m: &Mirror) -> Vec<u64> {
     m.iter().map(|n| n.id).collect()
 }

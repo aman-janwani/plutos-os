@@ -1150,6 +1150,53 @@ fn the_same_is_logged_once_a_minute() {
     assert!(gate.allow(py, t + LOG_EVERY));
 }
 
+/// An invoke asked of one observation never reaches the next (Task 26, fix
+/// round 2): one still on its way to the compositor when the source is
+/// observed again is answered "gone" (it never ran); one already passed on
+/// may have run, so its asker hears nothing more and says so.
+#[tokio::test]
+async fn an_invoke_asked_before_a_reobserve_never_reaches_the_new_one() {
+    let (tx, mut out) = mpsc::channel(4);
+    let mut s = with_tree(NativeSource::window(7, NOTES.into(), 7, tx));
+    let inv = |id| pb::Invoke {
+        request_id: id,
+        node: Some(2),
+        action: 1,
+        ..Default::default()
+    };
+    // 5 reaches the compositor before the re-observe.
+    let mut passed = s.send_invoke(inv(5)).unwrap();
+    assert_eq!(out.recv().await.unwrap().request_id, 5);
+    assert!(s.pass(5));
+    // 6 is still in the queue when the source is observed again.
+    let mut queued = s.send_invoke(inv(6)).unwrap();
+    assert_eq!(out.recv().await.unwrap().request_id, 6);
+    s.reobserve();
+    assert!(!s.pass(6), "it never reaches the new observation");
+    let r = queued.try_recv().expect("answered at once");
+    assert_eq!(r.status, pb::InvokeStatus::Refused as i32);
+    assert_eq!(s.take_refusal(6), Some(Refusal::Gone));
+    assert!(matches!(
+        passed.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+    ));
+    assert!(s.pending.is_empty());
+
+    // The same when the tree is taken again by a snapshot of the app's own
+    // (an overflow, or the first of a new observation): a new serial.
+    let mut late = s.send_invoke(inv(7)).unwrap();
+    assert_eq!(out.recv().await.unwrap().request_id, 7);
+    for f in Provider::new(&["Delete"]).snapshot() {
+        s.take(&frame_of(&f).unwrap());
+    }
+    assert!(!s.pass(7));
+    assert_eq!(
+        late.try_recv().unwrap().status,
+        pb::InvokeStatus::Refused as i32
+    );
+    assert_eq!(s.take_refusal(7), Some(Refusal::Gone));
+}
+
 #[tokio::test]
 async fn invoke_result_resolves_pending() {
     let (tx, mut out) = mpsc::channel(4);
