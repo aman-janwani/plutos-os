@@ -96,7 +96,11 @@ fn firefox_gets_the_apps_socket_never_the_browsers_own() {
     assert_eq!(get("HOME"), Some("/home/me"));
     assert_eq!(get("LANG"), Some("ta_IN.UTF-8"));
     // Plutos's own variables and the browser unit's never do.
-    for gone in ["PIKKO_BROWSER_TEST_SANDBOX", "PLUTOS_PAP_SOCKET", "INVOCATION_ID"] {
+    for gone in [
+        "PIKKO_BROWSER_TEST_SANDBOX",
+        "PLUTOS_PAP_SOCKET",
+        "INVOCATION_ID",
+    ] {
         assert_eq!(get(gone), None, "{gone} reached Firefox");
     }
     assert!(

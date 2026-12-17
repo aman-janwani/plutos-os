@@ -214,7 +214,10 @@ fn a_nul_byte_never_reaches_firefox() {
         for private in [false, true] {
             let args = goes(url, private);
             assert_eq!(args.last().map(String::as_str), Some(want), "{url:?}");
-            assert!(args.iter().all(|a| !a.contains('\0')), "{url:?} -> {args:?}");
+            assert!(
+                args.iter().all(|a| !a.contains('\0')),
+                "{url:?} -> {args:?}"
+            );
         }
     }
     // A NUL in the host is no address at all.
@@ -227,10 +230,14 @@ fn an_over_long_address_never_hands_off() {
     let base = "https://example.com/";
     let at_limit = format!("{base}{}", "a".repeat(MAX_ADDRESS - base.len()));
     assert_eq!(at_limit.len(), MAX_ADDRESS);
-    assert_eq!(goes(&at_limit, false), [at_limit.clone()]);
+    assert_eq!(goes(&at_limit, false), std::slice::from_ref(&at_limit));
     let over = format!("{at_limit}a");
     for private in [false, true] {
-        assert!(handoff(&over, private).is_none(), "{} bytes handed off", over.len());
+        assert!(
+            handoff(&over, private).is_none(),
+            "{} bytes handed off",
+            over.len()
+        );
     }
     // Escaping counts: 11,000 spaces are 33,000 bytes once written as %20.
     let spaces = format!("{base}{}x", " ".repeat(11_000));

@@ -36,8 +36,9 @@ echo '<!doctype html><title>Plutos private</title><p>private' >"$TMP/www/private
 PORT=18765
 rig_spawn python3 -m http.server --bind 127.0.0.1 --directory "$TMP/www" "$PORT" >"$TMP/http.log" 2>&1
 
-# The normal window, on the default profile, with Marionette on.
-rig_spawn firefox --marionette --remote-allow-system-access "http://127.0.0.1:$PORT/normal.html" >"$TMP/firefox.log" 2>&1
+# The normal window, on the default profile, with Marionette on (and its
+# chrome scope, to ask each window whether it is private).
+MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 rig_spawn firefox --marionette --remote-allow-system-access "http://127.0.0.1:$PORT/normal.html" >"$TMP/firefox.log" 2>&1
 
 cat >"$TMP/windows.py" <<'PY'
 """Prints Firefox's windows as JSON: [[address, private], ...] (Marionette)."""
@@ -95,7 +96,9 @@ for (const w of Services.wm.getEnumerator("navigator:browser")) {
 }
 return out;
 """
-print(json.dumps(cmd("WebDriver:ExecuteScript", {"script": script, "args": []})["value"]))
+out = cmd("WebDriver:ExecuteScript", {"script": script, "args": []})["value"]
+cmd("WebDriver:DeleteSession", {})
+print(json.dumps(out))
 PY
 
 normal="http://127.0.0.1:$PORT/normal.html"
