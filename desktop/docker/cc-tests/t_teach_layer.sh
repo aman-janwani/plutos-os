@@ -11,7 +11,7 @@
 #                                       refused, and the layer is in no protected list
 #   teach_layer_absent_from_capture     a screenshot of the screen shows the marks;
 #                                       the helper's picture of it never does, and
-#                                       the marks are back afterwards
+#                                       the marks are back right after it (TeachShow)
 #   teach_marks_refused_in_words        bad JSON is refused in plain words
 #   teach_marks_need_a_session          marks with no bar (no session, no look) are
 #                                       refused (review fix 2)
@@ -227,6 +227,14 @@ echo "ok: clicks_pass_through_teach_layer"
 
 # ---- teach_layer_absent_from_capture
 helper_png "$TMP/helper.png"
+# Back as soon as the picture is taken (TeachShow), well before the shell's
+# longest hold (one second) ends.
+T0="$(date +%s%N)"
+until [ "$(teach_shown)" = 1 ]; do
+  [ $((($(date +%s%N) - T0) / 1000000)) -lt 700 ] || rig_assert_eq "$(teach_shown)" 1 "the marks are back right after the picture"
+  sleep 0.05
+done
+echo "marks back $((($(date +%s%N) - T0) / 1000000)) ms after the picture's answer"
 rig_assert_eq "$(not_green "$TMP/helper.png")" 0 "the helper's picture has no marks in it"
 # They come back by themselves.
 rig_wait '[ "$(teach_shown)" = 1 ] && rig_shot teach-back && [ "$(not_green "$RIG_OUT/teach-back.png")" -gt 200 ]' 10 ||

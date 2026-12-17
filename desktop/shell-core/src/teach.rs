@@ -509,8 +509,12 @@ mod tests {
     /// Review fix 4: the layer is hidden about as long as a picture takes.
     #[test]
     fn the_hide_is_short() {
-        assert!(HIDE_FOR <= Duration::from_millis(200));
-        assert!(HIDE_FOR >= Duration::from_millis(100));
+        // The helper ends the hide as soon as its copy is done
+        // (`TeachShow`); this is only the longest it lasts, for a helper
+        // that never says so. Two slow copies in a row (the rig, a busy
+        // laptop) fit in it; a frozen screen for a person does not.
+        assert!(HIDE_FOR <= Duration::from_secs(1));
+        assert!(HIDE_FOR >= Duration::from_millis(500));
     }
 
     /// Review fix 5: what `TeachHide` does with each layer, and how a second

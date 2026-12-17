@@ -109,6 +109,30 @@ mod tests {
         assert_eq!(g.teach_hides(), 1);
     }
 
+    /// Review fix 4: the marks come back as soon as the picture is taken,
+    /// not when the shell's hold ends; and only when they were hidden.
+    #[tokio::test]
+    async fn the_layer_is_shown_again_right_after_the_copy() {
+        let g = guard(Some(1_000));
+        let got = without_teach(&g, || 500, || async { Ok::<_, HelperError>(1) }).await;
+        assert_eq!(got, Ok(1));
+        assert_eq!(g.teach_shows(), 1);
+        // A copy that failed: shown again too.
+        let g = guard(Some(1_000));
+        let got: Result<(), _> = without_teach(
+            &g,
+            || 500,
+            || async { Err(HelperError::Failed("no".into())) },
+        )
+        .await;
+        assert!(got.is_err());
+        assert_eq!(g.teach_shows(), 1);
+        // Nothing drawn: nothing to show again.
+        let g = guard(Some(0));
+        let _ = without_teach(&g, || 0, || async { Ok::<_, HelperError>(()) }).await;
+        assert_eq!(g.teach_shows(), 0);
+    }
+
     #[tokio::test]
     async fn a_copy_after_the_layer_came_back_is_taken_again_once() {
         let g = guard(Some(1_000));
