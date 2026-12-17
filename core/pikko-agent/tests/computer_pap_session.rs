@@ -1193,13 +1193,19 @@ async fn point_outside_canvas_is_converted_or_asks() {
         (CLICK, at(300, 300)),
         (CLICK, at(700, 440)),
         (CLICK, json!({ "x": 60, "y": 65, "button": "right" })),
-        (DRAG, json!({ "from": { "x": 400, "y": 500 }, "to": { "x": 300, "y": 300 } })),
+        (
+            DRAG,
+            json!({ "from": { "x": 400, "y": 500 }, "to": { "x": 300, "y": 300 } }),
+        ),
     ] {
         let st = step(&r, &mut s, tool, args.clone()).await;
         let SessionState::WaitingApproval { id, preview } = st else {
             panic!("{args}: {st:?}");
         };
-        assert!(preview.contains("outside a drawing area"), "{args}: {preview}");
+        assert!(
+            preview.contains("outside a drawing area"),
+            "{args}: {preview}"
+        );
         assert_eq!(r.helper.performed().len(), 1, "{args}: nothing clicked");
         assert_eq!(r.helper.invokes().len(), 1, "{args}: nothing invoked");
         s.decline(id);

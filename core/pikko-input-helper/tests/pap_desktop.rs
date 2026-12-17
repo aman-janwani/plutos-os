@@ -2369,7 +2369,10 @@ fn assert_one_canvas(u: &PapUpdate, w: &CompWindow) -> u64 {
     assert_eq!(win.role, Role::Window);
     assert!(!win.states.contains(States::HIDDEN), "not hidden");
     assert_eq!(win.name, w.title);
-    assert_eq!(win.key.as_deref(), Some(format!("window.{}", w.app_id).as_str()));
+    assert_eq!(
+        win.key.as_deref(),
+        Some(format!("window.{}", w.app_id).as_str())
+    );
     assert_eq!(win.bounds, rect(100, 50, 480, 360));
     assert_eq!(win.children.len(), 1, "one canvas, nothing else");
     let c = m.node(win.children[0]).unwrap();
@@ -2379,7 +2382,9 @@ fn assert_one_canvas(u: &PapUpdate, w: &CompWindow) -> u64 {
     assert!(!c.states.intersects(States::HIDDEN | States::SECURE));
     let outline = compact_outline(&m, &Shape::default(), &Refs::new(&m));
     assert!(
-        outline.lines().any(|l| l.trim() == format!("[#{}] canvas", c.id)),
+        outline
+            .lines()
+            .any(|l| l.trim() == format!("[#{}] canvas", c.id)),
         "{outline}"
     );
     // A point target: a ref to it is its window's rectangle, not hidden.
