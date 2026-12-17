@@ -788,37 +788,48 @@ test("secure text is never read", async ({ page }) => {
   }
 });
 
-test("a send that fails part way is followed by a snapshot", async ({ page }) => {
-  await open(page, "basic");
-  const seq = await firstSnapshot(page);
-  const m = new Mirror();
-  for (const f of seq) m.apply(f);
-  await page.locator("[data-pap-key=notes]").evaluate((t) => (t as HTMLTextAreaElement).focus());
-  await page.keyboard.type("a");
-  await settled(page);
-  let from = (await frames(page)).length;
-  for (const f of (await frames(page)).slice(seq.length, from)) m.apply(f);
-  // The batch for "b" is a text delta, then a diff (the caret); the diff fails.
-  const errors: string[] = [];
-  page.on("pageerror", (e) => errors.push(e.message));
-  await page.evaluate(() => (window.__papFailKind = "diff"));
-  await page.keyboard.type("b");
-  await settled(page);
-  expect(errors).toContain("the host refused the frame");
-  const partial = (await frames(page)).slice(from);
-  expect(partial.map((f) => f.kind)).toEqual(["text_delta"]);
-  for (const f of partial) m.apply(f);
-  from = (await frames(page)).length;
-  await page.keyboard.type("c");
-  await settled(page);
-  const after = (await frames(page)).slice(from);
-  // A fresh snapshot, not a delta on top of a copy that missed a frame; the
-  // refused frame kept no seq.
-  expect(after[0]).toMatchObject({ kind: "snapshot", seq: from + 1 });
-  const notes = nodesOf(after).find((n) => n.key === "notes")!;
-  expect(notes.value).toEqual({ text: "abc" });
-  await expectMirrorMatches(page, m, after);
-});
+// WebKit sends `selectionchange` after the input event, sometimes late enough
+// to be a pass of its own, and any pass makes good a failed one. So what is
+// pinned is which frame comes next, not which event brings it; the second run
+// makes the late event certain.
+for (const late of [false, true]) {
+  test(`a send that fails part way is followed by a snapshot${late ? ", whatever event comes next" : ""}`, async ({
+    page,
+  }) => {
+    await open(page, "basic");
+    const seq = await firstSnapshot(page);
+    const m = new Mirror();
+    for (const f of seq) m.apply(f);
+    await page.locator("[data-pap-key=notes]").evaluate((t) => (t as HTMLTextAreaElement).focus());
+    await page.keyboard.type("a");
+    await settled(page);
+    const from = (await frames(page)).length;
+    for (const f of (await frames(page)).slice(seq.length, from)) m.apply(f);
+    // The batch for "b" is a text delta, then a diff (the caret); the diff fails.
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.evaluate(() => (window.__papFailKind = "diff"));
+    await page.keyboard.type("b");
+    await settled(page);
+    if (late) {
+      await page.evaluate(() => document.dispatchEvent(new Event("selectionchange")));
+      await settled(page);
+      expect((await frames(page)).length, "one event is enough").toBeGreaterThan(from + 1);
+    }
+    await page.keyboard.type("c");
+    await settled(page);
+    expect(errors).toEqual(["the host refused the frame"]);
+    const [delta, ...after] = (await frames(page)).slice(from);
+    expect(delta!.kind).toBe("text_delta");
+    m.apply(delta!);
+    // A fresh snapshot, not a delta on top of a copy that missed a frame; the
+    // refused frame kept no seq.
+    expect(after[0]).toMatchObject({ kind: "snapshot", seq: from + 2 });
+    await expectMirrorMatches(page, m, after);
+    const notes = [...m.nodes.values()].find((n) => n.key === "notes")!;
+    expect(notes.value).toEqual({ text: "abc" });
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Invokes: standard verbs and app verbs
