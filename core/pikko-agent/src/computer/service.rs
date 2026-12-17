@@ -29,7 +29,7 @@ use super::rules::{NeverShow, path_to, plutos_risk, risk_name, tab_key, undo_ver
 use super::session::{
     CANT_HIDE, Clock, Session, SessionDeps, SessionState, StepLog, outline, start_preview,
 };
-use super::session::{CANT_READ_SCREEN, look_mirror};
+use super::session::{CANT_READ_ON_DEVICE, CANT_READ_SCREEN, look_mirror};
 use super::{ComputerAction, Element, Point, Rect};
 use crate::events::EventHub;
 use crate::ipc::{PendingQuestion, Response, SessionPhase, SessionView, Settled, Where};
@@ -89,6 +89,11 @@ pub trait VisionSource: Send + Sync {
     fn device_only(&self) -> bool;
     /// The cloud model with its spending check.
     async fn cloud_route(&self) -> Result<VisionRoute, VisionSetupError>;
+    /// The on-device text model for the text loop (`local_agent_model`,
+    /// Task 38), with no spending check. A source without one says so.
+    async fn local_route(&self) -> Result<VisionRoute, VisionSetupError> {
+        Err(VisionSetupError(DEVICE_ONLY_WORDS.into()))
+    }
 }
 
 /// The real source: the chooser and its `models.toml`.
@@ -101,6 +106,17 @@ impl VisionSource for ChooserVision {
     }
     async fn cloud_route(&self) -> Result<VisionRoute, VisionSetupError> {
         self.0.route(false).await
+    }
+    async fn local_route(&self) -> Result<VisionRoute, VisionSetupError> {
+        self.0.route_local_text().await
+    }
+}
+
+/// Where a route's model runs, as questions and session views say it.
+fn place_of(route: &VisionRoute) -> Where {
+    match route.used {
+        Used::Local => Where::Device,
+        Used::Cloud => Where::Cloud,
     }
 }
 
@@ -306,25 +322,48 @@ impl ComputerService {
         None
     }
 
+    /// The model a look or a session uses: the cloud's, or with "This
+    /// device only" on the on-device text model (Task 38), which reads the
+    /// apps' trees and never a picture. So the device's needs `[pap]
+    /// text_loop` on and `local_agent_model` set; without either, today's
+    /// refusal.
+    async fn route(&self) -> Result<VisionRoute, Response> {
+        if self.vision.device_only() {
+            if !self.session_pap().text_loop {
+                return Err(Self::refused(DEVICE_ONLY_WORDS));
+            }
+            return self
+                .vision
+                .local_route()
+                .await
+                .map_err(|_| Self::refused(DEVICE_ONLY_WORDS));
+        }
+        self.vision
+            .cloud_route()
+            .await
+            .map_err(|e| Self::refused(e.to_string()))
+    }
+
     pub async fn look(&self, window: Option<String>) -> Response {
         if let Some(refusal) = self.gate() {
             return refusal;
         }
-        if self.vision.device_only() {
-            return Self::refused(DEVICE_ONLY_WORDS);
-        }
-        let route = match self.vision.cloud_route().await {
+        let route = match self.route().await {
             Ok(r) => r,
-            Err(e) => return Self::refused(e.to_string()),
+            Err(refusal) => return refusal,
         };
-        // Cloud only (R11): every look asks first.
+        // Every look asks first (R11); on the cloud, with the sentence.
         let id = Uuid::new_v4();
+        let cloud = route.used == Used::Cloud;
         let question = PendingQuestion {
             id,
             summary: "Look at your screen".into(),
-            details: vec![CLOUD_LOOK_SENTENCE.into()],
+            details: cloud
+                .then(|| CLOUD_LOOK_SENTENCE.to_string())
+                .into_iter()
+                .collect(),
             approve_label: Some("Look".into()),
-            place: Some(Where::Cloud),
+            place: Some(place_of(&route)),
         };
         self.questions.add(
             question.clone(),
@@ -343,12 +382,9 @@ impl ComputerService {
         if self.session_active() {
             return Self::refused(BUSY_WORDS);
         }
-        if self.vision.device_only() {
-            return Self::refused(DEVICE_ONLY_WORDS);
-        }
-        let route = match self.vision.cloud_route().await {
+        let route = match self.route().await {
             Ok(r) => r,
-            Err(e) => return Self::refused(e.to_string()),
+            Err(refusal) => return refusal,
         };
         if !allow_while_shared {
             let helper = match self.helper() {
@@ -379,7 +415,7 @@ impl ComputerService {
             summary: format!("Use your computer to: {}", goal.trim()),
             details,
             approve_label: Some("Start".into()),
-            place: Some(Where::Cloud),
+            place: Some(place_of(&route)),
         };
         self.questions.add(
             question.clone(),
@@ -437,7 +473,7 @@ impl ComputerService {
             phase: SessionPhase::Starting,
             text: "Starting.".into(),
             step: 0,
-            place: Some(Where::Cloud),
+            place: Some(place_of(&route)),
             estimate: estimate.clone(),
         };
         tokio::spawn(async move {
@@ -509,6 +545,7 @@ impl ComputerService {
             // `--even-while-sharing`: the helper's own check lets this session through.
             let _ = tee.allow_shared(true).await;
         }
+        let place = place_of(&route);
         let mut deps = SessionDeps::from_route(tee.clone(), route);
         deps.never_show = self.never_show.clone();
         deps.clock = self.clock.clone();
@@ -524,12 +561,13 @@ impl ComputerService {
         {
             deps.changes = c;
         }
-        // The cloud indicator is on for as long as the session can send a picture.
-        let _cloud = self.events.cloud_use();
+        // The cloud indicator is on for as long as the session can send a
+        // picture; on the device's route nothing leaves it.
+        let _cloud = (place == Where::Cloud).then(|| self.events.cloud_use());
         let mut session = Session::new(&goal);
         session.approve(1);
         let mut last: Option<SessionView> = None;
-        self.publish_view(&mut last, &session, &estimate);
+        self.publish_view(&mut last, &session, &estimate, place);
         let mut final_note: Option<&str> = None;
         let mut stopped = false;
         while !stopped && !session.is_over() {
@@ -545,7 +583,7 @@ impl ComputerService {
                     summary: preview,
                     details: Vec::new(),
                     approve_label: Some("Click".into()),
-                    place: Some(Where::Cloud),
+                    place: Some(place),
                 };
                 self.questions.add(
                     question.clone(),
@@ -553,7 +591,7 @@ impl ComputerService {
                     self.clock.now(),
                 );
                 self.publish_question(&question);
-                self.publish_view(&mut last, &session, &estimate);
+                self.publish_view(&mut last, &session, &estimate, place);
                 loop {
                     tokio::select! {
                         answer = rx.recv() => {
@@ -592,7 +630,7 @@ impl ComputerService {
                     tokio::time::sleep(POLL).await;
                 }
             }
-            self.publish_view(&mut last, &session, &estimate);
+            self.publish_view(&mut last, &session, &estimate, place);
         }
         if stopped {
             session.stop();
@@ -614,7 +652,7 @@ impl ComputerService {
                 let _ = helper.pap_end().await;
             }
         }
-        let mut view = view_of(&session, &estimate);
+        let mut view = view_of(&session, &estimate, place);
         if let Some(note) = final_note {
             view.text = note.into();
         }
@@ -655,8 +693,9 @@ impl ComputerService {
         last: &mut Option<SessionView>,
         session: &Session,
         estimate: &Option<String>,
+        place: Where,
     ) {
-        let view = view_of(session, estimate);
+        let view = view_of(session, estimate, place);
         if last.as_ref() != Some(&view) {
             *last = Some(view.clone());
             self.publish_session(view);
@@ -719,8 +758,16 @@ impl ComputerService {
         if let Some(refusal) = self.gate() {
             return Some(refusal);
         }
-        // "This device only" may have been switched on while it waited (R11).
-        if self.vision.device_only() {
+        // "This device only" may have been switched on while it waited
+        // (R11): a question for the cloud is then refused. One for the
+        // device's model stands either way.
+        let cloud = match &what {
+            Question::Look { route, .. } | Question::Start { route, .. } => {
+                route.used == Used::Cloud
+            }
+            Question::Click { .. } => false,
+        };
+        if cloud && self.vision.device_only() {
             return Some(Self::refused(DEVICE_ONLY_WORDS));
         }
         Some(match what {
@@ -905,13 +952,67 @@ impl ComputerService {
             Ok(h) => h,
             Err(words) => return Self::refused(words),
         };
-        let result = self.look_with(&*helper, window.as_deref(), &route).await;
+        let result = match route.used {
+            Used::Cloud => self.look_with(&*helper, window.as_deref(), &route).await,
+            Used::Local => {
+                let r = self
+                    .look_on_device(&*helper, window.as_deref(), &route)
+                    .await;
+                self.trees_done(&*helper).await;
+                r
+            }
+        };
         // The dot goes away on every path.
         let _ = helper.bar(BarState::Hidden).await;
         drop(helper);
         self.slot.lock().unwrap_or_else(|e| e.into_inner()).uses += 1;
         self.schedule_idle_close();
         result
+    }
+
+    /// A look with "This device only" on (Task 38): the apps' trees, read
+    /// as the text loop reads them, described by the on-device model. No
+    /// picture is taken; `window` keeps only windows with that title.
+    async fn look_on_device(
+        &self,
+        helper: &dyn InputHelper,
+        window: Option<&str>,
+        route: &VisionRoute,
+    ) -> Response {
+        if let Err(e) = helper.bar(BarState::Looking).await {
+            return helper_failure(e);
+        }
+        let shape = self.session_pap().shape();
+        let read = PapRead {
+            keep: false,
+            since: None,
+            scope: PapScope::All,
+            shape: shape.clone(),
+        };
+        let update = match helper.pap_read(read).await {
+            Ok(u) => u,
+            Err(HelperError::Failed(w)) if w == CANT_READ_TREES => {
+                return Self::refused(CANT_READ_ON_DEVICE);
+            }
+            Err(e) => return helper_failure(e),
+        };
+        let Some(m) = look_mirror(&update) else {
+            return Self::refused(CANT_READ_SCREEN);
+        };
+        let m = match window {
+            Some(title) => only_window(&m, title),
+            None => m,
+        };
+        let outline = pap_tree::compact_outline(&m, &shape, &pap_tree::Refs::new(&m));
+        match route.model.describe_outline(&outline).await {
+            Ok(description) => Response::Looked {
+                description,
+                place: Some(Where::Device),
+            },
+            Err(e) => Response::Error {
+                message: e.to_string(),
+            },
+        }
     }
 
     async fn look_with(
@@ -951,6 +1052,23 @@ impl ComputerService {
             },
         }
     }
+}
+
+/// `m` with only the windows titled `title` under the desktop (other
+/// children of the desktop, such as Plutos's own panes, stay), as
+/// [`dump_tree`] keeps them.
+fn only_window(m: &Mirror, title: &str) -> Mirror {
+    let root_id = m.root_id();
+    let mut nodes: Vec<pap_tree::Node> = m.iter().cloned().collect();
+    for n in nodes.iter_mut().filter(|n| n.id == root_id) {
+        n.children.retain(|c| {
+            m.node(*c)
+                .is_none_or(|w| w.role != Role::Window || w.name == title)
+        });
+    }
+    let mut out = Mirror::from_tree(m.seq(), root_id, nodes, m.focus());
+    out.set_actions(m.actions().to_vec());
+    out
 }
 
 /// The most a dump may be (the JSON text, in bytes).
@@ -1268,7 +1386,7 @@ fn helper_failure(e: HelperError) -> Response {
 }
 
 /// A session's state in words for clients.
-fn view_of(session: &Session, estimate: &Option<String>) -> SessionView {
+fn view_of(session: &Session, estimate: &Option<String>, place: Where) -> SessionView {
     let (phase, text) = match session.state() {
         SessionState::Running => (SessionPhase::Running, session.report()),
         // A question is open: the bar and the pending list ask; the phase stays Running.
@@ -1287,7 +1405,7 @@ fn view_of(session: &Session, estimate: &Option<String>) -> SessionView {
         phase,
         text,
         step: session.step_count(),
-        place: Some(Where::Cloud),
+        place: Some(place),
         estimate: estimate.clone(),
     }
 }

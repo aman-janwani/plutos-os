@@ -19,8 +19,7 @@ use pikko_agent::computer::*;
 use pikko_agent::ipc::{Response, SessionPhase, SessionView, Where};
 use pikko_agent::lock::LockWatch;
 use pikko_agent::model::{
-    ModelChooser, ModelError, OpenAiCompatClient, SpendTracker, Used, VisionRoute,
-    VisionSetupError,
+    ModelChooser, ModelError, OpenAiCompatClient, SpendTracker, Used, VisionRoute, VisionSetupError,
 };
 use pikko_agent::models_cmd::{ModelKey, parse_key, read_models, set_model};
 use pikko_agent::secrets::{MemoryStore, SecretStore};
@@ -303,7 +302,8 @@ fn turns_text(c: &ModelCall) -> String {
 async fn device_only_with_local_model_runs_text_loop() {
     let r = rig();
     r.helper.push_pap(pap_frames());
-    r.local.push(ACT, json!({ "node": "#6", "action": "focus" }));
+    r.local
+        .push(ACT, json!({ "node": "#6", "action": "focus" }));
     r.local.push(DONE, json!({ "summary": "Applied." }));
     run_session(&r, "Press Apply").await;
     let calls = r.local.calls();
@@ -346,10 +346,7 @@ async fn device_only_never_captures() {
     }
     // And the step log says so.
     let log = r.computer.last_session_log();
-    assert!(
-        log.iter().any(|s| s.text == PICTURE_NEEDS_CLOUD),
-        "{log:?}"
-    );
+    assert!(log.iter().any(|s| s.text == PICTURE_NEEDS_CLOUD), "{log:?}");
     assert_eq!(
         PICTURE_NEEDS_CLOUD,
         "Part of this screen can only be read with a picture, which needs the cloud."
@@ -362,7 +359,8 @@ async fn device_only_never_calls_cloud() {
     let mut rx = r.events.subscribe();
     r.helper.push_pap(pap_frames());
     r.local.push(LOOK, json!({}));
-    r.local.push(ACT, json!({ "node": "#6", "action": "focus" }));
+    r.local
+        .push(ACT, json!({ "node": "#6", "action": "focus" }));
     r.local.push(DONE, json!({ "summary": "Done." }));
     // A whole session, then a look: the cloud route panics if asked for,
     // and its model panics if called.
@@ -475,9 +473,7 @@ async fn device_only_look_reads_the_tree_without_a_picture() {
     r.local.push_text("A practice form with an Apply button.");
     let ask = r.computer.look(None).await;
     match &ask {
-        Response::NeedsApproval {
-            details, place, ..
-        } => {
+        Response::NeedsApproval { details, place, .. } => {
             assert!(!details.iter().any(|d| d == CLOUD_LOOK_SENTENCE));
             assert_eq!(*place, Some(Where::Device));
         }
@@ -568,11 +564,12 @@ async fn server() -> MockServer {
 
 fn chooser(local: &MockServer, cloud: &MockServer, models: &std::path::Path) -> ModelChooser {
     let store = MemoryStore::default();
-    store
-        .set(pikko_agent::model::OPENROUTER_KEY, "k")
-        .unwrap();
+    store.set(pikko_agent::model::OPENROUTER_KEY, "k").unwrap();
     ModelChooser::new(
-        Arc::new(OpenAiCompatClient::local(format!("{}/v1", local.uri()), "chat")),
+        Arc::new(OpenAiCompatClient::local(
+            format!("{}/v1", local.uri()),
+            "chat",
+        )),
         format!("{}/v1", cloud.uri()),
         "cloud-model".into(),
         Arc::new(store),
@@ -696,7 +693,11 @@ async fn the_local_route_refuses_a_server_off_this_device() {
     let d = tempfile::tempdir().unwrap();
     let models = d.path().join("models.toml");
     std::fs::write(&models, "local_agent_model = \"test/on-device\"\n").unwrap();
-    for far in ["http://192.0.2.1:11434/v1", "https://example.org/v1", "nonsense"] {
+    for far in [
+        "http://192.0.2.1:11434/v1",
+        "https://example.org/v1",
+        "nonsense",
+    ] {
         let c = ModelChooser::new(
             Arc::new(OpenAiCompatClient::local(far.into(), "chat")),
             format!("{}/v1", cloud.uri()),
@@ -706,10 +707,7 @@ async fn the_local_route_refuses_a_server_off_this_device() {
         )
         .with_models_file(models.clone())
         .with_local_url(far.into());
-        assert!(
-            c.vision_handle().route_local_text().await.is_err(),
-            "{far}"
-        );
+        assert!(c.vision_handle().route_local_text().await.is_err(), "{far}");
     }
     for near in [
         "http://127.0.0.1:11434/v1",
@@ -725,10 +723,7 @@ async fn the_local_route_refuses_a_server_off_this_device() {
         )
         .with_models_file(models.clone())
         .with_local_url(near.into());
-        assert!(
-            c.vision_handle().route_local_text().await.is_ok(),
-            "{near}"
-        );
+        assert!(c.vision_handle().route_local_text().await.is_ok(), "{near}");
     }
 }
 

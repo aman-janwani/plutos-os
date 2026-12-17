@@ -716,6 +716,25 @@ pub struct VisionRoute {
     pub used: Used,
 }
 
+/// True when `url` is plain HTTP(S) to this computer's loopback address:
+/// with "This device only" on, nothing may leave it.
+fn is_this_device(url: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if !matches!(u.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = u.host_str() else {
+        return false;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 /// See [`ModelChooser::vision_handle`].
 #[derive(Clone)]
 pub struct VisionHandle {
@@ -736,11 +755,35 @@ impl VisionHandle {
 
     fn configured_model(&self, key: &str) -> Option<String> {
         let m = crate::models_cmd::read_models(self.models_file.as_ref()?).ok()?;
-        if key == "local_vision_model" {
-            m.local_vision_model
-        } else {
-            m.cloud_vision_model
+        match key {
+            "local_vision_model" => m.local_vision_model,
+            "local_agent_model" => m.local_agent_model,
+            _ => m.cloud_vision_model,
         }
+    }
+
+    /// The on-device text model for the text loop (`local_agent_model`,
+    /// Task 38), with no spending check. It reads the screen's outline
+    /// only: its prompt and tools are the short on-device ones, and it
+    /// never sends a picture. Its server must be on this device.
+    pub async fn route_local_text(&self) -> Result<VisionRoute, VisionSetupError> {
+        let Some(model) = self.configured_model("local_agent_model") else {
+            return Err(VisionSetupError(
+                "I don't know which on-device model to use yet. Choose one with: pikko models set local_agent_model <id>"
+                    .into(),
+            ));
+        };
+        if !is_this_device(&self.local_url) {
+            return Err(VisionSetupError(
+                "The on-device model's address isn't on this computer, so I won't use it.".into(),
+            ));
+        }
+        let client = OpenAiCompatClient::local(self.local_url.clone(), &model);
+        Ok(VisionRoute {
+            model: Arc::new(OpenAiVisionModel::on_device(Arc::new(client))),
+            budget: Arc::new(NoBudget),
+            used: Used::Local,
+        })
     }
 
     /// The cloud model with its spending check (`local` false), whatever the switch says.

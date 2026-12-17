@@ -1,4 +1,4 @@
-//! `pikko models`: choose the screen-reading model and list image-capable ones.
+//! `pikko models`: choose the screen-reading models and list image-capable ones.
 
 use std::path::Path;
 
@@ -8,17 +8,22 @@ use serde::Deserialize;
 pub const IMAGE_MODELS_URL: &str = "https://openrouter.ai/api/v1/models?input_modalities=image";
 const MAX_ID_LEN: usize = 200;
 
-/// The settings `pikko models set` can change. There is no on-device model
-/// in this release, so only the cloud one is offered.
+/// The settings `pikko models set` can change. There is no on-device
+/// vision model in this release; the on-device text model for the text
+/// loop (Task 38) is the founder's own install.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelKey {
     CloudVision,
+    /// A text model on an OpenAI-compatible server on this device, which
+    /// reads the screen's outline with "This device only" on.
+    LocalAgent,
 }
 
 impl ModelKey {
     pub fn name(self) -> &'static str {
         match self {
             ModelKey::CloudVision => "cloud_vision_model",
+            ModelKey::LocalAgent => "local_agent_model",
         }
     }
 }
@@ -27,9 +32,11 @@ impl ModelKey {
 pub fn parse_key(name: &str) -> Result<ModelKey, String> {
     match name {
         "cloud_vision_model" => Ok(ModelKey::CloudVision),
+        "local_agent_model" => Ok(ModelKey::LocalAgent),
         "local_vision_model" => Err("The on-device model arrives in an update.".into()),
         _ => Err(
-            "I only know cloud_vision_model. Try: pikko models set cloud_vision_model <id>".into(),
+            "I only know cloud_vision_model and local_agent_model. Try: pikko models set cloud_vision_model <id>"
+                .into(),
         ),
     }
 }
@@ -46,6 +53,7 @@ pub fn default_models_file() -> Option<std::path::PathBuf> {
 pub struct ModelsFile {
     pub cloud_vision_model: Option<String>,
     pub local_vision_model: Option<String>,
+    pub local_agent_model: Option<String>,
 }
 
 fn parse_text(file: &Path, text: &str) -> Result<toml::Table, String> {
@@ -76,6 +84,7 @@ pub fn read_models(file: &Path) -> Result<ModelsFile, String> {
     Ok(ModelsFile {
         cloud_vision_model: get("cloud_vision_model"),
         local_vision_model: get("local_vision_model"),
+        local_agent_model: get("local_agent_model"),
     })
 }
 
