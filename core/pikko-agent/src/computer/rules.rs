@@ -628,6 +628,18 @@ pub fn input_refused(path: &[&Node]) -> Option<&'static str> {
         .then_some(SEE_ONLY_WORDS)
 }
 
+/// The end of a point question's preview: the point isn't on a canvas.
+pub const OFF_CANVAS: &str = "outside a drawing area.";
+
+/// True when `path` (from `path_at`) ends inside a canvas node that nothing
+/// above hides: the one place a point target is for (Task 34).
+pub fn on_canvas(path: &[&Node]) -> bool {
+    path.iter().any(|n| n.role == Role::Canvas)
+        && !path
+            .iter()
+            .any(|n| n.is_secure() || n.states.intersects(States::SECURE | States::HIDDEN))
+}
+
 /// A Plutos surface the shell protects: a pane right under the root that
 /// isn't a shell surface (`shell.<name>`).
 fn protected(path: &[&Node]) -> bool {
@@ -984,6 +996,9 @@ pub fn judge_pap(
 ///   change just happen; send, delete and spend always ask first.
 /// - A click, drag or typing that would land in a Settings window or a
 ///   see-only part is refused; scrolling isn't.
+/// - A click or drag at a point is for a canvas (Task 34): one that ends
+///   anywhere else asks first. (A click on a node with a press is made that
+///   press before it is judged, so it never gets here.)
 /// - Reading a password box, or anything hidden, is refused.
 pub fn judge_pap_in(
     action: &ComputerAction,
@@ -1045,10 +1060,22 @@ pub fn judge_pap_in(
                 },
             }
         }
+        // A point is for a canvas (Task 34): a click that would have landed
+        // on a node with a press was made that press before this; any other
+        // point asks first.
         ComputerAction::Click {
             target: Target::Point(p),
             ..
-        } => refuse_input(path_at(m, *p)),
+        } => {
+            let path = path_at(m, *p);
+            match input_refused(&path) {
+                Some(w) => reject(w),
+                None if on_canvas(&path) => Verdict::Allow,
+                None => Verdict::AskFirst {
+                    preview: format!("Click at ({:.0}, {:.0}), {OFF_CANVAS}", p.x, p.y),
+                },
+            }
+        }
         ComputerAction::Click {
             target: Target::Element(id),
             ..
@@ -1057,11 +1084,19 @@ pub fn judge_pap_in(
             None => Verdict::Allow,
         },
         ComputerAction::Drag { from, to } => {
-            let a = refuse_input(path_at(m, *from));
-            if a != Verdict::Allow {
-                return a;
+            let (a, b) = (path_at(m, *from), path_at(m, *to));
+            if let Some(w) = input_refused(&a).or(input_refused(&b)) {
+                return reject(w);
             }
-            refuse_input(path_at(m, *to))
+            if on_canvas(&a) && on_canvas(&b) {
+                return Verdict::Allow;
+            }
+            Verdict::AskFirst {
+                preview: format!(
+                    "Drag from ({:.0}, {:.0}) to ({:.0}, {:.0}), {OFF_CANVAS}",
+                    from.x, from.y, to.x, to.y
+                ),
+            }
         }
         ComputerAction::Type { .. } | ComputerAction::Press { .. } => match m.focus() {
             Some(f) => refuse_input(path_to(m, f)),

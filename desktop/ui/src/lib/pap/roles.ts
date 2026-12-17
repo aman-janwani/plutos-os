@@ -192,7 +192,8 @@ const TAGS: Record<string, PapRole> = {
   THEAD: "RowGroup",
   TR: "Row",
   UL: "List",
-  VIDEO: "Video",
+  // A video is pixels the page doesn't name: a canvas (Task 34).
+  VIDEO: "Canvas",
 };
 
 const INPUTS: Record<string, PapRole> = {
@@ -232,8 +233,14 @@ export interface RoleInfo {
 /** Longest raw role string sent. */
 const RAW_MAX = 64;
 
-/** The element's role: its first known ARIA role, else its tag's. */
+/** Marks an element whose pixels are its content (a slide, a game board):
+ * a canvas node, whatever its role, and nothing inside it is read. */
+export const CANVAS_ATTR = "data-pap-canvas";
+
+/** The element's role: a canvas if the app marks it one, else its first
+ * known ARIA role, else its tag's. */
 export function roleOf(el: Element): RoleInfo {
+  if (el.hasAttribute(CANVAS_ATTR)) return { role: "Canvas", explicit: true, presentational: false };
   const attr = el.getAttribute("role");
   if (attr !== null && attr.trim() !== "") {
     for (const token of attr.trim().toLowerCase().split(/\s+/)) {

@@ -1070,7 +1070,16 @@ async fn a_click_stays_a_click_under_a_node_with_other_actions() {
     }));
     let mut s = session();
     s.show_tree(m);
-    step(&r, &mut s, CLICK, json!({ "x": 50, "y": 270 })).await;
+    // A point that isn't on a canvas asks first (Task 34); after the yes it
+    // is a click, never a press of the group.
+    let st = step(&r, &mut s, CLICK, json!({ "x": 50, "y": 270 })).await;
+    let SessionState::WaitingApproval { id, preview } = st else {
+        panic!("{st:?}");
+    };
+    assert_eq!(preview, "Click at (50, 270), outside a drawing area.");
+    assert!(r.helper.performed().is_empty());
+    s.approve(id);
+    s.step(&r.deps).await;
     assert!(r.helper.invokes().is_empty(), "{:?}", r.helper.invokes());
     assert_eq!(r.helper.performed().len(), 1, "{:?}", logs(&s));
 }

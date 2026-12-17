@@ -12,6 +12,15 @@
 //!   and today's name: `""` for never-show (and then no key either, so not
 //!   even its app id is sent), else `UNANSWERED_NAME`. Its title never
 //!   leaves the helper (F9).
+//! - A canvas window (Task 34): a window with no tree to read (no provider,
+//!   and the bridge reads nothing of it) whose app has the `pixels` right is
+//!   one window node, named by its title, with one `Canvas` child covering
+//!   it, so the agent's loop is the same as for a provider's canvas. The
+//!   right is the app's real identity's (its scene's app, else its process's
+//!   app), never what the window calls itself, and a scene's own rights must
+//!   allow it too; a never-show window, or a process in no app, never is
+//!   one. Without the right the window stays hidden whole. A provider's own
+//!   canvas nodes are its tree's, kept as they are, siblings and all.
 //! - While a system prompt is open, the root has one child: a window node
 //!   named "A system prompt is open", `HIDDEN`, with no children. Nothing
 //!   is read.
@@ -80,6 +89,9 @@ pub const SYSTEM_PROMPT_NAME: &str = "A system prompt is open";
 pub const PROTECTED_NAME: &str = "Plutos";
 const WINDOW_KEY: &str = "window.";
 
+/// `plutos_agent_v1` right: the window may be captured.
+const PIXELS: u32 = 8;
+
 /// What a mirror node costs in memory: about `pap_tree`'s own estimate.
 const NODE_COST: usize = 320 + 8;
 
@@ -126,6 +138,9 @@ pub struct Desktop {
     live: HashMap<u64, u32>,
     /// Apps whose `see text` right is off: no value of theirs is sent.
     no_text: HashSet<String>,
+    /// Apps with the `pixels` right: a window of theirs with no tree is a
+    /// canvas, not hidden whole. Empty until told (fail closed).
+    pixels: HashSet<String>,
     kept: VecDeque<Kept>,
     next_seq: u64,
     caps: Caps,
@@ -172,9 +187,9 @@ struct Claims {
 }
 
 /// Windows with a scene (with a tree or not): the app the compositor says
-/// they are, and whether its text may be read.
+/// they are, whether its text may be read, and whether it may be captured.
 #[derive(Default)]
-struct Scenes(HashMap<u32, (String, bool)>);
+struct Scenes(HashMap<u32, (String, bool, bool)>);
 
 impl Scenes {
     fn of(sources: &Sources) -> Scenes {
@@ -184,26 +199,40 @@ impl Scenes {
                 continue;
             };
             let text = s.rights & SEE_TEXT != 0;
+            let pixels = s.rights & PIXELS != 0;
             out.0
                 .entry(id)
-                .and_modify(|(_, t)| *t &= text)
-                .or_insert_with(|| (s.app_id.clone(), text));
+                .and_modify(|(_, t, p)| {
+                    *t &= text;
+                    *p &= pixels;
+                })
+                .or_insert_with(|| (s.app_id.clone(), text, pixels));
         }
         out
     }
 
     fn app(&self, window: u32) -> Option<&str> {
-        self.0.get(&window).map(|(app, _)| app.as_str())
+        self.0.get(&window).map(|(app, _, _)| app.as_str())
     }
 
     /// Whether the window's text may be sent, at the end of a read that
     /// began with these: the student may have said no meanwhile, and a
     /// scene that went may have gone because of it.
     fn see_text(&self, window: u32, now: &Scenes) -> bool {
-        let text = |s: &Scenes| s.0.get(&window).map(|(_, text)| *text);
+        let text = |s: &Scenes| s.0.get(&window).map(|(_, text, _)| *text);
         match (text(self), text(now)) {
             (Some(then), now) => then && now == Some(true),
             (None, now) => now.unwrap_or(true),
+        }
+    }
+
+    /// The compositor's word on capturing the window, as `see_text`: None
+    /// when it had no scene then or now (the helper's own list decides).
+    fn pixels(&self, window: u32, now: &Scenes) -> Option<bool> {
+        let px = |s: &Scenes| s.0.get(&window).map(|(_, _, px)| *px);
+        match (px(self), px(now)) {
+            (Some(then), now) => Some(then && now == Some(true)),
+            (None, now) => now,
         }
     }
 }
@@ -229,6 +258,7 @@ impl Desktop {
             verbs: VerbAlloc::new(),
             live: HashMap::new(),
             no_text: HashSet::new(),
+            pixels: HashSet::new(),
             kept: VecDeque::new(),
             next_seq: seq.max(1),
             caps: Caps::desktop(),
@@ -246,6 +276,42 @@ impl Desktop {
         }
     }
 
+    /// Turns `pixels` for `app_id` (an app's real identity) on or off: while
+    /// it is on, a window of that app with no tree is a canvas node instead
+    /// of hidden whole (see the module docs). Off for every app until told.
+    pub fn set_pixels(&mut self, app_id: &str, on: bool) {
+        if on {
+            self.pixels.insert(app_id.to_owned());
+        } else {
+            self.pixels.remove(app_id);
+        }
+    }
+
+    /// True when window `w`, which has no tree, may stand as a canvas: its
+    /// app's real identity (`scene_app`, the compositor's, else its
+    /// process's) has the `pixels` right, it isn't never-show, and its scene
+    /// (if it has one) allows capture too (`scene_pixels`).
+    fn canvas_allowed(
+        &self,
+        w: &CompWindow,
+        view: &View,
+        scene_app: Option<&str>,
+        scene_pixels: Option<bool>,
+    ) -> bool {
+        if scene_pixels == Some(false) || private(w, view.never_show) {
+            return false;
+        }
+        let who = match scene_app {
+            Some(app) => Some(app.to_owned()),
+            None => (view.scope_of)(w.pid),
+        };
+        who.is_some_and(|app| {
+            !app.is_empty()
+                && !hidden_whole_app(&app, view.never_show)
+                && self.pixels.contains(&app)
+        })
+    }
+
     /// The native source of node `id` and the provider's own id for it, for
     /// an invoke (Task 17). None for a node the bridge read, a helper node,
     /// an id no longer remembered, and once its source has gone.
@@ -259,8 +325,8 @@ impl Desktop {
     /// Where node `id` came from, for an invoke (Task 17): a native
     /// source's node (and the provider's own id for it), a node the bridge
     /// read, one of the helper's own (the root, a window it hid or read
-    /// whole, a protected pane), or gone (an id no longer remembered, or
-    /// whose source went at the last read).
+    /// whole, a protected pane, a window's canvas), or gone (an id no
+    /// longer remembered, or whose source went at the last read).
     pub fn node_origin(&self, id: u64) -> NodeOrigin {
         match self.ids.source_of(id) {
             None => NodeOrigin::Gone,
@@ -558,23 +624,49 @@ impl Desktop {
                             !self.no_text.contains(&w.app_id) && text_of(w),
                         ),
                         BridgeRead::HiddenWhole { reason } => {
-                            if reason == Hidden::Unread {
-                                out.hidden_unread += 1;
-                            }
-                            let key = match reason {
-                                Hidden::NeverShow => None,
-                                Hidden::Unmatched | Hidden::Unread => keys.window_key(&w.app_id),
+                            // No tree to read, and the app may be captured:
+                            // the window is one canvas (Task 34), if it fits.
+                            let allowed = reason != Hidden::NeverShow
+                                && self.canvas_allowed(
+                                    w,
+                                    view,
+                                    claims.scenes.app(w.id).or(scenes.app(w.id)),
+                                    claims.scenes.pixels(w.id, &scenes),
+                                );
+                            let canvas = if allowed {
+                                canvas_window(w, &mut cx)
+                            } else {
+                                None
                             };
-                            vec![Node {
-                                key,
-                                name: reason.name().into(),
-                                states: States::HIDDEN,
-                                bounds: rect_i(w.rect),
-                                ..Node::new(
-                                    self.ids.id_for(SourceKey::Window { id: w.id }),
-                                    Role::Window,
-                                )
-                            }]
+                            if let Some(mut nodes) = canvas {
+                                let window = self.ids.id_for(SourceKey::Window { id: w.id });
+                                let inside = self.ids.id_for(SourceKey::Canvas { window: w.id });
+                                nodes[0].id = window;
+                                nodes[0].key = keys.window_key(&w.app_id);
+                                nodes[0].children = vec![inside];
+                                nodes[1].id = inside;
+                                nodes
+                            } else {
+                                if reason == Hidden::Unread {
+                                    out.hidden_unread += 1;
+                                }
+                                let key = match reason {
+                                    Hidden::NeverShow => None,
+                                    Hidden::Unmatched | Hidden::Unread => {
+                                        keys.window_key(&w.app_id)
+                                    }
+                                };
+                                vec![Node {
+                                    key,
+                                    name: reason.name().into(),
+                                    states: States::HIDDEN,
+                                    bounds: rect_i(w.rect),
+                                    ..Node::new(
+                                        self.ids.id_for(SourceKey::Window { id: w.id }),
+                                        Role::Window,
+                                    )
+                                }]
+                            }
                         }
                     }
                 };
@@ -1109,6 +1201,25 @@ fn drop_offscreen(read: Vec<Node>) -> Vec<Node> {
             n
         })
         .collect()
+}
+
+/// A canvas window's nodes (Task 34), ids and key not set yet: the window
+/// node, named by its title, and one canvas covering it. None when the
+/// response has no room for them (the window is then hidden whole).
+fn canvas_window(w: &CompWindow, cx: &mut BridgeCtx<'_>) -> Option<Vec<Node>> {
+    let bounds = rect_i(w.rect);
+    let window = Node {
+        name: label(&w.title),
+        bounds,
+        ..Node::new(0, Role::Window)
+    };
+    let canvas = Node {
+        states: States::ENABLED,
+        bounds,
+        ..Node::new(0, Role::Canvas)
+    };
+    (cx.admit_costing(&window, 0, 0) && cx.admit_costing(&canvas, 1, 0))
+        .then(|| vec![window, canvas])
 }
 
 /// A window's origin in whole points.

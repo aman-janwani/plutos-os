@@ -8,7 +8,10 @@
 // - not: hidden, aria-hidden, display:none, and decorative images and SVGs.
 //   Plain wrappers pass their children up to the nearest node.
 //
-// Controls (buttons, fields, images…) are leaves. A list, grid or table with
+// Controls (buttons, fields, images…) are leaves, and so are canvases: a
+// <canvas>, a <video>, and any element marked data-pap-canvas (a slide, a
+// game board) is one Canvas node whose pixels are its content, so nothing
+// inside it is read (Task 34). A list, grid or table with
 // more than `viewportRows` rows sends only the rows that show, plus the total
 // in rowCount. A secure element (a password field, or anything marked
 // data-pap-secure) never carries its value or caret, its text is never read
