@@ -425,8 +425,13 @@ test("canvases, videos and marked elements are canvas nodes", async ({ page }) =
   expect(by("drawing")).toMatchObject({ role: "Canvas", name: "Drawing" });
   expect(by("clip")).toMatchObject({ role: "Canvas", name: "Clip" });
   expect(by("slide")).toMatchObject({ role: "Canvas", name: "Slide 1" });
-  // A canvas is pixels: nothing inside it is read.
-  expect(by("slide").children ?? []).toEqual([]);
+  // A canvas is pixels: nothing inside it is read, but a secure part in it
+  // is still a node, so its bounds can be blacked out (and never a value).
+  const pin = by("pin");
+  expect(pin).toMatchObject({ role: "PasswordInput" });
+  expect(pin.value).toBeUndefined();
+  expect(pin.bounds!.w).toBeGreaterThan(0);
+  expect(by("slide").children ?? []).toEqual([pin.id]);
   expect(nodes.some((n) => n.name === "Inner" || (n.name ?? "").includes("Quarterly"))).toBe(false);
   // Its siblings stay a tree.
   const bar = nodes.find((n) => n.role === "Toolbar" && n.name === "Format")!;

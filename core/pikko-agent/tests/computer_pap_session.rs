@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use image::{ImageFormat, Rgba, RgbaImage};
 use pap_schema::{Body, StringTable, encode_frame, encode_parts};
-use pap_tree::{Mirror, Node, NodeValue, RectI, Role, States};
+use pap_tree::{Mirror, Node, NodeValue, RectI, Refs, Role, States};
 use pikko_agent::computer::pap::{
     PapConfig, PapScope, PapSettings, TextContext, Turn, is_thin, load_pap_settings,
     node_to_element,
@@ -1257,4 +1257,104 @@ fn canvas_area_adds_up_across_nodes() {
         });
     });
     assert!(!is_thin(&m, 2, 5), "the same 5/12 twice");
+}
+
+/// `desk()` with a big canvas (20, "Video") over the mail window's lower
+/// part: the tree is rich, but more than half the window is pixels.
+fn big_canvas() -> Mirror {
+    desk_with(5, |n| {
+        n[1].children.push(20);
+        n.push(Node {
+            bounds: rect(0, 100, 800, 400),
+            ..node(20, Role::Canvas, "Video")
+        });
+    })
+}
+
+fn black_at(picture: &[u8], x: u32, y: u32) -> bool {
+    let img = image::load_from_memory(picture).unwrap().to_rgba8();
+    *img.get_pixel(x, y) == Rgba([0, 0, 0, 255])
+}
+
+/// Until each canvas is captured on its own (Task 35), a canvas's pixels
+/// reach the model only when its app has the pixels right.
+#[tokio::test(start_paused = true)]
+async fn canvas_pixels_go_only_with_the_pixels_right() {
+    // No right: a step thin only because of the canvas sends no picture,
+    // and a picture the model asks for has the canvas blacked out.
+    let r = rig(text_on());
+    r.helper.push_pap(snap(&big_canvas(), 10));
+    let mut s = session();
+    step(&r, &mut s, LOOK, json!({})).await;
+    step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+    let calls = r.model.calls();
+    assert!(calls[0].picture.is_none(), "no pixels without the right");
+    let look = calls[1].picture.clone().expect("the look");
+    assert!(black_at(&look, 50, 120), "the canvas is blacked out");
+    assert!(!black_at(&look, 150, 60), "the rest shows");
+    assert_eq!(r.helper.captures(), 1);
+    // With the right: the thin step sends the picture, canvas and all.
+    let mut r = rig(text_on());
+    r.deps.pixels.insert(APP.into());
+    r.helper.push_pap(snap(&big_canvas(), 10));
+    let mut s = session();
+    step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+    let picture = r.model.calls()[0].picture.clone().expect("a picture");
+    assert!(!black_at(&picture, 50, 120), "the canvas shows");
+    // Another app's right is not this one's.
+    let mut r = rig(text_on());
+    r.deps.pixels.insert(NOTES.into());
+    r.helper.push_pap(snap(&big_canvas(), 10));
+    let mut s = session();
+    step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+    assert!(r.model.calls()[0].picture.is_none());
+}
+
+#[test]
+fn a_point_is_for_one_canvas_that_nothing_hides() {
+    let click = |x: f64, y: f64| ComputerAction::Click {
+        target: Target::Point(Point { x, y }),
+        button: Button::Left,
+        count: 1,
+    };
+    let drag = |a: (f64, f64), b: (f64, f64)| ComputerAction::Drag {
+        from: Point { x: a.0, y: a.1 },
+        to: Point { x: b.0, y: b.1 },
+    };
+    let asks = |m: &Mirror, a: &ComputerAction| {
+        matches!(
+            judge_pap(a, m, &Refs::new(m), &NeverShow::default()),
+            Verdict::AskFirst { .. }
+        )
+    };
+    // A canvas in each window: 20 in the mail window, 33 in Notes (whose
+    // window may carry `bit`).
+    let canvases = |bit: Option<States>| {
+        desk_with(5, |n| {
+            n[1].children.push(20);
+            n.push(Node {
+                bounds: rect(0, 450, 800, 150),
+                ..node(20, Role::Canvas, "Drawing")
+            });
+            n[8].children.push(33);
+            if let Some(b) = bit {
+                n[8].states.insert(b);
+            }
+            n.push(Node {
+                bounds: rect(830, 450, 500, 100),
+                ..node(33, Role::Canvas, "Board")
+            });
+        })
+    };
+    let m = canvases(None);
+    assert!(!asks(&m, &drag((100.0, 500.0), (700.0, 560.0))), "one canvas");
+    assert!(
+        asks(&m, &drag((400.0, 500.0), (900.0, 500.0))),
+        "from one canvas to another"
+    );
+    assert!(!asks(&m, &click(900.0, 500.0)));
+    // A canvas under a secure or hidden node is no place for a point.
+    for bit in [States::SECURE, States::HIDDEN] {
+        assert!(asks(&canvases(Some(bit)), &click(900.0, 500.0)), "{bit:?}");
+    }
 }

@@ -176,7 +176,9 @@ const fixtures: Record<string, (host: HTMLElement) => void> = {
     Object.assign(clip.style, { display: "block", width: "200px", height: "100px" });
     const slide = el("div", { "data-pap-canvas": "", "data-pap-key": "slide", role: "group", "aria-label": "Slide 1" });
     Object.assign(slide.style, { width: "300px", height: "200px" });
-    slide.append(el("p", {}, "Quarterly plan"), el("button", {}, "Inner"));
+    const pin = el("input", { type: "password", "aria-label": "PIN", "data-pap-key": "pin" });
+    pin.value = "4321";
+    slide.append(el("p", {}, "Quarterly plan"), el("button", {}, "Inner"), pin);
     host.append(bar, drawing, clip, slide);
   },
   // A 5,000-row grid that shows about 16 rows at a time.
