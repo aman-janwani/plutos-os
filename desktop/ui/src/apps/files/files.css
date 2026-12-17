@@ -508,6 +508,34 @@ button:disabled {
   max-width: 100%;
   border-radius: 10px;
 }
+/* What is inside a zip. */
+.z-names {
+  margin: 4px 0 8px;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--soft);
+  font-size: var(--fs-footnote);
+  line-height: var(--lh-footnote);
+  letter-spacing: var(--ls-footnote);
+}
+.z-names li {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  unicode-bidi: isolate;
+  overflow-wrap: anywhere;
+}
+.z-do {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+}
 
 /* ---------------------------------------------------------- Ask Files */
 
@@ -520,13 +548,17 @@ button:disabled {
 .ask {
   flex: 1;
 }
+/* Messages and cards float over the list, above the lines of zip files. */
+.over {
+  position: relative;
+}
 .cardwrap {
   position: absolute;
   left: 14px;
   right: 14px;
-  bottom: 70px;
+  bottom: 5px;
   z-index: 4;
-  max-height: 60%;
+  max-height: 60vh;
   overflow-y: auto;
 }
 .card {
@@ -678,7 +710,7 @@ button:disabled {
 .toast {
   position: absolute;
   left: 14px;
-  bottom: 70px;
+  bottom: 5px;
   z-index: 3;
   display: flex;
   align-items: center;
@@ -690,4 +722,84 @@ button:disabled {
   font-size: var(--fs-body);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
+}
+
+/* ---------------------------------------------------------- the lines of zip files */
+
+.lines {
+  flex: none;
+  max-height: 40vh;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+}
+.line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 14px;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  letter-spacing: var(--ls-body);
+}
+.line + .line {
+  border-top: 1px solid var(--line);
+}
+.l-text,
+.l-title {
+  min-width: 0;
+  unicode-bidi: isolate;
+}
+.l-text {
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+.l-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.l-far {
+  color: var(--soft);
+  font-size: var(--fs-footnote);
+  line-height: var(--lh-footnote);
+  letter-spacing: var(--ls-footnote);
+  font-variant-numeric: tabular-nums;
+}
+/* The buttons of a line stay together, at its end. */
+.l-do {
+  display: flex;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+.l-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  background: var(--sky);
+}
+.l-bar {
+  flex: 0 0 100%;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--line);
+}
+/* High contrast draws a hairline as light as the fill: the rest gets an edge. */
+[data-hc] .l-bar {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+/* The main button's colour, so it changes when that does. */
+.l-bar > div {
+  width: 100%;
+  height: 100%;
+  background: var(--coral);
+  transition: translate var(--dur-base) var(--ease-standard);
+}
+.tool.next {
+  color: var(--coral);
+  font-weight: var(--fw-semibold);
 }

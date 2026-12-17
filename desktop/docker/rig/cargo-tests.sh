@@ -6,8 +6,9 @@
 #   desktop/docker/rig-run.sh desktop/docker/rig/cargo-tests.sh
 # The rig has no npm, so pikko-shell embeds the prebuilt desktop/ui/dist.
 # pikko-web-host's WebKit test needs a display: it runs under the rig's
-# headless labwc. Clippy runs with and without the test-hooks feature (the
-# rig builds the shell and the session with it; packages never do).
+# headless labwc. Clippy (desktop/docker/rig/clippy.sh) runs first, with and
+# without the test-hooks feature (the rig builds the shell and the session with
+# it; packages never do).
 # shellcheck source-path=SCRIPTDIR
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
@@ -17,14 +18,10 @@ cd "$(dirname "$0")/../../.."
 . desktop/docker/session-tests/shell.sh
 shell_ui_ready
 
+desktop/docker/rig/clippy.sh
+
 M=(--manifest-path desktop/Cargo.toml --locked)
 CRATES=(-p pikko-session -p pikko-web-host -p pikko-shell -p pikko-app-host -p pikko-terminal)
-# pikko-terminal without test-hooks has methods only the hooks use (dead code);
-# it is linted with them below.
-cargo clippy "${M[@]}" -p pikko-session -p pikko-web-host -p pikko-shell -p pikko-app-host --all-targets -- -D warnings
-cargo clippy "${M[@]}" -p pikko-shell -p pikko-session -p pikko-web-host -p pikko-app-host -p pikko-terminal --features \
-  pikko-shell/test-hooks,pikko-session/test-hooks,pikko-web-host/test-hooks,pikko-app-host/test-hooks,pikko-terminal/test-hooks --all-targets -- -D warnings
-
 trap rig_down EXIT
 rig_up
 cargo test "${M[@]}" "${CRATES[@]}"

@@ -17,14 +17,11 @@ cd "$(dirname "$0")/../../.."
 . desktop/docker/session-tests/shell.sh
 # shellcheck source=apphost.sh
 . desktop/docker/app-tests/apphost.sh
+# shellcheck source=office.sh
+. desktop/docker/app-tests/office.sh
 trap rig_down EXIT
 
-for page in office docs sheets slides; do
-  if [ ! -f "${PIKKO_UI_DIST:-$PWD/desktop/ui/dist}/apps/$page/index.html" ]; then
-    echo "t_office: the UI build has no $page page; run desktop/docker/ui-run.sh npm run build:test" >&2
-    exit 1
-  fi
-done
+office_pages_ready || exit 1
 shell_build
 app_build
 rig_up
@@ -74,49 +71,6 @@ else:
     out = [t for s in b["slides"] for t in (line(s["title"]), *map(line, s["body"]))]
 print("|".join(t for t in out if t))
 PY
-}
-
-# One line per accessible object on screen, "role:name:text", with "*" before
-# the one that has the keyboard.
-on_screen() {
-  python3 - <<'PY'
-import gi
-
-gi.require_version("Atspi", "2.0")
-from gi.repository import Atspi, GLib
-
-
-def walk(acc, depth=0):
-    try:
-        text = ""
-        t = acc.get_text_iface()
-        if t is not None:
-            text = Atspi.Text.get_text(t, 0, Atspi.Text.get_character_count(t)).replace("\n", " ")
-        mark = "*" if acc.get_state_set().contains(Atspi.StateType.FOCUSED) else ""
-        print(f"{mark}{acc.get_role_name()}:{acc.get_name() or ''}:{text}")
-        kids = [acc.get_child_at_index(i) for i in range(acc.get_child_count())]
-    except GLib.Error:
-        return  # it went away meanwhile
-    if depth < 64:
-        for k in kids:
-            if k is not None:
-                walk(k, depth + 1)
-
-
-walk(Atspi.get_desktop(0))
-PY
-}
-shows() { on_screen | grep -qF -- "$1"; }
-# (An editor's frame is named "Document: Essay…": not that one.)
-has_keys() { on_screen | grep -q -- "^\*[^:]*:$1:\([^ ]\|$\)"; }
-
-# Fails with what there is to see.
-fail_seen() {
-  rig_shot office-failed || true
-  on_screen | head -n 80 >&2 || true
-  tail -n 20 "$RIG_OUT/app-office.log" >&2 || true
-  echo "pages the window refused to load: $(app_json 's["refused_loads"]')" >&2
-  rig_assert_eq "$1" "$2" "$3"
 }
 
 # open_file FILE TEXT: opens FILE and waits until its editor shows TEXT.

@@ -6,6 +6,7 @@ Thanks for helping. Plutos OS is pre-1.0, so there is plenty to shape. You don't
 
 - **Test it.** Try the assistant, then [open an issue](https://github.com/plutos-operating-system/plutos-os/issues) with what you did, what you expected and what happened.
 - **Fix something small.** An unclear message or a missing test is a fine first pull request.
+- **Build an app.** The [developer documentation](docs/developers/README.md) shows how to make one that people and assistants can both use.
 - **Build part of the Plutos Agent Protocol.** A GTK or Qt provider, a library for web apps, or the conformance tests. The [list of projects](docs/design/2026-12-15-plutos-agent-protocol.md#projects-for-open-source-contributors) says what each one needs.
 - **Comment on a design.** The documents in [`docs/design`](docs/design) explain why things are built the way they are.
 

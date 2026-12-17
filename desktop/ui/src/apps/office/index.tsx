@@ -149,13 +149,12 @@ function Office({ app }: { app: AppApi }) {
     );
   }, [st.active]);
 
-  // The keyboard goes to what shows (unless the arrow keys are moving along the tabs).
-  const arrowing = useRef(false);
+  // The keyboard goes to what shows, unless the arrow keys picked it: then it stays on
+  // the tab bar. Each state they picked is kept, as a second key can come before this
+  // has run for the first.
+  const arrowed = useRef(new WeakSet<M.State>());
   useEffect(() => {
-    if (arrowing.current) {
-      arrowing.current = false;
-      return;
-    }
+    if (arrowed.current.has(st)) return;
     if (st.active === "home") homeRef.current?.querySelector<HTMLElement>("h1")?.focus();
     else frames.current.get(st.active)?.contentWindow?.focus();
   }, [st.active]);
@@ -336,9 +335,11 @@ function Office({ app }: { app: AppApi }) {
     }
     if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
     e.preventDefault();
-    arrowing.current = true;
-    change((s) => M.cycle(s, e.key === "ArrowRight" ? 1 : -1));
-    requestAnimationFrame(() => document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus());
+    const next = change((s) => M.cycle(s, e.key === "ArrowRight" ? 1 : -1));
+    arrowed.current.add(next);
+    // The keyboard moves with the selection now, not at the next frame: a busy
+    // computer can take seconds to draw one, and until then keys would go to the old tab.
+    document.getElementById(`office-tab-${next.active}`)?.focus();
   };
 
   const asking = ask !== null;

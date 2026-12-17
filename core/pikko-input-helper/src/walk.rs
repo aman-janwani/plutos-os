@@ -916,8 +916,13 @@ mod tests {
     fn a_private_window_is_listed_whole_and_not_read() {
         let ns = NeverShow::default();
         let mut t = window_tree();
-        t.info[0].as_mut().unwrap().title = "Private Browsing".into();
         t.info[1] = None; // would fail if it were read
+        for title in ["Recettes — Navigation privée", "Private Browsing"] {
+            t.info[0].as_mut().unwrap().title = title.into();
+            let read = read_app(&mut t, &[0], &ctx(&ns), &mut plenty());
+            assert!(read.surfaces[0].complete, "{title}");
+            assert!(must_hide(&read.elements[0], &ns), "{title}");
+        }
         let read = read_app(&mut t, &[0], &ctx(&ns), &mut plenty());
         assert_eq!(read.elements.len(), 1);
         assert!(must_hide(&read.elements[0], &ns));
@@ -1377,6 +1382,17 @@ mod tests {
             assert_eq!(e.name, "", "{bundle}");
             assert_eq!(e.window_title, "", "{bundle}: no banner or window text");
             assert_eq!(e.app_bundle, bundle);
+        }
+        // A private window in another language, as the Mac's hit test sees it.
+        for title in [
+            "Recettes - Google Chrome (Navigation privée)",
+            "レシピ、プライベートブラウズ",
+        ] {
+            let e = describe_private(9, "com.apple.Safari", title, &ns).expect(title);
+            assert_eq!(e.name, "", "{title}");
+        }
+        for title in ["Recettes - Google Chrome", "レシピ"] {
+            assert_eq!(describe_private(9, "com.apple.Safari", title, &ns), None);
         }
         // A never-show window in an ordinary app keeps only the title the rules need.
         let e = describe_private(9, "com.apple.Safari", "Private Browsing", &ns).unwrap();

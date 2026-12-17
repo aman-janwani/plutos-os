@@ -27,6 +27,30 @@
     "separator": true
    },
    {
+    "id": "file.extract",
+    "label": "Extract",
+    "shortcut": null,
+    "enabled": true,
+    "checked": null,
+    "separator": false
+   },
+   {
+    "id": "file.extract_to",
+    "label": "Extract to…",
+    "shortcut": null,
+    "enabled": true,
+    "checked": null,
+    "separator": false
+   },
+   {
+    "id": "file.sep2",
+    "label": "",
+    "shortcut": null,
+    "enabled": true,
+    "checked": null,
+    "separator": true
+   },
+   {
     "id": "file.close_window",
     "label": "Close window",
     "shortcut": null,

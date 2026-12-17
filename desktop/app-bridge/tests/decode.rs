@@ -132,6 +132,60 @@ fn files_may_ask_notes_may_not() {
 }
 
 #[test]
+fn zip_files_and_jobs_are_for_files_only() {
+    let raws = [
+        call("files_zip_look", r#"{"token":"t"}"#),
+        r#"{"id":7,"body":{"call":"files_zip_look_stop"}}"#.to_owned(),
+        call("files_zip_extract", r#"{"token":"t","anyway":false}"#),
+        call("files_zip_extract_to", r#"{"token":"t","anyway":true}"#),
+        r#"{"id":7,"body":{"call":"files_jobs"}}"#.to_owned(),
+        call("files_job_cancel", r#"{"job":3}"#),
+        call("files_job_undo", r#"{"job":4294967295}"#),
+    ];
+    for raw in &raws {
+        let env = decode(AppId::Files, raw).unwrap_or_else(|e| panic!("{raw}: {e:?}"));
+        assert_eq!(env.body.namespace(), AppNs::Files, "{raw}");
+        for app in [AppId::Calculator, AppId::Notes, AppId::Viewer] {
+            assert_eq!(decode(app, raw), Err(AppError::NotAllowed(AppNs::Files)));
+        }
+    }
+    let token = |n: usize| "t".repeat(n);
+    for (name, rest) in [
+        ("files_zip_look", ""),
+        ("files_zip_extract", r#","anyway":false"#),
+        ("files_zip_extract_to", r#","anyway":false"#),
+    ] {
+        let raw = |n| call(name, &format!(r#"{{"token":"{}"{rest}}}"#, token(n)));
+        assert!(decode(AppId::Files, &raw(255)).is_ok(), "{name}");
+        assert!(matches!(
+            decode(AppId::Files, &raw(256)),
+            Err(AppError::Malformed(_))
+        ));
+    }
+    for (name, args) in [
+        // Where it goes is the host's to say, and the question is answered
+        // in words or not at all.
+        (
+            "files_zip_extract",
+            r#"{"token":"t","anyway":false,"dest":"t"}"#,
+        ),
+        ("files_zip_extract", r#"{"token":"t"}"#),
+        ("files_zip_extract", r#"{"token":"t","anyway":"yes"}"#),
+        ("files_job_cancel", r#"{"job":-1}"#),
+        ("files_job_cancel", r#"{"job":4294967296}"#),
+        ("files_job_undo", r#"{"job":"3"}"#),
+    ] {
+        assert!(
+            matches!(
+                decode(AppId::Files, &call(name, args)),
+                Err(AppError::Malformed(_))
+            ),
+            "{name} {args}"
+        );
+    }
+}
+
+#[test]
 fn permission_table_is_exact() {
     use AppNs::*;
     let table: [(AppId, &[AppNs]); 4] = [
@@ -447,7 +501,7 @@ fn no_call_takes_a_path_or_command() {
     let call_inline = &types[0].1;
     assert_eq!(
         call_inline.matches("{ \"call\": ").count(),
-        278,
+        285,
         "{call_inline}"
     );
 
@@ -539,6 +593,11 @@ fn bindings_are_current() {
     pikko_app_bridge::ViewerInfoReply::export_all(&cfg).unwrap();
     pikko_app_bridge::ViewerChunk::export_all(&cfg).unwrap();
     pikko_app_bridge::PapHostEvent::export_all(&cfg).unwrap();
+    pikko_app_bridge::OpenReply::export_all(&cfg).unwrap();
+    pikko_app_bridge::Preview::export_all(&cfg).unwrap();
+    pikko_app_bridge::ZipView::export_all(&cfg).unwrap();
+    pikko_app_bridge::ExtractReply::export_all(&cfg).unwrap();
+    pikko_app_bridge::JobsView::export_all(&cfg).unwrap();
 
     let fresh = read_dir_files(&tmp.join("ui/src/gen/apps"));
     let committed = read_dir_files(&committed_gen_dir());
@@ -719,19 +778,12 @@ fn only_office_may_name_a_tab_and_only_a_real_one() {
 fn a_template_is_named_never_a_path() {
     // Each editor starts a file from a template by its name from the closed list.
     for (editor, id, name) in [
-        (AppId::Docs, "docs_new_from_template", "lab_report"),
-        (AppId::Docs, "docs_new_from_template", "essay"),
-        (
-            AppId::Sheets,
-            "sheets_new_from_template",
-            "revision_timetable",
-        ),
+        (AppId::Docs, "docs_new_from_template", "letter"),
+        (AppId::Docs, "docs_new_from_template", "cv"),
+        (AppId::Sheets, "sheets_new_from_template", "invoice"),
         (AppId::Sheets, "sheets_new_from_template", "budget"),
-        (
-            AppId::Slides,
-            "slides_new_from_template",
-            "class_presentation",
-        ),
+        (AppId::Slides, "slides_new_from_template", "presentation"),
+        (AppId::Docs, "docs_new_from_template", "essay"),
     ] {
         let args = format!(r#"{{"template":"{name}"}}"#);
         assert!(decode(editor, &call(id, &args)).is_ok(), "{id} {name}");
@@ -745,6 +797,8 @@ fn a_template_is_named_never_a_path() {
         r#"{"template":"/etc/passwd"}"#,
         r#"{"template":"../essay"}"#,
         r#"{"template":"poem"}"#,
+        // One Home no longer offers.
+        r#"{"template":"lab_report"}"#,
         r#"{"template":"essay","path":"/tmp/x"}"#,
         r#"{}"#,
     ] {

@@ -74,6 +74,13 @@ fn read_words(e: &glib::Error) -> String {
 
 // ------------------------------------------------------------------ places
 
+/// One of the person's own folders (Downloads, Music..). None when it isn't
+/// there, is home itself (the setting is unset), or leads outside home.
+pub(super) fn special(roots: &Roots, dir: glib::UserDirectory) -> Option<PathBuf> {
+    let canon = std::fs::canonicalize(glib::user_special_dir(dir)?).ok()?;
+    (canon != roots.home && roots.contains(&canon) && canon.is_dir()).then_some(canon)
+}
+
 pub fn places(ctx: &AppCtx) -> Vec<PlaceView> {
     let mut out = Vec::new();
     let mut tokens = ctx.tokens.borrow_mut();
@@ -130,18 +137,9 @@ pub fn places(ctx: &AppCtx) -> Vec<PlaceView> {
         ),
     ];
     for (id, label, kind, dir) in dirs {
-        let Some(path) = glib::user_special_dir(dir) else {
-            continue;
-        };
-        // A folder that isn't there, is home itself (the setting is unset), or
-        // leads outside home is not offered.
-        let Ok(canon) = std::fs::canonicalize(&path) else {
-            continue;
-        };
-        if canon == ctx.roots.home || !ctx.roots.contains(&canon) || !canon.is_dir() {
-            continue;
+        if let Some(canon) = special(&ctx.roots, dir) {
+            push(id, label, kind, TokenTarget::Path(canon));
         }
-        push(id, label, kind, TokenTarget::Path(canon));
     }
     push(
         "recent",

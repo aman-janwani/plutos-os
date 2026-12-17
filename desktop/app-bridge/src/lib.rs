@@ -65,8 +65,9 @@ pub use decode::{
 };
 pub use displays::{DisplayHeadView, DisplayModeView, DisplaysReply};
 pub use files::{
-    BinEmptyAsk, BinItem, BinListReply, Crumb, DriveView, Entry, FileKind, FilesDone, Listing,
-    MovedItem, OpenReply, OpenWithApp, Place, PlaceKind, Preview, SmartFolder,
+    BinEmptyAsk, BinItem, BinListReply, Crumb, DriveView, Entry, ExtractReply, FileKind, FilesDone,
+    JobEnd, JobState, JobView, JobsView, Listing, MovedItem, OpenReply, OpenWithApp, Place,
+    PlaceKind, Preview, SmartFolder, ZipView,
 };
 pub use input::{InputShortcutsReply, ShortcutRow};
 pub use language::{

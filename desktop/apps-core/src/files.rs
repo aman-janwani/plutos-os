@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -149,7 +149,7 @@ fn natural_cmp(a: &str, b: &str) -> Ordering {
     }
 }
 
-fn name_cmp(a: &str, b: &str) -> Ordering {
+pub(crate) fn name_cmp(a: &str, b: &str) -> Ordering {
     natural_cmp(a, b).then_with(|| a.cmp(b))
 }
 
@@ -183,7 +183,7 @@ pub fn sort_by_meta<T>(v: &mut [T], s: SortSpec, meta: impl Fn(&T) -> &EntryMeta
     });
 }
 
-fn is_hostile(c: char) -> bool {
+pub(crate) fn is_hostile(c: char) -> bool {
     matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{0}'..='\u{1F}' | '\u{7F}'..='\u{9F}')
 }
 
@@ -276,7 +276,7 @@ pub fn valid_new_name(s: &str) -> Result<(), NameError> {
 }
 
 /// Splits `a.tar.gz` into (`a`, `.tar.gz`), `a.txt` into (`a`, `.txt`), `.bashrc` into (`.bashrc`, ``).
-fn split_ext(name: &str) -> (&str, &str) {
+pub(crate) fn split_ext(name: &str) -> (&str, &str) {
     let Some(i) = name.rfind('.') else {
         return (name, "");
     };
@@ -292,7 +292,7 @@ fn split_ext(name: &str) -> (&str, &str) {
 }
 
 /// `(N)` at the end of a stem, with a space before it: returns (base, N).
-fn split_counter(stem: &str) -> (&str, u64) {
+pub(crate) fn split_counter(stem: &str) -> (&str, u64) {
     if let Some(body) = stem.strip_suffix(')')
         && let Some(i) = body.rfind(" (")
     {
@@ -383,6 +383,29 @@ pub enum UndoStep {
     /// One action that touched several items (a paste, a trash of a
     /// selection): undone together, in reverse order.
     Batch(Vec<UndoStep>),
+    /// It was on a drive that went away. Another drive can come to the same
+    /// place with the same names on it, so it isn't tried there.
+    DriveGone,
+}
+
+impl UndoStep {
+    /// The drive at `drive` went away, and what would be taken back there.
+    pub fn drive_gone(&mut self, drive: &Path) {
+        let on_it = |p: &PathBuf| p.starts_with(drive);
+        let gone = match self {
+            UndoStep::MoveBack { from, to } => on_it(from) || on_it(to),
+            UndoStep::TrashCopies { paths } => paths.iter().any(on_it),
+            UndoStep::RemoveEmptyFolder { path } => on_it(path),
+            UndoStep::Batch(steps) => {
+                steps.iter_mut().for_each(|step| step.drive_gone(drive));
+                false
+            }
+            UndoStep::Restore { .. } | UndoStep::DriveGone => false,
+        };
+        if gone {
+            *self = UndoStep::DriveGone;
+        }
+    }
 }
 
 pub const UNDO_CAPACITY: usize = 20;
@@ -400,6 +423,16 @@ impl UndoStack {
     }
     pub fn pop(&mut self) -> Option<UndoStep> {
         self.steps.pop_front()
+    }
+    /// Takes the newest step that is `s` off, wherever it is.
+    pub fn remove(&mut self, s: &UndoStep) {
+        if let Some(at) = self.steps.iter().position(|step| step == s) {
+            self.steps.remove(at);
+        }
+    }
+    /// [`UndoStep::drive_gone`] for all of them.
+    pub fn drive_gone(&mut self, drive: &Path) {
+        self.steps.iter_mut().for_each(|s| s.drive_gone(drive));
     }
     pub fn len(&self) -> usize {
         self.steps.len()

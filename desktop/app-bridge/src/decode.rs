@@ -508,6 +508,13 @@ fn check_files(call: &AppCall) -> Result<(), AppError> {
         {
             bad("search too long")
         }
+        AppCall::FilesZipLook { token }
+        | AppCall::FilesZipExtract { token, .. }
+        | AppCall::FilesZipExtractTo { token, .. }
+            if too_long(token) =>
+        {
+            bad("token too long")
+        }
         _ => Ok(()),
     }
 }

@@ -30,6 +30,18 @@ The release only runs when the tag is `v` plus the workspace version in `core/Ca
 
 Installs of 0.2.x predate this and need one update by hand (`sudo apt update && sudo apt upgrade`, or `brew update && brew upgrade pikko`); after that they update themselves. The release notes say so. The apt pool keeps the previous two releases, so someone can roll back with `sudo pikko updates off`, then `apt list -a pikko` and `sudo apt install pikko=<older version>`. A bad release is fixed forward by releasing a higher version, which every install picks up.
 
+## Cutting a release
+
+A release is cut by creating `release/X.Y` from main (founder's rule, 2026-12-18):
+
+1. `git switch -c release/X.Y origin/main`, set the workspace version in `core/Cargo.toml`, and push the branch.
+2. Every push to `release/**` is a full run of `ci.yml`: every job, with the desktop, session and package tests on the dedicated integration runner (the home PC). Pull requests and main run only the unit jobs, which are what a merge waits for.
+3. A failing full run opens, or comments on, the issue "Full tests failing on release/X.Y"; fix it on the branch (or on main, then cherry-pick), and the next green run closes the issue.
+4. Tag the green commit `vX.Y.Z` and push the tag. `release.yml` publishes nothing unless that commit has a green full run on a `release/**` (or `integration-*`) branch (`tools/ci-full-run.py green`), on top of the fidelity gate.
+5. Fixes for that release go on `release/X.Y` and get the next patch tag, `vX.Y.Z+1`, the same way.
+
+The gate lives in the tagged commit's own `release.yml` (and `sign-addons.yml`, which signs the Firefox add-ons): GitHub runs a tag's workflows from that commit. So a `v*` tag on a commit whose workflows predate the gate, or edit it out, would publish without a full run. Only the founder can push tags today; a tag ruleset that limits `v*` tags is the remaining protection to add.
+
 ## Mac caveat: permission grants
 
 Mac builds are ad-hoc signed. macOS ties Screen Recording and Accessibility grants to the code signature, so each upgrade resets them and people must grant them again. This stops once releases are signed with a Developer ID (and notarised). Until then, the computer-control features should explain the re-grant plainly after an update.

@@ -3,4 +3,4 @@
 /**
  * The reply to `FilesPreview`.
  */
-export type Preview = { "kind": "text", head: string, } | { "kind": "image", thumb: string, } | { "kind": "none", reason: string, };
+export type Preview = { "kind": "text", head: string, } | { "kind": "image", thumb: string, } | { "kind": "none", reason: string, } | { "kind": "zip" };

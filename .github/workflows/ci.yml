@@ -1,28 +1,74 @@
 name: CI
+# What gates a merge (the founder's rule, 2026-12-18): a pull request merges
+# once its unit jobs pass: changes, no-attribution, test, desktop-logic
+# (Ubuntu), notices, packaging-scripts, core-office, core-appsrc, ui-lint
+# (ESLint, the markup ban, TypeScript) and gtk-clippy (clippy on the GTK and
+# WebKit crates), each a few minutes, with no desktop, VM or package build. Pushes to main run the
+# same unit jobs. Every push to a release/** branch (a release is cut by
+# creating release/X.Y from main) or an integration-* branch is a full run:
+# every job, the desktop, session and package tests (desktop-ui,
+# desktop-session, os-labwc, the package builds and desktop-firefox) on the
+# dedicated integration runner, macOS and arm64 on GitHub's. A failing full
+# run opens or updates the issue "Full tests failing on <branch>", and the
+# next green one closes it (full-report, tools/ci-full-run.py). Only a commit
+# with a green full run is published (testing-channel; release.yml's gate).
 on:
   push:
-    # integration-0.4.0 also runs these jobs on every push: its last job, testing-channel,
-    # publishes a test build only once they have all passed (docs/design/2026-12-13-testing-channel.md).
-    branches: [main, integration-0.4.0]
-  # Draft pull requests run the quick checks only (Rust and UI tests, lint,
-  # packaging scripts); the long builds and the session, image and package
-  # tests run once the pull request is marked ready, on every push after that,
-  # and on main. The runners are shared, so drafts no longer queue them.
+    branches: [main, 'release/**', 'integration-*']
+  # Draft pull requests skip core-office and core-appsrc too.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-  # Mondays: only the labwc-upstream job runs (the others skip on schedule).
+  # Mondays: only the labwc-upstream job runs.
   schedule:
     - cron: '17 6 * * 1'
 permissions:
   contents: read
 # A newer push to the same branch or pull request cancels the run it replaces
-# (main's runs are kept: each one is a build of record).
+# (the runs of main and release branches are kept: each one is a build of record).
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/release/') }}
+# Where jobs run. Every unit job (what a pull request and main run) uses
+# GitHub's runner, so a pull request never waits behind the hand-started
+# remote tests that fill the project's own computers. The full-run Docker jobs
+# ask for integration (the home PC, dedicated to full runs; it has KVM), only
+# for a push to a release/** or integration-* branch; macOS and arm64 stay on
+# GitHub. Remote tests (remote-test.yml, started by hand by writers) take any
+# of our runners through the label remote; no job here asks for it. What keeps a fork's pull request off our computers is the
+# repository's rule that every outside contributor's run needs approval (never
+# approve one that touches .github/); the guards stop honest mistakes. Never
+# use pull_request_target here. Every self-hosted job starts from an empty
+# workspace (a pinned image wipes it) and builds its images from this commit;
+# the build caches (cargo targets and registry, npm, sccache, images keyed by
+# their Dockerfile) are shared between runs on one computer, which is
+# acceptable only because nothing that signs or publishes runs there:
+# release.yml, testing.yml and sign-addons.yml build and sign on GitHub's
+# runners. On our computers nothing may need sudo or change the system: those
+# steps run on GitHub's runners only, and the caches there are Docker volumes
+# and images kept per computer (tools/box-ci-cache.sh) instead of actions/cache.
 jobs:
+  # What this run tests (tools/ci-plan.sh): code (the unit jobs; false for a
+  # pull request that changes only documentation, docs/, marketing/ and *.md,
+  # whose attribution check still runs) and full (every job). It only reads
+  # git, on GitHub's runner.
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      code: ${{ steps.plan.outputs.code }}
+      full: ${{ steps.plan.outputs.full }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: sh tools/ci-plan.sh | tee -a "$GITHUB_OUTPUT"
+
   test:
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -45,7 +91,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test-macos:
-    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     runs-on: macos-15
     defaults:
       run:
@@ -64,7 +111,8 @@ jobs:
   # The pikko .deb (agentd, pikko and pikko-input-helper) for each
   # architecture, installed and checked in a clean Ubuntu 26.04.
   core-package:
-    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -73,26 +121,50 @@ jobs:
             runner: ubuntu-24.04
           - arch: arm64
             runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.arch == 'amd64' && (github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))) && fromJSON('["self-hosted", "integration"]') || matrix.runner }}
     timeout-minutes: 60
+    # A tag of this run's own: two runs on one of our computers never test
+    # each other's build.
+    env:
+      PKG_IMAGE: pikko-pkg:ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
+      # Our runners keep their workspace: start from an empty one (nothing a
+      # job before left, its .git hooks and config included, survives).
+      - name: Start from an empty workspace (self-hosted)
+        if: runner.environment == 'self-hosted'
+        working-directory: ${{ runner.temp }}
+        run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
       - uses: actions/checkout@v4
-      - run: docker build -f core/docker/package.Dockerfile -t pikko-pkg .
-      - run: docker run --rm pikko-pkg
+        with:
+          persist-credentials: false
+      - name: Room on this computer (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: tools/box-ci-cache.sh room 60
+      # On our runners: sccache, its cache kept on that computer, and 6 compile
+      # jobs at a time, as the computer is shared (see the Dockerfile).
+      - run: docker build --build-arg PIKKO_SCCACHE=${{ runner.environment == 'self-hosted' && '1' || '' }} --build-arg PIKKO_CARGO_JOBS=${{ runner.environment == 'self-hosted' && '6' || '' }} -f core/docker/package.Dockerfile -t "$PKG_IMAGE" .
+      - run: docker run --rm ${{ runner.environment == 'self-hosted' && '--memory 9g --memory-swap 9g' || '' }} "$PKG_IMAGE"
+      - name: Remove this run's image (self-hosted)
+        if: always() && runner.environment == 'self-hosted'
+        run: docker image rm "$PKG_IMAGE" >/dev/null 2>&1 || true
 
   # No tool attribution in commit messages or tracked files.
   no-attribution:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - run: sh core/docker/no-attribution-test.sh
-      - run: core/docker/no-attribution.sh "origin/${{ github.base_ref }}..HEAD"
+      - env:
+          RANGE: ${{ github.event_name == 'pull_request' && format('origin/{0}..HEAD', github.base_ref) || 'origin/main..HEAD' }}
+        run: core/docker/no-attribution.sh "$RANGE"
 
   packaging-scripts:
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -111,7 +183,8 @@ jobs:
   # The third-party notices every package ships (core/packaging/
   # THIRD-PARTY-NOTICES.txt) match the crates and npm packages locked now.
   notices:
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -132,11 +205,13 @@ jobs:
   # The Plutos desktop (desktop/). Pure logic on the hosts; everything that
   # links GTK, WebKit or Wayland runs in Ubuntu 26.04 containers.
   desktop-logic:
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        # macOS in a full run only.
+        os: ${{ fromJSON(needs.changes.outputs.full == 'true' && '["ubuntu-24.04", "macos-15"]' || '["ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -157,14 +232,89 @@ jobs:
       # pikko-bridge: tests, clippy and the generated TypeScript check.
       - run: bash desktop/bridge/run-tests.sh
 
-  desktop-ui:
-    if: github.event_name != 'schedule'
+  # The fast desktop checks every pull request needs: ESLint and the markup
+  # ban (npm run lint), TypeScript (npm run typecheck), and clippy -D warnings
+  # on the crates that link GTK, WebKit or Wayland (desktop/docker/rig/clippy.sh).
+  # No desktop runs; GitHub's runner, with the compiled dependencies in actions/cache.
+  desktop-lint:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       # The cache folders (runner.temp isn't available in a job's env).
       - run: |
+          echo "RIG_CACHE_DIR=$RUNNER_TEMP/rig-cache" >> "$GITHUB_ENV"
+          echo "UI_CACHE_DIR=$RUNNER_TEMP/ui-cache" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/image
+        with:
+          dockerfile: desktop/docker/ui.Dockerfile
+          tag: pikko-ui
+          label: org.pikkoos.ui.dockerfile
+      - uses: ./.github/actions/image
+        with:
+          dockerfile: desktop/docker/rig.Dockerfile
+          tag: pikko-rig
+          label: org.pikkoos.rig.dockerfile
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ui-cache
+          key: npm-${{ runner.arch }}-${{ hashFiles('desktop/ui/package-lock.json') }}
+          restore-keys: npm-${{ runner.arch }}-
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/rig-cache
+          key: rig-lint-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock', 'core/Cargo.lock', 'desktop/docker/rig.Dockerfile') }}-${{ github.sha }}
+          restore-keys: |
+            rig-lint-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock', 'core/Cargo.lock', 'desktop/docker/rig.Dockerfile') }}-
+            rig-lint-${{ runner.arch }}-
+      - run: chmod -R a+rwX desktop/ui
+      - run: desktop/docker/ui-run.sh npm ci
+      - run: desktop/docker/ui-run.sh npm run lint
+      - run: desktop/docker/ui-run.sh npm run typecheck
+      # The shell embeds the UI build, so clippy needs it.
+      - run: desktop/docker/ui-run.sh npm run build:test
+      - run: desktop/docker/rig-run.sh desktop/docker/rig/clippy.sh
+      # What is kept for the next run: downloaded crates and compiled
+      # dependencies, not the incremental state or this repository's own crates.
+      - name: Trim the build cache
+        if: always()
+        run: |
+          c="$RUNNER_TEMP/rig-cache"
+          [ -d "$c" ] || exit 0
+          sudo find "$c" -type d -name incremental -prune -exec rm -rf {} +
+          sudo find "$c"/*-target -maxdepth 3 \( -name 'pikko*' -o -name 'libpikko*' -o -name 'agentd*' \) -prune -exec rm -rf {} + 2>/dev/null || true
+          sudo chmod -R a+rX "$c"
+          du -sh "$c"/* || true
+
+
+  desktop-ui:
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
+    runs-on: ${{ (github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))) && fromJSON('["self-hosted", "integration"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    steps:
+      # Our runners keep their workspace: start from an empty one (nothing a
+      # job before left, its .git hooks and config included, survives).
+      - name: Start from an empty workspace (self-hosted)
+        if: runner.environment == 'self-hosted'
+        working-directory: ${{ runner.temp }}
+        run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: This computer's caches (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          tools/box-ci-cache.sh room 60
+          tools/box-ci-cache.sh env >> "$GITHUB_ENV"
+      # The cache folders for actions/cache (runner.temp isn't available in a
+      # job's env); our runners keep Docker volumes instead.
+      - if: runner.environment == 'github-hosted'
+        run: |
           echo "UI_CACHE_DIR=$RUNNER_TEMP/ui-cache" >> "$GITHUB_ENV"
       # The UI image runs as its own user, which writes dist/ and test-results/.
       - uses: ./.github/actions/image
@@ -172,7 +322,8 @@ jobs:
           dockerfile: desktop/docker/ui.Dockerfile
           tag: pikko-ui
           label: org.pikkoos.ui.dockerfile
-      - uses: actions/cache@v4
+      - if: runner.environment == 'github-hosted'
+        uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/ui-cache
           key: npm-${{ runner.arch }}-${{ hashFiles('desktop/ui/package-lock.json') }}
@@ -185,6 +336,12 @@ jobs:
       - run: desktop/docker/ui-run.sh npm run typecheck
       # Every spec in tests/, the apps' (calculator, notes, ...) included.
       - run: desktop/docker/ui-run.sh npx playwright test
+      - name: Give back the output, mark the caches used (self-hosted)
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db chown -R "$(id -u):$(id -g)" /w
+          tools/box-ci-cache.sh stamp
+          tools/box-ci-cache.sh report
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
@@ -193,8 +350,9 @@ jobs:
           if-no-files-found: ignore
 
   desktop-session:
-    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
-    runs-on: ubuntu-24.04
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
+    runs-on: ${{ (github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))) && fromJSON('["self-hosted", "integration"]') || 'ubuntu-24.04' }}
     timeout-minutes: 120
     # The rig starts Ubuntu's labwc built with the wlroots of pikko-labwc (built
     # below, none of Plutos's labwc patches), not Ubuntu's own: Ubuntu's wlroots
@@ -203,16 +361,34 @@ jobs:
     env:
       RIG_LABWC: /src/os/pikko-labwc/out/stock/usr/bin/labwc
     steps:
+      # Our runners keep their workspace: start from an empty one (nothing a
+      # job before left, its .git hooks and config included, survives).
+      - name: Start from an empty workspace (self-hosted)
+        if: runner.environment == 'self-hosted'
+        working-directory: ${{ runner.temp }}
+        run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
       - uses: actions/checkout@v4
-      # The cache folders (runner.temp isn't available in a job's env).
-      - run: |
+        with:
+          persist-credentials: false
+      - name: This computer's caches (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          tools/box-ci-cache.sh room 60
+          tools/box-ci-cache.sh env >> "$GITHUB_ENV"
+      # The cache folders for actions/cache (runner.temp isn't available in a
+      # job's env); our runners keep Docker volumes instead.
+      - if: runner.environment == 'github-hosted'
+        run: |
           echo "RIG_CACHE_DIR=$RUNNER_TEMP/rig-cache" >> "$GITHUB_ENV"
           echo "UI_CACHE_DIR=$RUNNER_TEMP/ui-cache" >> "$GITHUB_ENV"
       - name: Free disk space
+        if: runner.environment == 'github-hosted'
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
       # WebKit's bubblewrap sandbox needs unprivileged user namespaces, which
       # Ubuntu's AppArmor restricts by default (see desktop/docker/rig-run.sh).
-      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # Our runners use the rig's own profile instead (PIKKO_RIG_APPARMOR).
+      - if: runner.environment == 'github-hosted'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # The UI and rig images run as their own users, which write dist/ and
       # the test output.
       - uses: ./.github/actions/image
@@ -230,12 +406,14 @@ jobs:
           dockerfile: desktop/docker/rig.Dockerfile
           tag: pikko-rig
           label: org.pikkoos.rig.dockerfile
-      - uses: actions/cache@v4
+      - if: runner.environment == 'github-hosted'
+        uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/ui-cache
           key: npm-${{ runner.arch }}-${{ hashFiles('desktop/ui/package-lock.json') }}
           restore-keys: npm-${{ runner.arch }}-
-      - uses: actions/cache@v4
+      - if: runner.environment == 'github-hosted'
+        uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/rig-cache
           key: rig-session-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock', 'core/Cargo.lock', 'desktop/docker/rig.Dockerfile') }}-${{ github.sha }}
@@ -263,7 +441,7 @@ jobs:
       # dependencies, not the incremental state or this repository's own crates
       # (they are rebuilt from the changed source anyway).
       - name: Trim the build cache
-        if: always()
+        if: always() && runner.environment == 'github-hosted'
         run: |
           c="$RUNNER_TEMP/rig-cache"
           [ -d "$c" ] || exit 0
@@ -271,6 +449,12 @@ jobs:
           sudo find "$c"/*-target -maxdepth 3 \( -name 'pikko*' -o -name 'libpikko*' -o -name 'agentd*' \) -prune -exec rm -rf {} + 2>/dev/null || true
           sudo chmod -R a+rX "$c"
           du -sh "$c"/* || true
+      - name: Give back the output, mark the caches used (self-hosted)
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db chown -R "$(id -u):$(id -g)" /w
+          tools/box-ci-cache.sh stamp
+          tools/box-ci-cache.sh report
       - name: Memory
         if: always()
         run: |
@@ -288,7 +472,8 @@ jobs:
   # The pikko-desktop .deb for each architecture. In SP1 it is a CI artifact
   # only (not in the apt pool or release.yml); testers install it from here.
   desktop-package:
-    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -297,34 +482,47 @@ jobs:
             runner: ubuntu-24.04
           - arch: arm64
             runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.arch == 'amd64' && (github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))) && fromJSON('["self-hosted", "integration"]') || matrix.runner }}
     timeout-minutes: 120
+    # A tag of this run's own: two runs on one of our computers never test
+    # each other's build.
+    env:
+      PKG_IMAGE: pikko-desktop-pkg:ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
+      # Our runners keep their workspace: start from an empty one (nothing a
+      # job before left, its .git hooks and config included, survives).
+      - name: Start from an empty workspace (self-hosted)
+        if: runner.environment == 'self-hosted'
+        working-directory: ${{ runner.temp }}
+        run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
       - uses: actions/checkout@v4
-      - run: docker build -f desktop/docker/package.Dockerfile -t pikko-desktop-pkg .
-      - run: docker run --rm pikko-desktop-pkg
-      - run: docker run --rm pikko-desktop-pkg bash /pikko-greeter-package-test.sh
+        with:
+          persist-credentials: false
+      - name: Room on this computer (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: tools/box-ci-cache.sh room 60
+      # On our runners: sccache, its cache kept on that computer, and 6 compile
+      # jobs at a time, as the computer is shared (see the Dockerfile).
+      - run: docker build --build-arg PIKKO_SCCACHE=${{ runner.environment == 'self-hosted' && '1' || '' }} --build-arg PIKKO_CARGO_JOBS=${{ runner.environment == 'self-hosted' && '6' || '' }} -f desktop/docker/package.Dockerfile -t "$PKG_IMAGE" .
+      - run: docker run --rm ${{ runner.environment == 'self-hosted' && '--memory 9g --memory-swap 9g' || '' }} "$PKG_IMAGE"
+      - run: docker run --rm ${{ runner.environment == 'self-hosted' && '--memory 9g --memory-swap 9g' || '' }} "$PKG_IMAGE" bash /pikko-greeter-package-test.sh
       - run: |
           mkdir -p debs
-          id="$(docker create pikko-desktop-pkg)"
+          id="$(docker create "$PKG_IMAGE")"
           docker cp "$id:/debs/." debs/
           docker rm "$id"
           ls -l debs
-      # Testers install from artifacts: only main's build carries the plain
-      # name. A pull request's build (perhaps from a fork) is marked untrusted.
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@v4
+      # Testers install from artifacts: every full run (a push to a release/**
+      # or integration-* branch) uploads its packages; take them from the
+      # release branch's latest green run.
+      - uses: actions/upload-artifact@v4
         with:
           name: pikko-desktop-${{ matrix.arch }}
           path: debs/*.deb
           if-no-files-found: error
-      - if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@v4
-        with:
-          name: pikko-desktop-${{ matrix.arch }}-pr${{ github.event.pull_request.number }}-untrusted
-          path: debs/*.deb
-          if-no-files-found: error
-          retention-days: 7
+      - name: Remove this run's image (self-hosted)
+        if: always() && runner.environment == 'self-hosted'
+        run: docker image rm "$PKG_IMAGE" >/dev/null 2>&1 || true
 
   # The pikko-apps and pikko-browser .debs (the app host with every built-in
   # app and the Firefox add-ons, policy and native-messaging host) for each
@@ -332,7 +530,8 @@ jobs:
   # artifact only, as pikko-desktop's is in SP1; the test image's /debs holds
   # all four.
   desktop-apps-package:
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -341,40 +540,54 @@ jobs:
             runner: ubuntu-24.04
           - arch: arm64
             runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.arch == 'amd64' && (github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))) && fromJSON('["self-hosted", "integration"]') || matrix.runner }}
     timeout-minutes: 120
+    # A tag of this run's own: two runs on one of our computers never test
+    # each other's build.
+    env:
+      PKG_IMAGE: pikko-apps-pkg:ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
+      # Our runners keep their workspace: start from an empty one (nothing a
+      # job before left, its .git hooks and config included, survives).
+      - name: Start from an empty workspace (self-hosted)
+        if: runner.environment == 'self-hosted'
+        working-directory: ${{ runner.temp }}
+        run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
       - uses: actions/checkout@v4
-      - run: docker build -f desktop/docker/apps-package.Dockerfile -t pikko-apps-pkg .
-      - run: docker run --rm pikko-apps-pkg
+        with:
+          persist-credentials: false
+      - name: Room on this computer (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: tools/box-ci-cache.sh room 60
+      # On our runners: sccache, its cache kept on that computer, and 6 compile
+      # jobs at a time, as the computer is shared (see the Dockerfile).
+      - run: docker build --build-arg PIKKO_SCCACHE=${{ runner.environment == 'self-hosted' && '1' || '' }} --build-arg PIKKO_CARGO_JOBS=${{ runner.environment == 'self-hosted' && '6' || '' }} -f desktop/docker/apps-package.Dockerfile -t "$PKG_IMAGE" .
+      - run: docker run --rm ${{ runner.environment == 'self-hosted' && '--memory 9g --memory-swap 9g' || '' }} "$PKG_IMAGE"
       - run: |
           mkdir -p debs
-          id="$(docker create pikko-apps-pkg)"
+          id="$(docker create "$PKG_IMAGE")"
           docker cp "$id:/debs/." debs/
           docker rm "$id"
           ls -l debs
-      # Testers install from artifacts: only main's build carries the plain
-      # name. A pull request's build (perhaps from a fork) is marked untrusted.
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@v4
+      # Testers install from artifacts: every full run (a push to a release/**
+      # or integration-* branch) uploads its packages; take them from the
+      # release branch's latest green run.
+      - uses: actions/upload-artifact@v4
         with:
           name: pikko-apps-${{ matrix.arch }}
           path: debs/*.deb
           if-no-files-found: error
-      - if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@v4
-        with:
-          name: pikko-apps-${{ matrix.arch }}-pr${{ github.event.pull_request.number }}-untrusted
-          path: debs/*.deb
-          if-no-files-found: error
-          retention-days: 7
+      - name: Remove this run's image (self-hosted)
+        if: always() && runner.environment == 'self-hosted'
+        run: docker image rm "$PKG_IMAGE" >/dev/null 2>&1 || true
 
   # pikko-labwc (os/pikko-labwc): Ubuntu's labwc plus Plutos's patches. Built
   # without test hooks (the .deb, which must carry no test code) and with them
   # (the binary the rig runs), then every cc-test runs on it, which includes
   # SP1's whole session suite and the 40 MB compositor check.
   os-labwc:
-    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -383,20 +596,37 @@ jobs:
             runner: ubuntu-24.04
           - arch: arm64
             runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.arch == 'amd64' && (github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))) && fromJSON('["self-hosted", "integration"]') || matrix.runner }}
     timeout-minutes: 180
     steps:
+      # Our runners keep their workspace: start from an empty one (nothing a
+      # job before left, its .git hooks and config included, survives).
+      - name: Start from an empty workspace (self-hosted)
+        if: runner.environment == 'self-hosted'
+        working-directory: ${{ runner.temp }}
+        run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
       - uses: actions/checkout@v4
-      # The cache folders (runner.temp isn't available in a job's env).
-      - run: |
+        with:
+          persist-credentials: false
+      - name: This computer's caches (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          tools/box-ci-cache.sh room 60
+          tools/box-ci-cache.sh env >> "$GITHUB_ENV"
+      # The cache folders for actions/cache (runner.temp isn't available in a
+      # job's env); our runners keep Docker volumes instead.
+      - if: runner.environment == 'github-hosted'
+        run: |
           echo "RIG_CACHE_DIR=$RUNNER_TEMP/rig-cache" >> "$GITHUB_ENV"
           echo "UI_CACHE_DIR=$RUNNER_TEMP/ui-cache" >> "$GITHUB_ENV"
       - name: Free disk space
-        if: matrix.arch == 'amd64'
+        if: runner.environment == 'github-hosted' && matrix.arch == 'amd64'
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
       # WebKit's bubblewrap sandbox needs unprivileged user namespaces, which
       # Ubuntu's AppArmor restricts by default (see desktop/docker/rig-run.sh).
-      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # Our runners use the rig's own profile instead (PIKKO_RIG_APPARMOR).
+      - if: runner.environment == 'github-hosted'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - uses: ./.github/actions/image
         with:
           dockerfile: os/pikko-labwc/build.Dockerfile
@@ -412,12 +642,14 @@ jobs:
           dockerfile: desktop/docker/rig.Dockerfile
           tag: pikko-rig
           label: org.pikkoos.rig.dockerfile
-      - uses: actions/cache@v4
+      - if: runner.environment == 'github-hosted'
+        uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/ui-cache
           key: npm-${{ runner.arch }}-${{ hashFiles('desktop/ui/package-lock.json') }}
           restore-keys: npm-${{ runner.arch }}-
-      - uses: actions/cache@v4
+      - if: runner.environment == 'github-hosted'
+        uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/rig-cache
           key: rig-labwc-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock', 'core/Cargo.lock', 'desktop/docker/rig.Dockerfile') }}-${{ github.sha }}
@@ -430,6 +662,7 @@ jobs:
           mkdir -p debs
           cp os/pikko-labwc/out/pikko-labwc_*.deb debs/
           # The shipped package has no test code in it.
+          rm -rf "$RUNNER_TEMP/deb"
           dpkg-deb -x debs/pikko-labwc_*.deb "$RUNNER_TEMP/deb"
           if grep -q PIKKO_LABWC_TEST_SOCK "$RUNNER_TEMP/deb/usr/bin/labwc"; then
             echo "the shipped labwc contains the test hooks" >&2
@@ -447,7 +680,7 @@ jobs:
       # dependencies, not the incremental state or this repository's own crates
       # (they are rebuilt from the changed source anyway).
       - name: Trim the build cache
-        if: always()
+        if: always() && runner.environment == 'github-hosted'
         run: |
           c="$RUNNER_TEMP/rig-cache"
           [ -d "$c" ] || exit 0
@@ -457,8 +690,14 @@ jobs:
           du -sh "$c"/* || true
       # The rig's folders are made inside the container by another user, mode
       # 0700: the artifact upload cannot read them (EACCES) until they are opened.
-      - if: always()
+      - if: always() && runner.environment == 'github-hosted'
         run: sudo chmod -R a+rX test-artifacts || true
+      - name: Give back the output, mark the caches used (self-hosted)
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db chown -R "$(id -u):$(id -g)" /w
+          tools/box-ci-cache.sh stamp
+          tools/box-ci-cache.sh report
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -493,7 +732,8 @@ jobs:
   # the checks (LibreOffice, poppler, the OOXML validator) run in the office
   # image with no network.
   core-office:
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -526,11 +766,14 @@ jobs:
   # a fake PackageKit and a real libflatpak on a local file:// repo. Prints
   # APPSRC TEST OK.
   core-appsrc:
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - run: docker build -f core/docker/appsrc.Dockerfile -t pikko-appsrc .
       - run: docker run --rm --network none pikko-appsrc | tee appsrc.log
       - run: grep -qx 'APPSRC TEST OK' appsrc.log
@@ -538,27 +781,51 @@ jobs:
   # The Firefox add-ons, policy and native-messaging host against a real
   # Firefox (Task 17's image).
   desktop-firefox:
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft)
-    runs-on: ubuntu-24.04
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
+    runs-on: ${{ (github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))) && fromJSON('["self-hosted", "integration"]') || 'ubuntu-24.04' }}
+    # A tag of this run's own (two runs on one computer).
+    env:
+      PKG_IMAGE: pikko-firefox:ci-${{ github.run_id }}-${{ github.run_attempt }}
     timeout-minutes: 60
     steps:
+      # Our runners keep their workspace: start from an empty one (nothing a
+      # job before left, its .git hooks and config included, survives).
+      - name: Start from an empty workspace (self-hosted)
+        if: runner.environment == 'self-hosted'
+        working-directory: ${{ runner.temp }}
+        run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
       - uses: actions/checkout@v4
-      - run: docker build -f desktop/docker/firefox.Dockerfile -t pikko-firefox .
-      - run: docker run --rm pikko-firefox
+        with:
+          persist-credentials: false
+      - name: Room on this computer (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: tools/box-ci-cache.sh room 60
+      - run: docker build -f desktop/docker/firefox.Dockerfile -t "$PKG_IMAGE" .
+      - run: docker run --rm ${{ runner.environment == 'self-hosted' && '--memory 9g --memory-swap 9g' || '' }} "$PKG_IMAGE"
+      - name: Remove this run's image (self-hosted)
+        if: always() && runner.environment == 'self-hosted'
+        run: docker image rm "$PKG_IMAGE" >/dev/null 2>&1 || true
 
-  # The testing channel: after every job above has passed on a push to integration-0.4.0,
+  # The testing channel: after every job above has passed in a full run (never a run of
+  # the unit jobs only), on a branch the github-pages environment allows, listed once in
+  # the condition below: integration-0.4.0 and release/* (the environment's policy, as
+  # docs/design/2026-12-13-testing-channel.md records it; workflow-test.sh checks the
+  # two agree). Other integration-* branches run every test and publish nothing.
   # build the packages as <version>~test<UTC time> and publish them as the apt site's
   # "testing" suite (.github/workflows/testing.yml). Off until the founder sets the repository
   # variable PIKKO_TESTING_PUBLISH to true; never on a pull request or any other branch, so
   # no pull request run can reach the signing key.
   testing-channel:
     needs:
+      - changes
       - test
       - test-macos
       - core-package
       - packaging-scripts
       - notices
       - desktop-logic
+      - desktop-lint
       - desktop-ui
       - desktop-session
       - desktop-package
@@ -567,10 +834,47 @@ jobs:
       - core-office
       - core-appsrc
       - desktop-firefox
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/integration-0.4.0' && vars.PIKKO_TESTING_PUBLISH == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'skipped') }}
+    if: ${{ !cancelled() && needs.changes.outputs.full == 'true' && github.event_name == 'push' && (contains(fromJSON('["refs/heads/integration-0.4.0"]'), github.ref) || startsWith(github.ref, 'refs/heads/release/')) && vars.PIKKO_TESTING_PUBLISH == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'skipped') }}
     permissions:
       contents: write
       pages: write
       id-token: write
     uses: ./.github/workflows/testing.yml
     secrets: inherit
+
+  # After a full run (a push to release/** or integration-*): on failure, open
+  # or comment on the one issue "Full tests failing on <branch>", with the
+  # commits since that branch's last green full run and the failing jobs; on
+  # success, close it.
+  full-report:
+    needs:
+      - changes
+      - test
+      - test-macos
+      - core-package
+      - packaging-scripts
+      - notices
+      - desktop-logic
+      - desktop-lint
+      - desktop-ui
+      - desktop-session
+      - desktop-package
+      - desktop-apps-package
+      - os-labwc
+      - core-office
+      - core-appsrc
+      - desktop-firefox
+    if: ${{ !cancelled() && (needs.changes.outputs.full == 'true' || (needs.changes.result == 'failure' && github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RESULT: ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && 'failure' || 'success' }}
+        run: python3 tools/ci-full-run.py report "$RESULT"

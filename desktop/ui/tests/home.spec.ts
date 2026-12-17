@@ -102,9 +102,25 @@ test("an empty home greets, offers things to try, and shows an empty rail", asyn
   await expect(page.getByPlaceholder("Ask Plutos, give it a job, or drop a file")).toBeVisible();
   await expect(page.getByText("Nothing running")).toBeVisible();
   await expect(page.getByText("Your assistant: Aster")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Find my physics notes" })).toBeVisible();
+  await expect(page.locator(".first .chip")).toHaveText(["Find my electricity bill", "Every Sunday evening, check my bills", "Free up space"]);
   await expect(page.getByRole("button", { name: "Voice isn't ready yet" })).toHaveAttribute("aria-disabled", "true");
   await expect(page).toHaveScreenshot("home-empty.png");
+});
+
+test("each thing to try does what it says: an ask, a job to look over, an ask", async ({ page }) => {
+  for (const text of ["Find my electricity bill", "Free up space"]) {
+    await mount(page, "home", [ASSISTANT, { event: "home_jobs", data: { jobs: [] } }]);
+    await page.getByRole("button", { name: text, exact: true }).click();
+    await expect.poll(async () => (await calls(page)).filter((c) => c.call === "home_ask")).toEqual([{ call: "home_ask", args: { text } }]);
+  }
+  await mount(page, "home", [ASSISTANT, { event: "home_jobs", data: { jobs: [] } }]);
+  await page.getByRole("button", { name: "Every Sunday evening, check my bills", exact: true }).click();
+  await expect(page.getByLabel(/New job/)).toContainText("Sundays at 18:00");
+  await page.getByRole("button", { name: "Start job" }).click();
+  expect((await calls(page)).find((c) => c.call === "home_job_create")).toMatchObject({
+    args: { job: { what: "Every Sunday evening, check my bills.", schedule: { kind: "weekly", day: "sun", at: "18:00" } } },
+  });
+  expect((await calls(page)).some((c) => c.call === "home_ask")).toBe(false);
 });
 
 test("a saved thread comes back with every card type", async ({ page }) => {
@@ -175,7 +191,8 @@ test("an ask goes to the assistant and files come back as cards that open", asyn
   await clearCalls(page);
   await page.getByRole("button", { name: "Open", exact: true }).click();
   await expect.poll(async () => (await calls(page)).map((c) => c.call)).toContain("home_side_panel");
-  expect(await calls(page)).toEqual([
+  // The thread is saved a moment after it changed, which may be now.
+  expect((await calls(page)).filter((c) => c.call !== "home_thread_save")).toEqual([
     { call: "home_open_file", args: { token: "f7", with: "default" } },
     { call: "home_side_panel", args: { on: true } },
   ]);

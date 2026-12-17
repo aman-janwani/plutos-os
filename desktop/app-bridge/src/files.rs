@@ -94,6 +94,8 @@ pub enum OpenReply {
     Opened,
     /// A folder: the page shows it.
     Folder,
+    /// A zip: nothing was opened. The page says what to do with it.
+    Zip,
 }
 
 /// A program that can open a file.
@@ -175,6 +177,8 @@ pub enum Preview {
     None {
         reason: String,
     },
+    /// A zip: `FilesZipLook` says what is inside.
+    Zip,
 }
 
 /// Files' deterministic smart folders.
@@ -201,4 +205,79 @@ pub struct DriveView {
     pub removable: bool,
     /// A network folder (the page shows Disconnect, not Eject).
     pub network: bool,
+}
+
+/// The reply to `FilesZipLook`: what is inside a zip.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct ZipView {
+    pub files: u32,
+    /// Without the one that becomes the new folder.
+    pub folders: u32,
+    /// All files together, once they are out.
+    #[ts(type = "number")]
+    pub size: u64,
+    /// The first few, in order, as they will lie in the new folder.
+    pub names: Vec<String>,
+}
+
+/// The reply to `FilesZipExtract` and `FilesZipExtractTo`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub enum ExtractReply {
+    /// It runs, or waits its turn.
+    Started,
+    /// Nothing has started: this is asked first. The same call with `anyway`
+    /// goes on.
+    Ask { message: String },
+    /// No folder was chosen.
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub enum JobState {
+    Waiting,
+    Running,
+    Stopping,
+}
+
+/// A long job: how far it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct JobView {
+    pub job: u32,
+    pub state: JobState,
+    /// "Extracting Goa trip.zip".
+    pub title: String,
+    /// Files that are done, of how many.
+    pub files: u32,
+    pub of: u32,
+    /// By size, 0 to 100.
+    pub percent: u32,
+}
+
+/// A long job that ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct JobEnd {
+    pub job: u32,
+    pub message: String,
+    /// `FilesJobUndo` can take it back.
+    pub undoable: bool,
+    /// What it made, and the place that is in (a token `FilesList` takes).
+    pub made: Option<Entry>,
+    pub place: Option<String>,
+}
+
+/// The reply to `FilesJobs`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct JobsView {
+    /// Running and waiting, in their order.
+    pub jobs: Vec<JobView>,
+    /// Each is given once.
+    pub ended: Vec<JobEnd>,
 }

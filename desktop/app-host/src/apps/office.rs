@@ -802,7 +802,7 @@ mod tests {
             template: OfficeTemplate::Budget,
         };
         let slides = AppCall::SlidesNewFromTemplate {
-            template: OfficeTemplate::ClassPresentation,
+            template: OfficeTemplate::Presentation,
         };
         // Each is its editor's own call: the tab binds to it, and no other editor's.
         assert_eq!(docs.namespace(), AppNs::Docs);

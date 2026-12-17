@@ -10,9 +10,12 @@ import type { AppEnvelope } from "../gen/apps/AppEnvelope";
 import type { CalcState } from "../gen/apps/CalcState";
 import type { ConvCategory } from "../gen/apps/ConvCategory";
 import type { HistoryRow } from "../gen/apps/HistoryRow";
+import type { JobEnd } from "../gen/apps/JobEnd";
+import type { JobView } from "../gen/apps/JobView";
 import type { NotesSummary } from "../gen/apps/NotesSummary";
 import type { Recovered } from "../gen/apps/Recovered";
 import type { UnitGroup } from "../gen/apps/UnitGroup";
+import type { ZipView } from "../gen/apps/ZipView";
 import { cellRef } from "../apps/sheets/types";
 
 export interface MockNote {
@@ -56,6 +59,18 @@ export interface MockItem {
   is_dir: boolean;
 }
 
+/** Files: a zip, and what the host says about it. */
+export interface MockZip {
+  /** The answer to a look: what is inside, or why it can't be opened. */
+  inside: ZipView | { err: string };
+  /** What is asked before its files are taken out, until `anyway`. */
+  ask?: string;
+  /** Why its files can't be taken out, when they can't. */
+  refuse?: string;
+  /** The person closes the folder dialog of "Extract to…". */
+  closed?: boolean;
+}
+
 /** Files: what the host has. Every `files_*` call works on it, when set. */
 export interface MockFs {
   /** Sidebar places, each a folder among `items` (Home first). */
@@ -67,6 +82,14 @@ export interface MockFs {
   opened: string[];
   /** What `files_drives` lists (none when unset). */
   drives?: { label: string; token: string; mounted: boolean; removable: boolean; network: boolean }[];
+  /** The zips, by token. One that isn't among `items` is in a place Files can't show. */
+  zips?: Record<string, MockZip>;
+  /** What `files_jobs` says: a test sets these and sends the `files_jobs` event. */
+  jobs?: JobView[];
+  /** Each result is given once, as the host does. */
+  ended?: JobEnd[];
+  /** The token of what each job made, for its Undo. */
+  made?: Record<number, string>;
 }
 
 export interface MockApp {
@@ -378,7 +401,7 @@ function itemOf(fs: MockFs, token: string): MockItem {
 
 function entryOf(it: MockItem) {
   const ext = /\.([a-z0-9]+)$/i.exec(it.name)?.[1]?.toLowerCase();
-  const kind = it.is_dir ? "folder" : ext === "pdf" ? "pdf" : ext === "txt" ? "text" : ext === "docx" ? "document" : "other";
+  const kind = it.is_dir ? "folder" : ext === "pdf" ? "pdf" : ext === "txt" ? "text" : ext === "docx" ? "document" : ext === "zip" ? "archive" : "other";
   return { token: it.token, name: it.name, kind, size: it.is_dir ? 0 : 1200, modified: 1_700_000_000, is_dir: it.is_dir, hidden: it.name.startsWith("."), link_outside: false };
 }
 
@@ -399,6 +422,11 @@ function answerFs(fs: MockFs, body: AppCall): { ok: unknown } | null {
   const named = (name: string) => {
     if (name.trim() === "" || name.includes("/") || name === "." || name === "..") throw new HostErr("That name can't be used.");
   };
+  const zipOf = (token: string): MockZip => {
+    const zip = fs.zips?.[token];
+    if (!zip) throw new HostErr("That isn't there any more.");
+    return zip;
+  };
   switch (body.call) {
     case "files_places":
       return { ok: fs.places.map((p) => ({ ...p, kind: p.id === "home" ? "home" : "documents" })) };
@@ -407,16 +435,18 @@ function answerFs(fs: MockFs, body: AppCall): { ok: unknown } | null {
     case "files_bin_list":
       return { ok: { items: fs.bin.map((b) => ({ token: b.token, name: b.name, original_dir: "~", deleted_at: null, goes_in_days: 30 })), moved: [] } };
     case "files_list": {
-      const dir = itemOf(fs, body.args.token);
-      if (!dir.is_dir) throw new HostErr("That isn't a folder.");
+      // A file's token lists the folder it is in.
+      const it = itemOf(fs, body.args.token);
+      const dir = it.is_dir ? it : itemOf(fs, it.parent!);
       return { ok: { crumbs: crumbs(dir.token), entries: fs.items.filter((x) => x.parent === dir.token).map(entryOf), next_offset: null } };
     }
     case "files_preview":
-      itemOf(fs, body.args.token);
+      if (fs.zips?.[itemOf(fs, body.args.token).token]) return { ok: { kind: "zip" } };
       return { ok: { kind: "none", reason: "No preview." } };
     case "files_open": {
       const it = itemOf(fs, body.args.token);
       if (it.is_dir) return { ok: { kind: "folder" } };
+      if (fs.zips?.[it.token]) return { ok: { kind: "zip" } };
       fs.opened.push(it.token);
       return { ok: { kind: "opened" } };
     }
@@ -449,6 +479,34 @@ function answerFs(fs: MockFs, body: AppCall): { ok: unknown } | null {
         count++;
       }
       return { ok: { message: count === 1 ? "Moved 1 item to the Bin." : `Moved ${count} items to the Bin.`, count, failed: body.args.tokens.length - count, undoable: count > 0 } };
+    }
+    case "files_zip_look": {
+      const { inside } = zipOf(body.args.token);
+      if ("err" in inside) throw new HostErr(inside.err);
+      return { ok: inside };
+    }
+    case "files_zip_extract":
+    case "files_zip_extract_to": {
+      const zip = zipOf(body.args.token);
+      if (zip.refuse !== undefined) throw new HostErr(zip.refuse);
+      if (zip.ask !== undefined && !body.args.anyway) return { ok: { kind: "ask", message: zip.ask } };
+      return { ok: { kind: body.call === "files_zip_extract_to" && zip.closed ? "cancelled" : "started" } };
+    }
+    case "files_jobs": {
+      const ended = fs.ended ?? [];
+      fs.ended = [];
+      fs.made ??= {};
+      for (const e of ended) if (e.made) fs.made[e.job] = e.made.token;
+      return { ok: { jobs: fs.jobs ?? [], ended } };
+    }
+    case "files_job_cancel":
+      fs.jobs = (fs.jobs ?? []).map((j) => (j.job === body.args.job ? { ...j, state: "stopping" } : j));
+      return { ok: null };
+    case "files_job_undo": {
+      const it = itemOf(fs, fs.made?.[body.args.job] ?? "");
+      fs.items = fs.items.filter((x) => x !== it);
+      fs.bin.push(it);
+      return { ok: { message: "Undone.", count: 1, failed: 0, undoable: false } };
     }
   }
   return null;

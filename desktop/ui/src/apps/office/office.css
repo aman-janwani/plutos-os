@@ -293,8 +293,8 @@
 }
 .template {
   width: 100%;
-  height: 64px;
-  padding: 0 14px 0 10px;
+  min-height: 64px;
+  padding: 8px 14px 8px 10px;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -328,12 +328,10 @@
   font-size: var(--fs-body);
   font-weight: var(--fw-semibold);
 }
+/* A narrow window wraps the hint rather than cutting it off. */
 .template-hint {
   font-size: var(--fs-footnote);
   color: #57505e;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .ask {
   display: flex;

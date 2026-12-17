@@ -12,7 +12,7 @@ import type { Page } from "@playwright/test";
 import type { Event } from "../src/gen/Event";
 import type { MockReply } from "../src/lib/mock-bridge";
 import type { MockBook, MockFs, MockNote } from "../src/lib/mock-appbridge";
-export type { MockApp, MockBook, MockFs, MockItem, MockNote } from "../src/lib/mock-appbridge";
+export type { MockApp, MockBook, MockFs, MockItem, MockNote, MockZip } from "../src/lib/mock-appbridge";
 
 const UI = resolve(import.meta.dirname, "..");
 const DIST = join(UI, "dist");

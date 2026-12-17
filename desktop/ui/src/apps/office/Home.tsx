@@ -37,6 +37,9 @@ export function ago(modified: number, now: number): string {
   return new Date(modified * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 }
 
+/** A template's name inside a sentence: "letter", but "CV" stays as it is. */
+const inWords = (name: string): string => (name === name.toUpperCase() ? name : name.toLowerCase());
+
 interface Props {
   recent: RecentFile[] | null;
   /** Unix seconds, for the times. */
@@ -99,7 +102,7 @@ export function Home(p: Props) {
         <ul class="templates">
           {TEMPLATES.map((t) => (
             <li>
-              <button type="button" class="template" data-kind={t.kind} data-template={t.id} onClick={() => p.onTemplate(t.id)} aria-label={`New ${t.name.toLowerCase()}, from a template`}>
+              <button type="button" class="template" data-kind={t.kind} data-template={t.id} onClick={() => p.onTemplate(t.id)} aria-label={`New ${inWords(t.name)}, from a template`}>
                 <span class="template-art" style={{ background: CARD[t.kind].wash }} aria-hidden="true">
                   <svg width="30" height="26" viewBox="40 8 100 84">
                     <rect x="40" y="8" width="100" height="84" rx="8" fill="#FFFFFF" />

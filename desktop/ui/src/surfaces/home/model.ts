@@ -161,7 +161,7 @@ function clock(text: string): string | null {
 }
 
 /** A standing job drafted from what the person typed, when it reads as one
- * ("Every Sunday evening, check my assignments"; "Keep my Downloads tidy").
+ * ("Every Sunday evening, check my bills"; "Keep my Downloads tidy").
  * A local rule, not the model: the person reads and changes the card before
  * anything starts. `null` when the text is an ordinary ask. */
 export function draftFrom(text: string): HomeJobSpec | null {
@@ -192,7 +192,9 @@ export function draftFrom(text: string): HomeJobSpec | null {
   };
 }
 
-export const EXAMPLES = ["Find my physics notes", "Every Sunday evening, check my assignments", "Free up space on this computer"];
+/** Things to try, on an empty Home. The last is word for word what the
+ * assistant cleans up for without asking a model (pikko-agent's router). */
+export const EXAMPLES = ["Find my electricity bill", "Every Sunday evening, check my bills", "Free up space"];
 
 export function greeting(d: Date, name: string): string {
   const h = d.getHours();
@@ -228,7 +230,7 @@ export function changeCount(lines: HomeReviewLine[]): number {
   return lines.length;
 }
 
-/** A home-relative folder as words: "Documents › Physics"; the home itself is "Home". */
+/** A home-relative folder as words: "Documents › Bills"; the home itself is "Home". */
 export function dirWords(d: string | null): string {
   if (!d) return "Home";
   return d.split("/").filter(Boolean).join(" › ") || "Home";

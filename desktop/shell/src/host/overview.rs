@@ -24,6 +24,7 @@ use gtk4::prelude::*;
 use pikko_bridge::{AgentCard, Call, Event, SpaceTile, SpaceWindow, Surface, TimelineEntry};
 use pikko_ipc::{Request, Response, WindowBrief};
 use pikko_shell_core::agent::AgentDown;
+use pikko_shell_core::nevershow::{NeverShowFile, kept_back_in_other, sort_briefs};
 use pikko_shell_core::toplevel::ToplevelEvent;
 use pikko_syscore::spaces::{SpaceBackend, SpaceId, group_by_app};
 use pikko_syscore::timeline;
@@ -363,15 +364,23 @@ impl Host {
 
     /// The groups for the windows open now.
     async fn sort_now(self: &Rc<Self>) -> Result<Sorted, String> {
-        let briefs: Vec<WindowBrief> = self
-            .window_list("")
-            .into_iter()
-            .map(|v| WindowBrief {
-                id: u64::from(v.id),
-                app: v.app,
-                title: v.title,
-            })
-            .collect();
+        // Never-show apps are kept back: they go to "Other" and nothing of
+        // them is sent (agentd leaves out private windows by title too).
+        let views = self.window_list("");
+        let (briefs, kept) = {
+            let windows = self.windows.borrow();
+            sort_briefs(windows.all(), &views, &NeverShowFile::default().current())
+        };
+        let sorted = self.sort_briefs_now(briefs).await?;
+        Ok(Sorted {
+            groups: kept_back_in_other(sorted.groups, &kept),
+            note: sorted.note,
+        })
+    }
+
+    /// The groups for `briefs`: agentd's on-device model when it can,
+    /// else by app.
+    async fn sort_briefs_now(self: &Rc<Self>, briefs: Vec<WindowBrief>) -> Result<Sorted, String> {
         if briefs.is_empty() {
             return Ok(Sorted {
                 groups: Vec::new(),

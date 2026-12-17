@@ -372,6 +372,37 @@ pub enum AppCall {
     FilesConnect {
         address: String,
     },
+    /// Files: what is inside a zip (a [`ZipView`]). Nothing is taken out. A
+    /// new look ends the one before.
+    FilesZipLook {
+        token: String,
+    },
+    /// Files: the zip is no longer the one that is chosen.
+    FilesZipLookStop,
+    /// Files: take everything out of a zip, into a new folder beside it, or
+    /// in Downloads for one in a place Files can't show (an
+    /// [`ExtractReply`]). `anyway`: the person read the question and said yes.
+    FilesZipExtract {
+        token: String,
+        anyway: bool,
+    },
+    /// Files: the same, in the folder the person chooses in the system's own
+    /// dialog.
+    FilesZipExtractTo {
+        token: String,
+        anyway: bool,
+    },
+    /// Files: this window's jobs, and those that ended since it last asked (a
+    /// [`JobsView`]). The `files_jobs` event says when to ask.
+    FilesJobs,
+    FilesJobCancel {
+        job: u32,
+    },
+    /// Files: take back what one job made, whatever was done since (a
+    /// [`FilesDone`]).
+    FilesJobUndo {
+        job: u32,
+    },
     /// Store: get the app list ready (`refresh all` in the module). The reply
     /// says which sources could not be reached (`{offline, snap_down}`).
     StoreRefresh,
@@ -1379,46 +1410,52 @@ pub enum SlideExportFormat {
 #[serde(rename_all = "snake_case")]
 #[ts(export, export_to = "../../ui/src/gen/apps/")]
 pub enum OfficeTemplate {
-    /// A spreadsheet: a week of study blocks.
-    RevisionTimetable,
-    /// A document: aim, method, results, conclusion.
-    LabReport,
-    /// A document: introduction, arguments, conclusion.
-    Essay,
+    /// A document: addresses, what it is about, what happens next.
+    Letter,
+    /// A document: about you, experience, skills.
+    Cv,
+    /// A spreadsheet: lines, subtotal, tax, total.
+    Invoice,
     /// A spreadsheet: money in, money out, what is left.
     Budget,
-    /// A slide deck: a short talk to the class.
-    ClassPresentation,
+    /// A slide deck: a short talk.
+    Presentation,
+    /// A document: introduction, arguments, conclusion.
+    Essay,
 }
 
 impl OfficeTemplate {
-    pub const ALL: [OfficeTemplate; 5] = [
-        OfficeTemplate::RevisionTimetable,
-        OfficeTemplate::LabReport,
-        OfficeTemplate::Essay,
+    /// Every template, in the order Home shows them.
+    pub const ALL: [OfficeTemplate; 6] = [
+        OfficeTemplate::Letter,
+        OfficeTemplate::Cv,
+        OfficeTemplate::Invoice,
         OfficeTemplate::Budget,
-        OfficeTemplate::ClassPresentation,
+        OfficeTemplate::Presentation,
+        OfficeTemplate::Essay,
     ];
 
     /// The template's file name in the package's templates folder.
     pub fn file_name(self) -> &'static str {
         match self {
-            OfficeTemplate::RevisionTimetable => "revision-timetable.pikkosheet",
-            OfficeTemplate::LabReport => "lab-report.pikkodoc",
-            OfficeTemplate::Essay => "essay.pikkodoc",
+            OfficeTemplate::Letter => "letter.pikkodoc",
+            OfficeTemplate::Cv => "cv.pikkodoc",
+            OfficeTemplate::Invoice => "invoice.pikkosheet",
             OfficeTemplate::Budget => "budget.pikkosheet",
-            OfficeTemplate::ClassPresentation => "class-presentation.pikkoslides",
+            OfficeTemplate::Presentation => "presentation.pikkoslides",
+            OfficeTemplate::Essay => "essay.pikkodoc",
         }
     }
 
     /// What the new file is called until it is saved.
     pub fn title(self) -> &'static str {
         match self {
-            OfficeTemplate::RevisionTimetable => "Revision timetable",
-            OfficeTemplate::LabReport => "Lab report",
-            OfficeTemplate::Essay => "Essay",
+            OfficeTemplate::Letter => "Letter",
+            OfficeTemplate::Cv => "CV",
+            OfficeTemplate::Invoice => "Invoice",
             OfficeTemplate::Budget => "Budget",
-            OfficeTemplate::ClassPresentation => "Class presentation",
+            OfficeTemplate::Presentation => "Presentation",
+            OfficeTemplate::Essay => "Essay",
         }
     }
 }
@@ -2021,7 +2058,14 @@ impl AppCall {
             | AppCall::FilesDrives
             | AppCall::FilesMount { .. }
             | AppCall::FilesEject { .. }
-            | AppCall::FilesConnect { .. } => AppNs::Files,
+            | AppCall::FilesConnect { .. }
+            | AppCall::FilesZipLook { .. }
+            | AppCall::FilesZipLookStop
+            | AppCall::FilesZipExtract { .. }
+            | AppCall::FilesZipExtractTo { .. }
+            | AppCall::FilesJobs
+            | AppCall::FilesJobCancel { .. }
+            | AppCall::FilesJobUndo { .. } => AppNs::Files,
             AppCall::StoreRefresh
             | AppCall::StoreSearch { .. }
             | AppCall::StoreDetail { .. }

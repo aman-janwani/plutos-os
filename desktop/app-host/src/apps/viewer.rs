@@ -39,7 +39,7 @@ pub const NOT_A_FILE: &str = "That isn't a file I can show here.";
 
 /// Never shown, whatever links lead to them: they are not files a person
 /// reads, and some never end.
-const REFUSED: [&str; 3] = ["/proc", "/sys", "/dev"];
+pub(crate) const REFUSED: [&str; 3] = ["/proc", "/sys", "/dev"];
 
 /// Linux's `O_NONBLOCK` (the same on x86-64 and arm64): opening a pipe that
 /// something swapped in after the check must not hang the window. A regular

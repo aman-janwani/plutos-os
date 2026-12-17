@@ -1,7 +1,8 @@
 name: Testing channel
 # Builds the packages as <workspace version>~test<UTC yyyymmddHHMM> and publishes them as the
 # "testing" suite of the signed apt site. Only ci.yml calls this, from its testing-channel job
-# (a push to integration-0.4.0 after every test job passed, and PIKKO_TESTING_PUBLISH set).
+# (a full run: a push to a release/** or integration-* branch after every test job passed,
+# and PIKKO_TESTING_PUBLISH set).
 # Design: docs/design/2026-12-13-testing-channel.md.
 on:
   workflow_call:

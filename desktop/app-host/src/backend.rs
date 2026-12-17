@@ -125,6 +125,10 @@ pub trait AppBackend {
     /// plain words for the person; they become the reply's `err`.
     async fn handle(&self, call: AppCall, ctx: &AppCtx) -> Result<serde_json::Value, String>;
 
+    /// The page is about to hear how its window was opened. What the answer
+    /// needs is looked up now (Files: the drives there are).
+    fn starting(&self, _shared: &Rc<AppShared>) {}
+
     /// The policy the app's pages are served with.
     fn csp(&self) -> &'static str {
         DEFAULT_CSP
