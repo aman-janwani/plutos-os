@@ -285,6 +285,27 @@ impl Mirror {
         self.strings.clear();
     }
 
+    /// Drops the tree, for a reader that can't wait any longer to hear
+    /// whether it still holds. The parts of a snapshot that is still coming
+    /// are kept: its last part brings the new tree. Until then only a
+    /// snapshot applies.
+    pub fn forget_tree(&mut self) {
+        self.tree = Tree::with_root(0);
+        self.strings.clear();
+        self.drop_held();
+        self.need_snapshot = true;
+    }
+
+    /// About how many bytes the mirror takes in memory: the tree, the string
+    /// table, and what is held of a snapshot or a split change under way.
+    pub fn memory(&self) -> usize {
+        let pending = self
+            .pending
+            .as_ref()
+            .map_or(0, |p| p.tree.bytes + p.strings.memory());
+        self.tree.bytes + self.strings.memory() + pending + self.held.bytes
+    }
+
     pub fn node(&self, id: u64) -> Option<&Node> {
         self.tree.nodes.get(&id)
     }
@@ -556,7 +577,6 @@ impl Mirror {
         self.tree.check_actions(&actions, bytes)?;
 
         let structural = !d.removed.is_empty()
-            || d.focus.is_some()
             || patches.iter().any(|p| {
                 p.children.is_some()
                     || p.relations.is_some()
@@ -574,6 +594,9 @@ impl Mirror {
         }
         if sweep == Sweep::Always || (structural && sweep == Sweep::IfStructural) {
             self.tree.sweep();
+        } else if sweep == Sweep::IfStructural {
+            // All the sweep would find after a change of focus alone.
+            self.tree.check_focus();
         }
         self.seq = h.seq;
         Ok(())
@@ -684,10 +707,15 @@ impl Tree {
             }
             n.relations.retain(|r| !r.targets.is_empty());
         }
-        if self.focus.is_some_and(|f| !parent_of.contains_key(&f)) {
+        self.check_focus();
+        self.recount();
+    }
+
+    /// Focus on a node that isn't there is no focus.
+    fn check_focus(&mut self) {
+        if self.focus.is_some_and(|f| !self.nodes.contains_key(&f)) {
             self.focus = None;
         }
-        self.recount();
     }
 
     fn recount(&mut self) {

@@ -1,0 +1,291 @@
+//! How much of the helper one app's rings may take (Task 22). What a frame
+//! costs depends on the tree it changes, not on its size: thirty bytes can
+//! have 50,000 nodes looked through. So the work is counted in time.
+//!
+//! - Frames are worked through in turns ([`Turns`]), by one ring at a time
+//!   whichever app it is. After `turn_time` the sources are left alone for a
+//!   while (`turn_rest`) and the next ring in line goes on. So a read, the
+//!   compositor's word that an app may not be seen any more, and everything
+//!   else the helper does get through between turns, whatever the rings do.
+//! - Over a longer time each app has a [`Share`]. A ring of an app that used
+//!   it up is dropped and rests ([`SceneStream::overworked`]).
+//! - Memory has budgets for an app and for all
+//!   ([`Sources::keep_within`](super::interim::Sources::keep_within)); a ring
+//!   that goes over isn't read any more.
+//!
+//! Every platform tests it; `consumer` gives it the real rings.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use pap_schema::pb;
+use tokio::sync::{Mutex, MutexGuard, mpsc, watch};
+
+use super::interim::SharedSources;
+use super::scene::SceneStream;
+use crate::pikko::config::RingLimits;
+
+/// What a ring's tasks ask of the connection's.
+#[derive(Debug)]
+pub enum Ask {
+    Invoke(u32, pb::Invoke),
+    Snapshot(u32),
+    /// This ring isn't read any more.
+    Stop(u32),
+}
+
+/// The time one app has for its rings' frames.
+#[derive(Debug)]
+pub struct Share {
+    left: Duration,
+    at: Instant,
+}
+
+impl Share {
+    pub fn new(limits: &RingLimits, now: Instant) -> Share {
+        Share {
+            left: limits.app_burst,
+            at: now,
+        }
+    }
+
+    fn fill(&mut self, now: Instant, limits: &RingLimits) {
+        let more = now.saturating_duration_since(self.at) / limits.app_share.max(1);
+        self.left = (self.left + more).min(limits.app_burst);
+        self.at = now;
+    }
+
+    /// Takes `d` from it; false when there wasn't that much.
+    pub fn spend(&mut self, d: Duration, now: Instant, limits: &RingLimits) -> bool {
+        self.fill(now, limits);
+        let enough = d <= self.left;
+        self.left = self.left.saturating_sub(d);
+        enough
+    }
+}
+
+struct Line {
+    /// Time worked since the last rest.
+    worked: Duration,
+    /// When the last turn ended.
+    at: Instant,
+    apps: HashMap<String, Share>,
+}
+
+/// Whose turn it is, for all rings of a connection, first come first served.
+pub struct Turns {
+    limits: RingLimits,
+    line: Mutex<Line>,
+}
+
+impl Turns {
+    pub fn new(limits: RingLimits) -> Turns {
+        Turns {
+            limits,
+            line: Mutex::new(Line {
+                worked: Duration::ZERO,
+                at: Instant::now(),
+                apps: HashMap::new(),
+            }),
+        }
+    }
+
+    async fn next<'a>(&'a self, app: &'a str) -> Turn<'a> {
+        let mut line = self.line.lock().await;
+        let now = Instant::now();
+        // Time nobody worked was a rest.
+        let idle = now.saturating_duration_since(line.at) / self.limits.turn_rest.max(1);
+        line.worked = line.worked.saturating_sub(idle);
+        // An app with its whole share back is as one never seen.
+        line.apps.retain(|_, s| {
+            s.fill(now, &self.limits);
+            s.left < self.limits.app_burst
+        });
+        Turn {
+            line,
+            limits: &self.limits,
+            app,
+            within: true,
+        }
+    }
+}
+
+struct Turn<'a> {
+    line: MutexGuard<'a, Line>,
+    limits: &'a RingLimits,
+    app: &'a str,
+    /// The app has some of its share left.
+    within: bool,
+}
+
+impl Turn<'_> {
+    fn spent(&mut self, d: Duration) {
+        let now = Instant::now();
+        self.line.worked += d;
+        let share = match self.line.apps.get_mut(self.app) {
+            Some(s) => s,
+            None => self
+                .line
+                .apps
+                .entry(self.app.to_owned())
+                .or_insert_with(|| Share::new(self.limits, now)),
+        };
+        self.within &= share.spend(d, now, self.limits);
+    }
+
+    fn over(&self) -> bool {
+        !self.within || self.line.worked >= self.limits.turn_time
+    }
+
+    /// Ends the turn; nobody has the next one before the rest is over.
+    async fn end(mut self) {
+        if self.line.worked >= self.limits.turn_time {
+            tokio::time::sleep(self.line.worked * self.limits.turn_rest).await;
+            self.line.worked = Duration::ZERO;
+        }
+        self.line.at = Instant::now();
+    }
+}
+
+/// What [`Feed::work`] came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Worked {
+    Done,
+    /// Its app used up its share: don't read the ring before then.
+    RestUntil(Instant),
+    /// The scene went, or isn't read any more.
+    Gone,
+}
+
+/// One ring's frames on their way to its source.
+pub struct Feed {
+    tag: u32,
+    app: String,
+    sources: SharedSources,
+    turns: Arc<Turns>,
+    /// The newest seq that is on screen.
+    commits: watch::Receiver<u64>,
+    asks: mpsc::UnboundedSender<Ask>,
+    limits: RingLimits,
+    stream: SceneStream,
+    /// Frames read from the ring and not looked at yet.
+    in_hand: VecDeque<Vec<u8>>,
+    in_hand_bytes: usize,
+}
+
+/// What a frame in hand takes beside its bytes.
+const FRAME_OVERHEAD: usize = 64;
+
+impl Feed {
+    pub fn new(
+        tag: u32,
+        app: String,
+        sources: SharedSources,
+        turns: Arc<Turns>,
+        commits: watch::Receiver<u64>,
+        asks: mpsc::UnboundedSender<Ask>,
+        limits: RingLimits,
+    ) -> Feed {
+        Feed {
+            tag,
+            app,
+            sources,
+            turns,
+            commits,
+            asks,
+            stream: SceneStream::new(limits.clone(), Instant::now()),
+            limits,
+            in_hand: VecDeque::new(),
+            in_hand_bytes: 0,
+        }
+    }
+
+    /// Reads the ring once with `read` (its frames, and whether some were
+    /// dropped) when it is this ring's turn, and works through the frames
+    /// and through what waited for a picture that is on screen now.
+    pub async fn work(&mut self, read: impl FnOnce() -> (Vec<Vec<u8>>, bool)) -> Worked {
+        let (turns, app) = (self.turns.clone(), self.app.clone());
+        let mut read = Some(read);
+        loop {
+            let mut turn = turns.next(&app).await;
+            if let Some(read) = read.take() {
+                let began = Instant::now();
+                let (frames, dropped) = read();
+                if dropped {
+                    self.stream.resync(began);
+                }
+                self.in_hand_bytes = frames.iter().map(|f| f.len() + FRAME_OVERHEAD).sum();
+                self.in_hand = frames.into();
+                turn.spent(began.elapsed());
+            }
+            let mut more = true;
+            while more && !turn.over() {
+                let Some((m, took)) = self.step() else {
+                    turn.end().await;
+                    return Worked::Gone;
+                };
+                more = m;
+                turn.spent(took);
+            }
+            if !turn.within {
+                self.in_hand = VecDeque::new();
+                self.in_hand_bytes = 0;
+                let until = self.stream.overworked(Instant::now());
+                let there = self.step().is_some();
+                turn.end().await;
+                return if there {
+                    Worked::RestUntil(until)
+                } else {
+                    Worked::Gone
+                };
+            }
+            turn.end().await;
+            if !more {
+                return Worked::Done;
+            }
+        }
+    }
+
+    /// One frame: whether there may be more, and how long it took (the wait
+    /// for the sources aside). None when the source has gone or isn't read
+    /// any more.
+    fn step(&mut self) -> Option<(bool, Duration)> {
+        let mut all = self.sources.lock().unwrap_or_else(|e| e.into_inner());
+        let s = all.read_ring(self.tag)?;
+        let began = Instant::now();
+        self.stream.committed(*self.commits.borrow());
+        let more = self.stream.apply_next(s, began)
+            || match self.in_hand.pop_front() {
+                Some(f) => {
+                    self.in_hand_bytes -= f.len() + FRAME_OVERHEAD;
+                    self.stream.frame(s, f, began);
+                    true
+                }
+                None => false,
+            };
+        s.queued = self.in_hand_bytes
+            + self.stream.waiting_bytes()
+            + self.stream.waiting() * FRAME_OVERHEAD;
+        let mut there = true;
+        for tag in all.keep_within(&self.limits) {
+            there &= tag != self.tag;
+            let _ = self.asks.send(Ask::Stop(tag));
+        }
+        there.then(|| (more, began.elapsed()))
+    }
+
+    /// What time alone changes, and the question for a fresh snapshot when
+    /// it is due. Returns when to call this again if nothing comes before;
+    /// None when the source has gone.
+    pub fn tick(&mut self) -> Option<Option<Instant>> {
+        let now = Instant::now();
+        let mut all = self.sources.lock().unwrap_or_else(|e| e.into_inner());
+        self.stream.tick(all.read_ring(self.tag)?, now);
+        drop(all);
+        if self.stream.ask(now) {
+            self.asks.send(Ask::Snapshot(self.tag)).ok()?;
+        }
+        Some(self.stream.wake_at(now))
+    }
+}

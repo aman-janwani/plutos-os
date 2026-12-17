@@ -9,9 +9,10 @@
 //!   hear `observed` off and stop writing, and nothing of theirs is kept.
 //! - One task holds the Wayland connection; every ring has a task of its
 //!   own, which waits on the ring's eventfd (edge-triggered: the app can
-//!   keep the counter up, see `pap_schema::ring`), drains it once, at most
-//!   every `drain_gap`, and lets the others run after every `turn_bytes`.
-//!   What the frames mean is [`SceneStream`]'s.
+//!   keep the counter up, see `pap_schema::ring`) and drains it once, at
+//!   most every `drain_gap`. How much time and memory it may take is
+//!   `pace`'s, what the frames mean [`SceneStream`](super::scene)'s.
+//! - The ring of a never-show app isn't even subscribed to.
 //! - Whose window a ring is (`window_id`), which app's (`app_id`, its
 //!   cgroup's) and what it allows (`rights`) is the compositor's word.
 //! - A fresh snapshot is asked for by unsubscribing and subscribing again:
@@ -22,12 +23,14 @@
 use std::collections::HashMap;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use pap_schema::pb;
 use pap_schema::ring::RingConsumer;
+use pikko_agent::computer::NeverShow;
 use pikko_wl_protocols::plutos_agent::client::plutos_agent_consumer_v1::{
     self, InvokeRefusal, PlutosAgentConsumerV1,
 };
@@ -36,7 +39,7 @@ use prost::Message;
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::sync::{mpsc, watch};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use wayland_client::backend::{ObjectId, WaylandError};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_callback::{self, WlCallback};
@@ -45,9 +48,13 @@ use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop, event_created_child,
 };
 
-use super::interim::{INVOKE_QUEUE, NativeSource, RING_PID, Refusal, SEE, SharedSources, Sources};
-use super::scene::{SceneStream, Unanswered};
+use super::interim::{
+    INVOKE_QUEUE, LogGate, NativeSource, RING_PID, Refusal, SEE, SharedSources, Sources,
+};
+use super::pace::{Ask, Feed, Turns, Worked};
+use super::scene::Unanswered;
 use crate::pikko::config::RingLimits;
+use crate::walk::hidden_whole_app;
 
 /// What the helper reads, told to the apps with `observed`.
 pub const FEATURES: &str = "text_delta,wait_for,teach,canvas,snapshot_parts";
@@ -166,17 +173,13 @@ impl Dispatch<PlutosAgentConsumerV1, ()> for State {
     ]);
 }
 
-/// What a ring's task asks of the connection's.
-enum Ask {
-    Invoke(u32, pb::Invoke),
-    Snapshot(u32),
-}
-
 /// A scene the helper follows, as the connection's task holds it.
 struct Scene {
     handle: PlutosAgentSceneHandleV1,
     committed: watch::Sender<u64>,
     unanswered: Unanswered,
+    /// Its ring's task, while the ring is read.
+    ring: Option<AbortHandle>,
 }
 
 /// The live connection. [`Consumer::stop`] ends it; dropping it does too, but
@@ -230,6 +233,7 @@ impl Consumer {
     pub async fn start(
         display: PathBuf,
         limits: RingLimits,
+        never_show: NeverShow,
         sources: SharedSources,
     ) -> Result<Consumer, String> {
         let stream = UnixStream::connect(display).map_err(|e| format!("no connection: {e}"))?;
@@ -261,7 +265,10 @@ impl Consumer {
             rings: JoinSet::new(),
             asks,
             sources: sources.clone(),
+            turns: Arc::new(Turns::new(limits.clone())),
             limits: limits.clone(),
+            never_show,
+            log: LogGate::default(),
         };
         let (queue, mut state) = (c.queue, c.state);
         // The scenes there are: their sources exist when this returns, so
@@ -386,7 +393,11 @@ struct Link {
     rings: JoinSet<()>,
     asks: mpsc::UnboundedSender<Ask>,
     sources: SharedSources,
+    turns: Arc<Turns>,
     limits: RingLimits,
+    never_show: NeverShow,
+    /// One line an app a minute: it can have scenes added all the time.
+    log: LogGate,
 }
 
 impl Drop for Link {
@@ -412,15 +423,29 @@ impl Link {
                 wake,
                 size,
             } => {
-                let opened = RingConsumer::open_sized(ring, wake, size as usize)
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| {
-                        let wake = r.wake_fd().try_clone_to_owned();
-                        wake.and_then(|fd| watched(fd, Interest::READABLE))
-                            .map(|w| (r, w))
-                            .map_err(|e| e.to_string())
-                    });
-                self.added(handle, window_id, app_id, rights, opened);
+                let tag = next_tag();
+                let (tx, invokes) = mpsc::channel(INVOKE_QUEUE);
+                let source = NativeSource::from_ring(window_id, app_id.clone(), rights, tx);
+                let committed = watch::Sender::new(0);
+                self.tags.insert(handle.id(), tag);
+                let ring = self.ring(tag, source, &app_id, &committed, invokes, || {
+                    let r = RingConsumer::open_sized(ring, wake, size as usize)
+                        .map_err(|e| e.to_string())?;
+                    let wake = r.wake_fd().try_clone_to_owned();
+                    wake.and_then(|fd| watched(fd, Interest::READABLE))
+                        .map(|w| (r, w))
+                        .map_err(|e| e.to_string())
+                });
+                if ring.is_some() {
+                    self.consumer.subscribe(&handle);
+                }
+                let scene = Scene {
+                    handle,
+                    committed,
+                    unanswered: Unanswered::default(),
+                    ring,
+                };
+                self.scenes.insert(tag, scene);
             }
             Event::Committed(id, seq) => {
                 if let Some(s) = self.scene(&id) {
@@ -429,8 +454,9 @@ impl Link {
             }
             Event::Removed(handle) => {
                 if let Some(tag) = self.tags.remove(&handle.id()) {
-                    // Its ring's task sees its channel close and ends.
-                    self.scenes.remove(&tag);
+                    if let Some(ring) = self.scenes.remove(&tag).and_then(|s| s.ring) {
+                        ring.abort();
+                    }
                     lock(&self.sources).remove(RING_PID, tag);
                 }
                 handle.destroy();
@@ -439,14 +465,13 @@ impl Link {
                 let Some(&tag) = self.tags.get(&id) else {
                     return;
                 };
-                let mut sources = lock(&self.sources);
-                if let Some(s) = sources.get_mut(RING_PID, tag) {
+                if let Some(s) = lock(&self.sources).get_mut(RING_PID, tag) {
                     s.rights = Some(rights);
-                    if rights & SEE == 0 {
-                        // The compositor takes the scene back too; what was
-                        // read isn't used a moment longer.
-                        s.mirror = pap_tree::Mirror::new();
-                    }
+                }
+                if rights & SEE == 0 {
+                    // The compositor takes the scene back too; what was read
+                    // isn't used, and nothing more is read, from now on.
+                    self.stop(tag);
                 }
             }
             Event::Refused(id, why) => {
@@ -475,73 +500,113 @@ impl Link {
         self.scenes.get_mut(self.tags.get(id)?)
     }
 
-    fn added(
+    /// Starts to follow a scene's ring, unless it isn't to be read: then
+    /// its source keeps its window's identity and rights all the same.
+    fn ring(
         &mut self,
-        handle: PlutosAgentSceneHandleV1,
-        window_id: u64,
-        app_id: String,
-        rights: u32,
-        opened: Result<(RingConsumer, AsyncFd<OwnedFd>), String>,
-    ) {
-        let tag = next_tag();
-        let (tx, invokes) = mpsc::channel(INVOKE_QUEUE);
-        let source = NativeSource::from_ring(window_id, app_id.clone(), rights, tx);
-        let (committed, commits) = watch::channel(0);
-        self.tags.insert(handle.id(), tag);
-        self.scenes.insert(
-            tag,
-            Scene {
-                handle,
-                committed,
-                unanswered: Unanswered::default(),
-            },
-        );
-        // Not read, it isn't subscribed to; its window's identity and
-        // rights are kept all the same.
+        tag: u32,
+        source: NativeSource,
+        app: &str,
+        committed: &watch::Sender<u64>,
+        mut invokes: mpsc::Receiver<pb::Invoke>,
+        open: impl FnOnce() -> Result<(RingConsumer, AsyncFd<OwnedFd>), String>,
+    ) -> Option<AbortHandle> {
         let mut sources = lock(&self.sources);
-        let (ring, wake) = match opened {
-            Ok(r) => {
-                if sources.add_ring(tag, source, &self.limits).is_err() {
-                    eprintln!("pap rings: too many windows; one of {app_id}'s isn't read");
-                    return;
-                }
-                r
-            }
+        if hidden_whole_app(app, &self.never_show) {
+            sources.add_unread(tag, source);
+            return None;
+        }
+        let opened = match open() {
+            Ok(r) => sources
+                .add_ring(tag, source, &self.limits)
+                .map(|()| r)
+                .map_err(|_| "too many windows".to_string()),
             Err(e) => {
                 sources.add_unread(tag, source);
-                eprintln!("pap rings: {app_id}'s ring isn't read: {e}");
-                return;
+                Err(e)
             }
         };
         drop(sources);
-        self.consumer.subscribe(&self.scenes[&tag].handle);
-        self.rings.spawn(
-            Ring {
-                tag,
-                ring,
-                wake,
-                commits,
-                invokes,
-                asks: self.asks.clone(),
-                sources: self.sources.clone(),
-                limits: self.limits.clone(),
+        let (ring, wake) = match opened {
+            Ok(r) => r,
+            Err(e) => {
+                self.say(app, &e);
+                return None;
             }
-            .follow(),
-        );
+        };
+        // Invokes don't wait until the ring is drained. This ends with the
+        // source's end of the channel.
+        let asks = self.asks.clone();
+        self.rings.spawn(async move {
+            while let Some(inv) = invokes.recv().await {
+                if asks.send(Ask::Invoke(tag, inv)).is_err() {
+                    return;
+                }
+            }
+        });
+        let ring = Ring {
+            ring,
+            wake,
+            commits: committed.subscribe(),
+            feed: Feed::new(
+                tag,
+                app.to_owned(),
+                self.sources.clone(),
+                self.turns.clone(),
+                committed.subscribe(),
+                self.asks.clone(),
+                self.limits.clone(),
+            ),
+            drain_gap: self.limits.drain_gap,
+        };
+        Some(self.rings.spawn(ring.follow()))
+    }
+
+    /// Why a window of `app` isn't read from its ring.
+    fn say(&self, app: &str, why: &str) {
+        if self.log.allow(Path::new(app), Instant::now()) {
+            eprintln!("pap rings: a window of {app} isn't read from its ring: {why}");
+        }
+    }
+
+    /// Doesn't read ring `tag` any more: its task ends and the app is told
+    /// nobody looks. The scene stays, for its window's identity and rights.
+    fn stop(&mut self, tag: u32) {
+        if let Some(s) = lock(&self.sources).get_mut(RING_PID, tag) {
+            s.stop_reading();
+        }
+        if let Some(s) = self.scenes.get_mut(&tag)
+            && let Some(ring) = s.ring.take()
+        {
+            ring.abort();
+            self.consumer.unsubscribe(&s.handle);
+        }
     }
 
     fn ask(&mut self, ask: Ask) {
         match ask {
             Ask::Snapshot(tag) => {
-                if let Some(s) = self.scenes.get(&tag) {
+                if let Some(s) = self.scenes.get(&tag).filter(|s| s.ring.is_some()) {
                     self.consumer.unsubscribe(&s.handle);
                     self.consumer.subscribe(&s.handle);
                 }
             }
+            Ask::Stop(tag) => {
+                self.stop(tag);
+                let app = lock(&self.sources)
+                    .get(RING_PID, tag)
+                    .map(|s| s.app_id.clone());
+                if let Some(app) = app {
+                    self.say(&app, "it takes too much memory");
+                }
+            }
             Ask::Invoke(tag, inv) => {
-                // A scene that went: its source has too, and with it the
-                // asker's wait.
-                if let Some(s) = self.scenes.get_mut(&tag) {
+                // Nobody waits for it any more: the asker gave up (and may
+                // have done it another way), or the source went.
+                let wanted = lock(&self.sources)
+                    .get(RING_PID, tag)
+                    .is_some_and(|s| s.awaits(inv.request_id));
+                if wanted && let Some(s) = self.scenes.get_mut(&tag) {
                     self.consumer.invoke(&s.handle, inv.encode_to_vec());
                     self.conn.display().sync(&self.qh, (tag, inv.request_id));
                     s.unanswered.sent(inv.request_id);
@@ -553,44 +618,35 @@ impl Link {
 
 /// One ring's task.
 struct Ring {
-    tag: u32,
     ring: RingConsumer,
     wake: AsyncFd<OwnedFd>,
     commits: watch::Receiver<u64>,
-    invokes: mpsc::Receiver<pb::Invoke>,
-    asks: mpsc::UnboundedSender<Ask>,
-    sources: SharedSources,
-    limits: RingLimits,
+    feed: Feed,
+    drain_gap: Duration,
 }
 
 impl Ring {
-    /// Runs `f` on the source; None when it has gone.
-    fn with<T>(&self, f: impl FnOnce(&mut NativeSource) -> T) -> Option<T> {
-        lock(&self.sources).get_mut(RING_PID, self.tag).map(f)
-    }
-
-    /// Follows the ring until the scene goes.
+    /// Follows the ring until the scene goes or isn't read any more.
     async fn follow(mut self) {
-        let mut stream = SceneStream::new(self.limits.clone(), Instant::now());
         // Opening the ring may have taken a wake: drained once unasked.
         let mut due = true;
         let mut next_drain = tokio::time::Instant::now();
         loop {
             if due && tokio::time::Instant::now() >= next_drain {
                 due = false;
-                if self.drain(&mut stream).await.is_none() {
-                    return;
-                }
-                next_drain = tokio::time::Instant::now() + self.limits.drain_gap;
+                let ring = &mut self.ring;
+                let read = || (ring.read(), ring.take_resync());
+                next_drain = match self.feed.work(read).await {
+                    Worked::Done => tokio::time::Instant::now() + self.drain_gap,
+                    Worked::RestUntil(t) => {
+                        due = true;
+                        t.into()
+                    }
+                    Worked::Gone => return,
+                };
             }
-            let now = Instant::now();
-            if self.with(|s| stream.tick(s, now)).is_none() {
-                return;
-            }
-            if stream.ask(now) && self.asks.send(Ask::Snapshot(self.tag)).is_err() {
-                return;
-            }
-            let at = stream.wake_at(now).map(tokio::time::Instant::from_std);
+            let Some(at) = self.feed.tick() else { return };
+            let at = at.map(tokio::time::Instant::from_std);
             tokio::select! {
                 woken = self.wake.readable(), if !due => {
                     let Ok(mut woken) = woken else { return };
@@ -603,40 +659,18 @@ impl Ring {
                     if commit.is_err() {
                         return;
                     }
-                    let seq = *self.commits.borrow_and_update();
-                    if self.with(|s| stream.committed(s, seq, Instant::now())).is_none() {
-                        return;
-                    }
-                }
-                inv = self.invokes.recv() => {
-                    let Some(inv) = inv else { return };
-                    if self.asks.send(Ask::Invoke(self.tag, inv)).is_err() {
-                        return;
+                    match self.feed.work(|| (Vec::new(), false)).await {
+                        Worked::Done => {}
+                        Worked::RestUntil(t) => {
+                            due = true;
+                            next_drain = t.into();
+                        }
+                        Worked::Gone => return,
                     }
                 }
                 () = async { tokio::time::sleep_until(at.unwrap_or(next_drain)).await },
                     if at.is_some() => {}
             }
         }
-    }
-
-    /// One drain: at most what the ring holds. None when the source has
-    /// gone.
-    async fn drain(&mut self, stream: &mut SceneStream) -> Option<()> {
-        let frames = self.ring.read();
-        let now = Instant::now();
-        if self.ring.take_resync() {
-            stream.resync(now);
-        }
-        let mut turn = 0;
-        for f in frames {
-            turn += f.len();
-            self.with(|s| stream.frame(s, f, now))?;
-            if turn >= self.limits.turn_bytes {
-                turn = 0;
-                tokio::task::yield_now().await;
-            }
-        }
-        Some(())
     }
 }

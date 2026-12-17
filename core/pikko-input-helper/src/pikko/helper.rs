@@ -338,6 +338,7 @@ impl PikkoHelper {
         match Consumer::start(
             self.config.display.clone(),
             limits.clone(),
+            self.config.never_show.clone(),
             self.native.clone(),
         )
         .await

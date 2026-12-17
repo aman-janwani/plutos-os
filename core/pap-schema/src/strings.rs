@@ -105,6 +105,11 @@ impl StringTable {
         self.strings.len()
     }
 
+    /// About how many bytes a consumer's table takes in memory.
+    pub fn memory(&self) -> usize {
+        self.bytes + self.strings.len() * 2 * std::mem::size_of::<String>()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.strings.is_empty()
     }

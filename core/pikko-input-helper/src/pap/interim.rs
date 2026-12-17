@@ -523,9 +523,12 @@ pub struct NativeSource {
     pub invoke: mpsc::Sender<pb::Invoke>,
     /// Invokes sent and not yet answered, by request id.
     pub pending: HashMap<u64, oneshot::Sender<pb::InvokeResult>>,
-    /// A scene whose ring isn't read (too many, or it can't be opened). It
-    /// never has a tree, but its window's identity and rights still count.
+    /// A scene whose ring isn't read: there are too many, it can't be
+    /// opened, it takes too much memory, or its app is never shown. It never
+    /// has a tree, but its window's identity and rights still count.
     pub unread: bool,
+    /// Bytes of its ring's frames that are read and not yet applied.
+    pub queued: usize,
     /// Invokes the compositor refused, until the asker takes the reason.
     refusals: HashMap<u64, Refusal>,
 }
@@ -594,6 +597,7 @@ impl NativeSource {
             invoke,
             pending: HashMap::new(),
             unread: false,
+            queued: 0,
             refusals: HashMap::new(),
         }
     }
@@ -636,6 +640,27 @@ impl NativeSource {
             // The asker may have stopped waiting; nothing to do then.
             let _ = tx.send(r.clone());
         }
+    }
+
+    /// Whether somebody still waits for invoke `id`. One nobody waits for
+    /// isn't sent any more: its asker has gone on, maybe another way.
+    pub fn awaits(&self, id: u64) -> bool {
+        self.pending.get(&id).is_some_and(|tx| !tx.is_closed())
+    }
+
+    /// Its ring isn't read from now on ([`Self::unread`]): the tree goes,
+    /// whoever waits for an answer stops waiting, and it takes no invoke.
+    pub fn stop_reading(&mut self) {
+        self.unread = true;
+        self.mirror = Mirror::new();
+        self.queued = 0;
+        self.pending.clear();
+        self.invoke = mpsc::channel(1).0;
+    }
+
+    /// About how much memory it takes.
+    pub fn memory(&self) -> usize {
+        self.mirror.memory() + self.queued
     }
 
     /// The compositor didn't pass invoke `id` on: its asker hears it as
@@ -751,13 +776,47 @@ impl Sources {
 
     /// Adds the source of a scene whose ring isn't read. The compositor
     /// limits how many scenes there are.
-    pub fn add_unread(&mut self, tag: u32, s: NativeSource) {
-        let s = NativeSource {
-            unread: true,
-            mirror: Mirror::new(),
-            ..s
-        };
+    pub fn add_unread(&mut self, tag: u32, mut s: NativeSource) {
+        s.stop_reading();
         self.map.insert((RING_PID, tag), s);
+    }
+
+    /// The source of ring `tag` while it is read.
+    pub fn read_ring(&mut self, tag: u32) -> Option<&mut NativeSource> {
+        self.get_mut(RING_PID, tag).filter(|s| !s.unread)
+    }
+
+    /// Stops reading rings until the rest are within the memory budgets:
+    /// the biggest of an app that takes too much, or, when all together do,
+    /// of the app that takes most. Returns their tags.
+    pub fn keep_within(&mut self, limits: &RingLimits) -> Vec<u32> {
+        let mut stopped = Vec::new();
+        loop {
+            let mut total = 0;
+            let mut apps: HashMap<&str, (usize, usize, u32)> = HashMap::new();
+            for (&(_, tag), s) in &self.map {
+                if s.window_id.is_none() || s.unread {
+                    continue;
+                }
+                let bytes = s.memory();
+                total += bytes;
+                let a = apps.entry(&s.app_id).or_insert((0, 0, tag));
+                a.0 += bytes;
+                if bytes > a.1 {
+                    (a.1, a.2) = (bytes, tag);
+                }
+            }
+            let Some(&(most, _, tag)) = apps.values().max_by_key(|a| a.0) else {
+                return stopped;
+            };
+            if most <= limits.app_bytes && total <= limits.total_bytes {
+                return stopped;
+            }
+            if let Some(s) = self.read_ring(tag) {
+                s.stop_reading();
+            }
+            stopped.push(tag);
+        }
     }
 
     /// The sources that come from rings, read or not.

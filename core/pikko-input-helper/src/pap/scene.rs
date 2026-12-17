@@ -15,13 +15,17 @@
 //!   only if none has come after a while; otherwise it is asked for at once.
 //!   Asking again and again gets slower, up to a limit.
 //! - The last good tree is kept meanwhile, but not for ever: after
-//!   `stale_after` it goes, and the bridge reads the window.
+//!   `stale_after` it goes, and the bridge reads the window. That counts
+//!   until the new tree is on screen. A snapshot whose picture never comes
+//!   (the window was minimised) waits on without the old tree, and is the
+//!   tree when it does.
+//! - A ring that takes more than its app's share of time (`pace`) is out of
+//!   step too, and rests before it is read again, longer each time.
 
 use std::collections::VecDeque;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use pap_schema::{Body, FrameKind, Header};
-use pap_tree::Mirror;
 
 use super::interim::{NativeSource, Taken, frame_of};
 use crate::pikko::config::RingLimits;
@@ -45,6 +49,10 @@ pub struct SceneStream {
     asked: Option<Instant>,
     /// How often in a row asking brought no tree.
     asks: u32,
+    /// It isn't read before this ([`Self::overworked`]).
+    rest_until: Option<Instant>,
+    /// How often in a row it had to rest.
+    rests: u32,
 }
 
 impl SceneStream {
@@ -61,6 +69,8 @@ impl SceneStream {
             ask_due: None,
             asked: None,
             asks: 0,
+            rest_until: None,
+            rests: 0,
         };
         s.resync(now);
         s
@@ -127,16 +137,54 @@ impl SceneStream {
         }
     }
 
-    /// The compositor shows the picture of `seq`.
-    pub fn committed(&mut self, s: &mut NativeSource, seq: u64, now: Instant) {
+    /// The compositor shows the picture of `seq`: what waited for it can be
+    /// applied ([`Self::apply_next`]).
+    pub fn committed(&mut self, seq: u64) {
         self.committed = self.committed.max(seq);
-        while let Some((seq, _)) = self.waiting.front()
-            && *seq <= self.committed
-            && let Some((_, f)) = self.waiting.pop_front()
+    }
+
+    /// Applies the oldest waiting frame if its picture is on screen; false
+    /// when there is none. One at a time, so the caller can stop between.
+    pub fn apply_next(&mut self, s: &mut NativeSource, now: Instant) -> bool {
+        if self
+            .waiting
+            .front()
+            .is_none_or(|(seq, _)| *seq > self.committed)
         {
-            self.waiting_bytes -= f.len();
-            self.apply(s, &f, now);
+            return false;
         }
+        let Some((_, f)) = self.waiting.pop_front() else {
+            return false;
+        };
+        self.waiting_bytes -= f.len();
+        self.apply(s, &f, now);
+        true
+    }
+
+    /// The ring took more than its app's share of time: what waits is
+    /// dropped, and it isn't read before the time returned. Then it starts
+    /// again at a whole snapshot.
+    pub fn overworked(&mut self, now: Instant) -> Instant {
+        // A good while without: it starts small again.
+        if self
+            .rest_until
+            .is_some_and(|t| now >= t + self.limits.snapshot_at_most_every)
+        {
+            self.rests = 0;
+        }
+        let until = now + self.slower(self.rests);
+        self.rests += 1;
+        self.rest_until = Some(until);
+        self.out_of_step(now, until);
+        until
+    }
+
+    /// `snapshot_every`, doubled `times` times up to the slowest.
+    fn slower(&self, times: u32) -> Duration {
+        self.limits
+            .snapshot_every
+            .saturating_mul(1 << times.min(16))
+            .min(self.limits.snapshot_at_most_every)
     }
 
     fn when_drawn(&mut self, s: &mut NativeSource, seq: u64, f: Vec<u8>, now: Instant) {
@@ -182,11 +230,8 @@ impl SceneStream {
     /// The time `ask` next says yes, if nothing comes.
     fn ask_at(&self) -> Option<Instant> {
         let due = self.ask_due.filter(|_| self.skipping)?;
-        let gap = self
-            .limits
-            .snapshot_every
-            .saturating_mul(1 << self.asks.saturating_sub(1).min(16))
-            .min(self.limits.snapshot_at_most_every);
+        let due = self.rest_until.map_or(due, |t| due.max(t));
+        let gap = self.slower(self.asks.saturating_sub(1));
         Some(self.asked.map_or(due, |a| due.max(a + gap)))
     }
 
@@ -210,8 +255,8 @@ impl SceneStream {
         {
             self.out_of_step(now, now);
         }
-        if self.skipping && self.stale_at().is_some_and(|t| now >= t) && !s.mirror.is_empty() {
-            s.mirror = Mirror::new();
+        if self.stale_at().is_some_and(|t| now >= t) && !s.mirror.is_empty() {
+            s.mirror.forget_tree();
         }
     }
 
@@ -222,7 +267,7 @@ impl SceneStream {
     /// When to call `tick` and `ask` again if nothing comes before.
     pub fn wake_at(&self, now: Instant) -> Option<Instant> {
         let given_up = self.open.map(|t| t + self.limits.stale_after);
-        let stale = self.stale_at().filter(|t| self.skipping && *t > now);
+        let stale = self.stale_at().filter(|t| *t > now);
         [self.ask_at(), given_up, stale].into_iter().flatten().min()
     }
 }

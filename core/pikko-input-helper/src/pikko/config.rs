@@ -43,8 +43,20 @@ pub struct RingLimits {
     pub snapshot_at_most_every: Duration,
     /// How long a tree that is out of step is still used.
     pub stale_after: Duration,
-    /// After this many bytes of one ring, the others have their turn.
-    pub turn_bytes: usize,
+    /// How long the rings' frames are worked through at a stretch. Then
+    /// nothing is done for `turn_rest` times as long, and the next ring has
+    /// its turn (`pap::pace`).
+    pub turn_time: Duration,
+    pub turn_rest: u32,
+    /// How much of that time one app's rings together may take: one part in
+    /// `app_share` of the time that passes, saved up to `app_burst`.
+    pub app_share: u32,
+    pub app_burst: Duration,
+    /// How much memory one app's rings together may take, and all rings
+    /// (`NativeSource::memory`). Over either, the biggest ring isn't read
+    /// any more.
+    pub app_bytes: usize,
+    pub total_bytes: usize,
     /// The shortest time between two drains of one ring.
     pub drain_gap: Duration,
     /// How long the first read waits for the apps' first trees.
@@ -66,7 +78,15 @@ impl Default for RingLimits {
             snapshot_every: Duration::from_secs(1),
             snapshot_at_most_every: Duration::from_secs(30),
             stale_after: Duration::from_secs(3),
-            turn_bytes: 64 * 1024,
+            turn_time: Duration::from_millis(4),
+            turn_rest: 1,
+            app_share: 4,
+            app_burst: Duration::from_secs(2),
+            // Plutos's own apps send trees of at most 50,000 nodes; one that
+            // big takes about 48 MiB while it is sent again beside the old
+            // one. Three such apps at once take 2.3 % of an 8 GB laptop.
+            app_bytes: 64 * 1024 * 1024,
+            total_bytes: 192 * 1024 * 1024,
             drain_gap: Duration::from_millis(2),
             first_trees_within: Duration::from_millis(300),
             connect_within: Duration::from_secs(2),
