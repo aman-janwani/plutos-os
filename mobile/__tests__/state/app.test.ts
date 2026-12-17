@@ -178,7 +178,7 @@ describe("demo mode", () => {
     const app = new App(deps());
     await app.init();
     app.startDemo();
-    await app.sendTask("make my timetable", "do");
+    await app.sendTask("tidy my Downloads folder", "do");
     jest.advanceTimersByTime(3 * 1200);
     expect(app.get().tasks[0]!.steps.length).toBe(3);
     expect(app.get().questions[0]!.summary).toBe("Delete 5 files?");

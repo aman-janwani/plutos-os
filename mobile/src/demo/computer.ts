@@ -7,13 +7,57 @@ import type { PendingQuestion, Request } from "../link/protocol";
 import { DEMO_SCREEN_JPEG_BASE64, DEMO_SCREEN_SIZE } from "./screenData";
 
 export const DEMO_NAME = "Demo computer";
-const STEPS = ["Opening Files", "Finding last week's notes", "Making your timetable"];
-const QUESTION: Omit<PendingQuestion, "id"> = {
-  summary: "Delete 5 files?",
-  details: ["5 old drafts in Documents"],
-  approve_label: "Delete",
-  where: "device",
+
+/** What the pretend computer does for one kind of task: steps, one question, and how it ends. */
+interface Script {
+  /** Words in the task that pick this script. */
+  words: RegExp;
+  steps: string[];
+  question: Omit<PendingQuestion, "id">;
+  approved: string;
+  declined: string;
+}
+
+const TIDY: Script = {
+  words: /download|tidy/i,
+  steps: ["Opening Downloads", "Looking for files you no longer need", "Sorting the rest into folders"],
+  question: { summary: "Delete 5 files?", details: ["5 old installers in Downloads"], approve_label: "Delete", where: "device" },
+  approved: "Done. Your Downloads folder is tidy and the 5 old installers are deleted.",
+  declined: "Stopped. Nothing was deleted.",
 };
+
+const SCRIPTS: Script[] = [
+  {
+    words: /\bbills?\b/i,
+    steps: ["Looking in Downloads and Documents", "Finding this month's bills", "Making a Bills folder"],
+    question: {
+      summary: "Move 6 bills into one folder?",
+      details: ["Electricity.pdf", "Water.pdf", "Internet.pdf", "…and 3 more", "To: Documents, Bills"],
+      approve_label: "Move them",
+      where: "device",
+    },
+    approved: "Done. Your 6 bills are in Documents, in the Bills folder.",
+    declined: "Stopped. Nothing was moved.",
+  },
+  {
+    words: /holiday|budget|trip/i,
+    steps: ["Opening Holiday budget", "Adding up travel, hotel and food", "Writing the total"],
+    question: {
+      summary: "Save the changes to Holiday budget?",
+      details: ["Holiday budget.xlsx in Documents", "New total: 1,240"],
+      approve_label: "Save",
+      where: "device",
+    },
+    approved: "Done. Your holiday budget is saved. The total is 1,240.",
+    declined: "Stopped. Nothing was saved.",
+  },
+];
+
+/** The script for a task. Anything it doesn't know gets the Downloads tidy-up. */
+function scriptFor(task: string): Script {
+  return SCRIPTS.find((s) => s.words.test(task)) ?? TIDY;
+}
+
 const QUESTION_SECS = 600;
 
 export class DemoComputer implements Connection {
@@ -22,6 +66,7 @@ export class DemoComputer implements Connection {
   private open: PendingQuestion | null = null;
   private running = false;
   private n = 0;
+  private script: Script = TIDY;
   private readonly stepMs: number;
 
   constructor(
@@ -49,33 +94,36 @@ export class DemoComputer implements Connection {
     this.timers = [];
   }
 
-  private begin() {
-    this.clear();
+  private begin(task: string) {
+    this.script = scriptFor(task);
     this.running = true;
-    STEPS.forEach((text, i) => {
+    this.script.steps.forEach((text, i) => {
       this.timers.push(
         setTimeout(() => this.ev.onEvent({ type: "progress", data: { phase: "running", step: i + 1, text } }), (i + 1) * this.stepMs),
       );
     });
     this.timers.push(
       setTimeout(() => {
-        const q: PendingQuestion = { id: `demo-q${++this.n}`, ...QUESTION };
+        const q: PendingQuestion = { id: `demo-q${++this.n}`, ...this.script.question };
         this.open = q;
         this.ev.onEvent({ type: "question", data: { ...q, expires_in_secs: QUESTION_SECS } });
-      }, STEPS.length * this.stepMs),
+        // Unanswered, it runs out like a real one; the demo must not stay busy for ever.
+        this.timers.push(setTimeout(() => this.finish("declined"), QUESTION_SECS * 1000));
+      }, this.script.steps.length * this.stepMs),
     );
   }
 
   private finish(how: "approved" | "declined") {
     const q = this.open;
     if (!q) return;
+    this.clear();
     this.open = null;
     this.running = false;
     this.ev.onEvent({ type: "question_closed", data: { id: q.id, how } });
     this.ev.onEvent(
       how === "approved"
-        ? { type: "progress", data: { phase: "done", step: 0, text: "Done. Your timetable is ready and the old drafts are deleted." } }
-        : { type: "progress", data: { phase: "stopped", step: 0, text: "Stopped. Nothing was deleted." } },
+        ? { type: "progress", data: { phase: "done", step: 0, text: this.script.approved } }
+        : { type: "progress", data: { phase: "stopped", step: 0, text: this.script.declined } },
     );
   }
 
@@ -84,7 +132,9 @@ export class DemoComputer implements Connection {
     switch (req.type) {
       case "ask":
       case "do":
-        this.begin();
+        // One task at a time, so an old question never outlives its task.
+        if (this.running) return { ok: true, res: { type: "refused", data: { message: "The demo is still on the last task. Answer its question or stop it first." } } };
+        this.begin(req.type === "do" ? req.goal : req.text);
         return { ok: true, res: { type: "session", data: { phase: "starting", text: "", step: 0 } } };
       case "approve":
       case "decline":

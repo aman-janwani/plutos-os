@@ -19,7 +19,7 @@ test("a question shows its summary, details, where it runs and both answers", as
   expect(within(card).getByText("…and 3 more")).toBeOnTheScreen();
   expect(within(card).getByText("On this computer")).toBeOnTheScreen();
   expect(within(card).getByText("8 min left")).toBeOnTheScreen();
-  expect(within(screen.getByLabelText("Send your timetable to Priya?")).getByText("In the cloud")).toBeOnTheScreen();
+  expect(within(screen.getByLabelText("Send the holiday budget to Sam?")).getByText("In the cloud")).toBeOnTheScreen();
   await fireEvent.press(within(card).getByRole("button", { name: "Delete 5 files" }));
   expect(f.calls.answer).toHaveBeenCalledWith("q1", true);
   await fireEvent.press(within(card).getByRole("button", { name: "Decline" }));

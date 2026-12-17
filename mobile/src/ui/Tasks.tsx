@@ -6,7 +6,7 @@ import { Button, T } from "./parts";
 import { color, font, radius, space, type } from "./theme";
 import { useBreath } from "./useApp";
 
-const IDEAS = ["Make my timetable", "Tidy my Downloads folder", "Find last week's notes"];
+const IDEAS = ["Tidy my Downloads folder", "Put my bills in one folder", "Add up my holiday budget"];
 
 function Step({ text, done, now, last }: { text: string; done: boolean; now: boolean; last: boolean }) {
   const breath = useBreath(now);

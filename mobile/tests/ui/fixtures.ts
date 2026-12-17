@@ -21,9 +21,9 @@ export const base: AppState = {
 };
 
 export const steps = [
-  { n: 1, text: "Opening your calendar", done: true },
-  { n: 2, text: "Reading this week's lessons", done: true },
-  { n: 3, text: "Laying out the timetable", done: false },
+  { n: 1, text: "Looking in Downloads", done: true },
+  { n: 2, text: "Finding this month's bills", done: true },
+  { n: 3, text: "Making a Bills folder", done: false },
 ];
 
 /** The states #56's screen tests use, by the same names. */
@@ -44,11 +44,11 @@ export const states: Record<string, Partial<AppState>> = {
   removed: { conn: "removed" },
   "tasks-empty": {},
   "tasks-working": {
-    tasks: [{ id: "t1", text: "Make my timetable for next week", at: T0, mode: "do", status: "working", steps }],
+    tasks: [{ id: "t1", text: "Put this month's bills in one folder", at: T0, mode: "do", status: "working", steps }],
   },
   "tasks-finished": {
     tasks: [
-      { id: "t1", text: "Make my timetable", at: T0, mode: "ask", status: "done", steps: steps.map((s) => ({ ...s, done: true })), result: "Your timetable is saved in Documents as timetable.pdf." },
+      { id: "t1", text: "Put my bills in one folder", at: T0, mode: "ask", status: "done", steps: steps.map((s) => ({ ...s, done: true })), result: "Your bills are in Documents, in the Bills folder." },
       { id: "t2", text: "Delete my old downloads", at: T0, mode: "ask", status: "failed", steps: [], result: "I can't reach the Downloads folder right now." },
     ],
   },
@@ -57,8 +57,8 @@ export const states: Record<string, Partial<AppState>> = {
   "questions-two": {
     tab: "questions",
     questions: [
-      { id: "q1", summary: "Delete 5 files?", details: ["old-installer.iso", "notes (copy).txt", "…and 3 more"], approveLabel: "Delete 5 files", where: "device", deadline: T0 + 8 * 60_000 },
-      { id: "q2", summary: "Send your timetable to Priya?", details: [], approveLabel: "Send", where: "cloud", deadline: T0 + 90_000 },
+      { id: "q1", summary: "Delete 5 files?", details: ["old-installer.iso", "budget (copy).xlsx", "…and 3 more"], approveLabel: "Delete 5 files", where: "device", deadline: T0 + 8 * 60_000 },
+      { id: "q2", summary: "Send the holiday budget to Sam?", details: [], approveLabel: "Send", where: "cloud", deadline: T0 + 90_000 },
     ],
   },
   "screen-empty": { tab: "screen" },

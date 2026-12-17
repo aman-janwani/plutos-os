@@ -11,11 +11,11 @@ appId: org.plutos.phone
     visible: "Demo: not connected to a computer"
     timeout: 30000
 - tapOn: "Ask Plutos to do something"
-- inputText: "make my timetable"
+- inputText: "tidy my Downloads folder"
 - tapOn: "Send task"
 # The pretend computer takes three steps (1.2 s each), then asks.
 - extendedWaitUntil:
-    visible: "Making your timetable"
+    visible: "Sorting the rest into folders"
     timeout: 30000
 - tapOn: "Questions.*"
 - extendedWaitUntil:

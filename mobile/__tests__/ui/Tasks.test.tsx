@@ -7,9 +7,9 @@ test("typing a task and Send sends it as a screen task", async () => {
   const f = fake(states["tasks-empty"]);
   await render(<Tasks app={f.app} state={f.state} />);
   expect(screen.getByText("What should Plutos do?")).toBeOnTheScreen();
-  await fireEvent.changeText(screen.getByLabelText("Task"), "Make my timetable");
+  await fireEvent.changeText(screen.getByLabelText("Task"), "Tidy my Downloads folder");
   await fireEvent.press(screen.getByRole("button", { name: "Send task" }));
-  expect(f.calls.sendTask).toHaveBeenCalledWith("Make my timetable", "do");
+  expect(f.calls.sendTask).toHaveBeenCalledWith("Tidy my Downloads folder", "do");
   expect(screen.getByLabelText("Task")).toHaveDisplayValue("");
 });
 
@@ -20,20 +20,20 @@ test("with Use the screen off, the task is asked in words", async () => {
   expect(toggle).toBeChecked();
   await fireEvent.press(toggle);
   expect(toggle).not.toBeChecked();
-  await fireEvent.press(screen.getByRole("button", { name: "Make my timetable" }));
-  expect(screen.getByLabelText("Task")).toHaveDisplayValue("Make my timetable");
+  await fireEvent.press(screen.getByRole("button", { name: "Tidy my Downloads folder" }));
+  expect(screen.getByLabelText("Task")).toHaveDisplayValue("Tidy my Downloads folder");
   await fireEvent.press(screen.getByRole("button", { name: "Send task" }));
-  expect(f.calls.sendTask).toHaveBeenCalledWith("Make my timetable", "ask");
+  expect(f.calls.sendTask).toHaveBeenCalledWith("Tidy my Downloads folder", "ask");
 });
 
 test("steps show as sentences, and the done ones say so to a screen reader", async () => {
   const f = fake(states["tasks-working"]);
   await render(<Tasks app={f.app} state={f.state} />);
-  expect(screen.getByText("Make my timetable for next week")).toBeOnTheScreen();
-  const first = screen.getByLabelText("Opening your calendar, done");
+  expect(screen.getByText("Put this month's bills in one folder")).toBeOnTheScreen();
+  const first = screen.getByLabelText("Looking in Downloads, done");
   expect(first.props.accessibilityState).toEqual(expect.objectContaining({ checked: true }));
-  expect(screen.getByLabelText("Reading this week's lessons, done").props.accessibilityState).toEqual(expect.objectContaining({ checked: true }));
-  const now = screen.getByLabelText("Laying out the timetable, now");
+  expect(screen.getByLabelText("Finding this month's bills, done").props.accessibilityState).toEqual(expect.objectContaining({ checked: true }));
+  const now = screen.getByLabelText("Making a Bills folder, now");
   expect(now.props.accessibilityState).toEqual(expect.objectContaining({ checked: false, busy: true }));
 });
 
@@ -47,7 +47,7 @@ test("Stop stops the working task", async () => {
 test("finished tasks show their result, and no Stop", async () => {
   const f = fake(states["tasks-finished"]);
   await render(<Tasks app={f.app} state={f.state} />);
-  expect(screen.getByText("Your timetable is saved in Documents as timetable.pdf.")).toBeOnTheScreen();
+  expect(screen.getByText("Your bills are in Documents, in the Bills folder.")).toBeOnTheScreen();
   expect(screen.getByText("I can't reach the Downloads folder right now.")).toBeOnTheScreen();
   expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
 });
