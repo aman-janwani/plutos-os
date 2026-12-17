@@ -28,7 +28,7 @@ const COMM_LEN: usize = 15;
 /// How far up the parents the walk goes before giving up (bubblewrap adds two).
 const MAX_DEPTH: usize = 32;
 /// How long the doctor waits for its web process to load `about:blank`.
-const WAIT: Duration = Duration::from_secs(20);
+const WAIT: Duration = Duration::from_secs(10);
 /// `pikko-browser --doctor`'s exit status when the sandbox is off.
 pub const EXIT_SANDBOX_OFF: u8 = 3;
 
@@ -211,30 +211,72 @@ pub fn run_doctor() -> Doctor {
     }
 }
 
-/// Runs this program with [`PROBE_ARG`] and reads its one line of output.
-/// A child that dies (WebKit's abort) or says nothing reports the sandbox off.
+/// How long the doctor waits for its probe child.
+const CHILD_WAIT: Duration = Duration::from_secs(15);
+
+/// Runs this program with [`PROBE_ARG`] and reads the last JSON line it
+/// prints. A child that dies (WebKit's abort), takes longer than
+/// [`CHILD_WAIT`] or prints no report reports the sandbox off, with the
+/// reason on stderr. `G_MESSAGES_DEBUG` is cleared so GLib keeps quiet on
+/// stdout. stdout is read on a thread, so a web process that keeps the pipe
+/// open after the child is gone can't hang the doctor.
 fn probe_in_child() -> SandboxReport {
-    let child = std::env::current_exe().and_then(|exe| {
-        std::process::Command::new(exe)
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    let off = |why: String| {
+        eprintln!("pikko-browser: {why}, so the sandbox is off");
+        parse_probe_output("")
+    };
+    let spawned = std::env::current_exe().and_then(|exe| {
+        Command::new(exe)
             .arg(PROBE_ARG)
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::inherit())
-            .output()
+            .env_remove("G_MESSAGES_DEBUG")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
     });
-    match child {
-        Ok(out) if out.status.success() => parse_probe_output(&String::from_utf8_lossy(&out.stdout)),
-        Ok(out) => {
-            eprintln!(
-                "pikko-browser: the check's web process could not start ({}), so the sandbox is off",
-                out.status
-            );
-            parse_probe_output("")
-        }
-        Err(e) => {
-            eprintln!("pikko-browser: can't run the check ({e}), so the sandbox is off");
-            parse_probe_output("")
-        }
+    let mut child = match spawned {
+        Ok(c) => c,
+        Err(e) => return off(format!("can't run the check ({e})")),
+    };
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    if let Some(stdout) = child.stdout.take() {
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
     }
+    let deadline = Instant::now() + CHILD_WAIT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return off(format!("the check took longer than {}s", CHILD_WAIT.as_secs()));
+            }
+            Err(e) => return off(format!("can't wait for the check ({e})")),
+        }
+    };
+    if !status.success() {
+        return off(format!("the check's web process could not start ({status})"));
+    }
+    // The child is gone: what it printed is in the pipe, or follows at once.
+    let mut lines = Vec::new();
+    while let Ok(line) = rx.recv_timeout(Duration::from_millis(200)) {
+        lines.push(line);
+    }
+    let report = parse_probe_output(&lines.join("\n"));
+    if report.web_process.is_none() {
+        eprintln!("pikko-browser: the check found no web process, so the sandbox is off");
+    }
+    report
 }
 
 /// The probe child's output: one line of JSON.
@@ -247,7 +289,7 @@ pub fn probe_output(report: &SandboxReport) -> String {
     format!("{v}\n")
 }
 
-/// Reads [`probe_output`]. Anything else (nothing, a crash, a missing or
+/// Reads the last JSON line of [`probe_output`]. Anything else (nothing, a crash, a missing or
 /// mistyped field) is no web process, so the sandbox is off.
 pub fn parse_probe_output(out: &str) -> SandboxReport {
     let none = SandboxReport {
@@ -255,7 +297,13 @@ pub fn parse_probe_output(out: &str) -> SandboxReport {
         own_pid_namespace: false,
         seccomp: None,
     };
-    let Ok(v) = serde_json::from_str::<Value>(out.trim()) else {
+    // Only the last JSON line counts: anything printed before it is noise.
+    let last = out
+        .lines()
+        .map(str::trim)
+        .rfind(|l| l.starts_with('{'))
+        .unwrap_or("");
+    let Ok(v) = serde_json::from_str::<Value>(last) else {
         return none;
     };
     if ["web_process", "own_pid_namespace", "seccomp"]
@@ -411,7 +459,9 @@ pub fn render(doctor: &Doctor, json: bool) -> String {
         None => "Seccomp unknown".to_string(),
     };
     match s.web_process {
-        None => out.push_str("Sandbox: off (no web process started)\n"),
+        None => out.push_str(
+            "Sandbox: off (no web process started; on Ubuntu the usual cause is its user-namespace limit)\n",
+        ),
         Some(pid) => {
             let ns = if s.own_pid_namespace {
                 "its own pid namespace"
