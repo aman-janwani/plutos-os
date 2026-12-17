@@ -694,22 +694,19 @@ async fn read_raw(conn: &Connection, n: &NodeRef, detail: bool) -> Option<Raw> {
     Some(raw)
 }
 
-/// An object's states and extents now (`AtspiRead::refresh_many`): two
-/// calls, together. None if it didn't answer in time.
+/// An object's extents now (`AtspiRead::refresh_many`): one call. Its
+/// states come with its own state events. None if it didn't answer in time.
 async fn read_fresh(conn: &Connection, n: &NodeRef) -> Option<Fresh> {
     let window_coords = (COORD_WINDOW,);
-    let (bits, extents) = tokio::join!(
-        read_state_bits(conn, n),
-        call(
-            conn,
-            &n.bus,
-            &n.path,
-            IFACE_COMPONENT,
-            "GetExtents",
-            &window_coords,
-        ),
-    );
-    let bits = bits?;
+    let extents = call(
+        conn,
+        &n.bus,
+        &n.path,
+        IFACE_COMPONENT,
+        "GetExtents",
+        &window_coords,
+    )
+    .await;
     let rel_extents = match extents {
         Ok(m) => m
             .body()
@@ -725,7 +722,7 @@ async fn read_fresh(conn: &Connection, n: &NodeRef) -> Option<Fresh> {
         Err(Miss::Error) => None,
     };
     Some(Fresh {
-        states: state_names(&bits),
+        states: None,
         rel_extents,
     })
 }

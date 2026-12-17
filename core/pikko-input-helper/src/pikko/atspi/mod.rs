@@ -109,11 +109,13 @@ pub enum Changes {
     },
 }
 
-/// What may change about an object without a word: its states and where it
-/// is (a scroll moves rows without an event).
+/// What may change about an object without a word of its own: where it is
+/// (a scroll moves rows; the event comes from the list or the scroll bar).
+/// `states` is None when the reader didn't ask them (the real reader trusts
+/// the object's own state events).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fresh {
-    pub states: Vec<String>,
+    pub states: Option<Vec<String>>,
     pub rel_extents: Option<Rect>,
 }
 
@@ -130,12 +132,13 @@ pub trait AtspiRead {
     fn changes(&mut self) -> Changes {
         Changes::Unknown
     }
-    /// Each of `ns`'s states and extents now, or None if it didn't answer.
+    /// Each of `ns`'s extents (and maybe states) now, or None if it didn't
+    /// answer.
     fn refresh_many(&mut self, ns: &[NodeRef]) -> Vec<Option<Fresh>> {
         ns.iter()
             .map(|n| {
                 self.raw(n).map(|r| Fresh {
-                    states: r.states,
+                    states: Some(r.states),
                     rel_extents: r.rel_extents,
                 })
             })
@@ -447,8 +450,9 @@ impl AtspiRead for FixtureAtspi {
         ns.iter()
             .map(|n| {
                 let f = self.nodes.get(n).filter(|f| !f.unanswered)?;
+                // As the real reader: extents only.
                 Some(Fresh {
-                    states: f.raw.states.clone(),
+                    states: None,
                     rel_extents: f.raw.rel_extents,
                 })
             })

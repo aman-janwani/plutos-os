@@ -27,15 +27,18 @@ pub const PREFETCH_CAP: usize = 512;
 /// The longest a read may keep what an earlier read saw: then everything is
 /// read again, whatever the apps said changed (a safety net for an event
 /// that went missing).
-pub const FULL_READ_EVERY: Duration = Duration::from_secs(5);
+pub const FULL_READ_EVERY: Duration = Duration::from_secs(10);
 
 /// What one read cost, for `PIKKO_ATSPI_STATS` (counts only, never names).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ReadStats {
     /// Objects asked about in full (`raw`, `raw_many`).
     pub asked: usize,
-    /// Objects kept from the last read, their states and extents asked again.
+    /// Objects kept from the last read.
     pub kept: usize,
+    /// Of those, the ones whose extents were asked again (their app said
+    /// something).
+    pub refreshed: usize,
     /// Objects the apps said changed since the last read.
     pub changed: usize,
     /// Everything was read again (no events to go on, or the safety net).
@@ -104,8 +107,8 @@ impl<R: AtspiRead> AtspiTree<R> {
         if self.log_stats && self.stats != ReadStats::default() {
             let s = self.stats;
             eprintln!(
-                "atspi read: asked {}, kept {}, changed {}, full {}",
-                s.asked, s.kept, s.changed, s.full
+                "atspi read: asked {}, kept {}, refreshed {}, changed {}, full {}",
+                s.asked, s.kept, s.refreshed, s.changed, s.full
             );
         }
         self.stats = ReadStats::default();
@@ -134,11 +137,12 @@ impl<R: AtspiRead> AtspiTree<R> {
     /// read asks the bus for anything (AT-SPI events, Task 8's working
     /// cost): an object kept must have been used by the last read, belong to
     /// an app whose events the reader trusts, not have said it changed, and
-    /// have been read with detail if this read wants it. Its states and
-    /// extents are asked again (one batch, two calls an object): a scroll
-    /// moves things without a word. Everything is read again when the reader
-    /// can't tell what changed, and at least every `full_every`. An app's
-    /// root is never kept: it lists the app's windows.
+    /// have been read with detail if this read wants it. When its app said
+    /// anything at all since, its extents are asked again (one batch, one
+    /// call an object): a scroll moves rows, and only the list or the scroll
+    /// bar says so. A quiet app costs nothing. Everything is read again when
+    /// the reader can't tell what changed, and at least every `full_every`.
+    /// An app's root is never kept: it lists the app's windows.
     fn keep_what_is_still_true(&mut self, apps: &[AtspiApp]) {
         let kept = std::mem::take(&mut self.kept);
         let kept_detailed = std::mem::take(&mut self.kept_detailed);
@@ -158,6 +162,7 @@ impl<R: AtspiRead> AtspiTree<R> {
             return;
         }
         let roots: HashSet<&NodeRef> = apps.iter().map(|a| &a.root).collect();
+        let loud: HashSet<&String> = objects.iter().map(|n| &n.bus).collect();
         let keep: Vec<(NodeRef, Raw)> = kept
             .into_iter()
             .filter_map(|(n, raw)| Some((n, raw?)))
@@ -169,24 +174,36 @@ impl<R: AtspiRead> AtspiTree<R> {
                     && (!self.detail || kept_detailed.contains(n))
             })
             .collect();
+        let (quiet, keep): (Vec<_>, Vec<_>) =
+            keep.into_iter().partition(|(n, _)| !loud.contains(&n.bus));
+        for (n, raw) in quiet {
+            if kept_detailed.contains(&n) {
+                self.detailed.insert(n.clone());
+            }
+            self.stats.kept += 1;
+            self.raws.insert(n, Some(raw));
+        }
         if keep.is_empty() {
             return;
         }
         let nodes: Vec<NodeRef> = keep.iter().map(|(n, _)| n.clone()).collect();
         let fresh = self.reader.refresh_many(&nodes);
+        self.stats.refreshed += nodes.len();
         for ((n, mut raw), now) in keep.into_iter().zip(fresh) {
             // One that doesn't answer now is read again in full.
             let Some(now) = now else { continue };
-            // A text field found around a password field stays secure.
-            let wrapped = raw.states.iter().any(|s| s == "secure");
-            raw.states = now.states;
-            if wrapped && !raw.states.iter().any(|s| s == "secure") {
-                raw.states.push("secure".into());
+            if let Some(states) = now.states {
+                // A text field found around a password field stays secure.
+                let wrapped = raw.states.iter().any(|s| s == "secure");
+                raw.states = states;
+                if wrapped && !raw.states.iter().any(|s| s == "secure") {
+                    raw.states.push("secure".into());
+                }
+                if is_secure(&raw.role, &raw.states) {
+                    raw.value = None;
+                }
+                raw.is_default = raw.states.iter().any(|s| s == "default");
             }
-            if is_secure(&raw.role, &raw.states) {
-                raw.value = None;
-            }
-            raw.is_default = raw.states.iter().any(|s| s == "default");
             raw.rel_extents = now.rel_extents;
             if kept_detailed.contains(&n) {
                 self.detailed.insert(n.clone());
