@@ -105,9 +105,9 @@ fn low_memory_sleeps_until_above_15_percent() {
     // 10% of 8 GiB to 15% is 410 MB: two tabs, the oldest two.
     assert_eq!(slept, [3, 5]);
     assert!(mem.available_kb as f64 / mem.total_kb as f64 >= 0.15);
-    // Exactly 15% available is enough.
+    // 15% available is enough.
     let at_15 = Memory {
-        available_kb: 8 * GIB_KB * 15 / 100,
+        available_kb: (8 * GIB_KB * 15).div_ceil(100),
         ..roomy()
     };
     assert_eq!(ids(&p.next(&tabs, &at_15, NOW)), Vec::<u32>::new());

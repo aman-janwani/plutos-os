@@ -8,5 +8,5 @@
 pub mod sleep;
 mod tabs;
 
-pub use sleep::{Memory, SleepPolicy, TabState, read_memory};
-pub use tabs::TabId;
+pub use sleep::{Memory, SleepPolicy, read_memory};
+pub use tabs::{TabId, TabState};

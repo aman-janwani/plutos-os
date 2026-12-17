@@ -30,8 +30,14 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 # shellcheck source=../rig/rig.sh
 . desktop/docker/rig/rig.sh
-# Stock labwc is enough: nothing here uses pikko-labwc's protocols.
-unset RIG_LABWC RIG_TRUSTED
+# Nothing here uses pikko-labwc's protocols: its test build when it is built,
+# else its stock build (Ubuntu's own wlroots crashes now and then, see ci.yml),
+# else Ubuntu's labwc.
+unset RIG_TRUSTED
+if [ ! -x "${RIG_LABWC:-/nonexistent}" ]; then
+  RIG_LABWC="$PWD/os/pikko-labwc/out/stock/usr/bin/labwc"
+  [ -x "$RIG_LABWC" ] || unset RIG_LABWC
+fi
 
 REPORT=0
 [ "${1:-}" = --report ] && REPORT=1
