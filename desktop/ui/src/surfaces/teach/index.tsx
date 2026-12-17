@@ -13,7 +13,7 @@
 // motion keeps the arrow still; high contrast draws in solid colours with
 // thicker lines (hc.css and teach.css).
 import { render } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import "../../lib/base.css";
 import "./teach.css";
 import { call, on } from "../../lib/bridge";
@@ -99,14 +99,43 @@ function Note({ r, text }: { r: TeachRect; text: string }) {
   );
 }
 
+/** Whether two rectangles overlap (a DOMRect against a keep-clear one). */
+function touches(b: DOMRect, k: TeachRect): boolean {
+  return b.left < k.x + k.w && k.x < b.right && b.top < k.y + k.h && k.y < b.bottom;
+}
+
 function Layer() {
   const [marks, setMarks] = useState<TeachMark[]>([]);
+  const [keep, setKeep] = useState<TeachRect[]>([]);
+  // Bumped when the text scale (or high contrast) changes a note's size.
+  const [look, setLook] = useState(0);
+  const notesRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const off = on("teach_marks", (d) => setMarks(d.marks));
+    const offs = [
+      on("teach_marks", (d) => {
+        setMarks(d.marks);
+        setKeep(d.keep_clear);
+      }),
+      on("a11y", () => setLook((n) => n + 1)),
+    ];
     call({ call: "surface_ready" }).catch(() => undefined);
-    return off;
+    return () => offs.forEach((off) => off());
   }, []);
+
+  // A note is placed by the page (shifted left near the right edge, taller
+  // with large text), so the page checks where it really is, before it is
+  // painted: one that touches a keep-clear rectangle (a card, the bar, a
+  // banner) is not shown.
+  useLayoutEffect(() => {
+    for (const el of notesRef.current?.querySelectorAll<HTMLElement>(".note") ?? []) {
+      const b = el.getBoundingClientRect();
+      const hit = keep.some((k) => touches(b, k));
+      el.style.visibility = hit ? "hidden" : "";
+      if (hit) el.setAttribute("aria-hidden", "true");
+      else el.removeAttribute("aria-hidden");
+    }
+  }, [marks, keep, look]);
 
   const notes = marks.filter((m) => m.kind === "note");
   return (
@@ -124,7 +153,7 @@ function Layer() {
         }
       })}
       {/* The words are read out by a screen reader as they change. */}
-      <div class="notes" role="status" aria-live="polite">
+      <div class="notes" role="status" aria-live="polite" ref={notesRef}>
         {notes.map((m, i) => (
           <Note key={i} r={m.rect} text={m.text} />
         ))}

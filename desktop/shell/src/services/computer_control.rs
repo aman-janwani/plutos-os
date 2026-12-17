@@ -139,7 +139,11 @@ async fn dispatch(
         }
         // The picture is taken: the hidden marks come back now.
         "TeachShow" => {
-            host.teach_show();
+            let Some((until,)) = params.get::<(u64,)>() else {
+                invocation.return_dbus_error(ERROR_FAILED, "TeachShow takes the hide's time.");
+                return;
+            };
+            host.teach_show(until);
             invocation.return_value(None);
         }
         _ => invocation.return_dbus_error(
@@ -156,7 +160,7 @@ async fn open_app(name: &str) -> Result<(), String> {
 }
 
 /// The process on the other end of `sender`, from the bus.
-async fn caller_pid(conn: &gio::DBusConnection, sender: &str) -> Option<u32> {
+pub(crate) async fn caller_pid(conn: &gio::DBusConnection, sender: &str) -> Option<u32> {
     let reply = conn
         .call_future(
             Some("org.freedesktop.DBus"),

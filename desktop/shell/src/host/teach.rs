@@ -28,7 +28,7 @@ use gtk4::prelude::*;
 use gtk4::{gdk, glib};
 use pikko_bridge::{Event, Surface, TeachMark, TeachRect};
 use pikko_shell_core::teach::{
-    HideAction, TeachError, for_screen, hold_until, marks_allowed, on_hide, unix_ms,
+    HideAction, TeachError, for_screen, hold_until, marks_allowed, on_hide, show_ends, unix_ms,
 };
 
 use super::{Host, current_monitors, layer};
@@ -42,11 +42,21 @@ thread_local! {
 /// A system prompt opened or closed: the teach layers follow (off screen
 /// while any is open). Called by the prompts; does nothing without marks.
 pub fn prompts_changed() {
-    glib::idle_add_local_once(|| {
-        if let Some(host) = HOST.with(|h| h.borrow().upgrade()) {
-            host.teach_sync(&current_monitors());
-        }
-    });
+    let Some(host) = HOST.with(|h| h.borrow().upgrade()) else {
+        return;
+    };
+    // At once, so no mark stays over a prompt that just mapped; on the next
+    // turn of the main loop only if the host is in the middle of something.
+    let free = host.teach.try_borrow_mut().is_ok() && host.open.try_borrow_mut().is_ok();
+    if free {
+        host.teach_sync(&current_monitors());
+    } else {
+        glib::idle_add_local_once(|| {
+            if let Some(host) = HOST.with(|h| h.borrow().upgrade()) {
+                host.teach_sync(&current_monitors());
+            }
+        });
+    }
 }
 
 /// Whether a system prompt is open now.
@@ -61,7 +71,9 @@ fn prompt_open() -> bool {
 pub struct TeachState {
     marks: Vec<TeachMark>,
     /// Hidden for a picture until then; the timer that shows it again.
-    hidden: Option<(Instant, glib::SourceId)>,
+    /// (Its end as `TeachHide` said it, in Unix milliseconds: `TeachShow`
+    /// names the hold it ends.)
+    hidden: Option<(Instant, u64, glib::SourceId)>,
     /// The layers taken off screen (for a picture or a prompt), shown again
     /// after it.
     parked: Vec<glib::WeakRef<gtk4::Window>>,
@@ -71,7 +83,7 @@ impl TeachState {
     fn hidden_now(&self) -> bool {
         self.hidden
             .as_ref()
-            .is_some_and(|(until, _)| Instant::now() < *until)
+            .is_some_and(|(until, _, _)| Instant::now() < *until)
     }
 
     fn is_parked(&self, w: &gtk4::Window) -> bool {
@@ -191,8 +203,25 @@ impl Host {
                 h: p.rect.h,
             })
             .collect();
-        let marks = for_screen(&self.teach.borrow().marks, screen_of(&monitor), &protected);
-        self.emit_to_window(window, &Event::TeachMarks { marks });
+        let screen = screen_of(&monitor);
+        let marks = for_screen(&self.teach.borrow().marks, screen, &protected);
+        // The page measures each note it draws against these (its own
+        // points) and hides one that would touch them.
+        let keep_clear = protected
+            .iter()
+            .filter(|p| {
+                p.x < screen.x + screen.w
+                    && screen.x < p.x + p.w
+                    && p.y < screen.y + screen.h
+                    && screen.y < p.y + p.h
+            })
+            .map(|p| TeachRect {
+                x: p.x - screen.x,
+                y: p.y - screen.y,
+                ..*p
+            })
+            .collect();
+        self.emit_to_window(window, &Event::TeachMarks { marks, keep_clear });
     }
 
     /// Closes a teach layer for good, loaded or not. (`close()` does
@@ -244,8 +273,9 @@ impl Host {
         }
         self.teach_park_all();
         let now = Instant::now();
-        let prev = self.teach.borrow().hidden.as_ref().map(|(u, _)| *u);
+        let prev = self.teach.borrow().hidden.as_ref().map(|(u, _, _)| *u);
         let until = hold_until(prev, now);
+        let until_ms = unix_ms(SystemTime::now() + (until - now));
         let host = Rc::downgrade(self);
         let timer = glib::timeout_add_local_once(until - now, move || {
             if let Some(host) = host.upgrade() {
@@ -254,17 +284,28 @@ impl Host {
                 host.teach_sync(&current_monitors());
             }
         });
-        if let Some((_, old)) = self.teach.borrow_mut().hidden.replace((until, timer)) {
+        let old = self
+            .teach
+            .borrow_mut()
+            .hidden
+            .replace((until, until_ms, timer));
+        if let Some((_, _, old)) = old {
             old.remove();
         }
-        unix_ms(SystemTime::now() + (until - now))
+        until_ms
     }
 
-    /// `TeachShow`: the helper's picture is taken, so a hide for it ends
-    /// now (the marks come back unless a prompt keeps them off screen).
-    pub fn teach_show(self: &Rc<Self>) {
+    /// `TeachShow(until)`: the helper's picture is taken, so the hold that
+    /// `TeachHide` answered `until` for ends now (the marks come back unless
+    /// a prompt keeps them off screen). A later hide's hold (another
+    /// picture) is left running.
+    pub fn teach_show(self: &Rc<Self>, until_ms: u64) {
+        let current = self.teach.borrow().hidden.as_ref().map(|(_, ms, _)| *ms);
+        if !show_ends(current, until_ms) {
+            return;
+        }
         let hold = self.teach.borrow_mut().hidden.take();
-        if let Some((_, timer)) = hold {
+        if let Some((_, _, timer)) = hold {
             timer.remove();
             self.teach_sync(&current_monitors());
         }

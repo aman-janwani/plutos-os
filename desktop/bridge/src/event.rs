@@ -6,7 +6,7 @@ use pikko_syscore::canned::CannedAsk;
 
 use crate::call::{AiPlaces, PowerAction, Side};
 use crate::home::{HomeAssistantMode, HomeFile, HomeJob, HomeJobEventKind};
-use crate::teach::TeachMark;
+use crate::teach::{TeachMark, TeachRect};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
@@ -870,9 +870,12 @@ pub enum Event {
     },
     /// The teach layer's marks (PAP Task 31), in the surface's own points,
     /// replacing any drawn before; an empty list clears them. Each screen's
-    /// layer gets the marks that touch it.
+    /// layer gets the marks that touch it, and `keep_clear`: Plutos's own
+    /// surfaces on that screen (cards, the bar, banners), which no note may
+    /// cover where the page actually draws it.
     TeachMarks {
         marks: Vec<TeachMark>,
+        keep_clear: Vec<TeachRect>,
     },
     /// The command bar's results, replacing any shown before (their tokens
     /// stop working). `query_id` grows with each search; 0 means the bar

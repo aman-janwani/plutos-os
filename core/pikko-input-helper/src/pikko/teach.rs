@@ -48,6 +48,7 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, HelperError>>,
 {
+    let mut last = 0;
     for _ in 0..TRIES {
         let until = match tokio::time::timeout(HIDE_TIMEOUT, guard.teach_hide()).await {
             Ok(Ok(until)) => until,
@@ -59,18 +60,22 @@ where
         tokio::time::sleep(TEACH_FRAME).await;
         let picture = copy().await;
         if picture.is_err() || now() < until {
-            show(guard).await;
+            show(guard, until).await;
             return picture;
         }
+        last = until;
     }
-    show(guard).await;
+    show(guard, last).await;
     Err(HelperError::Failed(NOT_CLEAN.into()))
 }
 
-/// The picture is taken: the marks may come back now (`TeachShow`). Best
-/// effort; the shell's hold ends by itself anyway.
-async fn show(guard: &dyn ShellGuard) {
-    let _ = tokio::time::timeout(HIDE_TIMEOUT, guard.teach_show()).await;
+/// The picture is taken: the marks may come back now (`TeachShow`), from
+/// the hold `until` names only. Best effort; the shell's hold ends by
+/// itself anyway. (The helper takes one picture at a time: requests are
+/// answered in turn on one connection, and the capture thread copies one
+/// screen at a time.)
+async fn show(guard: &dyn ShellGuard, until: u64) {
+    let _ = tokio::time::timeout(HIDE_TIMEOUT, guard.teach_show(until)).await;
 }
 
 #[cfg(test)]

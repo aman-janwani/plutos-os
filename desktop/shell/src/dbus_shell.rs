@@ -11,8 +11,8 @@ use gtk4::glib::prelude::ToVariant;
 use gtk4::{gio, glib};
 use pikko_bridge::CannedAsk;
 use pikko_shell_core::shellctl::{
-    CANNED_ASK, HEADS, INTERFACE, PATH, REAPPLY_DISPLAYS, SET_PRESENTING, SHOW_APPROVAL, Shell1,
-    XML, parse_show_approval,
+    CANNED_ASK, HEADS, INTERFACE, PATH, REAPPLY_DISPLAYS, SET_PRESENTING, SHARE_PICKER_EXE,
+    SHARE_PICKER_OPEN, SHOW_APPROVAL, Shell1, XML, parse_show_approval,
 };
 
 use crate::host::Host;
@@ -21,16 +21,69 @@ use crate::services::lock;
 thread_local! {
     static CONN: RefCell<Option<gio::DBusConnection>> = const { RefCell::new(None) };
     static PROMPT_OPEN: Cell<bool> = const { Cell::new(false) };
+    /// A native prompt card (polkit, keyring) is open.
+    static NATIVE_OPEN: Cell<bool> = const { Cell::new(false) };
+    /// The screen-share cards open now: their bus names, each watched so a
+    /// picker that dies counts as closed.
+    static PICKERS: RefCell<Vec<(String, gio::WatcherId)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Whether a native prompt card is open (`SystemPromptOpen`).
+/// Whether a system prompt is open (`SystemPromptOpen`): a native prompt
+/// card or the screen-share card.
 pub fn system_prompt_open() -> bool {
     PROMPT_OPEN.get()
 }
 
-/// Sets `SystemPromptOpen` (a native prompt card is open) and emits
-/// `PropertiesChanged` when it changed. Main loop only.
+/// A native prompt card opened or closed (`open`: any is open now).
 pub fn set_system_prompt_open(open: bool) {
+    NATIVE_OPEN.set(open);
+    prompt_changed();
+}
+
+/// The screen-share card of the program at bus name `sender` opened or
+/// closed. Its name going counts as closing.
+fn set_share_picker_open(conn: &gio::DBusConnection, sender: &str, open: bool) {
+    let held = PICKERS.with(|p| p.borrow().iter().any(|(n, _)| n == sender));
+    if open && !held {
+        let name = sender.to_owned();
+        let id = gio::bus_watch_name_on_connection(
+            conn,
+            sender,
+            gio::BusNameWatcherFlags::NONE,
+            |_, _, _| {},
+            move |_, _| {
+                let name = name.clone();
+                // Not from inside its own callback.
+                glib::idle_add_local_once(move || drop_picker(&name));
+            },
+        );
+        PICKERS.with(|p| p.borrow_mut().push((sender.to_owned(), id)));
+        prompt_changed();
+    } else if !open && held {
+        drop_picker(sender);
+    }
+}
+
+fn drop_picker(name: &str) {
+    let gone: Vec<gio::WatcherId> = PICKERS.with(|p| {
+        let mut p = p.borrow_mut();
+        let (gone, kept): (Vec<_>, Vec<_>) = p.drain(..).partition(|(n, _)| n == name);
+        *p = kept;
+        gone.into_iter().map(|(_, id)| id).collect()
+    });
+    if gone.is_empty() {
+        return;
+    }
+    for id in gone {
+        gio::bus_unwatch_name(id);
+    }
+    prompt_changed();
+}
+
+/// Sets `SystemPromptOpen` from the native cards and the share cards and
+/// emits `PropertiesChanged` when it changed. Main loop only.
+fn prompt_changed() {
+    let open = NATIVE_OPEN.get() || PICKERS.with(|p| !p.borrow().is_empty());
     if PROMPT_OPEN.replace(open) == open {
         return;
     }
@@ -137,6 +190,32 @@ pub fn register(
                         }
                     },
                 }
+                return;
+            }
+            // The screen-share card opened or closed: only the picker
+            // program may say so (its executable's name, from the bus).
+            if method == SHARE_PICKER_OPEN {
+                let open = params.try_child_value(0).and_then(|v| v.get::<bool>());
+                let (Some(open), Some(sender)) = (open, sender.map(str::to_owned)) else {
+                    invocation.return_dbus_error(
+                        "org.freedesktop.DBus.Error.InvalidArgs",
+                        "SharePickerOpen takes true or false",
+                    );
+                    return;
+                };
+                let conn = conn.clone();
+                glib::MainContext::default().spawn_local(async move {
+                    let pid = crate::services::computer_control::caller_pid(&conn, &sender).await;
+                    if !pid.is_some_and(picker_pid) {
+                        invocation.return_dbus_error(
+                            "org.freedesktop.DBus.Error.AccessDenied",
+                            "Only the screen-share card may say this.",
+                        );
+                        return;
+                    }
+                    set_share_picker_open(&conn, &sender, open);
+                    invocation.return_value(None);
+                });
                 return;
             }
             // Settings' two display calls: neither takes anything.
@@ -258,4 +337,12 @@ pub fn register(
             }
         })
         .build()
+}
+
+/// `pid` runs the screen-share picker (its executable's file name).
+fn picker_pid(pid: u32) -> bool {
+    std::fs::read_link(format!("/proc/{pid}/exe"))
+        .ok()
+        .and_then(|exe| exe.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .is_some_and(|name| name == SHARE_PICKER_EXE)
 }

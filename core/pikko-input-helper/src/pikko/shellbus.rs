@@ -279,7 +279,7 @@ mod bus {
             }
         }
 
-        async fn teach_show(&self) -> Result<(), HelperError> {
+        async fn teach_show(&self, until: u64) -> Result<(), HelperError> {
             let Ok(conn) = self.connection().await else {
                 return Ok(());
             };
@@ -288,7 +288,7 @@ mod bus {
                 OBJECT_PATH,
                 Some(INTERFACE),
                 "TeachShow",
-                &(),
+                &(until,),
             );
             match tokio::time::timeout(TEACH_TIMEOUT, call).await {
                 Ok(Ok(_)) => Ok(()),

@@ -185,15 +185,20 @@ fn plain(s: &str) -> String {
 }
 
 /// How far past its rectangle a mark draws, in points: an arrow's body
-/// (72) and a ring's edge (9) with room to spare, and a note's card (up to
-/// 320 wide, below or above its rectangle).
+/// (72) and a ring's edge (9) with room to spare.
 const ARROW_REACH: f64 = 80.0;
 const RING_REACH: f64 = 12.0;
-const NOTE_WIDTH: f64 = 340.0;
-const NOTE_REACH: f64 = 120.0;
+/// A note's card: at most 320 wide, kept 8 from the screen's edges (so
+/// shifted left near the right edge), below its target or above it. Its
+/// height grows with the text scale; this box is generous (about a dozen
+/// lines at three times the size). The page also measures the card it drew
+/// and hides it if it touches a keep-clear rectangle, whatever this says.
+const NOTE_WIDTH: f64 = 320.0;
+const NOTE_EDGE: f64 = 8.0;
+const NOTE_REACH: f64 = 300.0;
 
-/// Where `m` may draw, in the same points as its rectangle.
-fn reach(m: &TeachMark) -> TeachRect {
+/// Where `m` may draw on `screen`, in the same points as its rectangle.
+fn reach(m: &TeachMark, screen: TeachRect) -> TeachRect {
     let r = m.rect;
     let grow = |d: f64| TeachRect {
         x: r.x - d,
@@ -204,12 +209,19 @@ fn reach(m: &TeachMark) -> TeachRect {
     match m.kind {
         TeachKind::Arrow => grow(ARROW_REACH),
         TeachKind::Highlight | TeachKind::Steps => grow(RING_REACH),
-        TeachKind::Note => TeachRect {
-            x: r.x - 8.0,
-            y: r.y - NOTE_REACH,
-            w: r.w.max(NOTE_WIDTH) + 16.0,
-            h: r.h + 2.0 * NOTE_REACH,
-        },
+        TeachKind::Note => {
+            // As the page places it: its left edge kept on screen.
+            let max_left = screen.x + screen.w - NOTE_EDGE - NOTE_WIDTH;
+            let left = r.x.min(max_left).max(screen.x + NOTE_EDGE);
+            let x = left.min(r.x) - NOTE_EDGE;
+            let right = (left + NOTE_WIDTH).max(r.x + r.w) + NOTE_EDGE;
+            TeachRect {
+                x,
+                y: r.y - NOTE_REACH,
+                w: right - x,
+                h: r.h + 2.0 * NOTE_REACH,
+            }
+        }
     }
 }
 
@@ -236,7 +248,7 @@ pub fn for_screen(
                 && r.y + r.h >= screen.y
         })
         .filter(|m| {
-            let area = reach(m);
+            let area = reach(m, screen);
             !protected.iter().any(|p| overlap(area, *p))
         })
         .map(|m| TeachMark {
@@ -275,6 +287,13 @@ pub fn on_hide(mapped: bool, parked: bool) -> HideAction {
         (false, false) => HideAction::Close,
         (false, true) => HideAction::Keep,
     }
+}
+
+/// Whether `TeachShow(asked)` ends the hold now running (whose `until`,
+/// in Unix milliseconds, is `current`): only its own, so a picture never
+/// uncovers another one's hold.
+pub fn show_ends(current: Option<u64>, asked: u64) -> bool {
+    current == Some(asked)
 }
 
 /// When a hide asked at `now` ends, given the end of one already running
