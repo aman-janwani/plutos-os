@@ -2400,12 +2400,12 @@ fn unread_window_with_pixels_is_one_canvas() {
     for (json, w) in unread_cases() {
         let mut d = Desktop::new();
         d.set_pixels(&w.app_id, true);
-        let u = read_scoped(&mut d, &json, &[w.clone()], None, &scopes);
+        let u = read_scoped(&mut d, &json, std::slice::from_ref(&w), None, &scopes);
         let canvas = assert_one_canvas(&u, &w);
         // Nothing of the app's own tree is sent (the hung app's fields).
         all_frames_lack(&u, &["friend@example.org", "Subject"]);
         // The canvas keeps its id from read to read.
-        let u = read_scoped(&mut d, &json, &[w.clone()], None, &scopes);
+        let u = read_scoped(&mut d, &json, std::slice::from_ref(&w), None, &scopes);
         assert_eq!(assert_one_canvas(&u, &w), canvas);
     }
     // A scene the compositor says may be captured counts the same: the
@@ -2439,30 +2439,30 @@ fn assert_hidden(u: &PapUpdate, w: &CompWindow, why: &str) {
 fn unread_window_without_pixels_stays_hidden() {
     for (json, w) in unread_cases() {
         // No pixels right: hidden whole, as before.
-        let u = read_scoped(&mut Desktop::new(), &json, &[w.clone()], None, &scopes);
+        let u = read_scoped(&mut Desktop::new(), &json, std::slice::from_ref(&w), None, &scopes);
         assert_hidden(&u, &w, "no pixels");
         // Pixels for another app.
         let mut d = Desktop::new();
         d.set_pixels("org.example.Other", true);
-        let u = read_scoped(&mut d, &json, &[w.clone()], None, &scopes);
+        let u = read_scoped(&mut d, &json, std::slice::from_ref(&w), None, &scopes);
         assert_hidden(&u, &w, "another app's pixels");
         // Given, then taken back.
         let mut d = Desktop::new();
         d.set_pixels(&w.app_id, true);
         d.set_pixels(&w.app_id, false);
-        let u = read_scoped(&mut d, &json, &[w.clone()], None, &scopes);
+        let u = read_scoped(&mut d, &json, std::slice::from_ref(&w), None, &scopes);
         assert_hidden(&u, &w, "taken back");
         // A process in no app has no identity, so no rights.
         let mut d = Desktop::new();
         d.set_pixels(&w.app_id, true);
-        let u = read_scoped(&mut d, &json, &[w.clone()], None, &no_scope);
+        let u = read_scoped(&mut d, &json, std::slice::from_ref(&w), None, &no_scope);
         assert_hidden(&u, &w, "no identity");
         // The window calls itself the app with pixels; its process is
         // another app's.
         let mut d = Desktop::new();
         d.set_pixels(&w.app_id, true);
         let liar = |_: i32| Some("org.example.Other".to_string());
-        let u = read_scoped(&mut d, &json, &[w.clone()], None, &liar);
+        let u = read_scoped(&mut d, &json, std::slice::from_ref(&w), None, &liar);
         assert_hidden(&u, &w, "a borrowed app id");
     }
     // A never-show app is hidden whole, whatever it was given.
