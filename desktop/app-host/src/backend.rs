@@ -84,6 +84,39 @@ impl pikko_apps_common::tokens::PathCtx for AppCtx {
     }
 }
 
+/// The document or workbook a module's reply names under `key`.
+pub fn id_in(reply: &serde_json::Value, key: &str) -> Option<u32> {
+    reply[key].as_u64()?.try_into().ok()
+}
+
+/// Puts a token for `file` in `reply`, for a page that starts again: what it
+/// holds isn't always in the file its window was launched with.
+pub fn name_file(ctx: &AppCtx, reply: &mut serde_json::Value, file: Option<PathBuf>) {
+    if let Some(path) = file {
+        let token = ctx.tokens.borrow_mut().issue(TokenTarget::Path(path));
+        reply["token"] = token.into();
+    }
+}
+
+#[cfg(test)]
+impl AppCtx {
+    /// Window 1 of a person whose home folder is `home` (canonical).
+    pub fn test(home: &std::path::Path) -> AppCtx {
+        AppCtx {
+            window: WindowHandle::none(),
+            win_id: 1,
+            tokens: Rc::default(),
+            shared: Rc::default(),
+            roots: Roots {
+                home: home.to_path_buf(),
+                drives: Vec::new(),
+            },
+            agent: AgentClient::new(home.join("no-agentd")),
+            launch: Vec::new(),
+        }
+    }
+}
+
 #[async_trait(?Send)]
 pub trait AppBackend {
     fn app(&self) -> AppId;
@@ -128,10 +161,22 @@ pub trait AppBackend {
         None
     }
 
+    /// The folders (`pikko://app/<folder>/`) of other apps' pages this app's
+    /// page shows in frames (Office's editors); none for every other app.
+    fn framed_pages(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// The window's title when it opens; `None` for the app's usual name.
     fn window_title(&self) -> Option<String> {
         None
     }
+
+    /// Session `session` (an Office tab's, see `office::Tabs`) is over for good:
+    /// the backend lets go of all it has for it, and a call for it that is
+    /// still under way brings nothing back. `keep_draft`: nobody was asked
+    /// about its unsaved text, so that is kept for a later run.
+    fn forget(&self, _session: u32, _keep_draft: bool) {}
 
     /// The window is closing (`closing_last`: it is the last one) or the app
     /// is being hidden (`false`): keep what the person has typed.

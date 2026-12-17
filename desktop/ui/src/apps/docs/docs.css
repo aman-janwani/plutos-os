@@ -154,6 +154,14 @@
   overflow-y: auto;
   padding: 22px 16px 40px;
 }
+.scroll .none {
+  margin: 0 auto;
+  width: min(794px, 100%);
+  color: var(--mist);
+}
+.paper[hidden] {
+  display: none;
+}
 .paper {
   box-sizing: border-box;
   width: min(794px, 100%);

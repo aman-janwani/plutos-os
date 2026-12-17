@@ -179,7 +179,7 @@ The model never gets a command line. It can only pick from a fixed list of typed
 | [`core/`](core/) | `agentd`, the `pikko` command, tools, undo, models and the PAP libraries (Rust) |
 | [`desktop/`](desktop/) | The shell, sign-in, built-in apps and their interface (Rust and TypeScript) |
 | [`os/`](os/) | The USB image, installer, updates and recovery |
-| [`mobile/`](mobile/) | The phone app, not published yet (React Native) |
+| [plutos-mobile](https://github.com/plutos-operating-system/plutos-mobile) | The phone app, not published yet (React Native), in its own repository |
 | [`docs/design/`](docs/design/) | Design documents and the PAP specification |
 
 ## Roadmap

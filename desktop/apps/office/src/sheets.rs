@@ -21,7 +21,7 @@
 //!   they typed (at most 20 KB), and nothing else leaves the device.
 //! - a window with unsaved changes is never dropped to make room for another.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -44,8 +44,8 @@ use pikko_shell_core::agent::AgentClient;
 use serde_json::{Value, json};
 
 use crate::docs::{
-    CHOOSE_FIRST, GENERIC, SAVE_FIRST, file_name, lock, now_unix, plain_or, save_words, stem,
-    text_of, where_of, write_atomic,
+    CHOOSE_FIRST, CLOSED, GENERIC, SAVE_FIRST, file_name, lock, next_session, now_unix, plain_or,
+    save_words, stem, text_of, where_of, write_atomic,
 };
 use crate::onlyoffice::Handoff;
 use crate::watch::{self, Editors, Watching};
@@ -76,6 +76,8 @@ pub const AUTOSAVE_OFF: &str = "Autosave is off for this large workbook.";
 pub const KEPT_TEXT: &str = "I kept your unsaved workbook.";
 const CYCLE: &str = "That would make a cell depend on itself, so I left it as it was.";
 const NO_SUCH_CELL: &str = "That cell doesn't exist.";
+/// Said (and matched by the page) when edits name a workbook the window no longer holds.
+const ANOTHER_BOOK: &str = "Another workbook is open in this window now, so I left it as it is.";
 const NO_SUCH_SHEET: &str = "That sheet doesn't exist.";
 const TOO_BIG_TO_SAVE: &str =
     "This workbook is too big to save. Remove some of it or split it into two workbooks.";
@@ -136,6 +138,8 @@ struct SheetData {
 }
 
 struct Session {
+    /// Names the workbook this window holds now.
+    id: u32,
     title: String,
     sheets: Vec<SheetData>,
     engine: Engine,
@@ -145,6 +149,8 @@ struct Session {
     pending: Option<PathBuf>,
     /// Changed since the last save or open.
     dirty: bool,
+    /// Counts its changes: a save tells by it whether one landed meanwhile.
+    edits: u64,
     /// Set when the workbook was opened from an Excel file: the file itself, kept as it was,
     /// and the workbook as it read when it was opened or last saved.
     origin: Option<Origin>,
@@ -189,16 +195,24 @@ impl Session {
             })
             .collect();
         Session {
+            id: next_session(),
             title: title.to_owned(),
             sheets,
             engine,
             target: None,
             pending: None,
             dirty: false,
+            edits: 0,
             origin: None,
             watching: None,
             used: 0,
         }
+    }
+
+    /// Its contents changed.
+    fn changed(&mut self) {
+        self.dirty = true;
+        self.edits += 1;
     }
 
     fn workbook(&self) -> Workbook {
@@ -325,7 +339,7 @@ impl Session {
                 json!({ "name": s.name, "rows": rows, "cols": cols })
             })
             .collect();
-        json!({ "open": true, "name": name, "saved": saved, "dirty": self.dirty, "sheets": sheets })
+        json!({ "open": true, "book": self.id, "name": name, "saved": saved, "dirty": self.dirty, "sheets": sheets })
     }
 
     fn display_name(&self) -> String {
@@ -341,10 +355,17 @@ impl Session {
 struct Inner {
     sessions: HashMap<u32, Session>,
     tick: u64,
+    /// Windows that are gone for good (see `forget`). Their numbers never come
+    /// again, so a call that names one was under way when it closed.
+    gone: HashSet<u32>,
 }
 
 pub struct SheetsModule {
     inner: Mutex<Inner>,
+    /// Held while a window's draft slot is written or emptied, and taken before
+    /// `inner`: the disk is written without `inner`, which the window's own
+    /// thread waits for.
+    drafting: Mutex<()>,
     state_dir: PathBuf,
     drafts: DraftStore,
     pid: u32,
@@ -491,6 +512,7 @@ impl SheetsModule {
         let pikko_state = state_dir.parent().unwrap_or(&state_dir).to_path_buf();
         Arc::new(SheetsModule {
             inner: Mutex::new(Inner::default()),
+            drafting: Mutex::new(()),
             drafts: DraftStore::new(&state_dir, "sheets", pid, pid_start),
             state_dir,
             pid,
@@ -498,6 +520,25 @@ impl SheetsModule {
             export_program,
             editors: Editors::new(&pikko_state, pid, pid_start, agent_mode),
         })
+    }
+
+    /// Window `win` is gone for good: see [`DocsModule::forget`](crate::DocsModule::forget).
+    pub fn forget(&self, win: u32, keep_draft: bool) {
+        // An autosave under way writes its draft first; then it goes too.
+        let Ok(_drafting) = lock(&self.drafting) else {
+            return;
+        };
+        let Ok(mut inner) = lock(&self.inner) else {
+            return;
+        };
+        inner.gone.insert(win);
+        if let Some(w) = inner.sessions.remove(&win).and_then(|s| s.watching) {
+            self.editors.close(win, &w);
+        }
+        drop(inner);
+        if !keep_draft {
+            let _ = self.drafts.clear(&self.draft_key(win));
+        }
     }
 
     /// Window `win` lets go of the file it had (it is about to hold another, or none).
@@ -530,11 +571,34 @@ impl SheetsModule {
         f(s)
     }
 
+    /// [`SheetsModule::with`], for a change made to the workbook `book` names
+    /// (`info`'s): refused once the window holds another one.
+    fn with_book<T>(
+        &self,
+        win: u32,
+        book: u32,
+        f: impl FnOnce(&mut Session) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.with(win, |s| {
+            if s.id != book {
+                return Err(ANOTHER_BOOK.to_owned());
+            }
+            f(s)
+        })
+    }
+
     /// Puts `session` in window `win`, replacing what it held. When the table
     /// is full the least recently used session *without* unsaved changes is
     /// dropped; one with unsaved changes is never dropped.
     fn install(&self, win: u32, mut session: Session) -> Result<(), String> {
         let mut inner = lock(&self.inner)?;
+        if inner.gone.contains(&win) {
+            // Opened for a window that has closed meanwhile.
+            if let Some(w) = &session.watching {
+                self.editors.close(win, w);
+            }
+            return Err(CLOSED.to_owned());
+        }
         inner.tick += 1;
         session.used = inner.tick;
         if !inner.sessions.contains_key(&win) && inner.sessions.len() >= MAX_SESSIONS {
@@ -554,6 +618,11 @@ impl SheetsModule {
             }
         }
         inner.sessions.insert(win, session);
+        drop(inner);
+        // What was kept for the last workbook isn't this one's. An autosave of
+        // that one is either done by now or refused.
+        let _drafting = lock(&self.drafting)?;
+        let _ = self.drafts.clear(&self.draft_key(win));
         Ok(())
     }
 
@@ -565,7 +634,6 @@ impl SheetsModule {
         let info = s.info("Untitled", false);
         self.release(win);
         self.install(win, s)?;
-        let _ = self.drafts.clear(&self.draft_key(win));
         Ok(info)
     }
 
@@ -581,7 +649,6 @@ impl SheetsModule {
         let info = s.info(title, false);
         self.release(win);
         self.install(win, s)?;
-        let _ = self.drafts.clear(&self.draft_key(win));
         Ok(info)
     }
 
@@ -630,7 +697,6 @@ impl SheetsModule {
         s.target = Some(path);
         let info = s.info(&s.display_name(), true);
         self.install(win, s)?;
-        let _ = self.drafts.clear(&self.draft_key(win));
         Ok(info)
     }
 
@@ -690,7 +756,6 @@ impl SheetsModule {
             info["notice"] = json!(notes.join(" "));
         }
         self.install(win, s)?;
-        let _ = self.drafts.clear(&self.draft_key(win));
         Ok(info)
     }
 
@@ -704,15 +769,23 @@ impl SheetsModule {
         })
     }
 
+    /// The file the workbook `book` names is in, when it has one and that is
+    /// still there.
+    pub fn file_of(&self, win: u32, book: u32, roots: &Roots) -> Option<PathBuf> {
+        let file = self.with_book(win, book, |s| Ok(s.target.clone())).ok()??;
+        existing_file(roots, &file).ok()
+    }
+
     // ------------------------------------------------------------- editing
 
-    /// Sets one cell. The reply is `{ cells: [...] }` (the cell first, then
+    /// Sets one cell of the workbook `book` names. The reply is `{ cells: [...] }` (the cell first, then
     /// every cell whose value changed because of it), `{ unsupported, message }`
     /// for a function Sheets doesn't know, or an error in plain words. A
     /// refused input changes nothing.
     pub fn set_cell(
         &self,
         win: u32,
+        book: u32,
         sheet: u32,
         row: u32,
         col: u32,
@@ -721,12 +794,12 @@ impl SheetsModule {
         if row >= MAX_ROWS || col >= MAX_COLS {
             return Err(NO_SUCH_CELL.to_owned());
         }
-        self.with(win, |s| {
+        self.with_book(win, book, |s| {
             s.sheet(sheet)?;
             match s.engine.set(sheet as usize, row, col, input) {
                 Ok(changed) => {
                     s.store(sheet, row, col, input);
-                    s.dirty = true;
+                    s.changed();
                     Ok(json!({ "cells": s.changed_json(&changed) }))
                 }
                 Err(e) => match calc_words(e) {
@@ -741,6 +814,7 @@ impl SheetsModule {
     pub fn set_format(
         &self,
         win: u32,
+        book: u32,
         sheet: u32,
         row: u32,
         col: u32,
@@ -749,7 +823,7 @@ impl SheetsModule {
         if row >= MAX_ROWS || col >= MAX_COLS {
             return Err(NO_SUCH_CELL.to_owned());
         }
-        self.with(win, |s| {
+        self.with_book(win, book, |s| {
             let data = s
                 .sheets
                 .get_mut(sheet as usize)
@@ -763,7 +837,7 @@ impl SheetsModule {
             if cell.is_default() {
                 data.cells.remove(&(row, col));
             }
-            s.dirty = true;
+            s.changed();
             Ok(json!({ "cells": [s.cell_json(sheet, row, col)] }))
         })
     }
@@ -798,12 +872,19 @@ impl SheetsModule {
     }
 
     /// Applies a checked list of edits as one step: all of them or none.
-    /// `old` values are put back when one of them is refused.
-    pub fn apply(&self, win: u32, sheet: u32, edits: &[SheetEdit]) -> Result<Value, String> {
+    /// `old` values are put back when one of them is refused. They are for the
+    /// workbook `book` names (`info`'s), and never land in another one.
+    pub fn apply(
+        &self,
+        win: u32,
+        book: u32,
+        sheet: u32,
+        edits: &[SheetEdit],
+    ) -> Result<Value, String> {
         if edits.len() > MAX_EDITS {
             return Err("That is too many changes at once.".to_owned());
         }
-        self.with(win, |s| {
+        self.with_book(win, book, |s| {
             s.sheet(sheet)?;
             let names: Vec<String> = s.sheets.iter().map(|d| d.name.clone()).collect();
             let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -841,7 +922,7 @@ impl SheetsModule {
                     }
                 }
             }
-            s.dirty = true;
+            s.changed();
             Ok(json!({ "cells": s.changed_json(&touched) }))
         })
     }
@@ -915,11 +996,13 @@ impl SheetsModule {
         })
     }
 
-    /// Adds a chart made from A1 ranges the person typed. The new chart is
-    /// checked with the format's own validator.
+    /// Adds a chart made from A1 ranges the person typed, to the workbook
+    /// `book` names. The new chart is checked with the format's own validator.
+    #[allow(clippy::too_many_arguments)]
     pub fn chart_add(
         &self,
         win: u32,
+        book: u32,
         sheet: u32,
         kind: SheetChartKind,
         title: &str,
@@ -932,7 +1015,7 @@ impl SheetsModule {
             .filter(|c| !c.is_control())
             .take(200)
             .collect();
-        self.with(win, |s| {
+        self.with_book(win, book, |s| {
             let data = s.sheet(sheet)?;
             let names = s.names();
             for r in std::iter::once(values).chain(labels) {
@@ -989,7 +1072,7 @@ impl SheetsModule {
             })
             .map_err(|e| e.to_string())?;
             s.sheets[sheet as usize].charts.push(chart);
-            s.dirty = true;
+            s.changed();
             Ok(Value::Null)
         })
         .and_then(|_| self.charts(win, sheet))
@@ -1027,9 +1110,10 @@ impl SheetsModule {
         }
     }
 
-    /// The person chose to keep their edits over the file's change.
-    pub fn keep_mine(&self, win: u32) -> Result<Value, String> {
-        self.with(win, |s| {
+    /// The person chose to keep their edits of the workbook `book` names over
+    /// its file's change.
+    pub fn keep_mine(&self, win: u32, book: u32) -> Result<Value, String> {
+        self.with_book(win, book, |s| {
             if let Some(w) = s.watching.as_mut() {
                 self.editors.keep_mine(win, w);
             }
@@ -1051,11 +1135,16 @@ impl SheetsModule {
 
     // ---------------------------------------------------------------- save
 
-    /// Keeps a place chosen by the Save As dialog for the next save. `path`
-    /// came from a save token the host resolved.
-    pub fn choose_target(&self, win: u32, path: PathBuf) -> Result<Value, String> {
+    /// Refuses, before a dialog is shown for it, a workbook that isn't open any more.
+    pub fn still_open(&self, win: u32, book: u32) -> Result<(), String> {
+        self.with_book(win, book, |_| Ok(()))
+    }
+
+    /// Keeps a place chosen by the Save As dialog for the next save of the
+    /// workbook `book` names. `path` came from a save token the host resolved.
+    pub fn choose_target(&self, win: u32, book: u32, path: PathBuf) -> Result<Value, String> {
         let name = file_name(&path);
-        self.with(win, |s| {
+        self.with_book(win, book, |s| {
             s.pending = Some(path);
             Ok(json!({ "name": name }))
         })
@@ -1066,11 +1155,26 @@ impl SheetsModule {
         self.with(win, |s| Ok(s.pending.is_none() && s.target.is_none()))
     }
 
-    /// Writes the workbook: validated, a temporary file beside, renamed over. A workbook opened
+    /// Writes the workbook `book` names: validated, a temporary file beside, renamed over. A workbook opened
     /// from an Excel file goes back into that file, changing only what was changed; Save As in
-    /// Plutos format writes a Plutos workbook and the Excel file is left as it was.
-    pub fn save(&self, win: u32, roots: &Roots) -> Result<Value, String> {
-        let (target, bytes, excel) = self.with(win, |s| {
+    /// Plutos format writes a Plutos workbook and the Excel file is left as it was. The reply's
+    /// `dirty` says whether a change landed while it ran: that change isn't in the file.
+    pub fn save(&self, win: u32, book: u32, roots: &Roots) -> Result<Value, String> {
+        self.save_then(win, book, roots, || {})
+    }
+
+    /// [`SheetsModule::save`], with `written` run once the file is on disk and
+    /// before the window's workbook hears of it (tests put an edit there).
+    fn save_then(
+        &self,
+        win: u32,
+        book: u32,
+        roots: &Roots,
+        written: impl FnOnce(),
+    ) -> Result<Value, String> {
+        let mut edits = 0;
+        let (target, bytes, excel) = self.with_book(win, book, |s| {
+            edits = s.edits;
             let target = s
                 .pending
                 .clone()
@@ -1120,31 +1224,49 @@ impl SheetsModule {
         };
         let target = save_target(roots, &target, &ext)?;
         write_atomic(&target, &bytes).map_err(|e| save_words(&e))?;
+        written();
         let name = file_name(&target);
-        self.with(win, |s| {
+        let _drafting = lock(&self.drafting)?;
+        let dirty = self.with(win, |s| {
+            // Another workbook was opened meanwhile: neither this file nor the
+            // window's draft is this one's.
+            if s.id != book {
+                return Ok(None);
+            }
             if let Some(old) = s.watching.take() {
                 self.editors.close(win, &old);
             }
             s.watching = self.editors.saved(win, &target, &bytes);
             s.target = Some(target);
             s.pending = None;
-            s.dirty = false;
+            // A change that landed since the bytes were taken isn't in the file.
+            s.dirty = s.edits != edits;
             if !excel {
                 // Saved in Plutos format: from here the workbook is a Plutos workbook.
                 s.origin = None;
             }
-            Ok(())
+            Ok(Some(s.dirty))
         })?;
-        let _ = self.drafts.clear(&self.draft_key(win));
-        Ok(json!({ "name": name, "saved": true }))
+        // The draft may be all that has a change made meanwhile.
+        if dirty == Some(false) {
+            let _ = self.drafts.clear(&self.draft_key(win));
+        }
+        Ok(json!({ "name": name, "saved": true, "dirty": dirty == Some(true) }))
     }
 
     // -------------------------------------------------------------- drafts
 
-    /// Keeps the unsaved workbook in this window's draft slot. A workbook
-    /// over the journal's cap is not kept, and says so (never cut).
-    pub fn autosave(&self, win: u32) -> Result<Value, String> {
-        let text = self.with(win, |s| {
+    /// Keeps the unsaved workbook `book` names in this window's draft slot. A
+    /// workbook over the journal's cap is not kept, and says so (never cut).
+    pub fn autosave(&self, win: u32, book: u32) -> Result<Value, String> {
+        self.autosave_then(win, book, || {})
+    }
+
+    /// [`SheetsModule::autosave`], with `taken` run once the workbook's text is
+    /// in hand and before it is kept (tests close the tab there).
+    fn autosave_then(&self, win: u32, book: u32, taken: impl FnOnce()) -> Result<Value, String> {
+        let _drafting = lock(&self.drafting)?;
+        let text = self.with_book(win, book, |s| {
             if !s.dirty {
                 return Ok(None);
             }
@@ -1158,6 +1280,7 @@ impl SheetsModule {
         if text.len() > MAX_DRAFT_BYTES {
             return Err(AUTOSAVE_OFF.to_owned());
         }
+        taken();
         self.drafts
             .write(&self.draft_key(win), &text, now_unix())
             .map_err(|_| "I couldn't keep your changes just now.".to_owned())?;
@@ -1197,6 +1320,7 @@ impl SheetsModule {
         let mut s = Session::from_workbook(&wb, "Recovered workbook");
         s.dirty = true;
         let info = s.info("Recovered workbook", false);
+        self.release(win);
         self.install(win, s)?;
         let _ = self.drafts.clear(&draft.doc);
         Ok(info)
@@ -1243,15 +1367,16 @@ impl SheetsModule {
 
     // -------------------------------------------------------------- export
 
-    /// Writes an Excel or PDF copy beside the saved workbook. Never over
+    /// Writes an Excel or PDF copy beside the saved workbook `book` names. Never over
     /// another file: a taken name gets a number. No assistant is involved.
     pub async fn export(
         &self,
         win: u32,
+        book: u32,
         format: SheetExportFormat,
         roots: &Roots,
     ) -> Result<Value, String> {
-        let (target, dirty) = self.with(win, |s| Ok((s.target.clone(), s.dirty)))?;
+        let (target, dirty) = self.with_book(win, book, |s| Ok((s.target.clone(), s.dirty)))?;
         let target = target.ok_or_else(|| SAVE_FIRST.to_owned())?;
         if dirty {
             return Err(
@@ -1441,5 +1566,285 @@ impl SheetsModule {
                 )
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A home with one saved workbook (A1 "1"), open in window 1.
+    fn saved(dir: &Path) -> (Arc<SheetsModule>, Roots, PathBuf) {
+        let home = std::fs::canonicalize(dir).unwrap();
+        let roots = Roots {
+            home: home.clone(),
+            drives: vec![],
+        };
+        let m = SheetsModule::new_with_agent_mode(
+            home.join("state/drafts"),
+            std::process::id(),
+            0,
+            PathBuf::from("/nonexistent"),
+            false,
+        );
+        let f = home.join("a.pikkosheet");
+        let book = m.new_book(1).unwrap()["book"].as_u64().unwrap() as u32;
+        m.set_cell(1, book, 0, 0, 0, "1").unwrap();
+        m.choose_target(1, book, f.clone()).unwrap();
+        m.save(1, book, &roots).unwrap();
+        (m, roots, f)
+    }
+
+    /// What window 1's workbook is called now.
+    fn shown(m: &SheetsModule) -> u32 {
+        m.current(1).unwrap()["book"].as_u64().unwrap() as u32
+    }
+
+    /// What A1 and A2 hold in the file.
+    fn in_file(roots: &Roots, f: &Path) -> Vec<String> {
+        let m = SheetsModule::new_with_agent_mode(
+            roots.home.join("other/drafts"),
+            std::process::id(),
+            0,
+            PathBuf::from("/nonexistent"),
+            false,
+        );
+        m.open(9, f, roots).unwrap();
+        m.with(9, |s| Ok(vec![s.input_at(0, 0, 0), s.input_at(0, 1, 0)]))
+            .unwrap()
+    }
+
+    #[test]
+    fn an_edit_made_while_a_save_runs_is_still_unsaved() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, roots, f) = saved(dir.path());
+        m.set_cell(1, shown(&m), 0, 0, 0, "2").unwrap();
+        // Autosave keeps the edit too, before the save ends.
+        let r = m
+            .save_then(1, shown(&m), &roots, || {
+                m.set_cell(1, shown(&m), 0, 1, 0, "late").unwrap();
+                m.autosave(1, shown(&m)).unwrap();
+            })
+            .unwrap();
+        assert_eq!(r["dirty"], true, "the page hears it too");
+        assert_eq!(m.current(1).unwrap()["dirty"], true);
+        assert_eq!(in_file(&roots, &f), ["2", ""]);
+        // Its draft is kept: nothing else has the edit.
+        let draft = m.drafts.read(&m.draft_key(1)).unwrap();
+        assert!(draft.text.contains("late"));
+        // Saved again, it is in the file and nothing is unsaved.
+        assert_eq!(m.save(1, shown(&m), &roots).unwrap()["dirty"], false);
+        assert_eq!(m.current(1).unwrap()["dirty"], false);
+        assert_eq!(in_file(&roots, &f), ["2", "late"]);
+    }
+
+    #[test]
+    fn a_workbook_opened_while_a_save_runs_keeps_its_own_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, roots, f) = saved(dir.path());
+        let other = roots.home.join("b.pikkosheet");
+        std::fs::copy(&f, &other).unwrap();
+        m.set_cell(1, shown(&m), 0, 0, 0, "2").unwrap();
+        m.save_then(1, shown(&m), &roots, || {
+            m.open(1, &other, &roots).unwrap();
+            m.set_cell(1, shown(&m), 0, 0, 0, "other").unwrap();
+            m.autosave(1, shown(&m)).unwrap();
+        })
+        .unwrap();
+        assert_eq!(m.current(1).unwrap()["name"], "b");
+        assert_eq!(m.current(1).unwrap()["dirty"], true);
+        // The save that ended didn't take what is kept for this one.
+        assert!(m.drafts.read(&m.draft_key(1)).is_some());
+        m.save(1, shown(&m), &roots).unwrap();
+        assert_eq!(in_file(&roots, &f), ["2", ""], "the first file is as saved");
+        assert_eq!(in_file(&roots, &other), ["other", ""]);
+    }
+
+    #[test]
+    fn edits_for_the_last_workbook_never_land_in_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, roots, f) = saved(dir.path());
+        let book = |r: Value| r["book"].as_u64().unwrap() as u32;
+        let edit = |input: &str| SheetEdit {
+            row: 0,
+            col: 0,
+            input: input.into(),
+        };
+        let first = book(m.current(1).unwrap());
+        m.apply(1, first, 0, &[edit("2")]).unwrap();
+        // The same file opened again is another workbook: what it held went.
+        let again = book(m.open(1, &f, &roots).unwrap());
+        assert_ne!(first, again);
+        let e = m.apply(1, first, 0, &[edit("3")]).unwrap_err();
+        assert_eq!(e, ANOTHER_BOOK);
+        // Nor does what the student typed or formatted in it.
+        assert_eq!(m.set_cell(1, first, 0, 0, 0, "3").unwrap_err(), e);
+        let percent = SheetFormat::Percent;
+        assert_eq!(m.set_format(1, first, 0, 0, 0, percent).unwrap_err(), e);
+        // Nor is the next one saved, kept, copied or given a place as this one.
+        let elsewhere = roots.home.join("elsewhere.pikkosheet");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let copy = m.export(1, first, SheetExportFormat::Pdf, &roots);
+        let refused = [
+            ("save", m.save(1, first, &roots)),
+            ("save as", m.choose_target(1, first, elsewhere)),
+            (
+                "before save as",
+                m.still_open(1, first).map(|()| Value::Null),
+            ),
+            ("autosave", m.autosave(1, first)),
+            ("keep mine", m.keep_mine(1, first)),
+            (
+                "chart",
+                m.chart_add(1, first, 0, SheetChartKind::Bar, "", "A1:A1", None),
+            ),
+            ("export", rt.block_on(copy)),
+        ];
+        for (what, r) in refused {
+            assert_eq!(r.unwrap_err(), e, "{what}");
+        }
+        assert_eq!(m.current(1).unwrap()["dirty"], false);
+        assert_eq!(m.with(1, |s| Ok(s.input_at(0, 0, 0))).unwrap(), "1");
+        // The one it holds now takes them, under any later look at it.
+        assert_eq!(book(m.current(1).unwrap()), again);
+        m.apply(1, again, 0, &[edit("3")]).unwrap();
+        m.set_cell(1, again, 0, 1, 0, "4").unwrap();
+        m.set_format(1, again, 0, 0, 0, percent).unwrap();
+        m.save(1, again, &roots).unwrap();
+        assert_eq!(in_file(&roots, &f), ["3", "4"], "in its own file");
+        // Another window's workbook has another name.
+        assert_ne!(book(m.new_book(2).unwrap()), again);
+    }
+
+    /// Every tab closed with "Don't save" makes room for another.
+    #[test]
+    fn workbooks_closed_unsaved_dont_fill_the_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, roots, f) = saved(dir.path());
+        for win in 2..19 {
+            let book = m.new_book(win).unwrap()["book"].as_u64().unwrap() as u32;
+            m.set_cell(win, book, 0, 0, 0, "1").unwrap();
+            m.autosave(win, book).unwrap();
+            m.forget(win, false);
+        }
+        assert_eq!(m.open(19, &f, &roots).unwrap()["name"], "a");
+        assert_eq!(kept(&m.state_dir), Vec::<String>::new());
+        // The one that stayed open is as it was.
+        assert_eq!(m.current(1).unwrap()["open"], true);
+    }
+
+    /// Every file kept under `dir` (drafts, and who has which file open).
+    fn kept(dir: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if e.path().is_dir() {
+                out.extend(kept(&e.path()));
+            } else {
+                out.push(e.file_name().to_string_lossy().into_owned());
+            }
+        }
+        out
+    }
+
+    /// What was still under way for a tab when it closed brings nothing back.
+    #[test]
+    fn a_call_that_ends_after_the_close_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap();
+        let (_, roots, f) = saved(dir.path());
+        let mut left = Vec::new();
+        for late in ["autosave", "save", "open", "new", "recovered"] {
+            // Agent mode, so each also has a watcher (its record of who has the file).
+            let m = SheetsModule::new_with_agent_mode(
+                home.join(late).join("drafts"),
+                std::process::id(),
+                0,
+                PathBuf::from("/nonexistent"),
+                true,
+            );
+            let book = m.open(1, &f, &roots).unwrap()["book"].as_u64().unwrap() as u32;
+            m.set_cell(1, book, 0, 0, 0, "2").unwrap();
+            m.autosave(1, book).unwrap();
+            std::thread::scope(|s| {
+                let (m, close) = (&m, || m.forget(1, false));
+                let _ = match late {
+                    "autosave" => m.autosave_then(1, book, || {
+                        s.spawn(close);
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }),
+                    "save" => m.save_then(1, book, &roots, close),
+                    _ => {
+                        close();
+                        match late {
+                            "open" => m.open(1, &f, &roots),
+                            "new" => m.new_book(1),
+                            _ => {
+                                let text = serde_json::to_string(&blank_workbook()).unwrap();
+                                DraftStore::new(&m.state_dir, "sheets", u32::MAX - 1, 1)
+                                    .write("w0-1", &text, 1)
+                                    .unwrap();
+                                let r = m.recover_take(1);
+                                // Not shown to anyone: still there to be taken.
+                                assert!(m.newest_orphan().is_some());
+                                r
+                            }
+                        }
+                    }
+                };
+            });
+            if m.current(1).unwrap()["open"] != false {
+                left.push(format!("{late}: the workbook"));
+            }
+            let files = kept(&home.join(late)).into_iter();
+            // (The lost workbook of a run that is gone isn't this one's.)
+            left.extend(files.filter(|f| f != "w0-1.json"));
+        }
+        assert_eq!(left, Vec::<String>::new());
+    }
+
+    /// A tab that closed before the student was asked: the text waits for a later run.
+    #[test]
+    fn a_draft_nobody_was_asked_about_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, _, _) = saved(dir.path());
+        m.set_cell(1, shown(&m), 0, 0, 0, "2").unwrap();
+        m.autosave(1, shown(&m)).unwrap();
+        m.forget(1, true);
+        assert_eq!(m.current(1).unwrap()["open"], false);
+        assert!(m.drafts.read(&m.draft_key(1)).is_some());
+    }
+
+    /// Unsaved work the person left behind isn't offered to them later as if
+    /// it had been lost, whatever took its place.
+    #[test]
+    fn what_was_kept_for_one_workbook_goes_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, roots, f) = saved(dir.path());
+        // A workbook kept by a run that is gone.
+        let text = serde_json::to_string(&blank_workbook()).unwrap();
+        DraftStore::new(&m.state_dir, "sheets", u32::MAX - 1, 1)
+            .write("w0-1", &text, 1)
+            .unwrap();
+        let mut left = Vec::new();
+        for next in ["open", "new", "template", "recovered"] {
+            m.open(1, &f, &roots).unwrap();
+            m.set_cell(1, shown(&m), 0, 0, 0, "2").unwrap();
+            m.autosave(1, shown(&m)).unwrap();
+            assert!(m.drafts.read(&m.draft_key(1)).is_some());
+            match next {
+                "open" => m.open(1, &f, &roots),
+                "new" => m.new_book(1),
+                "template" => m.new_from_template(1, &f, "Budget"),
+                _ => m.recover_take(1),
+            }
+            .unwrap();
+            if m.drafts.read(&m.draft_key(1)).is_some() {
+                left.push(next);
+            }
+        }
+        assert_eq!(left, Vec::<&str>::new());
     }
 }

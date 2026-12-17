@@ -9,6 +9,8 @@ interface Props {
   col: number;
   value: string;
   editing: boolean;
+  /** Another workbook is on its way here: nothing can be typed in this one. */
+  locked: boolean;
   message: string | null;
   inputRef: { current: HTMLInputElement | null };
   onChange(value: string): void;
@@ -39,6 +41,7 @@ export function FormulaBar(p: Props) {
         spellcheck={false}
         autocomplete="off"
         value={p.value}
+        readOnly={p.locked}
         onInput={(e) => p.onChange((e.target as HTMLInputElement).value)}
         onKeyDown={(e) => {
           if (e.key === "Enter") {

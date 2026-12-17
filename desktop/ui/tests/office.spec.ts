@@ -282,6 +282,75 @@ test("closing the window with unsaved tabs asks the page first", async ({ page }
   await expect.poll(async () => (await appCalls(page)).some((c) => c.call === "app_request_close")).toBe(true);
 });
 
+/** What the host was told of tabs that closed for good: [tab, keep_draft]; and "the window" when that closed. */
+const closed = async (page: Page) =>
+  (await appCalls(page)).flatMap((c) => {
+    if (c.call === "app_request_close") return ["the window"];
+    if (c.call !== "office_tab_closed") return [];
+    const a = (c as { args: { tab: number; keep_draft: boolean } }).args;
+    return [[a.tab, a.keep_draft]];
+  });
+
+test("the host is told once of each tab that closes for good, and to forget its unsaved text", async ({ page }) => {
+  await mount(page);
+  await newSheet(page);
+  await page.locator(".tab-close").first().click();
+  await expect.poll(() => closed(page)).toEqual([[0, false]]);
+
+  // Unsaved changes: only once the person has given them up.
+  await newSheet(page);
+  const formula = sheetFrame(page).getByRole("textbox", { name: "Formula" });
+  await formula.fill("5");
+  await formula.press("Enter");
+  await expect(page.locator(".tab .dirty").first()).toBeVisible();
+  await page.locator(".tab-close").first().click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+  expect(await closed(page)).toEqual([[0, false]]);
+  await page.locator(".tab-close").first().click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Don't save" }).click();
+  await expect.poll(() => closed(page)).toEqual([[0, false], [1, false]]);
+  // Office's own page says it, not the tab.
+  const calls = await appCalls(page);
+  const from = await appCallTabs(page);
+  expect(calls.flatMap((c, i) => (c.call === "office_tab_closed" ? [from[i] ?? null] : []))).toEqual([null, null]);
+});
+
+test("Close without saving closes every tab for good, then the window", async ({ page }) => {
+  await mount(page);
+  await newSheet(page);
+  const formula = sheetFrame(page).getByRole("textbox", { name: "Formula" });
+  await formula.fill("5");
+  await formula.press("Enter");
+  await expect(page.locator(".tab .dirty").first()).toBeVisible();
+  await page.getByRole("button", { name: "New file" }).click();
+  await page.getByRole("button", { name: "New presentation" }).click();
+  await started(page, "slides_new");
+  await expect(tabs(page)).toHaveCount(3);
+  await emitApp(page, { event: "close_requested", data: { unsaved: 1 } });
+  await page.getByRole("alertdialog").getByRole("button", { name: "Close without saving" }).click();
+  await expect.poll(async () => (await closed(page)).map((c) => (Array.isArray(c) ? c[0] : c))).toEqual([0, 1, "the window"]);
+  expect((await closed(page))[0]).toEqual([0, false]);
+  // No tab is left that could still keep something.
+  await expect(page.locator("iframe.editor")).toHaveCount(0);
+});
+
+test("a window that comes back closes nothing, and keeps the text of a tab nobody was asked about", async ({ page }) => {
+  const saved = JSON.stringify({
+    tabs: [
+      { id: 3, kind: "sheet", token: BUDGET, title: "March orders.pikkosheet" },
+      { id: 5, kind: "doc", token: PLAN, title: "Bakery plan" },
+    ],
+    active: 3,
+    next: 6,
+  });
+  await mount(page, { app_ready: { state: saved, launch: { open: [], new: null } } });
+  await started(page, "sheets_open");
+  expect(await closed(page)).toEqual([]);
+  // Its editor hasn't started again, so the page can't know what it held.
+  await page.locator('.tab-close[data-close="5"]').click();
+  await expect.poll(() => closed(page)).toEqual([[5, true]]);
+});
+
 test("Ctrl+Tab and Ctrl+Shift+Tab go round Home and the tabs; Ctrl+W closes the shown tab", async ({ page }) => {
   await mount(page);
   await openFromHost(page, "sheet", BUDGET, "March orders.pikkosheet");

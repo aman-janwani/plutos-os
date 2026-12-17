@@ -155,8 +155,7 @@ echo "$cj" | grep -q "uses: ./.github/workflows/testing.yml" || fail "testing-ch
 # every other job of ci.yml that runs on a push must be waited for
 awk '/^jobs:/ { j = 1; next } j && /^  [a-z][a-z0-9-]*:[ \t]*$/ { sub(/:.*/, ""); gsub(/ /, ""); print }' "$ci" > "$work/ci-jobs"
 while read -r job; do
-    # the phone jobs (mobile, mobile-*) are skipped unless mobile/ or the link changes, and publish nothing
-    case "$job" in testing-channel | no-attribution | labwc-upstream | mobile | mobile-*) continue ;; esac
+    case "$job" in testing-channel | no-attribution | labwc-upstream) continue ;; esac
     echo "$cj" | grep -q "^      - $job$" || fail "testing-channel does not wait for the $job job"
 done < "$work/ci-jobs"
 # the other site builders keep the testing suite, or their deploy would remove it

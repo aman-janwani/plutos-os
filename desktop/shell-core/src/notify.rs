@@ -147,7 +147,7 @@ impl HoldReason {
             HoldReason::Presenting => 4,
             HoldReason::ComputerControl => 8,
             HoldReason::SlideShow => 16,
-            HoldReason::QuietHours => 17,
+            HoldReason::QuietHours => 32,
         }
     }
 }

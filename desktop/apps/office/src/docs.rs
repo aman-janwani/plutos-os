@@ -18,7 +18,7 @@
 //!   the description and files they pointed at (create); a cloud request with
 //!   files asks first, on the shell's dock, never in this window.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -69,6 +69,11 @@ pub const KEPT_TEXT: &str = "I kept your unsaved text.";
 const SAVE_FAILED: &str = "I couldn't save, so nothing was changed.";
 pub(crate) const SAVE_FIRST: &str = "Save the document first.";
 pub(crate) const CHOOSE_FIRST: &str = "Choose where to save first.";
+/// Said to a call for a document this window no longer holds: nothing was written.
+const ANOTHER_DOC: &str = "Another document is open here now, so nothing was saved.";
+/// Said to a call for a window that has closed (nobody is left to read it).
+pub(crate) const CLOSED: &str = "That file was closed.";
+const NOT_ITS_PICTURE: &str = "Another document is open here now, so the picture wasn't added.";
 const TOO_BIG_TO_SAVE: &str = "This document is too big to save. The limit is 5 MB of text, so remove some of it or split it into two documents.";
 pub(crate) const NOT_UNDERSTOOD: &str =
     "That document couldn't be understood, so nothing was saved.";
@@ -88,6 +93,8 @@ const OFFICE_EXTENSIONS: &[&str] = &["doc", "odt", "rtf", "xls", "ods", "pptx", 
 static TMP_SEQ: AtomicU32 = AtomicU32::new(0);
 
 struct Session {
+    /// Names what this window holds now (see [`next_session`]); 0 until something is opened.
+    id: u32,
     /// The file the document lives in; `None` until the first save.
     target: Option<PathBuf>,
     /// Where `DocsSaveAs` chose; becomes `target` once a save succeeds.
@@ -102,6 +109,9 @@ struct Session {
     origin: Option<Origin>,
     /// What this window last read or saved of its file (agent mode only).
     watching: Option<Watching>,
+    /// The page was given its window's own kept text, and hasn't said anything
+    /// of it since: it may never have arrived.
+    resumed: bool,
     used: u64,
 }
 
@@ -113,6 +123,7 @@ struct Origin {
 impl Session {
     fn new(used: u64) -> Session {
         Session {
+            id: next_session(),
             target: None,
             pending: None,
             assets: BTreeMap::new(),
@@ -120,6 +131,7 @@ impl Session {
             body: None,
             origin: None,
             watching: None,
+            resumed: false,
             used,
         }
     }
@@ -133,6 +145,9 @@ impl Session {
 struct Inner {
     sessions: HashMap<u32, Session>,
     tick: u64,
+    /// Windows that are gone for good (see `forget`). Their numbers never come
+    /// again, so a call that names one was under way when it closed.
+    gone: HashSet<u32>,
 }
 
 /// Releases the "one question at a time" flag when dropped.
@@ -397,13 +412,50 @@ impl DocsModule {
         })
     }
 
-    /// Starts window `win`'s session over: it lets go of the file it had.
+    /// Starts window `win`'s session over for another document: it lets go of
+    /// the file it had and of the text kept for it. That text is the last
+    /// document's; a page that starts again would be given it as this one's.
+    /// Text the page may never have shown isn't given up: it is set aside.
     fn reset(&self, win: u32, s: &mut Session) {
         if let Some(w) = s.watching.take() {
             self.editors.close(win, &w);
         }
+        match self.own_draft(win) {
+            Some(d) if s.resumed => self.set_aside(win, &d),
+            _ => {
+                let _ = self.drafts.clear(&self.draft_key(win));
+            }
+        }
         let used = s.used;
         *s = Session::new(used);
+    }
+
+    /// Window `win` is gone for good (its tab or window closed; a page that
+    /// only starts again keeps its number). Its session, its watcher and its
+    /// kept text go, and a call for it that is still under way brings none of
+    /// them back. `keep_draft`: the person wasn't asked about that text, so it
+    /// waits for a later run.
+    pub fn forget(&self, win: u32, keep_draft: bool) {
+        let Ok(mut inner) = lock(&self.inner) else {
+            return;
+        };
+        inner.gone.insert(win);
+        if let Some(w) = inner.sessions.remove(&win).and_then(|s| s.watching) {
+            self.editors.close(win, &w);
+        }
+        if !keep_draft {
+            let _ = self.drafts.clear(&self.draft_key(win));
+        }
+    }
+
+    /// Moves the window's kept text out of its slot, which the next document
+    /// takes. A later run offers it as any kept text.
+    fn set_aside(&self, win: u32, draft: &pikko_apps_core::drafts::Draft) {
+        let aside = format!("{}-unread", self.draft_key(win));
+        let moved = self.drafts.write(&aside, &draft.text, draft.saved_at);
+        if moved.is_ok() {
+            let _ = self.drafts.clear(&self.draft_key(win));
+        }
     }
 
     fn draft_key(&self, win: u32) -> String {
@@ -418,6 +470,9 @@ impl DocsModule {
         f: impl FnOnce(&mut Session) -> Result<T, String>,
     ) -> Result<T, String> {
         let mut inner = lock(&self.inner)?;
+        if inner.gone.contains(&win) {
+            return Err(CLOSED.to_owned());
+        }
         inner.tick += 1;
         let tick = inner.tick;
         if !inner.sessions.contains_key(&win) {
@@ -430,7 +485,12 @@ impl DocsModule {
             {
                 inner.sessions.remove(&oldest);
             }
-            inner.sessions.insert(win, Session::new(tick));
+            // Nothing was opened in it yet (or it was dropped): it has no name.
+            let s = Session {
+                id: 0,
+                ..Session::new(tick)
+            };
+            inner.sessions.insert(win, s);
         }
         let s = inner
             .sessions
@@ -438,6 +498,51 @@ impl DocsModule {
             .ok_or_else(|| GENERIC.to_owned())?;
         s.used = tick;
         f(s)
+    }
+
+    /// [`DocsModule::with`], for a call about the document `doc` names (the
+    /// `doc` of the reply that opened it): refused once the window holds
+    /// another one.
+    fn with_doc<T>(
+        &self,
+        win: u32,
+        doc: u32,
+        f: impl FnOnce(&mut Session) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.with_doc_or(win, doc, ANOTHER_DOC, f)
+    }
+
+    /// [`DocsModule::with_doc`], refusing with `words`.
+    fn with_doc_or<T>(
+        &self,
+        win: u32,
+        doc: u32,
+        words: &str,
+        f: impl FnOnce(&mut Session) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.with(win, |s| {
+            // Its session was dropped: the page still has the document, and Save
+            // As can still keep it (there is no file to write over).
+            if s.id == 0 {
+                s.id = doc;
+            }
+            if s.id != doc {
+                return Err(words.to_owned());
+            }
+            f(s)
+        })
+    }
+
+    /// Refuses, before a dialog is shown for it, a document that isn't open any more.
+    pub fn still_open(&self, win: u32, doc: u32) -> Result<(), String> {
+        self.with_doc(win, doc, |_| Ok(()))
+    }
+
+    /// The file the document `doc` names is in, when it has one and that is
+    /// still there.
+    pub fn file_of(&self, win: u32, doc: u32, roots: &Roots) -> Option<PathBuf> {
+        let file = self.with_doc(win, doc, |s| Ok(s.target.clone())).ok()??;
+        existing_file(roots, &file).ok()
     }
 
     /// A file for the dynamic resolver: `docs/body/<token>` or
@@ -467,13 +572,9 @@ impl DocsModule {
 
     // ------------------------------------------------------ open and new
 
-    /// The reply for a document now open in `win`.
-    fn hand_over(
-        s: &mut Session,
-        doc: &Document,
-        name: &str,
-        saved: bool,
-    ) -> Result<Value, String> {
+    /// `doc` as the page loads it. Made before the window lets go of what it
+    /// holds, so a document that can't be shown never takes its place.
+    fn script_of(doc: &Document) -> Result<Vec<u8>, String> {
         let body = serde_json::to_vec(doc).map_err(|_| GENERIC.to_owned())?;
         if body.len() > MAX_BODY_BYTES {
             return Err("That document is too big to open.".to_owned());
@@ -483,18 +584,24 @@ impl DocsModule {
         // string literal can't end early, whatever the document says.
         let text = String::from_utf8(body).map_err(|_| GENERIC.to_owned())?;
         let literal = serde_json::to_string(&text).map_err(|_| GENERIC.to_owned())?;
-        let script = format!("window.__pikkoDocsBody=JSON.parse({literal});");
+        Ok(format!("window.__pikkoDocsBody=JSON.parse({literal});").into_bytes())
+    }
+
+    /// The reply for a document now open in a window. Its `doc` names it: the
+    /// calls that write carry it back.
+    fn hand_over(s: &mut Session, script: Vec<u8>, name: &str, saved: bool) -> Value {
         let token = Uuid::new_v4().simple().to_string();
         let url = format!("pikko://app/docs/body/{token}");
-        s.body = Some((token, script.into_bytes()));
-        Ok(json!({ "body_url": url, "name": name, "saved": saved }))
+        s.body = Some((token, script));
+        json!({ "doc": s.id, "body_url": url, "name": name, "saved": saved })
     }
 
     /// A new, blank, unsaved document.
     pub fn new_doc(&self, win: u32) -> Result<Value, String> {
+        let script = Self::script_of(&blank())?;
         self.with(win, |s| {
             self.reset(win, s);
-            Self::hand_over(s, &blank(), "Untitled", false)
+            Ok(Self::hand_over(s, script, "Untitled", false))
         })
     }
 
@@ -506,10 +613,11 @@ impl DocsModule {
         let Body::Doc(doc) = c.body else {
             return Err("That template isn't a document.".to_owned());
         };
+        let script = Self::script_of(&doc)?;
         self.with(win, |s| {
             self.reset(win, s);
             s.assets = c.assets;
-            Self::hand_over(s, &doc, title, false)
+            Ok(Self::hand_over(s, script, title, false))
         })
     }
 
@@ -553,12 +661,13 @@ impl DocsModule {
             return Err("That file isn't a document.".to_owned());
         };
         let name = stem(&path);
+        let script = Self::script_of(&doc)?;
         self.with(win, |s| {
             self.reset(win, s);
             s.assets = c.assets;
             s.watching = self.editors.opened(win, &path, before, &bytes);
             s.target = Some(path);
-            Self::hand_over(s, &doc, &name, true)
+            Ok(Self::hand_over(s, script, &name, true))
         })
     }
 
@@ -602,6 +711,7 @@ impl DocsModule {
         }
         let name = file_name(path);
         let read_only = file.read_only().is_some();
+        let script = Self::script_of(&doc)?;
         self.with(win, |s| {
             self.reset(win, s);
             s.assets = assets;
@@ -609,9 +719,9 @@ impl DocsModule {
             s.target = Some(path.to_path_buf());
             s.origin = Some(Origin {
                 file,
-                baseline: doc.clone(),
+                baseline: doc,
             });
-            let mut r = Self::hand_over(s, &doc, &name, true)?;
+            let mut r = Self::hand_over(s, script, &name, true);
             r["format"] = json!("docx");
             r["read_only"] = json!(read_only);
             if !notes.is_empty() {
@@ -652,9 +762,10 @@ impl DocsModule {
         }
     }
 
-    /// The person chose to keep their edits over the file's change.
-    pub fn keep_mine(&self, win: u32) -> Result<Value, String> {
-        self.with(win, |s| {
+    /// The person chose to keep their edits of the document `doc` names over
+    /// its file's change.
+    pub fn keep_mine(&self, win: u32, doc: u32) -> Result<Value, String> {
+        self.with_doc(win, doc, |s| {
             if let Some(w) = s.watching.as_mut() {
                 self.editors.keep_mine(win, w);
             }
@@ -676,9 +787,9 @@ impl DocsModule {
 
     // ------------------------------------------------------------- uploads
 
-    /// Opens an upload of exactly `total` bytes; `{ upload }`.
-    pub fn save_begin(&self, win: u32, total: u32) -> Result<Value, String> {
-        self.with(win, |s| {
+    /// Opens an upload of exactly `total` bytes of the document `doc` names; `{ upload }`.
+    pub fn save_begin(&self, win: u32, doc: u32, total: u32) -> Result<Value, String> {
+        self.with_doc(win, doc, |s| {
             let id = s
                 .uploads
                 .begin(total as usize, MAX_BODY_BYTES)
@@ -687,8 +798,15 @@ impl DocsModule {
         })
     }
 
-    pub fn save_chunk(&self, win: u32, upload: u32, seq: u32, text: &str) -> Result<Value, String> {
-        self.with(win, |s| {
+    pub fn save_chunk(
+        &self,
+        win: u32,
+        doc: u32,
+        upload: u32,
+        seq: u32,
+        text: &str,
+    ) -> Result<Value, String> {
+        self.with_doc(win, doc, |s| {
             s.uploads
                 .put(UploadId(upload), seq, text)
                 .map_err(chunk_words)?;
@@ -696,11 +814,26 @@ impl DocsModule {
         })
     }
 
-    /// The upload is whole: parse, validate and write the document's file. A document opened
+    /// The upload is whole: parse, validate and write the document's file. `id` names the
+    /// document it was made from; the file to write is taken in the same step that checks it is
+    /// still the one open, so the write can't go to the file of one opened later. One opened
     /// from a Word file goes back into that file, changing only what was changed; Save As in
     /// Plutos format writes a Plutos document and the Word file is left as it was.
-    pub fn save_end(&self, win: u32, upload: u32, roots: &Roots) -> Result<Value, String> {
-        let (target, bytes, word) = self.with(win, |s| {
+    pub fn save_end(&self, win: u32, id: u32, upload: u32, roots: &Roots) -> Result<Value, String> {
+        self.save_end_then(win, id, upload, roots, || {})
+    }
+
+    /// `save_end`, with `written` run once the file is on disk and before the
+    /// window's document hears of it (tests put an open there).
+    fn save_end_then(
+        &self,
+        win: u32,
+        id: u32,
+        upload: u32,
+        roots: &Roots,
+        written: impl FnOnce(),
+    ) -> Result<Value, String> {
+        let (target, bytes, word) = self.with_doc(win, id, |s| {
             let text = s.uploads.finish(UploadId(upload)).map_err(chunk_words)?;
             let doc: Document =
                 serde_json::from_str(&text).map_err(|_| NOT_UNDERSTOOD.to_owned())?;
@@ -751,8 +884,14 @@ impl DocsModule {
         };
         let target = save_target(roots, &target, &ext)?;
         write_atomic(&target, &bytes).map_err(|e| save_words(&e))?;
+        written();
         let name = file_name(&target);
         self.with(win, |s| {
+            // Another document was opened meanwhile: neither this file nor the
+            // window's draft is this one's.
+            if s.id != id {
+                return Ok(());
+            }
             if let Some(old) = s.watching.take() {
                 self.editors.close(win, &old);
             }
@@ -763,17 +902,17 @@ impl DocsModule {
                 // Saved in Plutos format: from here the document is a Plutos document.
                 s.origin = None;
             }
+            let _ = self.drafts.clear(&self.draft_key(win));
             Ok(())
         })?;
-        let _ = self.drafts.clear(&self.draft_key(win));
         Ok(json!({ "name": name, "saved": true }))
     }
 
-    /// Keeps a place chosen by the Save As dialog for the next save. `path`
-    /// came from a save token the host resolved.
-    pub fn choose_target(&self, win: u32, path: PathBuf) -> Result<Value, String> {
+    /// Keeps a place chosen by the Save As dialog for the next save of the
+    /// document `doc` names. `path` came from a save token the host resolved.
+    pub fn choose_target(&self, win: u32, doc: u32, path: PathBuf) -> Result<Value, String> {
         let name = file_name(&path);
-        self.with(win, |s| {
+        self.with_doc(win, doc, |s| {
             s.pending = Some(path);
             Ok(json!({ "name": name }))
         })
@@ -782,23 +921,29 @@ impl DocsModule {
     // -------------------------------------------------------------- drafts
 
     /// The upload is the autosave text; it goes to this window's draft slot.
-    /// Text over the draft journal's cap is not kept, and says so.
-    pub fn draft_end(&self, win: u32, upload: u32) -> Result<Value, String> {
-        let text = self.with(win, |s| {
-            s.uploads.finish(UploadId(upload)).map_err(chunk_words)
-        })?;
-        if text.len() > MAX_DRAFT_BYTES {
-            return Err(AUTOSAVE_OFF.to_owned());
-        }
-        self.drafts
-            .write(&self.draft_key(win), &text, now_unix())
-            .map_err(|_| "I couldn't keep your changes just now.".to_owned())?;
-        Ok(Value::Null)
+    /// Text over the draft journal's cap is not kept, and says so. The slot is
+    /// the window's, whatever it holds, so it is written while `doc` can't be
+    /// replaced, and emptied in the step that replaces it (see
+    /// [`DocsModule::reset`]): a later document never finds this one's text there.
+    pub fn draft_end(&self, win: u32, doc: u32, upload: u32) -> Result<Value, String> {
+        self.with_doc(win, doc, |s| {
+            let text = s.uploads.finish(UploadId(upload)).map_err(chunk_words)?;
+            if text.len() > MAX_DRAFT_BYTES {
+                return Err(AUTOSAVE_OFF.to_owned());
+            }
+            self.drafts
+                .write(&self.draft_key(win), &text, now_unix())
+                .map_err(|_| "I couldn't keep your changes just now.".to_owned())?;
+            s.resumed = false;
+            Ok(Value::Null)
+        })
     }
 
-    pub fn draft_clear(&self, win: u32) -> Result<Value, String> {
-        let _ = self.drafts.clear(&self.draft_key(win));
-        Ok(Value::Null)
+    pub fn draft_clear(&self, win: u32, doc: u32) -> Result<Value, String> {
+        self.with_doc(win, doc, |_| {
+            let _ = self.drafts.clear(&self.draft_key(win));
+            Ok(Value::Null)
+        })
     }
 
     /// The newest draft of ours whose owner is gone.
@@ -832,7 +977,7 @@ impl DocsModule {
     /// by a line saying so.
     pub fn recover_take(&self, win: u32) -> Result<Value, String> {
         if let Some(draft) = self.own_draft(win) {
-            return self.resume_own(win, &draft.text);
+            return self.resume(win, &draft);
         }
         let Some(draft) = self.newest_orphan() else {
             return Err("There's no kept text to open.".to_owned());
@@ -842,14 +987,27 @@ impl DocsModule {
         let dropped = drop_missing_pictures(&mut doc, &BTreeMap::new());
         validate(&container_of_blank(doc.clone()))
             .map_err(|_| "The kept text couldn't be read, so I left it where it is.".to_owned())?;
+        let script = Self::script_of(&doc)?;
         let reply = self.with(win, |s| {
             self.reset(win, s);
-            let mut r = Self::hand_over(s, &doc, "Recovered text", false)?;
+            let mut r = Self::hand_over(s, script, "Recovered text", false);
             r["pictures_lost"] = json!(dropped);
             Ok(r)
         })?;
         let _ = self.drafts.clear(&draft.doc);
         Ok(reply)
+    }
+
+    /// [`DocsModule::resume_own`], with nothing lost though it can't be read.
+    fn resume(&self, win: u32, draft: &pikko_apps_core::drafts::Draft) -> Result<Value, String> {
+        self.resume_own(win, &draft.text).inspect_err(|_| {
+            // Unless its window has closed: what becomes of it is settled.
+            if let Ok(inner) = lock(&self.inner)
+                && !inner.gone.contains(&win)
+            {
+                self.set_aside(win, draft);
+            }
+        })
     }
 
     /// Puts back this window's own unsaved text. The session (file, Save As
@@ -870,9 +1028,10 @@ impl DocsModule {
                 Some(p) => (stem(p), true),
                 None => ("Untitled".to_owned(), false),
             };
-            let mut r = Self::hand_over(s, &doc, &name, has_file)?;
+            let mut r = Self::hand_over(s, Self::script_of(&doc)?, &name, has_file);
             r["pictures_lost"] = json!(lost);
             r["resumed"] = json!(true);
+            s.resumed = true;
             Ok(r)
         })
     }
@@ -890,9 +1049,16 @@ impl DocsModule {
 
     // ------------------------------------------------------------ pictures
 
-    /// Keeps a PNG or JPEG the person chose. `path` came from a token the
-    /// host resolved. The picture is checked the way a save would check it.
-    pub fn add_image(&self, win: u32, path: &Path, roots: &Roots) -> Result<Value, String> {
+    /// Keeps a PNG or JPEG the person chose for the document `doc` names.
+    /// `path` came from a token the host resolved. The picture is checked the
+    /// way a save would check it.
+    pub fn add_image(
+        &self,
+        win: u32,
+        doc: u32,
+        path: &Path,
+        roots: &Roots,
+    ) -> Result<Value, String> {
         let path = existing_file(roots, path)?;
         let len = std::fs::metadata(&path)
             .map_err(|_| "That file isn't available any more.".to_owned())?
@@ -922,7 +1088,7 @@ impl DocsModule {
         }
         probe.assets.insert(id.clone(), bytes.clone());
         validate(&probe).map_err(|e| e.to_string())?;
-        self.with(win, |s| {
+        self.with_doc_or(win, doc, NOT_ITS_PICTURE, |s| {
             if !s.assets.contains_key(&id) && s.picture_bytes() + bytes.len() > MAX_PICTURE_BYTES {
                 return Err("This document already holds as many pictures as it can.".to_owned());
             }
@@ -933,15 +1099,16 @@ impl DocsModule {
 
     // -------------------------------------------------------------- export
 
-    /// Writes a Word or PDF copy beside the saved document. Never over
-    /// another file: a taken name gets a number. No assistant is involved.
+    /// Writes a Word or PDF copy beside the saved document `doc` names. Never
+    /// over another file: a taken name gets a number. No assistant is involved.
     pub async fn export(
         &self,
         win: u32,
+        doc: u32,
         format: ExportFormat,
         roots: &Roots,
     ) -> Result<Value, String> {
-        let target = self.with(win, |s| {
+        let target = self.with_doc(win, doc, |s| {
             s.target.clone().ok_or_else(|| SAVE_FIRST.to_owned())
         })?;
         let input = existing_file(roots, &target).map_err(|_| SAVE_FIRST.to_owned())?;
@@ -1192,5 +1359,160 @@ fn container_of_blank(doc: Document) -> Container {
         kind: Kind::Doc,
         body: Body::Doc(doc),
         assets: BTreeMap::new(),
+    }
+}
+
+/// The next name for what a window holds: a file opened or made later never has
+/// the name of one before it, whichever window or editor it is in.
+pub(crate) fn next_session() -> u32 {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_document_opened_while_a_save_runs_keeps_its_own_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap();
+        let roots = Roots {
+            home: home.clone(),
+            drives: vec![],
+        };
+        let m = DocsModule::new_with_agent_mode(
+            home.join("state/drafts"),
+            std::process::id(),
+            0,
+            PathBuf::from("/nonexistent"),
+            false,
+        );
+        let body = serde_json::to_string(&blank()).unwrap();
+        let id = |r: Value| r["doc"].as_u64().unwrap() as u32;
+        let upload = |doc: u32| {
+            let u = m.save_begin(1, doc, body.len() as u32).unwrap()["upload"]
+                .as_u64()
+                .unwrap() as u32;
+            m.save_chunk(1, doc, u, 0, &body).unwrap();
+            u
+        };
+        let (a, b) = (home.join("a.pikkodoc"), home.join("b.pikkodoc"));
+        let mut shown = 0;
+        for f in [&b, &a] {
+            shown = id(m.new_doc(1).unwrap());
+            m.choose_target(1, shown, f.clone()).unwrap();
+            m.save_end(1, shown, upload(shown), &roots).unwrap();
+        }
+        let mut next = 0;
+        m.save_end_then(1, shown, upload(shown), &roots, || {
+            next = id(m.open(1, &b, &roots).unwrap());
+        })
+        .unwrap();
+        // The next save is of the document that is open now, in its own file.
+        assert_eq!(
+            m.save_end(1, next, upload(next), &roots).unwrap()["name"],
+            "b.pikkodoc"
+        );
+    }
+
+    /// Every file kept under `dir` (drafts, and who has which file open).
+    fn kept(dir: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if e.path().is_dir() {
+                out.extend(kept(&e.path()));
+            } else {
+                out.push(e.file_name().to_string_lossy().into_owned());
+            }
+        }
+        out
+    }
+
+    /// What was still under way for a tab when it closed brings nothing back.
+    #[test]
+    fn a_call_that_ends_after_the_close_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap();
+        let roots = Roots {
+            home: home.clone(),
+            drives: vec![],
+        };
+        let body = serde_json::to_string(&blank()).unwrap();
+        let f = home.join("a.pikkodoc");
+        let mut left = Vec::new();
+        for late in ["nothing", "draft", "save", "open", "new", "look", "resume"] {
+            // Agent mode, so each also has a watcher (its record of who has the file).
+            let m = DocsModule::new_with_agent_mode(
+                home.join(late).join("drafts"),
+                std::process::id(),
+                0,
+                PathBuf::from("/nonexistent"),
+                true,
+            );
+            let upload = |doc: u32, text: &str| {
+                let u = m.save_begin(1, doc, text.len() as u32)?["upload"]
+                    .as_u64()
+                    .unwrap() as u32;
+                m.save_chunk(1, doc, u, 0, text)?;
+                Ok::<u32, String>(u)
+            };
+            let doc = m.new_doc(1).unwrap()["doc"].as_u64().unwrap() as u32;
+            m.choose_target(1, doc, f.clone()).unwrap();
+            m.save_end(1, doc, upload(doc, &body).unwrap(), &roots)
+                .unwrap();
+            m.draft_end(1, doc, upload(doc, &body).unwrap()).unwrap();
+            let close = || m.forget(1, false);
+            let _ = match late {
+                "save" => {
+                    let u = upload(doc, &body).unwrap();
+                    m.save_end_then(1, doc, u, &roots, close)
+                }
+                // Its own text, taken up as it closes, and not readable either.
+                "resume" => {
+                    let draft = m.own_draft(1).unwrap();
+                    close();
+                    m.resume(1, &draft)
+                }
+                _ => {
+                    close();
+                    match late {
+                        "nothing" => Ok(Value::Null),
+                        "draft" => upload(doc, &body).and_then(|u| m.draft_end(1, doc, u)),
+                        "open" => m.open(1, &f, &roots),
+                        "new" => m.new_doc(1),
+                        _ => m.look(1, false, &roots),
+                    }
+                }
+            };
+            if m.inner.lock().unwrap().sessions.contains_key(&1) {
+                left.push(format!("{late}: the document"));
+            }
+            left.extend(kept(&home.join(late)));
+        }
+        assert_eq!(left, Vec::<String>::new());
+    }
+
+    /// A tab that closed before the student was asked: the text waits for a later run.
+    #[test]
+    fn a_draft_nobody_was_asked_about_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = DocsModule::new_with_agent_mode(
+            dir.path().join("drafts"),
+            std::process::id(),
+            0,
+            PathBuf::from("/nonexistent"),
+            false,
+        );
+        let body = serde_json::to_string(&blank()).unwrap();
+        let doc = m.new_doc(1).unwrap()["doc"].as_u64().unwrap() as u32;
+        let u = m.save_begin(1, doc, body.len() as u32).unwrap()["upload"]
+            .as_u64()
+            .unwrap() as u32;
+        m.save_chunk(1, doc, u, 0, &body).unwrap();
+        m.draft_end(1, doc, u).unwrap();
+        m.forget(1, true);
+        assert!(m.inner.lock().unwrap().sessions.is_empty());
+        assert!(m.own_draft(1).is_some());
     }
 }

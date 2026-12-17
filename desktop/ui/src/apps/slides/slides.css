@@ -103,6 +103,9 @@
   margin-left: 0.5rem;
 }
 
+.editor-holder {
+  display: contents;
+}
 .editor {
   flex: 1;
   min-height: 0;

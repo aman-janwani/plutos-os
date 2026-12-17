@@ -32,6 +32,9 @@ export const done = (undoToken?: string): VerbResult => (undoToken === undefined
 export const refused = (message: string): VerbResult => ({ status: "refused", message });
 export const failed = (message: string): VerbResult => ({ status: "failed", message });
 
+/** A verb's refusal while the file shown is about to go. */
+export const OPENING = "Another file is being opened here. Try again once it is.";
+
 /** Changes kept for undo, newest last, at most this many. */
 const MAX_TOKENS = 64;
 

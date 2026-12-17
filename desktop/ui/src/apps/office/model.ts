@@ -51,6 +51,9 @@ export interface Tab {
   /** What the editor last called itself, without its app name. */
   title: string;
   dirty: boolean;
+  /** Its editor has said so, one way or the other, since this page started: a
+   * tab that came back may have unsaved text it hasn't found yet. */
+  told: boolean;
   /** The editor's frame has been made (a restored tab waits until it is shown). */
   loaded: boolean;
   /** The template a new file starts from, until the editor has used it. Never
@@ -91,7 +94,7 @@ export function open(state: State, kind: Kind, token: string | null, title: stri
   // The next number nobody has, going round (a closed tab's number is not reused at once).
   let id = state.next % TAB_NUMBERS;
   while (state.tabs.some((t) => t.id === id)) id = (id + 1) % TAB_NUMBERS;
-  const tab: Tab = { id, kind, token, title, dirty: false, loaded: true, template: token === null ? template : null };
+  const tab: Tab = { id, kind, token, title, dirty: false, told: false, loaded: true, template: token === null ? template : null };
   return { state: { tabs: [...state.tabs, tab], active: id, next: id + 1 }, tab, existing: false };
 }
 
@@ -123,7 +126,7 @@ export function cycle(state: State, step: 1 | -1): State {
 }
 
 export function setTitle(state: State, id: number, title: string, dirty: boolean): State {
-  return { ...state, tabs: state.tabs.map((t) => (t.id === id ? { ...t, title, dirty } : t)) };
+  return { ...state, tabs: state.tabs.map((t) => (t.id === id ? { ...t, title, dirty, told: true } : t)) };
 }
 
 export function unsavedCount(state: State): number {
@@ -177,7 +180,7 @@ export function fromSaved(text: string | null): State {
       }
       // A restored tab shows its last title, and has no frame until it is shown;
       // the editor then recovers its own unsaved text.
-      tabs.push({ id: t.id, kind: t.kind, token: t.token, title: t.title.slice(0, 120), dirty: false, loaded: false, template: null });
+      tabs.push({ id: t.id, kind: t.kind, token: t.token, title: t.title.slice(0, 120), dirty: false, told: false, loaded: false, template: null });
     }
     const active = tabs.some((t) => t.id === s.active) ? (s.active as number) : "home";
     const next = Math.max(0, Math.min(TAB_NUMBERS - 1, Math.trunc(s.next)));

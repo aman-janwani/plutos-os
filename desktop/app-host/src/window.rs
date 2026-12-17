@@ -15,7 +15,7 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use pikko_app_bridge::roots::Roots;
 use pikko_app_bridge::token::TokenTable;
-use pikko_app_bridge::{AppCall, AppEnvelope, AppId, AppNs, MAX_OFFICE_TABS, Reply, decode};
+use pikko_app_bridge::{AppCall, AppEnvelope, AppId, MAX_OFFICE_TABS, Reply, decode};
 use pikko_shell_core::agent::AgentClient;
 use pikko_web_host::pap::PapSurface;
 use pikko_web_host::pap_interim;
@@ -46,6 +46,17 @@ pub struct WindowHandle {
 }
 
 impl WindowHandle {
+    /// No window at all, for a backend's tests.
+    #[cfg(test)]
+    pub fn none() -> WindowHandle {
+        WindowHandle {
+            window: glib::WeakRef::new(),
+            view: Rc::default(),
+            events: Rc::default(),
+            tab: None,
+        }
+    }
+
     /// The same window, as one Office tab's editor sees it.
     pub fn for_tab(&self, tab: Option<u8>) -> WindowHandle {
         WindowHandle {
@@ -222,7 +233,7 @@ impl AppEnv {
             shown: Cell::new(false),
             page_ready: Cell::new(false),
             pending_open: RefCell::new(Vec::new()),
-            tab_ns: RefCell::new(std::collections::HashMap::new()),
+            tabs: RefCell::default(),
             pap: RefCell::new(None),
             dirty: Cell::new(0),
             close_asked: Cell::new(None),
@@ -254,6 +265,13 @@ impl AppEnv {
                 }
                 win.release_view(false);
                 env.windows.borrow_mut().retain(|w| !Rc::ptr_eq(w, &win));
+                // Office: tabs the page didn't close itself ("Close without
+                // saving" does). Text still kept for one is kept: a page that
+                // is stuck, or has only just come back, asked nobody about it.
+                let left = win.tabs.borrow_mut().close_all();
+                for session in left {
+                    env.backend.forget(session, true);
+                }
                 // What was typed is kept; with no window left, so is the
                 // rule that nothing nobody typed into stays.
                 env.backend.flush(env.windows.borrow().is_empty());
@@ -378,9 +396,9 @@ pub struct AppWindow {
     /// Office: files asked for (a second launch) while the page could not hear
     /// them; its first `office_dirty` (it is listening) gets them.
     pending_open: RefCell<Vec<Value>>,
-    /// Office: the editor each tab is bound to (the namespace of the first
-    /// editor call it made).
-    tab_ns: RefCell<std::collections::HashMap<u8, AppNs>>,
+    /// Office: the editor each tab is bound to (the first it called) and its
+    /// session.
+    tabs: RefCell<office::Tabs>,
     /// The window's PAP tree (F14), made on the page's first PAP call. Office's
     /// holds its own page's tree and each tab editor's, each in its own part.
     pap: RefCell<Option<PapSurface>>,
@@ -465,7 +483,11 @@ impl AppWindow {
         }
         let prefix = scheme::app_prefix(&self.page);
         self.page_ready.set(false);
-        let web = env.views.borrow_mut().create_in(prefix.clone());
+        let frames = env.backend.framed_pages().iter();
+        let web = env.views.borrow_mut().create_with_frames(
+            prefix.clone(),
+            frames.map(|page| scheme::app_prefix(page)).collect(),
+        );
         let weak_env = Rc::downgrade(env);
         let weak_win = Rc::downgrade(self);
         bridge_attach_raw(
@@ -755,6 +777,20 @@ pub async fn handle_message(
             win.close_asked.set(None);
             Reply::ok(id, Value::Null)
         }
+        AppCall::OfficeTabClosed {
+            tab: closed,
+            keep_draft,
+        } => {
+            // As above: only the page itself.
+            if tab.is_some() {
+                return Reply::err(id, "This tab can't do that.".to_owned());
+            }
+            let session = win.tabs.borrow_mut().close(closed);
+            if let Some(session) = session {
+                env.backend.forget(session, keep_draft);
+            }
+            Reply::ok(id, Value::Null)
+        }
         // PAP (F14): a page's tree, checked and encoded by its surface. An
         // Office tab's calls go to its own part of the window's tree, whatever
         // editor it is bound to.
@@ -791,17 +827,11 @@ pub async fn handle_message(
             let mut session = win.id;
             let mut handle = win.handle();
             if env.app == AppId::Office {
-                let bound = tab.and_then(|t| win.tab_ns.borrow().get(&t).copied());
-                match office::tab_allows(tab, other.namespace(), bound, &other) {
-                    Ok(Some(ns)) => {
-                        if let Some(t) = tab {
-                            win.tab_ns.borrow_mut().insert(t, ns);
-                        }
-                    }
-                    Ok(None) => {}
+                let allowed = win.tabs.borrow_mut().session_of(win.id, tab, &other);
+                session = match allowed {
+                    Ok(session) => session,
                     Err(why) => return Reply::err(id, why.to_owned()),
-                }
-                session = office::session_id(win.id, tab);
+                };
                 handle = handle.for_tab(tab);
             }
             let ctx = AppCtx {

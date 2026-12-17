@@ -160,6 +160,13 @@ impl ShellViews {
     /// (an app's, `pikko://app/<app>/`): its view may navigate only inside
     /// `prefix`.
     pub fn create_in(&mut self, prefix: String) -> WebView {
+        self.create_with_frames(prefix, Vec::new())
+    }
+
+    /// [`ShellViews::create_in`] for a page that shows other pages in frames
+    /// (Office shows its editors): its frames may also load the folders in
+    /// `frames`. The view itself still navigates only inside `prefix`.
+    pub fn create_with_frames(&mut self, prefix: String, frames: Vec<String>) -> WebView {
         self.live.retain(|v| v.upgrade().is_some());
         let builder = WebView::builder()
             .user_content_manager(&UserContentManager::new())
@@ -171,7 +178,7 @@ impl ShellViews {
                 .network_session(&self.session),
         };
         let view = builder.build();
-        apply_rules(&view, prefix);
+        apply_rules(&view, prefix, frames);
         self.live.push(view.downgrade());
         view
     }
@@ -257,12 +264,16 @@ pub fn acceleration_policy(name: Option<&str>) -> Option<HardwareAccelerationPol
 }
 
 /// The loading rules: navigation stays inside the view's own surface folder
-/// (`prefix`, `pikko://shell/<dir>/`), new windows are never opened,
+/// (`prefix`, `pikko://shell/<dir>/`), but a frame in the page may also load
+/// the folders in `frames`; new windows are never opened,
 /// permission requests are denied, and none of a browser's own UI appears:
 /// no context menu, file chooser, script dialog, print dialog or
 /// fullscreen. The background is transparent (no white flash).
-fn apply_rules(view: &WebView, prefix: String) {
+fn apply_rules(view: &WebView, prefix: String, frames: Vec<String>) {
     view.connect_decide_policy(move |_, decision, kind| match kind {
+        // Asked for the view and for every frame in it, without saying which:
+        // a frame's folder passes here, and the response below refuses it for
+        // the view itself.
         PolicyDecisionType::NavigationAction | PolicyDecisionType::NewWindowAction => {
             let uri = decision
                 .downcast_ref::<NavigationPolicyDecision>()
@@ -271,7 +282,9 @@ fn apply_rules(view: &WebView, prefix: String) {
                 .and_then(|r| r.uri())
                 .map(|u| u.to_string())
                 .unwrap_or_default();
-            if kind == PolicyDecisionType::NewWindowAction || !uri.starts_with(&prefix) {
+            let allowed =
+                uri.starts_with(&prefix) || frames.iter().any(|f| uri.starts_with(f.as_str()));
+            if kind == PolicyDecisionType::NewWindowAction || !allowed {
                 stats::record_refused(&uri);
                 decision.ignore();
                 true
@@ -280,11 +293,18 @@ fn apply_rules(view: &WebView, prefix: String) {
             }
         }
         // A response WebKit can't show would become a download: refuse it.
+        // Refuse a frame's folder to the view itself, too.
         PolicyDecisionType::Response => {
-            let displayable = decision
-                .downcast_ref::<webkit6::ResponsePolicyDecision>()
-                .is_some_and(|d| d.is_mime_type_supported());
-            if displayable {
+            let response = decision.downcast_ref::<webkit6::ResponsePolicyDecision>();
+            let uri = response
+                .filter(|d| d.is_main_frame_main_resource())
+                .and_then(|d| d.request())
+                .and_then(|r| r.uri());
+            let outside = uri.filter(|u| !u.starts_with(&prefix));
+            if let Some(uri) = &outside {
+                stats::record_refused(uri);
+            }
+            if outside.is_none() && response.is_some_and(|d| d.is_mime_type_supported()) {
                 false
             } else {
                 decision.ignore();

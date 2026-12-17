@@ -56,18 +56,21 @@ export function splitChunks(text: string): string[] {
   return out;
 }
 
+/** The host's refusal to save a document or deck whose file it doesn't know (any more). */
+export const CHOOSE_FIRST = "Choose where to save first.";
+
 /**
- * Opens an upload of `text`, sends every chunk in order and then makes the
+ * Opens an upload of `text` for the document `doc` names, sends every chunk in order and then makes the
  * closing call (`docs_save_end` or `docs_draft_end`) with the upload's number.
  * Resolves with that call's reply; a refusal arrives as an Error with plain words.
  */
-export async function uploadText(text: string, finish: (upload: number) => Promise<unknown>): Promise<unknown> {
+export async function uploadText(doc: number, text: string, finish: (upload: number) => Promise<unknown>): Promise<unknown> {
   const total = byteLength(text);
   if (total > MAX_BODY_BYTES) throw new Error(TOO_BIG);
-  const begun = (await appCall({ call: "docs_save_begin", args: { total } })) as { upload: number };
+  const begun = (await appCall({ call: "docs_save_begin", args: { doc, total } })) as { upload: number };
   const chunks = splitChunks(text);
   for (let seq = 0; seq < chunks.length; seq++) {
-    await appCall({ call: "docs_save_chunk", args: { upload: begun.upload, seq, text: chunks[seq] ?? "" } });
+    await appCall({ call: "docs_save_chunk", args: { doc, upload: begun.upload, seq, text: chunks[seq] ?? "" } });
   }
   return finish(begun.upload);
 }

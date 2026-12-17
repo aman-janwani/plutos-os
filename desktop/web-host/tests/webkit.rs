@@ -25,9 +25,20 @@ const INDEX: &[u8] = b"<!doctype html><html><head><meta charset=\"utf-8\">\
 const SCRIPT: &[u8] = b"window.__events = [];\
 window.__pikko = { onEvent(e) { window.__events.push(typeof e === 'string' ? e : 'not a string'); } };";
 
+// A page that shows another folder's page in a frame, as Office shows its
+// editors.
+const OUTER: &[u8] = b"<!doctype html><html><head><meta charset=\"utf-8\"></head>\
+<body><iframe src=\"../inner/index.html\"></iframe></body></html>";
+const INNER: &[u8] = b"<!doctype html><html><head><meta charset=\"utf-8\">\
+<script defer src=\"index.js\"></script></head><body></body></html>";
+const INNER_SCRIPT: &[u8] = b"window.__inner = window.parent !== window;";
+
 static ASSETS: &[Asset] = &[
     ("testpage/index.html", INDEX, "text/html"),
     ("testpage/index.js", SCRIPT, "text/javascript"),
+    ("outer/index.html", OUTER, "text/html"),
+    ("inner/index.html", INNER, "text/html"),
+    ("inner/index.js", INNER_SCRIPT, "text/javascript"),
 ];
 
 fn wait_until(what: &str, secs: u64, cond: impl Fn() -> bool) {
@@ -350,6 +361,53 @@ fn main() {
         Some("pikko://shell/testpage/index.html")
     );
     println!("ok policy");
+
+    // --- frames: only the folders the view was given -------------------
+    let inner_runs = |v: &webkit6::WebView| {
+        js(
+            v,
+            "const w = document.querySelector('iframe').contentWindow;
+             try { return w.__inner === true; } catch (e) { return false; }",
+            "",
+        ) == json!(true)
+    };
+    let inner = "pikko://shell/inner/index.html";
+    let refusals = |uri: &str| {
+        let log = stats::snapshot().refused_loads;
+        log.iter().filter(|u| *u == uri).count()
+    };
+    // Given no frame folder, another folder's page doesn't load in a frame.
+    let closed = views.create_in("pikko://shell/outer/".to_owned());
+    let _win_closed = window_with(&closed);
+    load(&closed, "pikko://shell/outer/index.html");
+    wait_until("the refused frame", 10, || refusals(inner) == 1);
+    assert!(!inner_runs(&closed), "no frame outside the view's folder");
+    // Given the folder, it does.
+    let framed = views.create_with_frames(
+        "pikko://shell/outer/".to_owned(),
+        vec!["pikko://shell/inner/".to_owned()],
+    );
+    let _win_framed = window_with(&framed);
+    load(&framed, "pikko://shell/outer/index.html");
+    wait_until("the frame's page to run", 10, || inner_runs(&framed));
+    assert_eq!(refusals(inner), 1, "the allowed frame is not refused");
+    // The folder is for frames only: the view itself never goes there, and a
+    // frame goes nowhere else.
+    framed.load_uri(inner);
+    wait_until("refused frame folder in the view itself", 10, || {
+        refusals(inner) == 2 && framed.uri().as_deref() == Some("pikko://shell/outer/index.html")
+    });
+    assert!(inner_runs(&framed), "and its frame is still there");
+    // (The page's own policy stops any other scheme before it is asked for.)
+    let other = "pikko://shell/testpage/index.html";
+    let before = refusals(other);
+    js(
+        &framed,
+        "document.querySelector('iframe').src = m; return 1;",
+        other,
+    );
+    wait_until("refused frame navigation", 10, || refusals(other) > before);
+    println!("ok frames");
 
     // --- no downloads ------------------------------------------------------
     let started = Rc::new(Cell::new(0u32));

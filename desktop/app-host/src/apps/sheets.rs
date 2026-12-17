@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
 use crate::apps::notes::drafts_dir;
-use crate::backend::{AppBackend, AppCtx};
+use crate::backend::{AppBackend, AppCtx, id_in, name_file};
 
 const FAILED: &str = "Sheets couldn't start.";
 const INTERRUPTED: &str = "The work was interrupted.";
@@ -102,25 +102,37 @@ impl AppBackend for SheetsApp {
                 self.blocking(move |m| m.new_from_template(win, &path, template.title()))
                     .await
             }
-            AppCall::SheetsCurrent => self.module.current(win),
+            AppCall::SheetsCurrent => {
+                let (mut reply, file) = self
+                    .blocking(move |m| {
+                        let reply = m.current(win)?;
+                        let file = id_in(&reply, "book").and_then(|b| m.file_of(win, b, &roots));
+                        Ok((reply, file))
+                    })
+                    .await?;
+                name_file(ctx, &mut reply, file);
+                Ok(reply)
+            }
             // The engine works in memory, but a big apply or a sheet of
             // thousands of formulas takes a moment, so these run on the
             // blocking pool and the window stays alive meanwhile.
             AppCall::SheetsSetCell {
+                book,
                 sheet,
                 row,
                 col,
                 input,
             } => {
-                self.blocking(move |m| m.set_cell(win, sheet, row, col, &input))
+                self.blocking(move |m| m.set_cell(win, book, sheet, row, col, &input))
                     .await
             }
             AppCall::SheetsSetFormat {
+                book,
                 sheet,
                 row,
                 col,
                 fmt,
-            } => self.module.set_format(win, sheet, row, col, fmt),
+            } => self.module.set_format(win, book, sheet, row, col, fmt),
             AppCall::SheetsWindow {
                 sheet,
                 row0,
@@ -131,11 +143,13 @@ impl AppBackend for SheetsApp {
                 self.blocking(move |m| m.window(win, sheet, row0, rows, col0, cols))
                     .await
             }
-            AppCall::SheetsApply { sheet, edits } => {
-                self.blocking(move |m| m.apply(win, sheet, &edits)).await
+            AppCall::SheetsApply { book, sheet, edits } => {
+                self.blocking(move |m| m.apply(win, book, sheet, &edits))
+                    .await
             }
             AppCall::SheetsCharts { sheet } => self.blocking(move |m| m.charts(win, sheet)).await,
             AppCall::SheetsChartAdd {
+                book,
                 sheet,
                 kind,
                 title,
@@ -143,9 +157,10 @@ impl AppBackend for SheetsApp {
                 labels,
             } => self
                 .module
-                .chart_add(win, sheet, kind, &title, &values, labels.as_deref()),
-            AppCall::SheetsSave => self.blocking(move |m| m.save(win, &roots)).await,
-            AppCall::SheetsSaveAs => {
+                .chart_add(win, book, sheet, kind, &title, &values, labels.as_deref()),
+            AppCall::SheetsSave { book } => self.blocking(move |m| m.save(win, book, &roots)).await,
+            AppCall::SheetsSaveAs { book } => {
+                self.module.still_open(win, book)?;
                 let chooser = GtkChooser {
                     parent: ctx.window.parent(),
                 };
@@ -161,7 +176,7 @@ impl AppBackend for SheetsApp {
                     None => Ok(json!({ "cancelled": true })),
                     Some(token) => {
                         let path = resolve_save_path(ctx, &token, EXTENSION)?;
-                        self.module.choose_target(win, path)
+                        self.module.choose_target(win, book, path)
                     }
                 }
             }
@@ -181,9 +196,9 @@ impl AppBackend for SheetsApp {
                 }
             }
             AppCall::SheetsLook => self.blocking(move |m| m.look(win, &roots)).await,
-            AppCall::SheetsKeepMine => self.module.keep_mine(win),
+            AppCall::SheetsKeepMine { book } => self.module.keep_mine(win, book),
             AppCall::SheetsTakeTheirs => self.blocking(move |m| m.take_theirs(win, &roots)).await,
-            AppCall::SheetsAutosave => self.blocking(move |m| m.autosave(win)).await,
+            AppCall::SheetsAutosave { book } => self.blocking(move |m| m.autosave(win, book)).await,
             AppCall::SheetsRecoverFind => self.blocking(|m| Ok(m.recover_find())).await,
             AppCall::SheetsRecoverTake => self.blocking(move |m| m.recover_take(win)).await,
             AppCall::SheetsRecoverDrop => self.blocking(|m| Ok(m.recover_drop())).await,
@@ -194,10 +209,10 @@ impl AppBackend for SheetsApp {
                     .await
                     .unwrap_or_else(|_| Err(INTERRUPTED.to_owned()))
             }
-            AppCall::SheetsExport { format } => {
+            AppCall::SheetsExport { book, format } => {
                 let module = self.module.clone();
                 self.rt()?
-                    .spawn(async move { module.export(win, format, &roots).await })
+                    .spawn(async move { module.export(win, book, format, &roots).await })
                     .await
                     .unwrap_or_else(|_| Err(INTERRUPTED.to_owned()))
             }
@@ -224,7 +239,61 @@ impl AppBackend for SheetsApp {
         }
     }
 
+    fn forget(&self, session: u32, keep_draft: bool) {
+        self.module.forget(session, keep_draft);
+    }
+
     fn window_title(&self) -> Option<String> {
         Some("Sheets".to_owned())
+    }
+}
+
+#[cfg(test)]
+impl SheetsApp {
+    /// Sheets with its drafts in the test's own `home`.
+    pub fn test(home: &std::path::Path) -> SheetsApp {
+        SheetsApp {
+            module: SheetsModule::new(
+                home.join("state/drafts"),
+                std::process::id(),
+                current_pid_start(),
+                PathBuf::from("/nonexistent"),
+            ),
+            runtime: OnceCell::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pikko_apps_common::tokens::issue_existing;
+
+    #[test]
+    fn a_page_that_starts_again_is_told_the_file_its_workbook_is_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap();
+        let app = SheetsApp::test(&home);
+        let ctx = AppCtx::test(&home);
+        let main = glib::MainContext::new();
+        let call = |c: AppCall| main.block_on(app.handle(c, &ctx)).unwrap();
+        let file = |name: &str| {
+            let book = call(AppCall::SheetsNew)["book"].as_u64().unwrap() as u32;
+            let path = home.join(name);
+            app.module.choose_target(1, book, path.clone()).unwrap();
+            call(AppCall::SheetsSave { book });
+            issue_existing(&ctx, &path).unwrap()
+        };
+        let (launched, next) = (file("a.pikkosheet"), file("b.pikkosheet"));
+
+        call(AppCall::SheetsOpen { token: launched });
+        let token = next.clone();
+        call(AppCall::SheetsOpen { token });
+        let now = call(AppCall::SheetsCurrent);
+        assert_eq!(now["open"], true);
+        assert_eq!(now["token"], json!(next));
+        // A workbook with no file of its own has none to name.
+        call(AppCall::SheetsNew);
+        assert_eq!(call(AppCall::SheetsCurrent)["token"], Value::Null);
     }
 }

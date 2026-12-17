@@ -29,6 +29,8 @@ export interface MockNote {
 export interface MockBook {
   /** The file's name, e.g. "Marks.pikkosheet". */
   name: string;
+  /** The file it is in, as `sheets_current` names it. */
+  token?: string;
   /** What was typed in each cell of sheet 0 ("Sheet1"), by A1 name; an empty cell has none. */
   cells: Record<string, string>;
   /** Sheet 0's number formats by A1 name (a cell without one is "general";
@@ -88,6 +90,9 @@ export interface MockApp {
    * refusal as `{ err: "words" }`. A call with none falls through to the
    * Calculator and Notes answers, else null. */
   replies: Record<string, unknown>;
+  /** How long the answer to a call takes to reach the page, by call name
+   * (ms): the host did it at once. */
+  delays: Record<string, number>;
   /** Sheets: the workbook every `sheets_*` call works on, when set. */
   book: MockBook | null;
   /** The files exports made beside their document, by name. */
@@ -239,6 +244,7 @@ const mock: MockApp = {
   grouping: "indian",
   history: [],
   replies: {},
+  delays: {},
   book: null,
   made: [],
   fs: null,
@@ -300,18 +306,32 @@ function setCell(book: MockBook, sheet: number, row: number, col: number, input:
   return cellData(sheet, row, col, input, sheet === 0 ? (book.formats?.[name] ?? "general") : "general");
 }
 
+/** The workbook each tab holds, by the tab's number: another number each time
+ * one is opened or made, as the host names them. */
+const bookIds = new Map<number | undefined, number>();
+let nextBook = 1;
+
 /** The Sheets calls, answered from `mock.book` (null: not a Sheets call). */
 function answerBook(book: MockBook, body: AppCall): { ok: unknown } | null {
   const base = book.name.replace(/\.[^.]*$/, "");
+  const tab = mock.tabs.at(-1);
+  if (/^sheets_(open|new|take_theirs|recover_take)$/.test(body.call) || !bookIds.has(tab)) bookIds.set(tab, nextBook++);
+  const id = bookIds.get(tab)!;
+  const args: object = "args" in body ? body.args : {};
+  if ("book" in args && args.book !== id) throw new HostErr("Another workbook is open in this window now, so I left it as it is.");
   switch (body.call) {
     case "sheets_current":
+    case "sheets_new":
+    case "sheets_take_theirs":
+    case "sheets_recover_take":
     case "sheets_open": {
       const names = ["Sheet1", ...(book.others ?? []).map((o) => o.name)];
       const sheets = names.map((name, i) => {
         const cells = bookCells(book, i);
         return { name, rows: Math.max(0, ...cells.map((c) => c.row + 1)), cols: Math.max(0, ...cells.map((c) => c.col + 1)) };
       });
-      return { ok: { open: true, name: book.name, saved: true, dirty: false, sheets } };
+      const file = body.call === "sheets_current" && book.token ? { token: book.token } : {};
+      return { ok: { open: true, book: id, name: book.name, saved: true, dirty: false, sheets, ...file } };
     }
     case "sheets_window": {
       const a = body.args;
@@ -434,6 +454,29 @@ function answerFs(fs: MockFs, body: AppCall): { ok: unknown } | null {
   return null;
 }
 
+/** The document or deck each tab holds, by the tab's number; another number
+ * each time one is opened or made, as the host names them. */
+const docIds = new Map<number | undefined, number>();
+let nextDoc = 1;
+
+/** `answer`, with the host's rule for Docs and Slides: a call for a document
+ * the tab doesn't hold any more is refused, and does nothing. */
+function answerDoc(body: AppCall): unknown {
+  const tab = mock.tabs.at(-1);
+  const args: object = "args" in body ? body.args : {};
+  if (/^(docs|slides)_/.test(body.call) && "doc" in args && args.doc !== (docIds.get(tab) ?? 0)) {
+    const kind = body.call.startsWith("docs") ? "document" : "deck";
+    const what = body.call.endsWith("_add_image") ? "the picture wasn't added" : "nothing was saved";
+    throw new HostErr(`Another ${kind} is open here now, so ${what}.`);
+  }
+  const r = answer(body);
+  if (/^(docs|slides)_/.test(body.call) && r && typeof r === "object" && "body_url" in r) {
+    docIds.set(tab, nextDoc++);
+    return { ...r, doc: docIds.get(tab) };
+  }
+  return r;
+}
+
 function answer(body: AppCall): unknown {
   if (Object.prototype.hasOwnProperty.call(mock.replies, body.call)) {
     const r = mock.replies[body.call] as { err?: unknown } | null;
@@ -553,8 +596,8 @@ window.webkit = {
         mock.calls.push(env.body);
         mock.tabs.push(env.tab);
         try {
-          const ok = answer(env.body);
-          const delay = env.body.call === "sheets_window" ? (mock.book?.windowDelayMs ?? 0) : 0;
+          const ok = answerDoc(env.body);
+          const delay = mock.delays[env.body.call] ?? (env.body.call === "sheets_window" ? (mock.book?.windowDelayMs ?? 0) : 0);
           if (delay > 0) return new Promise((resolve) => setTimeout(() => resolve({ id: env.id, ok, err: null }), delay));
           return Promise.resolve({ id: env.id, ok, err: null });
         } catch (e) {

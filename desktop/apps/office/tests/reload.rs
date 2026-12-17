@@ -118,7 +118,7 @@ fn a_change_from_outside_with_unsaved_edits_asks_and_blocks_saving() {
     let f = h.0.join("a.pikkodoc");
     plutos_file(&f, "one");
     let m = h.docs(true);
-    m.open(1, &f, &h.roots()).unwrap();
+    let doc = id_of(&m.open(1, &f, &h.roots()).unwrap());
     outside_edit(&f, "two");
     assert_eq!(m.look(1, true, &h.roots()).unwrap()["state"], "ask");
     assert!(matches!(
@@ -126,19 +126,24 @@ fn a_change_from_outside_with_unsaved_edits_asks_and_blocks_saving() {
         LockState::Open { unsaved: true, .. }
     ));
     let before = std::fs::read(&f).unwrap();
-    let e = save_text(&m, &h, "mine").unwrap_err();
+    let e = save_text(&m, &h, doc, "mine").unwrap_err();
     assert!(e.starts_with("changed_outside"), "{e}");
     assert_eq!(std::fs::read(&f).unwrap(), before);
 }
 
-fn save_text(m: &DocsModule, h: &Home, title: &str) -> Result<Value, String> {
+/// What an open's reply calls the document.
+fn id_of(reply: &Value) -> u32 {
+    reply["doc"].as_u64().unwrap() as u32
+}
+
+fn save_text(m: &DocsModule, h: &Home, doc: u32, title: &str) -> Result<Value, String> {
     let mut d = blank();
     d.title = title.to_owned();
     let text = serde_json::to_string(&d).unwrap();
-    let begin = m.save_begin(1, text.len() as u32)?;
+    let begin = m.save_begin(1, doc, text.len() as u32)?;
     let id = begin["upload"].as_u64().unwrap() as u32;
-    m.save_chunk(1, id, 0, &text)?;
-    m.save_end(1, id, &h.roots())
+    m.save_chunk(1, doc, id, 0, &text)?;
+    m.save_end(1, doc, id, &h.roots())
 }
 
 #[test]
@@ -147,12 +152,31 @@ fn keeping_mine_lets_the_next_save_through() {
     let f = h.0.join("a.pikkodoc");
     plutos_file(&f, "one");
     let m = h.docs(true);
-    m.open(1, &f, &h.roots()).unwrap();
+    let doc = id_of(&m.open(1, &f, &h.roots()).unwrap());
     outside_edit(&f, "two");
     assert_eq!(m.look(1, true, &h.roots()).unwrap()["state"], "ask");
-    m.keep_mine(1).unwrap();
-    save_text(&m, &h, "mine").unwrap();
+    m.keep_mine(1, doc).unwrap();
+    save_text(&m, &h, doc, "mine").unwrap();
     assert_eq!(m.look(1, false, &h.roots()).unwrap()["state"], "same");
+}
+
+#[test]
+fn keeping_mine_is_said_of_the_document_it_was_asked_for() {
+    let h = Home::new("keep-other");
+    let (a, b) = (h.0.join("a.pikkodoc"), h.0.join("b.pikkodoc"));
+    plutos_file(&a, "one");
+    plutos_file(&b, "one");
+    let m = h.docs(true);
+    let old = id_of(&m.open(1, &a, &h.roots()).unwrap());
+    let now = id_of(&m.open(1, &b, &h.roots()).unwrap());
+    outside_edit(&b, "two");
+    assert_eq!(
+        m.keep_mine(1, old).unwrap_err(),
+        "Another document is open here now, so nothing was saved."
+    );
+    // The change to B is still to be answered.
+    assert_eq!(m.look(1, true, &h.roots()).unwrap()["state"], "ask");
+    save_text(&m, &h, now, "mine").unwrap_err();
 }
 
 #[test]
@@ -179,8 +203,8 @@ fn our_own_save_is_not_an_outside_change() {
     let f = h.0.join("a.pikkodoc");
     plutos_file(&f, "one");
     let m = h.docs(true);
-    m.open(1, &f, &h.roots()).unwrap();
-    save_text(&m, &h, "mine").unwrap();
+    let doc = id_of(&m.open(1, &f, &h.roots()).unwrap());
+    save_text(&m, &h, doc, "mine").unwrap();
     assert_eq!(m.look(1, false, &h.roots()).unwrap()["state"], "same");
     // An outside edit after our save is one.
     outside_edit(&f, "two");
@@ -204,12 +228,12 @@ fn with_agent_mode_off_nothing_is_watched_or_recorded() {
     let f = h.0.join("a.pikkodoc");
     plutos_file(&f, "one");
     let m = h.docs(false);
-    m.open(1, &f, &h.roots()).unwrap();
+    let doc = id_of(&m.open(1, &f, &h.roots()).unwrap());
     assert_eq!(h.locks().status(&f, &alive), LockState::Free);
     outside_edit(&f, "two");
     assert_eq!(m.look(1, true, &h.roots()).unwrap()["state"], "off");
     // A save goes through exactly as before.
-    save_text(&m, &h, "mine").unwrap();
+    save_text(&m, &h, doc, "mine").unwrap();
 }
 
 #[test]

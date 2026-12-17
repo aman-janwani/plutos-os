@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
 use crate::apps::notes::drafts_dir;
-use crate::backend::{AppBackend, AppCtx, TokenTarget};
+use crate::backend::{AppBackend, AppCtx, TokenTarget, id_in, name_file};
 
 const FAILED: &str = "Docs couldn't start.";
 const INTERRUPTED: &str = "The work was interrupted.";
@@ -197,27 +197,41 @@ impl AppBackend for DocsApp {
                 self.blocking(move |m| m.new_from_template(win, &path, template.title()))
                     .await
             }
-            AppCall::DocsSaveBegin { total } => self.module.save_begin(win, total),
-            AppCall::DocsSaveChunk { upload, seq, text } => {
-                self.module.save_chunk(win, upload, seq, &text)
-            }
-            AppCall::DocsSaveEnd { upload } => {
-                self.blocking(move |m| m.save_end(win, upload, &roots))
+            AppCall::DocsSaveBegin { doc, total } => self.module.save_begin(win, doc, total),
+            AppCall::DocsSaveChunk {
+                doc,
+                upload,
+                seq,
+                text,
+            } => self.module.save_chunk(win, doc, upload, seq, &text),
+            AppCall::DocsSaveEnd { doc, upload } => {
+                self.blocking(move |m| m.save_end(win, doc, upload, &roots))
                     .await
             }
-            AppCall::DocsDraftEnd { upload } => {
-                self.blocking(move |m| m.draft_end(win, upload)).await
+            AppCall::DocsDraftEnd { doc, upload } => {
+                self.blocking(move |m| m.draft_end(win, doc, upload)).await
             }
             AppCall::DocsLook { unsaved } => {
                 self.blocking(move |m| m.look(win, unsaved, &roots)).await
             }
-            AppCall::DocsKeepMine => self.module.keep_mine(win),
+            AppCall::DocsKeepMine { doc } => self.module.keep_mine(win, doc),
             AppCall::DocsTakeTheirs => self.blocking(move |m| m.take_theirs(win, &roots)).await,
-            AppCall::DocsDraftClear => self.module.draft_clear(win),
+            AppCall::DocsDraftClear { doc } => self.module.draft_clear(win, doc),
             AppCall::DocsRecoverFind => self.blocking(move |m| Ok(m.recover_find(win))).await,
-            AppCall::DocsRecoverTake => self.blocking(move |m| m.recover_take(win)).await,
+            AppCall::DocsRecoverTake => {
+                let (mut reply, file) = self
+                    .blocking(move |m| {
+                        let reply = m.recover_take(win)?;
+                        let file = id_in(&reply, "doc").and_then(|d| m.file_of(win, d, &roots));
+                        Ok((reply, file))
+                    })
+                    .await?;
+                name_file(ctx, &mut reply, file);
+                Ok(reply)
+            }
             AppCall::DocsRecoverDrop => self.blocking(|m| Ok(m.recover_drop())).await,
-            AppCall::DocsSaveAs => {
+            AppCall::DocsSaveAs { doc } => {
+                self.module.still_open(win, doc)?;
                 let chooser = GtkChooser {
                     parent: ctx.window.parent(),
                 };
@@ -233,11 +247,11 @@ impl AppBackend for DocsApp {
                     None => Ok(json!({ "cancelled": true })),
                     Some(token) => {
                         let path = resolve_save_path(ctx, &token, EXTENSION)?;
-                        self.module.choose_target(win, path)
+                        self.module.choose_target(win, doc, path)
                     }
                 }
             }
-            AppCall::DocsAddImage => {
+            AppCall::DocsAddImage { doc } => {
                 let chooser = GtkChooser {
                     parent: ctx.window.parent(),
                 };
@@ -245,7 +259,7 @@ impl AppBackend for DocsApp {
                     None => Ok(json!({ "cancelled": true })),
                     Some(token) => {
                         let path = resolve_path(ctx, &token)?;
-                        self.blocking(move |m| m.add_image(win, &path, &roots))
+                        self.blocking(move |m| m.add_image(win, doc, &path, &roots))
                             .await
                     }
                 }
@@ -279,10 +293,10 @@ impl AppBackend for DocsApp {
                     .await
                     .unwrap_or_else(|_| Err(INTERRUPTED.to_owned()))
             }
-            AppCall::DocsExport { format } => {
+            AppCall::DocsExport { doc, format } => {
                 let module = self.module.clone();
                 self.rt()?
-                    .spawn(async move { module.export(win, format, &roots).await })
+                    .spawn(async move { module.export(win, doc, format, &roots).await })
                     .await
                     .unwrap_or_else(|_| Err(INTERRUPTED.to_owned()))
             }
@@ -313,7 +327,81 @@ impl AppBackend for DocsApp {
         }))
     }
 
+    fn forget(&self, session: u32, keep_draft: bool) {
+        self.module.forget(session, keep_draft);
+    }
+
     fn window_title(&self) -> Option<String> {
         Some("Docs".to_owned())
+    }
+}
+
+#[cfg(test)]
+impl DocsApp {
+    /// Docs with its drafts in the test's own `home`.
+    pub fn test(home: &std::path::Path) -> DocsApp {
+        DocsApp {
+            module: DocsModule::new(
+                home.join("state/drafts"),
+                std::process::id(),
+                current_pid_start(),
+                PathBuf::from("/nonexistent"),
+            ),
+            runtime: OnceCell::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_that_starts_again_is_told_the_file_its_text_is_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap();
+        let app = DocsApp::test(&home);
+        let ctx = AppCtx::test(&home);
+        let main = glib::MainContext::new();
+        let call = |c: AppCall| main.block_on(app.handle(c, &ctx)).unwrap();
+        let id = |r: &Value| r["doc"].as_u64().unwrap() as u32;
+        let text = serde_json::to_string(&pikko_office::docs::blank()).unwrap();
+        let sent = |doc: u32| {
+            let total = text.len() as u32;
+            let r = call(AppCall::DocsSaveBegin { doc, total });
+            let upload = r["upload"].as_u64().unwrap() as u32;
+            call(AppCall::DocsSaveChunk {
+                doc,
+                upload,
+                seq: 0,
+                text: text.clone(),
+            });
+            upload
+        };
+        // What the page is given once it has started again with its own text.
+        let again = |doc: u32| {
+            let upload = sent(doc);
+            call(AppCall::DocsDraftEnd { doc, upload });
+            let r = call(AppCall::DocsRecoverTake);
+            assert_eq!(r["resumed"], true);
+            r["token"].clone()
+        };
+        let file = |name: &str| {
+            let doc = id(&call(AppCall::DocsNew));
+            let path = home.join(name);
+            app.module.choose_target(1, doc, path.clone()).unwrap();
+            let upload = sent(doc);
+            call(AppCall::DocsSaveEnd { doc, upload });
+            issue_existing(&ctx, &path).unwrap()
+        };
+        let (launched, next) = (file("a.pikkodoc"), file("b.pikkodoc"));
+
+        call(AppCall::DocsOpen { token: launched });
+        let token = next.clone();
+        let doc = id(&call(AppCall::DocsOpen { token }));
+        assert_eq!(again(doc), json!(next));
+        // A document with no file of its own has none to name.
+        let doc = id(&call(AppCall::DocsNew));
+        assert_eq!(again(doc), Value::Null);
     }
 }

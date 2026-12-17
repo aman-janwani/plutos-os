@@ -268,15 +268,19 @@ impl AppBackend for SlidesApp {
                 self.blocking(move |m| m.new_from_template(win, &path, template.title()))
                     .await
             }
-            AppCall::SlidesSaveBegin { total } => self.module.save_begin(win, total),
-            AppCall::SlidesSaveChunk { upload, seq, text } => {
-                self.module.save_chunk(win, upload, seq, &text)
-            }
-            AppCall::SlidesSaveEnd { upload } => {
-                self.blocking(move |m| m.save_end(win, upload, &roots))
+            AppCall::SlidesSaveBegin { doc, total } => self.module.save_begin(win, doc, total),
+            AppCall::SlidesSaveChunk {
+                doc,
+                upload,
+                seq,
+                text,
+            } => self.module.save_chunk(win, doc, upload, seq, &text),
+            AppCall::SlidesSaveEnd { doc, upload } => {
+                self.blocking(move |m| m.save_end(win, doc, upload, &roots))
                     .await
             }
-            AppCall::SlidesSaveAs => {
+            AppCall::SlidesSaveAs { doc } => {
+                self.module.still_open(win, doc)?;
                 let chooser = GtkChooser {
                     parent: ctx.window.parent(),
                 };
@@ -284,7 +288,7 @@ impl AppBackend for SlidesApp {
                     None => Ok(json!({ "cancelled": true })),
                     Some(token) => {
                         let path = resolve_save_path(ctx, &token, EXTENSION)?;
-                        self.module.choose_target(win, path)
+                        self.module.choose_target(win, doc, path)
                     }
                 }
             }
@@ -299,7 +303,7 @@ impl AppBackend for SlidesApp {
                     }
                 }
             }
-            AppCall::SlidesAddImage => {
+            AppCall::SlidesAddImage { doc } => {
                 let chooser = GtkChooser {
                     parent: ctx.window.parent(),
                 };
@@ -307,7 +311,7 @@ impl AppBackend for SlidesApp {
                     None => Ok(json!({ "cancelled": true })),
                     Some(token) => {
                         let path = resolve_path(ctx, &token)?;
-                        self.blocking(move |m| m.add_image(win, &path, &roots))
+                        self.blocking(move |m| m.add_image(win, doc, &path, &roots))
                             .await
                     }
                 }
@@ -330,10 +334,10 @@ impl AppBackend for SlidesApp {
                     .await
                     .unwrap_or_else(|_| Err(INTERRUPTED.to_owned()))
             }
-            AppCall::SlidesExport { format } => {
+            AppCall::SlidesExport { doc, format } => {
                 let module = self.module.clone();
                 self.rt()?
-                    .spawn(async move { module.export(win, format, &roots).await })
+                    .spawn(async move { module.export(win, doc, format, &roots).await })
                     .await
                     .unwrap_or_else(|_| Err(INTERRUPTED.to_owned()))
             }
@@ -375,6 +379,15 @@ impl AppBackend for SlidesApp {
 
     fn window_title(&self) -> Option<String> {
         Some("Slides".to_owned())
+    }
+
+    /// A deck has no kept text; a slideshow still on in the tab is over.
+    fn forget(&self, session: u32, _keep_draft: bool) {
+        self.module.forget(session);
+        if let Ok(rt) = self.rt() {
+            let module = self.module.clone();
+            rt.spawn(async move { module.end_present(session).await });
+        }
     }
 
     /// The app is hidden or its last window closed: a slideshow is over, so

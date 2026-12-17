@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use pikko_app_bridge::roots::Roots;
+use pikko_apps_core::drafts::DraftStore;
 use pikko_doc::editing::{EditorLocks, LockState};
 use pikko_office::SheetsModule;
 
@@ -48,13 +49,18 @@ impl Home {
             PathBuf::from("/nonexistent"),
             false,
         );
-        other.new_book(9).unwrap();
-        other.set_cell(9, 0, 0, 0, value).unwrap();
-        other.choose_target(9, f.clone()).unwrap();
+        let book = id_of(&other.new_book(9).unwrap());
+        other.set_cell(9, book, 0, 0, 0, value).unwrap();
+        other.choose_target(9, book, f.clone()).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
-        other.save(9, &self.roots()).unwrap();
+        other.save(9, book, &self.roots()).unwrap();
         f
     }
+}
+
+/// What an open's reply calls the workbook.
+fn id_of(reply: &serde_json::Value) -> u32 {
+    reply["book"].as_u64().unwrap() as u32
 }
 
 fn alive(_: u32, _: u64) -> bool {
@@ -97,8 +103,8 @@ fn a_change_from_outside_with_unsaved_edits_asks_and_blocks_saving() {
     let h = Home::new("ask");
     let f = h.book("a.pikkosheet", "1");
     let m = h.sheets(true);
-    m.open(1, &f, &h.roots()).unwrap();
-    m.set_cell(1, 0, 1, 0, "mine").unwrap();
+    let book = id_of(&m.open(1, &f, &h.roots()).unwrap());
+    m.set_cell(1, book, 0, 1, 0, "mine").unwrap();
     h.book("a.pikkosheet", "theirs");
     assert_eq!(m.look(1, &h.roots()).unwrap()["state"], "ask");
     assert!(matches!(
@@ -106,7 +112,7 @@ fn a_change_from_outside_with_unsaved_edits_asks_and_blocks_saving() {
         LockState::Open { unsaved: true, .. }
     ));
     let before = std::fs::read(&f).unwrap();
-    let e = m.save(1, &h.roots()).unwrap_err();
+    let e = m.save(1, book, &h.roots()).unwrap_err();
     assert!(e.starts_with("changed_outside"), "{e}");
     assert_eq!(std::fs::read(&f).unwrap(), before);
 }
@@ -116,15 +122,15 @@ fn keeping_mine_lets_the_save_through_and_taking_theirs_loads_the_file() {
     let h = Home::new("choose");
     let f = h.book("a.pikkosheet", "1");
     let m = h.sheets(true);
-    m.open(1, &f, &h.roots()).unwrap();
-    m.set_cell(1, 0, 1, 0, "mine").unwrap();
+    let book = id_of(&m.open(1, &f, &h.roots()).unwrap());
+    m.set_cell(1, book, 0, 1, 0, "mine").unwrap();
     h.book("a.pikkosheet", "theirs");
     assert_eq!(m.look(1, &h.roots()).unwrap()["state"], "ask");
-    m.keep_mine(1).unwrap();
-    m.save(1, &h.roots()).unwrap();
+    m.keep_mine(1, book).unwrap();
+    m.save(1, book, &h.roots()).unwrap();
     assert_eq!(m.look(1, &h.roots()).unwrap()["state"], "same");
 
-    m.set_cell(1, 0, 1, 0, "mine again").unwrap();
+    m.set_cell(1, book, 0, 1, 0, "mine again").unwrap();
     h.book("a.pikkosheet", "theirs again");
     assert_eq!(m.look(1, &h.roots()).unwrap()["state"], "ask");
     let r = m.take_theirs(1, &h.roots()).unwrap();
@@ -139,9 +145,9 @@ fn our_own_save_is_not_an_outside_change() {
     let h = Home::new("own");
     let f = h.book("a.pikkosheet", "1");
     let m = h.sheets(true);
-    m.open(1, &f, &h.roots()).unwrap();
-    m.set_cell(1, 0, 1, 0, "mine").unwrap();
-    m.save(1, &h.roots()).unwrap();
+    let book = id_of(&m.open(1, &f, &h.roots()).unwrap());
+    m.set_cell(1, book, 0, 1, 0, "mine").unwrap();
+    m.save(1, book, &h.roots()).unwrap();
     assert_eq!(m.look(1, &h.roots()).unwrap()["state"], "same");
 }
 
@@ -160,11 +166,11 @@ fn with_agent_mode_off_nothing_is_watched_or_recorded() {
     let h = Home::new("off");
     let f = h.book("a.pikkosheet", "1");
     let m = h.sheets(false);
-    m.open(1, &f, &h.roots()).unwrap();
+    let book = id_of(&m.open(1, &f, &h.roots()).unwrap());
     assert_eq!(h.locks().status(&f, &alive), LockState::Free);
     h.book("a.pikkosheet", "theirs");
     assert_eq!(m.look(1, &h.roots()).unwrap()["state"], "off");
-    m.save(1, &h.roots()).unwrap();
+    m.save(1, book, &h.roots()).unwrap();
 }
 
 #[test]
@@ -181,4 +187,28 @@ fn opening_another_workbook_in_the_window_lets_go_of_the_first() {
         LockState::Open { .. }
     ));
     let _ = Path::new("");
+}
+
+#[test]
+fn opening_a_recovered_workbook_lets_go_of_the_file_before_it() {
+    let h = Home::new("recovered");
+    let f = h.book("a.pikkosheet", "1");
+    let m = h.sheets(true);
+    // Text a program that is gone kept.
+    let book = id_of(&m.new_book(2).unwrap());
+    m.set_cell(2, book, 0, 0, 0, "kept").unwrap();
+    m.autosave(2, book).unwrap();
+    let drafts = h.0.join("state/drafts");
+    let (pid, gone) = (std::process::id(), u32::MAX - 1);
+    let kept = DraftStore::new(&drafts, "sheets", pid, 0)
+        .read(&format!("w{pid}-2"))
+        .unwrap();
+    DraftStore::new(&drafts, "sheets", gone, 1)
+        .write("w0-1", &kept.text, 1)
+        .unwrap();
+
+    m.open(1, &f, &h.roots()).unwrap();
+    assert_eq!(m.recover_take(1).unwrap()["name"], "Recovered workbook");
+    assert!(cells(&m).contains("kept"));
+    assert_eq!(h.locks().status(&f, &alive), LockState::Free);
 }

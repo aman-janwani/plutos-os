@@ -14,6 +14,9 @@
 // keyed `tab.close`); each editor publishes its own tree and verbs from its
 // frame, and the host hangs them under their tabs. A tab that closes tells
 // the host its tree is gone (`pap_close`).
+//
+// A tab that closes for good is forgotten by the host (`office_tab_closed`),
+// with what was kept for it: its number is another file's later.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { hostCall, onHostEvent } from "../../lib/appbridge";
 import type { AppCall } from "../../gen/apps/AppCall";
@@ -158,11 +161,28 @@ function Office({ app }: { app: AppApi }) {
   }, [st.active]);
 
   // ---- closing ----------------------------------------------------------------
-  const closeNow = (id: number) => {
+  /** Tells the host tab `t` is closed for good. Text its editor hadn't spoken
+   * of yet (it has not started again) was not asked about: the host keeps it. */
+  const forget = (t: M.Tab) =>
+    hostCall({ call: "office_tab_closed", args: { tab: t.id, keep_draft: !t.told } }, undefined).catch((e: unknown) =>
+      report("office_tab_closed", e),
+    );
+
+  /** Closes a tab with nothing unsaved, or whose changes the person gave up. */
+  const closeNow = async (id: number): Promise<void> => {
+    const tab = stRef.current.tabs.find((t) => t.id === id);
+    if (!tab) return;
     frames.current.delete(id);
     change((s) => M.close(s, id));
     // The tab's editor goes with its frame; its tree goes from the host's.
     hostCall({ call: "pap_close" }, id).catch((e: unknown) => report("pap_close", e));
+    await forget(tab);
+  };
+
+  /** "Close without saving": every tab is closed for good, then the window. */
+  const closeAll = async () => {
+    await Promise.all(stRef.current.tabs.map((t) => closeNow(t.id)));
+    app.close();
   };
 
   const requestClose = (id: number) => {
@@ -178,7 +198,7 @@ function Office({ app }: { app: AppApi }) {
   const saveThenClose = (id: number) => {
     const doc = frames.current.get(id)?.contentDocument;
     const win = frames.current.get(id)?.contentWindow;
-    if (!doc || !win) return closeNow(id);
+    if (!doc || !win) return; // nothing to save it with: it stays open
     doc.dispatchEvent(new (win as unknown as typeof globalThis).KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true, cancelable: true }));
     const until = Date.now() + SAVE_WAIT_MS;
     const wait = () => {
@@ -512,7 +532,7 @@ function Office({ app }: { app: AppApi }) {
                     type="button"
                     onClick={() => {
                       setAsk(null);
-                      app.close();
+                      void closeAll();
                     }}
                   >
                     Close without saving

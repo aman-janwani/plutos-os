@@ -91,12 +91,22 @@ fn body_of(m: &DocsModule, reply: &Value) -> Value {
     serde_json::from_str(&text).expect("document json")
 }
 
-fn upload(m: &DocsModule, win: u32, doc: &Value, roots: &Roots) -> Result<Value, String> {
+/// Saves `doc` as the document `opened` (an open's reply) names.
+fn upload(m: &DocsModule, opened: &Value, doc: &Value, roots: &Roots) -> Result<Value, String> {
+    let name = id_of(opened);
     let text = doc.to_string();
-    let begin = m.save_begin(win, text.len() as u32)?;
+    let begin = m.save_begin(1, name, text.len() as u32)?;
     let id = begin["upload"].as_u64().expect("upload id") as u32;
-    m.save_chunk(win, id, 0, &text)?;
-    m.save_end(win, id, roots)
+    m.save_chunk(1, name, id, 0, &text)?;
+    m.save_end(1, name, id, roots)
+}
+
+fn book_of(opened: &Value) -> u32 {
+    opened["book"].as_u64().expect("its id") as u32
+}
+
+fn id_of(opened: &Value) -> u32 {
+    opened["doc"].as_u64().expect("its id") as u32
 }
 
 #[test]
@@ -118,12 +128,12 @@ fn a_word_file_opens_edits_and_saves_back_as_word() {
     let mut doc = body_of(&m, &reply);
     assert_eq!(doc["blocks"][1]["type"], "heading");
     // A save with no change writes the same file.
-    upload(&m, 1, &doc, &roots).expect("saves");
+    upload(&m, &reply, &doc, &roots).expect("saves");
     assert_eq!(std::fs::read(&path).unwrap(), original);
     // Change one paragraph.
     let last = doc["blocks"].as_array().unwrap().len() - 1;
     doc["blocks"][last]["runs"][0]["text"] = json!("The vinegar is about 0.85 M.");
-    let r = upload(&m, 1, &doc, &roots).expect("saves");
+    let r = upload(&m, &reply, &doc, &roots).expect("saves");
     assert_eq!(r["name"], "word-report.docx");
     let edited = std::fs::read(&path).unwrap();
     assert_ne!(edited, original);
@@ -156,8 +166,8 @@ fn save_as_plutos_format_leaves_the_word_file_alone() {
     let mut doc = body_of(&m, &reply);
     doc["blocks"][2]["runs"][0]["text"] = json!("Changed in Plutos.");
     let plutos = home.0.join("report.pikkodoc");
-    m.choose_target(1, plutos.clone()).unwrap();
-    let r = upload(&m, 1, &doc, &roots).expect("saves a Plutos document");
+    m.choose_target(1, id_of(&reply), plutos.clone()).unwrap();
+    let r = upload(&m, &reply, &doc, &roots).expect("saves a Plutos document");
     assert_eq!(r["name"], "report.pikkodoc");
     assert_eq!(
         std::fs::read(&path).unwrap(),
@@ -169,7 +179,7 @@ fn save_as_plutos_format_leaves_the_word_file_alone() {
     assert!(!c.assets.is_empty(), "the picture came along");
     // From now on a plain save goes to the Plutos file.
     doc["blocks"][2]["runs"][0]["text"] = json!("Again.");
-    upload(&m, 1, &doc, &roots).unwrap();
+    upload(&m, &reply, &doc, &roots).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), original);
 }
 
@@ -184,13 +194,13 @@ fn macro_and_password_word_files_are_never_written() {
     assert_eq!(reply["read_only"], true);
     assert!(reply["notice"].as_str().unwrap().contains("macros"));
     let doc = body_of(&m, &reply);
-    let err = upload(&m, 1, &doc, &roots).unwrap_err();
+    let err = upload(&m, &reply, &doc, &roots).unwrap_err();
     assert!(err.contains("macros"), "{err}");
     assert_eq!(std::fs::read(&path).unwrap(), original);
     // Saved as Plutos format, the content is kept and the macros are not.
     let plutos = home.0.join("copy.pikkodoc");
-    m.choose_target(1, plutos.clone()).unwrap();
-    upload(&m, 1, &doc, &roots).expect("a copy in Plutos format");
+    m.choose_target(1, id_of(&reply), plutos.clone()).unwrap();
+    upload(&m, &reply, &doc, &roots).expect("a copy in Plutos format");
     assert!(plutos.exists());
 
     let enc = home.put("encrypted.docx");
@@ -220,12 +230,12 @@ fn an_excel_file_opens_edits_and_saves_back_as_excel() {
         "{notice}"
     );
     // No change, same file.
-    m.save(1, &roots).unwrap();
+    m.save(1, book_of(&info), &roots).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), original);
     // Change a number: the formulas that read it follow, and the file stays an Excel file.
-    let r = m.set_cell(1, 0, 1, 1, "20").unwrap();
+    let r = m.set_cell(1, book_of(&info), 0, 1, 1, "20").unwrap();
     assert!(r["cells"].as_array().unwrap().len() > 1);
-    m.save(1, &roots).unwrap();
+    m.save(1, book_of(&info), &roots).unwrap();
     let backup = home.0.join("orig.xlsx");
     std::fs::write(&backup, &original).unwrap();
     assert_eq!(
@@ -243,10 +253,11 @@ fn an_excel_file_opens_edits_and_saves_back_as_excel() {
     );
     // Save As in Plutos format keeps the Excel file as the edit left it.
     let after = std::fs::read(&path).unwrap();
-    m.set_cell(1, 0, 3, 1, "9").unwrap();
+    m.set_cell(1, book_of(&info), 0, 3, 1, "9").unwrap();
     let plutos = home.0.join("budget.pikkosheet");
-    m.choose_target(1, plutos.clone()).unwrap();
-    m.save(1, &roots).expect("saves a Plutos workbook");
+    m.choose_target(1, book_of(&info), plutos.clone()).unwrap();
+    m.save(1, book_of(&info), &roots)
+        .expect("saves a Plutos workbook");
     assert_eq!(std::fs::read(&path).unwrap(), after);
     let c = pikko_doc::load(&std::fs::read(&plutos).unwrap()).unwrap();
     pikko_doc::validate(&c).unwrap();
@@ -266,8 +277,8 @@ fn a_macro_excel_file_opens_to_read_only() {
     let roots = home.roots();
     let info = m.open(1, &path, &roots).unwrap();
     assert_eq!(info["read_only"], true);
-    m.set_cell(1, 0, 0, 0, "5").unwrap();
-    let err = m.save(1, &roots).unwrap_err();
+    m.set_cell(1, book_of(&info), 0, 0, 0, "5").unwrap();
+    let err = m.save(1, book_of(&info), &roots).unwrap_err();
     assert!(err.contains("macros"), "{err}");
     assert_eq!(std::fs::read(&path).unwrap(), original);
 }

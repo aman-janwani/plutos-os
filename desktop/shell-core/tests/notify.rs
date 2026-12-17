@@ -179,6 +179,66 @@ fn which_holds_are_on() {
     assert!(s.holding(HoldReason::Focus));
 }
 
+/// Every reason to hold banners back. A new one must be added here: the
+/// match stops compiling until it is.
+const REASONS: [HoldReason; 6] = [
+    HoldReason::Focus,
+    HoldReason::Locked,
+    HoldReason::Presenting,
+    HoldReason::ComputerControl,
+    HoldReason::SlideShow,
+    HoldReason::QuietHours,
+];
+const _: fn(HoldReason) = |r| match r {
+    HoldReason::Focus
+    | HoldReason::Locked
+    | HoldReason::Presenting
+    | HoldReason::ComputerControl
+    | HoldReason::SlideShow
+    | HoldReason::QuietHours => {}
+};
+
+#[test]
+fn no_hold_turns_another_on_or_off() {
+    for a in REASONS {
+        for b in REASONS.into_iter().filter(|b| *b != a) {
+            let mut s = NotificationStore::default();
+            s.set_hold(a, true);
+            assert!(!s.holding(b), "{a:?} on also turned {b:?} on");
+            s.set_hold(b, true);
+            s.set_hold(b, false);
+            assert!(s.holding(a), "{b:?} off also turned {a:?} off");
+        }
+    }
+}
+
+/// The shell looks at quiet hours every 30 s and sets their hold only when it
+/// differs from what the clock says (`services/notifications.rs`).
+#[test]
+fn focus_still_holds_after_the_shell_looks_at_quiet_hours() {
+    let mut s = NotificationStore::default();
+    s.set_hold(HoldReason::Focus, true);
+    let quiet_hours_now = false;
+    if s.holding(HoldReason::QuietHours) != quiet_hours_now {
+        s.set_hold(HoldReason::QuietHours, quiet_hours_now);
+    }
+    s.notify(note("Mail", "New mail"), Instant::now());
+    assert!(s.banners().is_empty(), "a banner showed while Focus is on");
+}
+
+#[test]
+fn only_quiet_hours_let_a_critical_notification_show() {
+    for r in REASONS {
+        let mut s = NotificationStore::default();
+        s.set_hold(r, true);
+        let mut urgent = note("Files", "The disk is full");
+        urgent.critical = true;
+        s.notify(urgent, Instant::now());
+        let shows = !s.banners().is_empty();
+        assert_eq!(shows, r == HoldReason::QuietHours, "{r:?}");
+    }
+}
+
 #[test]
 fn locked_hold_same() {
     let t0 = Instant::now();

@@ -26,11 +26,3 @@ test-artifacts/
 core/fidelity/check_ooxml/obj/
 core/fidelity/check_ooxml/bin/
 __pycache__/
-
-# The phone app (mobile/)
-mobile/node_modules/
-mobile/ios/Pods/
-mobile/ios/build/
-mobile/android/.gradle/
-mobile/android/build/
-mobile/android/app/build/
