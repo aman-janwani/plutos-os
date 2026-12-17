@@ -137,7 +137,7 @@ fn el(id: &str, name: &str, app: &str, frame: Rect) -> Element {
     }
 }
 
-fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
+fn frame(x: f64, y: f64, w: f64, h: f64) -> Rect {
     Rect {
         x,
         y,
@@ -156,7 +156,7 @@ struct Rig {
 
 fn rig(text_loop: bool, rights: PapRights) -> Rig {
     let helper = Arc::new(FakeHelper::new());
-    helper.set_screens(vec![r(0.0, 0.0, 1440.0, 900.0)]);
+    helper.set_screens(vec![frame(0.0, 0.0, 1440.0, 900.0)]);
     helper.push_step(vec![], cap());
     let model = Arc::new(FakeVisionModel::new());
     let mut deps = SessionDeps::new(helper.clone(), model.clone());
@@ -292,7 +292,7 @@ fn rig_practice_app_is_pre_granted() {
 async fn screenshot_loop_ignores_the_rights_gate() {
     let r = rig(false, gate(None));
     r.helper.push_pap(snap(&desk(), 10));
-    let apply = el("e6", "Apply", MAIL, r(10.0, 50.0, 100.0, 30.0));
+    let apply = el("e6", "Apply", MAIL, frame(10.0, 50.0, 100.0, 30.0));
     r.helper.push_step(vec![apply.clone()], cap());
     r.helper.advance();
     r.helper.set_element_at(Some(apply));
@@ -553,7 +553,7 @@ fn svc(saved: Option<&str>) -> Svc {
     let access = Arc::new(FileAccess(dir.path().join("screen-access")));
     access.set(true).unwrap();
     let helper = Arc::new(FakeHelper::new());
-    helper.set_screens(vec![r(0.0, 0.0, 200.0, 150.0)]);
+    helper.set_screens(vec![frame(0.0, 0.0, 200.0, 150.0)]);
     helper.push_step(vec![], cap());
     let model = Arc::new(FakeVisionModel::new());
     let events = Arc::new(pikko_agent::events::EventHub::new());
@@ -603,7 +603,7 @@ fn approval_id(r: &Response) -> Uuid {
 /// Starts a session whose first step clicks "Send" (a question): the
 /// step's questions are open when it returns.
 async fn start_with_send(s: &Svc) {
-    let send = el("send", "Send", MAIL, r(150.0, 10.0, 40.0, 20.0));
+    let send = el("send", "Send", MAIL, frame(150.0, 10.0, 40.0, 20.0));
     s.helper.push_step(vec![send.clone()], cap());
     s.helper.advance();
     s.helper.set_element_at(Some(send));

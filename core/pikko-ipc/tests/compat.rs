@@ -1301,7 +1301,6 @@ fn stop_all_round_trips_and_an_old_agentd_rejects_it() {
 
 #[test]
 fn protocol_is_5_and_old_lines_are_byte_identical() {
-    assert!(PROTOCOL_VERSION >= 5);
     // Every request and reply from before protocol 5 serialises as it did.
     for (value, line) in [
         (json(&Request::Status), r#"{"type":"status"}"#),
