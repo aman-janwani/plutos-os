@@ -125,10 +125,10 @@ async fn dispatch(
                 return;
             };
             match pikko_shell_core::teach::parse(&json) {
-                Ok(marks) => {
-                    host.teach_marks(marks);
-                    invocation.return_value(None);
-                }
+                Ok(marks) => match host.teach_marks(marks) {
+                    Ok(()) => invocation.return_value(None),
+                    Err(e) => invocation.return_dbus_error(ERROR_FAILED, &e.words()),
+                },
                 Err(e) => invocation.return_dbus_error(ERROR_FAILED, &e.words()),
             }
         }

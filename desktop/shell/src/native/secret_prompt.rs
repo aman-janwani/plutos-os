@@ -229,8 +229,13 @@ fn build(
             r.set_native(PROTECTED_ID, PROTECTED_WHAT, rect);
             r.set_keyboard_focus(PROTECTED_ID, true);
         });
+        // No teaching mark is ever drawn over it.
+        crate::host::teach::prompts_changed();
     });
-    window.connect_unmap(|_| protect::with(|r| r.remove(PROTECTED_ID)));
+    window.connect_unmap(|_| {
+        protect::with(|r| r.remove(PROTECTED_ID));
+        crate::host::teach::prompts_changed();
+    });
 
     CURRENT.with(|c| *c.borrow_mut() = Some(window.downgrade()));
     window.present();

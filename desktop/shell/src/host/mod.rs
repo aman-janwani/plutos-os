@@ -4855,6 +4855,10 @@ async fn handle(
         Call::SurfaceSetProtectedRects { rects } => {
             let w = window.ok_or(NOT_OPEN)?;
             set_protected_rects(surface, &w, &rects);
+            // A mark never draws over a card or a banner that just came.
+            if let Some(host) = &host {
+                host.teach_refresh();
+            }
             Ok(json!(true))
         }
         Call::SurfaceRequestHeight { px } => {

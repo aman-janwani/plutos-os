@@ -4,22 +4,56 @@
 //! surface is `crate::surfaces::teach`; parsing the marks and choosing each
 //! screen's is `pikko_shell_core::teach`.
 //!
-//! Hiding: `TeachHide` unmaps every teach layer that is on screen and closes
-//! any whose page is still loading (it would show itself when loaded), then
-//! answers when the layer comes back ([`HIDE_FOR`] from now, in Unix
-//! milliseconds). The helper waits one frame and copies the screen well
-//! before then. Marks sent meanwhile are kept, and drawn when it is over.
+//! - **Only in a session.** Marks are taken only while a session shows its
+//!   bar or a look its dot, and go when both are gone (the bar's `hidden`,
+//!   the watchdog's too), so they never outlive the helper.
+//! - **Never over Plutos's own surfaces.** While a system prompt is open
+//!   (a polkit or keyring card, the Wi-Fi password card) every teach layer
+//!   is off screen, and a mark that would draw over a protected rectangle
+//!   (an approval card, the bar, a banner) is left out.
+//! - **Hidden for pictures.** `TeachHide` unmaps every teach layer that is
+//!   on screen and closes any whose page is still loading (it would show
+//!   itself when loaded); the compositor has the change before the answer
+//!   goes (a round trip). It answers when the layer comes back
+//!   ([`HIDE_FOR`](pikko_shell_core::teach::HIDE_FOR), in Unix
+//!   milliseconds). The helper waits one frame and copies the screen before
+//!   then. Marks sent meanwhile are kept, and drawn when it is over.
 
-use std::rc::Rc;
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
 use std::time::{Instant, SystemTime};
 
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
 use pikko_bridge::{Event, Surface, TeachMark, TeachRect};
-use pikko_shell_core::teach::{HIDE_FOR, for_screen, unix_ms};
+use pikko_shell_core::teach::{
+    HideAction, TeachError, for_screen, hold_until, marks_allowed, on_hide, unix_ms,
+};
 
 use super::{Host, current_monitors, layer};
 use crate::surfaces::teach;
+
+thread_local! {
+    /// The host, for the prompts' hook (they have no host of their own).
+    static HOST: RefCell<Weak<Host>> = RefCell::new(Weak::new());
+}
+
+/// A system prompt opened or closed: the teach layers follow (off screen
+/// while any is open). Called by the prompts; does nothing without marks.
+pub fn prompts_changed() {
+    glib::idle_add_local_once(|| {
+        if let Some(host) = HOST.with(|h| h.borrow().upgrade()) {
+            host.teach_sync(&current_monitors());
+        }
+    });
+}
+
+/// Whether a system prompt is open now.
+fn prompt_open() -> bool {
+    crate::dbus_shell::system_prompt_open()
+        || crate::native::secret_prompt::current().is_some_and(|w| w.is_mapped())
+        || crate::native::prompt::current().is_some_and(|w| w.is_mapped())
+}
 
 /// What the teach layer shows now.
 #[derive(Default)]
@@ -27,7 +61,8 @@ pub struct TeachState {
     marks: Vec<TeachMark>,
     /// Hidden for a picture until then; the timer that shows it again.
     hidden: Option<(Instant, glib::SourceId)>,
-    /// The layers hidden for the picture, shown again after it.
+    /// The layers taken off screen (for a picture or a prompt), shown again
+    /// after it.
     parked: Vec<glib::WeakRef<gtk4::Window>>,
 }
 
@@ -36,6 +71,10 @@ impl TeachState {
         self.hidden
             .as_ref()
             .is_some_and(|(until, _)| Instant::now() < *until)
+    }
+
+    fn is_parked(&self, w: &gtk4::Window) -> bool {
+        self.parked.iter().any(|p| p.upgrade().as_ref() == Some(w))
     }
 }
 
@@ -52,18 +91,26 @@ fn screen_of(monitor: &gdk::Monitor) -> TeachRect {
 
 impl Host {
     /// `TeachMarks`: these marks replace the ones drawn; none clears them.
-    pub fn teach_marks(self: &Rc<Self>, marks: Vec<TeachMark>) {
+    /// Marks with no session or look on are refused.
+    pub fn teach_marks(self: &Rc<Self>, marks: Vec<TeachMark>) -> Result<(), TeachError> {
+        if !marks.is_empty() && !marks_allowed(self.cc.borrow().view()) {
+            return Err(TeachError::NoSession);
+        }
+        HOST.with(|h| *h.borrow_mut() = Rc::downgrade(self));
         self.teach.borrow_mut().marks = marks;
         self.teach_sync(&current_monitors());
+        Ok(())
     }
 
-    /// The teach layers follow the marks and the screens: none without
-    /// marks; otherwise one per screen in `current`, each told the marks
-    /// that touch its screen. While a picture hides the layer, only the
-    /// marks are passed on; the layers open and show when it is over.
+    /// The teach layers follow the marks, the screens and the prompts: none
+    /// without marks; otherwise one per screen in `current`, each told the
+    /// marks that touch its screen. While a picture or a prompt keeps the
+    /// layer off screen, only the marks are passed on; the layers open and
+    /// show when it is over.
     pub(super) fn teach_sync(self: &Rc<Self>, current: &[gdk::Monitor]) {
         if self.teach.borrow().marks.is_empty() {
             self.close_all(Surface::Teach);
+            self.teach.borrow_mut().parked.clear();
             return;
         }
         let gone: Vec<gtk4::Window> = self
@@ -74,8 +121,12 @@ impl Host {
         for w in gone {
             w.close();
         }
-        let hidden = self.teach.borrow().hidden_now();
-        if !hidden {
+        let prompt = prompt_open();
+        if prompt {
+            self.teach_park_all();
+        }
+        let off = prompt || self.teach.borrow().hidden_now();
+        if !off {
             for monitor in current {
                 let has = self
                     .teach_windows()
@@ -97,14 +148,23 @@ impl Host {
                 layer::set_input_rects(&window, &[]);
             }
         }
-        for w in self.teach_windows() {
-            self.teach_send(&w);
-        }
-        if !hidden {
+        self.teach_refresh();
+        if !off {
             let parked = std::mem::take(&mut self.teach.borrow_mut().parked);
             for w in parked.iter().filter_map(glib::WeakRef::upgrade) {
                 w.set_visible(true);
             }
+        }
+    }
+
+    /// Every teach layer gets its screen's marks again (the protected
+    /// rectangles moved: a card came or went).
+    pub(super) fn teach_refresh(&self) {
+        if self.teach.borrow().marks.is_empty() {
+            return;
+        }
+        for w in self.teach_windows() {
+            self.teach_send(&w);
         }
     }
 
@@ -117,7 +177,18 @@ impl Host {
         let Some(monitor) = layer::layer_monitor(window) else {
             return;
         };
-        let marks = for_screen(&self.teach.borrow().marks, screen_of(&monitor));
+        let protected: Vec<TeachRect> = self
+            .protected_snapshot()
+            .rects
+            .iter()
+            .map(|p| TeachRect {
+                x: p.rect.x,
+                y: p.rect.y,
+                w: p.rect.w,
+                h: p.rect.h,
+            })
+            .collect();
+        let marks = for_screen(&self.teach.borrow().marks, screen_of(&monitor), &protected);
         self.emit_to_window(window, &Event::TeachMarks { marks });
     }
 
@@ -130,36 +201,42 @@ impl Host {
             .collect()
     }
 
-    /// `TeachHide`: hides every teach layer for one picture and says until
-    /// when (Unix milliseconds), or 0 when nothing is drawn. Asked again
-    /// while hidden, the time is pushed back.
-    pub fn teach_hide(self: &Rc<Self>) -> u64 {
-        let windows = self.teach_windows();
-        if self.teach.borrow().marks.is_empty() && windows.is_empty() {
-            return 0;
-        }
-        for w in windows {
-            if w.is_mapped() {
-                w.set_visible(false);
-                self.teach.borrow_mut().parked.push(w.downgrade());
-            } else if !self
-                .teach
-                .borrow()
-                .parked
-                .iter()
-                .any(|p| p.upgrade().as_ref() == Some(&w))
-            {
-                // Still loading: it would show itself once loaded.
-                w.close();
+    /// Takes every teach layer off screen: one on screen is hidden (and
+    /// shown again later), one still loading is closed (it would show
+    /// itself once loaded; it is opened again later). Then a round trip to
+    /// the compositor, so it has the change before anyone hears.
+    fn teach_park_all(&self) {
+        for w in self.teach_windows() {
+            let parked = self.teach.borrow().is_parked(&w);
+            match on_hide(w.is_mapped(), parked) {
+                HideAction::Park => {
+                    w.set_visible(false);
+                    if !parked {
+                        self.teach.borrow_mut().parked.push(w.downgrade());
+                    }
+                }
+                HideAction::Close => w.close(),
+                HideAction::Keep => {}
             }
         }
-        // The compositor has the unmap before the helper hears back.
         if let Some(d) = gdk::Display::default() {
-            d.flush();
+            d.sync();
         }
-        let until = Instant::now() + HIDE_FOR;
+    }
+
+    /// `TeachHide`: hides every teach layer for one picture and says until
+    /// when (Unix milliseconds), or 0 when nothing is drawn. Asked again
+    /// while hidden, the end is pushed back, never forward.
+    pub fn teach_hide(self: &Rc<Self>) -> u64 {
+        if self.teach.borrow().marks.is_empty() && self.teach_windows().is_empty() {
+            return 0;
+        }
+        self.teach_park_all();
+        let now = Instant::now();
+        let prev = self.teach.borrow().hidden.as_ref().map(|(u, _)| *u);
+        let until = hold_until(prev, now);
         let host = Rc::downgrade(self);
-        let timer = glib::timeout_add_local_once(HIDE_FOR, move || {
+        let timer = glib::timeout_add_local_once(until - now, move || {
             if let Some(host) = host.upgrade() {
                 // This timer is done; forget it rather than remove it.
                 host.teach.borrow_mut().hidden = None;
@@ -169,14 +246,14 @@ impl Host {
         if let Some((_, old)) = self.teach.borrow_mut().hidden.replace((until, timer)) {
             old.remove();
         }
-        unix_ms(SystemTime::now() + HIDE_FOR)
+        unix_ms(SystemTime::now() + (until - now))
     }
 
-    /// The session's bar went away: its marks go with it (nothing follows
-    /// their nodes any more).
+    /// The session's bar and the look's dot are gone: the marks go with
+    /// them (nothing follows their nodes any more).
     pub(super) fn teach_session_over(self: &Rc<Self>) {
         if !self.teach.borrow().marks.is_empty() {
-            self.teach_marks(Vec::new());
+            let _ = self.teach_marks(Vec::new());
         }
     }
 }

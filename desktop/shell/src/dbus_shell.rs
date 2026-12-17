@@ -23,12 +23,19 @@ thread_local! {
     static PROMPT_OPEN: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Whether a native prompt card is open (`SystemPromptOpen`).
+pub fn system_prompt_open() -> bool {
+    PROMPT_OPEN.get()
+}
+
 /// Sets `SystemPromptOpen` (a native prompt card is open) and emits
 /// `PropertiesChanged` when it changed. Main loop only.
 pub fn set_system_prompt_open(open: bool) {
     if PROMPT_OPEN.replace(open) == open {
         return;
     }
+    // No teaching mark is ever drawn over a prompt.
+    crate::host::teach::prompts_changed();
     let Some(conn) = CONN.with(|c| c.borrow().clone()) else {
         return;
     };

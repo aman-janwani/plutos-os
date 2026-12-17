@@ -10,7 +10,7 @@
 //! `{"marks":[]}` clears too. Text is shown only for a note, and only as
 //! text; a step carries its number in `n`.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pikko_bridge::{TeachKind, TeachMark, TeachRect};
 use serde_json::Value;
@@ -26,8 +26,9 @@ pub const COORD_MAX: f64 = 100_000.0;
 /// Highest step number.
 pub const STEP_MAX: u32 = 99;
 /// How long the layer stays hidden for one picture the helper takes: the
-/// helper waits a frame, then copies the screen, well inside this.
-pub const HIDE_FOR: Duration = Duration::from_millis(500);
+/// helper waits a frame (34 ms), then copies the screen (tens of
+/// milliseconds), inside this. A copy that ends later is taken again.
+pub const HIDE_FOR: Duration = Duration::from_millis(150);
 
 /// Why a `TeachMarks` call was refused, in plain words.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +37,8 @@ pub enum TeachError {
     NotJson,
     NoList,
     TooMany,
+    /// Marks while no session or look is on (a clear is always taken).
+    NoSession,
     /// Mark number (from 1) and what is wrong with it.
     Mark(usize, &'static str),
 }
@@ -54,6 +57,7 @@ impl TeachError {
             TeachError::NotJson => "The marks aren't JSON.".to_owned(),
             TeachError::NoList => "The marks must be a list called \"marks\".".to_owned(),
             TeachError::TooMany => format!("That's too many marks at once ({MAX_MARKS} at most)."),
+            TeachError::NoSession => "Teaching marks are shown only during a session.".to_owned(),
             TeachError::Mark(n, why) => format!("Mark {n} {why}"),
         }
     }
@@ -177,9 +181,48 @@ fn plain(s: &str) -> String {
     out
 }
 
+/// How far past its rectangle a mark draws, in points: an arrow's body
+/// (72) and a ring's edge (9) with room to spare, and a note's card (up to
+/// 320 wide, below or above its rectangle).
+const ARROW_REACH: f64 = 80.0;
+const RING_REACH: f64 = 12.0;
+const NOTE_WIDTH: f64 = 340.0;
+const NOTE_REACH: f64 = 120.0;
+
+/// Where `m` may draw, in the same points as its rectangle.
+fn reach(m: &TeachMark) -> TeachRect {
+    let r = m.rect;
+    let grow = |d: f64| TeachRect {
+        x: r.x - d,
+        y: r.y - d,
+        w: r.w + 2.0 * d,
+        h: r.h + 2.0 * d,
+    };
+    match m.kind {
+        TeachKind::Arrow => grow(ARROW_REACH),
+        TeachKind::Highlight | TeachKind::Steps => grow(RING_REACH),
+        TeachKind::Note => TeachRect {
+            x: r.x - 8.0,
+            y: r.y - NOTE_REACH,
+            w: r.w.max(NOTE_WIDTH) + 16.0,
+            h: r.h + 2.0 * NOTE_REACH,
+        },
+    }
+}
+
+fn overlap(a: TeachRect, b: TeachRect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
 /// The marks that touch `screen` (in the same points), moved so the
-/// screen's top-left corner is 0,0: what that screen's layer draws.
-pub fn for_screen(marks: &[TeachMark], screen: TeachRect) -> Vec<TeachMark> {
+/// screen's top-left corner is 0,0: what that screen's layer draws. A mark
+/// that would draw over one of `protected` (Plutos's own surfaces: an
+/// approval card, the bar, a prompt; screen points) is left out.
+pub fn for_screen(
+    marks: &[TeachMark],
+    screen: TeachRect,
+    protected: &[TeachRect],
+) -> Vec<TeachMark> {
     marks
         .iter()
         .filter(|m| {
@@ -188,6 +231,10 @@ pub fn for_screen(marks: &[TeachMark], screen: TeachRect) -> Vec<TeachMark> {
                 && r.x + r.w >= screen.x
                 && r.y < screen.y + screen.h
                 && r.y + r.h >= screen.y
+        })
+        .filter(|m| {
+            let area = reach(m);
+            !protected.iter().any(|p| overlap(area, *p))
         })
         .map(|m| TeachMark {
             rect: TeachRect {
@@ -198,6 +245,40 @@ pub fn for_screen(marks: &[TeachMark], screen: TeachRect) -> Vec<TeachMark> {
             ..m.clone()
         })
         .collect()
+}
+
+/// Whether marks may be drawn now: only while a session shows its bar or a
+/// look shows its dot. Once both are gone the marks are cleared (nothing
+/// follows their nodes any more), so marks never outlive the helper.
+pub fn marks_allowed(view: &crate::cc::BarView) -> bool {
+    view.bar || view.looking
+}
+
+/// What `TeachHide` does with one teach layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HideAction {
+    /// On screen: hidden, and shown again when the hold ends.
+    Park,
+    /// Its page still loads (it would show itself once loaded): closed, and
+    /// opened again when the hold ends.
+    Close,
+    /// Hidden already by an earlier hide: left as it is.
+    Keep,
+}
+
+pub fn on_hide(mapped: bool, parked: bool) -> HideAction {
+    match (mapped, parked) {
+        (true, _) => HideAction::Park,
+        (false, false) => HideAction::Close,
+        (false, true) => HideAction::Keep,
+    }
+}
+
+/// When a hide asked at `now` ends, given the end of one already running
+/// (`prev`): never earlier than either.
+pub fn hold_until(prev: Option<Instant>, now: Instant) -> Instant {
+    let end = now + HIDE_FOR;
+    prev.map_or(end, |p| p.max(end))
 }
 
 /// `until`, as the helper reads it: milliseconds since the Unix epoch, 0
