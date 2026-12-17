@@ -2,9 +2,12 @@
 //! so ([`Service::with_app`]), and then `app` is listed as a feature.
 
 mod folders;
+mod search;
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::Duration;
 
 use uuid::Uuid;
@@ -12,13 +15,30 @@ use uuid::Uuid;
 use crate::ipc::{AppJob, AppProblem, AppReply, AppRequest, AppState, Folder};
 use crate::service::Service;
 use folders::Folders;
+pub use search::{Found, NameIndex};
 
 /// How long `State` waits to hear whether a cloud key is saved. The app asks
 /// for `State` as its bar opens, so a stuck key store must not hold it up.
 const KEY_WAIT: Duration = Duration::from_millis(300);
 
+/// How many files a search shows.
+const RESULTS: usize = 8;
+/// Names read longer ago than this are read again when the bar opens.
+const NAMES_FRESH: Duration = Duration::from_secs(5);
+
 pub struct AppPart {
-    folders: Folders,
+    folders: Arc<Folders>,
+    names: Arc<Names>,
+}
+
+/// The names in the allowed folders, read again in the background.
+#[derive(Default)]
+struct Names {
+    index: NameIndex,
+    /// A reading is going on.
+    busy: AtomicBool,
+    /// The folders changed during a reading, so it must be done again.
+    again: AtomicBool,
 }
 
 impl AppPart {
@@ -26,7 +46,8 @@ impl AppPart {
     /// folders is kept in `config/app.json`.
     pub fn new(home: PathBuf, config: PathBuf) -> AppPart {
         AppPart {
-            folders: Folders::load(home, config.join("app.json")),
+            folders: Arc::new(Folders::load(home, config.join("app.json"))),
+            names: Arc::default(),
         }
     }
 
@@ -37,9 +58,15 @@ impl AppPart {
 
     pub(crate) async fn answer(&self, service: &Service, request: AppRequest) -> AppReply {
         match request {
-            AppRequest::State => AppReply::State(self.state(service).await),
+            AppRequest::State => {
+                self.read_names(false);
+                AppReply::State(self.state(service).await)
+            }
             AppRequest::SetFolders { folders } => match self.folders.choose(&folders) {
-                Ok(()) => AppReply::Ok,
+                Ok(()) => {
+                    self.read_names(true);
+                    AppReply::Ok
+                }
                 Err(_) => problem(
                     None,
                     AppProblem::SaveFailed,
@@ -55,9 +82,7 @@ impl AppPart {
             ),
             AppRequest::Approve { id, .. } => problem(Some(id), AppProblem::ListExpired, NO_LIST),
             AppRequest::List { .. } => problem(None, AppProblem::ListExpired, NO_LIST),
-            AppRequest::Search { .. } => {
-                problem(None, AppProblem::Other, "I can't find files for you yet.")
-            }
+            AppRequest::Search { seq, query } => self.search(seq, &query),
             AppRequest::Ask { id, job } => problem(
                 Some(id),
                 AppProblem::Other,
@@ -75,6 +100,66 @@ impl AppPart {
                 "I can't remove Plutos's data yet, so it is all still here.",
             ),
         }
+    }
+
+    /// Files whose names have the words of `query`, from the names read
+    /// last. Only folders allowed now are shown, even when the names were
+    /// read while more were allowed.
+    fn search(&self, seq: u64, query: &str) -> AppReply {
+        // Reading again is for `State`, as the bar opens, not for every
+        // letter typed; this only covers an app that never asked for it.
+        if self.names.index.age().is_none() {
+            self.read_names(false);
+        }
+        let allowed = self.folders.allowed();
+        let inside = |path: &str| {
+            allowed
+                .iter()
+                .any(|(_, at)| Path::new(path).starts_with(at))
+        };
+        let Found {
+            files,
+            ready,
+            mut refused,
+        } = self.names.index.find_where(query, RESULTS, inside);
+        refused.retain(|f| allowed.iter().any(|(a, _)| a == f));
+        AppReply::Found {
+            seq,
+            files,
+            ready,
+            refused,
+            ask: None,
+        }
+    }
+
+    /// Starts reading the names again, without waiting for it: when they
+    /// are older than [`NAMES_FRESH`], or with `now` because the folders
+    /// changed. One reading at a time, and each takes the allowed folders
+    /// as they are when it starts.
+    fn read_names(&self, now: bool) {
+        let names = &self.names;
+        if !now && names.index.age().is_some_and(|age| age < NAMES_FRESH) {
+            return;
+        }
+        // Said before looking whether one is going on: that one either sees
+        // it when it ends, or has ended and this starts the next.
+        if now {
+            names.again.store(true, SeqCst);
+        }
+        if names.busy.swap(true, SeqCst) {
+            return;
+        }
+        let (names, folders) = (self.names.clone(), self.folders.clone());
+        tokio::task::spawn_blocking(move || {
+            loop {
+                names.again.store(false, SeqCst);
+                names.index.refresh(folders.allowed());
+                names.busy.store(false, SeqCst);
+                if !names.again.load(SeqCst) || names.busy.swap(true, SeqCst) {
+                    break;
+                }
+            }
+        });
     }
 
     async fn state(&self, service: &Service) -> AppState {

@@ -328,14 +328,6 @@ async fn what_is_not_built_yet_is_a_problem_in_words() {
     let ask = |job| AppRequest::Ask { id, job };
     let cases = [
         (
-            AppRequest::Search {
-                seq: 1,
-                query: "report".into(),
-            },
-            None,
-            AppProblem::Other,
-        ),
-        (
             ask(AppJob::Tidy {
                 folder: Folder::Downloads,
             }),
