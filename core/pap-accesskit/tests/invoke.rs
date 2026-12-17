@@ -15,9 +15,12 @@ use pap_tree::{Action as Verb, Mirror, ParamSpec, Risk, UndoKind};
 
 const NOW: u64 = 1_000_000;
 
+/// Frames as sent, with how each may travel.
+type Sent = Vec<(Vec<u8>, Carry)>;
+
 #[derive(Clone, Default)]
 struct Wire {
-    sent: Rc<RefCell<Vec<(Vec<u8>, Carry)>>>,
+    sent: Rc<RefCell<Sent>>,
 }
 
 impl Transport for Wire {
