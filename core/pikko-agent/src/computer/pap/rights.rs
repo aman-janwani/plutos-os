@@ -285,6 +285,8 @@ impl PapRights {
                         }
                         // Not shown until the person answers (the founder,
                         // option A): blacked out like a no.
+                        push(&mut hidden, app);
+                        blackout.extend(w.bounds);
                         // As it is: the step goes by the picture.
                         windows.insert(w.id, Rights::ALL);
                     }

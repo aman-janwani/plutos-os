@@ -674,7 +674,7 @@ impl Session {
         self.lap.picture = true;
         let mut history: Vec<String> = self.steps.iter().map(|s| s.text.clone()).collect();
         // Said plainly: an app that waits for the person's answer is blacked out.
-        if false && deps.pap.text_loop {
+        if deps.pap.text_loop {
             history.extend(
                 self.text
                     .waiting
