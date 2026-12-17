@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { App as Plutos, rnDeps } from "./state/app";
+import { Crash } from "./ui/Crash";
 import { Root } from "./ui/Root";
 
 export default function App(): React.JSX.Element {
@@ -11,7 +12,9 @@ export default function App(): React.JSX.Element {
   }, [app]);
   return (
     <SafeAreaProvider>
-      <Root app={app} />
+      <Crash>
+        <Root app={app} />
+      </Crash>
     </SafeAreaProvider>
   );
 }

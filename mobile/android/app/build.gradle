@@ -72,6 +72,31 @@ def enableProguardInReleaseBuilds = false
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
+/**
+ * The version people see is package.json's, the one place it is written. The
+ * build number only has to grow with every upload to Google Play:
+ *   ./gradlew bundleRelease -PplutosBuild=42
+ */
+def plutosVersion = new groovy.json.JsonSlurper().parse(file("../../package.json")).version
+def plutosBuild = (findProperty("plutosBuild") ?: "1").toInteger()
+
+/**
+ * The upload key, from the environment (set by whoever makes a release; never in
+ * the repository). Without it a release build is unsigned, so a build signed with
+ * the public debug key can't reach a store by mistake. -PplutosTestSigning signs
+ * a release build with the debug key, to try it on an emulator.
+ */
+def uploadKey = [
+    file: System.getenv("PLUTOS_UPLOAD_KEY_FILE"),
+    storePassword: System.getenv("PLUTOS_UPLOAD_STORE_PASSWORD"),
+    alias: System.getenv("PLUTOS_UPLOAD_KEY_ALIAS"),
+    keyPassword: System.getenv("PLUTOS_UPLOAD_KEY_PASSWORD"),
+]
+def hasUploadKey = uploadKey.values().every { it }
+if (!hasUploadKey && uploadKey.values().any { it }) {
+    throw new GradleException("Set all four PLUTOS_UPLOAD_* variables, or none.")
+}
+
 android {
     ndkVersion rootProject.ext.ndkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
@@ -82,8 +107,8 @@ android {
         applicationId "org.plutos.phone"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode plutosBuild
+        versionName plutosVersion
     }
     signingConfigs {
         debug {
@@ -92,15 +117,21 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        if (hasUploadKey) {
+            upload {
+                storeFile file(uploadKey.file)
+                storePassword uploadKey.storePassword
+                keyAlias uploadKey.alias
+                keyPassword uploadKey.keyPassword
+            }
+        }
     }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
         }
         release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
-            signingConfig signingConfigs.debug
+            signingConfig hasUploadKey ? signingConfigs.upload : (project.hasProperty("plutosTestSigning") ? signingConfigs.debug : null)
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
         }

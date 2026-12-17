@@ -1,0 +1,10 @@
+<resources>
+
+    <!-- values/styles.xml, plus Android 12's own splash screen (the app icon on this colour). -->
+    <style name="AppTheme" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/plutos_boot</item>
+        <item name="android:windowSplashScreenBackground">@color/plutos_boot</item>
+        <item name="android:editTextBackground">@drawable/rn_edit_text_material</item>
+    </style>
+
+</resources>

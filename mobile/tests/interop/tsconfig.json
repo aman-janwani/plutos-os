@@ -5,6 +5,6 @@
     "types": ["node", "jest"],
     "noEmit": true
   },
-  "include": ["./**/*.ts", "../../e2e/*.ts"],
+  "include": ["./**/*.ts", "../../e2e/*.ts", "../../__tests__/release/*.ts"],
   "exclude": ["**/node_modules"]
 }

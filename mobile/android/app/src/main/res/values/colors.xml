@@ -1,0 +1,5 @@
+<resources>
+    <!-- The brand's colours (brand/README.md), as src/ui/theme.ts has them. -->
+    <color name="plutos_rust">#8E3B22</color>
+    <color name="plutos_boot">#16141A</color>
+</resources>

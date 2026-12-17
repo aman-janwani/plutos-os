@@ -1,6 +1,6 @@
 {
   "name": "plutos-mobile",
-  "version": "0.0.1",
+  "version": "0.5.0",
   "private": true,
   "scripts": {
     "android": "react-native run-android",
@@ -16,7 +16,6 @@
     "@noble/ciphers": "2.5.0",
     "@noble/curves": "2.5.0",
     "@noble/hashes": "2.5.0",
-    "@react-native/new-app-screen": "0.89.0",
     "react": "19.3.0",
     "react-native": "0.89.0",
     "react-native-device-info": "^15.0.2",

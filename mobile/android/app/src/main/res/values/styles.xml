@@ -1,8 +1,9 @@
 <resources>
 
-    <!-- Base application theme. -->
+    <!-- Base application theme. The app is always dark, so the window behind it is
+         boot black from the first frame: no white flash while it starts. -->
     <style name="AppTheme" parent="Theme.AppCompat.DayNight.NoActionBar">
-        <!-- Customize your theme here. -->
+        <item name="android:windowBackground">@color/plutos_boot</item>
         <item name="android:editTextBackground">@drawable/rn_edit_text_material</item>
     </style>
 
