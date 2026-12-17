@@ -651,8 +651,10 @@ pub enum AppCall {
     SheetsCharts {
         sheet: u32,
     },
-    /// Sheets: add a chart from A1 ranges typed by the person.
+    /// Sheets: add a chart from A1 ranges typed by the person (`book` as in
+    /// `SheetsApply`).
     SheetsChartAdd {
+        book: u32,
         sheet: u32,
         #[ts(type = "\"bar\" | \"line\" | \"pie\"")]
         kind: SheetChartKind,

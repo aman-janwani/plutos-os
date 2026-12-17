@@ -149,6 +149,7 @@ impl AppBackend for SheetsApp {
             }
             AppCall::SheetsCharts { sheet } => self.blocking(move |m| m.charts(win, sheet)).await,
             AppCall::SheetsChartAdd {
+                book,
                 sheet,
                 kind,
                 title,
@@ -156,7 +157,7 @@ impl AppBackend for SheetsApp {
                 labels,
             } => self
                 .module
-                .chart_add(win, sheet, kind, &title, &values, labels.as_deref()),
+                .chart_add(win, book, sheet, kind, &title, &values, labels.as_deref()),
             AppCall::SheetsSave { book } => self.blocking(move |m| m.save(win, book, &roots)).await,
             AppCall::SheetsSaveAs { book } => {
                 self.module.still_open(win, book)?;

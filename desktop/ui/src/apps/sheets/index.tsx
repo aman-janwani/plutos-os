@@ -955,13 +955,18 @@ function Sheets({ app }: { app: AppApi }) {
 
   const addChart = async (kind: "bar" | "line" | "pie", title: string, values: string, labels: string): Promise<string | null> => {
     if (cur.current.opening > 0) return OPENING;
+    const { sheet: sh, book } = cur.current;
     try {
-      const r = (await appCall({
-        call: "sheets_chart_add",
-        args: { sheet: cur.current.sheet, kind, title, values, labels: labels === "" ? null : labels },
-      })) as { charts?: ChartData[] };
-      setCharts(r.charts ?? []);
-      markChanged();
+      await track(writing, async () => {
+        const r = (await appCall({
+          call: "sheets_chart_add",
+          args: { book, sheet: sh, kind, title, values, labels: labels === "" ? null : labels },
+        })) as { charts?: ChartData[] };
+        // Another workbook is shown by now: the chart isn't its.
+        if (cur.current.book !== book) return;
+        if (cur.current.sheet === sh) setCharts(r.charts ?? []);
+        markChanged();
+      });
       return null;
     } catch (e) {
       return words(e);

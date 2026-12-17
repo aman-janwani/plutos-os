@@ -967,11 +967,13 @@ impl SheetsModule {
         })
     }
 
-    /// Adds a chart made from A1 ranges the person typed. The new chart is
-    /// checked with the format's own validator.
+    /// Adds a chart made from A1 ranges the person typed, to the workbook
+    /// `book` names. The new chart is checked with the format's own validator.
+    #[allow(clippy::too_many_arguments)]
     pub fn chart_add(
         &self,
         win: u32,
+        book: u32,
         sheet: u32,
         kind: SheetChartKind,
         title: &str,
@@ -984,7 +986,7 @@ impl SheetsModule {
             .filter(|c| !c.is_control())
             .take(200)
             .collect();
-        self.with(win, |s| {
+        self.with_book(win, book, |s| {
             let data = s.sheet(sheet)?;
             let names = s.names();
             for r in std::iter::once(values).chain(labels) {
@@ -1659,6 +1661,10 @@ mod tests {
             ),
             ("autosave", m.autosave(1, first)),
             ("keep mine", m.keep_mine(1, first)),
+            (
+                "chart",
+                m.chart_add(1, first, 0, SheetChartKind::Bar, "", "A1:A1", None),
+            ),
             ("export", rt.block_on(copy)),
         ];
         for (what, r) in refused {
