@@ -682,19 +682,19 @@ echo "ok: shell_surfaces_reach_the_consumer_by_name"
 for ns in pikko-dock pikko-menubar pikko-appsgrid pikko-home; do
   for exe in "$PROBE" "$BIN/pap-conformance"; do
     out="$TMP/not-shell.out"
-    timeout 20 "$exe" pap-layer "$ns" </dev/null >"$out" 2>&1 || true
+    timeout 20 "$exe" pap-layer "$ns" </dev/null >"$out" 2>"$out.err" || true
     rig_assert_eq "$(head -n 1 "$out")" "protocol_error code=2 interface=plutos_agent_scene_v1" "$ns from $(basename "$exe") is not_a_toplevel"
   done
 done
 for ns in pikko-ccbar pikko-notif pikko-dock2 pikko-doc ""; do
   out="$TMP/other-ns.out"
-  timeout 20 "$BIN/pikko-shell" pap-layer "$ns" </dev/null >"$out" 2>&1 || true
+  timeout 20 "$BIN/pikko-shell" pap-layer "$ns" </dev/null >"$out" 2>"$out.err" || true
   rig_assert_eq "$(head -n 1 "$out")" "protocol_error code=2 interface=plutos_agent_scene_v1" "pikko-shell's '$ns' is not_a_toplevel"
 done
 grep -qx zwlr_layer_shell_v1 "$TMP/apps.globals" && fail "the apps socket offers a layer shell: test a sandboxed pikko-shell's dock here"
 rig_assert_eq "$(count "$CONS" "$SHELL_ADDED")" "$n" "none of them reached the consumer"
 # A prompt of pikko-shell's own is still never readable: no error, no scene.
-timeout 3 "$BIN/pikko-shell" pap-layer pikko-prompt </dev/null >"$TMP/shell-prompt.out" 2>&1 || true
+timeout 3 "$BIN/pikko-shell" pap-layer pikko-prompt </dev/null >"$TMP/shell-prompt.out" 2>"$TMP/shell-prompt.err" || true
 rig_assert_eq "$(cat "$TMP/shell-prompt.out")" '{"mapped":true}' "pikko-shell's prompt maps and its scene is inert"
 rig_assert_eq "$(count "$CONS" "$SHELL_ADDED")" "$n" "a prompt never reaches the consumer"
 echo "ok: only_pikko_shell_publishes_shell_surfaces"
