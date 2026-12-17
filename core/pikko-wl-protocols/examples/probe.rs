@@ -1615,7 +1615,11 @@ mod linux {
                     scene.commit((n >> 32) as u32, n as u32);
                 }
                 surface.commit();
-                Ok(self.turn()?.then_some(()))
+                let shown = self.turn()?;
+                // Its pixels are in the compositor's own copy by now. Kept,
+                // it would hold a descriptor there for every showing.
+                buf.destroy();
+                Ok(shown.then_some(()))
             }
 
             /// A surface with its scene and a `kind` ring, on screen.

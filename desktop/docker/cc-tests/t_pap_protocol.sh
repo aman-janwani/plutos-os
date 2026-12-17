@@ -824,7 +824,8 @@ shell_cmd "unmap-rounds 100"
 shell_cmd "rounds 100"
 n=$((n + 200))
 wait_n "$CONS" "$SHELL_ADDED" "$n" "a round did not reach the consumer"
-rig_wait '[ "$(fds)" -le "$BASE" ]' 15 || fail "200 rounds left fds: $BASE before, $(fds) after"
+rig_wait '[ "$(fds)" -le "$BASE" ]' 15 ||
+  fail "200 rounds left fds: $BASE before, $(fds) after: $(find "/proc/$RIG_LABWC_PID/fd" -mindepth 1 -printf '%l\n' | sed 's/[0-9]\{2,\}/N/g' | sort | uniq -c | sort -rn | head -n 5 | paste -sd, -)"
 rig_wait '[ "$(hook "pap count")" = "$COUNTS" ]' 10 || fail "200 rounds left scenes or handles: $COUNTS before, $(hook "pap count") after"
 stop_shell
 rig_wait '[ "$(hook "pap count" | jq .shell)" = 0 ]' 10 || fail "a shell scene outlived the shell: $(hook "pap count")"
