@@ -50,7 +50,9 @@ pub(crate) fn open_private(path: &Path, schema: &str) -> rusqlite::Result<Connec
 
 impl History {
     pub fn open(path: &Path) -> rusqlite::Result<History> {
-        Ok(History { db: open_private(path, SCHEMA)? })
+        Ok(History {
+            db: open_private(path, SCHEMA)?,
+        })
     }
 
     /// Counts a visit. Only web pages (`http`, `https`) are kept; anything
@@ -83,7 +85,9 @@ impl History {
              WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\'
              ORDER BY visits DESC, last_ms DESC LIMIT ?2",
         );
-        let Ok(mut stmt) = rows else { return Vec::new() };
+        let Ok(mut stmt) = rows else {
+            return Vec::new();
+        };
         let found = stmt.query_map(params![like_anywhere(&text), CANDIDATES as i64], |r| {
             Ok(Visit {
                 url: r.get(0)?,

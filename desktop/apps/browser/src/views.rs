@@ -73,7 +73,10 @@ impl PageViews {
     /// shares the opener's web process, context and session, as WebKit
     /// requires for `window.opener`.
     pub fn create_related(&self, opener: &WebView) -> WebView {
-        WebView::builder().related_view(opener).settings(&web_settings()).build()
+        WebView::builder()
+            .related_view(opener)
+            .settings(&web_settings())
+            .build()
     }
 }
 

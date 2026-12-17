@@ -53,7 +53,9 @@ impl PageHost for StackHost {
 
 /// Runs the browser.
 pub fn run() -> glib::ExitCode {
-    let app = gtk4::Application::builder().application_id(AppId::Browser.app_id()).build();
+    let app = gtk4::Application::builder()
+        .application_id(AppId::Browser.app_id())
+        .build();
     app.connect_activate(|app| {
         if let Some(w) = app.active_window() {
             w.present();
@@ -79,7 +81,11 @@ fn build(app: &gtk4::Application) {
         eprintln!("pikko-browser: the profile folder could not be made: {e}");
     }
     let chrome = Chrome::new();
-    let host = Rc::new(StackHost { stack, chrome: chrome.clone(), tabs: RefCell::new(Weak::new()) });
+    let host = Rc::new(StackHost {
+        stack,
+        chrome: chrome.clone(),
+        tabs: RefCell::new(Weak::new()),
+    });
     let tabs = PageTabs::new(PageViews::new(&profile), &profile, host.clone());
     *host.tabs.borrow_mut() = Rc::downgrade(&tabs);
 
@@ -111,11 +117,17 @@ fn build(app: &gtk4::Application) {
 
     let c = chrome.clone();
     let updates = Updates::start(&tabs, move || {
-        c.emit("browser_update", serde_json::to_value(BrowserUpdate { restart: true }).unwrap_or_default());
+        c.emit(
+            "browser_update",
+            serde_json::to_value(BrowserUpdate { restart: true }).unwrap_or_default(),
+        );
     });
 
     if let Some(first) = tabs.first_run() {
-        chrome.emit("browser_first_run", serde_json::to_value(first).unwrap_or_default());
+        chrome.emit(
+            "browser_first_run",
+            serde_json::to_value(first).unwrap_or_default(),
+        );
     }
 
     // The window owns its parts.

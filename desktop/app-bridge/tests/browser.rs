@@ -19,19 +19,39 @@ fn tab_calls_decode_for_the_browser() {
         (json!({"op": "new"}), TabOp::New),
         (json!({"op": "close", "id": 3}), TabOp::Close { id: 3 }),
         (json!({"op": "switch", "id": 4}), TabOp::Switch { id: 4 }),
-        (json!({"op": "move", "id": 4, "to": 0}), TabOp::Move { id: 4, to: 0 }),
+        (
+            json!({"op": "move", "id": 4, "to": 0}),
+            TabOp::Move { id: 4, to: 0 },
+        ),
         (json!({"op": "reopen"}), TabOp::Reopen),
     ];
     for (op, want) in cases {
-        let env = decode(AppId::Browser, &envelope("browser_tab", Some(json!({"op": op})))).unwrap();
+        let env = decode(
+            AppId::Browser,
+            &envelope("browser_tab", Some(json!({"op": op}))),
+        )
+        .unwrap();
         assert_eq!(env.body, AppCall::BrowserTab { op: want });
     }
-    let env = decode(AppId::Browser, &envelope("browser_suggest", Some(json!({"text": "plu"})))).unwrap();
+    let env = decode(
+        AppId::Browser,
+        &envelope("browser_suggest", Some(json!({"text": "plu"}))),
+    )
+    .unwrap();
     assert_eq!(env.body, AppCall::BrowserSuggest { text: "plu".into() });
     let env = decode(AppId::Browser, &envelope("browser_restart", None)).unwrap();
     assert_eq!(env.body, AppCall::BrowserRestart);
-    let env = decode(AppId::Browser, &envelope("browser_first_run", Some(json!({"engine": "duckduckgo"})))).unwrap();
-    assert_eq!(env.body, AppCall::BrowserFirstRun { engine: "duckduckgo".into() });
+    let env = decode(
+        AppId::Browser,
+        &envelope("browser_first_run", Some(json!({"engine": "duckduckgo"}))),
+    )
+    .unwrap();
+    assert_eq!(
+        env.body,
+        AppCall::BrowserFirstRun {
+            engine: "duckduckgo".into()
+        }
+    );
 }
 
 #[test]
@@ -39,7 +59,14 @@ fn only_the_browser_may_make_them() {
     assert!(allowed(AppId::Browser, AppNs::Browser));
     assert!(!allowed(AppId::Browser, AppNs::Files));
     assert!(!allowed(AppId::Browser, AppNs::Agent));
-    for a in [AppId::Notes, AppId::Files, AppId::Camera, AppId::Settings, AppId::MadeApp, AppId::Office] {
+    for a in [
+        AppId::Notes,
+        AppId::Files,
+        AppId::Camera,
+        AppId::Settings,
+        AppId::MadeApp,
+        AppId::Office,
+    ] {
         assert!(!allowed(a, AppNs::Browser), "{a:?}");
         assert_eq!(
             decode(a, &envelope("browser_restart", None)),
@@ -51,17 +78,48 @@ fn only_the_browser_may_make_them() {
 
 #[test]
 fn odd_shapes_and_long_text_are_refused() {
-    let malformed = |raw: String| matches!(decode(AppId::Browser, &raw), Err(AppError::Malformed(_)));
-    assert!(malformed(envelope("browser_tab", Some(json!({"op": {"op": "close"}})))));
-    assert!(malformed(envelope("browser_tab", Some(json!({"op": {"op": "close", "id": 1, "url": "x"}})))));
-    assert!(malformed(envelope("browser_tab", Some(json!({"op": {"op": "open"}})))));
-    assert!(malformed(envelope("browser_tab", Some(json!({"op": {"op": "switch", "id": -1}})))));
+    let malformed =
+        |raw: String| matches!(decode(AppId::Browser, &raw), Err(AppError::Malformed(_)));
+    assert!(malformed(envelope(
+        "browser_tab",
+        Some(json!({"op": {"op": "close"}}))
+    )));
+    assert!(malformed(envelope(
+        "browser_tab",
+        Some(json!({"op": {"op": "close", "id": 1, "url": "x"}}))
+    )));
+    assert!(malformed(envelope(
+        "browser_tab",
+        Some(json!({"op": {"op": "open"}}))
+    )));
+    assert!(malformed(envelope(
+        "browser_tab",
+        Some(json!({"op": {"op": "switch", "id": -1}}))
+    )));
     let long = "a".repeat(MAX_BROWSER_INPUT_CHARS + 1);
-    assert!(malformed(envelope("browser_suggest", Some(json!({"text": long})))));
-    assert!(malformed(envelope("browser_navigate", Some(json!({"input": long})))));
+    assert!(malformed(envelope(
+        "browser_suggest",
+        Some(json!({"text": long}))
+    )));
+    assert!(malformed(envelope(
+        "browser_navigate",
+        Some(json!({"input": long}))
+    )));
     let fits = "a".repeat(MAX_BROWSER_INPUT_CHARS);
-    assert!(decode(AppId::Browser, &envelope("browser_suggest", Some(json!({"text": fits})))).is_ok());
+    assert!(
+        decode(
+            AppId::Browser,
+            &envelope("browser_suggest", Some(json!({"text": fits})))
+        )
+        .is_ok()
+    );
     for engine in ["", "Duck", "../x", "duck duck", &"a".repeat(33)] {
-        assert!(malformed(envelope("browser_first_run", Some(json!({"engine": engine})))), "{engine:?}");
+        assert!(
+            malformed(envelope(
+                "browser_first_run",
+                Some(json!({"engine": engine}))
+            )),
+            "{engine:?}"
+        );
     }
 }

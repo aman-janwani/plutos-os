@@ -99,13 +99,18 @@ impl PageTabs {
     pub fn start(self: &Rc<Self>) {
         // One window for now; a session's other windows open with Task 45n's
         // second window.
-        let Some(saved) = SessionFile::load(&self.session_path).and_then(|s| s.windows.into_iter().next()) else {
+        let Some(saved) =
+            SessionFile::load(&self.session_path).and_then(|s| s.windows.into_iter().next())
+        else {
             self.open_tab("", None, true);
             return;
         };
         let restored = Tabs::restore(&saved);
         let list: Vec<TabState> = restored.list().to_vec();
-        let pages: Vec<_> = list.iter().map(|s| restored.page(s.id).cloned().unwrap_or_default()).collect();
+        let pages: Vec<_> = list
+            .iter()
+            .map(|s| restored.page(s.id).cloned().unwrap_or_default())
+            .collect();
         *self.tabs.borrow_mut() = restored;
         self.tabs.borrow_mut().set_now(self.now_ms());
         for (s, page) in list.iter().zip(pages) {
@@ -147,7 +152,12 @@ impl PageTabs {
         };
         let Some(view) = self.view(id) else { return };
         if was_asleep {
-            let url = self.tabs.borrow().page(id).map(|p| p.url.clone()).unwrap_or_default();
+            let url = self
+                .tabs
+                .borrow()
+                .page(id)
+                .map(|p| p.url.clone())
+                .unwrap_or_default();
             show_restored(&view, &url);
         }
         self.host.show(&view);
@@ -215,7 +225,9 @@ impl PageTabs {
         let found = match (&self.history, &self.bookmarks) {
             (Some(h), Some(b)) => Omnibox::new(h, b).suggest(text),
             _ if text.trim().is_empty() => Vec::new(),
-            _ => vec![omnibox::Suggestion::Search { words: text.trim().to_string() }],
+            _ => vec![omnibox::Suggestion::Search {
+                words: text.trim().to_string(),
+            }],
         };
         found
             .into_iter()
@@ -233,26 +245,41 @@ impl PageTabs {
 
     /// No engine was chosen yet: the chrome asks (`browser_first_run`).
     pub fn first_run(&self) -> Option<BrowserFirstRun> {
-        read_choice(&self.engine_path).is_none().then(|| BrowserFirstRun {
-            engines: ENGINES.iter().map(|e| EngineView { id: e.id.into(), name: e.name.into() }).collect(),
-        })
+        read_choice(&self.engine_path)
+            .is_none()
+            .then(|| BrowserFirstRun {
+                engines: ENGINES
+                    .iter()
+                    .map(|e| EngineView {
+                        id: e.id.into(),
+                        name: e.name.into(),
+                    })
+                    .collect(),
+            })
     }
 
     pub fn choose_engine(&self, id: &str) -> Result<(), String> {
-        write_choice(&self.engine_path, id).map_err(|_| "That search engine isn't on the list.".to_string())
+        write_choice(&self.engine_path, id)
+            .map_err(|_| "That search engine isn't on the list.".to_string())
     }
 
     /// Clears history: the visits, closed tabs, and every tab's back list
     /// (each tab is given a fresh view on the page it shows).
     pub fn clear_history(self: &Rc<Self>) -> Result<(), String> {
         if let Some(h) = &self.history {
-            h.clear().map_err(|e| format!("History could not be cleared: {e}"))?;
+            h.clear()
+                .map_err(|e| format!("History could not be cleared: {e}"))?;
         }
         self.tabs.borrow_mut().forget_history();
         let ids: Vec<TabId> = self.tabs.borrow().list().iter().map(|s| s.id).collect();
         let front = self.tabs.borrow().front();
         for id in ids {
-            let url = self.tabs.borrow().page(id).map(|p| p.url.clone()).unwrap_or_default();
+            let url = self
+                .tabs
+                .borrow()
+                .page(id)
+                .map(|p| p.url.clone())
+                .unwrap_or_default();
             let old = self.pages.borrow_mut().remove(&id);
             if let Some(old) = old {
                 self.host.remove(&old);
@@ -315,7 +342,9 @@ impl PageTabs {
 
     /// The addresses in a tab's back list, oldest first.
     pub fn back_urls(&self, id: TabId) -> Vec<String> {
-        let Some(list) = self.view(id).and_then(|v| v.back_forward_list()) else { return Vec::new() };
+        let Some(list) = self.view(id).and_then(|v| v.back_forward_list()) else {
+            return Vec::new();
+        };
         let mut urls = Vec::new();
         let mut n = 1;
         while let Some(item) = list.nth_item(-n) {
@@ -332,17 +361,30 @@ impl PageTabs {
     }
 
     pub fn idle_ms(&self) -> u64 {
-        self.last_input.get().elapsed().as_millis().min(u64::MAX as u128) as u64
+        self.last_input
+            .get()
+            .elapsed()
+            .as_millis()
+            .min(u64::MAX as u128) as u64
     }
 
     /// Writes the session file now.
     pub fn save_now(&self) {
         self.save_queued.set(false);
-        let ids: Vec<TabId> = self.tabs.borrow().list().iter().filter(|s| s.awake).map(|s| s.id).collect();
+        let ids: Vec<TabId> = self
+            .tabs
+            .borrow()
+            .list()
+            .iter()
+            .filter(|s| s.awake)
+            .map(|s| s.id)
+            .collect();
         for id in ids {
             self.capture(id);
         }
-        let saved = SavedSession { windows: vec![self.tabs.borrow().saved()] };
+        let saved = SavedSession {
+            windows: vec![self.tabs.borrow().saved()],
+        };
         if let Err(e) = SessionFile::save(&self.session_path, &saved) {
             eprintln!("pikko-browser: the session file could not be written: {e}");
         }
@@ -364,12 +406,19 @@ impl PageTabs {
     /// A tab's view's back list into the record (an awake view only: a
     /// restored one that never loaded keeps the saved list).
     fn capture(&self, id: TabId) {
-        let awake = self.tabs.borrow().list().iter().any(|s| s.id == id && s.awake);
+        let awake = self
+            .tabs
+            .borrow()
+            .list()
+            .iter()
+            .any(|s| s.id == id && s.awake);
         if !awake {
             return;
         }
         if let Some(view) = self.view(id) {
-            self.tabs.borrow_mut().set_back_list(id, session_bytes(&view));
+            self.tabs
+                .borrow_mut()
+                .set_back_list(id, session_bytes(&view));
         }
     }
 

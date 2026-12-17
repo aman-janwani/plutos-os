@@ -100,7 +100,10 @@ impl Tabs {
 
     /// A given window's tabs.
     pub fn for_window(window: WindowId) -> Tabs {
-        Tabs { window, ..Tabs::default() }
+        Tabs {
+            window,
+            ..Tabs::default()
+        }
     }
 
     /// The window these tabs are in.
@@ -157,7 +160,13 @@ impl Tabs {
                 asks_before_close: false,
             },
         );
-        self.pages.insert(id, TabPage { url: url.to_string(), ..TabPage::default() });
+        self.pages.insert(
+            id,
+            TabPage {
+                url: url.to_string(),
+                ..TabPage::default()
+            },
+        );
         id
     }
 
@@ -184,7 +193,11 @@ impl Tabs {
     /// puts it in front.
     pub fn reopen(&mut self) -> Option<TabId> {
         let c = self.closed.pop_front()?;
-        let after = c.index.checked_sub(1).and_then(|i| self.list.get(i)).map(|s| s.id);
+        let after = c
+            .index
+            .checked_sub(1)
+            .and_then(|i| self.list.get(i))
+            .map(|s| s.id);
         let id = if c.index == 0 {
             let id = self.open(&c.page.url, None);
             self.move_to(id, 0);
@@ -226,7 +239,10 @@ impl Tabs {
 
     /// The front tab, or `TabId(0)` when the window has none.
     pub fn front(&self) -> TabId {
-        self.list.iter().find(|s| s.front).map_or(TabId(0), |s| s.id)
+        self.list
+            .iter()
+            .find(|s| s.front)
+            .map_or(TabId(0), |s| s.id)
     }
 
     /// The tabs in strip order.

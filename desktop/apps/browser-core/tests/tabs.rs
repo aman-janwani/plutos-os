@@ -3,7 +3,10 @@
 use pikko_browser_core::tabs::{CLOSED_KEPT, TabId, Tabs, WindowId};
 
 fn urls(t: &Tabs) -> Vec<String> {
-    t.list().iter().map(|s| t.page(s.id).unwrap().url.clone()).collect()
+    t.list()
+        .iter()
+        .map(|s| t.page(s.id).unwrap().url.clone())
+        .collect()
 }
 
 #[test]
@@ -13,7 +16,14 @@ fn open_after_switch_and_move() {
     assert_eq!(t.front(), a, "the first tab is the front tab");
     let b = t.open("https://b.example/", None);
     let c = t.open("https://c.example/", Some(a));
-    assert_eq!(urls(&t), ["https://a.example/", "https://c.example/", "https://b.example/"]);
+    assert_eq!(
+        urls(&t),
+        [
+            "https://a.example/",
+            "https://c.example/",
+            "https://b.example/"
+        ]
+    );
     assert_eq!(t.front(), a, "opening does not switch");
 
     t.set_now(5_000);

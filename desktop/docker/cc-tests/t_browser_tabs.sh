@@ -98,7 +98,7 @@ ok() { # JSON: the call must succeed
 }
 state() { jq -r "$1" "$CTL/state.json"; }
 navigate() { ok "{\"call\":\"browser_navigate\",\"args\":{\"input\":\"$1\"}}" >/dev/null; }
-new_tab() { ok '{"call":"browser_tab","args":{"op":"new"}}' >/dev/null; }
+new_tab() { ok '{"call":"browser_tab","args":{"op":{"op":"new"}}}' >/dev/null; }
 front_title() { jq -r '.front as $f | .tabs[] | select(.id == $f) | .title' "$CTL/state.json"; }
 wait_front_title() { rig_wait "[ \"\$(front_title)\" = \"$1\" ]" 20 || { echo "the front tab never showed '$1' (it shows '$(front_title)')" >&2; exit 1; }; }
 
@@ -116,7 +116,7 @@ new_tab
 navigate "$BASE/child.html"
 wait_front_title "Page child"
 SECOND="$(state '.tabs[1].id')"
-ok "{\"call\":\"browser_tab\",\"args\":{\"op\":\"switch\",\"id\":$SECOND}}" >/dev/null
+ok "{\"call\":\"browser_tab\",\"args\":{\"op\":{\"op\":\"switch\",\"id\":$SECOND}}}" >/dev/null
 rig_assert_eq "$(state '.tabs | length')" 3 "three tabs"
 rig_assert_eq "$(state '[.tabs[0].back[]] | join(" ")')" "$BASE/one.html" "the first tab's back list"
 shape() { jq -c '.front as $f | {urls: [.tabs[].url], back: [.tabs[].back], front: ([.tabs[].id] | index($f))}' "$CTL/state.json"; }

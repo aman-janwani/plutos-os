@@ -85,7 +85,10 @@ pub struct SessionFile;
 impl SessionFile {
     /// Where [`SessionFile::save`] writes before the rename.
     pub fn temp_path(path: &Path) -> PathBuf {
-        let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+        let mut name = path
+            .file_name()
+            .map(|n| n.to_os_string())
+            .unwrap_or_default();
         name.push(".tmp");
         path.with_file_name(name)
     }
@@ -154,7 +157,11 @@ impl SessionFile {
                 });
             }
             let front = w.front.min(tabs.len() - 1);
-            windows.push(SavedWindow { id: w.id, tabs, front });
+            windows.push(SavedWindow {
+                id: w.id,
+                tabs,
+                front,
+            });
         }
         (!windows.is_empty()).then_some(SavedSession { windows })
     }
@@ -183,10 +190,10 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
         drop(f);
         fs::rename(&tmp, path)?;
         // The rename itself reaches the disk with the folder.
-        if let Some(dir) = path.parent() {
-            if let Ok(d) = File::open(dir) {
-                let _ = d.sync_all();
-            }
+        if let Some(dir) = path.parent()
+            && let Ok(d) = File::open(dir)
+        {
+            let _ = d.sync_all();
         }
         Ok(())
     })();
@@ -201,7 +208,11 @@ const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 fn base64_encode(data: &[u8]) -> String {
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
         let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
         for i in 0..4 {
             if i <= chunk.len() {
@@ -216,7 +227,7 @@ fn base64_encode(data: &[u8]) -> String {
 
 fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let bytes = text.as_bytes();
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return None;
     }
     let value = |c: u8| -> Option<u32> {
@@ -255,7 +266,11 @@ mod tests {
     fn base64_round_trips() {
         for n in 0..70usize {
             let data: Vec<u8> = (0..n).map(|i| (i * 37 % 256) as u8).collect();
-            assert_eq!(base64_decode(&base64_encode(&data)).as_deref(), Some(&data[..]), "{n}");
+            assert_eq!(
+                base64_decode(&base64_encode(&data)).as_deref(),
+                Some(&data[..]),
+                "{n}"
+            );
         }
         assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
         assert_eq!(base64_encode(b"fo"), "Zm8=");

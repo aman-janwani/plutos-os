@@ -1,6 +1,8 @@
 //! `<profile>/session.json`: written whole or not at all.
 
-use pikko_browser_core::session::{SESSION_VERSION, SavedSession, SavedTab, SavedWindow, SessionFile};
+use pikko_browser_core::session::{
+    SESSION_VERSION, SavedSession, SavedTab, SavedWindow, SessionFile,
+};
 
 fn window(id: u32, n: usize) -> SavedWindow {
     SavedWindow {
@@ -20,7 +22,9 @@ fn window(id: u32, n: usize) -> SavedWindow {
 }
 
 fn session(n: usize) -> SavedSession {
-    SavedSession { windows: vec![window(1, n)] }
+    SavedSession {
+        windows: vec![window(1, n)],
+    }
 }
 
 #[test]
@@ -66,9 +70,21 @@ fn session_file_is_written_atomically() {
     std::fs::write(&path, b"{not json").unwrap();
     assert_eq!(SessionFile::load(&path), None);
     std::fs::write(&path, br#"{"version":1,"windows":[]}"#).unwrap();
-    assert_eq!(SessionFile::load(&path), None, "no tabs, nothing to restore");
-    std::fs::write(&path, br#"{"version":1,"windows":[{"id":1,"front":0,"tabs":[]}]}"#).unwrap();
-    assert_eq!(SessionFile::load(&path), None, "an empty window is left out");
+    assert_eq!(
+        SessionFile::load(&path),
+        None,
+        "no tabs, nothing to restore"
+    );
+    std::fs::write(
+        &path,
+        br#"{"version":1,"windows":[{"id":1,"front":0,"tabs":[]}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        SessionFile::load(&path),
+        None,
+        "an empty window is left out"
+    );
     std::fs::write(
         &path,
         br#"{"version":1,"windows":[{"id":1,"front":7,"tabs":[{"url":"https://a.example/"}]}]}"#,
@@ -76,20 +92,33 @@ fn session_file_is_written_atomically() {
     .unwrap();
     let one = SessionFile::load(&path).unwrap();
     assert_eq!(one.windows[0].front, 0, "front is kept in range");
-    assert_eq!(one.windows[0].tabs[0], SavedTab { url: "https://a.example/".into(), ..SavedTab::default() });
+    assert_eq!(
+        one.windows[0].tabs[0],
+        SavedTab {
+            url: "https://a.example/".into(),
+            ..SavedTab::default()
+        }
+    );
     std::fs::write(
         &path,
         br#"{"version":2,"windows":[{"id":1,"front":0,"tabs":[{"url":"https://a.example/"}]}]}"#,
     )
     .unwrap();
-    assert_eq!(SessionFile::load(&path), None, "a newer format is not guessed at");
+    assert_eq!(
+        SessionFile::load(&path),
+        None,
+        "a newer format is not guessed at"
+    );
     std::fs::write(
         &path,
         br#"{"version":1,"windows":[{"id":1,"front":0,"tabs":[{"url":"javascript:alert(1)","title":"A","state":""}]}]}"#,
     )
     .unwrap();
-    assert_eq!(SessionFile::load(&path), None, "only web addresses are restored");
-
+    assert_eq!(
+        SessionFile::load(&path),
+        None,
+        "only web addresses are restored"
+    );
 }
 
 #[test]
@@ -97,7 +126,9 @@ fn windows_and_tab_flags_round_trip_and_unknown_fields_wait() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.json");
     assert_eq!(SESSION_VERSION, 1);
-    let two = SavedSession { windows: vec![window(1, 3), window(4, 2)] };
+    let two = SavedSession {
+        windows: vec![window(1, 3), window(4, 2)],
+    };
     SessionFile::save(&path, &two).unwrap();
     assert_eq!(SessionFile::load(&path), Some(two));
     let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();

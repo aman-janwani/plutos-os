@@ -19,7 +19,11 @@ pub const IDLE_BEFORE_RESTART_MS: u64 = 10 * 60 * 1000;
 /// since it was loaded is shown with " (deleted)" after it; that is dropped.
 pub fn library_from_maps(maps: &str) -> Option<PathBuf> {
     maps.lines().find_map(|line| {
-        let path = line.split_whitespace().skip(5).collect::<Vec<_>>().join(" ");
+        let path = line
+            .split_whitespace()
+            .skip(5)
+            .collect::<Vec<_>>()
+            .join(" ");
         let path = path.strip_suffix(" (deleted)").unwrap_or(&path);
         let p = Path::new(path);
         let name = p.file_name()?.to_str()?;
@@ -74,5 +78,8 @@ impl UpdateWatch {
 /// The browser may restart by itself: nobody used it for ten minutes, no
 /// awake tab plays sound, and no awake page asks before it is closed.
 pub fn may_restart(idle_ms: u64, tabs: &[TabState]) -> bool {
-    idle_ms >= IDLE_BEFORE_RESTART_MS && !tabs.iter().any(|t| t.awake && (t.playing || t.asks_before_close))
+    idle_ms >= IDLE_BEFORE_RESTART_MS
+        && !tabs
+            .iter()
+            .any(|t| t.awake && (t.playing || t.asks_before_close))
 }

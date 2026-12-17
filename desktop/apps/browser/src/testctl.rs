@@ -22,8 +22,14 @@ use crate::tabs::PageTabs;
 
 fn write(path: &Path, text: &str) {
     let tmp = path.with_extension("tmp-write");
-    if std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path)).is_err() {
-        eprintln!("pikko-browser: test hooks could not write {}", path.display());
+    if std::fs::write(&tmp, text)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .is_err()
+    {
+        eprintln!(
+            "pikko-browser: test hooks could not write {}",
+            path.display()
+        );
     }
 }
 
@@ -36,7 +42,9 @@ struct Ctl {
 
 impl Ctl {
     fn write_state(&self) {
-        let Some(tabs) = self.tabs.upgrade() else { return };
+        let Some(tabs) = self.tabs.upgrade() else {
+            return;
+        };
         let state = tabs.state();
         let list: Vec<Value> = state
             .tabs
@@ -52,11 +60,16 @@ impl Ctl {
     }
 
     fn poll(&self) {
-        let Ok(rd) = std::fs::read_dir(&self.dir) else { return };
+        let Ok(rd) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
         let mut calls: Vec<PathBuf> = rd
             .filter_map(Result::ok)
             .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x == "json") && p.file_name().is_some_and(|n| n != "state.json"))
+            .filter(|p| {
+                p.extension().is_some_and(|x| x == "json")
+                    && p.file_name().is_some_and(|n| n != "state.json")
+            })
             .collect();
         calls.sort();
         for path in calls {
@@ -77,14 +90,23 @@ impl Ctl {
         if let Some(step) = v.get("test").and_then(Value::as_str) {
             return match step {
                 "click" => {
-                    let id = v.get("id").and_then(Value::as_str).ok_or("click needs an id")?;
+                    let id = v
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .ok_or("click needs an id")?;
                     let view = tabs.view(tabs.front()).ok_or("no front tab")?;
                     let script = format!("document.getElementById({}).click()", Value::from(id));
-                    view.evaluate_javascript(&script, Some("plutos-test"), None, None::<&gtk4::gio::Cancellable>, |r| {
-                        if let Err(e) = r {
-                            eprintln!("pikko-browser: test click: {e}");
-                        }
-                    });
+                    view.evaluate_javascript(
+                        &script,
+                        Some("plutos-test"),
+                        None,
+                        None::<&gtk4::gio::Cancellable>,
+                        |r| {
+                            if let Err(e) = r {
+                                eprintln!("pikko-browser: test click: {e}");
+                            }
+                        },
+                    );
                     Ok(Value::Null)
                 }
                 other => Err(format!("no test step {other}")),
@@ -97,11 +119,20 @@ impl Ctl {
 }
 
 pub fn start(dir: PathBuf, app: &gtk4::Application, tabs: &Rc<PageTabs>, chrome: &Rc<Chrome>) {
-    let ctl = Rc::new(Ctl { dir, app: app.downgrade(), tabs: Rc::downgrade(tabs), restart: Cell::new(false) });
+    let ctl = Rc::new(Ctl {
+        dir,
+        app: app.downgrade(),
+        tabs: Rc::downgrade(tabs),
+        restart: Cell::new(false),
+    });
     let c = ctl.clone();
     chrome.listen(move |event, data| {
         if event == "browser_update" {
-            c.restart.set(data.get("restart").and_then(Value::as_bool).unwrap_or(false));
+            c.restart.set(
+                data.get("restart")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            );
         }
         if matches!(event, "browser_state" | "browser_update") {
             c.write_state();

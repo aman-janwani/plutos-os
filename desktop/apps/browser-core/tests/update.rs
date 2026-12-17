@@ -4,7 +4,9 @@
 use std::path::PathBuf;
 
 use pikko_browser_core::tabs::{TabId, TabState};
-use pikko_browser_core::update::{IDLE_BEFORE_RESTART_MS, UpdateWatch, library_from_maps, may_restart};
+use pikko_browser_core::update::{
+    IDLE_BEFORE_RESTART_MS, UpdateWatch, library_from_maps, may_restart,
+};
 
 #[cfg(unix)]
 fn id_of(p: &std::path::Path) -> (u64, u64) {
@@ -49,11 +51,19 @@ fn library_is_found_in_maps() {
 ";
     assert_eq!(
         library_from_maps(maps),
-        Some(PathBuf::from("/usr/lib/x86_64-linux-gnu/libwebkitgtk-6.0.so.4.15.3"))
+        Some(PathBuf::from(
+            "/usr/lib/x86_64-linux-gnu/libwebkitgtk-6.0.so.4.15.3"
+        ))
     );
     let deleted = "7f01-7f02 r-xp 00000000 08:01 5678 /usr/lib/libwebkitgtk-6.0.so.4 (deleted)\n";
-    assert_eq!(library_from_maps(deleted), Some(PathBuf::from("/usr/lib/libwebkitgtk-6.0.so.4")));
-    assert_eq!(library_from_maps("7ffd-7ffe rw-p 00000000 00:00 0 [stack]\n"), None);
+    assert_eq!(
+        library_from_maps(deleted),
+        Some(PathBuf::from("/usr/lib/libwebkitgtk-6.0.so.4"))
+    );
+    assert_eq!(
+        library_from_maps("7ffd-7ffe rw-p 00000000 00:00 0 [stack]\n"),
+        None
+    );
 }
 
 fn tab(id: u32) -> TabState {
@@ -74,16 +84,25 @@ fn restart_waits_for_idle_sound_and_asks_before_close() {
     let quiet = [tab(1), tab(2)];
     assert!(may_restart(IDLE_BEFORE_RESTART_MS, &quiet));
     assert!(may_restart(IDLE_BEFORE_RESTART_MS * 3, &quiet));
-    assert!(!may_restart(IDLE_BEFORE_RESTART_MS - 1, &quiet), "not idle long enough");
+    assert!(
+        !may_restart(IDLE_BEFORE_RESTART_MS - 1, &quiet),
+        "not idle long enough"
+    );
     assert!(may_restart(IDLE_BEFORE_RESTART_MS, &[]));
 
     let mut playing = [tab(1), tab(2)];
     playing[1].playing = true;
-    assert!(!may_restart(IDLE_BEFORE_RESTART_MS * 3, &playing), "a tab plays sound");
+    assert!(
+        !may_restart(IDLE_BEFORE_RESTART_MS * 3, &playing),
+        "a tab plays sound"
+    );
 
     let mut asks = [tab(1), tab(2)];
     asks[0].asks_before_close = true;
-    assert!(!may_restart(IDLE_BEFORE_RESTART_MS * 3, &asks), "a page asks before closing");
+    assert!(
+        !may_restart(IDLE_BEFORE_RESTART_MS * 3, &asks),
+        "a page asks before closing"
+    );
 
     // Sleeping tabs make no sound and can't ask.
     let mut asleep = [tab(1), tab(2)];

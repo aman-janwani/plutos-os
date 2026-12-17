@@ -62,7 +62,10 @@ pub fn webkit_library() -> Option<PathBuf> {
 
 fn poll_time() -> Duration {
     #[cfg(feature = "test-hooks")]
-    if let Some(ms) = std::env::var("PIKKO_BROWSER_TEST_POLL_MS").ok().and_then(|v| v.parse().ok()) {
+    if let Some(ms) = std::env::var("PIKKO_BROWSER_TEST_POLL_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
         return Duration::from_millis(ms);
     }
     UPDATE_POLL
@@ -80,7 +83,10 @@ impl Updates {
     /// window shows the restart bar); from then on the browser restarts by
     /// itself as soon as [`may_restart`] allows.
     pub fn start(tabs: &Rc<PageTabs>, on_update: impl Fn() + 'static) -> Rc<Updates> {
-        let updates = Rc::new(Updates { watch: webkit_library().map(UpdateWatch::new), pending: Cell::new(false) });
+        let updates = Rc::new(Updates {
+            watch: webkit_library().map(UpdateWatch::new),
+            pending: Cell::new(false),
+        });
         if updates.watch.is_none() {
             eprintln!("pikko-browser: WebKitGTK's library was not found; updates are not watched");
             return updates;
@@ -118,14 +124,21 @@ pub fn restart(tabs: &PageTabs) {
     let exe = std::env::current_exe().map(|p| {
         // The program itself may have been replaced, too.
         let s = p.to_string_lossy();
-        PathBuf::from(s.strip_suffix(" (deleted)").unwrap_or(s.as_ref()).to_string())
+        PathBuf::from(
+            s.strip_suffix(" (deleted)")
+                .unwrap_or(s.as_ref())
+                .to_string(),
+        )
     });
     match exe {
         Ok(exe) => {
             use std::os::unix::process::CommandExt;
             let args: Vec<_> = std::env::args_os().skip(1).collect();
             let err = std::process::Command::new(&exe).args(args).exec();
-            eprintln!("pikko-browser: could not restart ({}): {err}", exe.display());
+            eprintln!(
+                "pikko-browser: could not restart ({}): {err}",
+                exe.display()
+            );
         }
         Err(e) => eprintln!("pikko-browser: could not restart: {e}"),
     }

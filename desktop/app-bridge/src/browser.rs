@@ -22,10 +22,17 @@ pub const MAX_ENGINE_ID_CHARS: usize = 32;
 pub enum TabOp {
     /// A new tab after the front one, in front.
     New,
-    Close { id: u32 },
-    Switch { id: u32 },
+    Close {
+        id: u32,
+    },
+    Switch {
+        id: u32,
+    },
     /// Move a tab to `to` in the strip (past the end means last).
-    Move { id: u32, to: u32 },
+    Move {
+        id: u32,
+        to: u32,
+    },
     /// Bring back the last closed tab (the last ten are kept).
     Reopen,
 }

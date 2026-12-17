@@ -52,32 +52,44 @@ fn now_ms() -> i64 {
 
 impl Bookmarks {
     pub fn open(path: &Path) -> rusqlite::Result<Bookmarks> {
-        Ok(Bookmarks { db: open_private(path, SCHEMA)? })
+        Ok(Bookmarks {
+            db: open_private(path, SCHEMA)?,
+        })
     }
 
     /// Bookmarks a page. The same address twice is one bookmark (its first
     /// title stays).
     pub fn add(&self, url: &str, title: &str) -> rusqlite::Result<BookmarkId> {
         if !is_web(url) {
-            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(NotAWebPage)));
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                NotAWebPage,
+            )));
         }
         self.db.execute(
             "INSERT OR IGNORE INTO bookmarks (url, title, added_ms) VALUES (?1, ?2, ?3)",
             params![url, clean_title(title), now_ms()],
         )?;
         self.db
-            .query_row("SELECT id FROM bookmarks WHERE url = ?1", params![url], |r| r.get(0))
+            .query_row(
+                "SELECT id FROM bookmarks WHERE url = ?1",
+                params![url],
+                |r| r.get(0),
+            )
             .map(BookmarkId)
     }
 
     pub fn remove(&self, id: BookmarkId) -> rusqlite::Result<()> {
-        self.db.execute("DELETE FROM bookmarks WHERE id = ?1", params![id.0])?;
+        self.db
+            .execute("DELETE FROM bookmarks WHERE id = ?1", params![id.0])?;
         Ok(())
     }
 
     /// Every bookmark, oldest first.
     pub fn list(&self) -> Vec<Bookmark> {
-        self.query("SELECT id, url, title FROM bookmarks ORDER BY id", params![])
+        self.query(
+            "SELECT id, url, title FROM bookmarks ORDER BY id",
+            params![],
+        )
     }
 
     /// The bookmarks whose address or title holds `text` (plain text, any
@@ -100,7 +112,11 @@ impl Bookmarks {
     /// One bookmark by address, if there is one (the star in 45d).
     pub fn find(&self, url: &str) -> Option<BookmarkId> {
         self.db
-            .query_row("SELECT id FROM bookmarks WHERE url = ?1", params![url], |r| r.get(0))
+            .query_row(
+                "SELECT id FROM bookmarks WHERE url = ?1",
+                params![url],
+                |r| r.get(0),
+            )
             .optional()
             .ok()
             .flatten()
@@ -108,9 +124,15 @@ impl Bookmarks {
     }
 
     fn query(&self, sql: &str, args: impl rusqlite::Params) -> Vec<Bookmark> {
-        let Ok(mut stmt) = self.db.prepare_cached(sql) else { return Vec::new() };
+        let Ok(mut stmt) = self.db.prepare_cached(sql) else {
+            return Vec::new();
+        };
         let rows = stmt.query_map(args, |r| {
-            Ok(Bookmark { id: BookmarkId(r.get(0)?), url: r.get(1)?, title: r.get(2)? })
+            Ok(Bookmark {
+                id: BookmarkId(r.get(0)?),
+                url: r.get(1)?,
+                title: r.get(2)?,
+            })
         });
         match rows {
             Ok(rows) => rows.filter_map(Result::ok).collect(),

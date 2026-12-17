@@ -52,15 +52,17 @@ pub fn classify(text: &str) -> Input {
     }
     if let Some((scheme, _)) = t.split_once("://") {
         let scheme = scheme.to_ascii_lowercase();
-        if scheme == "http" || scheme == "https" {
-            if let Some(u) = web_url(t) {
-                return Input::Address(u);
-            }
+        if (scheme == "http" || scheme == "https")
+            && let Some(u) = web_url(t)
+        {
+            return Input::Address(u);
         }
         return words();
     }
     let end = t.find(['/', '?', '#']).unwrap_or(t.len());
-    let Some((host, _port)) = split_port(&t[..end]) else { return words() };
+    let Some((host, _port)) = split_port(&t[..end]) else {
+        return words();
+    };
     let scheme = if is_local(host) {
         "http"
     } else if is_domain(host) {
@@ -112,7 +114,10 @@ fn is_ipv4(host: &str) -> bool {
     let parts: Vec<&str> = host.split('.').collect();
     parts.len() == 4
         && parts.iter().all(|p| {
-            !p.is_empty() && p.len() <= 3 && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u8>().is_ok()
+            !p.is_empty()
+                && p.len() <= 3
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u8>().is_ok()
         })
 }
 
@@ -132,14 +137,18 @@ fn is_domain(host: &str) -> bool {
         !l.is_empty()
             && !l.starts_with('-')
             && !l.ends_with('-')
-            && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || (!c.is_ascii() && c.is_alphanumeric()))
+            && l.chars().all(|c| {
+                c.is_ascii_alphanumeric() || c == '-' || (!c.is_ascii() && c.is_alphanumeric())
+            })
     };
     // A trailing dot (`example.com.`) is a full name.
     let labels: Vec<&str> = match labels.split_last() {
-        Some((last, rest)) if last.is_empty() => rest.to_vec(),
+        Some((&"", rest)) => rest.to_vec(),
         _ => labels,
     };
-    let Some(tld) = labels.last() else { return false };
+    let Some(tld) = labels.last() else {
+        return false;
+    };
     labels.len() >= 2
         && labels.iter().all(label_ok)
         && (tld.to_ascii_lowercase().starts_with("xn--")
@@ -171,11 +180,16 @@ impl<'a> Omnibox<'a> {
         let needle = match &input {
             Input::Address(url) => {
                 seen.insert(url.clone());
-                out.push(Suggestion::Open { url: url.clone(), title: String::new() });
+                out.push(Suggestion::Open {
+                    url: url.clone(),
+                    title: String::new(),
+                });
                 typed.to_string()
             }
             Input::Words(words) => {
-                out.push(Suggestion::Search { words: words.clone() });
+                out.push(Suggestion::Search {
+                    words: words.clone(),
+                });
                 words.clone()
             }
         };
@@ -185,7 +199,12 @@ impl<'a> Omnibox<'a> {
             .matches(&needle, room)
             .into_iter()
             .map(|b| (b.url, b.title))
-            .chain(self.history.matches(&needle, room).into_iter().map(|v| (v.url, v.title)));
+            .chain(
+                self.history
+                    .matches(&needle, room)
+                    .into_iter()
+                    .map(|v| (v.url, v.title)),
+            );
         for (url, title) in pages {
             if out.len() > room {
                 break;
@@ -195,7 +214,9 @@ impl<'a> Omnibox<'a> {
             }
         }
         if matches!(input, Input::Address(_)) {
-            out.push(Suggestion::Search { words: typed.to_string() });
+            out.push(Suggestion::Search {
+                words: typed.to_string(),
+            });
         }
         out
     }

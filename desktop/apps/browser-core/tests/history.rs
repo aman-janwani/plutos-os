@@ -19,7 +19,10 @@ fn visits_are_counted_and_ranked() {
 
     let m = h.matches("alpha", 10);
     assert_eq!(m.len(), 2);
-    let bee = m.iter().find(|v| v.url == "https://b.example/alpha").unwrap();
+    let bee = m
+        .iter()
+        .find(|v| v.url == "https://b.example/alpha")
+        .unwrap();
     assert_eq!(bee.visits, 2);
     assert_eq!(bee.title, "Bee page");
     assert_eq!(bee.last_ms, 30);
@@ -34,7 +37,10 @@ fn visits_are_counted_and_ranked() {
 fn history_survives_reopening() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("history.sqlite");
-    History::open(&path).unwrap().visit("https://kept.example/", "Kept", 1).unwrap();
+    History::open(&path)
+        .unwrap()
+        .visit("https://kept.example/", "Kept", 1)
+        .unwrap();
     assert_eq!(History::open(&path).unwrap().matches("kept", 5).len(), 1);
 }
 
@@ -46,7 +52,9 @@ fn clear_history_clears_all() {
     let bookmarks = Bookmarks::open(&dir.path().join("bookmarks.sqlite")).unwrap();
     let mut tabs = Tabs::new();
 
-    history.visit("https://secret.example/one", "Secret one", 1).unwrap();
+    history
+        .visit("https://secret.example/one", "Secret one", 1)
+        .unwrap();
     let a = tabs.open("https://secret.example/one", None);
     tabs.set_page(a, "https://secret.example/one", "Secret one");
     tabs.set_back_list(a, b"back list of a".to_vec());
@@ -59,9 +67,19 @@ fn clear_history_clears_all() {
 
     // Visits and suggestions.
     assert!(history.matches("secret", 10).is_empty());
-    assert!(History::open(&path).unwrap().matches("secret", 10).is_empty());
+    assert!(
+        History::open(&path)
+            .unwrap()
+            .matches("secret", 10)
+            .is_empty()
+    );
     let omni = Omnibox::new(&history, &bookmarks);
-    assert_eq!(omni.suggest("secret"), vec![Suggestion::Search { words: "secret".into() }]);
+    assert_eq!(
+        omni.suggest("secret"),
+        vec![Suggestion::Search {
+            words: "secret".into()
+        }]
+    );
     // Closed tabs.
     assert_eq!(tabs.reopen(), None);
     // The saved back lists: the open tab keeps its page, not its past.
@@ -75,7 +93,8 @@ fn clear_history_clears_all() {
     drop(history);
     let raw = std::fs::read(&path).unwrap();
     assert!(
-        !raw.windows(b"secret.example".len()).any(|w| w == b"secret.example"),
+        !raw.windows(b"secret.example".len())
+            .any(|w| w == b"secret.example"),
         "the cleared address is still in history.sqlite"
     );
 }
