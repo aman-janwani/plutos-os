@@ -101,6 +101,10 @@ fn upload(m: &DocsModule, opened: &Value, doc: &Value, roots: &Roots) -> Result<
     m.save_end(1, name, id, roots)
 }
 
+fn book_of(opened: &Value) -> u32 {
+    opened["book"].as_u64().expect("its id") as u32
+}
+
 fn id_of(opened: &Value) -> u32 {
     opened["doc"].as_u64().expect("its id") as u32
 }
@@ -229,7 +233,7 @@ fn an_excel_file_opens_edits_and_saves_back_as_excel() {
     m.save(1, &roots).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), original);
     // Change a number: the formulas that read it follow, and the file stays an Excel file.
-    let r = m.set_cell(1, 0, 1, 1, "20").unwrap();
+    let r = m.set_cell(1, book_of(&info), 0, 1, 1, "20").unwrap();
     assert!(r["cells"].as_array().unwrap().len() > 1);
     m.save(1, &roots).unwrap();
     let backup = home.0.join("orig.xlsx");
@@ -249,7 +253,7 @@ fn an_excel_file_opens_edits_and_saves_back_as_excel() {
     );
     // Save As in Plutos format keeps the Excel file as the edit left it.
     let after = std::fs::read(&path).unwrap();
-    m.set_cell(1, 0, 3, 1, "9").unwrap();
+    m.set_cell(1, book_of(&info), 0, 3, 1, "9").unwrap();
     let plutos = home.0.join("budget.pikkosheet");
     m.choose_target(1, plutos.clone()).unwrap();
     m.save(1, &roots).expect("saves a Plutos workbook");
@@ -272,7 +276,7 @@ fn a_macro_excel_file_opens_to_read_only() {
     let roots = home.roots();
     let info = m.open(1, &path, &roots).unwrap();
     assert_eq!(info["read_only"], true);
-    m.set_cell(1, 0, 0, 0, "5").unwrap();
+    m.set_cell(1, book_of(&info), 0, 0, 0, "5").unwrap();
     let err = m.save(1, &roots).unwrap_err();
     assert!(err.contains("macros"), "{err}");
     assert_eq!(std::fs::read(&path).unwrap(), original);

@@ -48,13 +48,18 @@ impl Home {
             PathBuf::from("/nonexistent"),
             false,
         );
-        other.new_book(9).unwrap();
-        other.set_cell(9, 0, 0, 0, value).unwrap();
+        let book = id_of(&other.new_book(9).unwrap());
+        other.set_cell(9, book, 0, 0, 0, value).unwrap();
         other.choose_target(9, f.clone()).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
         other.save(9, &self.roots()).unwrap();
         f
     }
+}
+
+/// What an open's reply calls the workbook.
+fn id_of(reply: &serde_json::Value) -> u32 {
+    reply["book"].as_u64().unwrap() as u32
 }
 
 fn alive(_: u32, _: u64) -> bool {
@@ -97,8 +102,8 @@ fn a_change_from_outside_with_unsaved_edits_asks_and_blocks_saving() {
     let h = Home::new("ask");
     let f = h.book("a.pikkosheet", "1");
     let m = h.sheets(true);
-    m.open(1, &f, &h.roots()).unwrap();
-    m.set_cell(1, 0, 1, 0, "mine").unwrap();
+    let book = id_of(&m.open(1, &f, &h.roots()).unwrap());
+    m.set_cell(1, book, 0, 1, 0, "mine").unwrap();
     h.book("a.pikkosheet", "theirs");
     assert_eq!(m.look(1, &h.roots()).unwrap()["state"], "ask");
     assert!(matches!(
@@ -116,15 +121,15 @@ fn keeping_mine_lets_the_save_through_and_taking_theirs_loads_the_file() {
     let h = Home::new("choose");
     let f = h.book("a.pikkosheet", "1");
     let m = h.sheets(true);
-    m.open(1, &f, &h.roots()).unwrap();
-    m.set_cell(1, 0, 1, 0, "mine").unwrap();
+    let book = id_of(&m.open(1, &f, &h.roots()).unwrap());
+    m.set_cell(1, book, 0, 1, 0, "mine").unwrap();
     h.book("a.pikkosheet", "theirs");
     assert_eq!(m.look(1, &h.roots()).unwrap()["state"], "ask");
     m.keep_mine(1).unwrap();
     m.save(1, &h.roots()).unwrap();
     assert_eq!(m.look(1, &h.roots()).unwrap()["state"], "same");
 
-    m.set_cell(1, 0, 1, 0, "mine again").unwrap();
+    m.set_cell(1, book, 0, 1, 0, "mine again").unwrap();
     h.book("a.pikkosheet", "theirs again");
     assert_eq!(m.look(1, &h.roots()).unwrap()["state"], "ask");
     let r = m.take_theirs(1, &h.roots()).unwrap();
@@ -139,8 +144,8 @@ fn our_own_save_is_not_an_outside_change() {
     let h = Home::new("own");
     let f = h.book("a.pikkosheet", "1");
     let m = h.sheets(true);
-    m.open(1, &f, &h.roots()).unwrap();
-    m.set_cell(1, 0, 1, 0, "mine").unwrap();
+    let book = id_of(&m.open(1, &f, &h.roots()).unwrap());
+    m.set_cell(1, book, 0, 1, 0, "mine").unwrap();
     m.save(1, &h.roots()).unwrap();
     assert_eq!(m.look(1, &h.roots()).unwrap()["state"], "same");
 }

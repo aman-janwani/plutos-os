@@ -333,3 +333,24 @@ for (const e of EDITORS) {
     expect(await sent(page, `${e.ns}_save_chunk`)).toContain("Third");
   });
 }
+
+test("Sheets: what is typed while another workbook opens never lands in it", async ({ page }) => {
+  await mountApp(page, "office", {
+    replies: { office_recent: { files: [] }, sheets_pick_open: { token: "tok-second" } },
+    book: { name: "Marks.pikkosheet", cells: { A1: "1" } },
+  });
+  await expect.poll(async () => (await appCalls(page)).some((c) => c.call === "office_dirty")).toBe(true);
+  await page.getByRole("button", { name: "New spreadsheet" }).click();
+  await expect(sheets(page).locator('[data-cell="A1"]')).toHaveText("1");
+  // The host has the next one open; this page hasn't heard yet.
+  await hold(page, "sheets_open");
+  await sheets(page).getByRole("button", { name: "Open", exact: true }).click();
+  await held(page);
+  await type(page, "99");
+  await expect.poll(() => count(page, "sheets_set_cell")).toBe(1);
+  expect(await page.evaluate(() => window.__mockApp!.book!.cells)).toEqual({ A1: "1" });
+  await expect(sheets(page).getByText("Another workbook is open in this window now, so I left it as it is.")).toBeVisible();
+  await letGo(page);
+  await expect(sheets(page).getByText("Another workbook is open in this window now, so I left it as it is.")).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: /not saved/ })).toHaveCount(0);
+});

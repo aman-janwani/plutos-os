@@ -107,20 +107,22 @@ impl AppBackend for SheetsApp {
             // thousands of formulas takes a moment, so these run on the
             // blocking pool and the window stays alive meanwhile.
             AppCall::SheetsSetCell {
+                book,
                 sheet,
                 row,
                 col,
                 input,
             } => {
-                self.blocking(move |m| m.set_cell(win, sheet, row, col, &input))
+                self.blocking(move |m| m.set_cell(win, book, sheet, row, col, &input))
                     .await
             }
             AppCall::SheetsSetFormat {
+                book,
                 sheet,
                 row,
                 col,
                 fmt,
-            } => self.module.set_format(win, sheet, row, col, fmt),
+            } => self.module.set_format(win, book, sheet, row, col, fmt),
             AppCall::SheetsWindow {
                 sheet,
                 row0,

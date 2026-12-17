@@ -250,7 +250,7 @@ function Sheets({ app }: { app: AppApi }) {
     const c = cur.current;
     const text = c.draft;
     if (text === null) return true;
-    const { sheet: sh, row, col } = c;
+    const { sheet: sh, row, col, book } = c;
     const before = cells.current.get(keyOf(row, col))?.input ?? "";
     if (text === before) {
       setDraft(null);
@@ -258,11 +258,13 @@ function Sheets({ app }: { app: AppApi }) {
       return true;
     }
     try {
-      const r = (await appCall({ call: "sheets_set_cell", args: { sheet: sh, row, col, input: text } })) as {
+      const r = (await appCall({ call: "sheets_set_cell", args: { book, sheet: sh, row, col, input: text } })) as {
         cells?: CellData[];
         unsupported?: string;
         message?: string;
       };
+      // Another workbook is shown by now: these cells aren't its.
+      if (cur.current.book !== book) return true;
       if (r.unsupported) {
         // The text stays in the bar: nothing is lost.
         setMessage(r.message ?? `Plutos Sheets doesn't know ${r.unsupported} yet`);
@@ -348,9 +350,10 @@ function Sheets({ app }: { app: AppApi }) {
 
   const setFormat = async (fmt: SheetFormat) => {
     if (!(await commit())) return;
-    const { sheet: sh, row, col } = cur.current;
+    const { sheet: sh, row, col, book } = cur.current;
     try {
-      const r = (await appCall({ call: "sheets_set_format", args: { sheet: sh, row, col, fmt } })) as { cells?: CellData[] };
+      const r = (await appCall({ call: "sheets_set_format", args: { book, sheet: sh, row, col, fmt } })) as { cells?: CellData[] };
+      if (cur.current.book !== book) return;
       put(r.cells ?? []);
       markChanged();
     } catch (e) {

@@ -544,6 +544,22 @@ impl SheetsModule {
         f(s)
     }
 
+    /// [`SheetsModule::with`], for a change made to the workbook `book` names
+    /// (`info`'s): refused once the window holds another one.
+    fn with_book<T>(
+        &self,
+        win: u32,
+        book: u32,
+        f: impl FnOnce(&mut Session) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.with(win, |s| {
+            if s.id != book {
+                return Err(ANOTHER_BOOK.to_owned());
+            }
+            f(s)
+        })
+    }
+
     /// Puts `session` in window `win`, replacing what it held. When the table
     /// is full the least recently used session *without* unsaved changes is
     /// dropped; one with unsaved changes is never dropped.
@@ -720,13 +736,14 @@ impl SheetsModule {
 
     // ------------------------------------------------------------- editing
 
-    /// Sets one cell. The reply is `{ cells: [...] }` (the cell first, then
+    /// Sets one cell of the workbook `book` names. The reply is `{ cells: [...] }` (the cell first, then
     /// every cell whose value changed because of it), `{ unsupported, message }`
     /// for a function Sheets doesn't know, or an error in plain words. A
     /// refused input changes nothing.
     pub fn set_cell(
         &self,
         win: u32,
+        book: u32,
         sheet: u32,
         row: u32,
         col: u32,
@@ -735,7 +752,7 @@ impl SheetsModule {
         if row >= MAX_ROWS || col >= MAX_COLS {
             return Err(NO_SUCH_CELL.to_owned());
         }
-        self.with(win, |s| {
+        self.with_book(win, book, |s| {
             s.sheet(sheet)?;
             match s.engine.set(sheet as usize, row, col, input) {
                 Ok(changed) => {
@@ -755,6 +772,7 @@ impl SheetsModule {
     pub fn set_format(
         &self,
         win: u32,
+        book: u32,
         sheet: u32,
         row: u32,
         col: u32,
@@ -763,7 +781,7 @@ impl SheetsModule {
         if row >= MAX_ROWS || col >= MAX_COLS {
             return Err(NO_SUCH_CELL.to_owned());
         }
-        self.with(win, |s| {
+        self.with_book(win, book, |s| {
             let data = s
                 .sheets
                 .get_mut(sheet as usize)
@@ -824,10 +842,7 @@ impl SheetsModule {
         if edits.len() > MAX_EDITS {
             return Err("That is too many changes at once.".to_owned());
         }
-        self.with(win, |s| {
-            if s.id != book {
-                return Err(ANOTHER_BOOK.to_owned());
-            }
+        self.with_book(win, book, |s| {
             s.sheet(sheet)?;
             let names: Vec<String> = s.sheets.iter().map(|d| d.name.clone()).collect();
             let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -1505,11 +1520,16 @@ mod tests {
             false,
         );
         let f = home.join("a.pikkosheet");
-        m.new_book(1).unwrap();
-        m.set_cell(1, 0, 0, 0, "1").unwrap();
+        let book = m.new_book(1).unwrap()["book"].as_u64().unwrap() as u32;
+        m.set_cell(1, book, 0, 0, 0, "1").unwrap();
         m.choose_target(1, f.clone()).unwrap();
         m.save(1, &roots).unwrap();
         (m, roots, f)
+    }
+
+    /// What window 1's workbook is called now.
+    fn shown(m: &SheetsModule) -> u32 {
+        m.current(1).unwrap()["book"].as_u64().unwrap() as u32
     }
 
     /// What A1 and A2 hold in the file.
@@ -1530,11 +1550,11 @@ mod tests {
     fn an_edit_made_while_a_save_runs_is_still_unsaved() {
         let dir = tempfile::tempdir().unwrap();
         let (m, roots, f) = saved(dir.path());
-        m.set_cell(1, 0, 0, 0, "2").unwrap();
+        m.set_cell(1, shown(&m), 0, 0, 0, "2").unwrap();
         // Autosave keeps the edit too, before the save ends.
         let r = m
             .save_then(1, &roots, || {
-                m.set_cell(1, 0, 1, 0, "late").unwrap();
+                m.set_cell(1, shown(&m), 0, 1, 0, "late").unwrap();
                 m.autosave(1).unwrap();
             })
             .unwrap();
@@ -1556,10 +1576,10 @@ mod tests {
         let (m, roots, f) = saved(dir.path());
         let other = roots.home.join("b.pikkosheet");
         std::fs::copy(&f, &other).unwrap();
-        m.set_cell(1, 0, 0, 0, "2").unwrap();
+        m.set_cell(1, shown(&m), 0, 0, 0, "2").unwrap();
         m.save_then(1, &roots, || {
             m.open(1, &other, &roots).unwrap();
-            m.set_cell(1, 0, 0, 0, "other").unwrap();
+            m.set_cell(1, shown(&m), 0, 0, 0, "other").unwrap();
         })
         .unwrap();
         assert_eq!(m.current(1).unwrap()["name"], "b");
@@ -1586,11 +1606,17 @@ mod tests {
         assert_ne!(first, again);
         let e = m.apply(1, first, 0, &[edit("3")]).unwrap_err();
         assert_eq!(e, ANOTHER_BOOK);
+        // Nor does what the student typed or formatted in it.
+        assert_eq!(m.set_cell(1, first, 0, 0, 0, "3").unwrap_err(), e);
+        let percent = SheetFormat::Percent;
+        assert_eq!(m.set_format(1, first, 0, 0, 0, percent).unwrap_err(), e);
         assert_eq!(m.current(1).unwrap()["dirty"], false);
         assert_eq!(m.with(1, |s| Ok(s.input_at(0, 0, 0))).unwrap(), "1");
         // The one it holds now takes them, under any later look at it.
         assert_eq!(book(m.current(1).unwrap()), again);
         m.apply(1, again, 0, &[edit("3")]).unwrap();
+        m.set_cell(1, again, 0, 1, 0, "4").unwrap();
+        m.set_format(1, again, 0, 0, 0, percent).unwrap();
         // Another window's workbook has another name.
         assert_ne!(book(m.new_book(2).unwrap()), again);
     }

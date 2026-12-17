@@ -315,6 +315,8 @@ function answerBook(book: MockBook, body: AppCall): { ok: unknown } | null {
   const tab = mock.tabs.at(-1);
   if (body.call === "sheets_open" || body.call === "sheets_new" || !bookIds.has(tab)) bookIds.set(tab, nextBook++);
   const id = bookIds.get(tab)!;
+  const args: object = "args" in body ? body.args : {};
+  if ("book" in args && args.book !== id) throw new HostErr("Another workbook is open in this window now, so I left it as it is.");
   switch (body.call) {
     case "sheets_current":
     case "sheets_open": {
@@ -335,7 +337,6 @@ function answerBook(book: MockBook, body: AppCall): { ok: unknown } | null {
     case "sheets_set_cell":
       return { ok: { cells: [setCell(book, body.args.sheet, body.args.row, body.args.col, body.args.input)] } };
     case "sheets_apply":
-      if (body.args.book !== id) throw new HostErr("Another workbook is open in this window now, so I left it as it is.");
       if (body.args.edits.length > 500) throw new HostErr("That is too many changes at once.");
       return { ok: { cells: body.args.edits.map((e) => setCell(book, body.args.sheet, e.row, e.col, e.input)) } };
     case "sheets_save":

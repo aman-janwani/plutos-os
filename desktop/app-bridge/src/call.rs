@@ -551,14 +551,17 @@ pub enum AppCall {
     /// again and works the formulas out in Rust. The reply is the list of
     /// cells whose shown value changed (the cell itself first), or
     /// `{ unsupported }` / an error in plain words, with nothing changed.
+    /// `book` names the workbook it was typed in, as in `SheetsApply`.
     SheetsSetCell {
+        book: u32,
         sheet: u32,
         row: u32,
         col: u32,
         input: String,
     },
-    /// Sheets: how a cell's number is shown.
+    /// Sheets: how a cell's number is shown (`book` as in `SheetsSetCell`).
     SheetsSetFormat {
+        book: u32,
         sheet: u32,
         row: u32,
         col: u32,
