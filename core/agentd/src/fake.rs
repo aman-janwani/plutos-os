@@ -224,12 +224,18 @@ impl pikko_agent::computer::VisionModel for FakeVision {
 /// the outline and diffs the model was shown, and `role` is the outline's
 /// role words (`"switch"`), or a list of them. The turns' text goes to
 /// `dump/outline.txt`. It reports no token use (`last_usage` is `None`).
+///
+/// As the on-device model (`--fake-local-script`, [`ScriptedVision::on_device`])
+/// it plays only the tools that model is offered.
 #[cfg(feature = "test-hooks")]
 pub struct ScriptedVision {
     steps: std::sync::Mutex<std::collections::VecDeque<ScriptStep>>,
     pub looks: FakeVision,
     /// Each model call for an action takes this long to answer (a slow model).
     step_delay: Duration,
+    /// As the on-device model (`--fake-local-script`): only these tools
+    /// (the ones it is offered) can be played.
+    only: Option<Vec<String>>,
 }
 
 /// One step of a script: played `left` more times, or until `until` shows.
@@ -277,6 +283,33 @@ impl ScriptedVision {
             steps: std::sync::Mutex::new(queue),
             looks,
             step_delay: Duration::ZERO,
+            only: None,
+        })
+    }
+
+    /// Plays the script as the on-device model (`--fake-local-script`,
+    /// Task 39): a step whose tool that model is never offered (a look, a
+    /// click by point) gives up in words instead, as a real one can't call it.
+    pub fn on_device(mut self) -> Self {
+        self.only = Some(
+            pikko_agent::computer::device_tool_schemas()
+                .iter()
+                .filter_map(|t| t["function"]["name"].as_str().map(str::to_string))
+                .collect(),
+        );
+        self
+    }
+
+    /// The give-up for a tool the model isn't offered, if `tool` is one.
+    fn not_offered(&self, tool: &str) -> Option<(String, Value)> {
+        let only = self.only.as_ref()?;
+        (!only.iter().any(|t| t == tool)).then(|| {
+            (
+                "computer__session__give_up".into(),
+                serde_json::json!({
+                    "reason": format!("script: {tool} is not one of the on-device model's tools")
+                }),
+            )
         })
     }
 
@@ -485,6 +518,9 @@ impl pikko_agent::computer::VisionModel for ScriptedVision {
         let (tool, mut args) = self
             .next_step(|name| outline_id(outline, name, None).is_some())
             .await?;
+        if let Some(refused) = self.not_offered(&tool) {
+            return Ok(refused);
+        }
         match resolve_names(&mut args, outline) {
             Ok(()) => Ok((tool, args)),
             Err(reason) => Ok((
@@ -507,6 +543,9 @@ impl pikko_agent::computer::VisionModel for ScriptedVision {
         let (tool, mut args) = self
             .next_step(|name| turns_ref(turns, name, None).is_some())
             .await?;
+        if let Some(refused) = self.not_offered(&tool) {
+            return Ok(refused);
+        }
         match resolve_turn_names(&mut args, turns) {
             Ok(()) => Ok((tool, args)),
             Err(reason) => Ok((
@@ -526,11 +565,14 @@ impl pikko_agent::computer::VisionModel for ScriptedVision {
     }
 }
 
-/// The pretend model as the cloud model; the "This device only" switch is the real one.
+/// The pretend models: as the cloud model (`model`) and as the on-device
+/// text model (`local`, `--fake-local-script`). Either one left out is the
+/// real route. The "This device only" switch is the real one.
 #[cfg(feature = "test-hooks")]
 pub struct FakeVisionSource {
     pub handle: pikko_agent::model::VisionHandle,
-    pub model: std::sync::Arc<dyn pikko_agent::computer::VisionModel>,
+    pub model: Option<std::sync::Arc<dyn pikko_agent::computer::VisionModel>>,
+    pub local: Option<std::sync::Arc<dyn pikko_agent::computer::VisionModel>>,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -542,10 +584,25 @@ impl pikko_agent::computer::service::VisionSource for FakeVisionSource {
     async fn cloud_route(
         &self,
     ) -> Result<pikko_agent::model::VisionRoute, pikko_agent::model::VisionSetupError> {
+        let Some(model) = &self.model else {
+            return self.handle.route(false).await;
+        };
         Ok(pikko_agent::model::VisionRoute {
-            model: self.model.clone(),
+            model: model.clone(),
             budget: std::sync::Arc::new(pikko_agent::computer::NoBudget),
             used: pikko_agent::model::Used::Cloud,
+        })
+    }
+    async fn local_route(
+        &self,
+    ) -> Result<pikko_agent::model::VisionRoute, pikko_agent::model::VisionSetupError> {
+        let Some(model) = &self.local else {
+            return self.handle.route_local_text().await;
+        };
+        Ok(pikko_agent::model::VisionRoute {
+            model: model.clone(),
+            budget: std::sync::Arc::new(pikko_agent::computer::NoBudget),
+            used: pikko_agent::model::Used::Local,
         })
     }
 }
