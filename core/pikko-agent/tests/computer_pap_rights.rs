@@ -323,7 +323,11 @@ async fn undecided_app_uses_screenshot_step_in_text_loop() {
     .await;
     let calls = r.model.calls();
     assert!(!calls[0].by_turns, "today's screenshot step");
-    assert_eq!(r.helper.captures(), 1, "with its picture, not hidden");
+    assert_eq!(r.helper.captures(), 1, "a picture step");
+    assert!(
+        black(&calls[0].png, 0, 0, 200, 150),
+        "Mail, unanswered, is blacked out (option A)"
+    );
     assert_eq!(asks(&r), vec![MAIL.to_string()], "asked about, once");
     // Still no answer: today's step again, and no second question.
     step(
@@ -604,12 +608,51 @@ fn approval_id(r: &Response) -> Uuid {
 
 /// Starts a session whose first step clicks "Send" (a question): the
 /// step's questions are open when it returns.
+/// The service tests' desktop on a 200x150 screen: "Practice Mail"
+/// (unanswered unless saved, 0,0 100x75) and Notes (built in, 100,0 100x75).
+fn svc_desk() -> Mirror {
+    let nodes = vec![
+        Node {
+            key: Some("desktop".into()),
+            children: vec![2, 30],
+            bounds: rect(0, 0, 200, 150),
+            ..Node::new(1, Role::Desktop)
+        },
+        Node {
+            key: Some(format!("window.{MAIL}")),
+            name: "Practice Mail".into(),
+            bounds: rect(0, 0, 100, 75),
+            children: vec![5],
+            ..Node::new(2, Role::Window)
+        },
+        Node {
+            bounds: rect(10, 10, 40, 20),
+            actions: vec![1],
+            ..node(5, Role::Button, "Apply")
+        },
+        Node {
+            key: Some(format!("window.{NOTES}")),
+            name: "Notes".into(),
+            bounds: rect(100, 0, 100, 75),
+            children: vec![31],
+            ..Node::new(30, Role::Window)
+        },
+        Node {
+            bounds: rect(110, 10, 40, 20),
+            actions: vec![1],
+            ..node(31, Role::Button, "New note")
+        },
+    ];
+    Mirror::from_tree(0, 1, nodes, Some(5))
+}
+
 async fn start_with_send(s: &Svc) {
-    let send = el("send", "Send", MAIL, frame(150.0, 10.0, 40.0, 20.0));
+    // Send is in Notes (built in), beside Mail, which waits for its answer.
+    let send = el("send", "Send", NOTES, frame(150.0, 40.0, 40.0, 20.0));
     s.helper.push_step(vec![send.clone()], cap());
     s.helper.advance();
     s.helper.set_element_at(Some(send));
-    s.helper.push_pap(snap(&desk(), 10));
+    s.helper.push_pap(snap(&svc_desk(), 10));
     s.model.push(CLICK, json!({ "element": "send" }));
     s.model.push(DONE, json!({ "summary": "Sent." }));
     let ask = s.computer.start("Send the draft".into(), false).await;
@@ -863,8 +906,8 @@ async fn a_no_for_an_app_with_its_own_tree_sends_none_of_its_pixels() {
     assert!(!call.by_turns, "Other has no answer: a screenshot step");
     assert!(black(&call.png, 0, 0, 100, 75), "none of Mail's pixels");
     assert!(
-        !black(&call.png, 100, 0, 200, 75),
-        "Other is shown as today"
+        !black(&call.png, 0, 80, 200, 150),
+        "what no window covers is shown"
     );
 }
 
@@ -874,11 +917,16 @@ async fn no_see_text_is_blacked_out_in_screenshot_steps() {
         "[apps.\"org.example.Mail\"]\nsee = true\nact = true\nteach = true\n",
     ));
     let button = el("e1", "Mail button", MAIL, frame(10.0, 10.0, 40.0, 20.0));
-    let other = el("e2", "Other button", OTHER, frame(110.0, 10.0, 40.0, 20.0));
+    let desk = el(
+        "e3",
+        "Desk button",
+        "org.example.Desk",
+        frame(20.0, 100.0, 40.0, 20.0),
+    );
     let r = small_rig(
         g,
         &two_windows(MAIL, false, States::empty()),
-        vec![button, other],
+        vec![button, desk],
     );
     let mut s = session();
     step(
@@ -895,7 +943,7 @@ async fn no_see_text_is_blacked_out_in_screenshot_steps() {
         "Mail's text isn't in the picture"
     );
     assert!(!call.outline.contains("Mail button"), "{}", call.outline);
-    assert!(call.outline.contains("Other button"), "{}", call.outline);
+    assert!(call.outline.contains("Desk button"), "{}", call.outline);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1059,4 +1107,79 @@ async fn the_dock_is_offered_always_before_the_question() {
     }
     assert_eq!(seen, vec!["ask Always No".to_string(), "question".into()]);
     s.computer.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_app_never_reaches_the_model_until_this_time() {
+    // The founder's option A: until the person answers, an app is blacked
+    // out in every screenshot step, picture and element list, as a no; the
+    // model is told why. "This time" shows it from the next step.
+    let nodes = vec![
+        Node {
+            key: Some("desktop".into()),
+            children: vec![30, 40],
+            bounds: rect(0, 0, 200, 150),
+            ..Node::new(1, Role::Desktop)
+        },
+        Node {
+            key: Some(format!("window.{NOTES}")),
+            name: "Notes".into(),
+            bounds: rect(0, 0, 100, 75),
+            children: vec![31],
+            ..Node::new(30, Role::Window)
+        },
+        Node {
+            bounds: rect(10, 10, 40, 20),
+            actions: vec![1],
+            ..node(31, Role::Button, "New note")
+        },
+        Node {
+            key: Some(format!("window.{OTHER}")),
+            name: "Other".into(),
+            bounds: rect(100, 0, 100, 75),
+            children: vec![41],
+            ..Node::new(40, Role::Window)
+        },
+        Node {
+            bounds: rect(110, 10, 40, 20),
+            actions: vec![1],
+            ..node(41, Role::Button, "Other button")
+        },
+    ];
+    let tree = Mirror::from_tree(0, 1, nodes, Some(31));
+    let notes = el("e1", "New note", NOTES, frame(10.0, 10.0, 40.0, 20.0));
+    let other = el("e2", "Other button", OTHER, frame(110.0, 10.0, 40.0, 20.0));
+    let r = small_rig(gate(None), &tree, vec![notes, other]);
+    let mut s = session();
+    step(
+        &r,
+        &mut s,
+        SCROLL,
+        json!({ "direction": "down", "amount": 1 }),
+    )
+    .await;
+    let call = &r.model.calls()[0];
+    assert!(!call.by_turns, "a screenshot step");
+    assert!(black(&call.png, 100, 0, 200, 75), "none of Other's pixels");
+    assert!(!black(&call.png, 0, 0, 100, 75), "Notes is shown");
+    assert!(!call.outline.contains("Other button"), "{}", call.outline);
+    assert!(call.outline.contains("New note"), "{}", call.outline);
+    assert!(
+        call.history
+            .iter()
+            .any(|h| h == &pikko_agent::computer::session::waiting_words("Other")),
+        "{:?}",
+        call.history
+    );
+    assert_eq!(asks(&r), vec![OTHER.to_string()], "asked at once");
+    // "This time": the next step sees it.
+    r.deps.rights.lock().unwrap().grant(OTHER, FIRST_USE_YES);
+    step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+    let call = &r.model.calls()[1];
+    assert!(call.by_turns, "the text loop");
+    assert!(
+        outline_of(call).contains("Other button"),
+        "{}",
+        outline_of(call)
+    );
 }

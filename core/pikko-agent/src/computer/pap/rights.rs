@@ -11,12 +11,13 @@
 //!   for a window the helper hid whole because it couldn't read it (an app
 //!   with a tree of its own gets no scene before its yes). Today's
 //!   screenshot loop is unchanged (F21).
-//! - While an app on screen has no answer yet, the step is today's
-//!   screenshot step (a redacted picture and the element list, as 0.4.0):
-//!   the app isn't hidden, it just isn't read as text. A yes moves it to the
-//!   text loop; a no hides its windows whole (F21, controller ruling). An
-//!   unanswered question that runs out of time leaves the app on the
-//!   screenshot step for the rest of the session; it isn't asked again.
+//! - While an app on screen has no answer yet, the step is a screenshot
+//!   step, and that app is blacked out in it, picture and element list,
+//!   exactly as a no (the founder's option A, replacing F21's "as 0.4.0");
+//!   the model is told it waits for the person. A yes ("This time" or
+//!   "Always") shows it from the next step, in the text loop; a no hides
+//!   its windows whole. An unanswered question that runs out of time leaves
+//!   the app blacked out for the rest of the session; it isn't asked again.
 //! - In the tree the model is shown, an app without `see` is one hidden
 //!   window node with no name, key or children; without `see text` its
 //!   nodes carry no values; without `act` its window is see-only and offers
@@ -105,6 +106,8 @@ pub struct Gated {
     /// The rights decided for each app on screen whose window is proven
     /// (for the helper, which keeps input out of every other window).
     pub decided: BTreeMap<String, u8>,
+    /// Apps on screen whose first-use question has no answer yet.
+    pub waiting: Vec<String>,
 }
 
 impl PapRights {
@@ -238,6 +241,7 @@ impl PapRights {
                 blackout: Vec::new(),
                 no_act: Vec::new(),
                 decided: BTreeMap::new(),
+                waiting: Vec::new(),
             };
         }
         let mut undecided: Vec<String> = Vec::new();
@@ -245,6 +249,7 @@ impl PapRights {
         let mut blackout: Vec<RectI> = Vec::new();
         let mut no_act: Vec<String> = Vec::new();
         let mut decided: BTreeMap<String, u8> = BTreeMap::new();
+        let mut waiting: Vec<String> = Vec::new();
         let push = |list: &mut Vec<String>, app: &str| {
             if !app.is_empty() && !list.iter().any(|a| a == app) {
                 list.push(app.to_string());
@@ -272,9 +277,14 @@ impl PapRights {
                     (Decision::Undecided, _) | (Decision::Decided(_), true) => {
                         push(&mut undecided, app);
                         let ask = matches!(self.decision(app), Decision::Undecided);
+                        if ask {
+                            push(&mut waiting, app);
+                        }
                         if ask && !app.is_empty() && self.asked.insert(app.to_string()) {
                             self.to_ask.push(app.to_string());
                         }
+                        // Not shown until the person answers (the founder,
+                        // option A): blacked out like a no.
                         // As it is: the step goes by the picture.
                         windows.insert(w.id, Rights::ALL);
                     }
@@ -304,6 +314,7 @@ impl PapRights {
             blackout,
             no_act,
             decided,
+            waiting,
         }
     }
 

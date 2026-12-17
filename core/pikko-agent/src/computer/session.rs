@@ -15,6 +15,7 @@ use super::helper::{
     BarState, HELPER_STOPPED, HelperError, HelperEvent, INPUT_CUT_SHORT, InputHelper,
 };
 use super::pap::read::{fence, read_window};
+use super::pap::rights::app_name;
 use super::pap::undo::{CANT_UNDO_THIS, NoChanges, ScreenChanges, ScreenStep, ScreenToken};
 use super::pap::{
     CANT_INVOKE, CANT_READ_TREES, PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead, PapRights,
@@ -352,6 +353,8 @@ struct TextLoop {
     no_act: Vec<String>,
     /// The decided rights last sent to the helper (`pap_rights`).
     rights_sent: Option<std::collections::BTreeMap<String, u8>>,
+    /// Apps on screen whose first-use question has no answer yet.
+    waiting: Vec<String>,
 }
 
 /// What the text-first step did.
@@ -577,7 +580,10 @@ impl Session {
             let t = Instant::now();
             let elements = match (&self.pap, text) {
                 (Some(v), true) => tree_elements(&v.mirror),
-                _ => deps.helper.elements().await?,
+                _ => {
+                    let all = deps.helper.elements().await?;
+                    all.into_iter().filter(|e| !self.in_blackout(e)).collect()
+                }
             };
             let mut agreed = yes.agreed;
             agreed.push(yes.preview);
@@ -641,12 +647,18 @@ impl Session {
         let t = Instant::now();
         let window = self.window.take();
         let capture = deps.helper.capture(window.as_deref()).await?;
-        let elements = deps.helper.elements().await?;
+        let all_elements = deps.helper.elements().await?;
+        // Nothing of a blacked-out window reaches the model, nor can be aimed at.
+        let elements: Vec<Element> = all_elements
+            .iter()
+            .filter(|e| !self.in_blackout(e))
+            .cloned()
+            .collect();
         self.lap.read = t.elapsed();
         let t = Instant::now();
         // Redaction gets every element; only the outline is capped. The
         // windows of apps that may not be seen (or read) are blacked out.
-        let mut hide = elements.clone();
+        let mut hide = all_elements;
         hide.extend(self.blackout_elements());
         let png = redact(&capture, &hide, &never_show);
         drop(capture);
@@ -661,6 +673,15 @@ impl Session {
         self.lap.screen_bytes = png.len() + outline.len();
         self.lap.picture = true;
         let mut history: Vec<String> = self.steps.iter().map(|s| s.text.clone()).collect();
+        // Said plainly: an app that waits for the person's answer is blacked out.
+        if false && deps.pap.text_loop {
+            history.extend(
+                self.text
+                    .waiting
+                    .iter()
+                    .map(|app| waiting_words(&app_name(app))),
+            );
+        }
         // A read the model asked for reaches it with its next look, once.
         history.extend(self.read_out.take());
 
@@ -759,6 +780,7 @@ impl Session {
         self.text.hidden_apps = gated.hidden;
         self.text.blackout = gated.blackout;
         self.text.no_act = gated.no_act;
+        self.text.waiting = gated.waiting;
         // The helper keeps input out of every window whose app isn't
         // decided with `act` (or is unproven), in any step of this session.
         if !open && self.text.rights_sent.as_ref() != Some(&gated.decided) {
@@ -888,6 +910,17 @@ impl Session {
     /// True while the text-first loop is on and the helper can read trees.
     fn text_on(&self, deps: &SessionDeps) -> bool {
         deps.pap.text_loop && !self.text.off
+    }
+
+    /// True when the element's middle is in a window a picture blacks out.
+    fn in_blackout(&self, e: &Element) -> bool {
+        let p = centre(&e.frame);
+        self.text.blackout.iter().any(|b| {
+            p.x >= f64::from(b.x)
+                && p.x < f64::from(b.x) + f64::from(b.w)
+                && p.y >= f64::from(b.y)
+                && p.y < f64::from(b.y) + f64::from(b.h)
+        })
     }
 
     /// Secure stand-ins for the windows a picture must black out (Task 24).
@@ -2405,4 +2438,10 @@ impl FakeVisionModel {
             .pop_front()
             .unwrap_or(Err(ModelError::BadReply))
     }
+}
+
+/// What the model is told of an app that waits for the person's answer
+/// (Task 24, option A).
+pub fn waiting_words(app: &str) -> String {
+    format!("Waiting for you to allow {app}: its windows are blacked out until you answer.")
 }
