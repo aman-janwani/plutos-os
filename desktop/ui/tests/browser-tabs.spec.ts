@@ -39,6 +39,13 @@ const bar = (page: Page) => page.getByRole("combobox", { name: "Address" });
 const tabCalls = async (page: Page) =>
   (await appCalls(page)).filter((c) => c.call === "browser_tab").map((c) => ("args" in c ? c.args : null));
 
+/** Opens the chrome and waits until it listens for the host's events. */
+async function mountBrowser(page: Page, opts: Parameters<typeof mountApp>[2] = {}) {
+  await mountApp(page, "browser", opts);
+  await page.getByRole("button", { name: "New tab" }).waitFor();
+  await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => setTimeout(done, 50))));
+}
+
 async function serious(page: Page) {
   const r = await new AxeBuilder({ page }).analyze();
   return r.violations
@@ -47,7 +54,7 @@ async function serious(page: Page) {
 }
 
 test("the tab strip shows the host's tabs and sends every change", async ({ page }) => {
-  await mountApp(page, "browser");
+  await mountBrowser(page);
   await emitApp(page, THREE);
   const tabs = strip(page).getByRole("tab");
   await expect(tabs).toHaveCount(3);
@@ -89,7 +96,7 @@ test("the tab strip shows the host's tabs and sends every change", async ({ page
 });
 
 test("suggestions come from the host and pick a page or a search", async ({ page }) => {
-  await mountApp(page, "browser", {
+  await mountBrowser(page, {
     replies: {
       browser_suggest: [
         { kind: "search", words: "plutos" },
@@ -135,7 +142,7 @@ test("suggestions come from the host and pick a page or a search", async ({ page
 });
 
 test("first run asks for a search engine, DuckDuckGo first and chosen", async ({ page }) => {
-  await mountApp(page, "browser");
+  await mountBrowser(page);
   await emitApp(page, THREE);
   await emitApp(page, {
     event: "browser_first_run",
@@ -163,7 +170,7 @@ test("first run asks for a search engine, DuckDuckGo first and chosen", async ({
 });
 
 test("the restart bar finishes an update", async ({ page }) => {
-  await mountApp(page, "browser");
+  await mountBrowser(page);
   await emitApp(page, THREE);
   await expect(page.getByText("Restart to finish an update")).toHaveCount(0);
   await emitApp(page, { event: "browser_update", data: { restart: true } });
