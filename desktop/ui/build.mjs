@@ -30,6 +30,8 @@ const TITLES = {
   history: "Notification history",
   home: "Plutos",
   lock: "Lock screen",
+  // The Mac app's bar (mac/app embeds dist/macbar; the Linux shell leaves it out).
+  macbar: "Plutos",
   menubar: "Menu bar",
   shotbar: "Screenshot bar",
   osd: "Volume and brightness",

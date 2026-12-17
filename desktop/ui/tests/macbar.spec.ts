@@ -382,14 +382,18 @@ test("a note from the app is shown and announced", async ({ page }) => {
 
 test("the page tells the app its height", async ({ page }) => {
   await open(page);
-  await expect.poll(async () => (await named(page, "resize")).length).toBeGreaterThan(0);
-  const first = (await named(page, "resize")).at(-1)!.height;
-  const bar = await page.locator(".bar").boundingBox();
-  expect(first).toBe(Math.ceil(bar!.height));
+  /** The last height sent is the bar's height now. */
+  const told = async () => {
+    const last = (await named(page, "resize")).at(-1)?.height;
+    const bar = await page.locator(".bar").boundingBox();
+    return last !== undefined && last === Math.ceil(bar!.height) ? last : null;
+  };
+  await expect.poll(told).not.toBeNull();
+  const empty = await told();
   await typeAndFind(page, "rental", RENTAL);
-  await expect.poll(async () => (await named(page, "resize")).at(-1)!.height).not.toBe(first);
-  const after = await page.locator(".bar").boundingBox();
-  expect((await named(page, "resize")).at(-1)!.height).toBe(Math.ceil(after!.height));
+  await expect(options(page)).toHaveCount(2);
+  await expect.poll(told).not.toBeNull();
+  expect(await told()).not.toBe(empty);
 });
 
 // ------------------------------------------------------ accessibility
