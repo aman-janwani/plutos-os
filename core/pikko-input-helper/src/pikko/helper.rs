@@ -102,7 +102,7 @@ pub struct PikkoHelper {
     pap_config: std::sync::Mutex<PapConfig>,
     /// The apps' rights the text-loop session decided (Task 24), until
     /// `pap_end`; None: today's loop, input goes by the other rules only.
-    pap_rights: std::sync::Mutex<Option<invoke::Decided>>,
+    pub(super) pap_rights: std::sync::Mutex<Option<invoke::Decided>>,
     /// Invoke request ids (Task 17): each sent once, never again.
     request_ids: RequestIds,
     /// Trees from the apps themselves, from their rings (`rings`).
@@ -397,13 +397,28 @@ impl InputHelper for PikkoHelper {
         // The shell is asked first (R5), before anything is read.
         let state = elements::check(&*self.guard).await?;
         let screens = self.screens_now().await?;
-        elements::elements_after_guard(
+        let all = elements::elements_after_guard(
             &state,
             &screens,
             &self.config.never_show,
             self.read_seen(screens.clone(), false),
         )
-        .await
+        .await?;
+        // A text-loop session (Task 24): only elements of windows it may see
+        // and read, as the windows are now (the picture keeps the same).
+        let decided = self
+            .pap_rights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(decided) = decided else {
+            return Ok(all);
+        };
+        let list = windows_now(self.windows.clone()).await?;
+        Ok(all
+            .into_iter()
+            .filter(|e| invoke::seen_at(&list, centre(&e.frame), &decided, &proc_scope_app_id))
+            .collect())
     }
     async fn element_at(&self, p: Point) -> Result<Option<Element>, HelperError> {
         if !self.display_reachable() {
@@ -805,5 +820,13 @@ mod log_tests {
         }
         assert_eq!(native_line_due(&last, (3, 1)), Some((3, 1)));
         assert_eq!(native_line_due(&last, (0, 0)), Some((0, 0)), "all gone");
+    }
+}
+
+/// The middle of a rectangle.
+fn centre(r: &Rect) -> Point {
+    Point {
+        x: r.x + r.width / 2.0,
+        y: r.y + r.height / 2.0,
     }
 }

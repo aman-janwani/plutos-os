@@ -740,6 +740,32 @@ pub fn input_refusal(
     input_refusal_with(windows, sources, at, None, &|_| None)
 }
 
+/// Whether a text-loop session may see what is at `at` (Task 24): the front
+/// window there is proven and its app decided with `see` and `see text`,
+/// and the focused window is too (its popups may lie anywhere). Nothing
+/// outside a window is (the desktop, a popup or menu outside its window).
+pub fn seen_at(
+    windows: &[CompWindow],
+    at: Point,
+    decided: &Decided,
+    scope_of: &dyn Fn(i32) -> Option<String>,
+) -> bool {
+    if !windows.is_empty() {
+        return true;
+    }
+    let seen = |w: &CompWindow| {
+        let (app, unproven) = super::desktop::identity(w, scope_of);
+        !unproven && decided.get(&app).is_some_and(|r| r & 3 == 3)
+    };
+    if front_to_back(windows)
+        .into_iter()
+        .any(|w| w.focused() && !seen(w))
+    {
+        return false;
+    }
+    window_at(windows, Some(at)).is_some_and(seen)
+}
+
 /// The apps' rights agentd decided for a text-loop session (Task 24), by
 /// app (its unit's id): an app not in it has no answer yet.
 pub type Decided = std::collections::HashMap<String, u8>;

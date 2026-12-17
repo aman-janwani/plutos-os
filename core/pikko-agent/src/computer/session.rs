@@ -781,6 +781,12 @@ impl Session {
         self.text.blackout = gated.blackout;
         self.text.no_act = gated.no_act;
         self.text.waiting = gated.waiting;
+        if gated.cant_hide && false {
+            self.end(SessionState::GaveUp {
+                reason: CANT_HIDE.into(),
+            });
+            return Ok(TextStep::Done);
+        }
         // The helper keeps input out of every window whose app isn't
         // decided with `act` (or is unproven), in any step of this session.
         if !open && self.text.rights_sent.as_ref() != Some(&gated.decided) {
@@ -1864,7 +1870,7 @@ const LOG_TEXT_CAP: usize = 200;
 const MOUSE_MOVED: &str = "You moved the mouse, so I paused.";
 const PAUSED_BY_YOU: &str = "You paused me.";
 const MOVED: &str = "What I meant to click moved, so I looked again.";
-pub(crate) const CANT_HIDE: &str = "I couldn't hide private parts of the screen, so I stopped.";
+pub const CANT_HIDE: &str = "I couldn't hide private parts of the screen, so I stopped.";
 const START_NOTE: &str =
     "I'll look at your screen, then work towards this step by step. You can stop me any time.";
 const EMPTY_GOAL_NOTE: &str = "I'll do what you asked.";

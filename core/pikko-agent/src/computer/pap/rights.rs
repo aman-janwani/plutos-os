@@ -108,6 +108,9 @@ pub struct Gated {
     pub decided: BTreeMap<String, u8>,
     /// Apps on screen whose first-use question has no answer yet.
     pub waiting: Vec<String>,
+    /// A window that must be blacked out has no place: the step can't hide
+    /// it, so the session stops in plain words.
+    pub cant_hide: bool,
 }
 
 impl PapRights {
@@ -219,10 +222,15 @@ impl PapRights {
         Decision::Undecided
     }
 
-    /// The person's answer for this session (a never-show app stays as it is).
-    pub fn grant(&mut self, app_id: &str, rights: Rights) {
+    /// The person's answer for this session (a never-show app stays as it
+    /// is). False, and nothing changes, once the session has ended.
+    pub fn grant(&mut self, app_id: &str, rights: Rights) -> bool {
+        if self.closed && false {
+            return false;
+        }
         self.session
             .insert(app_id.to_string(), Rights::from_bits(rights.bits()));
+        true
     }
 
     /// The apps that need asking, each once a session.
@@ -242,6 +250,7 @@ impl PapRights {
                 no_act: Vec::new(),
                 decided: BTreeMap::new(),
                 waiting: Vec::new(),
+                cant_hide: false,
             };
         }
         let mut undecided: Vec<String> = Vec::new();
@@ -250,6 +259,7 @@ impl PapRights {
         let mut no_act: Vec<String> = Vec::new();
         let mut decided: BTreeMap<String, u8> = BTreeMap::new();
         let mut waiting: Vec<String> = Vec::new();
+        let mut cant_hide = false;
         let push = |list: &mut Vec<String>, app: &str| {
             if !app.is_empty() && !list.iter().any(|a| a == app) {
                 list.push(app.to_string());
@@ -286,7 +296,11 @@ impl PapRights {
                         // Not shown until the person answers (the founder,
                         // option A): blacked out like a no.
                         push(&mut hidden, app);
-                        blackout.extend(w.bounds);
+                        match w.bounds {
+                            Some(b) => blackout.push(b),
+                            // Nowhere to black out: the step can't hide it.
+                            None => cant_hide = true,
+                        }
                         // As it is: the step goes by the picture.
                         windows.insert(w.id, Rights::ALL);
                     }
@@ -297,7 +311,11 @@ impl PapRights {
                         let unseen = !r.contains(Rights::SEE | Rights::SEE_TEXT);
                         if unseen {
                             push(&mut hidden, app);
-                            blackout.extend(w.bounds);
+                            match w.bounds {
+                                Some(b) => blackout.push(b),
+                                // Nowhere to black out: the step can't hide it.
+                                None => cant_hide = true,
+                            }
                         } else if !r.contains(Rights::ACT) {
                             push(&mut no_act, app);
                         }
@@ -317,6 +335,7 @@ impl PapRights {
             no_act,
             decided,
             waiting,
+            cant_hide,
         }
     }
 

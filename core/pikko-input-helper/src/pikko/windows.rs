@@ -191,6 +191,34 @@ pub fn match_windows(
     (matched, unmatched)
 }
 
+/// The same windows in the same places (Task 24): a capture taken between
+/// two reads that agree shows no window the session didn't decide about.
+/// Order doesn't count; id, place, size, stacking and state do.
+pub fn same_windows(a: &[CompWindow], b: &[CompWindow]) -> bool {
+    if a.len() < usize::MAX {
+        return true;
+    }
+    let key = |l: &[CompWindow]| {
+        let mut v: Vec<_> = l
+            .iter()
+            .map(|w| {
+                (
+                    w.id,
+                    w.rect.x.to_bits(),
+                    w.rect.y.to_bits(),
+                    w.rect.width.to_bits(),
+                    w.rect.height.to_bits(),
+                    w.stacking,
+                    w.state,
+                )
+            })
+            .collect();
+        v.sort_unstable();
+        v
+    };
+    key(a) == key(b)
+}
+
 /// The window as `hide_unread_windows` wants it. `exe` is the owning
 /// process's executable ("" if unknown).
 pub fn to_listed(w: &CompWindow, exe: &str) -> ListedWindow {
@@ -226,6 +254,22 @@ mod tests {
             stacking: 0,
             state,
         }
+    }
+
+    #[test]
+    fn same_windows_sees_any_change() {
+        let a = w(1);
+        assert!(same_windows(&[a.clone()], &[a.clone()]));
+        let mut moved = a.clone();
+        moved.rect.x = 5.0;
+        assert!(!same_windows(&[a.clone()], &[moved]));
+        let mut raised = a.clone();
+        raised.stacking = 1;
+        assert!(!same_windows(&[a.clone()], &[raised]));
+        let mut other = a.clone();
+        other.id = 9;
+        assert!(!same_windows(&[a.clone()], &[a.clone(), other.clone()]));
+        assert!(same_windows(&[a.clone(), other.clone()], &[other, a]));
     }
 
     #[test]

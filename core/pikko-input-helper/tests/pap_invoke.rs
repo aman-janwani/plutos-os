@@ -22,7 +22,7 @@ use async_trait::async_trait;
 use pap::desktop::{Desktop, SourceRef, View};
 use pap::invoke::{
     Decided, InvokeEnv, NO_ACT_WORDS, RequestIds, SETTINGS_WORDS, TIMED_OUT, UNPROVEN_WORDS, files,
-    input_refusal, input_refusal_with, invoke, source_window_focused,
+    input_refusal, input_refusal_with, invoke, seen_at, source_window_focused,
 };
 use pap::serve::serve;
 use pap::sources::{NativeSource, Refusal, SharedSources, Taken};
@@ -1817,4 +1817,35 @@ fn input_needs_a_decided_right_in_a_text_loop_session() {
         ),
         Some(SETTINGS_WORDS)
     );
+}
+
+#[test]
+fn a_session_sees_only_the_windows_it_may() {
+    // Task 24: what the helper lists for a text-loop session (and keeps in
+    // its pictures) is in a proven window decided with see and see text,
+    // and only while the focused window is one (its popups lie anywhere).
+    let windows = [mail_window(), settings_window()];
+    let no_unit = |_: i32| None;
+    let mut decided = Decided::new();
+    decided.insert(APP.into(), 1 | 2 | 4 | 16);
+    decided.insert(SETTINGS.into(), 1 | 2 | 4 | 16);
+    let at = |x, y| Point { x, y };
+    assert!(seen_at(&windows, at(150.0, 80.0), &decided, &no_unit));
+    assert!(seen_at(&windows, at(900.0, 200.0), &decided, &no_unit));
+    assert!(
+        !seen_at(&windows, at(50.0, 800.0), &decided, &no_unit),
+        "outside every window: a popup, the desktop"
+    );
+    let other = |_: i32| Some("com.example.Evil".to_string());
+    assert!(
+        !seen_at(&windows, at(150.0, 80.0), &decided, &other),
+        "unproven"
+    );
+    // Mail (focused) without see text: nothing is seen, Settings neither.
+    decided.insert(APP.into(), 1 | 16);
+    assert!(!seen_at(&windows, at(150.0, 80.0), &decided, &no_unit));
+    assert!(!seen_at(&windows, at(900.0, 200.0), &decided, &no_unit));
+    // An app not decided at all (a window that appeared since): unseen.
+    decided.remove(APP);
+    assert!(!seen_at(&windows, at(150.0, 80.0), &decided, &no_unit));
 }

@@ -850,9 +850,12 @@ impl ComputerService {
         until: GrantUntil,
     ) -> Response {
         let until = {
+            // Held until the grant is published: the session's end (which
+            // closes these rights first) can't come between the two, so the
+            // shell never hears of a grant after it ended the session's.
             let mut r = rights.lock().unwrap_or_else(|e| e.into_inner());
             // The job ended while the answer was on its way: nothing to give.
-            if r.is_closed() {
+            if !r.grant(app_id, FIRST_USE_YES) {
                 return Response::Done {
                     message: JOB_ENDED.into(),
                     place: None,
@@ -860,19 +863,19 @@ impl ComputerService {
                     result: None,
                 };
             }
-            r.grant(app_id, FIRST_USE_YES);
             // A saved list that can't be read is never written over: this
             // job only, and said so.
-            match until {
+            let until = match until {
                 GrantUntil::Always if r.is_damaged() => None,
                 u => Some(u),
-            }
+            };
+            self.events.publish(Response::PapGrant {
+                app_id: app_id.to_string(),
+                rights: FIRST_USE_YES.bits(),
+                until: until.unwrap_or(GrantUntil::Session),
+            });
+            until
         };
-        self.events.publish(Response::PapGrant {
-            app_id: app_id.to_string(),
-            rights: FIRST_USE_YES.bits(),
-            until: until.unwrap_or(GrantUntil::Session),
-        });
         let message = match until {
             Some(GrantUntil::Session) => format!("Okay, I'll read and use {name} for this job."),
             Some(GrantUntil::Always) => format!("Okay, I'll read and use {name} from now on."),
@@ -943,7 +946,7 @@ impl ComputerService {
         } = &what
         {
             let mut r = rights.lock().unwrap_or_else(|e| e.into_inner());
-            if r.is_closed() {
+            if !r.grant(app_id, FIRST_USE_NO) {
                 return Some(Response::Done {
                     message: JOB_ENDED.into(),
                     place: None,
@@ -951,7 +954,6 @@ impl ComputerService {
                     result: None,
                 });
             }
-            r.grant(app_id, FIRST_USE_NO);
             return Some(Response::Done {
                 message: format!("Okay, I won't read or use {name}."),
                 place: None,

@@ -1183,3 +1183,40 @@ async fn an_unanswered_app_never_reaches_the_model_until_this_time() {
         outline_of(call)
     );
 }
+
+// ---- fix round 2 ----------------------------------------------------------
+
+#[test]
+fn a_late_answer_after_close_changes_nothing() {
+    let mut g = gate(None);
+    g.close();
+    assert!(!g.grant(MAIL, FIRST_USE_YES), "a yes after the end");
+    assert_eq!(g.decision(MAIL), Decision::Undecided);
+    assert!(!g.grant(MAIL, FIRST_USE_NO), "a no after the end");
+    assert_eq!(g.decision(MAIL), Decision::Undecided);
+    // Before the end, the same answer counts.
+    let mut g = gate(None);
+    assert!(g.grant(MAIL, FIRST_USE_NO));
+    assert_eq!(g.decision(MAIL), Decision::Decided(FIRST_USE_NO));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_window_to_black_out_with_no_place_stops_the_session() {
+    // An unanswered app's window the helper gave no bounds: nothing to black
+    // out, so the step gives up in plain words and sends nothing.
+    let mut tree: Vec<Node> = desk().iter().cloned().collect();
+    tree.iter_mut().find(|n| n.id == 2).unwrap().bounds = None;
+    let tree = Mirror::from_tree(0, 1, tree, Some(5));
+    let r = rig(true, gate(None));
+    r.helper.push_pap(snap(&tree, 10));
+    let mut s = session();
+    let st = step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+    assert_eq!(
+        st,
+        SessionState::GaveUp {
+            reason: "I couldn't hide private parts of the screen, so I stopped.".into()
+        }
+    );
+    assert!(r.model.calls().is_empty(), "nothing went to the model");
+    assert_eq!(r.helper.captures(), 0);
+}
