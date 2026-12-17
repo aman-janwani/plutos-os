@@ -192,6 +192,11 @@ for s in preinst config triggers; do
 done
 I=/var/lib/dpkg/info/pikko-apps
 grep -q 'apparmor_parser -r -T -W /etc/apparmor.d/pikko-browser || true' $I.postinst || fail "postinst does not (only) load the browser's profile"
+# It loads nothing when the profile is disabled, in a chroot (an image build)
+# or without AppArmor (aa-enabled), as dh_apparmor's snippet does.
+grep -q '! -e /etc/apparmor.d/disable/pikko-browser' $I.postinst || fail "postinst ignores /etc/apparmor.d/disable/pikko-browser"
+grep -q '! ischroot' $I.postinst || fail "postinst would load the profile from a chroot"
+grep -q 'aa-enabled --quiet' $I.postinst || fail "postinst does not ask aa-enabled"
 grep -q 'apparmor_parser -R /etc/apparmor.d/pikko-browser || true' $I.prerm || fail "prerm does not unload the browser's profile"
 grep -q 'rm -f /var/cache/apparmor/\*/pikko-browser /etc/apparmor.d/local/pikko-browser' $I.postrm || fail "postrm does not clean the profile's cache"
 for s in postinst prerm postrm; do
