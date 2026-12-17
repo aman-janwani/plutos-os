@@ -665,7 +665,10 @@ for (const k of [
     await frame.getByRole("button", { name: "Don't save" }).click();
     await expect.poll(async () => (await appCalls(page)).some((c) => c.call === `${k.ns}_open`)).toBe(true);
     // Taken back on the old one it would be lost with it; nor is it changed.
+    const asked = Date.now();
     expect((await invoke(page, 0, undo, { token: r.undoToken! })).status).toBe("refused");
+    // Said while the helper still listens: it waits 2 s for an answer.
+    expect(Date.now() - asked).toBeLessThan(1800);
     expect((await invoke(page, 0, change, k.params)).status).toBe("refused");
     // One asked just before the load ends isn't done to the next file.
     const late = await begin(page, 0, change, k.params);
@@ -675,6 +678,34 @@ for (const k of [
     await expect(frame.getByText("Water")).toHaveCount(0);
     // It takes verbs again.
     expect((await invoke(page, 0, change, k.params)).status).toBe("done");
+  });
+}
+
+for (const k of [
+  { kind: "document", frame: "Document", ns: "docs", change: "doc.insert_text", params: { text: "Water" }, undo: "doc.undo", first: `window.__pikkoDocsBody = ${JSON.stringify(doc("First"))};` },
+  { kind: "presentation", frame: "Presentation", ns: "slides", change: "slides.add_slide", params: {}, undo: "slides.undo", first: `window.__pikkoSlidesBody = ${JSON.stringify(DECK)};` },
+] as const) {
+  test(`a_verb_is_refused_when_the_${k.kind}_opened_cannot_be_shown`, async ({ page }) => {
+    await page.route("**/__fixture/first.js", (r) => r.fulfill({ contentType: "text/javascript", body: k.first }));
+    await page.route("**/__fixture/lost.js", (r) => r.fulfill({ status: 404, contentType: "text/plain", body: "" }));
+    await mount(page);
+    await page.evaluate((ns) => {
+      const replies = window.__mockApp!.replies;
+      replies[`${ns}_new`] = { name: "Untitled", saved: false, body_url: "/__fixture/first.js" };
+      replies[`${ns}_pick_open`] = { token: "tok-next" };
+      replies[`${ns}_open`] = { name: "Next", saved: true, body_url: "/__fixture/lost.js" };
+    }, k.ns);
+    await newTab(page, k.kind);
+    const frame = page.frameLocator(`iframe[title^="${k.frame}"]`);
+    const change = await verb(page, 0, k.change);
+    const undo = await verb(page, 0, k.undo);
+    const r = await invoke(page, 0, change, k.params);
+    expect(r.status).toBe("done");
+    await frame.getByRole("button", { name: "Open", exact: true }).click();
+    await frame.getByRole("button", { name: "Don't save" }).click();
+    await expect(frame.getByText(/isn't available any more/)).toBeVisible();
+    expect((await invoke(page, 0, change, k.params)).status).toBe("refused");
+    expect((await invoke(page, 0, undo, { token: r.undoToken! })).status).toBe("refused");
   });
 }
 
