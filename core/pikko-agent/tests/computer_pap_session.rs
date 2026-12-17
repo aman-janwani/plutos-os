@@ -1065,6 +1065,11 @@ async fn a_pressed_wait_waits_for_a_person_and_other_input_still_pauses() {
     let mut r = rig(text_on());
     r.deps.clock = clock.clone();
     r.helper.push_pap(snap(&desk(), 10));
+    let mut s = session();
+    // A step before it: the bar shows Working.
+    r.helper
+        .push_wait(Ok(pap_tree::WaitOutcome::True { after_ms: 0 }));
+    step(&r, &mut s, SCROLL, scroll()).await;
     let (helper, at) = (r.helper.clone(), clock.clone());
     r.helper.push_wait_doing(
         Ok(pap_tree::WaitOutcome::True { after_ms: 5000 }),
@@ -1074,7 +1079,6 @@ async fn a_pressed_wait_waits_for_a_person_and_other_input_still_pauses() {
             helper.set_user_active_from(at.now());
         },
     );
-    let mut s = session();
     let st = step(
         &r,
         &mut s,
@@ -1084,8 +1088,8 @@ async fn a_pressed_wait_waits_for_a_person_and_other_input_still_pauses() {
     .await;
     assert_eq!(st, SessionState::Running);
     assert_eq!(
-        r.helper.pap_waits(),
-        vec![("pressed apply".to_string(), Duration::from_secs(60))]
+        r.helper.pap_waits()[1],
+        ("pressed apply".to_string(), Duration::from_secs(60))
     );
     // agentd shows no NeedsYou of its own (the helper does, once its wait
     // has begun), and its bar goes up again after.
