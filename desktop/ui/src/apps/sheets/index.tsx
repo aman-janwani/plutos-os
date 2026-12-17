@@ -81,7 +81,7 @@ const ANOTHER_BOOK = "Another workbook is open in this window now, so I left it 
 const OPENING = "Another file is being opened here. Try again once it is.";
 const LOST_TO_RELOAD = "Something else changed this file, so its new version is open. What you typed just now wasn't kept.";
 /** A verb's answer to a call that went wrong. */
-const notDone = (e: unknown): VerbResult => (words(e) === ANOTHER_BOOK ? refused(ANOTHER_BOOK) : failed(words(e)));
+const notDone = (e: unknown): VerbResult => ([ANOTHER_BOOK, OPENING].includes(words(e)) ? refused(words(e)) : failed(words(e)));
 
 const report = (what: string, e: unknown): void => console.log(`sheets: ${what} failed: ${words(e)}`);
 const two = (n: number): string => String(n).padStart(2, "0");
@@ -139,6 +139,8 @@ function Sheets({ app }: { app: AppApi }) {
   const cur = useRef({ opening: 0, leaving: null as number | null, sheet: 0, row: 0, col: 0, draft: null as string | null, dirty: false, changed: false, hasFile: false, saving: false, drafting: false, busy: false, goneSaid: false, changes: 0, edits: 0, book: 0 });
   /** The edits sent to the host, until what it answers is dealt with here. */
   const writing: Underway = useRef<Promise<void> | null>(null);
+  /** The workbooks on their way here. */
+  const loading: Underway = useRef<Promise<void> | null>(null);
   /** Changes made for the agent, kept for `sheet.undo` (one workbook's). */
   const tokens = useRef(new UndoTokens<AgentChange>("sheet")).current;
   /** The token of the workbook shown, when it was opened by one (the agent's
@@ -225,15 +227,16 @@ function Sheets({ app }: { app: AppApi }) {
 
   /** Runs `open` with the workbook shown locked: it goes once another is open,
    * so what was typed meanwhile would be lost. It can be changed again if it stays. */
-  const locked = async <T,>(open: () => Promise<T>): Promise<T> => {
-    setOpening(++cur.current.opening > 0);
-    try {
-      return await open();
-    } finally {
-      setOpening(--cur.current.opening > 0);
-      cur.current.leaving = null;
-    }
-  };
+  const locked = <T,>(open: () => Promise<T>): Promise<T> =>
+    track(loading, async () => {
+      setOpening(++cur.current.opening > 0);
+      try {
+        return await open();
+      } finally {
+        setOpening(--cur.current.opening > 0);
+        cur.current.leaving = null;
+      }
+    });
 
   /** Asks the host for another workbook with `body` and shows it (see `show`). */
   const load = (body: Parameters<typeof appCall>[0]): Promise<boolean> => locked(async () => show((await appCall(body)) as BookInfo));
@@ -600,23 +603,37 @@ function Sheets({ app }: { app: AppApi }) {
     }
   };
 
-  /** Writes `edits` to sheet `sh` of workbook `book` as one step (the host
-   * refuses it when the window holds another by then); `back` takes it back,
+  /** Throws unless `book` is the workbook shown, with no other on its way:
+   * what is done to one that goes is in no file, so a verb must not call it done. */
+  const stays = (book: number) => {
+    if (cur.current.book !== book) throw new Error(ANOTHER_BOOK);
+    if (cur.current.opening > 0) throw new Error(OPENING);
+  };
+
+  /** Writes `edits` to sheet `sh` of workbook `book` as one step, refused when
+   * the window holds another by then, or is about to; `back` takes it back,
    * and is the student's Ctrl+Z step too when `history`. Returns the edits as
    * the module kept them. */
   const writeStep = async (book: number, sh: number, edits: CellInput[], back: CellInput[], history: boolean): Promise<CellInput[]> => {
-    const r = (await appCall({ call: "sheets_apply", args: { book, sheet: sh, edits } })) as { cells?: CellData[] };
-    // Another workbook is shown by now: these cells aren't its.
-    if (cur.current.book !== book) return edits;
-    const got = r.cells ?? [];
-    put(got);
-    if (history) {
-      undo.current.push({ sheet: sh, back });
-      if (undo.current.length > MAX_UNDO) undo.current.shift();
-    }
-    markChanged();
-    void refreshInfo();
-    if (panel === "charts") void refreshCharts(sh);
+    stays(book);
+    const got = await track(writing, async () => {
+      const r = (await appCall({ call: "sheets_apply", args: { book, sheet: sh, edits } })) as { cells?: CellData[] };
+      const cells = r.cells ?? [];
+      // Another workbook is shown by now: these cells aren't its.
+      if (cur.current.book !== book) return cells;
+      put(cells);
+      if (history) {
+        undo.current.push({ sheet: sh, back });
+        if (undo.current.length > MAX_UNDO) undo.current.shift();
+      }
+      markChanged();
+      void refreshInfo();
+      if (panel === "charts") void refreshCharts(sh);
+      return cells;
+    });
+    // One that opens over it meanwhile ("Use the other version") decides whether it is done.
+    while (loading.current !== null) await loading.current;
+    stays(book);
     const kept = new Map(got.filter((c) => c.sheet === sh).map((c) => [keyOf(c.row, c.col), c.input]));
     return edits.map((e) => ({ ...e, input: kept.get(keyOf(e.row, e.col)) ?? e.input }));
   };
@@ -661,10 +678,14 @@ function Sheets({ app }: { app: AppApi }) {
       const plan = insertRowPlan(cells, above - 1, s.name);
       if ("error" in plan) return refused(plan.error);
       // Below the last row in use with nothing pointing there: nothing moves.
-      if (plan.edits.length === 0) return done();
+      if (plan.edits.length === 0) {
+        stays(shown);
+        return done();
+      }
       if (plan.edits.length > MAX_EDITS) return refused(`That would change more than ${MAX_EDITS} cells at once, so insert this row by hand.`);
       // The plan is of the sheet as it was read: not if it changed since,
       // here, in the file on disk (another window), or in the module.
+      stays(shown);
       const look = (await appCall({ call: "sheets_look" })) as BookInfo;
       if (look.state === "reloaded") reload(look);
       if (look.state === "ask") setOutside("ask");
@@ -693,6 +714,7 @@ function Sheets({ app }: { app: AppApi }) {
       if (!now) return refused(ANOTHER_BOOK);
       if (cur.current.draft !== null) return refused(BUSY_TYPING);
       const was = now.get(keyOf(at.row, at.col)) ?? "";
+      stays(book);
       if (was === value) return done();
       const back = [{ ...at, input: was }];
       const applied = await writeStep(book, sh, [{ ...at, input: value }], back, true);

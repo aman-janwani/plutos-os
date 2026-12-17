@@ -641,6 +641,94 @@ for (const slow of ["sheets_window", "sheets_open"] as const) {
   }
 }
 
+type Held = Window & { __letGo?: () => void };
+
+/** Holds the next `call` until `letGo`: "asked" before the host does anything,
+ * "done" once it has and the page hasn't heard. */
+async function hold(page: Page, call: string, when: "asked" | "done") {
+  await page.evaluate(
+    ([name, at]) => {
+      const pikko = (window as unknown as { webkit: { messageHandlers: { pikko: { postMessage(m: string): Promise<unknown> } } } }).webkit.messageHandlers.pikko;
+      const send = pikko.postMessage.bind(pikko);
+      const gate = () => new Promise<void>((ok) => ((window as Held).__letGo = ok));
+      pikko.postMessage = async (m) => {
+        if ((JSON.parse(m) as { body: { call: string } }).body.call !== name) return send(m);
+        pikko.postMessage = send;
+        if (at === "asked") await gate();
+        const answer = await send(m);
+        if (at === "done") await gate();
+        return answer;
+      };
+    },
+    [call, when] as const,
+  );
+}
+const held = (page: Page) => page.waitForFunction(() => (window as Held).__letGo !== undefined);
+const letGo = (page: Page) =>
+  page.evaluate(() => {
+    const w = window as Held;
+    w.__letGo!();
+    delete w.__letGo;
+  });
+
+for (const id of ["sheet.set_cell", "sheet.insert_row", "sheet.undo"] as const) {
+  test(`a_sheet_verb_is_refused_while_the_host_still_reads_the_next_workbook (${id})`, async ({ page }) => {
+    await mount(page);
+    await openBook(page);
+    const frame = page.frameLocator('iframe[title^="Spreadsheet"]');
+    const r = await invoke(page, 0, await verb(page, 0, "sheet.set_cell"), { cell: "B3", value: "36" });
+    expect(r.status).toBe("done");
+    await frame.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(frame.getByText("Saved.")).toBeVisible();
+    // Nothing unsaved: nothing is asked. The host holds this one until it has read the next.
+    await page.evaluate(() => (window.__mockApp!.replies.sheets_pick_open = { token: "tok-other" }));
+    await hold(page, "sheets_open", "asked");
+    await frame.getByRole("button", { name: "Open", exact: true }).click();
+    await held(page);
+    const before = await book(page);
+    const params: Record<string, string | number> =
+      id === "sheet.undo" ? { token: r.undoToken! } : id === "sheet.set_cell" ? { cell: "B2", value: "99" } : { above: 2 };
+    const answer = await invoke(page, 0, await verb(page, 0, id), params);
+    expect(answer.status, answer.message).toBe("refused");
+    expect(await book(page)).toEqual(before);
+    await letGo(page);
+    await expect(frame.getByText("Opening…")).toHaveCount(0);
+    // It takes verbs again.
+    expect((await invoke(page, 0, await verb(page, 0, "sheet.set_cell"), { cell: "B2", value: "99" })).status).toBe("done");
+  });
+}
+
+test("a_change_under_way_is_asked_about_before_another_workbook_opens", async ({ page }) => {
+  await mount(page);
+  await openBook(page);
+  const frame = page.frameLocator('iframe[title^="Spreadsheet"]');
+  const setCell = await verb(page, 0, "sheet.set_cell");
+  await page.evaluate(() => (window.__mockApp!.replies.sheets_pick_open = { token: "tok-other" }));
+  await hold(page, "sheets_apply", "done");
+  const asked = await begin(page, 0, setCell, { cell: "B2", value: "99" });
+  await held(page);
+  await frame.getByRole("button", { name: "Open", exact: true }).click();
+  await page.waitForTimeout(300);
+  await letGo(page);
+  expect((await answered(page, asked)).status).toBe("done");
+  await expect(frame.getByRole("alertdialog", { name: "Save your changes?" })).toBeVisible();
+  expect((await appCalls(page)).filter((c) => c.call === "sheets_open")).toHaveLength(0);
+});
+
+test("a_change_to_a_version_that_went_meanwhile_is_never_called_done", async ({ page }) => {
+  await mount(page, { ...marks(), look: "ask" });
+  await openBook(page);
+  const frame = page.frameLocator('iframe[title^="Spreadsheet"]');
+  const setCell = await verb(page, 0, "sheet.set_cell");
+  await hold(page, "sheets_apply", "done");
+  const asked = await begin(page, 0, setCell, { cell: "B2", value: "99" });
+  await held(page);
+  await frame.getByRole("button", { name: "Use the other version" }).click();
+  await expect(frame.getByText("Opened the other version.")).toBeVisible();
+  await letGo(page);
+  expect((await answered(page, asked)).status).toBe("refused");
+});
+
 /** A run of plain text, and a document of one paragraph, as a body holds them. */
 const SLOW_URL = "/__fixture/slow.js";
 const doc = (text: string) => ({ format_version: 1, title: "", page: "A4", blocks: [{ type: "paragraph", align: "Left", runs: [run(text)] }] });
