@@ -46,6 +46,17 @@ pub struct WindowHandle {
 }
 
 impl WindowHandle {
+    /// No window at all, for a backend's tests.
+    #[cfg(test)]
+    pub fn none() -> WindowHandle {
+        WindowHandle {
+            window: glib::WeakRef::new(),
+            view: Rc::default(),
+            events: Rc::default(),
+            tab: None,
+        }
+    }
+
     /// The same window, as one Office tab's editor sees it.
     pub fn for_tab(&self, tab: Option<u8>) -> WindowHandle {
         WindowHandle {

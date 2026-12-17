@@ -321,3 +321,65 @@ impl AppBackend for DocsApp {
         Some("Docs".to_owned())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_that_starts_again_is_told_the_file_its_text_is_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap();
+        let app = DocsApp {
+            module: DocsModule::new(
+                home.join("state/drafts"),
+                std::process::id(),
+                current_pid_start(),
+                PathBuf::from("/nonexistent"),
+            ),
+            runtime: OnceCell::new(),
+        };
+        let ctx = AppCtx::test(&home);
+        let main = glib::MainContext::new();
+        let call = |c: AppCall| main.block_on(app.handle(c, &ctx)).unwrap();
+        let id = |r: &Value| r["doc"].as_u64().unwrap() as u32;
+        let text = serde_json::to_string(&pikko_office::docs::blank()).unwrap();
+        let sent = |doc: u32| {
+            let total = text.len() as u32;
+            let r = call(AppCall::DocsSaveBegin { doc, total });
+            let upload = r["upload"].as_u64().unwrap() as u32;
+            call(AppCall::DocsSaveChunk {
+                doc,
+                upload,
+                seq: 0,
+                text: text.clone(),
+            });
+            upload
+        };
+        // What the page is given once it has started again with its own text.
+        let again = |doc: u32| {
+            let upload = sent(doc);
+            call(AppCall::DocsDraftEnd { doc, upload });
+            let r = call(AppCall::DocsRecoverTake);
+            assert_eq!(r["resumed"], true);
+            r["token"].clone()
+        };
+        let file = |name: &str| {
+            let doc = id(&call(AppCall::DocsNew));
+            let path = home.join(name);
+            app.module.choose_target(1, doc, path.clone()).unwrap();
+            let upload = sent(doc);
+            call(AppCall::DocsSaveEnd { doc, upload });
+            issue_existing(&ctx, &path).unwrap()
+        };
+        let (launched, next) = (file("a.pikkodoc"), file("b.pikkodoc"));
+
+        call(AppCall::DocsOpen { token: launched });
+        let token = next.clone();
+        let doc = id(&call(AppCall::DocsOpen { token }));
+        assert_eq!(again(doc), json!(next));
+        // A document with no file of its own has none to name.
+        let doc = id(&call(AppCall::DocsNew));
+        assert_eq!(again(doc), Value::Null);
+    }
+}

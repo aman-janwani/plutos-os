@@ -84,6 +84,25 @@ impl pikko_apps_common::tokens::PathCtx for AppCtx {
     }
 }
 
+#[cfg(test)]
+impl AppCtx {
+    /// Window 1 of a person whose home folder is `home` (canonical).
+    pub fn test(home: &std::path::Path) -> AppCtx {
+        AppCtx {
+            window: WindowHandle::none(),
+            win_id: 1,
+            tokens: Rc::default(),
+            shared: Rc::default(),
+            roots: Roots {
+                home: home.to_path_buf(),
+                drives: Vec::new(),
+            },
+            agent: AgentClient::new(home.join("no-agentd")),
+            launch: Vec::new(),
+        }
+    }
+}
+
 #[async_trait(?Send)]
 pub trait AppBackend {
     fn app(&self) -> AppId;

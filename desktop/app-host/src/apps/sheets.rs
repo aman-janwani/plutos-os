@@ -232,3 +232,45 @@ impl AppBackend for SheetsApp {
         Some("Sheets".to_owned())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pikko_apps_common::tokens::issue_existing;
+
+    #[test]
+    fn a_page_that_starts_again_is_told_the_file_its_workbook_is_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap();
+        let app = SheetsApp {
+            module: SheetsModule::new(
+                home.join("state/drafts"),
+                std::process::id(),
+                current_pid_start(),
+                PathBuf::from("/nonexistent"),
+            ),
+            runtime: OnceCell::new(),
+        };
+        let ctx = AppCtx::test(&home);
+        let main = glib::MainContext::new();
+        let call = |c: AppCall| main.block_on(app.handle(c, &ctx)).unwrap();
+        let file = |name: &str| {
+            let book = call(AppCall::SheetsNew)["book"].as_u64().unwrap() as u32;
+            let path = home.join(name);
+            app.module.choose_target(1, book, path.clone()).unwrap();
+            call(AppCall::SheetsSave { book });
+            issue_existing(&ctx, &path).unwrap()
+        };
+        let (launched, next) = (file("a.pikkosheet"), file("b.pikkosheet"));
+
+        call(AppCall::SheetsOpen { token: launched });
+        let token = next.clone();
+        call(AppCall::SheetsOpen { token });
+        let now = call(AppCall::SheetsCurrent);
+        assert_eq!(now["open"], true);
+        assert_eq!(now["token"], json!(next));
+        // A workbook with no file of its own has none to name.
+        call(AppCall::SheetsNew);
+        assert_eq!(call(AppCall::SheetsCurrent)["token"], Value::Null);
+    }
+}
