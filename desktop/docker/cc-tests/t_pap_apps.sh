@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# Plutos's own apps over rings (Task 23): Notes and Office's Sheets publish
+# their trees through pikko-labwc, and do nothing while nobody reads them.
+# (The dock is t_pap_shell.sh's, the verbs t_pap_office.sh's, and which picture
+# a tree goes with t_pap_frames.sh's.)
+#   no_tree_work_while_unobserved: while Notes is typed into, not a byte goes
+#     into its ring; the ring takes one page of memory; and idle, Notes takes no
+#     processor time to speak of
+#   notes_tree_arrives_over_ring, and follows what is typed
+#   ring_size_env_override_applies (PLUTOS_PAP_RING_BYTES)
+#   sheets_tree_arrives_over_ring, through the smallest ring there is
+#   the_tree_goes_with_the_window
+# shellcheck disable=SC2016
+# shellcheck source-path=SCRIPTDIR
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+# shellcheck source=../rig/rig.sh
+. desktop/docker/rig/rig.sh
+# shellcheck source=../session-tests/shell.sh
+. desktop/docker/session-tests/shell.sh
+# shellcheck source=../app-tests/apphost.sh
+. desktop/docker/app-tests/apphost.sh
+# shellcheck source=pap_lib.sh
+. desktop/docker/cc-tests/pap_lib.sh
+
+TMP="$(mktemp -d /tmp/cc-pap-apps.XXXXXX)"
+# shellcheck disable=SC2154
+trap 'rc=$?; [ "$rc" -eq 0 ] || { for f in "$TMP"/*.err "${RIG_OUT:-/nonexistent}"/app-*.log; do [ -f "$f" ] || continue; echo "--- $f" >&2; grep -i pap "$f" | tail -n 15 | cut -c -600 >&2; done; }; exec 5>&- 7>&-; rig_down; rm -rf "$TMP"' EXIT
+
+: "${RIG_LABWC:?run through desktop/docker/cc-tests/run.sh}"
+fail() { echo "$*" >&2; exit 1; }
+
+pap_build "$TMP/pap"
+cargo build -q --manifest-path core/Cargo.toml -p agentd
+AGENTD_BIN="$PWD/core/target/debug/agentd"
+shell_build
+app_build
+APP_BIN="$(pap_app_bin "$APP_BIN")"
+rig_up --trusted
+shell_start
+pap_admin_up
+pap_grant org.pikkoos.Notes 7
+pap_grant org.pikkoos.Office 7
+export XDG_SESSION_TYPE=wayland HOME="$RIG_RUNTIME/home"
+export XDG_DATA_HOME="$RIG_RUNTIME/data"
+mkdir -p "$HOME/Documents"
+echo '{}' >"$TMP/guard.json"
+rig_spawn "$AGENTD_BIN" --fake-system --fake-cloud >>"$RIG_OUT/agentd.log" 2>&1
+rig_wait '[ -S "$XDG_RUNTIME_DIR/pikko/agentd.sock" ]' 20 || fail "agentd did not start"
+
+dump() { # NAME: what the helper reads now
+  "$DRIVE" --fake-guard "$TMP/guard.json" pap-dump all 3000 >"$TMP/$1.jsonl" 2>"$TMP/$1.err" || fail "$1: the read failed"
+}
+nodes() { jq -c '.nodes[]?' "$TMP/$1.jsonl"; } # NAME
+by_key() { nodes "$1" | jq -c --arg k "$2" 'select(.key == $k)'; } # NAME KEY
+rings() { pap_hook "pap count" | jq '.live - .shell'; } # the apps' scenes
+
+# The processor time (ms) of $APP_PID and everything under it.
+cpu_ms() {
+  python3 -I - "$APP_PID" <<'PY'
+import os, sys
+
+kids, ticks = {}, {}
+for p in filter(str.isdigit, os.listdir("/proc")):
+    try:
+        f = open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()
+    except OSError:
+        continue
+    kids.setdefault(int(f[1]), []).append(int(p))
+    ticks[int(p)] = int(f[11]) + int(f[12])
+todo, total = [int(sys.argv[1])], 0
+while todo:
+    p = todo.pop()
+    total += ticks.get(p, 0)
+    todo += kids.get(p, [])
+print(total * 1000 // os.sysconf("SC_CLK_TCK"))
+PY
+}
+idle_cpu() { # SECONDS: ms of processor time in that long, doing nothing
+  local before
+  before="$(cpu_ms)"
+  sleep "$1"
+  echo $(($(cpu_ms) - before))
+}
+
+# ---- no_tree_work_while_unobserved
+APP_PAGE="" app_start notes
+rig_wait '[ "$(rings)" = 1 ]' 30 || fail "Notes has no scene: $(pap_hook "pap count")"
+# The first key can be lost while the window takes the keyboard.
+note_count() { find "$XDG_DATA_HOME/pikko/notes" -maxdepth 1 -name '*.json' 2>/dev/null | wc -l; }
+rig_wait 'rig_key ctrl+n; sleep 0.6; [ "$(note_count)" -gt 0 ]' 30 || fail "Ctrl+N opened no note"
+rig_type "nobody reads this"
+sleep 3
+# The shell's rings and Notes's: all alike.
+rig_assert_eq "$(pap_rings | sort -u)" "0 4096" "typing writes nothing into a ring, and each takes one page"
+UNOBSERVED="$(idle_cpu 10)"
+echo "unobserved: $UNOBSERVED ms of processor time in 10 s, $(rig_mem "$APP_PID") KiB (Pss) in the host"
+# What is left is the caret's blinking; 2% of one processor allows for it.
+[ "$UNOBSERVED" -le 200 ] || fail "Notes works while nobody reads it: $UNOBSERVED ms in 10 s"
+echo "ok: no_tree_work_while_unobserved"
+
+# ---- notes_tree_arrives_over_ring
+dump notes
+grep -Eq "pap read: 1 window\(s\)" "$TMP/notes.err" || fail "Notes's own tree was not read: $(grep 'pap read' "$TMP/notes.err")"
+rig_assert_eq "$(by_key notes notes.new | jq -r .role)" Button "its New button is there"
+rig_assert_eq "$(by_key notes notes.body | jq -r '.value.text' | grep -c "nobody reads this")" 1 "and what was typed before anybody read"
+rig_assert_eq "$(by_key notes notes.new | jq '(.actions // []) | index(1) != null')" true "a press may be asked of it"
+[ "$(pap_rings | sort -n | tail -n 1 | cut -d' ' -f1)" -gt 1000 ] || fail "nothing went through a ring"
+rig_type " and more"
+sleep 1
+dump notes2
+rig_assert_eq "$(by_key notes2 notes.body | jq -r '.value.text' | grep -c "nobody reads this and more")" 1 "the tree follows the typing"
+AFTER="$(idle_cpu 10)"
+echo "after the reader left: $AFTER ms of processor time in 10 s"
+[ "$AFTER" -le 200 ] || fail "Notes goes on working after its reader left: $AFTER ms in 10 s"
+echo "ok: notes_tree_arrives_over_ring"
+
+# ---- ring_size_env_override_applies
+pap_sizes() {
+  python3 -I - "$RIG_LABWC_PID" <<'PY'
+import os, sys
+
+folder = f"/proc/{sys.argv[1]}/fd"
+sizes = []
+for fd in os.listdir(folder):
+    try:
+        if os.readlink(f"{folder}/{fd}").startswith("/memfd:pap-ring"):
+            sizes.append(os.stat(f"{folder}/{fd}").st_size)
+    except OSError:
+        pass
+print(*sorted(sizes))
+PY
+}
+case " $(pap_sizes) " in *" 131072 "*) fail "a ring is small already" ;; esac
+python3 -I - "$HOME/Documents/Marks.pikkosheet" <<'PY'
+import json, sys, zipfile
+
+cells = [{"row": r, "col": c, "input": f"R{r}C{c} " + "x" * 40, "fmt": "General", "bold": False}
+         for r in range(200) for c in range(8)]
+body = {"format_version": 1, "title": "Marks",
+        "sheets": [{"name": "Sheet1", "col_widths": [], "cells": cells, "charts": []}]}
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.writestr("body.json", json.dumps(body))
+PY
+export PLUTOS_PAP_RING_BYTES=131072
+APP_PAGE="" app_start office "$HOME/Documents/Marks.pikkosheet"
+unset PLUTOS_PAP_RING_BYTES
+rig_wait 'app_title | grep -q "^Marks"' 60 || fail "the workbook did not open: $(app_title)"
+rig_wait '[ "$(rings)" = 2 ]' 30 || fail "Office has no scene: $(pap_hook "pap count")"
+case " $(pap_sizes) " in *" 131072 "*) ;; *) fail "no ring of 128 KiB: $(pap_sizes)" ;; esac
+echo "ok: ring_size_env_override_applies"
+
+# ---- sheets_tree_arrives_over_ring
+sheets_read() {
+  dump sheets
+  [ -n "$(by_key sheets tab.0)" ] && nodes sheets | jq -r '.name // empty, .value.text // empty' | grep -q "R3C2 x"
+}
+rig_wait sheets_read 40 || fail "the workbook's cells were not read"
+grep -Eq "pap read: [12] window\(s\)" "$TMP/sheets.err" || fail "Office's own tree was not read"
+echo "ok: sheets_tree_arrives_over_ring"
+
+# ---- the_tree_goes_with_the_window
+kill "$APP_PID"
+rig_wait '[ "$(rings)" = 1 ]' 20 || fail "Office's scene outlived it: $(pap_hook "pap count")"
+dump gone
+rig_assert_eq "$(by_key gone tab.0)" "" "nothing of it is left to click"
+echo "ok: the_tree_goes_with_the_window"
+
+echo "pap apps OK"

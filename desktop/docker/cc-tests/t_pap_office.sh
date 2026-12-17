@@ -3,7 +3,7 @@
 # F6). It runs with the cc tests because the helper needs the trusted socket,
 # which only the pikko-labwc build serves (the app tests run Ubuntu's labwc).
 # Office runs in the rig with a plain workbook open in a Sheets tab, the
-# helper reads its tree over the stage 2 interim carrier, and the test drives
+# helper reads its tree from the window's ring, and the test drives
 # the helper with `drive` (core/pikko-input-helper/examples/drive.rs):
 #   - `sheet.insert_row {above: 3}` is invoked by name on the workbook's tab
 #     (key `tab.0`: a window may have several workbooks open, so a verb is
@@ -35,7 +35,10 @@ cd "$(dirname "$0")/../../.."
 . desktop/docker/session-tests/shell.sh
 # shellcheck source=../app-tests/apphost.sh
 . desktop/docker/app-tests/apphost.sh
-trap rig_down EXIT
+# shellcheck source=pap_lib.sh
+. desktop/docker/cc-tests/pap_lib.sh
+PAP_TMP="$(mktemp -d /tmp/cc-pap-office.XXXXXX)"
+trap 'exec 5>&-; rig_down; rm -rf "$PAP_TMP"' EXIT
 
 : "${RIG_LABWC:?run through desktop/docker/cc-tests/run.sh}"
 
@@ -45,9 +48,7 @@ if [ ! -f "${PIKKO_UI_DIST:-$PWD/desktop/ui/dist}/apps/office/index.html" ]; the
 fi
 
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
-cargo build -q --manifest-path core/Cargo.toml -p pikko-input-helper --features test-hooks --bins --examples
-DRIVE="$PWD/core/target/debug/examples/drive"
-export PIKKO_INPUT_HELPER="$PWD/core/target/debug/pikko-input-helper"
+pap_build "$PAP_TMP"
 
 # One request for the helper (Task 17's shape): the verb `$2` with params `$3`
 # (JSON) in the window of app `$1`; with a key `$4`, on the node keyed `$4`,
@@ -68,17 +69,15 @@ PY
 
 shell_build
 app_build
+APP_BIN="$(pap_app_bin "$APP_BIN")"
 rig_up --trusted
 shell_start
+pap_admin_up
+pap_grant org.pikkoos.Office 7
 echo '{}' >"$RIG_RUNTIME/guard.json"
 
-# The helper takes pages' trees on the interim carrier (agentd sets this when
-# `[pap] interim = true`).
-export PIKKO_PAP_INTERIM=1
-# The helper starts only inside a Wayland session, and takes trees only from
-# the app host it knows (this test build of it, through the test hooks).
-export XDG_SESSION_TYPE=wayland PIKKO_PAP_INTERIM_APP_EXE
-PIKKO_PAP_INTERIM_APP_EXE="$(readlink -f "$APP_BIN")"
+# The helper starts only inside a Wayland session.
+export XDG_SESSION_TYPE=wayland
 
 # Two plain workbooks (no formats, so the row moves whole): a header, three
 # rows, and a total under them.
