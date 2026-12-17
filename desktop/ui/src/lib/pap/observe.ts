@@ -45,7 +45,9 @@ export interface Provider {
   /** Stops for good (the page is going away). */
   stop(): void;
   /** The host says whether anyone observes the surface. On: a snapshot, then
-   * diffs. Off: nothing is built, and ids start afresh next time. */
+   * diffs. Off: nothing is built. Each element keeps its id for the life of
+   * the page, observed or not (spec, Node), so an invoke resolved just
+   * before a re-observe still reaches the element it was meant for. */
   observed(on: boolean): void;
   /** Sends a fresh snapshot (a resync), if observed. */
   snapshot(): void;
@@ -131,7 +133,6 @@ class WebProvider implements Provider {
       this.unlisten();
       this.cancel();
       this.last = null;
-      this.builder.forgetAll();
     }
   }
 

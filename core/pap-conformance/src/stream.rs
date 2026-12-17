@@ -4,7 +4,7 @@
 //! `pap_tree::Mirror` of it, as the helper does. On the way it checks the
 //! rules that hold for every frame, whatever the scenario (frames apply in
 //! order, an upsert carries only what changed, a secure node never carries
-//! its value, an id never comes back within an observation, a snapshot is
+//! its value, an id never comes back for the life of the surface, a snapshot is
 //! the next thing after a drop), and notes what the scenarios ask about
 //! later (invoke results, text deltas, snapshots, the names of the target's
 //! keyed nodes at each seq).
@@ -133,14 +133,13 @@ impl Stream {
         self.now_ms = ms;
     }
 
-    /// The scene is observed (again): a new stream starts with a snapshot,
-    /// and ids are judged afresh (a provider may number them anew).
+    /// The scene is observed (again): a new stream starts with a snapshot.
+    /// Ids are still judged against every id the run has seen: a provider
+    /// keeps them for the life of its surface (spec, Node).
     pub fn observed(&mut self) {
         self.observed = true;
         self.quiet_from = None;
         self.expect_snapshot = true;
-        self.live.clear();
-        self.ever.clear();
     }
 
     /// Not observed from now: after `grace` ms no frame may come.

@@ -199,11 +199,11 @@ impl NativeSource {
         }
         match self.mirror.apply(f) {
             Ok(a) => {
-                // A whole new tree: a new serial with it. A provider's ids
-                // hold for one observation only (spec, Node), and a
-                // snapshot may be the first of a new one, so no helper id or
-                // verb index of the tree before it may name a node of this
-                // one. The old tree was read under the old serial up to now.
+                // A whole new tree: a new serial with it. A provider keeps
+                // its ids for the life of its surface (spec, Node); this is
+                // a guard against one that doesn't, so no helper id or verb
+                // index of the tree before it may name a node of this one.
+                // The old tree was read under the old serial up to now.
                 if matches!(f.body, Body::Snapshot(_)) && a.complete {
                     self.serial = next_serial();
                 }
@@ -228,9 +228,9 @@ impl NativeSource {
     }
 
     /// The source is subscribed to again (a fresh snapshot is asked for).
-    /// A provider's ids hold for one observation only, from subscribe to
-    /// unsubscribe (spec, Node), and pap-web numbers them afresh: so the
-    /// source takes a new serial and drops the tree it had. Every helper id
+    /// A provider keeps its ids across observations (spec, Node); as a guard
+    /// against one that doesn't, the source takes a new serial and drops
+    /// the tree it had. Every helper id
     /// and verb index of the old observation then names nothing, never a
     /// node of the new one. No invoke asked of the old one reaches the new:
     /// one not yet passed to the compositor is answered "gone" (it never

@@ -562,7 +562,7 @@ impl Inner {
     fn set_observed(&mut self, on: bool) {
         self.observed = on;
         if on {
-            // Every page now sends its tree again, under new ids, and says
+            // Every page now sends its tree again, under the same ids, and says
             // again if it is busy. Until a source's comes, what the surface
             // kept of it names nothing in the page: it must not go out with
             // another source's snapshot.

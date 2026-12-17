@@ -10,10 +10,9 @@
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Node {
     /// Set by the producer. Unique per surface for the node's lifetime and never
-    /// reused within a session, where a session is one observation: from the
-    /// consumer's subscribe to its unsubscribe. A provider may number its nodes
-    /// afresh when it is observed again; the consumer then takes every node as
-    /// new. Ids start at 1; 0 means "no node".
+    /// reused for the life of the surface: a node keeps its id while it is
+    /// observed, unobserved and observed again, and an id that named one node
+    /// never names another. Ids start at 1; 0 means "no node".
     #[prost(uint64, tag = "1")]
     pub id: u64,
     /// Stable meaning set by the app, such as "save" or "export.pdf"; the same

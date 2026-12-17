@@ -96,13 +96,13 @@ Run in this order; the report lists them in the order below.
 | `late_invoke_is_refused_late_and_not_run` | A press whose deadline passed a second ago answers refused with message `late`, and the count never changes. |
 | `unknown_verb_is_refused` | An action index the surface never described answers refused, with and without a node; so do a standard verb `conf.counter` doesn't offer and an app verb asked of a node. Nothing changes. |
 | `no_frames_while_unobserved` | No frame comes before the first subscribe, nor (after a second's grace) while unsubscribed with `conf.tick` running; observed again, a fresh snapshot comes. |
-| `ids_never_reused` | Within one observation an id that left the tree never comes back, and each of two `conf.replace`s gives the new item an id the tree never had. |
+| `ids_never_reused` | In the whole run, observed again or not, an id that left the tree never comes back, and each of two `conf.replace`s gives the new item an id the tree never had. |
 | `unknown_role_keeps_raw_string` | `conf.custom` arrives as role unknown with raw role `sparkline`. |
 
-Ids are judged per observation: the spec's "never reused within a session"
-means one observation, from subscribe to unsubscribe. A provider may number
-its nodes afresh when it is observed again; Plutos's helper then takes them all
-as new nodes, so no old ref names a node of the new observation.
+Ids are judged for the life of the surface: a provider keeps each node's id
+while it is observed, unobserved and observed again, and never gives a used
+id to another node (spec, Node). An invoke the helper resolved just before a
+re-observe then still reaches the node it was meant for.
 
 ## Good first issues
 
