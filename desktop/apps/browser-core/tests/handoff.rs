@@ -3,7 +3,9 @@
 //! only on the sites the shipped list names.
 
 use pikko_browser_core::Origin;
-use pikko_browser_core::handoff::{Handoff, Needs, firefox_alone, handoff, known_site, known_sites};
+use pikko_browser_core::handoff::{
+    Handoff, Needs, firefox_alone, handoff, known_site, known_sites,
+};
 
 /// The whole hand-off, taken apart field by field: a field added to
 /// `Handoff` (an environment, a profile, a cookie file) breaks this test.
@@ -13,7 +15,8 @@ fn parts(h: Handoff) -> (&'static str, Vec<String>) {
 }
 
 fn goes(url: &str, private: bool) -> Vec<String> {
-    let (program, args) = parts(handoff(url, private).unwrap_or_else(|| panic!("{url:?} should hand off")));
+    let (program, args) =
+        parts(handoff(url, private).unwrap_or_else(|| panic!("{url:?} should hand off")));
     assert_eq!(program, "firefox", "{url:?}");
     args
 }
@@ -26,14 +29,23 @@ fn only_the_address_goes() {
         goes("https://mail.example.com/inbox?id=7#top", false),
         ["https://mail.example.com/inbox?id=7#top"]
     );
-    assert_eq!(goes("http://localhost:8080/a", false), ["http://localhost:8080/a"]);
+    assert_eq!(
+        goes("http://localhost:8080/a", false),
+        ["http://localhost:8080/a"]
+    );
     // The address in its normal form: lowercase host, default port dropped,
     // a space escaped.
-    assert_eq!(goes("HTTPS://Example.COM:443/a b", false), ["https://example.com/a%20b"]);
+    assert_eq!(
+        goes("HTTPS://Example.COM:443/a b", false),
+        ["https://example.com/a%20b"]
+    );
     // A sign-in written into the address never goes.
     let args = goes("https://me:hunter2@example.com/account", false);
     assert_eq!(args, ["https://example.com/account"]);
-    assert!(args.iter().all(|a| !a.contains("hunter2") && !a.contains("me@")));
+    assert!(
+        args.iter()
+            .all(|a| !a.contains("hunter2") && !a.contains("me@"))
+    );
     let args = goes("https://me@example.com/", false);
     assert_eq!(args, ["https://example.com/"]);
 }
@@ -52,9 +64,19 @@ fn the_address_can_never_become_an_option() {
         for private in [false, true] {
             let args = goes(url, private);
             let address = args.last().expect("an address");
-            assert!(address.starts_with("https://example.com/"), "{url:?} -> {address:?}");
-            assert_eq!(args.len(), if private { 2 } else { 1 }, "{url:?} -> {args:?}");
-            assert!(!address.contains(['\n', '\t', ' ']), "{url:?} -> {address:?}");
+            assert!(
+                address.starts_with("https://example.com/"),
+                "{url:?} -> {address:?}"
+            );
+            assert_eq!(
+                args.len(),
+                if private { 2 } else { 1 },
+                "{url:?} -> {args:?}"
+            );
+            assert!(
+                !address.contains(['\n', '\t', ' ']),
+                "{url:?} -> {address:?}"
+            );
         }
     }
 }
@@ -68,7 +90,10 @@ fn private_goes_private() {
     let args = goes("https://me:pw@example.com/", true);
     assert_eq!(args, ["--private-window", "https://example.com/"]);
     // Firefox alone (the refusal screen with no address): private stays private.
-    assert_eq!(parts(firefox_alone(true)), ("firefox", vec!["--private-window".to_owned()]));
+    assert_eq!(
+        parts(firefox_alone(true)),
+        ("firefox", vec!["--private-window".to_owned()])
+    );
     assert_eq!(parts(firefox_alone(false)), ("firefox", Vec::new()));
 }
 
@@ -97,7 +122,10 @@ fn non_web_addresses_never_hand_off() {
         "https://",
     ] {
         for private in [false, true] {
-            assert!(handoff(url, private).is_none(), "{url:?} (private: {private}) handed off");
+            assert!(
+                handoff(url, private).is_none(),
+                "{url:?} (private: {private}) handed off"
+            );
         }
     }
 }
@@ -112,12 +140,18 @@ fn known_drm_site_shows_bar() {
     // A listed domain, and any host below it (the parent-domain match).
     assert_eq!(site("https://netflix.com/"), Some(Needs::Drm));
     assert_eq!(site("https://www.netflix.com/browse"), Some(Needs::Drm));
-    assert_eq!(site("https://assets.nflx.www.netflix.com/"), Some(Needs::Drm));
+    assert_eq!(
+        site("https://assets.nflx.www.netflix.com/"),
+        Some(Needs::Drm)
+    );
     assert_eq!(site("http://www.netflix.com:8080/"), Some(Needs::Drm));
     assert_eq!(site("https://WWW.NETFLIX.COM/"), Some(Needs::Drm));
     assert_eq!(site("https://www.netflix.com./"), Some(Needs::Drm));
     assert_eq!(site("https://open.spotify.com/album/1"), Some(Needs::Drm));
-    assert_eq!(site("https://meet.google.com/abc-defg-hij"), Some(Needs::Calls));
+    assert_eq!(
+        site("https://meet.google.com/abc-defg-hij"),
+        Some(Needs::Calls)
+    );
     assert_eq!(site("https://us02web.zoom.us/j/1"), Some(Needs::Calls));
 }
 
@@ -147,7 +181,11 @@ fn unknown_site_shows_no_bar() {
 #[test]
 fn known_sites_list_is_well_formed() {
     let list = known_sites();
-    assert!(list.len() >= 10, "the shipped list was read ({} entries)", list.len());
+    assert!(
+        list.len() >= 10,
+        "the shipped list was read ({} entries)",
+        list.len()
+    );
     assert!(list.iter().any(|s| s.needs == Needs::Drm));
     assert!(list.iter().any(|s| s.needs == Needs::Calls));
     let mut seen = std::collections::HashSet::new();
@@ -157,7 +195,8 @@ fn known_sites_list_is_well_formed() {
         assert!(h.contains('.'), "{h:?}: a whole top-level domain");
         assert!(!h.starts_with('.') && !h.ends_with('.'), "{h:?}");
         assert!(
-            h.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-'),
+            h.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-'),
             "{h:?}: lowercase ASCII host names only (no scheme, port, path or upper case)"
         );
     }

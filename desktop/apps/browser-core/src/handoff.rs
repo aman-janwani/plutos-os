@@ -44,8 +44,15 @@ pub fn handoff(url: &str, private: bool) -> Option<Handoff> {
 /// Firefox with no address (the refusal screen's button when no page was
 /// asked for): `firefox`, or `firefox --private-window`.
 pub fn firefox_alone(private: bool) -> Handoff {
-    let args = if private { vec![PRIVATE_WINDOW.to_owned()] } else { Vec::new() };
-    Handoff { program: FIREFOX, args }
+    let args = if private {
+        vec![PRIVATE_WINDOW.to_owned()]
+    } else {
+        Vec::new()
+    };
+    Handoff {
+        program: FIREFOX,
+        args,
+    }
 }
 
 /// The address to hand over, or `None` when it isn't a web page's.
@@ -98,7 +105,11 @@ const KNOWN_SITES: &str = include_str!("../data/known-sites.toml");
 /// before it ships.
 pub fn known_sites() -> &'static [KnownSite] {
     static LIST: OnceLock<Vec<KnownSite>> = OnceLock::new();
-    LIST.get_or_init(|| toml::from_str::<KnownSites>(KNOWN_SITES).map(|l| l.site).unwrap_or_default())
+    LIST.get_or_init(|| {
+        toml::from_str::<KnownSites>(KNOWN_SITES)
+            .map(|l| l.site)
+            .unwrap_or_default()
+    })
 }
 
 /// What this origin's site needs, when the list names its host or one of
