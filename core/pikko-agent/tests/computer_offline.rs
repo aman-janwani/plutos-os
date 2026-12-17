@@ -82,9 +82,15 @@ struct Source {
     device_only: AtomicBool,
     /// The on-device model; none: `local_agent_model` is not set.
     local: Mutex<Option<Arc<FakeVisionModel>>>,
-    /// Set by a test that wants to see a cloud route asked for (it panics).
+    /// How many times a cloud route was asked for (with device-only on, it panics).
     cloud_asks: AtomicUsize,
+    /// A working cloud model, for a session that starts on the cloud; none:
+    /// a model that panics if called.
+    cloud: Mutex<Option<Arc<FakeVisionModel>>>,
 }
+
+/// What `route_local_text` says with no `local_agent_model` (model.rs).
+const NO_LOCAL_MODEL: &str = "I don't know which on-device model to use yet. Choose one with: pikko models set local_agent_model <id>";
 
 #[async_trait]
 impl VisionSource for Source {
@@ -96,8 +102,12 @@ impl VisionSource for Source {
         if self.device_only.load(SeqCst) {
             panic!("a cloud route was asked for with \"This device only\" on");
         }
+        let model: Arc<dyn VisionModel> = match &*self.cloud.lock().unwrap() {
+            Some(m) => m.clone(),
+            None => Arc::new(CloudPanics),
+        };
         Ok(VisionRoute {
-            model: Arc::new(CloudPanics),
+            model,
             budget: Arc::new(NoBudget),
             used: Used::Cloud,
         })
@@ -109,7 +119,7 @@ impl VisionSource for Source {
                 budget: Arc::new(NoBudget),
                 used: Used::Local,
             }),
-            None => Err(VisionSetupError("no on-device model".into())),
+            None => Err(VisionSetupError(NO_LOCAL_MODEL.into())),
         }
     }
 }
@@ -160,6 +170,7 @@ fn rig_with(pap: &str) -> Rig {
         device_only: AtomicBool::new(true),
         local: Mutex::new(Some(local.clone())),
         cloud_asks: AtomicUsize::new(0),
+        cloud: Mutex::new(None),
     });
     let factory = Arc::new(Factory {
         helper: helper.clone(),
@@ -392,13 +403,14 @@ async fn device_only_never_calls_cloud() {
 
 #[tokio::test]
 async fn device_only_without_local_model_keeps_todays_words() {
-    // No on-device model.
+    // No on-device model, with the text loop on: the route's own words say
+    // how to choose one (founder's ruling, fix round 1).
     let r = rig();
     *r.source.local.lock().unwrap() = None;
-    assert_eq!(refused(r.computer.look(None).await), DEVICE_ONLY_WORDS);
+    assert_eq!(refused(r.computer.look(None).await), NO_LOCAL_MODEL);
     assert_eq!(
         refused(r.computer.start("x".into(), false).await),
-        DEVICE_ONLY_WORDS
+        NO_LOCAL_MODEL
     );
     // A model, but the text loop off: a picture would be needed every step.
     for pap in ["", "[pap]\ntext_loop = false\n"] {
@@ -781,11 +793,141 @@ fn local_agent_model_can_be_set_and_local_vision_model_still_cannot() {
     assert_eq!(m.local_agent_model.as_deref(), Some("qwen2.5:7b-instruct"));
     assert_eq!(m.cloud_vision_model.as_deref(), Some("a/b"));
     assert!(std::fs::read_to_string(&p).unwrap().contains("# mine"));
-    assert_eq!(
-        parse_key("local_vision_model").unwrap_err(),
-        "The on-device model arrives in an update."
-    );
+    // The vision key stays refused, without contradicting the text model.
+    let e = parse_key("local_vision_model").unwrap_err();
+    assert!(!e.contains("arrives in an update"), "{e}");
+    assert!(e.contains("pikko models set local_agent_model <id>"), "{e}");
     let e = parse_key("favourite_colour").unwrap_err();
     assert!(e.contains("cloud_vision_model"), "{e}");
     assert!(e.contains("local_agent_model"), "{e}");
+}
+
+// ---- fix round 1 -------------------------------------------------------------------
+
+/// With "This device only" on and the text loop on, the real chooser's
+/// words reach the person: how to choose a model, and why an address off
+/// this computer isn't used.
+#[tokio::test]
+async fn device_only_says_the_routes_own_words() {
+    let d = tempfile::tempdir().unwrap();
+    let models = d.path().join("models.toml");
+    for (file, url, words) in [
+        (
+            "",
+            "http://127.0.0.1:11434/v1",
+            "pikko models set local_agent_model <id>",
+        ),
+        (
+            "local_agent_model = \"test/on-device\"\n",
+            "http://192.0.2.1:11434/v1",
+            "isn't on this computer",
+        ),
+    ] {
+        std::fs::write(&models, file).unwrap();
+        let c = ModelChooser::new(
+            Arc::new(OpenAiCompatClient::local(url.into(), "chat")),
+            "http://127.0.0.1:1/v1".into(),
+            "cloud-model".into(),
+            Arc::new(MemoryStore::default()),
+            Arc::new(SpendTracker::new(0.0)),
+        )
+        .with_models_file(models.clone())
+        .with_local_url(url.into());
+        c.set_device_only(true);
+        let r = rig();
+        let computer = ComputerService::new(
+            {
+                let access = Arc::new(FileAccess(d.path().join("screen-access")));
+                access.set(true).unwrap();
+                access
+            },
+            Arc::new(Unlocked),
+            r.events.clone(),
+            Arc::new(pikko_agent::computer::service::ChooserVision(
+                c.vision_handle(),
+            )),
+            r.factory.clone(),
+            Arc::new(FakeClock::new()),
+            Duration::from_secs(30),
+        );
+        let config = d.path().join("config.toml");
+        std::fs::write(&config, TEXT_ON).unwrap();
+        computer.set_pap_config(config);
+        let m = refused(computer.look(None).await);
+        assert!(m.contains(words), "{m}");
+        assert!(!m.contains("arrives in an update"), "{m}");
+        let m = refused(computer.start("x".into(), false).await);
+        assert!(m.contains(words), "{m}");
+    }
+}
+
+/// A cloud session that is running when "This device only" is switched on
+/// stops before its next model call, in words, and sends nothing more.
+#[tokio::test]
+async fn device_only_switched_on_mid_session_stops_the_cloud_session() {
+    let r = rig();
+    r.source.device_only.store(false, SeqCst);
+    let cloud = Arc::new(FakeVisionModel::new());
+    *r.source.cloud.lock().unwrap() = Some(cloud.clone());
+    let source = r.source.clone();
+    // The switch goes on while the first model call is out.
+    cloud.on_call(move |n| {
+        if n == 0 {
+            source.device_only.store(true, SeqCst);
+        }
+    });
+    cloud.push(
+        "computer__pointer__scroll",
+        json!({ "direction": "down", "amount": 1 }),
+    );
+    cloud.push(
+        "computer__pointer__scroll",
+        json!({ "direction": "down", "amount": 1 }),
+    );
+    cloud.push(DONE, json!({ "summary": "never" }));
+    let mut rx = r.events.subscribe();
+    let ask = r.computer.start("Scroll".into(), false).await;
+    let started = r.computer.approve(approval_id(&ask)).await.expect("ours");
+    assert!(matches!(started, Response::Session(_)), "{started:?}");
+    until("the session to end", || !r.computer.session_active()).await;
+    assert_eq!(cloud.calls().len(), 1, "no model call after the switch");
+    assert_eq!(r.helper.captures(), 1, "no picture after the switch");
+    let seen = views(&events(&mut rx));
+    let last = seen.last().expect("a view");
+    assert_eq!(last.phase, SessionPhase::Stopped, "{seen:?}");
+    assert_eq!(
+        last.text,
+        pikko_agent::computer::service::DEVICE_ONLY_STOPPED,
+        "{seen:?}"
+    );
+    assert!(!r.events.cloud_in_use(), "the cloud indicator is off");
+}
+
+/// The local client sends the outline only where it was told: a redirect
+/// from the server on this computer is not followed.
+#[tokio::test]
+async fn the_local_client_follows_no_redirect() {
+    let far = server().await;
+    let near = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(307).insert_header(
+            "location",
+            format!("{}/v1/chat/completions", far.uri()).as_str(),
+        ))
+        .mount(&near)
+        .await;
+    let m = OpenAiVisionModel::on_device(Arc::new(OpenAiCompatClient::local(
+        format!("{}/v1", near.uri()),
+        "test/on-device",
+    )));
+    let turns = [pikko_agent::computer::pap::Turn::Outline(
+        "[#5] button \"Apply\" secret-outline".into(),
+    )];
+    assert!(m.next_action_turns("g", &turns, None).await.is_err());
+    assert_eq!(near.received_requests().await.unwrap().len(), 1);
+    assert!(
+        far.received_requests().await.unwrap().is_empty(),
+        "the redirect was followed"
+    );
 }
