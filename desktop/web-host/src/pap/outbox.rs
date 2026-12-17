@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn too_much_behind_a_snapshot_brings_the_tree_as_it_is() {
-        let (mut o, _c) = outbox();
+        let (mut o, mut c) = outbox();
         for i in 1..=4 {
             o.send(part(i, i - 1, i < 4, 40));
         }
@@ -300,7 +300,11 @@ mod tests {
             assert!(seq < 100, "it waits without end");
         }
         assert!(seq > 20);
-        assert_eq!(o.send(part(seq + 1, 0, false, 1)), Next::Nothing);
+        // The part that found no room left the ring full up to its end.
+        assert_eq!(o.send(part(seq + 1, 0, false, 1)), Next::Retry);
+        assert_eq!(seqs(&mut c), [1, 2, 3]);
+        assert_eq!(o.flush(), Next::Nothing);
+        assert_eq!(seqs(&mut c), [seq + 1], "and nothing of what waited");
     }
 
     #[test]
