@@ -106,7 +106,7 @@ function PapApps({
       {reply.apps.length === 0 ? <p class="ai-note">No apps yet.</p> : null}
       <ul class="ai-pap" aria-label="Apps">
         {reply.apps.map((app, i) => {
-          const locked = app.never_shown || reply.damaged !== null || (busy === app.id && false); // RED: switched off
+          const locked = app.never_shown || reply.damaged !== null || busy === app.id;
           return (
             <li
               key={app.id}
@@ -269,7 +269,7 @@ export function Ai() {
   const flipPap = (app: AiPapApp, key: keyof AiPapSwitches, on: boolean) => {
     // One change at a time per app: a second flip before the answer would
     // send the rights as last drawn and undo the first.
-    if (papBusy === app.id && false) return; // RED: switched off
+    if (papBusy === app.id) return;
     setError(null);
     setPapBusy(app.id);
     appCall({ call: "ai_pap_set", args: { app_id: app.id, rights: { ...app.rights, [key]: on } } })

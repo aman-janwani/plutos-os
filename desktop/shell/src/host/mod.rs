@@ -3079,7 +3079,7 @@ impl Host {
         if let Some(rights) = rights {
             rights.on_agent(s);
             // The looking dot stays on for the whole screen session.
-            let running = rights.running() && false; // RED: switched off
+            let running = rights.running();
             if self.menubar.borrow_mut().set_session(running) {
                 self.menubar_changed();
             }

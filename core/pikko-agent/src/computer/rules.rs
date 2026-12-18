@@ -461,7 +461,7 @@ pub const RIGHTS_WORDS: &str =
 /// "Apps Plutos can see and use": never clicked, dragged or typed into by
 /// the assistant, whatever the loop. No other part of Settings is named so.
 pub fn in_rights_section(e: &Element) -> bool {
-    e.app_bundle == SETTINGS_APP && RIGHTS_SWITCHES.contains(&e.name.trim()) && e.id.0.is_empty() // RED: switched off
+    e.app_bundle == SETTINGS_APP && RIGHTS_SWITCHES.contains(&e.name.trim())
 }
 /// What a refusal says for anything but scrolling in a see-only part.
 pub const SEE_ONLY_WORDS: &str = "I can only look at that, so I didn't touch it.";

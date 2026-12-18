@@ -232,7 +232,7 @@ impl PapRights {
         }
         let now = match self.decision(app_id) {
             Decision::Decided(r) => r,
-            Decision::Undecided => Rights::NONE, // RED: switched off
+            Decision::Undecided => defaults_for(app_id, is_builtin(app_id)),
         };
         let left = now.without(Rights::SEE | Rights::SEE_TEXT | Rights::ACT | Rights::PIXELS);
         self.session.insert(app_id.to_string(), left);

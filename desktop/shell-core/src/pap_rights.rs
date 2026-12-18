@@ -308,7 +308,7 @@ impl RightsTable {
         }
         // An app with no entry has its default (teach), as agentd has it.
         let wanted = self.wanted().get(app_id).map(|(r, _)| *r);
-        let now = wanted.unwrap_or(0); // RED: switched off
+        let now = wanted.unwrap_or_else(|| defaults_for(app_id, is_builtin(app_id)).bits());
         let left = Rights::from_bits(now)
             .without(Rights::SEE | Rights::SEE_TEXT | Rights::ACT | Rights::PIXELS);
         if wanted == Some(left.bits()) {
@@ -323,8 +323,8 @@ impl RightsTable {
     pub fn set_rights(&mut self, app_id: &str, rights: Rights) -> Result<RightsFile, &'static str> {
         // While Plutos uses the computer, nothing it could reach changes its
         // own rights (fail closed: the person stops it first).
-        if self.running && app_id.is_empty() {
-            return Err(STOP_FIRST); // RED: switched off
+        if self.running {
+            return Err(STOP_FIRST);
         }
         if !valid_app_id(app_id) {
             return Err(BAD_APP);
