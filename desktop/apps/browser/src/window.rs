@@ -114,6 +114,8 @@ struct Tab {
     /// What the person typed, while its load has not committed: shown not
     /// secure until it does.
     typed: RefCell<Option<String>>,
+    /// A load has started and has neither committed nor finished.
+    provisional: Cell<bool>,
 }
 
 impl Tab {
@@ -127,6 +129,7 @@ impl Tab {
             loads: Cell::new(0),
             committed: RefCell::new((String::new(), Security::NotSecure)),
             typed: RefCell::new(None),
+            provisional: Cell::new(false),
         }
     }
 }
@@ -482,6 +485,14 @@ impl Browser {
                 }
                 tab.controls.replace(None);
                 tab.loads.set(tab.loads.get() + 1);
+                tab.provisional.set(true);
+                // A load other than the typed one (the page's own move)
+                // replaces it: the typed address is not coming.
+                let started = shown_uri(v);
+                let mut typed = tab.typed.borrow_mut();
+                if typed.as_deref().is_some_and(|t| t != started) {
+                    *typed = None;
+                }
             }
             if event == LoadEvent::Committed {
                 // The page on screen changed: its own address and lock.
@@ -489,11 +500,13 @@ impl Browser {
                 let lock = security(tab, &url);
                 tab.committed.replace((url, lock));
                 tab.typed.replace(None);
+                tab.provisional.set(false);
             }
             if event == LoadEvent::Finished {
                 // Finished without committing (stopped, or failed before any
                 // page): what was typed is not on screen.
                 tab.typed.replace(None);
+                tab.provisional.set(false);
                 b.count_controls(v);
             }
             b.changed();
@@ -524,6 +537,34 @@ impl Browser {
             // Handled: the site never loads, and nothing offers to go on.
             true
         });
+        // A load that fails before committing: the typed address goes, and
+        // the committed page's shows again.
+        let weak = Rc::downgrade(self);
+        page.connect_load_failed(move |_, _, _, _| {
+            if let Some(b) = weak.upgrade()
+                && let Some(tab) = b.tab.get()
+            {
+                tab.typed.replace(None);
+                b.changed();
+            }
+            false
+        });
+        // A same-page navigation (pushState, a hash, back or forward between
+        // such entries) loads nothing: the address changes with no load in
+        // progress. Taken only on the committed page's own site; the lock
+        // stays as committed. Read after the signal settles, so a real load's
+        // first address is never taken this way.
+        let weak = Rc::downgrade(self);
+        page.connect_notify_local(Some("uri"), move |_, _| {
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(b) = weak.upgrade()
+                    && let Some(tab) = b.tab.get()
+                {
+                    b.same_page(tab);
+                }
+            });
+        });
         for property in ["title", "uri", "is-loading"] {
             let weak = Rc::downgrade(self);
             page.connect_notify_local(Some(property), move |_, _| {
@@ -538,6 +579,25 @@ impl Browser {
                 b.changed();
             }
         });
+    }
+
+    /// The address after a same-page navigation, when no load is in progress
+    /// and the site is the committed page's.
+    fn same_page(self: &Rc<Self>, tab: &Tab) {
+        if tab.provisional.get() || tab.view.is_loading() || tab.typed.borrow().is_some() {
+            return;
+        }
+        let now = shown_uri(&tab.view);
+        let mut committed = tab.committed.borrow_mut();
+        let same_site = matches!(
+            (Origin::from_url(&now), Origin::from_url(&committed.0)),
+            (Some(a), Some(b)) if a == b
+        );
+        if same_site && committed.0 != now {
+            committed.0 = now;
+            drop(committed);
+            self.changed();
+        }
     }
 
     /// Test hooks only: counts the page's links, buttons and fields in a
