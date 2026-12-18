@@ -144,18 +144,12 @@ fn main() {
     // --- page_cannot_load_pikko_scheme -------------------------------------
     load(&page, "about:blank");
     let committed: Rc<RefCell<Vec<String>>> = Rc::default();
-    let failed = Rc::new(Cell::new(false));
     let c = committed.clone();
     let id_changed = page.connect_load_changed(move |v, ev| {
         if ev == webkit6::LoadEvent::Committed {
             c.borrow_mut()
                 .push(v.uri().map(|u| u.to_string()).unwrap_or_default());
         }
-    });
-    let f = failed.clone();
-    let id_failed = page.connect_load_failed(move |_, _, _, _| {
-        f.set(true);
-        false
     });
     page.load_uri("pikko://app/browser/index.html");
     settle(3_000);
@@ -173,8 +167,6 @@ fn main() {
         "the chrome's page never shows in a page view: {body}"
     );
     page.disconnect(id_changed);
-    page.disconnect(id_failed);
-    let _ = failed.get();
     println!("ok page_cannot_load_pikko_scheme");
 
     // --- inspector_and_automation_off -------------------------------------
@@ -246,6 +238,38 @@ fn main() {
         );
     }
     println!("ok file_page_cannot_read_other_files");
+
+    // --- top_level_data_and_blob_refused (a frame may still show data:) ----
+    std::fs::write(
+        files.join("nav.html"),
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>nav</title></head><body>\
+<iframe id=\"f\" onload=\"window.__framed = 1\" src=\"data:text/html,<p>inside</p>\"></iframe></body></html>",
+    )
+    .unwrap();
+    let nav_uri = format!("file://{}", files.join("nav.html").display());
+    load(&page, &nav_uri);
+    wait_until("the data: frame", 10, || {
+        js(&page, "return window.__framed === 1;") == Value::Bool(true)
+    });
+    for (what, script) in [
+        ("data", "location.href = 'data:text/html,<title>phish</title>'; return 1;"),
+        (
+            "blob",
+            "const b = new Blob(['<title>phish</title>'], { type: 'text/html' });
+             location.href = URL.createObjectURL(b); return 1;",
+        ),
+    ] {
+        js(&page, script);
+        settle(2_000);
+        let uri = page.uri().map(|u| u.to_string()).unwrap_or_default();
+        assert_eq!(uri, nav_uri, "a page can't open a {what}: address at the top");
+        assert_eq!(
+            js(&page, "return document.title;"),
+            Value::from("nav"),
+            "{what}: the page stayed"
+        );
+    }
+    println!("ok top_level_data_and_blob_refused");
 
     // --- user_agent_is_webkits_own -----------------------------------------
     let ua = s.user_agent().map(|u| u.to_string()).unwrap_or_default();

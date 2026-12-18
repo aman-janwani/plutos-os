@@ -11,10 +11,18 @@
 #   - tls_error_has_no_continue: a self-signed local https server; the page
 #     is the browser's error page with no link, button or field (the chrome's
 #     Back is the way out), and the lock says "error".
+#   - address_typed_during_the_check_opens_after_it,
+#     address_bar_keeps_the_committed_page, mixed_content_clears_the_lock: a
+#     local https server whose certificate the test hooks trust for
+#     127.0.0.1 only (PIKKO_BROWSER_TEST_TRUST), with the window's own check
+#     held for a few seconds (PIKKO_BROWSER_TEST_CHECK_DELAY_MS). A page that
+#     sends the tab to a server that never answers leaves the bar on its own
+#     address and lock until something else commits.
 #   - refusal_screen_when_sandbox_off: PIKKO_BROWSER_TEST_SANDBOX=off (test
-#     hooks only): the window's own check of its web processes fails; no page
-#     view is ever made, no web process but the chrome's runs, and the chrome
-#     shows the refusal.
+#     hooks only): the window's own check of its web processes runs and is
+#     told the sandbox is off (checked(Refuse)); an address typed during the
+#     check never opens; no page view is ever made, no web process but the
+#     chrome's runs, and the chrome shows the refusal.
 #   - plain_refusal_when_probe_child_dies / _says_off: the check that runs
 #     in a child before any web view (PIKKO_BROWSER_TEST_PROBE=abort dies as
 #     WebKit does when bwrap is blocked; =off reports a web process outside
@@ -229,8 +237,111 @@ rig_shot browser-tls-error
 echo "ok tls_error_has_no_continue"
 browser_stop
 
+# --- a trusted local https site, and a server that never answers -----------
+GOOD_PORT=18453
+HANG_PORT=18454
+mkdir -p "$TMP/good"
+cat >"$TMP/good/index.html" <<'HTML'
+<!doctype html><html><head><meta charset="utf-8"><title>Secure test page</title></head><body>A secure page.</body></html>
+HTML
+cat >"$TMP/good/move.html" <<HTML
+<!doctype html><html><head><meta charset="utf-8"><title>Moving page</title></head><body>
+<script>setTimeout(() => { location = "http://127.0.0.1:$HANG_PORT/elsewhere"; }, 500);</script></body></html>
+HTML
+cat >"$TMP/good/mixed.html" <<HTML
+<!doctype html><html><head><meta charset="utf-8"><title>Mixed page</title></head><body>
+<img src="http://127.0.0.1:$PORT/pixel.png" alt=""></body></html>
+HTML
+python3 -I - "$GOOD_PORT" "$TMP/good" "$TMP/cert.pem" "$TMP/key.pem" >"$RIG_OUT/good-server.log" 2>&1 <<'PY' &
+import functools, http.server, ssl, sys
+port, root, cert, key = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=root)
+httpd = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(cert, key)
+httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+httpd.serve_forever()
+PY
+SERVER_PIDS+=($!)
+python3 -I - "$HANG_PORT" >"$RIG_OUT/hang-server.log" 2>&1 <<'PY' &
+import socket, sys, time
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1])))
+s.listen(16)
+held = []
+while True:
+    c, _ = s.accept()
+    held.append(c)
+    print("connected", flush=True)
+PY
+SERVER_PIDS+=($!)
+sleep 1
+
+# --- address_typed_during_the_check_opens_after_it -------------------------
+browser_start trusted env PIKKO_BROWSER_TEST_TRUST="127.0.0.1=$TMP/cert.pem" PIKKO_BROWSER_TEST_CHECK_DELAY_MS=5000
+rig_wait 'ever "s.get(\"gate\") == \"checking\""' 30 ||
+  rig_assert_eq "$(cat "$STATE")" "checking" "the window says it is checking"
+sleep 1
+rig_type "https://127.0.0.1:$GOOD_PORT/"
+rig_key Return
+sleep 1
+rig_assert_eq "$(last 's["gate"]')" checking "still checking when the address was typed"
+if ! rig_wait 'ever "s[\"state\"][\"tabs\"] and s[\"state\"][\"tabs\"][0][\"title\"] == \"Secure test page\" and not s[\"state\"][\"tabs\"][0][\"loading\"]"' 40; then
+  rig_shot browser-no-typed-page
+  rig_assert_eq "$(tail -n 3 "$STATE")" "the secure page" "address_typed_during_the_check_opens_after_it"
+fi
+rig_assert_eq "$(last 's["state"]["tabs"][0]["security"]')" secure "a trusted https page is secure"
+echo "ok address_typed_during_the_check_opens_after_it"
+
+# --- address_bar_keeps_the_committed_page ----------------------------------
+MOVE="https://127.0.0.1:$GOOD_PORT/move.html"
+rig_key ctrl+l
+sleep 0.5
+rig_type "$MOVE"
+rig_key Return
+rig_wait "grep -q connected '$RIG_OUT/hang-server.log'" 30 ||
+  rig_assert_eq "no connection" "the page moved on" "the page sent the tab to the server that never answers"
+sleep 3
+python3 -I - "$STATE" "$MOVE" "$HANG_PORT" <<'PY' || rig_assert_eq "spoofed" "kept" "address_bar_keeps_the_committed_page"
+import json, sys
+path, move, hang = sys.argv[1], sys.argv[2], sys.argv[3]
+lines = [json.loads(l) for l in open(path, encoding="utf-8") if l.strip()]
+tabs = [(s["state"]["tabs"] or [{}])[0] for s in lines]
+start = next(i for i, t in enumerate(tabs) if t.get("url") == move and t.get("title") == "Moving page")
+bad = [t for t in tabs if f":{hang}" in t.get("url", "")]
+after = [t for t in tabs[start:] if t.get("url") != move or t.get("security") != "secure"]
+if bad or after:
+    print("bar left the committed page:", bad[:2], after[:2], file=sys.stderr)
+    sys.exit(1)
+PY
+rig_assert_eq "$(last 's["state"]["tabs"][0]["url"]')" "$MOVE" "the bar keeps the page that is on screen"
+echo "ok address_bar_keeps_the_committed_page"
+
+# --- mixed_content_clears_the_lock -----------------------------------------
+rig_key ctrl+l
+sleep 0.5
+rig_type "https://127.0.0.1:$GOOD_PORT/mixed.html"
+rig_key Return
+rig_wait 'ever "s[\"state\"][\"tabs\"][0][\"title\"] == \"Mixed page\" and not s[\"state\"][\"tabs\"][0][\"loading\"]"' 30 ||
+  rig_assert_eq "$(tail -n 2 "$STATE")" "the mixed page" "the mixed page loads"
+sleep 2
+if grep -q 'GET /pixel.png' "$RIG_OUT/http-server.log"; then
+  rig_assert_eq "$(last 's["state"]["tabs"][0]["security"]')" not_secure "mixed_content_clears_the_lock: http content shown on an https page"
+else
+  rig_assert_eq "$(last 's["state"]["tabs"][0]["security"]')" secure "mixed_content_clears_the_lock: nothing insecure was loaded"
+fi
+echo "ok mixed_content_clears_the_lock"
+browser_stop
+
 # --- refusal_screen_when_sandbox_off ---------------------------------------
-browser_start refused env PIKKO_BROWSER_TEST_SANDBOX=off
+browser_start refused env PIKKO_BROWSER_TEST_SANDBOX=off PIKKO_BROWSER_TEST_CHECK_DELAY_MS=4000
+rig_wait 'ever "s.get(\"gate\") == \"checking\""' 30 ||
+  rig_assert_eq "$(cat "$STATE")" "checking" "the window's own check runs"
+sleep 1
+# Typed during the check: it must never open.
+rig_type "http://127.0.0.1:$PORT/"
+rig_key Return
 rig_wait 'ever "s[\"state\"][\"refused\"] is True"' 30 || {
   cat "$RIG_OUT/browser-refused.log" >&2 || true
   rig_assert_eq "$(cat "$STATE")" "refused" "refusal_screen_when_sandbox_off: the chrome is told"
@@ -238,6 +349,11 @@ rig_wait 'ever "s[\"state\"][\"refused\"] is True"' 30 || {
 sleep 2
 rig_assert_eq "$(last 's["page_views"]')" 0 "refusal_screen_when_sandbox_off: no page view exists"
 rig_assert_eq "$(last 'len(s["state"]["tabs"])')" 0 "no tabs"
+rig_assert_eq "$(last 's["check_views"]')" 1 "the window's own check ran and said off (checked(Refuse))"
+rig_assert_eq "$(last 's["gate"]')" refused "the gate is shut"
+if ever "any(t.get('url') for t in s['state']['tabs'])"; then
+  rig_assert_eq "opened" "never" "an address typed during a failed check never opens"
+fi
 rig_assert_eq "$(web_processes "$BROWSER_PID")" 1 "only the chrome's web process runs"
 # Typing an address changes nothing.
 rig_type "http://127.0.0.1:$PORT/"

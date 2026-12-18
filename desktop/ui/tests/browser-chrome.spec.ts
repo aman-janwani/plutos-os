@@ -156,6 +156,13 @@ test("the refusal screen offers Firefox and nothing else", async ({ page }) => {
   expect(await serious(page)).toEqual([]);
 });
 
+test("the refusal screen says when Firefox can't start", async ({ page }) => {
+  await open(page, state({}, true));
+  await setReply(page, "browser_open_firefox", { err: "Firefox isn't installed." });
+  await button(page, "Open Firefox").click();
+  await expect(page.getByRole("alert")).toHaveText("Firefox isn't installed.");
+});
+
 test("no serious accessibility problems", async ({ page }) => {
   await open(page, state({ can_back: true }));
   expect(await serious(page)).toEqual([]);
