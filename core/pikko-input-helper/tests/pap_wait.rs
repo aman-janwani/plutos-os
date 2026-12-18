@@ -20,9 +20,10 @@ use async_trait::async_trait;
 
 use pap::bridge::{Glance, SettleGuess};
 use pap::desktop::{Desktop, View};
+use pap::invoke::Decided;
 use pap::serve::{serve, serve_wait};
 use pap::sources::{NativeSource, SharedSources, Taken};
-use pap::wait::{CANT_WAIT, NoWatch, WaitLimits, WaitWatch, prepare, wait};
+use pap::wait::{CANT_WAIT, NoWatch, WaitLimits, WaitWatch, glance, prepare, wait};
 use pap_schema::{Body, Frame, StringTable, decode_frame, encode_frame, encode_parts, pb};
 use pap_tree::{Mirror, Node, NodeValue, RectI, Role, Shape, States, WaitOutcome, diff};
 use pikko::atspi::{AtspiTree, FixtureAtspi};
@@ -328,6 +329,8 @@ struct FakeWatch {
     /// The press-wait calls, in order, times in ms from `expect`.
     log: Mutex<Vec<String>>,
     expect_at: Mutex<Option<Instant>>,
+    /// A text-loop session's decided rights (Task 24); None: no session.
+    decided: Mutex<Option<Decided>>,
 }
 
 impl FakeWatch {
@@ -417,6 +420,9 @@ impl WaitWatch for FakeWatch {
     }
     async fn your_turn(&self, words: &str) {
         self.log.lock().unwrap().push(format!("turn {words}"));
+    }
+    fn decided(&self) -> Option<Decided> {
+        self.decided.lock().unwrap().clone()
     }
 }
 
@@ -1182,4 +1188,120 @@ async fn keys_stop_for_good_once_the_window_loses_focus() {
     );
     assert_eq!(out, Ok(WaitOutcome::TimedOut));
     assert_eq!(keys(&watch.log.lock().unwrap()), vec!["keys false"]);
+}
+
+// ---- the session's decided rights (the merge of Tasks 24, 28 and 29) ---------
+
+fn decided(apps: &[(&str, u8)]) -> Decided {
+    apps.iter().map(|(a, r)| (a.to_string(), *r)).collect()
+}
+
+/// A wait in a text-loop session reads and reports on only the apps the
+/// session's decided rights let it see (see and see text), as its reads do.
+#[tokio::test(start_paused = true)]
+async fn a_session_waits_only_on_the_apps_it_may_see() {
+    let w = world();
+    let watch = FakeWatch::default();
+    let every = ms(1000);
+    // Notes not decided (another app is): nothing of Notes is there.
+    *watch.decided.lock().unwrap() = Some(decided(&[("org.example.Other", 1 | 2 | 4)]));
+    for (cond, why) in [
+        ("exists save", "its node"),
+        (r#"value status = "Saving""#, "its value"),
+    ] {
+        assert_eq!(
+            wait_watched(&w, cond, ms(100), &watch, every).await,
+            Ok(WaitOutcome::TimedOut),
+            "{why}"
+        );
+    }
+    assert_eq!(
+        wait_watched(&w, "gone save", ms(100), &watch, every).await,
+        Ok(WaitOutcome::True { after_ms: 0 }),
+        "gone, as the session's reads show it"
+    );
+    // Its frames and busy signals don't hold a settle either.
+    let (out, ()) = tokio::join!(
+        wait_watched(&w, "settled 100", ms(5000), &watch, every),
+        async {
+            for _ in 0..4 {
+                tokio::time::sleep(ms(50)).await;
+                w.change(States::empty(), "Typing");
+            }
+            w.frame(Body::Settle(pb::Settle { busy: true }));
+        }
+    );
+    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 100 }));
+    w.frame(Body::Settle(pb::Settle { busy: false }));
+    // A press in it isn't heard: a pressed wait on it can't be waited for.
+    assert_eq!(
+        wait_watched(&w, "pressed save", ms(100), &watch, every).await,
+        Err(HelperError::Failed(CANT_WAIT.into()))
+    );
+    // Notes decided with see but not see text: still not seen.
+    *watch.decided.lock().unwrap() = Some(decided(&[(NOTES, 1 | 4)]));
+    assert_eq!(
+        wait_watched(&w, "exists save", ms(100), &watch, every).await,
+        Ok(WaitOutcome::TimedOut)
+    );
+    // Decided with see and see text: as before.
+    *watch.decided.lock().unwrap() = Some(decided(&[(NOTES, 1 | 2 | 4 | 16)]));
+    assert_eq!(
+        wait_watched(&w, "exists save", ms(100), &watch, every).await,
+        Ok(WaitOutcome::True { after_ms: 0 })
+    );
+    assert_eq!(
+        wait_watched(&w, r#"value status = "Saving""#, ms(100), &watch, every).await,
+        Ok(WaitOutcome::True { after_ms: 0 })
+    );
+    // No session (today's loop): every readable source, as before.
+    *watch.decided.lock().unwrap() = None;
+    assert_eq!(
+        wait_watched(&w, "exists save", ms(100), &watch, every).await,
+        Ok(WaitOutcome::True { after_ms: 0 })
+    );
+}
+
+/// The bridge's settle guess looks only at the windows a session may see.
+#[test]
+fn a_sessions_bridge_look_leaves_out_the_apps_it_may_not_see() {
+    let d = Mutex::new(Desktop::new());
+    let native = SharedSources::default();
+    let windows = [mail_window()];
+    let reader = FixtureAtspi::from_json(&fixture("practice-mail.json")).expect("fixture");
+    let mut tree = AtspiTree::new(reader, windows.to_vec());
+    let never_show = NeverShow::default();
+    let view = View {
+        windows: &windows,
+        screens: SCREENS,
+        never_show: &never_show,
+        scope_of: &no_scope,
+        system_prompt: false,
+        protected: &[],
+        native: Some(&native),
+    };
+    let req = PapRead {
+        keep: false,
+        since: None,
+        scope: PapScope::Settle,
+        shape: Shape::default(),
+    };
+    let u = serve(&mut d.lock().unwrap(), Some(&mut tree), &view, &req).expect("a look");
+    let d = d.lock().unwrap();
+    assert!(
+        glance(&d, &u, None).is_some(),
+        "no session: the mail app is looked at"
+    );
+    assert!(
+        glance(&d, &u, Some(&decided(&[(MAIL, 1 | 2 | 4)]))).is_some(),
+        "decided with see and see text"
+    );
+    assert!(
+        glance(&d, &u, Some(&decided(&[(NOTES, 1 | 2 | 4)]))).is_none(),
+        "not decided: nothing of it"
+    );
+    assert!(
+        glance(&d, &u, Some(&decided(&[(MAIL, 1 | 4)]))).is_none(),
+        "no see text: nothing of it"
+    );
 }
