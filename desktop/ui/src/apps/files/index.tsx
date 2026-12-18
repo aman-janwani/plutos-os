@@ -42,7 +42,8 @@ import type { PlaceKind } from "../../gen/apps/PlaceKind";
 import type { Preview } from "../../gen/apps/Preview";
 import type { SmartFolder } from "../../gen/apps/SmartFolder";
 import type { Where } from "../../gen/Where";
-import { appCall, onAppMenu } from "../../lib/appbridge";
+import { followContrast } from "../../lib/a11y";
+import { appCall, onAppMenu, onHostEvent } from "../../lib/appbridge";
 import { registerVerb, type VerbResult } from "../../lib/pap/verbs";
 import { Button } from "../../lib/components/Button";
 import { LogoMark } from "../../lib/components/Logo";
@@ -2023,4 +2024,12 @@ function Files({ app }: { app: AppApi }) {
   );
 }
 
+// High contrast (hc.css) when the system asks for it, or when the host says
+// {"event":"contrast","data":{"high":true}}, as Clock does: the white page's
+// lines turn ink and its quiet words deepen.
+const contrast = followContrast();
+onHostEvent((e) => {
+  const event = e as { event?: unknown; data?: { high?: unknown } } | null;
+  if (event?.event === "contrast") contrast(event.data?.high === true);
+});
 startApp((app) => <Files app={app} />, { look: "light" });
