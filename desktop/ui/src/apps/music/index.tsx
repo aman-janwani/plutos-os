@@ -141,4 +141,4 @@ function Music({ app }: { app: AppApi }) {
   );
 }
 
-startApp((app) => <Music app={app} />);
+startApp((app) => <Music app={app} />, { look: "light" });

@@ -1,14 +1,26 @@
-/* Music, in a 960 x 640 window. Dark ground behind everything; blue for the one thing to do, green for
-   "on this device". All interface type is in rem so the text scale applies. */
+/* Music, in a 960 x 640 window, white (board: PvMusic; startApp's look
+   "light", so the frame draws the page --page and the text --ink). A mix's
+   name is ink with its count ("12 songs") --quiet under it; the playing song
+   is on --chosen-fill, its name at 600 and its second text ink (--quiet on
+   the chosen fill is 4.46:1); Play / Pause is the one --brand button, round,
+   with white glyphs, between ink Previous and Next. Keys, fields and tiles
+   sit on --soft-fill, lines are --hairline, and "on this device" is a
+   --working dot beside quiet words. All interface type is in rem so the text
+   scale applies.
+
+   High contrast (hc.css) turns --hairline ink and deepens --quiet; keys,
+   fields, tiles and chosen rows then get an ink edge, and what carries blue
+   words stands on the page (blue on the soft fill is 6.5:1, under 7:1). It
+   also sets --line for the dark surfaces, so that name is not used here. */
 
 .music {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  --key: rgba(255, 255, 255, 0.09);
-  --key-hover: rgba(255, 255, 255, 0.16);
-  --line: rgba(255, 255, 255, 0.16);
+  /* Under the pointer: a touch of ink over the soft fill or the page. */
+  --key-hover: color-mix(in srgb, var(--ink) 6%, var(--soft-fill));
+  --row-hover: color-mix(in srgb, var(--ink) 4%, var(--page));
 }
 .music [hidden] {
   display: none !important;
@@ -20,7 +32,7 @@
   font-weight: var(--fw-medium);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  color: var(--on-dark);
+  color: var(--ink);
 }
 .music button {
   cursor: pointer;
@@ -42,7 +54,7 @@
   align-items: center;
   gap: 0.5rem;
   padding: 0.5rem 0.75rem;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--hairline);
 }
 .mu-title {
   font-family: var(--font-ui);
@@ -53,18 +65,30 @@
   margin-right: auto;
 }
 .mu-device {
-  color: var(--working-on-dark);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--quiet);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
+}
+/* "Working" (on this device) on light is a dot beside the words. */
+.mu-device::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--working);
 }
 .mu-tabs {
   display: flex;
   gap: 0.25rem;
 }
 .mu-key {
-  background: var(--key);
-  border: 1px solid var(--line);
+  background: var(--soft-fill);
+  border: 1px solid transparent;
   border-radius: 8px;
   padding: 0.375rem 0.75rem;
   min-height: 2rem;
@@ -74,19 +98,30 @@
 }
 .mu-key[aria-selected="true"],
 .mu-key[aria-pressed="true"] {
-  border-color: var(--brand-on-dark);
-  background: color-mix(in srgb, var(--brand-on-dark) 18%, transparent);
+  background: var(--chosen-fill);
+  font-weight: var(--fw-semibold);
 }
+[data-hc] .mu-key {
+  border-color: var(--hairline);
+}
+[data-hc] .mu-key[aria-selected="true"],
+[data-hc] .mu-key[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+/* Play / Pause: the one --brand button, a 48px circle as drawn. */
 .mu-main {
-  background: var(--brand-on-dark);
+  background: var(--brand);
   border: 0;
+  border-radius: 50%;
+  width: 3rem;
   min-width: 3rem;
-  color: var(--ink) !important;
-  font-weight: var(--fw-bold) !important;
+  height: 3rem;
+  padding: 0;
+  color: var(--page) !important;
+  font-weight: var(--fw-semibold) !important;
 }
 .mu-main:hover:not([disabled]) {
-  background: var(--brand-on-dark);
-  filter: brightness(1.08);
+  background: color-mix(in srgb, var(--ink) 14%, var(--brand));
 }
 
 .mu-notice,
@@ -96,14 +131,29 @@
   gap: 0.5rem;
   margin: 0;
   padding: 0.375rem 0.75rem;
-  color: var(--quiet-on-dark);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
 }
+.mu-scan {
+  color: var(--quiet);
+}
+/* A problem: ink words on the soft fill beside a --needs-you dot. */
 .mu-notice {
-  background: color-mix(in srgb, var(--needs-you-on-dark) 22%, transparent);
-  color: var(--on-dark);
+  background: var(--soft-fill);
+  border-bottom: 1px solid var(--hairline);
+  color: var(--ink);
+}
+.mu-notice::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--needs-you);
+}
+.mu-notice .mu-key {
+  background: var(--page);
 }
 .mu-notice span {
   flex: 1;
@@ -116,7 +166,7 @@
   padding: 0.75rem;
 }
 .mu-hint {
-  color: var(--quiet-on-dark);
+  color: var(--quiet);
   margin: 0.5rem 0;
 }
 
@@ -138,12 +188,22 @@
   gap: 0.125rem;
   text-align: start;
   padding: 0.75rem;
-  background: var(--key);
-  border: 1px solid var(--line);
+  background: var(--soft-fill);
+  border: 1px solid transparent;
   border-radius: 12px;
 }
 .mu-tile:hover:not([disabled]) {
   background: var(--key-hover);
+}
+[data-hc] .mu-tile {
+  background: var(--page);
+  border-color: var(--hairline);
+}
+/* High contrast: a tile under the pointer stays on the page (its blue note
+   needs 7:1) and gets a second ink edge instead. */
+[data-hc] .mu-tile:hover:not([disabled]) {
+  background: var(--page);
+  box-shadow: inset 0 0 0 1px var(--ink);
 }
 .mu-tile-title {
   font-family: var(--font-ui);
@@ -153,13 +213,13 @@
   letter-spacing: var(--ls-headline);
 }
 .mu-tile-n {
-  color: var(--quiet-on-dark);
+  color: var(--quiet);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
 }
 .mu-tile-note {
-  color: var(--brand-on-dark);
+  color: var(--brand);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
@@ -171,11 +231,18 @@
   gap: 0.5rem;
 }
 .mu-search {
-  background: var(--key);
-  border: 1px solid var(--line);
+  background: var(--soft-fill);
+  border: 1px solid transparent;
   border-radius: 8px;
   padding: 0.375rem 0.75rem;
   min-height: 2.25rem;
+}
+.mu-search::placeholder {
+  color: var(--quiet);
+  opacity: 1;
+}
+[data-hc] .mu-search {
+  border-color: var(--hairline);
 }
 .mu-songs,
 .mu-queue ol {
@@ -193,14 +260,20 @@
   background: transparent;
   border: 0;
   border-radius: 8px;
-  padding: 0.375rem 0.5rem;
-  min-height: 2.25rem;
+  padding: 0.375rem 0.75rem;
+  min-height: 2.5rem;
 }
 .mu-song:hover {
-  background: var(--key);
+  background: var(--row-hover);
 }
-.mu-song[aria-current="true"] {
-  background: color-mix(in srgb, var(--brand-on-dark) 18%, transparent);
+/* The playing song: the chosen fill, its name at 600, its second text ink. */
+.mu-song[aria-current="true"],
+.mu-queue li[aria-current="true"] {
+  background: var(--chosen-fill);
+}
+[data-hc] .mu-song[aria-current="true"],
+[data-hc] .mu-queue li[aria-current="true"] {
+  box-shadow: inset 0 0 0 1px var(--hairline);
 }
 .mu-song-title,
 .mu-song-sub {
@@ -212,13 +285,27 @@
 .mu-song-title {
   font-weight: var(--fw-semibold);
 }
+/* In a list of songs only the playing one is at 600, as drawn. */
+.mu-song .mu-song-title,
+.mu-queue .mu-song-title {
+  font-weight: var(--fw-regular);
+}
+.mu-song[aria-current="true"] .mu-song-title,
+.mu-queue li[aria-current="true"] .mu-song-title {
+  font-weight: var(--fw-semibold);
+}
 .mu-song-sub,
 .mu-song-len,
 .mu-time {
-  color: var(--quiet-on-dark);
+  color: var(--quiet);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
+}
+.mu-song[aria-current="true"] .mu-song-sub,
+.mu-song[aria-current="true"] .mu-song-len,
+.mu-queue li[aria-current="true"] .mu-song-sub {
+  color: var(--ink);
 }
 
 .mu-now {
@@ -232,12 +319,12 @@
   height: 16rem;
   border-radius: 12px;
   overflow: hidden;
-  background: var(--key);
+  background: var(--soft-fill);
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 4rem; /* type-exception: a glyph standing in for cover art, not text */
-  color: var(--quiet-on-dark);
+  color: var(--quiet);
 }
 .mu-art img {
   width: 100%;
@@ -265,7 +352,7 @@
   overflow-wrap: anywhere;
 }
 .mu-now-album {
-  color: var(--quiet-on-dark);
+  color: var(--quiet);
 }
 .mu-seek {
   display: flex;
@@ -275,7 +362,7 @@
 .mu-seek input[type="range"],
 .mu-volume input[type="range"] {
   flex: 1;
-  accent-color: var(--brand-on-dark);
+  accent-color: var(--brand);
   min-height: 1.5rem;
 }
 .mu-controls {
@@ -288,7 +375,7 @@
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  color: var(--quiet-on-dark);
+  color: var(--quiet);
   max-width: 20rem;
 }
 .mu-queue {
@@ -309,24 +396,30 @@
   padding: 0.25rem 0.5rem;
   border-radius: 8px;
 }
-.mu-queue li[aria-current="true"] {
-  background: color-mix(in srgb, var(--brand-on-dark) 18%, transparent);
-}
 
 .mu-mini {
   display: flex;
   align-items: center;
   gap: 0.75rem;
   text-align: start;
-  background: var(--key);
+  background: var(--soft-fill);
   border: 0;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--hairline);
   padding: 0.5rem 0.75rem;
   min-height: 2.5rem;
 }
+[data-hc] .mu-mini {
+  background: var(--page);
+}
 .mu-mini-state {
-  color: var(--brand-on-dark);
+  color: var(--brand);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
+}
+@media (forced-colors: active) {
+  .mu-device::before,
+  .mu-notice::before {
+    background: CanvasText;
+  }
 }
