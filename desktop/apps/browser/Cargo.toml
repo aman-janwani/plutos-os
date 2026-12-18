@@ -1,0 +1,35 @@
+[package]
+name = "pikko-browser"
+description = "Plutos Browser: Plutos's own web browser on Ubuntu's WebKitGTK (never patched), with WebKit's sandbox always on. Linux only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = []
+# Test rig only, never packaged: the fill rig (examples/fill_rig.rs), which
+# stands in for the browser's window and chrome in t_browser_passwords.sh.
+test-hooks = []
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+pikko-browser-core = { path = "../browser-core" }
+# Keyring answers come back to the main thread over a channel.
+async-channel = "2.5"
+# The fill window's own toplevel app id (FILL_APP_ID), set before it maps.
+gdk4-wayland = "~0.11.5"
+gtk4.workspace = true
+# Saved passwords live in the system keyring (D1), as pikko-agent's secrets do.
+secret-service = { version = "~6.0", features = ["crypto-rust"] }
+secrecy.workspace = true
+serde = { workspace = true }
+serde_json = "1"
+webkit6.workspace = true
+
+[[example]]
+name = "fill_rig"
+required-features = ["test-hooks"]

@@ -162,6 +162,10 @@ impl Default for NeverShow {
                 "org.gnome.seahorse.Application",
                 "org.gnome.World.Secrets",
                 "org.pikkoos.shell.bar",
+                // Plutos Browser's private windows and its saved-password
+                // fill window (Tasks 45e and 45i).
+                "org.pikkoos.Browser.Private",
+                "org.pikkoos.Browser.Fill",
             ]
             .map(String::from)
             .to_vec(),
