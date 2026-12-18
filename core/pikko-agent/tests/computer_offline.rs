@@ -480,6 +480,25 @@ async fn device_only_hides_an_unanswered_app_asks_and_goes_on() {
 }
 
 #[tokio::test]
+async fn device_only_a_slow_read_takes_no_picture() {
+    // The merge of the bench fixes and Task 38: a read too slow to send
+    // falls back to a picture step on the cloud; on the device it can't,
+    // so the session stops in the device's words, with no picture taken.
+    let r = rig();
+    let mut rx = r.events.subscribe();
+    r.helper
+        .fail_reads_with(HelperError::Failed("I couldn't read the screen.".into()));
+    run_session(&r, "Press Apply").await;
+    assert_eq!(r.helper.captures(), 0);
+    assert!(r.local.calls().is_empty());
+    assert_eq!(r.source.cloud_asks.load(SeqCst), 0);
+    let seen = views(&events(&mut rx));
+    let last = seen.last().expect("a view");
+    assert_eq!(last.phase, SessionPhase::GaveUp);
+    assert!(last.text.starts_with(CANT_READ_ON_DEVICE), "{}", last.text);
+}
+
+#[tokio::test]
 async fn start_question_says_device() {
     let r = rig();
     let mut rx = r.events.subscribe();
