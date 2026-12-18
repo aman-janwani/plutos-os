@@ -368,12 +368,15 @@ enum TextStep {
     Done,
     /// The helper can't read app trees: today's loop from here on.
     NoTrees,
-    /// An app on screen has no answer yet (Task 24), or the focused window
-    /// wasn't read in time: this step is today's, a picture step.
+    /// An app on screen has no answer yet (Task 24): this step is today's,
+    /// a picture step.
     Screenshot,
     /// The tree couldn't be read this step (too slow or too big to send):
     /// a picture step that fails closed, as no gate ran on this read.
     Unread,
+    /// The focused window wasn't read in time (hidden whole as unanswered;
+    /// the gate ran): a picture step of the PAP path.
+    Slow,
 }
 
 /// The tree the model saw, with the refs it was shown.
@@ -640,19 +643,26 @@ impl Session {
         }
         let mut waiting_answer = false;
         let mut unread = false;
+        // A picture step of the text loop for a slow read: still the PAP
+        // path's in the bench log, its tree read counted in its read time.
+        let mut slow = false;
         if self.text_on(deps) {
             match self.run_text(deps, now).await? {
                 TextStep::Done => return Ok(()),
                 // The helper can't read app trees (an old helper, the
                 // Mac's): today's loop, from this step on (F25).
                 TextStep::NoTrees => self.text.off = true,
-                // An app on screen waits for its first-use answer (F21), or
-                // the focused window couldn't be read in time: this one
-                // step is today's, as 0.4.0.
+                // An app on screen waits for its first-use answer (F21):
+                // this one step is today's, as 0.4.0.
                 TextStep::Screenshot => waiting_answer = true,
                 TextStep::Unread => {
                     waiting_answer = true;
                     unread = true;
+                    slow = true;
+                }
+                TextStep::Slow => {
+                    waiting_answer = true;
+                    slow = true;
                 }
             }
         }
@@ -668,10 +678,9 @@ impl Session {
         // Look. The picture stays in memory and is dropped at the end of the step.
         // A window the model asked for applies to this one look only.
         self.look_next = false;
-        // A picture step of the text loop (an app waiting for its answer, a
-        // window too slow to read) is still the PAP path's, and its tree
-        // read counts in its read time.
-        let (path, tried) = if waiting_answer {
+        // A first-use question's picture step stays the screenshot path's
+        // (Task 24).
+        let (path, tried) = if slow {
             (BenchPath::Pap, self.lap.read)
         } else {
             (BenchPath::Screenshot, Duration::ZERO)
@@ -859,7 +868,7 @@ impl Session {
         // tree too big for one read): this step is a picture step for it,
         // as today's loop, and the session goes on.
         if focus.is_some_and(|w| is_unanswered(&tree, w)) {
-            return Ok(TextStep::Screenshot);
+            return Ok(TextStep::Slow);
         }
         let refs = Refs::new(&tree);
 

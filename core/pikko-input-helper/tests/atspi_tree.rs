@@ -726,7 +726,7 @@ fn a_field_whose_child_turns_into_a_password_field_is_never_served_from_the_cach
     let (mut tree, windows) = open(&json, comp());
     tree.reader_mut().listen();
     let ns = NeverShow::default();
-    let mut read = |tree: &mut AtspiTree<FixtureAtspi>| {
+    let read = |tree: &mut AtspiTree<FixtureAtspi>| {
         tree.begin_read(comp());
         tree.set_detail(true);
         tree.apps().expect("apps");

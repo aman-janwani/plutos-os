@@ -11,8 +11,8 @@ and `field:<name>` for every typed field change (the value is never logged).
 A switch logs `field:<name>` and then `toggle:<name>=on|off` when it flips.
 `all` opens one window per page (not `list`). `list` is 200 rows ("Item 0"
 to "Item 199") in a scrolled window; it logs `scroll:<n>` (rounded offset)
-whenever it moves and `row:<n>` when row n is selected. `chatty` is a label
-whose text changes every 2 ms (an app that sends AT-SPI events all the
+whenever it moves and `row:<n>` when row n is selected. `chatty` is a check box
+that flips and a field whose text changes, every 2 ms (an app that sends AT-SPI events all the
 time, like a busy terminal). Nothing here touches
 the network or disk besides --log.
 """
@@ -117,16 +117,21 @@ def main():
         return "Practice List", sw
 
     def chatty():
-        label = Gtk.Label(label="Tick 0")
+        # A check box that flips and a field whose text changes, every 2 ms:
+        # state and text events, all the time.
+        check = Gtk.CheckButton(label="Busy")
+        entry = Gtk.Entry()
+        label_it(entry, "Ticks")
         ticks = [0]
 
         def tick():
             ticks[0] += 1
-            label.set_label(f"Tick {ticks[0]}")
+            check.set_active(not check.get_active())
+            entry.set_text(str(ticks[0]))
             return True
 
         GLib.timeout_add(2, tick)
-        return "Practice Chatty", label
+        return "Practice Chatty", form(check, entry)
 
     builders = {
         "chatty": chatty,
