@@ -1,6 +1,8 @@
 //! pap-conformance: the checker every PAP provider must pass.
 //!
 //!   pap-conformance --provider CMD [--json] [--app-id ID] [--wait SECONDS]
+//!   pap-conformance --provider CMD --dump SECONDS [--raw FILE] [--observe-after SECONDS]
+//!                   [--app-id ID] [--wait SECONDS]
 //!
 //! It binds `plutos_agent_consumer_v1` on $WAYLAND_DISPLAY (the trusted
 //! socket of a pikko-labwc built with test hooks: only there may a program
@@ -11,6 +13,13 @@
 //! report. Exit code: 0 when every scenario passes, 1 when one fails, 2 when
 //! the check could not run at all. CMD is stopped at the end. README.md says
 //! what the provider's window must hold.
+//!
+//! With --dump it runs no scenario: it observes the window for SECONDS, then
+//! prints the tree it read, one JSON line per node, and with --raw writes
+//! every frame it read to FILE as `[u32 len, little-endian][frame]`. With
+//! --observe-after it waits that long after the window shows before it
+//! observes it. A test of a provider reads both
+//! (desktop/docker/cc-tests/t_pap_qt.sh).
 
 // Off Linux only the unit tests use them.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -32,6 +41,7 @@ fn main() {
 #[cfg(target_os = "linux")]
 mod linux {
     use std::collections::HashMap;
+    use std::fs::File;
     use std::io::{BufRead, BufReader, Write};
     use std::os::fd::{AsFd, AsRawFd, OwnedFd};
     use std::os::unix::net::UnixStream;
@@ -42,6 +52,7 @@ mod linux {
 
     use pap_schema::pb;
     use pap_schema::ring::{FLAG_RESYNC, RingConsumer};
+    use pap_tree::NodeValue;
     use pikko_wl_protocols::plutos_agent::client::plutos_agent_consumer_v1::{
         self, PlutosAgentConsumerV1,
     };
@@ -61,10 +72,13 @@ mod linux {
         json: bool,
         app_id: Option<String>,
         wait: u64,
+        dump: Option<u64>,
+        raw: Option<String>,
+        observe_after: u64,
     }
 
-    const USAGE: &str =
-        "usage: pap-conformance --provider CMD [--json] [--app-id ID] [--wait SECONDS]";
+    const USAGE: &str = "usage: pap-conformance --provider CMD [--json] [--app-id ID] [--wait SECONDS] \
+                         [--dump SECONDS [--raw FILE] [--observe-after SECONDS]]";
 
     fn args() -> Result<Args, String> {
         let mut out = Args {
@@ -72,6 +86,9 @@ mod linux {
             json: false,
             app_id: None,
             wait: 60,
+            dump: None,
+            raw: None,
+            observe_after: 0,
         };
         let mut it = std::env::args().skip(1);
         while let Some(a) = it.next() {
@@ -82,10 +99,19 @@ mod linux {
                 "--wait" => {
                     out.wait = it.next().and_then(|s| s.parse().ok()).ok_or(USAGE)?;
                 }
+                "--dump" => {
+                    out.dump = Some(it.next().and_then(|s| s.parse().ok()).ok_or(USAGE)?);
+                }
+                "--raw" => out.raw = Some(it.next().ok_or(USAGE)?),
+                "--observe-after" => {
+                    out.observe_after = it.next().and_then(|s| s.parse().ok()).ok_or(USAGE)?;
+                }
                 _ => return Err(USAGE.to_string()),
             }
         }
-        if out.provider.is_empty() {
+        if out.provider.is_empty()
+            || ((out.raw.is_some() || out.observe_after > 0) && out.dump.is_none())
+        {
             return Err(USAGE.to_string());
         }
         Ok(out)
@@ -259,6 +285,8 @@ mod linux {
         paused: bool,
         stream: Stream,
         child: Child,
+        /// --raw: every frame read, as `[u32 len][frame]`.
+        raw: Option<File>,
     }
 
     impl Session {
@@ -290,6 +318,10 @@ mod linux {
                 self.stream.resync();
             }
             for f in frames {
+                if let Some(raw) = self.raw.as_mut() {
+                    let _ = raw.write_all(&(f.len() as u32).to_le_bytes());
+                    let _ = raw.write_all(&f);
+                }
                 self.stream.ingest(&f);
             }
         }
@@ -527,6 +559,7 @@ mod linux {
             paused: false,
             stream: Stream::new(),
             child,
+            raw: None,
         })
     }
 
@@ -555,6 +588,47 @@ mod linux {
         println!("{passed} of {} scenarios passed", outcomes.len());
     }
 
+    /// --dump: observes the window for `secs`, then prints its tree.
+    fn dump(s: &mut Session, secs: u64, raw: Option<&str>, after: u64) -> i32 {
+        if let Some(path) = raw {
+            match File::create(path) {
+                Ok(f) => s.raw = Some(f),
+                Err(e) => {
+                    eprintln!("pap-conformance: {path}: {e}");
+                    return 2;
+                }
+            }
+        }
+        s.pump(after.saturating_mul(1000));
+        eprintln!("pap-conformance: observing now");
+        s.stream.observed();
+        s.subscribe(true);
+        s.pump(secs.saturating_mul(1000));
+        if s.stream.snapshots.is_empty() {
+            eprintln!("pap-conformance: no whole snapshot came within {secs} s");
+            return 1;
+        }
+        for n in s.stream.mirror.iter() {
+            let value = match &n.value {
+                Some(NodeValue::Text(t)) => serde_json::json!(t),
+                Some(NodeValue::Number(x)) => serde_json::json!(x),
+                None => serde_json::Value::Null,
+            };
+            let line = serde_json::json!({
+                "id": n.id,
+                "key": n.key,
+                "role": format!("{:?}", n.role),
+                "role_raw": n.role_raw,
+                "name": n.name,
+                "value": value,
+                "secure": n.is_secure(),
+                "actions": n.actions,
+            });
+            println!("{line}");
+        }
+        0
+    }
+
     pub fn main() -> i32 {
         let a = match args() {
             Ok(a) => a,
@@ -563,6 +637,25 @@ mod linux {
                 return 2;
             }
         };
+        if let Some(secs) = a.dump {
+            return match start(&a) {
+                Ok(mut s) => {
+                    let rc = dump(&mut s, secs, a.raw.as_deref(), a.observe_after);
+                    s.consumer.destroy();
+                    let _ = s.conn.flush();
+                    stop(&mut s.child);
+                    rc
+                }
+                Err(CannotRun(why)) => {
+                    eprintln!("pap-conformance: {why}");
+                    2
+                }
+                Err(Provider(why)) => {
+                    eprintln!("pap-conformance: {why}");
+                    1
+                }
+            };
+        }
         let outcomes = match start(&a) {
             Ok(mut s) => {
                 let out = scenarios::run(&mut s);

@@ -40,6 +40,18 @@ The exit code is 0 only when every scenario passes, 1 when one fails, and 2
 when the check could not run (no consumer to bind, bad arguments). CMD's
 process group is stopped at the end.
 
+To look at what a provider sends instead of judging it:
+
+```
+pap-conformance --provider CMD --dump SECONDS [--raw FILE] [--observe-after SECONDS]
+```
+
+observes the window for SECONDS, then prints the tree it read, one JSON line
+per node (`id`, `key`, `role`, `role_raw`, `name`, `value`, `secure`,
+`actions`); with `--raw` every frame read goes to FILE as `[u32 len,
+little-endian][frame]`. `--observe-after` waits that long after the window
+shows before observing it (for what an app does while nobody looks).
+
 In this repository `desktop/docker/cc-tests/t_pap_conformance.sh` runs it in
 the rig against pap-web, the Rust reference provider and pap-accesskit, and
 against a reference with its rules broken on purpose, which must fail.
@@ -77,8 +89,10 @@ Each verb answers `done` when it did what it says. Three targets ship with
 Plutos: the Rust reference (`probe pap-provider APP_ID reference`, in
 `core/pikko-wl-protocols/examples/probe.rs`), pap-web's
 (`desktop/ui/src/apps/testapp/pap-conformance`, opened as a test page of
-`pikko-app`) and pap-accesskit's (`core/pap-accesskit/examples/conformance.rs`,
-an AccessKit app whose verbs are its own app verbs, as AccessKit has none).
+`pikko-app`), pap-accesskit's (`core/pap-accesskit/examples/conformance.rs`,
+an AccessKit app whose verbs are its own app verbs, as AccessKit has none) and
+pap-qt's (`desktop/docker/rig/practice/practice_qt.py --page conformance`, a
+PySide6 window read through the Qt plugin, `desktop/pap-qt`).
 
 ## The scenarios
 
