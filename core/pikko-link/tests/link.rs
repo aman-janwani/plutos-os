@@ -293,7 +293,7 @@ async fn a_do_cannot_override_the_shared_screen_stop_and_an_ask_is_plain() {
         .unwrap();
     let seen = rig.agentd.inner_seen();
     assert!(seen.iter().any(|r| matches!(r,
-        Request::Do { goal, allow_while_shared: false } if goal == "g")));
+        Request::Do { goal, allow_while_shared: false, show_me: false } if goal == "g")));
     assert!(seen.iter().any(|r| matches!(r,
         Request::Ask { text, stream: false, accept } if text == "t" && accept.is_empty())));
 }

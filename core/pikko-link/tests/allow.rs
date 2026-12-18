@@ -65,6 +65,7 @@ fn every_request() -> Vec<Request> {
         Request::Do {
             goal: "g".into(),
             allow_while_shared: true,
+            show_me: false,
         },
         Request::Stop,
         Request::Pending,

@@ -2466,3 +2466,56 @@ mod fd4 {
         assert_eq!(read(l.line), "--fd 3 no four");
     }
 }
+
+/// Do-it-yourself mode (Task 33): its question says what it will and won't
+/// do, and a yes starts a lesson, which can't go on without the apps' trees
+/// (none here): it gives up before any model call, and nothing is done.
+#[tokio::test]
+async fn show_me_asks_in_its_own_words_and_starts_a_lesson() {
+    let r = rig();
+    let mut rx = r.events.subscribe();
+    let ask = r
+        .computer
+        .start_mode("Export the workbook as a PDF".into(), false, true)
+        .await;
+    let Response::NeedsApproval {
+        summary, details, ..
+    } = &ask
+    else {
+        panic!("expected a question, got {ask:?}");
+    };
+    assert_eq!(summary, "Show you how to: Export the workbook as a PDF");
+    assert!(
+        details
+            .iter()
+            .any(|d| d == pikko_agent::computer::service::SHOW_ME_PROMISE),
+        "{details:?}"
+    );
+    r.computer.approve(approval_id(&ask)).await.expect("ours");
+    session_over(&r).await;
+    let seen = views(&mut rx);
+    let last = seen.last().expect("a view");
+    assert_eq!(last.phase, SessionPhase::GaveUp, "{seen:?}");
+    assert!(
+        last.text
+            .starts_with(pikko_agent::computer::session::SHOW_ME_NEEDS_TREES),
+        "{}",
+        last.text
+    );
+    assert!(r.model.calls().is_empty());
+    assert!(r.helper.performed().is_empty());
+    // An ordinary `do` asks as before.
+    let ask = r.computer.start("Export it".into(), false).await;
+    let Response::NeedsApproval {
+        summary, details, ..
+    } = &ask
+    else {
+        panic!("{ask:?}");
+    };
+    assert_eq!(summary, "Use your computer to: Export it");
+    assert!(
+        !details
+            .iter()
+            .any(|d| d == pikko_agent::computer::service::SHOW_ME_PROMISE)
+    );
+}

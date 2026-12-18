@@ -916,6 +916,44 @@ test("press_clicks_without_focusing_window", async ({ page }) => {
   expect(await log(page)).toEqual(["count clicked"]);
 });
 
+// Do-it-yourself mode (Task 33): the person's own press of a node is told to
+// the host (an activated frame by them), so a wait for their press can end. A
+// press the agent asked for, or a click the page's script makes, is not.
+test("only the person's own press sends activated", async ({ page }) => {
+  await open(page, "actions");
+  const seq = await firstSnapshot(page);
+  const count = keyed(seq, "count");
+  await settled(page);
+  const pressesFrom = async (from: number) =>
+    (await frames(page)).slice(from).flatMap((f) => (f.kind === "activated" ? [{ node: f.node, byUser: f.byUser }] : []));
+  let from = (await frames(page)).length;
+  expect(await invoke(page, { node: count.id, action: V.press })).toMatchObject({ status: "done" });
+  await page.locator("[data-pap-key=count]").evaluate((b) => (b as HTMLElement).click());
+  await page.locator("[data-pap-key=count]").evaluate((b) => b.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+  await settled(page);
+  expect(await log(page)).toEqual(["count clicked", "count clicked", "count clicked"]);
+  expect(await pressesFrom(from)).toEqual([]);
+  // Their mouse, then Enter on the focused button.
+  from = (await frames(page)).length;
+  await page.locator("[data-pap-key=count]").click();
+  await page.locator("[data-pap-key=count]").focus();
+  await page.keyboard.press("Enter");
+  await settled(page);
+  expect(await pressesFrom(from)).toEqual([
+    { node: count.id, byUser: true },
+    { node: count.id, byUser: true },
+  ]);
+  // The frames stay numbered in order.
+  const all = await frames(page);
+  expect(all.map((f) => f.seq)).toEqual(all.map((_, i) => i + 1));
+  // Not observed: nothing is said.
+  await page.evaluate(() => window.__papProvider!.observed(false));
+  from = (await frames(page)).length;
+  await page.locator("[data-pap-key=count]").click();
+  await settled(page);
+  expect(await pressesFrom(from)).toEqual([]);
+});
+
 // A provider keeps each node's id for the life of its surface (Task 26): an
 // invoke resolved against the tree from before a re-observe reaches the same
 // element after it, even when what is around it changed meanwhile.

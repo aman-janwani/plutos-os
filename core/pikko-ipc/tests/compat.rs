@@ -794,7 +794,8 @@ fn old_client_lines_still_parse_with_v3_types() {
         serde_json::from_str::<Request>(r#"{"type":"do","goal":"g"}"#).unwrap(),
         Request::Do {
             goal: "g".into(),
-            allow_while_shared: false
+            allow_while_shared: false,
+            show_me: false,
         }
     );
     // Optional fields at their defaults are left out of the JSON.
@@ -802,7 +803,8 @@ fn old_client_lines_still_parse_with_v3_types() {
     assert_eq!(
         json(&Request::Do {
             goal: "g".into(),
-            allow_while_shared: false
+            allow_while_shared: false,
+            show_me: false,
         }),
         r#"{"type":"do","goal":"g"}"#
     );
@@ -821,6 +823,12 @@ fn look_do_stop_pending_round_trip() {
         Request::Do {
             goal: "open the thing".into(),
             allow_while_shared: true,
+            show_me: false,
+        },
+        Request::Do {
+            goal: "export it as a PDF".into(),
+            allow_while_shared: false,
+            show_me: true,
         },
         Request::Stop,
         Request::Pending,
@@ -1419,4 +1427,42 @@ fn pap_ask_round_trips() {
     assert_eq!(serde_json::from_str::<Response>(&json(&ask)).unwrap(), ask);
     // An older client doesn't know it, and shows the question as before.
     assert!(serde_json::from_str::<v030::Response>(&json(&ask)).is_err());
+}
+
+// ------------------------------------------------------------ show-me (Task 33)
+
+/// A `do` without show-me is the line every older client sends, byte for
+/// byte, and that line still reads as an ordinary `do`.
+#[test]
+fn old_do_line_is_byte_identical() {
+    assert_eq!(PROTOCOL_VERSION, 6);
+    let plain = Request::Do {
+        goal: "open the calculator".into(),
+        allow_while_shared: false,
+        show_me: false,
+    };
+    let line = r#"{"type":"do","goal":"open the calculator"}"#;
+    assert_eq!(json(&plain), line);
+    assert_eq!(serde_json::from_str::<Request>(line).unwrap(), plain);
+    let shared = Request::Do {
+        goal: "g".into(),
+        allow_while_shared: true,
+        show_me: false,
+    };
+    assert_eq!(
+        json(&shared),
+        r#"{"type":"do","goal":"g","allow_while_shared":true}"#
+    );
+}
+
+#[test]
+fn show_me_rides_on_do() {
+    let lesson = Request::Do {
+        goal: "export as PDF".into(),
+        allow_while_shared: false,
+        show_me: true,
+    };
+    let line = r#"{"type":"do","goal":"export as PDF","show_me":true}"#;
+    assert_eq!(json(&lesson), line);
+    assert_eq!(serde_json::from_str::<Request>(line).unwrap(), lesson);
 }
