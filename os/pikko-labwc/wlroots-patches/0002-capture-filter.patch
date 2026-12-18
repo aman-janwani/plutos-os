@@ -2,8 +2,9 @@ Subject: capture filter: the compositor's last word on a screen picture (Plutos)
 
 wlr_capture_filter_set() names one function that runs after a frame was
 copied into a client's buffer and before the client hears it is ready: in
-wlr_screencopy_v1, and in the output and output-cursor sources of
-ext-image-copy-capture. It may change the client's buffer; false fails the
+wlr_screencopy_v1, and for every source of ext-image-copy-capture (in
+wlr_ext_image_copy_capture_frame_v1_ready, with the output only for an
+output source: wlr_capture_filter_source_output). It may change the client's buffer; false fails the
 frame. pikko-labwc's plutos_agent_capture_v1 (patches/0013) paints in it
 the surfaces of the apps the input helper may not see, black, from the
 scene the picture was drawn from (the copy runs in the output's commit).
@@ -16,10 +17,10 @@ policy for every capture.
 
 diff --git a/include/wlr/types/wlr_capture_filter.h b/include/wlr/types/wlr_capture_filter.h
 new file mode 100644
-index 0000000..7936f10
+index 0000000..cc020c2
 --- /dev/null
 +++ b/include/wlr/types/wlr_capture_filter.h
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,56 @@
 +/*
 + * This an unstable interface of wlroots. No guarantees are made regarding the
 + * future consistency of this API.
@@ -36,19 +37,21 @@ index 0000000..7936f10
 +#include <wlr/util/box.h>
 +
 +struct wlr_buffer;
++struct wlr_ext_image_capture_source_v1;
 +struct wlr_output;
 +
 +/**
 + * The compositor's last word on a screen capture (Plutos): called after a
 + * frame was copied into the client's buffer and before the client is told
-+ * it is ready, by wlr_screencopy_v1 and by the output sources of
-+ * ext-image-copy-capture. It may change the client's buffer (to black out
-+ * what the client may not see). Returning false fails the frame.
++ * it is ready, by wlr_screencopy_v1 and, for every source, by
++ * ext-image-copy-capture (in wlr_ext_image_copy_capture_frame_v1_ready).
++ * It may change the client's buffer (to black out what the client may not
++ * see). Returning false fails the frame.
 + *
 + * output is the captured output, or NULL for a source that is not an
-+ * output's picture (an output's cursor). box is the part of the output's
-+ * buffer the copy holds, in buffer pixels: the buffer's pixel (0, 0) is the
-+ * output buffer's (box.x, box.y).
++ * output's picture (an output's cursor, a toplevel, a scene node). box is
++ * the part of the output's buffer the copy holds, in buffer pixels: the
++ * buffer's pixel (0, 0) is the output buffer's (box.x, box.y).
 + */
 +typedef bool (*wlr_capture_filter_func_t)(struct wl_client *client,
 +	struct wlr_output *output, struct wlr_buffer *buffer,
@@ -65,6 +68,13 @@ index 0000000..7936f10
 +bool wlr_capture_filter_apply(struct wl_client *client,
 +	struct wlr_output *output, struct wlr_buffer *buffer,
 +	const struct wlr_box *box);
++
++/**
++ * The output an ext-image-capture source shows, if it is an output source
++ * (ext_output_image_capture_source_manager_v1); NULL for any other.
++ */
++struct wlr_output *wlr_capture_filter_source_output(
++	struct wlr_ext_image_capture_source_v1 *source);
 +
 +#endif
 diff --git a/include/wlr/types/wlr_scene.h b/include/wlr/types/wlr_scene.h
@@ -86,7 +96,7 @@ index 2292f1f..820306d 100644
   * Call `iterator` on each buffer in the scene-graph, with the buffer's
   * position in layout coordinates. The function is called from root to leaves
 diff --git a/types/ext_image_capture_source_v1/output.c b/types/ext_image_capture_source_v1/output.c
-index e661aad..ec34d1e 100644
+index e661aad..efb9637 100644
 --- a/types/ext_image_capture_source_v1/output.c
 +++ b/types/ext_image_capture_source_v1/output.c
 @@ -3,6 +3,7 @@
@@ -97,49 +107,23 @@ index e661aad..ec34d1e 100644
  #include <wlr/types/wlr_ext_image_capture_source_v1.h>
  #include <wlr/types/wlr_ext_image_copy_capture_v1.h>
  #include <wlr/types/wlr_output.h>
-@@ -82,11 +83,22 @@ static void output_source_copy_frame(struct wlr_ext_image_capture_source_v1 *bas
- 	struct wlr_ext_output_image_capture_source_v1_frame_event *event =
- 		wl_container_of(base_event, event, base);
+@@ -104,6 +105,16 @@ static const struct wlr_ext_image_capture_source_v1_interface output_source_impl
+ 	.get_pointer_cursor = output_source_get_pointer_cursor,
+ };
  
--	if (wlr_ext_image_copy_capture_frame_v1_copy_buffer(frame,
-+	if (!wlr_ext_image_copy_capture_frame_v1_copy_buffer(frame,
- 			event->buffer, source->output->renderer)) {
--		wlr_ext_image_copy_capture_frame_v1_ready(frame,
--			source->output->transform, event->when);
-+		return;
++struct wlr_output *wlr_capture_filter_source_output(
++		struct wlr_ext_image_capture_source_v1 *source) {
++	if (source == NULL || source->impl != &output_source_impl) {
++		return NULL;
 +	}
-+	struct wlr_box box = {
-+		.width = event->buffer->width,
-+		.height = event->buffer->height,
-+	};
-+	if (!wlr_capture_filter_apply(wl_resource_get_client(frame->resource),
-+			source->output, frame->buffer, &box)) {
-+		wlr_ext_image_copy_capture_frame_v1_fail(frame,
-+			EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_UNKNOWN);
-+		return;
- 	}
-+	wlr_ext_image_copy_capture_frame_v1_ready(frame,
-+		source->output->transform, event->when);
- }
++	struct wlr_ext_output_image_capture_source_v1 *output_source =
++		wl_container_of(source, output_source, base);
++	return output_source->output;
++}
++
+ static void source_update_buffer_constraints(struct wlr_ext_output_image_capture_source_v1 *source) {
+ 	struct wlr_output *output = source->output;
  
- static struct wlr_ext_image_capture_source_v1_cursor *output_source_get_pointer_cursor(
-@@ -279,6 +291,16 @@ static void output_cursor_source_copy_frame(struct wlr_ext_image_capture_source_
- 			src_buffer, cursor_source->output->renderer)) {
- 		return;
- 	}
-+	struct wlr_box box = {
-+		.width = src_buffer->width,
-+		.height = src_buffer->height,
-+	};
-+	if (!wlr_capture_filter_apply(wl_resource_get_client(frame->resource),
-+			NULL, frame->buffer, &box)) {
-+		wlr_ext_image_copy_capture_frame_v1_fail(frame,
-+			EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_UNKNOWN);
-+		return;
-+	}
- 
- 	struct timespec now;
- 	clock_gettime(CLOCK_MONOTONIC, &now);
 diff --git a/types/meson.build b/types/meson.build
 index 831698e..6230bfa 100644
 --- a/types/meson.build
@@ -191,6 +175,39 @@ index 0000000..9e1914e
 +	}
 +	return capture_filter(client, output, buffer, box, capture_filter_data);
 +}
+diff --git a/types/wlr_ext_image_copy_capture_v1.c b/types/wlr_ext_image_copy_capture_v1.c
+index 6f55561..aed5719 100644
+--- a/types/wlr_ext_image_copy_capture_v1.c
++++ b/types/wlr_ext_image_copy_capture_v1.c
+@@ -3,6 +3,7 @@
+ #include <stdlib.h>
+ #include <wlr/interfaces/wlr_ext_image_capture_source_v1.h>
+ #include <wlr/types/wlr_buffer.h>
++#include <wlr/types/wlr_capture_filter.h>
+ #include <wlr/types/wlr_ext_image_copy_capture_v1.h>
+ #include <wlr/types/wlr_seat.h>
+ #include <wlr/render/wlr_renderer.h>
+@@ -88,6 +89,20 @@ void wlr_ext_image_copy_capture_frame_v1_ready(struct wlr_ext_image_copy_capture
+ 		const struct timespec *presentation_time) {
+ 	assert(frame->capturing);
+ 
++	// The compositor's last word (wlr_capture_filter.h), for every source:
++	// output is NULL unless it is an output's picture.
++	struct wlr_box box = {
++		.width = frame->buffer->width,
++		.height = frame->buffer->height,
++	};
++	if (!wlr_capture_filter_apply(wl_resource_get_client(frame->resource),
++			wlr_capture_filter_source_output(frame->session->source),
++			frame->buffer, &box)) {
++		wlr_ext_image_copy_capture_frame_v1_fail(frame,
++			EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_UNKNOWN);
++		return;
++	}
++
+ 	int rects_len = 0;
+ 	const pixman_box32_t *rects =
+ 		pixman_region32_rectangles(&frame->session->damage, &rects_len);
 diff --git a/types/wlr_screencopy_v1.c b/types/wlr_screencopy_v1.c
 index c49ed6b..e4f235c 100644
 --- a/types/wlr_screencopy_v1.c

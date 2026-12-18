@@ -23,7 +23,7 @@ use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::Zxd
 use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
 use pikko_wl_protocols::plutos_agent::client::plutos_agent_capture_v1::PlutosAgentCaptureV1;
 
-use super::capture::{Fail, Job, start_capture};
+use super::capture::{COPY_FAILED, Fail, Job, UNREADABLE, start_capture};
 use super::layout::{OutputInfo, RgbaFrame};
 use super::outputs::OutputEntry;
 
@@ -257,9 +257,21 @@ fn handle(cmd: Cmd, conn: &Connection, queue: &mut EventQueue<State>, state: &mu
             mask,
             reply,
         } => {
+            let masked = mask.is_some();
             let result = if fresh {
                 set_mask(state, mask.as_deref())
                     .and_then(|()| capture(&output, force_screencopy, conn, queue, state))
+                    // A masked picture the compositor couldn't mask (not
+                    // 32-bit 8888, such as a 10-bit screen's) failed: it
+                    // can't be told what it would show.
+                    .map_err(|e| match e {
+                        HelperError::Failed(w)
+                            if masked && (w == COPY_FAILED || w == UNREADABLE) =>
+                        {
+                            failed(pikko_agent::computer::session::CANT_HIDE)
+                        }
+                        e => e,
+                    })
             } else {
                 Err(HelperError::Unreachable)
             };

@@ -26,15 +26,16 @@ output buffer's pixels as wlr_scene draws (scale, rounding out at fractional
 scales, the inverse transform) and painted. An app the admin made
 never_readable, and a client with no identity, are never shown.
 
-Fails closed: a masked picture into anything but a 32-bit 8888 shm buffer,
-of an output's cursor, or while the magnifier is on (it draws a part of the
-scene again elsewhere) fails.
+Fails closed: a masked picture into anything but a 32-bit 8888 shm buffer
+(a 10-bit output's), of any source but an output (a cursor, a toplevel, a
+scene node), or while the magnifier is on (it draws a part of the scene
+again elsewhere) fails. The black is filled row by row (pixman_fill).
 
 diff --git a/include/protocols/plutos-agent.h b/include/protocols/plutos-agent.h
-index 1909526..93603b7 100644
+index 1909526..6fd9b60 100644
 --- a/include/protocols/plutos-agent.h
 +++ b/include/protocols/plutos-agent.h
-@@ -39,6 +39,17 @@ struct wlr_surface;
+@@ -39,6 +39,19 @@ struct wlr_surface;
   * - The compositor never maps a ring. It checks the ring's seals, file system,
   *   size and wake fd with the rules of core/pap-schema/src/ring.rs, so a ring
   *   that reaches the helper is one its RingConsumer accepts.
@@ -47,12 +48,14 @@ index 1909526..93603b7 100644
 + *   compositor's own menus and on-screen displays (no app). The mask is
 + *   painted in wlroots' capture filter (wlroots-patches/0002), from the
 + *   scene the picture was drawn from, so it never lags the picture. Only a
-+ *   32-bit 8888 shm picture can be masked; any other fails, as does one
-+ *   taken while the magnifier is on.
++ *   32-bit 8888 shm picture of an output can be masked: any other (a
++ *   10-bit output's, a cursor's, a toplevel's or scene node's source)
++ *   fails, as does one taken while the magnifier is on. X11 apps (the
++ *   Xwayland client has no app identity) are black.
   * - Limits: a ring only on a surface with the xdg_toplevel role (or one of
   *   the shell's four), and at most 32 rings per client, so an app cannot run
   *   the compositor out of fds; an
-@@ -72,8 +83,9 @@ void plutos_agent_layer_gone(struct wlr_surface *surface);
+@@ -72,8 +85,9 @@ void plutos_agent_layer_gone(struct wlr_surface *surface);
  void plutos_agent_session_unlocked(void);
  
  /*
@@ -65,7 +68,7 @@ index 1909526..93603b7 100644
  bool plutos_agent_global_allowed(const struct wl_client *client,
  	const struct wl_global *global);
 diff --git a/src/protocols/plutos-agent.c b/src/protocols/plutos-agent.c
-index 9055040..4e77ebb 100644
+index 9055040..38f4abf 100644
 --- a/src/protocols/plutos-agent.c
 +++ b/src/protocols/plutos-agent.c
 @@ -58,8 +58,11 @@
@@ -146,7 +149,7 @@ index 9055040..4e77ebb 100644
  		return peer_may_bind((struct wl_client *)client,
  			PLUTOS_PRIVILEGED_CONSUMER);
  	}
-@@ -2184,6 +2209,335 @@ admin_bind(struct wl_client *client, void *data, uint32_t version,
+@@ -2184,6 +2209,339 @@ admin_bind(struct wl_client *client, void *data, uint32_t version,
  	wl_resource_set_implementation(resource, &admin_impl, data, NULL);
  }
  
@@ -418,20 +421,22 @@ index 9055040..4e77ebb 100644
 +			"0x%08x fails", format);
 +		return false;
 +	}
++	bool ok = stride % 4 == 0 && stride / 4 <= INT_MAX;
 +	pixman_region32_intersect_rect(region, region, 0, 0,
 +		buffer->width, buffer->height);
 +	int n = 0;
 +	const pixman_box32_t *rects = pixman_region32_rectangles(region, &n);
-+	for (int i = 0; i < n; i++) {
-+		for (int y = rects[i].y1; y < rects[i].y2; y++) {
-+			uint32_t *row = (uint32_t *)((char *)data + (size_t)y * stride);
-+			for (int x = rects[i].x1; x < rects[i].x2; x++) {
-+				row[x] = black;
-+			}
-+		}
++	for (int i = 0; i < n && ok; i++) {
++		ok = pixman_fill(data, (int)(stride / 4), 32, rects[i].x1,
++			rects[i].y1, rects[i].x2 - rects[i].x1,
++			rects[i].y2 - rects[i].y1, black);
 +	}
 +	wlr_buffer_end_data_ptr_access(buffer);
-+	return true;
++	if (!ok) {
++		wlr_log(WLR_ERROR, "plutos_agent: a masked picture could not "
++			"be painted; it fails");
++	}
++	return ok;
 +}
 +
 +/*
@@ -449,7 +454,9 @@ index 9055040..4e77ebb 100644
 +		return true;
 +	}
 +	if (!output) {
-+		return false; /* a cursor's picture: there is no scene to mask by */
++		/* Not an output's picture (a cursor, a toplevel, a scene node):
++		 * there is no scene region to mask it by. */
++		return false;
 +	}
 +	if (magnifier_is_enabled()) {
 +		/* It draws a part of the scene again, larger, elsewhere. */
@@ -482,7 +489,7 @@ index 9055040..4e77ebb 100644
  /* ---- view hooks */
  
  void
-@@ -2292,6 +2646,8 @@ handle_display_destroy(struct wl_listener *listener, void *data)
+@@ -2292,6 +2650,8 @@ handle_display_destroy(struct wl_listener *listener, void *data)
  	wl_global_destroy(agent->provider_global);
  	wl_global_destroy(agent->consumer_global);
  	wl_global_destroy(agent->admin_global);
@@ -491,7 +498,7 @@ index 9055040..4e77ebb 100644
  	/*
  	 * Clients are destroyed after this signal and their resource
  	 * destructors still use agent, so it is left allocated (the process is
-@@ -2309,6 +2665,7 @@ plutos_agent_create(struct server *server)
+@@ -2309,6 +2669,7 @@ plutos_agent_create(struct server *server)
  	wl_list_init(&agent->shell);
  	wl_list_init(&agent->consumers);
  	wl_list_init(&agent->rights);
@@ -499,7 +506,7 @@ index 9055040..4e77ebb 100644
  	agent->provider_global = wl_global_create(server->wl_display,
  		&plutos_agent_provider_v1_interface, PLUTOS_AGENT_VERSION, agent,
  		provider_bind);
-@@ -2318,14 +2675,18 @@ plutos_agent_create(struct server *server)
+@@ -2318,14 +2679,18 @@ plutos_agent_create(struct server *server)
  	agent->admin_global = wl_global_create(server->wl_display,
  		&plutos_agent_admin_v1_interface, PLUTOS_AGENT_VERSION, agent,
  		admin_bind);

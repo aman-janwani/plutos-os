@@ -485,11 +485,23 @@
       The black is painted into the client's buffer after the copy and
       before ready, from the scene the picture was drawn from: a window
       that moves, maps or unmaps while the picture is taken is masked as it
-      was drawn. Only a picture into a 32-bit 8888 shm buffer can be
-      masked. A picture into any other buffer, a picture of an output's
-      cursor (ext_image_copy_capture_cursor_session_v1), and a picture
-      taken while the compositor's magnifier is on fail instead (failed;
-      for ext_image_copy_capture_frame_v1, with reason unknown).
+      was drawn.
+
+      What fails instead of being masked (failed; for
+      ext_image_copy_capture_frame_v1, with reason unknown), while a mask
+      is on:
+      - a picture into any buffer but a 32-bit 8888 shm one, so a 10-bit
+        output's (the input helper reports that it can't hide);
+      - a picture of any ext-image-capture source but an output: an
+        output's cursor (ext_image_copy_capture_cursor_session_v1), a
+        toplevel, a scene node. They are never returned unmasked;
+      - a picture taken while the compositor's magnifier is on.
+
+      Limits that fail closed: X11 apps are black (the Xwayland client is
+      in no app unit, so it has no identity), whatever the mask names. A
+      compositor started before this global existed doesn't offer it: the
+      input helper then takes no picture in a session with decided rights
+      until the person logs in again after an upgrade.
 
       Without a mask, pictures are as they would be without this object.
       With several capture objects on one connection, a picture shows an

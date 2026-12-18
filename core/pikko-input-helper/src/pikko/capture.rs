@@ -44,6 +44,11 @@ const NO_CAPTURE: &str = "This computer can't share its screen with me.";
 fn cant_hide() -> HelperError {
     HelperError::Failed(pikko_agent::computer::session::CANT_HIDE.into())
 }
+/// The compositor failed the copy (for a masked one: it couldn't mask it).
+pub(super) const COPY_FAILED: &str = "The screen copy failed.";
+/// The screen offers no pixel format Pikko reads (a 10-bit screen's).
+pub(super) const UNREADABLE: &str = "The screen is in a format I can't read.";
+
 /// No screen-capture global at all: the helper is on the apps' restricted
 /// socket, not the trusted one, so it never gets a frame.
 const NOT_HERE: &str = "I can't see the screen from here.";
@@ -350,9 +355,7 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, u64> for State {
                     return;
                 };
                 let Some(format) = pick_format(&job.formats) else {
-                    job.result = Some(Err(Fail::Other(
-                        "The screen is in a format I can't read.".into(),
-                    )));
+                    job.result = Some(Err(Fail::Other(UNREADABLE.into())));
                     return;
                 };
                 let stride = w.saturating_mul(4);
@@ -393,7 +396,7 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, u64> for State {
         use ext_image_copy_capture_frame_v1::Event as E;
         with_job(state, *id, |st, job| match event {
             E::Ready => job.result = Some(read_frame(job)),
-            E::Failed { .. } => job.result = Some(Err(gone_or(st, job, "The screen copy failed."))),
+            E::Failed { .. } => job.result = Some(Err(gone_or(st, job, COPY_FAILED))),
             _ => {}
         });
     }
@@ -447,9 +450,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, u64> for State {
                 return;
             };
             let Some(px) = px_of(format) else {
-                job.result = Some(Err(Fail::Other(
-                    "The screen is in a format I can't read.".into(),
-                )));
+                job.result = Some(Err(Fail::Other(UNREADABLE.into())));
                 return;
             };
             match make_buffer(shm, qh, w, h, stride, format) {
@@ -481,7 +482,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, u64> for State {
                 job.y_invert = matches!(flags, WEnum::Value(f) if f.contains(zwlr_screencopy_frame_v1::Flags::YInvert));
             }
             E::Ready { .. } => job.result = Some(read_frame(job)),
-            E::Failed => job.result = Some(Err(gone_or(st, job, "The screen copy failed."))),
+            E::Failed => job.result = Some(Err(gone_or(st, job, COPY_FAILED))),
             _ => {}
         });
     }
