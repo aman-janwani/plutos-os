@@ -30,7 +30,7 @@ use gtk4::{gdk, gio, glib};
 use pikko_app_bridge::{
     AppCall, AppId, BrowserState, MAX_TITLE_CHARS, Reply, Security, TabView, browser_state_event,
 };
-use pikko_browser_core::{Profile, full_web_address};
+use pikko_browser_core::{Origin, Profile, full_web_address};
 use pikko_web_host::scheme::{self, Dynamic};
 use pikko_web_host::view::{self, ShellViews, bridge_attach_raw};
 use serde_json::{Value, json};
@@ -68,10 +68,19 @@ fn test_hook(name: &str) -> Option<OsString> {
 /// How long the start-up check waits for its web process.
 const CHECK_WAIT: Duration = Duration::from_secs(20);
 
-/// Test hooks only: `PIKKO_BROWSER_TEST_SANDBOX=off` refuses pages at once,
-/// as a failed check would, without breaking the sandbox.
-fn refused_by_test_hook() -> bool {
+/// Test hooks only: `PIKKO_BROWSER_TEST_SANDBOX=off` makes the window's own
+/// check say the sandbox is off (the check itself still runs), without
+/// breaking the sandbox.
+fn sandbox_off_by_test_hook() -> bool {
     test_hook("PIKKO_BROWSER_TEST_SANDBOX").is_some_and(|v| v == "off")
+}
+
+/// Test hooks only: `PIKKO_BROWSER_TEST_CHECK_DELAY_MS` holds the window's
+/// own check that long, so a test can type while it runs.
+fn check_delay_by_test_hook() -> Duration {
+    test_hook("PIKKO_BROWSER_TEST_CHECK_DELAY_MS")
+        .and_then(|v| v.to_str()?.parse().ok())
+        .map_or(Duration::ZERO, Duration::from_millis)
 }
 
 /// Where the page gate stands.
@@ -98,6 +107,28 @@ struct Tab {
     /// Counts the loads started, so a count from an older document (a failed
     /// load finishes on the old one) is dropped.
     loads: Cell<u64>,
+    /// The address and lock of the page on screen, taken when it committed.
+    /// A load that has not committed (a page sending the tab elsewhere, to a
+    /// server that may never answer) never changes them.
+    committed: RefCell<(String, Security)>,
+    /// What the person typed, while its load has not committed: shown not
+    /// secure until it does.
+    typed: RefCell<Option<String>>,
+}
+
+impl Tab {
+    fn new(id: u32, view: WebView) -> Tab {
+        Tab {
+            id,
+            view,
+            failed: RefCell::new(None),
+            alternate: Cell::new(false),
+            controls: RefCell::new(None),
+            loads: Cell::new(0),
+            committed: RefCell::new((String::new(), Security::NotSecure)),
+            typed: RefCell::new(None),
+        }
+    }
 }
 
 /// The browser's one window.
@@ -114,6 +145,8 @@ pub struct Browser {
     area: PageArea,
     /// Made only once the check has said the sandbox is on.
     tab: OnceCell<Tab>,
+    /// Check views made (test hooks report it).
+    check_views: Cell<u32>,
     shown: Cell<bool>,
     emit_pending: Cell<bool>,
 }
@@ -181,29 +214,23 @@ impl Browser {
         window.set_child(Some(&overlay));
         let area = PageArea::new(&overlay);
 
-        let refused = refused_by_test_hook();
         let b = Rc::new(Browser {
             window,
             chrome,
             _chrome_views: views,
             pages: RefCell::new(None),
-            gate: Cell::new(if refused {
-                Gate::Refused
-            } else {
-                Gate::Checking
-            }),
+            gate: Cell::new(Gate::Checking),
             pending: RefCell::new(None),
             area,
             tab: OnceCell::new(),
+            check_views: Cell::new(0),
             shown: Cell::new(false),
             emit_pending: Cell::new(false),
         });
         b.attach_chrome();
         b.keys();
         b.chrome.load_uri(&format!("{prefix}index.html"));
-        if !refused {
-            b.check_sandbox();
-        }
+        b.check_sandbox();
         b
     }
 
@@ -216,6 +243,7 @@ impl Browser {
         let pages = PageViews::new(&Profile::default_dirs());
         let view = pages.create();
         *self.pages.borrow_mut() = Some(pages);
+        self.check_views.set(self.check_views.get() + 1);
         let finished = Rc::new(Cell::new(false));
         let f = finished.clone();
         view.connect_load_changed(move |_, event| {
@@ -224,19 +252,25 @@ impl Browser {
             }
         });
         view.load_uri("about:blank");
-        let deadline = Instant::now() + CHECK_WAIT;
+        let earliest = Instant::now() + check_delay_by_test_hook();
+        let deadline = earliest + CHECK_WAIT;
         let weak = Rc::downgrade(self);
         glib::timeout_add_local(Duration::from_millis(100), move || {
             let Some(b) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
+            if Instant::now() < earliest {
+                return glib::ControlFlow::Continue;
+            }
             let reports = doctor::probe_all(std::process::id(), Path::new("/proc"));
             // The chrome's web process and the check view's, both seen.
             let both = finished.get() && reports.len() >= 2;
             if !both && Instant::now() < deadline {
                 return glib::ControlFlow::Continue;
             }
-            let gate = if both {
+            let gate = if sandbox_off_by_test_hook() {
+                PageGate::Refuse
+            } else if both {
                 PageGate::from_all(&reports)
             } else {
                 PageGate::Refuse
@@ -254,14 +288,7 @@ impl Browser {
                 let Some(view) = self.pages.borrow().as_ref().map(PageViews::create) else {
                     return;
                 };
-                let _ = self.tab.set(Tab {
-                    id: FIRST_TAB,
-                    view,
-                    failed: RefCell::new(None),
-                    alternate: Cell::new(false),
-                    controls: RefCell::new(None),
-                    loads: Cell::new(0),
-                });
+                let _ = self.tab.set(Tab::new(FIRST_TAB, view));
                 self.gate.set(Gate::Open);
                 if let Some(tab) = self.tab.get() {
                     self.watch(&tab.view);
@@ -342,6 +369,7 @@ impl Browser {
                 let tab = self.page()?;
                 let address = full_web_address(&input).ok_or_else(|| FULL_ADDRESS.to_owned())?;
                 self.area.show(&tab.view);
+                tab.typed.replace(Some(address.clone()));
                 tab.view.load_uri(&address);
                 tab.view.grab_focus();
                 Ok(Value::Null)
@@ -369,7 +397,9 @@ impl Browser {
                 }
                 Ok(Value::Null)
             }
-            Command::OpenFirefox => open_firefox(),
+            // Only the refusal screen offers it (45j brings the menu item).
+            Command::OpenFirefox if self.gate.get() == Gate::Refused => open_firefox(),
+            Command::OpenFirefox => Err(NOT_UNDERSTOOD.to_owned()),
             Command::App(call) => self.app_call(call),
         }
     }
@@ -453,10 +483,33 @@ impl Browser {
                 tab.controls.replace(None);
                 tab.loads.set(tab.loads.get() + 1);
             }
+            if event == LoadEvent::Committed {
+                // The page on screen changed: its own address and lock.
+                let url = shown_uri(v);
+                let lock = security(tab, &url);
+                tab.committed.replace((url, lock));
+                tab.typed.replace(None);
+            }
             if event == LoadEvent::Finished {
+                // Finished without committing (stopped, or failed before any
+                // page): what was typed is not on screen.
+                tab.typed.replace(None);
                 b.count_controls(v);
             }
             b.changed();
+        });
+        let weak = Rc::downgrade(self);
+        page.connect_insecure_content_detected(move |_, _| {
+            if let Some(b) = weak.upgrade()
+                && let Some(tab) = b.tab.get()
+            {
+                let mut committed = tab.committed.borrow_mut();
+                if committed.1 == Security::Secure {
+                    committed.1 = Security::NotSecure;
+                }
+                drop(committed);
+                b.changed();
+            }
         });
         let weak = Rc::downgrade(self);
         page.connect_load_failed_with_tls_errors(move |v, uri, _certificate, _errors| {
@@ -561,13 +614,20 @@ impl Browser {
 
     fn emit(&self) {
         let state = self.state();
-        let title: String = state
-            .tabs
-            .first()
-            .map(|t| t.title.trim())
-            .filter(|t| !t.is_empty())
-            .map(|t| t.chars().take(MAX_TITLE_CHARS).collect())
-            .map_or_else(|| TITLE.to_owned(), |t: String| format!("{t} – {TITLE}"));
+        // The window's title names the site from the browser's own record of
+        // the page on screen, never the page's words, so no page can dress
+        // its window up as something else.
+        let title = self
+            .tab
+            .get()
+            .and_then(|t| Origin::from_url(&t.committed.borrow().0))
+            .map_or_else(
+                || TITLE.to_owned(),
+                |o| {
+                    let host: String = o.host().chars().take(MAX_TITLE_CHARS).collect();
+                    format!("{host} – {TITLE}")
+                },
+            );
         self.window.set_title(Some(&title));
         view::emit_json(&self.chrome, &browser_state_event(&state));
         self.dump(&state);
@@ -592,6 +652,12 @@ impl Browser {
                 (!v.loading).then(|| counted.as_ref().map(|(_, n)| *n)).flatten()
             }),
             "controls_href": self.tab.get().and_then(|t| t.controls.borrow().as_ref().map(|(h, _)| h.clone())),
+            "gate": match self.gate.get() {
+                Gate::Checking => "checking",
+                Gate::Open => "open",
+                Gate::Refused => "refused",
+            },
+            "check_views": self.check_views.get(),
             "state": state,
         });
         let written = std::fs::OpenOptions::new()
@@ -670,18 +736,27 @@ fn plain_refusal(app: &gtk4::Application) -> gtk4::ApplicationWindow {
     window
 }
 
-/// What the chrome shows of one tab.
-fn tab_view(tab: &Tab) -> TabView {
-    let v = &tab.view;
-    let url = v
-        .uri()
+/// The view's address as the bar would show it ("" for about:blank).
+fn shown_uri(view: &WebView) -> String {
+    view.uri()
         .map(|u| u.to_string())
         .filter(|u| u != "about:blank")
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// What the chrome shows of one tab: the committed page's address and lock,
+/// or, while a typed address loads, that address marked not secure. Never
+/// the address of a load the page started and that has not committed.
+fn tab_view(tab: &Tab) -> TabView {
+    let v = &tab.view;
+    let (url, security) = match tab.typed.borrow().clone() {
+        Some(typed) => (typed, Security::NotSecure),
+        None => tab.committed.borrow().clone(),
+    };
     TabView {
         id: tab.id,
         title: v.title().map(|t| t.to_string()).unwrap_or_default(),
-        security: security(tab, &url),
+        security,
         url,
         loading: v.is_loading(),
         can_back: v.can_go_back(),
@@ -700,6 +775,13 @@ fn security(tab: &Tab, url: &str) -> Security {
     }
     match tab.view.tls_info() {
         Some((_, errors)) if errors.is_empty() => Security::Secure,
+        // Test hooks only: the rig's own certificate, trusted for one host.
+        Some((_, errors))
+            if errors == gio::TlsCertificateFlags::UNKNOWN_CA
+                && crate::views::trusted_by_test_hook(url) =>
+        {
+            Security::Secure
+        }
         Some(_) => Security::Error,
         None => Security::NotSecure,
     }

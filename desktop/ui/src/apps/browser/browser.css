@@ -172,6 +172,10 @@
   margin: 0 0 1.25rem;
   max-inline-size: var(--measure);
 }
+.br-card .br-refused-problem {
+  margin: 1rem 0 0;
+  color: var(--coral);
+}
 .br-primary {
   min-block-size: 2.25rem;
   padding: 0.5rem 1.25rem;

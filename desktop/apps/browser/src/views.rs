@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use gtk4::glib;
+use gtk4::{gio, glib};
 use pikko_browser_core::Profile;
 use pikko_web_host::view::acceleration_policy;
 use webkit6::prelude::*;
@@ -42,6 +42,13 @@ impl PageViews {
             }
         };
         session.set_tls_errors_policy(TLSErrorsPolicy::Fail);
+        // Test hooks only: the rig's own certificate, for one host.
+        if let Some((host, cert)) = test_trust() {
+            match gio::TlsCertificate::from_file(&cert) {
+                Ok(c) => session.allow_tls_certificate_for_host(&c, &host),
+                Err(e) => glib::g_warning!("pikko-browser", "test certificate not read: {e}"),
+            }
+        }
         // Downloads arrive with Task 45d; until then nothing is saved.
         session.connect_download_started(|_, download| download.cancel());
         PageViews { context, session }
@@ -101,9 +108,34 @@ pub fn web_settings() -> Settings {
     s
 }
 
+/// Test hooks only: `PIKKO_BROWSER_TEST_TRUST=HOST=PATH` trusts the
+/// certificate in PATH for HOST alone (the rig has no certificate WebKit
+/// would call valid). Always `None` without test hooks.
+fn test_trust() -> Option<(String, std::path::PathBuf)> {
+    if !cfg!(feature = "test-hooks") {
+        return None;
+    }
+    let v = std::env::var("PIKKO_BROWSER_TEST_TRUST").ok()?;
+    let (host, path) = v.split_once('=')?;
+    Some((host.to_owned(), path.into()))
+}
+
+/// Test hooks only: whether `url`'s host is the one [`test_trust`] trusts.
+pub fn trusted_by_test_hook(url: &str) -> bool {
+    match (test_trust(), pikko_browser_core::Origin::from_url(url)) {
+        (Some((host, _)), Some(origin)) => origin.scheme() == "https" && origin.host() == host,
+        _ => false,
+    }
+}
+
+/// Schemes only a frame inside a page may show, never the tab itself: a
+/// `data:` or `blob:` page at the top would have no site to name.
+const FRAME_ONLY_SCHEMES: [&str; 2] = ["data", "blob"];
+
 /// What a page may not do in 45b: open windows (tabs arrive with 45c),
-/// navigate to a scheme outside [`PAGE_SCHEMES`], or be granted a permission
-/// (site permissions arrive with 45d).
+/// navigate to a scheme outside [`PAGE_SCHEMES`], put a `data:` or `blob:`
+/// page at the top of the tab, or be granted a permission (site permissions
+/// arrive with 45d).
 fn page_rules(view: &WebView) {
     view.connect_decide_policy(|_, decision, kind| match kind {
         PolicyDecisionType::NavigationAction | PolicyDecisionType::NewWindowAction => {
@@ -121,6 +153,19 @@ fn page_rules(view: &WebView) {
                 false
             }
         }
+        // The tab's own document (not a frame's) is never data: or blob:.
+        PolicyDecisionType::Response => {
+            let top = decision
+                .downcast_ref::<webkit6::ResponsePolicyDecision>()
+                .filter(|d| d.is_main_frame_main_resource())
+                .and_then(|d| d.request())
+                .and_then(|r| r.uri())
+                .is_some_and(|u| !top_may_show(&u));
+            if top {
+                decision.ignore();
+            }
+            top
+        }
         _ => false,
     });
     view.connect_create(|_, _| None);
@@ -136,9 +181,18 @@ pub fn page_may_open(uri: &str) -> bool {
     PAGE_SCHEMES.iter().any(|s| scheme.eq_ignore_ascii_case(s))
 }
 
+/// Whether the tab's own document may come from `uri`.
+pub fn top_may_show(uri: &str) -> bool {
+    let scheme = uri.split_once(':').map(|(s, _)| s).unwrap_or_default();
+    page_may_open(uri)
+        && !FRAME_ONLY_SCHEMES
+            .iter()
+            .any(|s| scheme.eq_ignore_ascii_case(s))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::page_may_open;
+    use super::{page_may_open, top_may_show};
 
     #[test]
     fn pages_never_open_the_pikko_scheme() {
@@ -159,5 +213,15 @@ mod tests {
         ] {
             assert!(page_may_open(uri), "{uri}");
         }
+    }
+
+    #[test]
+    fn data_and_blob_only_in_frames() {
+        for uri in ["data:text/html,<p>x</p>", "DATA:text/html,x", "blob:https://example.com/1"] {
+            assert!(page_may_open(uri), "a frame may show {uri}");
+            assert!(!top_may_show(uri), "the tab never shows {uri}");
+        }
+        assert!(top_may_show("https://example.com/"));
+        assert!(!top_may_show("pikko://app/browser/"));
     }
 }

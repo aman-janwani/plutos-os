@@ -129,7 +129,7 @@ export function Chrome({ state, focusAsk }: { state: BrowserState; focusAsk: num
         <AddressBar tab={tab} disabled={refused} focusAsk={focusAsk + keyAsk} />
       </div>
       {refused ? (
-        <Refused onFirefox={() => send({ call: "browser_open_firefox" })} />
+        <Refused onFirefox={() => appCall({ call: "browser_open_firefox" })} />
       ) : (
         <div class="br-page" ref={area} data-testid="page-area" role="region" aria-label="Page">
           {empty ? <p class="br-hint">Type a web address to open a page.</p> : null}
