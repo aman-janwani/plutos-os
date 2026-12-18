@@ -277,7 +277,9 @@ viewer_calls() { [ -f "$T/viewer-args" ] && wc -l <"$T/viewer-args" | tr -d ' ' 
 rig_up
 start_browser "$H"
 rig_wait 'rig_bus_has session org.pikkoos.Browser && [ -n "$(bt State)" ]' 60 || fail "the browser did not start"
-rig_wait '[ "$(st "s[\"tabs\"][0][\"url\"]")" = about:blank ]' 30 || fail "no first page"
+# A new window's one tab shows nothing yet (its address is "", Task 45b's
+# rule: about:blank is never shown as an address).
+rig_wait '[ "$(st "len(s[\"tabs\"]) == 1 and s[\"tabs\"][0][\"url\"] == \"\"")" = True ]' 30 || fail "no first tab"
 
 # ----- menu_over_the_page_is_not_in_the_page ---------------------------------
 go "$SITE/plain"

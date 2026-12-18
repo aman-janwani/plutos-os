@@ -77,6 +77,10 @@ cargo build -q --manifest-path desktop/Cargo.toml -p pikko-browser --features te
 
 # The browser keeps its lasting session in a folder of this run's own.
 export XDG_DATA_HOME="$TMP/data" XDG_CACHE_HOME="$TMP/cache"
+# The first-run question (Task 45c) is answered already, so a new window's
+# keys go to the address bar, as this test types there at once.
+mkdir -p "$XDG_DATA_HOME/pikko/browser"
+printf duckduckgo >"$XDG_DATA_HOME/pikko/browser/search-engine"
 STATE="$RIG_OUT/browser-state.jsonl"
 BROWSER_PID=""
 
