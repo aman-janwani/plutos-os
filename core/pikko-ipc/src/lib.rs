@@ -741,6 +741,13 @@ pub struct StatusInfo {
     /// agentd, which has a fixed limit it doesn't report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cap_usd_per_month: Option<f64>,
+    /// A screen session is running (or waiting for an answer), so a client
+    /// that connects mid-session knows (the shell keeps Settings from
+    /// changing the apps' rights until it ends). Left out when false; an
+    /// older agentd never says, and a client that must fail closed treats
+    /// that as unknown.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub screen_session: bool,
 }
 
 /// One piece of a suggested command and what it means, in plain words.

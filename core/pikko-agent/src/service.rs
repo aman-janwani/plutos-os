@@ -479,6 +479,7 @@ impl Service {
             features: self.features(),
             cap_usd_per_month: Some(self.chooser.spend().cap())
                 .filter(|c| c.is_finite() && *c > 0.0),
+            screen_session: self.computer.as_ref().is_some_and(|c| c.session_active()),
         }
     }
 

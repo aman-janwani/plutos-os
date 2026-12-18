@@ -150,6 +150,7 @@ async fn status_reports_protocol_2_and_no_key() {
                 "standing_jobs".into()
             ],
             cap_usd_per_month: None,
+            screen_session: false,
         }
     );
     assert_eq!(s.protocol, 6);

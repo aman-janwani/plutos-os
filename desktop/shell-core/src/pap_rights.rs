@@ -287,6 +287,15 @@ impl RightsTable {
         self.running = false;
     }
 
+    /// agentd is there (again), and says whether a screen session runs now:
+    /// the grants this table held for it go, and Settings stays locked
+    /// while one runs (the shell may have restarted mid-session), until
+    /// agentd says it ended.
+    pub fn agent_up(&mut self, screen_session: bool) {
+        self.end_session();
+        self.running = screen_session;
+    }
+
     /// A screen session is running (agentd said so), or not any more.
     pub fn set_running(&mut self, running: bool) {
         self.running = running;

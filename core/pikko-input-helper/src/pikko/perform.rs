@@ -6,7 +6,9 @@
 
 use async_trait::async_trait;
 use pikko_agent::computer::pap::CHANGED;
-use pikko_agent::computer::rules::{RIGHTS_WORDS, SETTINGS_WORDS, in_rights_section};
+use pikko_agent::computer::rules::{
+    RIGHTS_SECTION, RIGHTS_WORDS, SETTINGS_APP, SETTINGS_WORDS, in_rights_section,
+};
 use pikko_agent::computer::{
     Button, ComputerAction, Dir, Element, HelperError, NeverShow, Point, Rect, Target,
 };
@@ -120,16 +122,60 @@ async fn refuse_rights_section(
             continue;
         }
         let list = surface.elements(state, screens).await?;
-        let mut switches = list.iter().filter(|e| in_rights_section(e));
-        let hit = match at {
-            Some(p) => switches.any(|e| e.frame.contains(p)),
-            None => switches.next().is_some(),
-        };
-        if hit {
+        if rights_hit(&list, at) {
             return Err(HelperError::Failed(RIGHTS_WORDS.into()));
         }
     }
     Ok(())
+}
+
+/// How far around the section's heading and switches its area reaches (the
+/// gaps of a label, a card's padding).
+const RIGHTS_MARGIN: f64 = 24.0;
+
+/// Whether input at `at` (None: keys to the focused Settings window) may
+/// reach Settings' rights section, by `list` (the elements read now):
+/// - a point anywhere in the section's area: from its heading to its last
+///   switch, with [`RIGHTS_MARGIN`] around, not only on a switch;
+/// - keys while the section is on screen;
+/// - and either, fail closed, while a Settings window there was read only
+///   in part or not at all (a whole-window must-hide element): its switches
+///   may be there unlisted.
+fn rights_hit(list: &[Element], at: Option<Point>) -> bool {
+    let settings = |e: &&Element| e.app_bundle == SETTINGS_APP;
+    let unread = list
+        .iter()
+        .filter(settings)
+        .filter(|e| e.role == "AXWindow" && e.secure)
+        .any(|w| at.is_none_or(|p| w.frame.contains(p)));
+    if unread {
+        return true;
+    }
+    let parts: Vec<&Rect> = list
+        .iter()
+        .filter(settings)
+        .filter(|e| in_rights_section(e) || e.name.trim() == RIGHTS_SECTION)
+        .map(|e| &e.frame)
+        .collect();
+    let (Some(p), Some(first)) = (at, parts.first()) else {
+        return at.is_none() && !parts.is_empty();
+    };
+    let mut area = (
+        first.x,
+        first.y,
+        first.x + first.width,
+        first.y + first.height,
+    );
+    for r in &parts[1..] {
+        area.0 = area.0.min(r.x);
+        area.1 = area.1.min(r.y);
+        area.2 = area.2.max(r.x + r.width);
+        area.3 = area.3.max(r.y + r.height);
+    }
+    p.x >= area.0 - RIGHTS_MARGIN
+        && p.x < area.2 + RIGHTS_MARGIN
+        && p.y >= area.1 - RIGHTS_MARGIN
+        && p.y < area.3 + RIGHTS_MARGIN
 }
 
 /// Presses an app verb's own shortcut (Task 17's fallback for a read verb
@@ -619,6 +665,50 @@ mod tests {
         let typed = perform(&g, &s, &ComputerAction::Type { text: " ".into() }).await;
         assert_eq!(words(typed.unwrap_err()), RIGHTS_WORDS);
         assert_eq!(s.ran().len(), 2, "nothing more ran");
+    }
+
+    /// Fix round 2: anywhere in the section's area (between a label and its
+    /// switch, a card's padding, the heading), and a Settings window read
+    /// only in part, count as the section; the rest of Settings doesn't.
+    #[test]
+    fn the_rights_area_and_a_part_read_settings_window_are_refused() {
+        let settings = |mut e: Element, name: &str| {
+            e.name = name.into();
+            e.app_bundle = SETTINGS_APP.into();
+            e
+        };
+        let heading = settings(el("h", false, r(720.0, 200.0, 300.0, 24.0)), RIGHTS_SECTION);
+        let see = settings(el("s", false, r(740.0, 260.0, 60.0, 20.0)), "See");
+        let teach = settings(el("t", false, r(900.0, 400.0, 60.0, 20.0)), "Teach");
+        let wifi = settings(el("w", false, r(720.0, 60.0, 40.0, 20.0)), "Wi-Fi");
+        let list = vec![heading, see, teach, wifi.clone()];
+        // Between the switches, in a gap beside one, at the heading.
+        for p in [
+            pt(850.0, 330.0),
+            pt(805.0, 265.0),
+            pt(730.0, 205.0),
+            pt(975.0, 435.0),
+        ] {
+            assert!(rights_hit(&list, Some(p)), "{p:?}");
+        }
+        // The rest of Settings, and far from the section.
+        assert!(!rights_hit(&list, Some(pt(730.0, 65.0))));
+        assert!(!rights_hit(&list, Some(pt(1100.0, 600.0))));
+        assert!(rights_hit(&list, None), "keys while it is on screen");
+        assert!(
+            !rights_hit(&[wifi.clone()], None),
+            "keys elsewhere in Settings"
+        );
+        // A Settings window read only in part: its switches may be unlisted.
+        let mut part = settings(
+            el("win", true, r(700.0, 50.0, 500.0, 600.0)),
+            "window that didn't answer",
+        );
+        part.role = "AXWindow".into();
+        let list = vec![wifi, part];
+        assert!(rights_hit(&list, Some(pt(730.0, 65.0))));
+        assert!(rights_hit(&list, None));
+        assert!(!rights_hit(&list, Some(pt(100.0, 100.0))), "outside it");
     }
 
     fn el(id: &str, secure: bool, frame: Rect) -> Element {

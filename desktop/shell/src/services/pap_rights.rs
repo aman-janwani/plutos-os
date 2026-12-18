@@ -125,8 +125,14 @@ impl PapRights {
                 self.table.borrow_mut().set_running(true);
                 return;
             }
-            // No session outlives agentd (or a new agentd).
-            AgentSignal::Up(_) | AgentSignal::Down | AgentSignal::TooOld => {
+            // agentd is there (again): its grants for this shell are gone,
+            // and its status says whether a screen session runs now (the
+            // shell may have restarted mid-session), until it says it ended.
+            AgentSignal::Up(status) => {
+                self.table.borrow_mut().agent_up(status.screen_session);
+            }
+            // No session outlives agentd.
+            AgentSignal::Down | AgentSignal::TooOld => {
                 self.table.borrow_mut().end_session();
             }
             _ => return,

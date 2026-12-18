@@ -357,3 +357,20 @@ fn stop_reading_an_app_with_no_answer_leaves_its_default_teach() {
     );
     assert!(!t.stop_reading("org.example.New"), "nothing more to take");
 }
+
+#[test]
+fn a_shell_that_meets_agentd_mid_session_keeps_settings_locked() {
+    use pikko_shell_core::pap_rights::STOP_FIRST;
+    // The shell started (again) while a screen session runs: agentd's status
+    // says so, and Settings waits until agentd says it ended.
+    let mut t = table(RightsFile::default());
+    t.agent_up(true);
+    assert!(t.running());
+    assert_eq!(t.set_rights(MAIL, Rights::ALL), Err(STOP_FIRST));
+    t.end_session();
+    assert!(t.set_rights(MAIL, Rights::SEE).is_ok());
+    // No session: nothing waits.
+    let mut t = table(RightsFile::default());
+    t.agent_up(false);
+    assert!(!t.running());
+}

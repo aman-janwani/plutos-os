@@ -17,6 +17,7 @@ fn status(device_only: bool, cloud_configured: bool) -> StatusInfo {
         cloud_in_use: false,
         features: vec![],
         cap_usd_per_month: None,
+        screen_session: false,
     }
 }
 
@@ -202,6 +203,7 @@ fn connecting_mid_cloud_request_shows_the_cloud() {
             cloud_in_use: true,
             features: vec![],
             cap_usd_per_month: None,
+            screen_session: false,
             ..status(false, true)
         }),
         t0,

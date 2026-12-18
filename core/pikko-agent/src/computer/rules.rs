@@ -453,6 +453,8 @@ pub const SETTINGS_WORDS: &str = "Settings is yours to change, so I didn't touch
 /// The switches of Settings' "Apps Plutos can see and use" (Task 25), by
 /// their names (each switch's label toggles it too, and has its name).
 pub const RIGHTS_SWITCHES: [&str; 5] = ["See", "Read text", "Use", "Pixels", "Teach"];
+/// The section's heading (its area runs from it to its last switch).
+pub const RIGHTS_SECTION: &str = "Apps Plutos can see and use";
 /// Why nothing lands there, in any loop.
 pub const RIGHTS_WORDS: &str =
     "Only you can change what Plutos may see and use, so I didn't touch it.";
