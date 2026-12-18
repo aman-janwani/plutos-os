@@ -214,10 +214,12 @@ fi
 # 1440,0 at scale 1.5 (the mask is taken from layout points to the screen's
 # pixels: the offset, the scale and its rounding).
 rig_down
+screen_two_scaled() {
+  wlr-randr --json | jq -e '.[] | select(.name == "HEADLESS-2") | (.scale == 1.5 and .position.x == 1440)' >/dev/null
+}
 scale_second_screen() {
   wlr-randr --output HEADLESS-2 --pos 1440,0 --scale 1.5
-  rig_wait '[ "$(wlr-randr --json | jq -r ".[] | select(.name == \"HEADLESS-2\") | \"\(.scale) \(.position.x)\"")" = "1.5 1440" ]' 10 \
-    || fail "HEADLESS-2 would not take scale 1.5 at 1440,0: $(wlr-randr)"
+  rig_wait screen_two_scaled 10 || fail "HEADLESS-2 would not take scale 1.5 at 1440,0: $(wlr-randr --json)"
 }
 # shellcheck disable=SC2034 # read in setup
 SETUP_SCREEN=scale_second_screen
