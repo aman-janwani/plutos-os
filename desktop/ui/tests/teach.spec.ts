@@ -115,12 +115,18 @@ test("a note never covers a keep-clear rectangle", async ({ page }) => {
   // Somewhere else, the same note shows.
   await emit(page, marksClear([{ x: 0, y: 800, w: 100, h: 40 }], mark("note", 1400, 100, 30, 20, words)));
   await expect(page.getByText(words)).toBeVisible();
-  // Large text makes it taller: a card further down is reached and hides it.
-  await emit(page, a11y(false, false), { event: "a11y", data: { high_contrast: false, reduce_motion: false, text_scale: 3 } } as Event);
-  await emit(page, marksClear([{ x: 1150, y: 380, w: 100, h: 40 }], mark("note", 1400, 100, 30, 20, words)));
+  // Large text makes it taller: a card further down, clear of it at the
+  // usual size, is reached and hides it.
+  const below = { x: 1150, y: 300, w: 100, h: 40 };
+  await emit(page, marksClear([below], mark("note", 1400, 100, 30, 20, words)));
+  await expect(page.getByText(words)).toBeVisible();
+  const short = (await page.getByText(words).boundingBox())!;
+  expect(short.y + short.height).toBeLessThan(below.y);
+  await emit(page, { event: "a11y", data: { high_contrast: false, reduce_motion: false, text_scale: 3 } } as Event);
+  await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).fontSize)).toBe("48px");
   await expect(page.locator('[data-mark="note"]')).toBeHidden();
   // Other marks are the host's to keep clear; the page draws them as sent.
-  await emit(page, marksClear([{ x: 1150, y: 380, w: 100, h: 40 }], mark("highlight", 100, 100, 30, 20)));
+  await emit(page, marksClear([below], mark("highlight", 100, 100, 30, 20)));
   await expect(page.locator('[data-mark="highlight"]')).toBeVisible();
 });
 
