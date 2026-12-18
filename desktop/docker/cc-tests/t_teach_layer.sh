@@ -31,6 +31,10 @@
 #   marks_go_with_the_helper            the helper goes quiet: the watchdog takes the
 #                                       bar and the marks with it, a look's marks too
 #                                       (review fix 2)
+#   arrow_tracks_save_after_scroll      (PAP Task 32) an arrow the helper pins to a
+#                                       button of an app's own tree follows it when
+#                                       the app scrolls, goes when it scrolls out of
+#                                       the window, and comes back with it
 # TeachMarks is called as the helper pair of cc_lib.sh.
 # shellcheck disable=SC2016,SC2034
 # shellcheck source-path=SCRIPTDIR
@@ -49,7 +53,7 @@ SESS_PID=""
 trap 'rc=$?; [ -z "${KEEP_PID:-}" ] || kill "$KEEP_PID" 2>/dev/null || true; [ "$rc" -eq 0 ] || diagnostics; exec 7>&- 8<&- 2>/dev/null; [ -z "$SESS_PID" ] || kill "$SESS_PID" 2>/dev/null || true; rig_down; rm -rf "$TMP"' EXIT
 diagnostics() {
   local f
-  for f in "$TMP/sess.err" "$RIG_OUT/shell.log" "$RIG_OUT/labwc.log" "$TMP/practice.log"; do
+  for f in "$TMP/sess.err" "$RIG_OUT/shell.log" "$RIG_OUT/labwc.log" "$TMP/practice.log" "$TMP/drive.out" "$TMP/drive.err" "$TMP/tree.err"; do
     echo "--- $f" >&2
     tail -n 40 "$f" >&2 2>/dev/null || echo "(none)" >&2
   done
@@ -63,9 +67,26 @@ GREEN=org.pikkoos.CcWinGreen
 
 shell_build
 cargo build --quiet --manifest-path core/Cargo.toml -p pikko-wl-protocols --example probe
-cargo build --quiet --manifest-path core/Cargo.toml -p pikko-input-helper --features test-hooks --bins
+cargo build --quiet --manifest-path core/Cargo.toml -p pikko-input-helper --features test-hooks --bins --examples
 PROBE="$PWD/core/target/debug/examples/probe"
 HELPER="$PWD/core/target/debug/pikko-input-helper"
+# The helper's test driver, as agentd starts the helper (the compositor gives
+# the apps' trees only to agentd's pikko-input-helper).
+mkdir -p "$TMP/drv"
+cp "$PWD/core/target/debug/examples/drive" "$TMP/drv/agentd"
+
+# An app with its own tree (PAP Task 32), its identity read by the test-hook
+# labwc from a file per pid.
+TREE=org.pikkoos.CcTeachTree
+CGROUPS="$TMP/cgroups"
+mkdir -p "$CGROUPS"
+export PIKKO_LABWC_TEST_CGROUP_DIR="$CGROUPS"
+as_app() { # UNIT CMD…: CMD as an app in that unit (it execs)
+  local unit="$1"
+  shift
+  printf '0::/user.slice/user-1000.slice/user@1000.service/app.slice/%s\n' "$unit" >"$CGROUPS/$BASHPID"
+  exec "$@"
+}
 
 # The practice page on the left, a plain green window on the right.
 mkdir -p "$TMP/cfg"
@@ -79,12 +100,24 @@ cat >"$TMP/cfg/rc.xml" <<XML
     <windowRule identifier="$GREEN">
       <action name="MoveTo" x="900" y="200"/>
     </windowRule>
+    <windowRule identifier="$TREE">
+      <action name="MoveTo" x="500" y="500"/>
+    </windowRule>
   </windowRules>
 </labwc_config>
 XML
 
 export GTK_A11Y=atspi
 rig_up --trusted --labwc-config "$TMP/cfg"
+# The tree app may be seen and taught (the shell gives the compositor the
+# table when it starts).
+cat >>"$XDG_CONFIG_HOME/pikko/pap-rights.toml" <<TOML
+
+[apps."$TREE"]
+see = true
+see_text = true
+teach = true
+TOML
 export XDG_SESSION_TYPE=wayland HOME="$TMP/home"
 mkdir -p "$HOME"
 export PIKKO_PW_DUMP="$TMP/pw-dump.json"
@@ -367,6 +400,49 @@ rig_wait '[ "$(teach_any)" = 0 ]' 10 || rig_assert_eq "$(teach_any)" 0 "an empty
 rig_shot teach-off
 rig_assert_eq "$(not_green "$RIG_OUT/teach-off.png")" 0 "nothing is drawn after clear"
 echo "ok: teach_marks_show_and_clear (cleared)"
+
+# ---- arrow_tracks_save_after_scroll
+# The app's "New note" button (key notes.new) stands for Save. The real
+# helper pins an arrow to it (PapTeach, through the driver) and places it
+# again on every frame the app sends: the app scrolls with no read between.
+mkfifo "$TMP/tree.in"
+exec 6<>"$TMP/tree.in"
+(as_app "app-pikko-$TREE@7e7e.service" "$PROBE" pap-tree-provider "$TREE" "Teach Tree" "Teach Tree") \
+  <"$TMP/tree.in" >"$TMP/tree.out" 2>"$TMP/tree.err" &
+RIG_PIDS+=("$!")
+rig_wait "grep -q '\"mapped\":true' '$TMP/tree.out'" 15 || { cat "$TMP/tree.err" >&2; rig_assert_eq "not mapped" "mapped" "the tree app's window"; }
+rig_wait '[ -n "$(last_win "$TREE")" ]' 20 || rig_assert_eq "not listed" "listed" "the compositor lists the tree app"
+PIKKO_INPUT_HELPER="$HELPER" "$TMP/drv/agentd" \
+  "{\"PapTeach\":{\"app_id\":\"$TREE\",\"key\":\"notes.new\",\"kind\":\"arrow\"}}" "wait:$TMP/teach-done" \
+  >"$TMP/drive.out" 2>"$TMP/drive.err" &
+DRIVE_PID=$!
+RIG_PIDS+=("$DRIVE_PID")
+rig_wait 'grep -q "\"kind\":\"done\"" "$TMP/drive.out"' 30 || {
+  cat "$TMP/drive.out" "$TMP/drive.err" >&2
+  rig_assert_eq "no answer" "done" "the helper took the mark"
+}
+read -r NX NY NW NH < <(jq -r 'select(.teach_node) | .teach_node.bounds | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"' "$TMP/drive.out")
+echo "the button at $NX,$NY ${NW}x$NH"
+[ "$NW" -gt 0 ] && [ "$NH" -gt 0 ] || rig_assert_eq "$NW x $NH" "a size" "the button has bounds"
+# The arrows the shell holds, as x,y,w,h.
+arrows() { shell_json "' '.join('%d,%d,%d,%d' % (m['rect']['x'], m['rect']['y'], m['rect']['w'], m['rect']['h']) for m in s['teach_marks'] if m['kind'] == 'arrow')"; }
+AT="$NX,$NY,$NW,$NH"
+rig_wait '[ "$(arrows)" = "$AT" ] && [ "$(teach_shown)" = 1 ]' 10 || rig_assert_eq "$(arrows) $(teach_shown)" "$AT 1" "the arrow is drawn on the button"
+# The app scrolls its content down 40 points: the arrow follows.
+echo "scroll -40" >&6
+DOWN="$NX,$((NY + 40)),$NW,$NH"
+rig_wait '[ "$(arrows)" = "$DOWN" ]' 10 || rig_assert_eq "$(arrows)" "$DOWN" "the arrow followed the button"
+# Scrolled out of its window: the arrow goes, and nothing is drawn.
+echo "scroll 140" >&6
+rig_wait '[ -z "$(arrows)" ] && [ "$(teach_any)" = 0 ]' 10 || rig_assert_eq "$(arrows) $(teach_any)" " 0" "the arrow went with the button"
+# Back in view: the same button, the arrow again.
+echo "scroll -140" >&6
+rig_wait '[ "$(arrows)" = "$DOWN" ] && [ "$(teach_shown)" = 1 ]' 10 || rig_assert_eq "$(arrows) $(teach_shown)" "$DOWN 1" "the arrow came back with the button"
+touch "$TMP/teach-done"
+wait "$DRIVE_PID" 2>/dev/null || true
+teach '{"marks":[]}' >/dev/null
+rig_wait '[ "$(teach_any)" = 0 ]' 10 || rig_assert_eq "$(teach_any)" 0 "cleared at the end"
+echo "ok: arrow_tracks_save_after_scroll"
 
 session_quiet
 echo "teach_layer OK"
