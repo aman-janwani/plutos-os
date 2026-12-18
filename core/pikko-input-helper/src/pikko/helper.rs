@@ -119,6 +119,10 @@ pub struct PikkoHelper {
     /// Wait between choosing the output and requesting the copy.
     #[cfg(feature = "test-hooks")]
     pub(super) delay_before_copy: Option<std::time::Duration>,
+    /// In a session with decided rights: wait between the copy and the
+    /// second read of the window list.
+    #[cfg(feature = "test-hooks")]
+    pub(super) delay_after_copy: Option<std::time::Duration>,
     /// The connection thread to the trusted display, started on first use.
     pub(super) wl: tokio::sync::Mutex<Option<Arc<WlHandle>>>,
     /// The latest screen picture, in memory only and overwritten by the next.
@@ -158,6 +162,11 @@ impl PikkoHelper {
             rings: tokio::sync::Mutex::default(),
             #[cfg(feature = "test-hooks")]
             delay_before_copy: std::env::var("PIKKO_HELPER_DELAY_BEFORE_COPY_MS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .map(std::time::Duration::from_millis),
+            #[cfg(feature = "test-hooks")]
+            delay_after_copy: std::env::var("PIKKO_HELPER_DELAY_AFTER_COPY_MS")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .map(std::time::Duration::from_millis),

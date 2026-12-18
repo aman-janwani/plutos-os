@@ -126,6 +126,15 @@
 //!                            wrong: `late-ring` (the role goes before
 //!                            set_ring), `second-scene`, `bad-ring KIND`,
 //!                            `ring-again`
+//!   probe pap-popup APP_ID RRGGBB WxH  a window of that colour and size
+//!                            (opaque, XRGB8888) with app id APP_ID; prints
+//!                            {"mapped":true}, then reads commands from stdin,
+//!                            each answered by {"done":"<command>"} once the
+//!                            compositor has it: `popup X Y W H RRGGBB` (a
+//!                            popup such as a tooltip, with no grab, its top
+//!                            left at X,Y of the window), `popdown`, `window
+//!                            APP_ID RRGGBB WxH` (a second window, mapped),
+//!                            `unwindow` (it unmaps)
 //!   probe pap-lock           locks the session (ext-session-lock) with one
 //!                            lock surface that has a scene (made before the
 //!                            role, its ring set after) and a good ring;
@@ -916,6 +925,8 @@ mod linux {
         use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::{
             self, ExtSessionLockV1,
         };
+        use wayland_protocols::xdg::shell::client::xdg_popup::XdgPopup;
+        use wayland_protocols::xdg::shell::client::xdg_positioner::{self, XdgPositioner};
         use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
         use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
         use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
@@ -950,6 +961,9 @@ mod linux {
             observed: Option<bool>,
             keep_invokes: bool,
             invokes: Vec<Vec<u8>>,
+            /// `pap-popup`: the newest configure serial not yet acked, by
+            /// the xdg_surface's tag.
+            tagged: std::collections::HashMap<u32, u32>,
         }
 
         /// One scene's ring, and the tree its frames make.
@@ -1034,6 +1048,8 @@ mod linux {
         delegate_noop!(Pap: ignore WlShmPool);
         delegate_noop!(Pap: ignore WlBuffer);
         delegate_noop!(Pap: ignore XdgToplevel);
+        delegate_noop!(Pap: ignore XdgPopup);
+        delegate_noop!(Pap: XdgPositioner);
         delegate_noop!(Pap: ignore PlutosAgentProviderV1);
         delegate_noop!(Pap: ignore PlutosAgentSceneHandleV1);
         delegate_noop!(Pap: PlutosAgentAdminV1);
@@ -1120,6 +1136,21 @@ mod linux {
             ) {
                 if let xdg_surface::Event::Configure { serial } = event {
                     state.configure = Some(serial);
+                }
+            }
+        }
+
+        impl Dispatch<XdgSurface, u32> for Pap {
+            fn event(
+                state: &mut Self,
+                _: &XdgSurface,
+                event: xdg_surface::Event,
+                tag: &u32,
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                if let xdg_surface::Event::Configure { serial } = event {
+                    state.tagged.insert(*tag, serial);
                 }
             }
         }
@@ -2932,6 +2963,170 @@ mod linux {
             }
         }
 
+        /// An opaque XRGB8888 buffer of `width` x `height` in one colour.
+        fn buffer_coloured(
+            shm: &WlShm,
+            qh: &QueueHandle<Pap>,
+            width: i32,
+            height: i32,
+            rgb: [u8; 3],
+        ) -> Result<WlBuffer, String> {
+            let stride = width * 4;
+            let len = (stride * height) as usize;
+            let mut f = memfd(c"probe-colour", 0)?;
+            let px: Vec<u8> = [rgb[2], rgb[1], rgb[0], 0xFF].repeat(len / 4);
+            f.write_all(&px).map_err(|e| format!("buffer: {e}"))?;
+            let pool = shm.create_pool(f.as_fd(), len as i32, qh, ());
+            let buf =
+                pool.create_buffer(0, width, height, stride, wl_shm::Format::Xrgb8888, qh, ());
+            pool.destroy();
+            Ok(buf)
+        }
+
+        fn colour(s: &str) -> Result<[u8; 3], String> {
+            let v = u32::from_str_radix(s.trim_start_matches('#'), 16)
+                .ok()
+                .filter(|_| s.trim_start_matches('#').len() == 6)
+                .ok_or_else(|| format!("{s} is not RRGGBB"))?;
+            Ok([(v >> 16) as u8, (v >> 8) as u8, v as u8])
+        }
+
+        fn size(s: &str) -> Result<(i32, i32), String> {
+            let (w, h) = s.split_once('x').ok_or_else(|| format!("{s} is not WxH"))?;
+            match (w.parse(), h.parse()) {
+                (Ok(w), Ok(h)) if w > 0 && h > 0 => Ok((w, h)),
+                _ => Err(format!("{s} is not WxH")),
+            }
+        }
+
+        /// A mapped xdg surface (made with user data `tag`): the empty
+        /// commit, the first configure, the buffer. False on a protocol error.
+        fn map_xdg(
+            queue: &mut EventQueue<Pap>,
+            state: &mut Pap,
+            (surface, xdg, tag): (&WlSurface, &XdgSurface, u32),
+            buf: &WlBuffer,
+            (w, h): (i32, i32),
+        ) -> Result<bool, String> {
+            state.tagged.remove(&tag);
+            surface.commit();
+            let serial = loop {
+                if !roundtrip(queue, state)? {
+                    return Ok(false);
+                }
+                if let Some(serial) = state.tagged.remove(&tag) {
+                    break serial;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            xdg.ack_configure(serial);
+            surface.attach(Some(buf), 0, 0);
+            surface.damage_buffer(0, 0, w, h);
+            surface.commit();
+            roundtrip(queue, state)
+        }
+
+        /// `pap-popup`: a window of one colour, and on command a popup over
+        /// whatever lies there (as a tooltip is) or a second window.
+        pub fn popup_app(app: &str, rgb: &str, dims: &str) -> Result<(), String> {
+            let rgb = colour(rgb)?;
+            let (w, h) = size(dims)?;
+            let conn = Connection::connect_to_env().map_err(|e| format!("cannot connect: {e}"))?;
+            let (globals, mut queue) =
+                registry_queue_init::<Pap>(&conn).map_err(|e| format!("registry: {e}"))?;
+            let qh = queue.handle();
+            let mut state = Pap::default();
+            let compositor: WlCompositor = globals
+                .bind(&qh, 1..=4, ())
+                .map_err(|_| "no wl_compositor".to_string())?;
+            let shm: WlShm = globals
+                .bind(&qh, 1..=1, ())
+                .map_err(|_| "no wl_shm".to_string())?;
+            let wm: XdgWmBase = globals
+                .bind(&qh, 1..=3, ())
+                .map_err(|_| "no xdg_wm_base".to_string())?;
+
+            let surface = compositor.create_surface(&qh, ());
+            let xdg = wm.get_xdg_surface(&surface, &qh, 1u32);
+            let top = xdg.get_toplevel(&qh, ());
+            top.set_app_id(app.to_string());
+            top.set_title("PopupProbe".to_string());
+            let buf = buffer_coloured(&shm, &qh, w, h, rgb)?;
+            if !map_xdg(&mut queue, &mut state, (&surface, &xdg, 1), &buf, (w, h))? {
+                return Ok(());
+            }
+            emit("{\"mapped\":true}");
+
+            let mut popup: Option<(WlSurface, XdgSurface, XdgPopup)> = None;
+            let mut second: Option<(WlSurface, XdgSurface, XdgToplevel)> = None;
+            let rx = commands();
+            loop {
+                while let Ok(cmd) = rx.try_recv() {
+                    let words: Vec<&str> = cmd.split_whitespace().collect();
+                    match words.as_slice() {
+                        ["popup", x, y, pw, ph, c] => {
+                            let num = |v: &str| {
+                                v.parse::<i32>().map_err(|_| format!("{v} is not a number"))
+                            };
+                            let (x, y, pw, ph) = (num(x)?, num(y)?, num(pw)?, num(ph)?);
+                            let pbuf = buffer_coloured(&shm, &qh, pw, ph, colour(c)?)?;
+                            let pos = wm.create_positioner(&qh, ());
+                            pos.set_size(pw, ph);
+                            pos.set_anchor_rect(x, y, 1, 1);
+                            pos.set_anchor(xdg_positioner::Anchor::TopLeft);
+                            pos.set_gravity(xdg_positioner::Gravity::BottomRight);
+                            let ps = compositor.create_surface(&qh, ());
+                            let pxdg = wm.get_xdg_surface(&ps, &qh, 2u32);
+                            let pp = pxdg.get_popup(Some(&xdg), &pos, &qh, ());
+                            pos.destroy();
+                            if !map_xdg(&mut queue, &mut state, (&ps, &pxdg, 2), &pbuf, (pw, ph))? {
+                                return Ok(());
+                            }
+                            popup = Some((ps, pxdg, pp));
+                        }
+                        ["popdown"] => {
+                            if let Some((ps, pxdg, pp)) = popup.take() {
+                                pp.destroy();
+                                pxdg.destroy();
+                                ps.destroy();
+                            }
+                        }
+                        ["window", id, c, d] => {
+                            let (sw, sh) = size(d)?;
+                            let sbuf = buffer_coloured(&shm, &qh, sw, sh, colour(c)?)?;
+                            let ss = compositor.create_surface(&qh, ());
+                            let sxdg = wm.get_xdg_surface(&ss, &qh, 3u32);
+                            let stop = sxdg.get_toplevel(&qh, ());
+                            stop.set_app_id((*id).to_string());
+                            stop.set_title("PopupProbeToo".to_string());
+                            if !map_xdg(&mut queue, &mut state, (&ss, &sxdg, 3), &sbuf, (sw, sh))? {
+                                return Ok(());
+                            }
+                            second = Some((ss, sxdg, stop));
+                        }
+                        ["unwindow"] => {
+                            if let Some((ss, _, _)) = &second {
+                                ss.attach(None, 0, 0);
+                                ss.commit();
+                            }
+                        }
+                        _ => {
+                            emit(&format!("{{\"unknown\":{}}}", esc(&cmd)));
+                            continue;
+                        }
+                    }
+                    if !roundtrip(&mut queue, &mut state)? {
+                        return Ok(());
+                    }
+                    emit(&format!("{{\"done\":{}}}", esc(&cmd)));
+                }
+                if !roundtrip(&mut queue, &mut state)? {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
         pub fn flood(n: u32, hold: bool) -> Result<(), String> {
             let conn = Connection::connect_to_env().map_err(|e| format!("cannot connect: {e}"))?;
             let (globals, mut queue) =
@@ -3103,9 +3298,13 @@ mod linux {
                 .ok_or_else(|| "NAMESPACE is missing".to_string())
                 .and_then(|n| pap::shell_surface(n)),
             Some("pap-lock") => pap::lock(),
+            Some("pap-popup") => match args.as_slice() {
+                [_, app, rgb, dims] => pap::popup_app(app, rgb, dims),
+                _ => Err("pap-popup needs APP_ID RRGGBB WxH".to_string()),
+            },
             Some("pap-flood") => num(args.get(1), "N")
                 .and_then(|n| pap::flood(n, args.get(2).is_some_and(|a| a == "hold"))),
-            _ => Err("usage: probe toplevels | activity | last | vptr-move X Y [W H] | vptr-hold [clean MS] | vkbd-hold KEYCODE [clean MS] | shell-action APP_ID ACTION | shell-action-stale APP_ID ACTION | shell-action-not-window APP_ID ACTION | globals | sandbox-socket PATH | pap-provider APP_ID [RING] | pap-tree-provider APP_ID TITLE SAYS | pap-consumer | pap-admin | pap-layer NAMESPACE [again|early-again] | pap-shell NAMESPACE | pap-lock | pap-flood N [hold]".to_string()),
+            _ => Err("usage: probe toplevels | activity | last | vptr-move X Y [W H] | vptr-hold [clean MS] | vkbd-hold KEYCODE [clean MS] | shell-action APP_ID ACTION | shell-action-stale APP_ID ACTION | shell-action-not-window APP_ID ACTION | globals | sandbox-socket PATH | pap-provider APP_ID [RING] | pap-tree-provider APP_ID TITLE SAYS | pap-consumer | pap-admin | pap-layer NAMESPACE [again|early-again] | pap-shell NAMESPACE | pap-lock | pap-popup APP_ID RRGGBB WxH | pap-flood N [hold]".to_string()),
         };
         if let Err(e) = result {
             eprintln!("probe: {e}");

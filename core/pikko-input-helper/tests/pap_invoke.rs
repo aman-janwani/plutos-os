@@ -22,7 +22,7 @@ use async_trait::async_trait;
 use pap::desktop::{Desktop, SourceRef, View};
 use pap::invoke::{
     Decided, InvokeEnv, NO_ACT_WORDS, RequestIds, SETTINGS_WORDS, TIMED_OUT, UNPROVEN_WORDS, files,
-    input_refusal, input_refusal_with, invoke, seen_at, source_window_focused,
+    input_refusal, input_refusal_with, invoke, picture_apps, seen_at, source_window_focused,
 };
 use pap::serve::serve;
 use pap::sources::{NativeSource, Refusal, SharedSources, Taken};
@@ -1824,6 +1824,35 @@ fn input_needs_a_decided_right_in_a_text_loop_session() {
         ),
         Some(SETTINGS_WORDS)
     );
+}
+
+#[test]
+fn a_picture_names_only_the_apps_it_may_show() {
+    // KB #71: the compositor masks a session's pictures by the apps the
+    // helper names: those decided with see and see text, less any app one
+    // of whose windows names itself otherwise than its unit (unproven).
+    // An app decided but with no window now is named: a window of it may
+    // map while the picture is taken. In name order.
+    let windows = [mail_window(), settings_window()];
+    let no_unit = |_: i32| None;
+    let mut decided = Decided::new();
+    decided.insert(APP.into(), 1 | 2 | 4 | 16);
+    decided.insert(SETTINGS.into(), 1 | 16);
+    decided.insert("org.example.Later".into(), 1 | 2);
+    decided.insert("org.example.No".into(), 0);
+    assert_eq!(
+        picture_apps(&windows, &decided, &no_unit),
+        vec!["org.example.Later".to_string(), APP.to_string()]
+    );
+    // Every window says it is something its unit is not.
+    let other = |_: i32| Some("com.example.Evil".to_string());
+    decided.insert("com.example.Evil".into(), 1 | 2 | 4);
+    assert_eq!(
+        picture_apps(&windows, &decided, &other),
+        vec!["org.example.Later".to_string(), APP.to_string()],
+        "an unproven app is never named"
+    );
+    assert!(picture_apps(&[], &Decided::new(), &no_unit).is_empty());
 }
 
 #[test]

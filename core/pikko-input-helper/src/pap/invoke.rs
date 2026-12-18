@@ -820,6 +820,31 @@ pub fn seen_at(
     window_at(windows, Some(at)).is_some_and(seen)
 }
 
+/// The apps a text-loop session's pictures may show (KB #71), for the
+/// compositor's capture mask (plutos_agent_capture_v1), which blacks out
+/// every surface of any other app, popups and tooltips included: the apps
+/// decided with `see` and `see text`, less any app one of whose `windows`
+/// is unproven (it names itself otherwise than its unit). In name order.
+pub fn picture_apps(
+    windows: &[CompWindow],
+    decided: &Decided,
+    scope_of: &dyn Fn(i32) -> Option<String>,
+) -> Vec<String> {
+    let unproven: std::collections::HashSet<String> = windows
+        .iter()
+        .map(|w| super::desktop::identity(w, scope_of))
+        .filter(|(_, unproven)| *unproven)
+        .map(|(app, _)| app)
+        .collect();
+    let mut apps: Vec<String> = decided
+        .iter()
+        .filter(|(app, r)| *r & 3 == 3 && !unproven.contains(*app))
+        .map(|(app, _)| app.clone())
+        .collect();
+    apps.sort();
+    apps
+}
+
 /// The apps' rights agentd decided for a text-loop session (Task 24), by
 /// app (its unit's id): an app not in it has no answer yet.
 pub type Decided = std::collections::HashMap<String, u8>;
