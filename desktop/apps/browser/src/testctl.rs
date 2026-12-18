@@ -120,6 +120,11 @@ impl Ctl {
                     );
                     Ok(Value::Null)
                 }
+                "reload" => {
+                    let view = tabs.view(tabs.front()).ok_or("no front tab")?;
+                    view.reload();
+                    Ok(Value::Null)
+                }
                 other => Err(format!("no test step {other}")),
             };
         }

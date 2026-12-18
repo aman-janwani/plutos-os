@@ -9,8 +9,9 @@
 //!   failed); suggestions read it and the bookmarks, and nothing else.
 //! - The session file keeps each tab's address, title and scroll, never
 //!   WebKit's saved state; a restored tab loads its address with a GET.
-//! - A load that would send a form again (back to a page a form made, or a
-//!   reopened tab) waits for the person's answer (`browser_resend`).
+//! - A load that would send a form again (a reload or a step back to a page
+//!   a form made) waits for the person's answer (`browser_resend`). A
+//!   reopened tab loads its address with a GET.
 //! - A load that failed after a newer one began never shows its error page
 //!   over the newer page.
 //! - A page that asks before it is closed (`beforeunload`) is noted, and the
@@ -38,7 +39,7 @@ use serde_json::{Value, json};
 use webkit6::prelude::*;
 use webkit6::{
     LoadEvent, NavigationPolicyDecision, NavigationType, PolicyDecision, PolicyDecisionType,
-    ScriptDialogType, WebView, WebViewSessionState,
+    ScriptDialogType, WebView,
 };
 
 use crate::restore::session_bytes;
@@ -231,29 +232,16 @@ impl PageTabs {
         self.changed();
     }
 
-    /// Brings back the last closed tab, where it was, with its back list.
+    /// Brings back the last closed tab, where it was, on its address.
     pub fn reopen(self: &Rc<Self>) -> Option<TabId> {
         let id = self.tabs.borrow_mut().reopen()?;
         let page = self.tabs.borrow().page(id).cloned().unwrap_or_default();
         let view = self.views.create();
         self.attach(id, &view);
-        // Its back list comes back (from memory, never from disk). Going to
-        // its page again goes through the same question as any load that
-        // would send a form again.
-        if !page.state.is_empty() {
-            view.restore_session_state(&WebViewSessionState::new(&glib::Bytes::from(
-                page.state.as_slice(),
-            )));
-        }
-        let item = view.back_forward_list().and_then(|l| l.current_item());
-        match item {
-            Some(item) if item.uri().is_some_and(|u| is_web(&u)) => {
-                let uri = item.uri().map(|u| u.to_string()).unwrap_or_default();
-                self.requested.borrow_mut().insert(id, uri);
-                view.go_to_back_forward_list_item(&item);
-            }
-            _ => self.load_restored(id, &view, &page.url, page.scroll),
-        }
+        // Its address, loaded with a GET. Its back list is not given back:
+        // an item in it may be a page a form made, and WebKit can send that
+        // form again without asking when the item is loaded.
+        self.load_restored(id, &view, &page.url, page.scroll);
         self.host.show(&view);
         self.changed();
         Some(id)
@@ -694,8 +682,8 @@ impl PageTabs {
                 .is_some_and(|wanted| wanted != failing_uri)
         });
 
-        // Sending a form again (back to a page a form made, or a reopened
-        // tab) waits for the person: "Send the form again?".
+        // Sending a form again (a reload or a step back to a page a form
+        // made) waits for the person: "Send the form again?".
         let w = weak.clone();
         view.connect_decide_policy(move |_, decision, kind| {
             if kind != PolicyDecisionType::NavigationAction {

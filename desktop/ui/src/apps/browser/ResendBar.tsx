@@ -1,5 +1,5 @@
-// "Send the form again?" A tab would send a form a second time (going back
-// to a page a form made, or a reopened tab). Nothing is sent until the
+// "Send the form again?" A tab would send a form a second time (a reload,
+// or a step back to a page a form made). Nothing is sent until the
 // person answers; "Don't send" is the default.
 import { useEffect, useRef } from "preact/hooks";
 import type { BrowserResendAsk } from "../../gen/apps/BrowserResendAsk";

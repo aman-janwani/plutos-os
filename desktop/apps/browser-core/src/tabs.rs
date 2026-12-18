@@ -191,6 +191,13 @@ impl Tabs {
         id
     }
 
+    /// The person pinned the tab. Tab sleep (Task 45f) skips pinned tabs:
+    /// when 45f's `TabState` gains `pinned` and `paired`, fill them from
+    /// [`Tabs::pinned`] and [`Tabs::shares_process`] (merge hook).
+    pub fn pinned(&self, id: TabId) -> bool {
+        self.pages.get(&id).is_some_and(|p| p.pinned)
+    }
+
     /// The tab's web process also runs another open tab's page (it opened
     /// it, or was opened by it), so tab sleep must not end that process.
     pub fn shares_process(&self, id: TabId) -> bool {

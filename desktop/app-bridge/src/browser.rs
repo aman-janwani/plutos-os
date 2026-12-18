@@ -104,8 +104,8 @@ pub struct BrowserFirstRun {
     pub engines: Vec<EngineView>,
 }
 
-/// The `browser_resend` event: a tab would send a form again (going back to
-/// a page a form made, or reopening one). Nothing is sent until the person
+/// The `browser_resend` event: a tab would send a form again (a reload, or a
+/// step back to a page a form made). Nothing is sent until the person
 /// answers `browser_resend { send }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../ui/src/gen/apps/")]
