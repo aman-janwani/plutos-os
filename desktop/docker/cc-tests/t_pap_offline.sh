@@ -380,6 +380,14 @@ sys.exit(1)
 PY
 }
 
+# own_tree: the helper reads Notes's own tree (its ring), not the
+# accessibility bridge's: its New button is there by its key.
+echo '{}' >"$TMP/guard.json"
+own_tree() {
+  "$DRIVE" --fake-guard "$TMP/guard.json" pap-dump all 3000 2>/dev/null |
+    jq -e -s 'map(.nodes[]?) | any(.key == "notes.new")' >/dev/null
+}
+
 for tools in $TOOLSETS; do
   case "$tools" in
     device) envs=() ;;
@@ -388,6 +396,13 @@ for tools in $TOOLSETS; do
   esac
   for ((run = 1; run <= RUNS; run++)); do
     notes_up
+    pap_grant org.pikkoos.Notes 7
+    if ! rig_wait own_tree 30; then
+      # Then the model would measure the bridge, not PAP: not a run.
+      echo "real model, $tools tools, run $run: Notes's own tree never came after its start; not run"
+      jq -nc --arg set "$tools" --argjson run "$run" '{tools: $set, run: $run, phase: "NoTree", success: false, secs: 0, questions: 0, asked_user: false, said: ""}' >>"$OUT/runs.jsonl"
+      continue
+    fi
     set_pap "notes-groceries-$tools" "$run"
     start_agentd ${envs[@]+"${envs[@]}"} --
     t0="$(rig_uptime)"
@@ -420,7 +435,7 @@ for tools in $TOOLSETS; do
     jq -r 'select(.type == "session") | "\(.data.step) \(.data.phase): \(.data.text)"' "$EVENTS" | uniq >"$OUT/steps-$tools-$run.txt"
     mv "$OUT/calls.jsonl" "$OUT/calls-$tools-$run.jsonl" 2>/dev/null || true
     asked_user=false
-    grep -q ' paused: Asked you' "$OUT/steps-$tools-$run.txt" && asked_user=true
+    grep -q '^[0-9]* paused: ' "$OUT/steps-$tools-$run.txt" && asked_user=true
     ok=false
     rig_wait note_ok 5 && ok=true
     jq -nc --arg set "$tools" --argjson run "$run" --arg phase "$(phase)" --argjson ok "$ok" \
@@ -458,7 +473,7 @@ for s in dict.fromkeys(r["tools"] for r in runs):
         s, sum(r["success"] for r in rs), len(rs),
         ", ".join(f"{k} {v}" for k, v in sorted(ends.items())),
         sum(r.get("asked_user", False) for r in rs),
-        len(st_) / max(len(rs), 1),
+        len(st_) / max(sum(r["phase"] != "NoTree" for r in rs), 1),
         f"{60000 / st.mean(ms):.1f}" if ms else "no data",
         f"{st.mean(x['model_ms'] for x in st_):.0f}" if st_ else "no data",
         f"{st.mean(toks):.0f}" if toks else "no data",
