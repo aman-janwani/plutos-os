@@ -10,6 +10,8 @@
 //! - Anything else (`None`, an old or unknown seq, a change too big for one
 //!   frame): a snapshot in parts, the first with base_seq 0.
 //!
+//! `PapWait` is answered here too ([`serve_wait`]), from `wait`.
+//!
 //! A read with `keep` false is a pure look (`pikko pap dump`): always a
 //! snapshot, nothing kept, no seqs taken, no ids aged.
 //!
@@ -19,6 +21,7 @@
 use pap_schema::{Body, StringTable, encode_frame, encode_parts};
 use pap_tree::{Mirror, diff, fits_in_one_frame};
 use pikko_agent::computer::HelperError;
+use pikko_agent::computer::pap::wire::MAX_WAIT_MS;
 use pikko_agent::computer::pap::{PapRead, PapUpdate};
 
 use super::desktop::{Desktop, View, strings_fit};
@@ -129,4 +132,24 @@ pub fn frames(
     let last = first.wrapping_add(parts.len().saturating_sub(1) as u64);
     desktop.keep(last, m);
     frames
+}
+
+/// `PapWait` (Task 28): waits for `cond` on the apps' own trees for at most
+/// `timeout` (never past [`MAX_WAIT_MS`]), watched by `watch`, and answers
+/// once. A condition it can't watch is refused before it waits
+/// (`wait::prepare`).
+pub async fn serve_wait(
+    desktop: &std::sync::Mutex<Desktop>,
+    native: &super::sources::SharedSources,
+    cond: &str,
+    timeout: std::time::Duration,
+    watch: &dyn super::wait::WaitWatch,
+    limits: &super::wait::WaitLimits,
+) -> Result<pap_tree::WaitOutcome, HelperError> {
+    let cond = {
+        let d = desktop.lock().unwrap_or_else(|e| e.into_inner());
+        super::wait::prepare(&d, cond)?
+    };
+    let most = std::time::Duration::from_millis(u64::from(MAX_WAIT_MS));
+    super::wait::wait(desktop, native, cond, timeout.min(most), watch, limits).await
 }

@@ -23,6 +23,7 @@ use super::helper_protocol::{
     BAD_REQUEST, Envelope, GARBLED, MAX_RESPONSE_BYTES, Request, Response,
 };
 use super::pap::stream::{FrameReader, NotTaken};
+use super::pap::wire::{CANT_WAIT_HERE, MAX_WAIT_MS};
 use super::pap::{
     CANT_INVOKE, CANT_NAME_FILES, CANT_READ_TREES, INVOKE_ANSWER_WITHIN, PapConfig, PapFiles,
     PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead, PapUpdate,
@@ -593,6 +594,13 @@ impl InputHelper for RemoteHelper {
     async fn pap_files(&self, query: PapFilesQuery) -> Result<PapFiles, HelperError> {
         self.files(query).await
     }
+    async fn pap_wait(
+        &self,
+        cond: &str,
+        timeout: Duration,
+    ) -> Result<pap_tree::WaitOutcome, HelperError> {
+        self.wait(cond, timeout).await
+    }
 }
 
 impl RemoteHelper {
@@ -651,6 +659,36 @@ impl RemoteHelper {
             }
         }
         Err(HelperError::Failed(LOST_FRAMES.into()))
+    }
+
+    /// `pap_wait` (Task 28): the helper answers when the wait is over, so
+    /// this waits as long as the wait and an ordinary answer's time on top.
+    /// A helper from before it can't wait.
+    async fn wait(
+        &self,
+        cond: &str,
+        timeout: Duration,
+    ) -> Result<pap_tree::WaitOutcome, HelperError> {
+        let timeout_ms = u32::try_from(timeout.as_millis())
+            .unwrap_or(u32::MAX)
+            .min(MAX_WAIT_MS);
+        let req = Request::PapWait {
+            cond: cond.to_string(),
+            timeout_ms,
+        };
+        let within = self.timeout + Duration::from_millis(u64::from(timeout_ms));
+        let r = self
+            .ask_within(&req, within, |r| match r {
+                Response::PapWaited { outcome } => Some(outcome),
+                _ => None,
+            })
+            .await;
+        match r {
+            Err(HelperError::Failed(w)) if w == BAD_REQUEST => {
+                Err(HelperError::Failed(CANT_WAIT_HERE.into()))
+            }
+            other => other,
+        }
     }
 
     /// `pap_files` (Task 17a): a helper from before it can't name files.

@@ -517,7 +517,7 @@ impl Refs {
 /// A key that can stand in a `[key]` ref without being read as anything
 /// else: plain characters, short, not an id, and not shaped like the
 /// screenshot loop's element ids (see [`is_element_id`]).
-fn usable_key(k: &str) -> bool {
+pub(crate) fn usable_key(k: &str) -> bool {
     !k.is_empty()
         && k.len() <= MAX_REF_KEY
         && k.bytes()

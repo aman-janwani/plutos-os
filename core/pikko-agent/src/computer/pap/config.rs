@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use pap_tree::{DEFAULT_MAX_CHILDREN, DEFAULT_MAX_LINES, Shape};
 
-use super::wire::{MAX_INVOKE_TIMEOUT_MS, PapConfig};
+use super::wire::{MAX_INVOKE_TIMEOUT_MS, MAX_WAIT_MS, PapConfig};
 
 /// The `[pap]` values. Tune values are config, never constants in logic.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +45,7 @@ pub struct PapSettings {
     /// After an action, the screen is settled once two reads this far apart
     /// are the same. 0 to 5000.
     pub settle_ms: u32,
-    /// The longest a settle waits. 0 to 10000.
+    /// The longest a settle waits. 0 to `MAX_WAIT_MS` (10000).
     pub settle_max_ms: u32,
     /// `[pap] invoke_timeout_ms`: how long an app has to answer a named
     /// action (Task 17). 2000 by default; 100 to 10000 (the helper answers
@@ -150,7 +150,7 @@ impl PapSettings {
         if let Some(v) = int(pap, "settle_ms", 0..=5000) {
             s.settle_ms = v;
         }
-        if let Some(v) = int(pap, "settle_max_ms", 0..=10_000) {
+        if let Some(v) = int(pap, "settle_max_ms", 0..=i64::from(MAX_WAIT_MS)) {
             s.settle_max_ms = v;
         }
         if let Some(v) = int(
