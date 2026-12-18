@@ -2,12 +2,12 @@
 // Renders the boot-screen logo build animation as PNG frames, at build time.
 //   node render-frames.mjs <outdir>        writes <outdir>/frame-00.png ... frame-NN.png
 //   node render-frames.mjs --svg <dir>     writes the SVG frames only (no rsvg-convert)
-// The timings, easings and shapes are the board "Heart p, in motion" (the same
-// 1.5 s build desktop/ui/src/lib/logo.css plays): stem rises, bowl swells with a
-// small overshoot, moon swings in, heart opens, "plutos" rises a letter every
-// 60 ms, one heartbeat. Needs rsvg-convert (librsvg2-bin); the Unbounded font
-// comes from desktop/fonts/unbounded through a throwaway fontconfig file.
-// Colours: boot black #16141A (the ground, not drawn), ice #F4E6D2, haze #8CCBEA.
+// The timings, easings and shapes are those of the desktop's logo
+// (desktop/ui/src/lib/components/Logo.tsx and logo.css, the 1.5 s build): one
+// stroke goes up the stem and round the bowl, the heart beats once, and
+// "lutos" rises in, a letter every 60 ms. Needs rsvg-convert (librsvg2-bin);
+// the Unbounded font comes from desktop/fonts/unbounded through a throwaway
+// fontconfig file. The ground (#0E1116) is the screen's, not drawn.
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -15,11 +15,10 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const FPS = 30;           // frames per second in the sheet (the script plays them at 50 Hz)
-export const FRAMES = 48;        // 0 .. 1.567 s: the build ends at 1.56 s, the last frame is the hold
-const ICE = '#F4E6D2';
-const HAZE = '#8CCBEA';
+export const FRAMES = 48;        // 0 .. 1.567 s: the build ends at 1.5 s, the last frame is the hold
+const LIGHT = '#F2F4F8';
 
-// Easings (the shell's tokens, plus CSS "ease" for the segments the board leaves default).
+// Easings: the shell's tokens, and the pen stroke of logo.css.
 const bez = (x1, y1, x2, y2) => (x) => {
   if (x <= 0) return 0;
   if (x >= 1) return 1;
@@ -35,11 +34,10 @@ const bez = (x1, y1, x2, y2) => (x) => {
   return ((ay * t + by) * t + cy) * t;
 };
 const ENTER = bez(0.05, 0.7, 0.1, 1);
-const STANDARD = bez(0.2, 0, 0, 1);
-const EASE = bez(0.25, 0.1, 0.25, 1);
-const LIN = (x) => x;
+const LOOP = bez(0.42, 0, 0.58, 1);
+const PEN = bez(0.4, 0, 0.1, 1);
 
-// Keyframes: [ms, value, easing to the next key]. Same numbers as logo.css (4.2 s cycle * percent).
+// Keyframes: [ms, value, easing to the next key]. The numbers of logo.css (1.5 s * percent).
 const track = (keys) => (ms) => {
   if (ms <= keys[0][0]) return keys[0][1];
   for (let i = 0; i < keys.length - 1; i++) {
@@ -49,56 +47,53 @@ const track = (keys) => (ms) => {
   }
   return keys[keys.length - 1][1];
 };
-const stem = track([[0, 0, ENTER], [320, 1, LIN]]);
-const bowl = track([[0, 0, LIN], [180, 0, ENTER], [462, 1.06, EASE], [559, 1, LIN]]);
-const heart = track([[0, 0, LIN], [479, 0, ENTER], [693, 1.18, EASE], [798, 1, LIN], [1151, 1, EASE],
-  [1260, 1.12, EASE], [1369, 1, EASE], [1449, 1.06, EASE], [1533, 1, LIN]]);
-const orbit = track([[0, -220, LIN], [378, -220, STANDARD], [1092, 8, EASE], [1218, 0, LIN]]);
-const moonScale = track([[0, 0.4, LIN], [378, 0.4, EASE], [924, 1, LIN]]);
-const moonFade = track([[0, 0, LIN], [378, 0, EASE], [588, 1, LIN]]);
+const pen = track([[0, 0, PEN], [795, 1]]); // how much of the stroke is drawn
+const heart = track([[0, 1, LOOP], [795, 1, LOOP], [945, 1.24, LOOP], [1095, 1]]);
 const letter = (i) => {
-  const t0 = 899 + 60 * i, t1 = 1260 + 60 * i;
+  const t0 = 690 + 60 * i, t1 = 1260 + 60 * i;
   return (ms) => ENTER(Math.min(1, Math.max(0, (ms - t0) / (t1 - t0))));
 };
 
-// Layout, in pixels. The mark is the 100x100 drawing at 1.92x; the moon swings
-// out of that box, so the canvas has room around it.
-const W = 360, H = 340;
-const MARK = 192, MX = (W - MARK) / 2, MY = 40, K = MARK / 100;
-const FONT = 64;                         // wordmark size
-const BASE = MY + MARK + 28 + 56;        // baseline: gap 28, line box 1.0 em, ascent offset
-// Unbounded ExtraBold advances (em/1000) of p l u t o s, from the vendored font; letter-spacing -0.03em.
-const ADV = [824, 334, 792, 619, 801, 767];
-const SPACING = -30;
-const xs = []; let acc = 0;
-for (const a of ADV) { xs.push(acc); acc += a + SPACING; }
-const TEXT_W = (acc * FONT) / 1000;
-const TX = (W - TEXT_W) / 2;
+// Layout, in the logo's own units (the p fills a 100x100 box; the letters are
+// 120 tall, stand on the line at 78 and start at 97), then scaled and centred.
+const W = 440, H = 160, K = 0.8;
+const FONT = 120, BASE = 78, X0 = 97;
+// Unbounded 500 advances (em/1000) of l u t o s, from the bundled font; tracking -0.035em.
+const ADV = [293, 754, 579, 778, 719];
+const xs = []; let acc = X0;
+for (const a of ADV) { xs.push(acc); acc += ((a - 35) * FONT) / 1000; }
+const RIGHT = acc;
+const TX = W / 2 - (K * (18 + RIGHT)) / 2; // the p's left edge is at 18
+const TY = H / 2 - (K * (98 - 12)) / 2;    // from the top of the l (-12) to the foot of the p (98)
 
+const SHAPE = 'M26 10H54A34 34 0 1 1 38 74V88A10 10 0 0 1 18 88V18A8 8 0 0 1 26 10Z';
 const HT = 'M0 10C-14 0-14-12-6-12-2-12 0-9 0-7 0-9 2-12 6-12 14-12 14 0 0 10Z';
-// Centre of the heart's bounding box, for scaling about it (as transform-box: fill-box does).
-const HC = [0, -1];
+// The stroke: the first quarter goes up the stem, the rest round the bowl.
+const STEM = 'M28 102V41.5', STEM_LEN = 60.5;
+const BOWL = 'M28 44A26 26 0 1 1 28 45.2', BOWL_LEN = 162.2;
 
 const f = (n) => +n.toFixed(3);
+const BOX = 'x="-10" y="-10" width="130" height="130"';
 export function frameSvg(ms) {
-  const s = stem(ms), b = bowl(ms), h = heart(ms);
-  const ms_ = moonScale(ms), mo = moonFade(ms), rot = orbit(ms);
-  const letters = [...'plutos'].map((c, i) => {
-    const p = letter(i)(ms);
-    if (p <= 0) return '';
-    const y = BASE + 0.25 * FONT * (1 - p);
-    return `<text x="${f(TX + (xs[i] * FONT) / 1000)}" y="${f(y)}" opacity="${f(p)}">${c}</text>`;
+  const p = pen(ms);
+  const up = Math.min(1, p / 0.25), round = Math.max(0, (p - 0.25) / 0.75);
+  const line = (d, len, part, width) => part <= 0 ? '' :
+    `<path d="${d}" fill="none" stroke="#fff" stroke-width="${width}"${part < 1 ? ` stroke-dasharray="${f(len * part)} 999"` : ''}/>`;
+  const letters = [...'lutos'].map((c, i) => {
+    const v = letter(i)(ms);
+    if (v <= 0) return '';
+    return `<text x="${f(xs[i] - 0.1 * FONT * (1 - v))}" y="${BASE}" opacity="${f(v)}">${c}</text>`;
   }).join('');
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
-<defs><mask id="k" maskUnits="userSpaceOnUse" x="-20" y="-20" width="140" height="140"><rect x="-20" y="-20" width="140" height="140" fill="#fff"/>
-<g transform="translate(60 45) rotate(-8) scale(1.12)"><path transform="translate(${HC[0]} ${HC[1]}) scale(${f(h)}) translate(${-HC[0]} ${-HC[1]})" d="${HT}" fill="#000"/></g></mask></defs>
-<g transform="translate(${MX} ${MY}) scale(${K})">
-<g fill="${ICE}" mask="url(#k)">
-<rect transform="translate(28 97) scale(1 ${f(s)}) translate(-28 -97)" x="16" y="13" width="24" height="84" rx="12"/>
-<circle transform="translate(28 45) scale(${f(b)}) translate(-28 -45)" cx="60" cy="45" r="32"/></g>
-<g transform="rotate(${f(rot)} 60 45)" opacity="${f(mo)}"><circle transform="translate(92 9) scale(${f(ms_)}) translate(-92 -9)" cx="92" cy="9" r="7.5" fill="${HAZE}"/></g>
+<defs>
+<clipPath id="b"><path d="M-10 -10H130V130H38V47H-10Z"/></clipPath>
+<mask id="k" maskUnits="userSpaceOnUse" ${BOX}><rect ${BOX} fill="#fff"/><path transform="translate(55 46.5) scale(${f(1.5 * heart(ms))})" d="${HT}" fill="#000"/></mask>
+<mask id="w" maskUnits="userSpaceOnUse" ${BOX}>${line(STEM, STEM_LEN, up, 24)}<g clip-path="url(#b)">${line(BOWL, BOWL_LEN, round, 50)}</g></mask>
+</defs>
+<g transform="translate(${f(TX)} ${f(TY)}) scale(${K})" fill="${LIGHT}">
+<g mask="url(#k)"><g mask="url(#w)"><path d="${SHAPE}"/></g></g>
+<g font-family="Unbounded" font-weight="500" font-size="${FONT}">${letters}</g>
 </g>
-<g font-family="Unbounded" font-weight="800" font-size="${FONT}" fill="${ICE}">${letters}</g>
 </svg>
 `;
 }

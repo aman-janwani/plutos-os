@@ -66,13 +66,14 @@ pub use clock::{
     MAX_CLOCK_TIMER_S,
 };
 pub use decode::{
-    AppError, MAX_CALC_EXPR_CHARS, MAX_CALC_HISTORY, MAX_MADE_MESSAGE_BYTES, MAX_STATE_BYTES,
-    MAX_TITLE_CHARS, decode, decode_pap_frame,
+    AppError, MAX_CALC_EXPR_CHARS, MAX_CALC_HISTORY, MAX_COMPRESS_ITEMS, MAX_MADE_MESSAGE_BYTES,
+    MAX_STATE_BYTES, MAX_TITLE_CHARS, decode, decode_pap_frame,
 };
 pub use displays::{DisplayHeadView, DisplayModeView, DisplaysReply};
 pub use files::{
-    BinEmptyAsk, BinItem, BinListReply, Crumb, DriveView, Entry, FileKind, FilesDone, Listing,
-    MovedItem, OpenReply, OpenWithApp, Place, PlaceKind, Preview, SmartFolder,
+    BinEmptyAsk, BinItem, BinListReply, Crumb, DriveView, Entry, ExtractReply, FileKind, FilesDone,
+    JobEnd, JobState, JobView, JobsView, Listing, MovedItem, OpenReply, OpenWithApp, Place,
+    PlaceKind, Preview, SmartFolder, ZipView,
 };
 pub use input::{InputShortcutsReply, ShortcutRow};
 pub use language::{

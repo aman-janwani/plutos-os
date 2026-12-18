@@ -252,6 +252,15 @@ test("in high contrast a button under the pointer can be read", async ({ page })
   }
 });
 
+// The card keeps its own --edge (ringing.css), so high contrast sets it on the card too.
+test("the card's edge is pale, and ink in high contrast", async ({ page }) => {
+  const edge = () => card(page).evaluate((c) => getComputedStyle(c).borderTopColor);
+  await open(page, ringing([BANK, RICE]));
+  expect(await edge()).toBe("rgb(217, 222, 232)");
+  await emit(page, a11y(true, 1));
+  await expect.poll(edge).toBe("rgb(18, 21, 28)");
+});
+
 test("only the card takes clicks, the host knows its height, and the assistant can't touch it", async ({ page }) => {
   await mount(page, "ringing");
   expect((await rawCalls(page)).find((c) => c.call === "surface_set_input_rects")).toEqual({

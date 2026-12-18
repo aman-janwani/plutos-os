@@ -8,6 +8,7 @@
 //! deleted for good (trash goes to the Bin, and undo of a copy sends the copy
 //! to the Bin); every operation that changes something leaves an `UndoStep`.
 
+use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::fs::symlink;
@@ -16,17 +17,23 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gtk4::gio::{self, prelude::*};
 use gtk4::glib;
+use pikko_app_bridge::token::TokenTable;
 use pikko_app_bridge::{Entry, FilesDone, OpenReply, OpenWithApp, PasteMode};
-use pikko_apps_core::files::{Kind, UndoStep, display_name, kind_of, unique_name, valid_new_name};
+use pikko_apps_core::files::{
+    FileId, Kind, UndoStep, display_name, kind_of, unique_name, valid_new_name,
+};
 
 use super::trash::{RestoreError, TrashError};
+use super::zip::ZIP;
 use super::{Files, NOT_A_FOLDER, NOT_THERE, Via, check, resolve};
 use crate::backend::{AppCtx, ClipEntry, TokenTarget};
 
 /// Restore and move-back found something at the old place.
 pub const ALREADY_THERE: &str = pikko_shell_core::bin::ALREADY_THERE;
 const ALREADY_MOVED: &str = "That was already moved.";
+pub(super) const DRIVE_IS_GONE: &str = "The drive was removed, so that can't be undone.";
 const NO_ROOM_FOR_FOLDER: &str = "You can't put a folder inside itself.";
+const NO_PROGRAM: &str = "Plutos couldn't find a program to open that.";
 
 pub fn io_words(e: &io::Error) -> String {
     match e.kind() {
@@ -55,7 +62,7 @@ fn gio_words(e: &glib::Error) -> String {
     }
 }
 
-fn exists(p: &Path) -> bool {
+pub(super) fn exists(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok()
 }
 
@@ -86,6 +93,13 @@ fn uri_of(p: &Path) -> String {
     gio::File::for_path(p).uri().to_string()
 }
 
+/// Whether `app` is Files itself. It is the program for zips, so the system
+/// offers it for everything that is a zip inside (a Word file, an e-book)
+/// when there is no other. It would only show the same file again.
+fn is_files(app: &gio::AppInfo) -> bool {
+    app.id().is_some_and(|id| id == "org.pikkoos.Files.desktop")
+}
+
 pub async fn open(ctx: &AppCtx, token: &str) -> Result<OpenReply, String> {
     let p = resolve(ctx, token, Via::Target)?;
     let md = std::fs::metadata(&p).map_err(|e| io_words(&e))?;
@@ -95,9 +109,16 @@ pub async fn open(ctx: &AppCtx, token: &str) -> Result<OpenReply, String> {
     if !md.is_file() {
         return Err("That can't be opened.".into());
     }
+    let ct = content_type(&p).await.unwrap_or_default();
+    if ct == ZIP {
+        return Ok(OpenReply::Zip);
+    }
+    if gio::AppInfo::default_for_type(&ct, false).is_some_and(|a| is_files(&a)) {
+        return Err(NO_PROGRAM.into());
+    }
     gio::AppInfo::launch_default_for_uri_future(&uri_of(&p), None::<&gio::AppLaunchContext>)
         .await
-        .map_err(|_| "Plutos couldn't find a program to open that.".to_owned())?;
+        .map_err(|_| NO_PROGRAM.to_owned())?;
     Ok(OpenReply::Opened)
 }
 
@@ -107,7 +128,7 @@ async fn programs_for(p: &Path) -> Vec<gio::AppInfo> {
     };
     gio::AppInfo::all_for_type(&ct)
         .into_iter()
-        .filter(|a| a.should_show() && a.id().is_some())
+        .filter(|a| a.should_show() && a.id().is_some() && !is_files(a))
         .collect()
 }
 
@@ -157,8 +178,9 @@ fn unix_secs(t: SystemTime) -> i64 {
         .unwrap_or(0)
 }
 
-/// The entry for `path` (which was just made or renamed), with its token.
-fn entry_at(ctx: &AppCtx, path: &Path) -> Entry {
+/// The entry for one `path` (which was just made or renamed, say), with its
+/// token.
+pub(super) fn entry_at(tokens: &RefCell<TokenTable<TokenTarget>>, path: &Path) -> Entry {
     let md = std::fs::metadata(path).or_else(|_| std::fs::symlink_metadata(path));
     let (is_dir, size, modified) = match &md {
         Ok(m) => (
@@ -175,8 +197,7 @@ fn entry_at(ctx: &AppCtx, path: &Path) -> Entry {
         kind_of(&name, None)
     };
     Entry {
-        token: ctx
-            .tokens
+        token: tokens
             .borrow_mut()
             .issue(TokenTarget::Path(path.to_path_buf())),
         hidden: name.starts_with('.'),
@@ -205,7 +226,7 @@ pub fn new_folder(files: &Files, ctx: &AppCtx, parent: &str, name: &str) -> Resu
         .undo
         .borrow_mut()
         .push(UndoStep::RemoveEmptyFolder { path: path.clone() });
-    Ok(entry_at(ctx, &path))
+    Ok(entry_at(&ctx.tokens, &path))
 }
 
 pub async fn rename(files: &Files, ctx: &AppCtx, token: &str, name: &str) -> Result<Entry, String> {
@@ -215,7 +236,7 @@ pub async fn rename(files: &Files, ctx: &AppCtx, token: &str, name: &str) -> Res
     let parent = item.parent().ok_or_else(|| NOT_THERE.to_owned())?;
     let dest = parent.join(name);
     if dest == item {
-        return Ok(entry_at(ctx, &item));
+        return Ok(entry_at(&ctx.tokens, &item));
     }
     if exists(&dest) {
         return Err(ALREADY_THERE.into());
@@ -229,12 +250,13 @@ pub async fn rename(files: &Files, ctx: &AppCtx, token: &str, name: &str) -> Res
         .0
         .await
         .map_err(|e| gio_words(&e))?;
+    files.jobs.moved(&item, &dest);
     files.undo.borrow_mut().push(UndoStep::MoveBack {
         from: dest.clone(),
         to: item,
     });
     ctx.tokens.borrow_mut().forget(token);
-    Ok(entry_at(ctx, &dest))
+    Ok(entry_at(&ctx.tokens, &dest))
 }
 
 // ------------------------------------------------------- clipboard and drag
@@ -423,17 +445,23 @@ async fn one(
                 .0
                 .await;
             match moved {
-                Ok(()) => Ok(Some(UndoStep::MoveBack {
-                    from: target,
-                    to: src.to_path_buf(),
-                })),
+                Ok(()) => {
+                    files.jobs.moved(src, &target);
+                    Ok(Some(UndoStep::MoveBack {
+                        from: target,
+                        to: src.to_path_buf(),
+                    }))
+                }
                 // A folder across drives: GIO can't move it in one go. Copy
                 // it whole, then send the original to the Bin (never
                 // delete it), so nothing is lost if anything fails.
                 Err(e) if e.matches(gio::IOErrorEnum::WouldRecurse) && md.is_dir() => {
                     copy_any(src, &target, &md).await?;
                     match files.trash.trash(&[src.to_path_buf()]).await.pop() {
-                        Some(Ok(_)) => Ok(None),
+                        Some(Ok(_)) => {
+                            files.jobs.moved(src, &target);
+                            Ok(None)
+                        }
                         _ => Err("I copied it, but couldn't remove the original.".into()),
                     }
                 }
@@ -658,6 +686,18 @@ pub async fn trash(files: &Files, ctx: &AppCtx, tokens: &[String]) -> Result<Fil
 
 pub async fn undo(files: &Files, ctx: &AppCtx) -> Result<FilesDone, String> {
     let step = files.undo.borrow_mut().pop();
+    if let Some(step) = &step {
+        files.jobs.taken_back(step);
+    }
+    undo_step(files, ctx, step).await
+}
+
+/// Takes back one step, which is off the list already.
+pub(super) async fn undo_step(
+    files: &Files,
+    ctx: &AppCtx,
+    step: Option<UndoStep>,
+) -> Result<FilesDone, String> {
     let Some(step) = step else {
         return Ok(FilesDone {
             message: "There's nothing to undo.".into(),
@@ -704,6 +744,7 @@ fn flatten(step: UndoStep, out: &mut Vec<UndoStep>) {
 async fn undo_one(files: &Files, ctx: &AppCtx, step: UndoStep) -> Result<(), String> {
     match step {
         UndoStep::Batch(_) => Ok(()),
+        UndoStep::DriveGone => Err(DRIVE_IS_GONE.into()),
         UndoStep::MoveBack { from, to } => {
             // Both ends are checked again: the folders may have changed.
             let from = check(&ctx.roots, &from, Via::Link).map_err(|e| {
@@ -731,7 +772,9 @@ async fn undo_one(files: &Files, ctx: &AppCtx, step: UndoStep) -> Result<(), Str
                 )
                 .0
                 .await
-                .map_err(|e| gio_words(&e))
+                .map_err(|e| gio_words(&e))?;
+            files.jobs.moved(&from, &to);
+            Ok(())
         }
         UndoStep::Restore { bin_uri } => {
             let item = files
@@ -759,6 +802,24 @@ async fn undo_one(files: &Files, ctx: &AppCtx, step: UndoStep) -> Result<(), Str
                 }
             }
             Ok(())
+        }
+        UndoStep::TrashMade { path, id, folder } => {
+            let name = path.file_name().map(display_name).unwrap_or_default();
+            let gone = || format!("{name} is already gone.");
+            let at = check(&ctx.roots, &path, Via::Link)
+                .map_err(|e| if e == NOT_THERE { gone() } else { e })?;
+            // Something else can have its name by now. That one stays.
+            let now = std::fs::symlink_metadata(&at).map_err(|_| gone())?;
+            if FileId::of(&now) != id {
+                let what = if folder { "folder" } else { "zip" };
+                return Err(format!(
+                    "{name} isn't the {what} that was made, so it was left as it is."
+                ));
+            }
+            match files.trash.trash(&[at]).await.pop() {
+                Some(Ok(_)) => Ok(()),
+                _ => Err(format!("Plutos couldn't move {name} to the Bin.")),
+            }
         }
         UndoStep::RemoveEmptyFolder { path } => {
             let path = check(&ctx.roots, &path, Via::Link)

@@ -128,7 +128,7 @@ probe = top + 10
 cols = [x for x in range(w) if px[x, probe] != (0, 0, 0)]
 right = cols[-1]
 # The close glyph: the button image colour, active or inactive (themerc).
-glyph = {(244, 230, 210), (160, 153, 168)}  # #F4E6D2, #A099A8
+glyph = {(242, 244, 248), (154, 163, 178)}  # #F2F4F8, #9AA3B2
 ys = [y for y in range(top, min(h, top + 60)) for x in range(max(0, right - 40), right + 1) if px[x, y] in glyph]
 if len(ys) < 4:
     print(f"no close glyph in the window's top-right corner (top {top}, right {right})", file=sys.stderr)

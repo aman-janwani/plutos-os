@@ -1,7 +1,7 @@
 .testpage {
   position: fixed;
   inset: 0;
-  background: var(--peach);
+  background: var(--on-dark);
   color: var(--ink);
   font-family: var(--font-mono);
   font-size: var(--fs-caption);
@@ -9,11 +9,11 @@
   letter-spacing: var(--ls-caption);
 }
 .testpage.ready {
-  background: var(--ink);
-  color: var(--mist);
+  background: var(--ground);
+  color: var(--on-dark);
 }
 .testpage.failed {
-  background: var(--coral);
+  background: var(--needs-you-on-dark);
 }
 .testpage-label {
   position: absolute;

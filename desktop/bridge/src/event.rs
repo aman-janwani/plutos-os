@@ -48,11 +48,11 @@ impl Reply {
 pub enum IndicatorKind {
     /// Dim sky.
     Device,
-    /// Half sky, half coral.
+    /// Half green, half red.
     DeviceAndCloud,
     /// Pulsing sky.
     WorkingDevice,
-    /// Pulsing coral (held 3 s after it ends).
+    /// Pulsing red (held 3 s after it ends).
     UsingCloud,
     /// Grey, before agentd names the route.
     Thinking,
@@ -656,6 +656,11 @@ pub enum Event {
     /// to an app the person opened from a card.
     HomeLayout {
         panel: bool,
+    },
+    /// The bundled wallpaper behind the home (`None`: a picture of the
+    /// person's own), so the words on it can be read.
+    HomeWallpaper {
+        name: Option<String>,
     },
     /// Whether this is the live session from the install medium
     /// (`boot=casper`), where the home offers "Install Plutos OS".

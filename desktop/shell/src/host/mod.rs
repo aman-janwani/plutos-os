@@ -1149,7 +1149,7 @@ impl Host {
         let Some(view) =
             view.filter(|_| w.is_mapped() && !prefs.reduced_motion && prefs.enable_animations)
         else {
-            w.close();
+            close_now(w);
             return;
         };
         view::motion(&view, view::Motion::Exit);
@@ -2648,6 +2648,7 @@ impl Host {
                 host.glass_version.set(version);
                 host.emit_to(Surface::MenuBar, &Event::Glass { version });
                 host.emit_to(Surface::Dock, &Event::Glass { version });
+                host.emit_to(Surface::Home, &host.home_wallpaper());
             }
         });
 
@@ -3497,6 +3498,7 @@ impl Host {
         });
         *self.a11y_watch.borrow_mut() = Some(watch);
         self.a11y.set(prefs);
+        Wallpapers::set_motion(!prefs.reduced_motion && prefs.enable_animations);
         set_font_dpi(prefs.text_scaling_factor);
         crate::hc::set(prefs.high_contrast);
         // Whoever changes GTK's font DPI (this, or the session's own
@@ -3516,6 +3518,7 @@ impl Host {
     }
 
     fn a11y_changed(&self, prefs: A11yPrefs) {
+        Wallpapers::set_motion(!prefs.reduced_motion && prefs.enable_animations);
         if prefs == self.a11y.get() {
             return;
         }
@@ -4641,6 +4644,18 @@ pub fn handler(
     })
 }
 
+/// Closes `w` at once, as `close` does. GTK's `close` does nothing to a window it hasn't shown yet,
+/// such as one whose page is still loading: that page would show it once loaded, and nothing would
+/// close it then (a card that went at once came back so, and stayed). Such a window is told it
+/// closes all the same, so its close-request handlers forget it, and destroyed.
+fn close_now(w: &gtk4::Window) {
+    if w.is_realized() {
+        w.close();
+    } else if !w.emit_by_name::<bool>("close-request", &[]) {
+        w.destroy();
+    }
+}
+
 /// A protected kind of surface (cards, banners) is followed from the moment
 /// it maps: the 250 ms to report starts, the keyboard is tracked, and its
 /// rectangles go when it unmaps.
@@ -4864,6 +4879,12 @@ async fn handle(
         Call::SurfaceSetInputRects { rects } => {
             let w = window.ok_or(NOT_OPEN)?;
             layer::set_input_rects(&w, &rects);
+            // Now it is known where the card is: banners there already go below it.
+            if surface == Surface::Ringing
+                && let Some(host) = &host
+            {
+                host.ring_move_banners();
+            }
             Ok(json!(true))
         }
         Call::SurfaceSetProtectedRects { rects } => {

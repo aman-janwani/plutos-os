@@ -35,23 +35,23 @@ impl EventSink for PageSink {
     }
 }
 
-/// The four bundled wallpapers, shown on the Appearance page as pictures.
+/// The four bundled wallpapers, small, shown on the Appearance page.
 const BUNDLED: [(&str, &[u8]); 4] = [
     (
         "sunrise",
-        include_bytes!("../../../session/data/wallpapers/sunrise.svg"),
+        include_bytes!("../../../session/data/wallpapers/thumbs/sunrise.jpg"),
     ),
     (
         "dawn",
-        include_bytes!("../../../session/data/wallpapers/dawn.svg"),
+        include_bytes!("../../../session/data/wallpapers/thumbs/dawn.jpg"),
     ),
     (
         "night",
-        include_bytes!("../../../session/data/wallpapers/night.svg"),
+        include_bytes!("../../../session/data/wallpapers/thumbs/night.jpg"),
     ),
     (
         "monsoon",
-        include_bytes!("../../../session/data/wallpapers/monsoon.svg"),
+        include_bytes!("../../../session/data/wallpapers/thumbs/monsoon.jpg"),
     ),
 ];
 
@@ -371,7 +371,7 @@ impl AppBackend for Settings {
         }
     }
 
-    /// `settings/wallpaper/bundled/<name>.svg` (the four bundled pictures)
+    /// `settings/wallpaper/bundled/<name>.jpg` (the four bundled pictures)
     /// and `settings/wallpaper/photo/<name>` (a small copy of a kept photo; only names
     /// the host issued are served).
     fn dynamic(&self) -> Option<Dynamic> {
@@ -380,9 +380,9 @@ impl AppBackend for Settings {
         let thumbs: RefCell<HashMap<String, glib::Bytes>> = RefCell::new(HashMap::new());
         Some(Rc::new(move |key| {
             if let Some(file) = key.strip_prefix("settings/wallpaper/bundled/") {
-                let name = file.strip_suffix(".svg")?;
+                let name = file.strip_suffix(".jpg")?;
                 let (_, data) = BUNDLED.iter().find(|(n, _)| *n == name)?;
-                return Some((glib::Bytes::from_static(data), "image/svg+xml".to_owned()));
+                return Some((glib::Bytes::from_static(data), "image/jpeg".to_owned()));
             }
             // The signed-in person's own picture copy, by its made name.
             if let Some(name) = key.strip_prefix("settings/accounts/picture/") {

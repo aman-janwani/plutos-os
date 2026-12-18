@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # App test: alarms and timers (pikko-ringer), the real program with no window
-# at all. pw-play and wpctl are the rig's stand-ins.
+# at all. pw-play, wpctl and pw-dump are the rig's stand-ins.
 #
 # A timer rings and stops, and its name is told only to who asks for it. A
 # typed sentence sets one, and Undo brings one back. A ringer that is killed
@@ -8,6 +8,9 @@
 # is off, and the level is put back when it stops, when the ringer is stopped,
 # and after it was killed. A file it can't read is set aside and said. When
 # nothing can be saved, setting an alarm says so, and stopping one still works.
+# Stop, questions and the sound don't wait for a slow disk: an alarm turns a
+# muted sound up within a moment all the same. An alarm that came due while the
+# computer was asleep rings as soon as it wakes.
 # rig_wait takes its command in single quotes on purpose; it is eval'd later.
 # shellcheck disable=SC2016
 # shellcheck source-path=SCRIPTDIR
@@ -59,13 +62,17 @@ rig_assert_eq "$(json '[v["rings"][0][k] for k in ("kind", "label", "name")]' <<
 ID="$(ring_id)"
 rig_assert_eq "$(ringer Name "$ID")" Rice "the name, when asked for"
 rig_wait '[ -s "$RIG_OUT/pw-play.calls" ]' 4 || fail "no sound" "a chime" "the timer is heard"
-rig_assert_eq "$(head -1 "$RIG_OUT/pw-play.calls")" "[\"--volume\", \"0.063\", \"$CHIME\"]" "it begins quietly"
+# The sound system neither gives the chime a level it remembers nor remembers it.
+PROPS='{"state.restore-props":"false","state.restore-target":"false"}'
+rig_assert_eq "$(head -1 "$RIG_OUT/pw-play.calls")" "$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' --volume 0.063 -P "$PROPS" "$CHIME")" "it begins quietly"
 rig_wait 'grep -q "member=Changed" "$RIG_OUT/ringer.signals"' 4 || rig_assert_eq "$(cat "$RIG_OUT/ringer.signals")" "Changed" "others are told"
 # An alarm's answer isn't a timer's.
 rig_assert_eq "$(ringer Answer "$ID" snooze)" "error: That can't be done while it rings." "a timer can't be snoozed"
 rig_assert_eq "$(ringer Answer "$ID" stop)" "" "Stop"
 rig_wait '[ "$(ringing)" = 0 ] && ! player' 2 || fail "$(player) $(ringer Ringing)" "silence" "Stop ends the sound"
 rig_assert_eq "$(ringer Answer "$ID" stop)" "" "Stop on a second screen is no error"
+GONE="error: That one isn't there any more."
+rig_assert_eq "$(ringer Answer "$ID" snooze) $(ringer Answer "$ID" add_minute)" "$GONE $GONE" "but more time for one that is gone is"
 rig_assert_eq "$(ringer State | json 'v["timers"]')" "[]" "a stopped timer is gone"
 rig_assert_eq "$(missed)" "[]" "and wasn't missed"
 
@@ -73,7 +80,7 @@ rig_assert_eq "$(missed)" "[]" "and wasn't missed"
 tell StartTimer 1 ""
 rig_wait '[ "$(ringing)" = 1 ]' 4 || fail "$(ringer State)" "a ring" "a 1 second timer rings"
 tell Answer "$(ring_id)" add_minute
-rig_assert_eq "$(ringing)" 0 "Add a minute ends the sound"
+rig_wait '[ "$(ringing)" = 0 ] && ! player' 2 || fail "$(player) $(ringer Ringing)" "silence" "Add a minute ends the sound"
 rig_assert_eq "$(ringer State | json '55000 < v["timers"][0]["left_ms"] <= 60000')" True "and a minute is left"
 tell StopTimer "$(ringer State | json 'v["timers"][0]["id"]')"
 
@@ -99,7 +106,7 @@ tell DeleteAlarm "$(ringer State | json 'v["alarms"][0]["id"]')"
 rm "$RIG_OUT/pw-play.calls"
 tell Hear
 rig_wait '[ -s "$RIG_OUT/pw-play.calls" ]' 4 || fail "no sound" "a chime" "Hear it"
-rig_assert_eq "$(cat "$RIG_OUT/pw-play.calls")" "[\"--volume\", \"1.000\", \"$CHIME\"]" "all of it"
+rig_assert_eq "$(cat "$RIG_OUT/pw-play.calls")" "$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' --volume 1.000 -P "$PROPS" "$CHIME")" "all of it"
 rig_wait '! player' 5 || fail "$(player)" "silence" "it ends by itself"
 
 # ------------------------------------------------------------- killed while it rings
@@ -127,11 +134,17 @@ rig_wait '[ "$(level)" = 0.50 ]' 4 || fail "$(level)" 0.50 "a muted sound is tur
 # Killed in the middle: the sound is still up, until it starts again. It rings again then.
 ringer_end KILL
 rig_assert_eq "$(level)" 0.50 "nobody put the level back"
+# The next start puts it back and turns it up again: two more volume changes.
+sets() { grep -c '"set-volume"' "$RIG_OUT/wpctl.calls" || true; }
+WANT_SETS=$(($(sets) + 2))
 ringer_start
-rig_wait '[ "$(ringing)" = 1 ] && [ "$(level)" = 0.50 ] && [ -f "$DIR/sound.json" ]' 5 || fail "$(level)" 0.50 "it rings again"
-# Stopped politely, as at logging out: the level is back before it is gone.
+rig_wait '[ "$(ringing)" = 1 ] && [ "$(level)" = 0.50 ] && [ -f "$DIR/sound.json" ] && [ "$(sets)" -ge '"$WANT_SETS"' ]' 5 || fail "$(level)" 0.50 "it rings again"
+# Stopped politely, as at logging out: the level is back before it is gone. The
+# note stays, for the next start to look again: the sound system writes the
+# level down a moment later, and the session may end first.
 ringer_end TERM
-rig_assert_eq "$(level) $(ls "$DIR")" "0.40 muted clock.json" "logging out puts the level back"
+names=("$DIR"/*)
+rig_assert_eq "$(level) ${names[*]##*/}" "0.40 muted clock.json sound.json" "logging out puts the level back"
 ringer_start
 rig_wait '[ "$(ringing)" = 1 ] && [ "$(level)" = 0.50 ]' 5 || fail "$(level)" 0.50 "and again"
 tell Answer "$(ring_id)" stop
@@ -146,22 +159,156 @@ ringer State | json 'v["sentence"]["text"]' | grep -qE '^Plug this computer in, 
   fail "$(ringer State)" "Plug this computer in" "the sentence"
 tell DeleteAlarm "$ALARM"
 
+# ------------------------------------------------------------- a clock and a disk the test sets
+# In front of the C library: fsync takes as many seconds as $RIG_OUT/slow says, and the clock on
+# the wall is as many seconds ahead as $RIG_OUT/ahead says. (The time since the computer started
+# stays true: the ringer asks the kernel for it itself.) And logind, which says when it wakes.
+cc -shared -fPIC -o "$RIG_OUT/shim.so" -x c - <<'C'
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
+
+static long from(const char *name) {
+  char path[4096];
+  const char *out = getenv("RIG_OUT");
+  long n = 0;
+  snprintf(path, sizeof path, "%s/%s", out ? out : "/tmp/rig-out", name);
+  FILE *f = fopen(path, "r");
+  if (f) {
+    if (fscanf(f, "%ld", &n) != 1) n = 0;
+    fclose(f);
+  }
+  return n;
+}
+
+int fsync(int fd) {
+  sleep(from("slow"));
+  return syscall(SYS_fsync, fd);
+}
+
+int clock_gettime(clockid_t id, struct timespec *t) {
+  int done = syscall(SYS_clock_gettime, id, t);
+  if (done == 0 && id == CLOCK_REALTIME) t->tv_sec += from("ahead");
+  return done;
+}
+C
+ahead() { echo "$1" >"$RIG_OUT/ahead"; }
+slow() { echo "$1" >"$RIG_OUT/slow"; }
+ahead 0
+slow 0
+rig_mock_start_file "$RIG_DIR/logind_mock.py" org.freedesktop.login1
+ringer_end TERM
+LD_PRELOAD="$RIG_OUT/shim.so" ringer_start
+
 # ------------------------------------------------------------- nothing can be saved
 # (A file where the folder was: the rig is root, who may write everywhere.)
 tell StartTimer 3 ""
+LONGER="$(ringer StartTimer 12 "")"
+# Due in one to two minutes: not before the timers are done with.
+read -r HOUR MINUTE < <(date -d '+2 minutes' '+%-H %-M')
+ONCE="$(ringer SetAlarm "{\"hour\":$HOUR,\"minute\":$MINUTE}")"
 mv "$DIR" "$DIR.away"
 touch "$DIR"
-rig_assert_eq "$(ringer SetAlarm '{"hour":7,"minute":0}')" "error: Plutos couldn't save that. The disk may be full." "setting an alarm says so"
-rig_assert_eq "$(ringer State | json 'v["alarms"]')" "[]" "and it isn't there"
+NOT_SAVED="error: Plutos couldn't save that. The disk may be full."
+rig_assert_eq "$(ringer SetAlarm '{"hour":7,"minute":0}')" "$NOT_SAVED" "setting an alarm says so"
+rig_assert_eq "$(ringer State | json '[a["id"] for a in v["alarms"]]')" "[$ONCE]" "and it isn't there"
 rig_wait '[ "$(ringing)" = 1 ]' 5 || fail "$(ringer State)" "a ring" "a timer rings without a disk"
 tell Answer "$(ring_id)" stop
 rig_wait '[ "$(ringing)" = 0 ] && ! player' 2 || fail "$(ringer Ringing)" "silence" "and can be stopped"
 sleep 2
 rig_assert_eq "$(ringing)" 0 "and doesn't ring again"
+# Stopping a timer that rings is all that was asked, so that is no error either.
+rig_wait '[ "$(ringing)" = 1 ]' 10 || fail "$(ringer State)" "a ring" "the second timer rings"
+rig_assert_eq "$(ringer StopTimer "$LONGER")" "" "Stop in Clock"
+rig_wait '[ "$(ringing)" = 0 ] && ! player' 2 || fail "$(ringer Ringing)" "silence" "stops the sound too"
+rig_assert_eq "$(ringer State | json 'v["timers"]')" "[]" "and the timer"
+# Switching off an alarm that rings can't be saved, but it is quiet. Two minutes on, it is due.
+ahead 120
+# A look.
+tell SetMachine true true true
+rig_wait '[ "$(ringing)" = 1 ]' 5 || fail "$(ringer State)" "a ring" "the alarm rings without a disk"
+rig_assert_eq "$(ringer SwitchAlarm "$ONCE" false)" "$NOT_SAVED" "switching it off says so"
+rig_wait '[ "$(ringing)" = 0 ] && ! player' 2 || fail "$(ringer Ringing)" "silence" "and it is quiet"
+ahead 0
 rm "$DIR"
 mv "$DIR.away" "$DIR"
+tell DeleteAlarm "$ONCE"
 tell SetAlarm '{"hour":7,"minute":0,"days":127}'
 rig_assert_eq "$(json '(len(v["alarms"]), len(v["timers"]))' <"$DIR/clock.json")" "(1, 0)" "then everything is saved"
+
+# ------------------------------------------------------------- a slow disk
+# Each save is two waits for the disk: the file, then the folder. The sound stops before either.
+tell StartTimer 1 ""
+rig_wait '[ "$(ringing)" = 1 ]' 4 || fail "$(ringer State)" "a ring" "a timer rings"
+slow 3
+tell Answer "$(ring_id)" stop
+rig_wait '[ "$(ringing)" = 0 ] && ! player' 2 || fail "$(player) $(ringer Ringing)" "silence" "Stop doesn't wait for the disk"
+timers() { json 'len(v["timers"])' <"$DIR/clock.json"; }
+rig_assert_eq "$(timers)" 1 "which is still being written"
+rig_wait '[ "$(timers)" = 0 ]' 10 || fail "$(cat "$DIR/clock.json")" "no timer" "and then is"
+# Then the folder's turn.
+sleep 3.5
+# A question is answered while a change is written; the change is answered once it is written,
+# within the 5 seconds the test waits for an answer.
+slow 2
+ringer SetAlarm '{"hour":8,"minute":0}' >"$RIG_OUT/set" &
+SET=$!
+sleep 1
+BEGAN="$(date +%s%N)"
+rig_assert_eq "$(ringer KeepAwake false)" 1 "a question"
+TOOK=$((($(date +%s%N) - BEGAN) / 1000000))
+[ "$TOOK" -lt 1500 ] || fail "$TOOK ms" "under 1500 ms" "a question doesn't wait for the disk"
+wait "$SET"
+rig_assert_eq "$(grep -cx '[0-9][0-9]*' "$RIG_OUT/set")" 1 "the change is made"
+rig_assert_eq "$(json '[(a["hour"], a["minute"]) for a in v["alarms"]]' <"$DIR/clock.json")" "[(7, 0), (8, 0)]" "and on the disk"
+slow 0
+for id in $(ringer State | json '" ".join(str(a["id"]) for a in v["alarms"])'); do
+  tell DeleteAlarm "$id"
+done
+# The note of what the level was waits for the disk a second at most: an alarm turns a muted
+# sound up all the same, and Stop puts it back. (A timer never turns the sound up.)
+echo 0.40 >"$RIG_OUT/wpctl.volume"
+touch "$RIG_OUT/wpctl.muted"
+read -r HOUR MINUTE < <(date -d '+2 minutes' '+%-H %-M')
+SLOW="$(ringer SetAlarm "{\"hour\":$HOUR,\"minute\":$MINUTE}")"
+slow 5
+ahead 120
+BEGAN="$(date +%s%N)"
+# A look: it is due.
+tell SetMachine true true true
+rig_wait '[ "$(level)" = 0.50 ]' 4 || fail "$(level)" 0.50 "an alarm is heard while the disk is slow"
+TOOK=$((($(date +%s%N) - BEGAN) / 1000000))
+echo "ringer: turned up in $TOOK ms while the disk is slow"
+[ "$TOOK" -lt 2500 ] || fail "$TOOK ms" "under 2500 ms" "the sound waits for the disk a second at most"
+tell Answer "$(ring_id)" stop
+rig_wait '[ "$(level)" = "0.40 muted" ]' 3 || fail "$(level)" "0.40 muted" "Stop puts the level back while the disk is slow"
+slow 0
+ahead 0
+# Written once the disk answers again: the alarm that rang is off, and the note is gone.
+alarm_on() { json 'v["alarms"][0]["on"]' <"$DIR/clock.json"; }
+rig_wait '[ "$(alarm_on)" = False ] && [ ! -e "$DIR/sound.json" ] && [ ! -e "$DIR/sound.json.new" ]' 15 ||
+  fail "$(alarm_on) $(ls "$DIR")" "False clock.json" "then everything is written"
+tell DeleteAlarm "$SLOW"
+
+# ------------------------------------------------------------- waking up
+# Asleep for five minutes, as far as the clock on the wall can tell. An alarm that came due
+# meanwhile rings as soon as logind says the computer is awake, not at the next look.
+read -r HOUR MINUTE < <(date -d '+3 minutes' '+%-H %-M')
+WAKE="$(ringer SetAlarm "{\"hour\":$HOUR,\"minute\":$MINUTE}")"
+# The look after that change, and the next one a minute later.
+sleep 1
+ahead 300
+sleep 3
+rig_assert_eq "$(ringing)" 0 "nothing rings before it looks"
+gdbus call --system -d org.freedesktop.login1 -o /org/freedesktop/login1 \
+  -m org.freedesktop.DBus.Mock.Emit /org/freedesktop/login1 PrepareForSleep b "[<false>]" >/dev/null
+rig_wait '[ "$(ringing)" = 1 ]' 3 || fail "$(ringer State)" "a ring" "it looks as soon as the computer wakes"
+tell Answer "$(ring_id)" stop
+ahead 0
+tell DeleteAlarm "$WAKE"
 
 # ------------------------------------------------------------- nothing but this computer, and little memory
 python3 - "$RINGER_PID" <<'PY'

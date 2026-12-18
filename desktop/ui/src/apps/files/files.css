@@ -1,5 +1,5 @@
-/* Files, in a 960 x 640 window (board: AppFiles). Ink behind, mist text, sky
-   for "on this device", coral for the one thing to do. Unbounded for headings,
+/* Files, in a 960 x 640 window (board: AppFiles). Dark ground behind, light text, green
+   for "on this device", blue for the one thing to do. Inter for headings,
    Inter for the interface. All type is in rem so the text scale applies. */
 
 .files {
@@ -7,11 +7,11 @@
   min-height: 0;
   display: grid;
   grid-template-columns: 220px 1fr;
-  --soft: #d9cdc0;
+  --soft: var(--quiet-on-dark);
   --key: rgba(255, 255, 255, 0.09);
   --key-hover: rgba(255, 255, 255, 0.16);
   --line: rgba(255, 255, 255, 0.16);
-  --card-tint: rgba(46, 43, 51, 0.96);
+  --card-tint: color-mix(in srgb, var(--surface-dark) 96%, transparent);
 }
 
 button,
@@ -21,7 +21,7 @@ input {
   font-weight: var(--fw-medium);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  color: var(--mist);
+  color: var(--on-dark);
 }
 button {
   cursor: pointer;
@@ -148,7 +148,7 @@ button:disabled {
   padding-top: 10px;
 }
 .drop {
-  outline: 2px dashed var(--sky);
+  outline: 2px dashed var(--brand-on-dark);
   outline-offset: -2px;
 }
 
@@ -214,7 +214,7 @@ button:disabled {
 }
 .filter::placeholder,
 .ask::placeholder {
-  color: var(--grey);
+  color: var(--quiet-on-dark);
 }
 .tool {
   min-height: 36px;
@@ -226,11 +226,11 @@ button:disabled {
 }
 .tool:hover:not(:disabled) {
   background: var(--key-hover);
-  color: var(--mist);
+  color: var(--on-dark);
 }
 .tool[aria-pressed="true"] {
   background: rgba(255, 255, 255, 0.16);
-  color: var(--mist);
+  color: var(--on-dark);
 }
 .toggle {
   display: flex;
@@ -247,7 +247,7 @@ button:disabled {
   width: 240px;
   padding: 6px;
   border-radius: 14px;
-  background: rgba(46, 43, 51, 0.97);
+  background: color-mix(in srgb, var(--surface-dark) 97%, transparent);
   border: 1px solid var(--line);
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
 }
@@ -283,9 +283,9 @@ button:disabled {
   background: var(--key);
 }
 .chip[aria-pressed="true"] {
-  background: rgba(140, 203, 234, 0.16);
-  border-color: var(--sky);
-  color: var(--mist);
+  background: color-mix(in srgb, var(--brand-on-dark) 16%, transparent);
+  border-color: var(--brand-on-dark);
+  color: var(--on-dark);
 }
 
 .body {
@@ -334,7 +334,7 @@ button:disabled {
 .item {
   position: relative;
   border-radius: 12px;
-  color: var(--mist);
+  color: var(--on-dark);
   cursor: default;
   user-select: none;
 }
@@ -342,7 +342,7 @@ button:disabled {
   background: rgba(255, 255, 255, 0.06);
 }
 .item.sel {
-  background: rgba(140, 203, 234, 0.18);
+  background: color-mix(in srgb, var(--brand-on-dark) 18%, transparent);
 }
 .item.cur {
   outline: var(--focus-ring);
@@ -368,10 +368,10 @@ button:disabled {
   min-height: 40px;
 }
 .glyph {
-  color: var(--sky);
+  color: var(--brand-on-dark);
 }
 .glyph.k-folder {
-  color: var(--peach);
+  color: var(--on-dark);
 }
 .name,
 .sub,
@@ -419,7 +419,7 @@ button:disabled {
   position: absolute;
   top: 6px;
   right: 8px;
-  color: var(--coral);
+  color: var(--needs-you-on-dark);
   font-size: var(--fs-body);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
@@ -427,10 +427,10 @@ button:disabled {
 .rename {
   width: 100%;
   min-height: 30px;
-  border: 1px solid var(--sky);
+  border: 1px solid var(--brand-on-dark);
   border-radius: 8px;
   padding: 2px 6px;
-  background: var(--ink);
+  background: var(--ground);
 }
 
 .moved {
@@ -508,6 +508,34 @@ button:disabled {
   max-width: 100%;
   border-radius: 10px;
 }
+/* What is inside a zip. */
+.z-names {
+  margin: 4px 0 8px;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--soft);
+  font-size: var(--fs-footnote);
+  line-height: var(--lh-footnote);
+  letter-spacing: var(--ls-footnote);
+}
+.z-names li {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  unicode-bidi: isolate;
+  overflow-wrap: anywhere;
+}
+.z-do {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+}
 
 /* ---------------------------------------------------------- Ask Files */
 
@@ -520,13 +548,17 @@ button:disabled {
 .ask {
   flex: 1;
 }
+/* Messages and cards float over the list, above the lines of zip files. */
+.over {
+  position: relative;
+}
 .cardwrap {
   position: absolute;
   left: 14px;
   right: 14px;
-  bottom: 70px;
+  bottom: 5px;
   z-index: 4;
-  max-height: 60%;
+  max-height: 60vh;
   overflow-y: auto;
 }
 .card {
@@ -540,8 +572,8 @@ button:disabled {
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
 }
 [data-hc] .card {
-  background: var(--ink);
-  border-color: var(--mist);
+  background: var(--ground);
+  border-color: var(--on-dark);
 }
 .card-tags {
   display: flex;
@@ -558,12 +590,12 @@ button:disabled {
   font-variant-numeric: tabular-nums;
 }
 .where.device {
-  background: rgba(140, 203, 234, 0.14);
-  color: var(--sky);
+  background: color-mix(in srgb, var(--working-on-dark) 14%, transparent);
+  color: var(--working-on-dark);
 }
 .where.cloud {
-  background: rgba(201, 142, 98, 0.14);
-  color: var(--coral);
+  background: color-mix(in srgb, var(--needs-you-on-dark) 14%, transparent);
+  color: var(--needs-you-on-dark);
 }
 .card-heading {
   margin: 0;
@@ -584,7 +616,7 @@ button:disabled {
 }
 .pulse {
   display: flex;
-  color: var(--grey);
+  color: var(--quiet-on-dark);
 }
 
 .details,
@@ -621,13 +653,13 @@ button:disabled {
   background: rgba(255, 255, 255, 0.1);
 }
 .btn.go {
-  background: var(--coral);
-  border-color: var(--coral);
-  color: #16141a;
+  background: var(--brand-on-dark);
+  border-color: var(--brand-on-dark);
+  color: var(--ink);
   font-weight: var(--fw-semibold);
 }
 .btn.go:hover {
-  background: #d2a786;
+  background: color-mix(in srgb, var(--brand-on-dark) 88%, white);
 }
 .btn[aria-disabled="true"] {
   opacity: 0.55;
@@ -678,7 +710,7 @@ button:disabled {
 .toast {
   position: absolute;
   left: 14px;
-  bottom: 70px;
+  bottom: 5px;
   z-index: 3;
   display: flex;
   align-items: center;
@@ -690,4 +722,84 @@ button:disabled {
   font-size: var(--fs-body);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
+}
+
+/* ---------------------------------------------------------- the lines of zip files */
+
+.lines {
+  flex: none;
+  max-height: 40vh;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+}
+.line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 14px;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  letter-spacing: var(--ls-body);
+}
+.line + .line {
+  border-top: 1px solid var(--line);
+}
+.l-text,
+.l-title {
+  min-width: 0;
+  unicode-bidi: isolate;
+}
+.l-text {
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+.l-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.l-far {
+  color: var(--soft);
+  font-size: var(--fs-footnote);
+  line-height: var(--lh-footnote);
+  letter-spacing: var(--ls-footnote);
+  font-variant-numeric: tabular-nums;
+}
+/* The buttons of a line stay together, at its end. */
+.l-do {
+  display: flex;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+.l-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  background: var(--brand-on-dark);
+}
+.l-bar {
+  flex: 0 0 100%;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--line);
+}
+/* High contrast draws a hairline as light as the fill: the rest gets an edge. */
+[data-hc] .l-bar {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+/* The main button's colour, so it changes when that does. */
+.l-bar > div {
+  width: 100%;
+  height: 100%;
+  background: var(--brand-on-dark);
+  transition: translate var(--dur-base) var(--ease-standard);
+}
+.tool.next {
+  color: var(--brand-on-dark);
+  font-weight: var(--fw-semibold);
 }

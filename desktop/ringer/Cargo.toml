@@ -10,7 +10,7 @@ publish = false
 [features]
 default = []
 # Test rig only, never packaged: PIKKO_TEST_AUDIO_BIN names the stand-ins for
-# pw-play and wpctl.
+# pw-play, wpctl and pw-dump.
 test-hooks = []
 
 [dependencies]
@@ -19,7 +19,7 @@ pikko-bridge = { path = "../bridge" }
 async-channel = "2"
 chrono.workspace = true
 futures-util = { version = "0.3", default-features = false }
-rustix = { version = "1", features = ["time"] }
+rustix = { version = "1", features = ["fs", "time"] }
 serde.workspace = true
 serde_json.workspace = true
 signal-hook = "0.3"

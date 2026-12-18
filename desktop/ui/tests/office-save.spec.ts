@@ -34,6 +34,11 @@ async function mount(page: Page, kind: "document" | "spreadsheet" | "presentatio
   await mountApp(page, "office", { replies: { ...replies, ...extra } });
   await expect.poll(async () => (await appCalls(page)).some((c) => c.call === "office_dirty")).toBe(true);
   await page.getByRole("button", { name: `New ${kind}`, exact: true }).click();
+  if (kind === "spreadsheet") {
+    // A workbook takes no keys until it is open.
+    await expect.poll(() => count(page, "sheets_new")).toBe(1);
+    await expect(sheets(page).getByText("Opening…")).toHaveCount(0);
+  }
 }
 
 type Held = Window & { __letGo?: () => void };

@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 pub const GENERIC_URL: &str = "pikko://app/store/generic.svg";
 pub const GENERIC_SVG: &str = concat!(
     "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\">",
-    "<rect width=\"64\" height=\"64\" rx=\"14\" fill=\"#F4E6D2\"/>",
-    "<rect x=\"16\" y=\"16\" width=\"14\" height=\"14\" rx=\"4\" fill=\"#8CCBEA\"/>",
-    "<rect x=\"34\" y=\"16\" width=\"14\" height=\"14\" rx=\"4\" fill=\"#C98E62\"/>",
-    "<rect x=\"16\" y=\"34\" width=\"14\" height=\"14\" rx=\"4\" fill=\"#F4E6D2\"/>",
-    "<rect x=\"34\" y=\"34\" width=\"14\" height=\"14\" rx=\"4\" fill=\"#16141A\"/></svg>",
+    "<rect width=\"64\" height=\"64\" rx=\"14\" fill=\"#F2F4F8\"/>",
+    "<rect x=\"16\" y=\"16\" width=\"14\" height=\"14\" rx=\"4\" fill=\"#8FB0FF\"/>",
+    "<rect x=\"34\" y=\"16\" width=\"14\" height=\"14\" rx=\"4\" fill=\"#1F4FC4\"/>",
+    "<rect x=\"16\" y=\"34\" width=\"14\" height=\"14\" rx=\"4\" fill=\"#7BDCC0\"/>",
+    "<rect x=\"34\" y=\"34\" width=\"14\" height=\"14\" rx=\"4\" fill=\"#181C24\"/></svg>",
 );
 
 const MAX_ICON_BYTES: u64 = 1024 * 1024;

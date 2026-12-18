@@ -1,83 +1,133 @@
-/* The Plutos logo and its motion (components/Logo.tsx). The 1.5 s build, from
-   the brand's LogoMotion board:
-     0-320 ms     the stem of the p rises from the ground
-     180-560 ms   the bowl swells out of the stem and settles
-     380-1180 ms  the moon swings round the bowl and lands on its shoulder
-     480-800 ms   the heart opens in the middle of the p
-     900-1500 ms  "plutos" rises in, one letter every 60 ms
-     1150-1530 ms one heartbeat, then it holds
-   The easing is the shell's enter curve with one small overshoot on the bowl,
-   the heart and the moon. Only scale, rotate and opacity move (and the
-   letters' translate), so the compositor does the work. The keyframe
-   percentages are of --dur-logo-build (1530 ms); the board's were of a 4.2 s
-   loop. Thinking is the same moon and heart, looping.
+/* The Plutos logo and its motion (components/Logo.tsx).
+   Writing (the assistant works), every 2.2 s:
+     0-990 ms     one stroke goes up the stem and round the bowl
+     800-1450 ms  the heart beats twice
+     1450-2200 ms the stroke lets go, from its start
+   A faint p stays behind it, so a small logo is never empty.
+   The build, once, 1.5 s: the same stroke (0-800 ms), one heartbeat
+   (800-1100 ms), and "lutos" rising in from 700 ms, a letter every 60 ms.
    Reduced motion: nothing plays; the finished logo shows. */
 
 .logo {
   display: block;
   flex: none;
-  overflow: visible;
 }
+/* The p is the word's first letter: in its 100-unit box the letters are 120
+   units tall, stand on the line at 78, and start at 97. Everything is in
+   parts of the p's size, so the word keeps its shape at any size. */
 .logo-lockup {
   display: inline-flex;
-  align-items: center;
-  gap: 0.4em;
+  align-items: flex-start;
   color: inherit;
+  direction: ltr;
 }
 .logo-word {
   display: inline-flex;
-  font-family: var(--font-heading);
-  font-weight: 800;
-  font-size: var(--fs-title);
+  font-family: var(--font-logo);
+  font-weight: var(--fw-medium);
+  font-size: calc(var(--logo-size) * 1.132); /* type-exception: drawn to the p's size */
   line-height: 1;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.035em;
   text-transform: lowercase;
+  margin-inline-start: calc(var(--logo-size) * -0.085);
+  translate: 0 calc(var(--logo-size) * -0.212);
 }
 .logo-word span {
   display: inline-block;
 }
-.logo-lockup .logo {
-  margin-inline-end: 0.1em;
+
+.logo .ht {
+  transform-origin: 0 0;
+}
+.logo .rest {
+  opacity: 0.2;
+}
+.logo .wr {
+  fill: none;
+  stroke: #fff;
+  stroke-dasharray: 100 100;
+}
+.logo .wr-stem {
+  stroke-width: 24;
+  stroke-dashoffset: 0;
+}
+.logo .wr-bowl {
+  stroke-width: 50;
+  stroke-dashoffset: 25;
 }
 
-/* Where the animations turn about: the p's own boxes, and the bowl's centre. */
-.play .st,
-.play .bw,
-.play .ht,
-.play .mn,
-.think .ht,
-.think .mn {
-  transform-box: fill-box;
+.think .wr-stem {
+  animation: logo-write-stem var(--dur-logo-write) var(--ease-steady) infinite;
 }
-.play .st {
-  transform-origin: 50% 100%;
+.think .wr-bowl {
+  animation: logo-write-bowl var(--dur-logo-write) var(--ease-steady) infinite;
 }
-.play .bw,
-.play .ht,
-.think .ht,
-.play .mn {
-  transform-origin: 50% 50%;
+.think .ht {
+  animation: logo-beat var(--dur-logo-write) var(--ease-loop) infinite;
 }
-.play .ob,
-.think .ob {
-  transform-box: view-box;
-  transform-origin: 60px 45px;
+/* motion-exception: a drawn line can only be moved along by its dash offset;
+   it repaints one small picture. The offsets run 0-100 along the whole
+   stroke; the bowl is the last 75 of it, so it starts 25 later. */
+@keyframes logo-write-stem {
+  0% {
+    stroke-dashoffset: 100; /* motion-exception: the stroke */
+    animation-timing-function: cubic-bezier(0.4, 0, 0.1, 1); /* motion-exception: one pen stroke */
+  }
+  45% {
+    stroke-dashoffset: 0; /* motion-exception: the stroke */
+  }
+  66% {
+    stroke-dashoffset: 0; /* motion-exception: the stroke */
+    animation-timing-function: cubic-bezier(0.5, 0, 0.5, 1); /* motion-exception: one pen stroke */
+  }
+  100% {
+    stroke-dashoffset: -100; /* motion-exception: the stroke */
+  }
+}
+@keyframes logo-write-bowl {
+  0% {
+    stroke-dashoffset: 125; /* motion-exception: the stroke */
+    animation-timing-function: cubic-bezier(0.4, 0, 0.1, 1); /* motion-exception: one pen stroke */
+  }
+  45% {
+    stroke-dashoffset: 25; /* motion-exception: the stroke */
+  }
+  66% {
+    stroke-dashoffset: 25; /* motion-exception: the stroke */
+    animation-timing-function: cubic-bezier(0.5, 0, 0.5, 1); /* motion-exception: one pen stroke */
+  }
+  100% {
+    stroke-dashoffset: -75; /* motion-exception: the stroke */
+  }
+}
+@keyframes logo-beat {
+  0%,
+  36% {
+    scale: 1;
+  }
+  44% {
+    scale: 1.24;
+  }
+  52% {
+    scale: 1;
+  }
+  58% {
+    scale: 1.12;
+  }
+  66%,
+  100% {
+    scale: 1;
+  }
 }
 
-.play .st {
-  animation: logo-stem var(--dur-logo-build) var(--ease-enter) both;
+.play .wr-stem {
+  animation: logo-build-stem var(--dur-logo-build) var(--ease-steady) both;
 }
-.play .bw {
-  animation: logo-bowl var(--dur-logo-build) var(--ease-enter) both;
+.play .wr-bowl {
+  animation: logo-build-bowl var(--dur-logo-build) var(--ease-steady) both;
 }
 .play .ht {
-  animation: logo-heart var(--dur-logo-build) var(--ease-enter) both;
-}
-.play .ob {
-  animation: logo-orbit-in var(--dur-logo-build) var(--ease-standard) both;
-}
-.play .mn {
-  animation: logo-moon var(--dur-logo-build) var(--ease-enter) both;
+  animation: logo-build-heart var(--dur-logo-build) var(--ease-loop) both;
 }
 .play .logo-word span {
   animation: logo-letter var(--dur-logo-build) var(--ease-enter) both;
@@ -95,124 +145,50 @@
 .logo-word span:nth-child(5) {
   --i: 4;
 }
-.logo-word span:nth-child(6) {
-  --i: 5;
-}
-
-@keyframes logo-stem {
+@keyframes logo-build-stem {
   0% {
-    transform: scaleY(0);
+    stroke-dashoffset: 100; /* motion-exception: the stroke */
+    animation-timing-function: cubic-bezier(0.4, 0, 0.1, 1); /* motion-exception: one pen stroke */
   }
-  20.9%,
+  53%,
   100% {
-    transform: scaleY(1);
+    stroke-dashoffset: 0; /* motion-exception: the stroke */
   }
 }
-@keyframes logo-bowl {
+@keyframes logo-build-bowl {
+  0% {
+    stroke-dashoffset: 125; /* motion-exception: the stroke */
+    animation-timing-function: cubic-bezier(0.4, 0, 0.1, 1); /* motion-exception: one pen stroke */
+  }
+  53%,
+  100% {
+    stroke-dashoffset: 25; /* motion-exception: the stroke */
+  }
+}
+@keyframes logo-build-heart {
   0%,
-  11.8% {
-    transform: scale(0);
+  53% {
+    scale: 1;
   }
-  30.2% {
-    transform: scale(1.06);
+  63% {
+    scale: 1.24;
   }
-  36.5%,
+  73%,
   100% {
-    transform: scale(1);
+    scale: 1;
   }
 }
-@keyframes logo-heart {
-  0%,
-  31.3% {
-    transform: scale(0);
-  }
-  45.3% {
-    transform: scale(1.18);
-  }
-  52.2%,
-  75.2% {
-    transform: scale(1);
-  }
-  82.4% {
-    transform: scale(1.12);
-  }
-  89.5% {
-    transform: scale(1);
-  }
-  94.7% {
-    transform: scale(1.06);
-  }
-  100% {
-    transform: scale(1);
-  }
-}
-@keyframes logo-orbit-in {
-  0%,
-  24.7% {
-    transform: rotate(-220deg);
-  }
-  71.4% {
-    transform: rotate(8deg);
-  }
-  79.6%,
-  100% {
-    transform: rotate(0);
-  }
-}
-@keyframes logo-moon {
-  0%,
-  24.7% {
-    opacity: 0;
-    transform: scale(0.4);
-  }
-  38.4% {
-    opacity: 1;
-  }
-  60.4%,
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
+/* The last letter starts 240 ms late, so each is done by 84%. */
 @keyframes logo-letter {
   0%,
-  58.7% {
+  46% {
     opacity: 0;
-    translate: 0 0.25em;
+    translate: -0.1em 0;
   }
-  82.4%,
+  84%,
   100% {
     opacity: 1;
     translate: 0 0;
-  }
-}
-
-/* Thinking: the moon orbits while the assistant works. */
-.think .ob {
-  animation: logo-spin var(--dur-logo-orbit) var(--ease-orbit) infinite;
-}
-.think .ht {
-  animation: logo-beat var(--dur-logo-orbit) var(--ease-loop) infinite;
-}
-@keyframes logo-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@keyframes logo-beat {
-  0%,
-  60%,
-  100% {
-    transform: scale(1);
-  }
-  70% {
-    transform: scale(1.12);
-  }
-  80% {
-    transform: scale(1);
-  }
-  88% {
-    transform: scale(1.06);
   }
 }
 

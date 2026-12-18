@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
 """Regenerates the PNGs in os/grub/pikko (except logo.png and icons/pikko.png, the brand mark) with the standard library only.
 Not run at build time: the PNGs are committed. Usage: make-images.py <pikko-dir>
-Needs the Plutos mark (os/plymouth/pikko/mark.png) copied as logo.png first."""
+logo.png and icons/pikko.png come from brand/render-png.sh."""
 import os
 import struct
 import sys
 import zlib
 
-INK = (0x16, 0x14, 0x1A)  # boot black
-CORAL = (0xC9, 0x8E, 0x62)  # light rust
-MIST = (0xF4, 0xE6, 0xD2)  # heart ice
-SKY = (0x8C, 0xCB, 0xEA)  # haze
-PEACH = (0xF4, 0xE6, 0xD2)
+GROUND = (0x0E, 0x11, 0x16)
+BAR = (0x26, 0x2C, 0x37)  # behind the chosen entry
+LIGHT = (0xF2, 0xF4, 0xF8)
+BLUE = (0x8F, 0xB0, 0xFF)
 
 
 def png(path, w, h, rows):
@@ -49,8 +48,8 @@ def disc(x, y, cx, cy, r):
 
 def main():
     out = sys.argv[1]
-    solid(os.path.join(out, "background.png"), 64, 64, INK)
-    # Selection bar: 9-slice, coral with rounded ends (w/c/e).
+    solid(os.path.join(out, "background.png"), 64, 64, GROUND)
+    # Selection bar: 9-slice, with rounded ends (w/c/e).
     h, w = 36, 18
     for name, left, right in (("select_w", True, False), ("select_c", False, False), ("select_e", False, True)):
         rows = []
@@ -62,34 +61,33 @@ def main():
                     ok = disc(x + 0.5, y + 0.5, 8, h / 2, h / 2) or x + 0.5 >= 8
                 if right and x >= w - 8:
                     ok = disc(x + 0.5, y + 0.5, w - 8, h / 2, h / 2) or x + 0.5 <= w - 8
-                row.append(CORAL + (255,) if ok else (0, 0, 0, 0))
+                row.append(BAR + (255,) if ok else (0, 0, 0, 0))
             rows.append(row)
         png(os.path.join(out, name + ".png"), w, h, rows)
     ic = os.path.join(out, "icons")
-    # pikko.png (the Heart p in ice, with its haze moon) is the brand mark rendered at 32 px,
-    # not drawn here: see brand/ and brand-gen in the PR that introduced it.
-    # ubuntu: sky ring with three dots.
+    # pikko.png is the brand mark at 32 px: brand/render-png.sh.
+    # ubuntu: a blue ring with three dots.
     def ubuntu(x, y):
         if 9 <= ((x - 16) ** 2 + (y - 16) ** 2) ** 0.5 <= 13:
-            return SKY
+            return BLUE
         for cx, cy in ((16, 5), (7, 21), (25, 21)):
             if disc(x, y, cx, cy, 3.2):
-                return SKY
+                return BLUE
         return None
     icon(os.path.join(ic, "ubuntu.png"), ubuntu)
     # windows: four panes.
-    icon(os.path.join(ic, "windows.png"), lambda x, y: SKY if (
+    icon(os.path.join(ic, "windows.png"), lambda x, y: BLUE if (
         (4 <= x <= 15 or 17 <= x <= 28) and (5 <= y <= 15 or 17 <= y <= 27)) else None)
-    # gnu-linux: a peach penguin-ish blob (body + head).
-    icon(os.path.join(ic, "gnu-linux.png"), lambda x, y: PEACH if (
+    # gnu-linux: a light penguin-ish blob (body + head).
+    icon(os.path.join(ic, "gnu-linux.png"), lambda x, y: LIGHT if (
         disc(x, y, 16, 9, 6) or (((x - 16) / 10) ** 2 + ((y - 20) / 10) ** 2 <= 1)) else None)
-    # recovery: mist ring with an arrow-ish gap and a centre dot.
+    # recovery: a light ring with an arrow-ish gap and a centre dot.
     def recovery(x, y):
         d = ((x - 16) ** 2 + (y - 16) ** 2) ** 0.5
         if 10 <= d <= 13 and not (x > 16 and 6 < y < 14):
-            return MIST
+            return LIGHT
         if disc(x, y, 16, 16, 3):
-            return CORAL
+            return BLUE
         return None
     icon(os.path.join(ic, "recovery.png"), recovery)
 

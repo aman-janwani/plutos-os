@@ -1,10 +1,10 @@
 /* The computer-control bar: one 40 px pill, centred in its surface (which
    sits at the top centre of every screen, under the menu bar, over
    everything). The prototype's glass: a thin light edge over a solid ink
-   tint at about 88% (no blur over windows). The coral dot says "live". */
+   tint at about 88% (no blur over windows). The red dot says "live". */
 
 body {
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-regular);
@@ -29,24 +29,24 @@ body {
   padding: 0 6px 0 14px;
   border-radius: 20px;
   border: 1px solid rgba(255, 255, 255, 0.13);
-  background: rgba(46, 43, 51, var(--tint-opacity));
+  background: rgba(24, 28, 36, var(--tint-opacity));
   box-shadow: 0 10px 28px -12px rgba(0, 0, 0, 0.7);
   animation: var(--anim-rise-in);
 }
 .high-contrast .pill {
-  background: var(--ink);
-  border-color: var(--mist);
+  background: var(--ground);
+  border-color: var(--on-dark);
 }
 
-/* Working: the logo, its moon orbiting; still when it waits or is paused. */
+/* Working: the logo, writing itself; still when it waits or is paused. */
 .pulse {
   flex: none;
   display: flex;
-  color: var(--coral);
+  color: var(--working-on-dark);
 }
 .pill[data-kind="paused"] .pulse,
 .pill[data-kind="needs_you"] .pulse {
-  color: var(--peach);
+  color: var(--on-dark);
 }
 
 .words {
@@ -74,7 +74,7 @@ body {
   font-weight: var(--fw-regular);
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
-  color: #d9cdc0;
+  color: var(--quiet-on-glass);
 }
 
 .ccb {
@@ -84,7 +84,7 @@ body {
   border: 0;
   border-radius: 14px;
   background: rgba(255, 255, 255, 0.1);
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
@@ -96,9 +96,9 @@ body {
   background: rgba(255, 255, 255, 0.18);
 }
 .ccb.go {
-  background: var(--coral);
+  background: var(--brand-on-dark);
   color: var(--ink);
 }
 .ccb.go:hover {
-  background: color-mix(in srgb, var(--coral) 88%, white);
+  background: color-mix(in srgb, var(--brand-on-dark) 88%, white);
 }

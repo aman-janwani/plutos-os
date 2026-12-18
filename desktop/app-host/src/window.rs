@@ -87,10 +87,17 @@ impl WindowHandle {
         self.window.upgrade().map(|w| w.upcast())
     }
 
-    /// Whether there is a page to tell something: not while the app is hidden,
-    /// nor after the window was closed.
+    /// Whether there is a page to see something on: none while the app is
+    /// hidden, and none once the window is closed.
     pub fn has_page(&self) -> bool {
         self.view.borrow().is_some()
+    }
+
+    /// Whether the window is still there.
+    pub fn is_open(&self) -> bool {
+        self.window
+            .upgrade()
+            .is_some_and(|w| w.application().is_some())
     }
 
     /// An event for the page (JSON text, see `view::emit_json`); nothing when
@@ -765,8 +772,10 @@ pub async fn handle_message(
             // Files also learns how its window was asked for (--place, a
             // folder argument), as tokens and words, never paths.
             if env.app == AppId::Files {
+                env.backend.starting(&env.shared);
                 let roots = env.roots.with_drives(env.shared.drives.borrow().clone());
-                reply["launch"] = crate::apps::files::launch_view(&win.launch, &roots, &win.tokens);
+                reply["launch"] =
+                    crate::apps::files::launch_view(&win.launch, &roots, &win.tokens).await;
             }
             // The store learns which app's page it opens on (`--detail`): a
             // source word and an id that `AppRef::parse` already passed.

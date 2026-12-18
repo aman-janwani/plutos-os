@@ -75,15 +75,15 @@ test("indicator labels follow events", async ({ page }) => {
   }
 });
 
-test("thinking is grey, cloud is coral", async ({ page }) => {
+test("thinking is grey, the cloud is red, this device is green", async ({ page }) => {
   await open(page);
   const bg = () => dot(page).evaluate((el) => getComputedStyle(el).backgroundColor);
   await emit(page, indicator("thinking"));
-  expect(await bg()).toBe(tokenRgb("grey"));
+  expect(await bg()).toBe(tokenRgb("quiet-on-glass"));
   await emit(page, indicator("using_cloud"));
-  expect(await bg()).toBe(tokenRgb("coral"));
+  expect(await bg()).toBe(tokenRgb("needs-you-on-dark"));
   await emit(page, indicator("working_device"));
-  expect(await bg()).toBe(tokenRgb("sky"));
+  expect(await bg()).toBe(tokenRgb("working-on-dark"));
   // Off is hollow: no fill at all.
   await emit(page, indicator("off"));
   expect(await bg()).toBe("rgba(0, 0, 0, 0)");
@@ -927,23 +927,23 @@ test("no dot while nothing uses the camera or the microphone", async ({ page }) 
   await expect(page.locator("header button")).toHaveCount(5);
 });
 
-test("a dot for the camera (haze) and another for the microphone (light rust), each named for its apps", async ({ page }) => {
+test("a dot for the camera (green) and another for the microphone (light red), each named for its apps", async ({ page }) => {
   await open(page, privacy(["Camera"], ["Meet", "Firefox"]));
   await expect(pdot(page, "camera")).toHaveAccessibleName("Camera is in use by Camera");
   await expect(pdot(page, "microphone")).toHaveAccessibleName("Microphone is in use by Meet, Firefox");
   const colour = (which: "camera" | "microphone") =>
     pdot(page, which).locator(".privacy-dot").evaluate((e) => getComputedStyle(e).backgroundColor);
-  expect(await colour("camera")).toBe(tokenRgb("haze"));
-  expect(await colour("microphone")).toBe(tokenRgb("coral"));
+  expect(await colour("camera")).toBe(tokenRgb("working-on-dark"));
+  expect(await colour("microphone")).toBe(tokenRgb("needs-you-on-dark"));
   // Not colour alone: a circle and a rounded square.
   const radius = (which: "camera" | "microphone") =>
     pdot(page, which).locator(".privacy-dot").evaluate((e) => getComputedStyle(e).borderRadius);
   expect(await radius("camera")).toBe("50%");
   expect(await radius("microphone")).not.toBe("50%");
   // Both read well on the bar (AA is 3:1 for a graphic, 4.5:1 for text).
-  const ink = tokenRgb("ink");
-  expect(contrast(tokenRgb("haze"), ink)).toBeGreaterThan(4.5);
-  expect(contrast(tokenRgb("coral"), ink)).toBeGreaterThan(4.5);
+  const ground = tokenRgb("ground");
+  expect(contrast(tokenRgb("working-on-dark"), ground)).toBeGreaterThan(4.5);
+  expect(contrast(tokenRgb("needs-you-on-dark"), ground)).toBeGreaterThan(4.5);
   const axe = await new AxeBuilder({ page }).analyze();
   expect(axe.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => v.id)).toEqual([]);
 });

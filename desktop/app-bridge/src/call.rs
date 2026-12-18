@@ -383,6 +383,42 @@ pub enum AppCall {
     FilesConnect {
         address: String,
     },
+    /// Files: what is inside a zip (a [`ZipView`]). Nothing is taken out. A
+    /// new look ends the one before.
+    FilesZipLook {
+        token: String,
+    },
+    /// Files: the zip is no longer the one that is chosen.
+    FilesZipLookStop,
+    /// Files: take everything out of a zip, into a new folder beside it, or
+    /// in Downloads for one in a place Files can't show (an
+    /// [`ExtractReply`]). `anyway`: the person read the question and said yes.
+    FilesZipExtract {
+        token: String,
+        anyway: bool,
+    },
+    /// Files: the same, in the folder the person chooses in the system's own
+    /// dialog.
+    FilesZipExtractTo {
+        token: String,
+        anyway: bool,
+    },
+    /// Files: make a zip of these, beside the first one (an [`ExtractReply`],
+    /// and never a question).
+    FilesCompress {
+        tokens: Vec<String>,
+    },
+    /// Files: this window's jobs, and those that ended since it last asked (a
+    /// [`JobsView`]). The `files_jobs` event says when to ask.
+    FilesJobs,
+    FilesJobCancel {
+        job: u32,
+    },
+    /// Files: take back what one job made, whatever was done since (a
+    /// [`FilesDone`]).
+    FilesJobUndo {
+        job: u32,
+    },
     /// Store: get the app list ready (`refresh all` in the module). The reply
     /// says which sources could not be reached (`{offline, snap_down}`).
     StoreRefresh,
@@ -2104,7 +2140,15 @@ impl AppCall {
             | AppCall::FilesDrives
             | AppCall::FilesMount { .. }
             | AppCall::FilesEject { .. }
-            | AppCall::FilesConnect { .. } => AppNs::Files,
+            | AppCall::FilesConnect { .. }
+            | AppCall::FilesZipLook { .. }
+            | AppCall::FilesZipLookStop
+            | AppCall::FilesZipExtract { .. }
+            | AppCall::FilesZipExtractTo { .. }
+            | AppCall::FilesCompress { .. }
+            | AppCall::FilesJobs
+            | AppCall::FilesJobCancel { .. }
+            | AppCall::FilesJobUndo { .. } => AppNs::Files,
             AppCall::StoreRefresh
             | AppCall::StoreSearch { .. }
             | AppCall::StoreDetail { .. }

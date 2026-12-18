@@ -11,6 +11,7 @@ pap-schema = { path = "../pap-schema" }
 bitflags = "~2.13"
 prost = "~0.14"
 serde = { version = "~1.0", features = ["derive"] }
+unicode-normalization = "~0.1"
 
 [dev-dependencies]
 serde_json = "~1.0"

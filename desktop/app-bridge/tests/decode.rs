@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use pikko_app_bridge::{
     Angle, AppAgentReply, AppCall, AppEnvelope, AppError, AppId, AppNs, CalcEvalReply, CalcState,
-    CalcTab, EvalMode, FileResultView, MAX_MESSAGE_BYTES, MAX_PAP_MESSAGE_BYTES, PasteMode,
-    allowed, decode,
+    CalcTab, EvalMode, FileResultView, MAX_COMPRESS_ITEMS, MAX_MESSAGE_BYTES,
+    MAX_PAP_MESSAGE_BYTES, PasteMode, allowed, decode,
 };
 use ts_rs::{Config, TS, TypeVisitor};
 
@@ -128,6 +128,81 @@ fn files_may_ask_notes_may_not() {
     // Every app may use the app namespace.
     for app in ALL_APPS {
         assert!(decode(app, &call("app_set_title", r#"{"title":"T"}"#)).is_ok());
+    }
+}
+
+#[test]
+fn zip_files_and_jobs_are_for_files_only() {
+    let raws = [
+        call("files_zip_look", r#"{"token":"t"}"#),
+        r#"{"id":7,"body":{"call":"files_zip_look_stop"}}"#.to_owned(),
+        call("files_zip_extract", r#"{"token":"t","anyway":false}"#),
+        call("files_zip_extract_to", r#"{"token":"t","anyway":true}"#),
+        call("files_compress", r#"{"tokens":["a","b"]}"#),
+        r#"{"id":7,"body":{"call":"files_jobs"}}"#.to_owned(),
+        call("files_job_cancel", r#"{"job":3}"#),
+        call("files_job_undo", r#"{"job":4294967295}"#),
+    ];
+    for raw in &raws {
+        let env = decode(AppId::Files, raw).unwrap_or_else(|e| panic!("{raw}: {e:?}"));
+        assert_eq!(env.body.namespace(), AppNs::Files, "{raw}");
+        for app in [AppId::Calculator, AppId::Notes, AppId::Viewer] {
+            assert_eq!(decode(app, raw), Err(AppError::NotAllowed(AppNs::Files)));
+        }
+    }
+    let token = |n: usize| "t".repeat(n);
+    for (name, rest) in [
+        ("files_zip_look", ""),
+        ("files_zip_extract", r#","anyway":false"#),
+        ("files_zip_extract_to", r#","anyway":false"#),
+    ] {
+        let raw = |n| call(name, &format!(r#"{{"token":"{}"{rest}}}"#, token(n)));
+        assert!(decode(AppId::Files, &raw(255)).is_ok(), "{name}");
+        assert!(matches!(
+            decode(AppId::Files, &raw(256)),
+            Err(AppError::Malformed(_))
+        ));
+    }
+    let tokens = |n: usize, of: usize| {
+        let all = vec![format!("\"{}\"", token(of)); n].join(",");
+        call("files_compress", &format!(r#"{{"tokens":[{all}]}}"#))
+    };
+    // As many tokens as one message holds: a token is 32 characters.
+    let most = MAX_COMPRESS_ITEMS;
+    assert!(tokens(most, 32).len() <= MAX_MESSAGE_BYTES);
+    assert!(decode(AppId::Files, &tokens(most, 32)).is_ok());
+    assert!(decode(AppId::Files, &tokens(1, 255)).is_ok());
+    for raw in [tokens(most + 1, 32), tokens(1, 256)] {
+        assert!(matches!(
+            decode(AppId::Files, &raw),
+            Err(AppError::Malformed(_))
+        ));
+    }
+    for (name, args) in [
+        // So is what a new zip is called.
+        ("files_compress", r#"{"tokens":["t"],"name":"a.zip"}"#),
+        ("files_compress", r#"{"tokens":["t"],"dest":"t"}"#),
+        ("files_compress", r#"{"token":"t"}"#),
+        ("files_compress", r#"{"tokens":"t"}"#),
+        // Where it goes is the host's to say, and the question is answered
+        // in words or not at all.
+        (
+            "files_zip_extract",
+            r#"{"token":"t","anyway":false,"dest":"t"}"#,
+        ),
+        ("files_zip_extract", r#"{"token":"t"}"#),
+        ("files_zip_extract", r#"{"token":"t","anyway":"yes"}"#),
+        ("files_job_cancel", r#"{"job":-1}"#),
+        ("files_job_cancel", r#"{"job":4294967296}"#),
+        ("files_job_undo", r#"{"job":"3"}"#),
+    ] {
+        assert!(
+            matches!(
+                decode(AppId::Files, &call(name, args)),
+                Err(AppError::Malformed(_))
+            ),
+            "{name} {args}"
+        );
     }
 }
 
@@ -447,7 +522,7 @@ fn no_call_takes_a_path_or_command() {
     let call_inline = &types[0].1;
     assert_eq!(
         call_inline.matches("{ \"call\": ").count(),
-        295,
+        303,
         "{call_inline}"
     );
 
@@ -543,6 +618,11 @@ fn bindings_are_current() {
     pikko_app_bridge::ClockEvent::export_all(&cfg).unwrap();
     pikko_app_bridge::ClockFoundReply::export_all(&cfg).unwrap();
     pikko_app_bridge::ClockMadeReply::export_all(&cfg).unwrap();
+    pikko_app_bridge::OpenReply::export_all(&cfg).unwrap();
+    pikko_app_bridge::Preview::export_all(&cfg).unwrap();
+    pikko_app_bridge::ZipView::export_all(&cfg).unwrap();
+    pikko_app_bridge::ExtractReply::export_all(&cfg).unwrap();
+    pikko_app_bridge::JobsView::export_all(&cfg).unwrap();
 
     let fresh = read_dir_files(&tmp.join("ui/src/gen/apps"));
     let committed = read_dir_files(&committed_gen_dir());

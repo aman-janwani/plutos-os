@@ -27,6 +27,15 @@
   display: flex;
   flex-direction: column;
   --side: 28px;
+  /* Clock's own colours, as in its drawings; everything else is a role from tokens.css. */
+  --edge: #D9DEE8; /* round fields, the box and the bar */
+  --chosen: #E7EEFC; /* behind what is chosen: a day, a row that was just added */
+  --switch-off: #8A91A0;
+}
+[data-hc] .clock {
+  --edge: var(--ink);
+  --chosen: var(--page);
+  --switch-off: var(--ink);
 }
 .shown {
   flex: 1;

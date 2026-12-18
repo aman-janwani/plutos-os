@@ -1,11 +1,11 @@
 # Plutos OS GRUB theme.
-# Tokens: ink #16141A background; mist #F4E6D2 unselected; coral #C98E62 bar
-# with ink text for the selected entry. Inter for the menu and countdown
+# Colours: ground #0E1116; entries #9AA3B2; the chosen one #F2F4F8 on a
+# #262C37 bar. Inter for the menu and countdown
 # (the menu has no title, so no heading face is built in).
 title-text: ""
 desktop-image: "background.png"
 desktop-image-scale-method: "stretch"
-desktop-color: "#16141A"
+desktop-color: "#0E1116"
 terminal-font: "Inter Regular 16"
 terminal-left: "0"
 terminal-top: "0"
@@ -29,8 +29,8 @@ terminal-border: "0"
     height = 40%
     item_font = "Inter Regular 16"
     selected_item_font = "Inter Regular 16"
-    item_color = "#F4E6D2"
-    selected_item_color = "#16141A"
+    item_color = "#9AA3B2"
+    selected_item_color = "#F2F4F8"
     icon_width = 32
     icon_height = 32
     item_icon_space = 14
@@ -50,6 +50,6 @@ terminal-border: "0"
     height = 24
     align = "center"
     font = "Inter Regular 16"
-    color = "#F4E6D2"
+    color = "#9AA3B2"
     text = "Starting in %d seconds"
 }

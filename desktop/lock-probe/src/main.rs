@@ -2,7 +2,7 @@
 //!
 //!   lock-probe --plain        lock the session; one ink window per monitor
 //!   lock-probe --with-webkit  the same, with a WebKit view created too
-//!   lock-probe --window       no lock: one fullscreen coral window (to show that
+//!   lock-probe --window       no lock: one fullscreen blue window (to show that
 //!                             a new client cannot appear over the lock)
 //!
 //! Prints, one per line: LOCKED, FAILED, UNLOCKED, WINDOW (the --window toplevel
@@ -21,7 +21,7 @@ use gtk4 as gtk;
 use gtk4_session_lock as session_lock;
 
 const CSS: &str =
-    "window.ink { background-color: #16141A; } window.coral { background-color: #C98E62; }";
+    "window.ink { background-color: #0E1116; } window.blue { background-color: #8FB0FF; }";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -106,7 +106,7 @@ fn lock_screen(app: &gtk::Application, mode: Mode) {
 
 fn show_window(app: &gtk::Application) {
     let window = gtk::ApplicationWindow::builder().application(app).build();
-    window.add_css_class("coral");
+    window.add_css_class("blue");
     window.fullscreen();
     window.connect_map(|_| println!("WINDOW"));
     window.present();

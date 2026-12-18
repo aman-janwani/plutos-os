@@ -215,7 +215,11 @@ const MAY_ANIMATE = new Set([
   "background-color", "color", "border-color", "outline-color",
   // Keyframe bookkeeping that getKeyframes() lists next to the properties.
   "offset", "computedOffset", "easing", "composite", "none",
+  "animation-timing-function", "animationTimingFunction",
 ]);
+// The one exception: the logo is written by moving its stroke's dash, which
+// nothing else can do; it repaints one small picture (logo.css).
+const LOGO_STROKE = /^logo-(write|build)-(stem|bowl): (stroke-dashoffset|strokeDashoffset)$/;
 
 /** Every keyframe property and every transitioned property the page's
  * style sheets name, and what is computed on every element now. */
@@ -263,7 +267,7 @@ async function animated(page: Page) {
   });
 }
 
-const bad = (list: string[]) => list.filter((x) => !MAY_ANIMATE.has(x.split(": ").at(-1)!));
+const bad = (list: string[]) => list.filter((x) => !MAY_ANIMATE.has(x.split(": ").at(-1)!) && !LOGO_STROKE.test(x));
 
 const SURFACES: [string, Event[], string?][] = [
   ["banners", [{ event: "banners", data: [NOTE(1)] }]],

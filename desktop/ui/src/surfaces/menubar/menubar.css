@@ -1,5 +1,5 @@
 /* The menu bar (boards: Main, Screens): dark glass over this screen's
-   blurred wallpaper slice, 32 px, Inter 13 px; the app name in Unbounded, the
+   blurred wallpaper slice, 32 px, Inter 13 px; the app name in Inter Display, the
    clock and battery in Inter with tabular figures. Popups below it are a solid ink tint
    (they float over windows, where there is no blur). */
 
@@ -13,7 +13,7 @@
   align-items: center;
   justify-content: space-between;
   padding: 0 6px;
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-medium);
@@ -33,14 +33,15 @@
   content: "";
   position: absolute;
   inset: 0;
-  background: rgba(22, 20, 26, 0.62);
+  /* Strong enough for the marks (microphone, cloud) over a bright picture. */
+  background: color-mix(in srgb, var(--ground) 88%, transparent);
 }
 [data-hc] .bar .glass::after {
-  background: var(--ink);
+  background: var(--ground);
 }
 /* High contrast: the bar itself is solid ink under its text. */
 [data-hc] .bar {
-  background: var(--ink);
+  background: var(--ground);
 }
 
 .side {
@@ -87,7 +88,7 @@
 [data-hc] .mb:hover,
 [data-hc] .mb[aria-expanded="true"],
 [data-hc] .mb:active {
-  background: var(--mist);
+  background: var(--on-dark);
   color: var(--ink);
 }
 .mb:active,
@@ -146,31 +147,31 @@
 }
 /* Dim sky: on this device, idle. */
 .indicator-dot.device {
-  background-color: var(--sky);
+  background-color: var(--working-on-dark);
   opacity: 0.7;
 }
-/* Half sky, half coral: this device, and the cloud when needed. */
+/* Half green, half red: this device, and the cloud when needed. */
 .indicator-dot.device_and_cloud {
-  background-image: linear-gradient(90deg, var(--sky) 50%, var(--coral) 50%);
+  background-image: linear-gradient(90deg, var(--working-on-dark) 50%, var(--needs-you-on-dark) 50%);
 }
 /* Pulsing sky: working on this device. */
 .indicator-dot.working_device {
-  background-color: var(--sky);
+  background-color: var(--working-on-dark);
   animation: pulse var(--dur-loop) var(--ease-loop) infinite;
 }
-/* Pulsing coral: the cloud is in use (the host holds it 3 s after). */
+/* Pulsing red: the cloud is in use (the host holds it 3 s after). */
 .indicator-dot.using_cloud {
-  background-color: var(--coral);
+  background-color: var(--needs-you-on-dark);
   animation: pulse var(--dur-loop) var(--ease-loop) infinite;
 }
 /* Grey: thinking, before agentd names the route. */
 .indicator-dot.thinking {
-  background-color: var(--grey);
+  background-color: var(--quiet-on-glass);
 }
 /* Hollow: the assistant is off. */
 .indicator-dot.off {
   background-color: transparent;
-  box-shadow: inset 0 0 0 1.5px var(--grey);
+  box-shadow: inset 0 0 0 1.5px var(--quiet-on-glass);
 }
 @keyframes pulse {
   50% {
@@ -198,7 +199,7 @@
   opacity: 0.6;
 }
 .wifi.off {
-  color: #D9CDC0;
+  color: var(--quiet-on-glass);
 }
 /* Joining a network: the icon breathes until it is in use. */
 .wifi.connecting .icon {
@@ -248,7 +249,7 @@
   font-size: var(--fs-footnote);
   font-weight: var(--fw-medium);
   line-height: var(--lh-footnote);
-  color: var(--haze);
+  color: var(--working-on-dark);
   white-space: nowrap;
 }
 
@@ -277,10 +278,10 @@
   margin: 0;
   padding: 10px 14px;
   border-radius: 12px;
-  background: rgba(46, 43, 51, var(--tint-opacity));
+  background: rgba(24, 28, 36, var(--tint-opacity));
   border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-medium);
@@ -294,10 +295,10 @@
 .privacy-card {
   box-sizing: border-box;
   border-radius: 14px;
-  background: rgba(46, 43, 51, var(--tint-opacity));
+  background: rgba(24, 28, 36, var(--tint-opacity));
   border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-medium);
@@ -362,7 +363,7 @@
 }
 .menu-key {
   flex: none;
-  color: var(--mist-dim, rgba(255, 255, 255, 0.6));
+  color: var(--quiet-on-glass);
   font-family: var(--font-ui);
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
@@ -405,7 +406,7 @@
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
   font-variant-numeric: tabular-nums;
-  color: #D9CDC0;
+  color: var(--quiet-on-glass);
 }
 .about-done {
   margin-top: 8px;
@@ -414,7 +415,7 @@
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.04);
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-medium);
@@ -426,8 +427,8 @@
   background: rgba(255, 255, 255, 0.1);
 }
 
-/* Privacy dots: the camera is haze (10.3:1 on the bar), the microphone light
- * rust (6.6:1), and they differ in shape as well as colour (a circle and a
+/* Privacy dots: the camera is green, the microphone
+ * light red (both over 7:1 on the bar), and they differ in shape as well as colour (a circle and a
  * rounded square), so neither needs colour alone. Never hidden by reduced
  * motion: they do not move. */
 .mb.privacy {
@@ -442,13 +443,13 @@
 }
 [data-capture="camera"] .privacy-dot {
   border-radius: 50%;
-  background: var(--haze);
-  color: var(--haze);
+  background: var(--working-on-dark);
+  color: var(--working-on-dark);
 }
 [data-capture="microphone"] .privacy-dot {
   border-radius: 2px;
-  background: var(--coral);
-  color: var(--coral);
+  background: var(--needs-you-on-dark);
+  color: var(--needs-you-on-dark);
 }
 .privacy-card {
   width: 260px;
@@ -475,7 +476,7 @@
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
-  color: #D9CDC0;
+  color: var(--quiet-on-glass);
 }
 .privacy-apps {
   margin: 0;
@@ -504,8 +505,8 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--coral);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--peach) 45%, transparent);
+  background: var(--working-on-dark);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--on-dark) 45%, transparent);
   flex: none;
 }
 
@@ -541,7 +542,7 @@
   font-weight: var(--fw-regular);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
-  color: #d9cdc0;
+  color: var(--quiet-on-glass);
 }
 .fq-list {
   margin: 0;
@@ -591,16 +592,16 @@
   letter-spacing: var(--ls-body);
 }
 .fq-icon.sky {
-  background: var(--sky);
+  background: var(--brand-on-dark);
 }
 .fq-icon.coral {
-  background: var(--coral);
+  background: var(--brand-on-dark);
 }
 .fq-icon.peach {
-  background: var(--peach);
+  background: var(--on-dark);
 }
 .fq-icon.mist {
-  background: var(--mist);
+  background: var(--on-dark);
 }
 .fq-name {
   min-width: 0;
@@ -621,7 +622,7 @@
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.04);
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-medium);
@@ -636,15 +637,15 @@
   opacity: 0.45;
 }
 .fq-button.danger:not(:disabled) {
-  background: var(--coral);
-  border-color: var(--coral);
+  background: var(--needs-you-on-dark);
+  border-color: var(--needs-you-on-dark);
   color: var(--ink);
   font-weight: var(--fw-semibold);
 }
 
 /* Agent mode: the jobs item as a button keeps the quiet look of the text. */
 .mb.jobs {
-  color: var(--haze);
+  color: var(--working-on-dark);
 }
 
 /* A phone is connected through the phone link: a small upright rounded
@@ -657,6 +658,6 @@
   flex: none;
   margin: 0 7px;
   border-radius: 2px;
-  background: var(--haze);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--haze) 35%, transparent);
+  background: var(--working-on-dark);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--working-on-dark) 35%, transparent);
 }

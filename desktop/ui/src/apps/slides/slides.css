@@ -1,5 +1,5 @@
-/* Slides, in a 960 x 640 window. Ink around white slides; coral for the one
-   thing to do, sky for "on this device". All interface type is in rem so the
+/* Slides, in a 960 x 640 window. Dark ground around white slides; blue for the one
+   thing to do, green for "on this device". All interface type is in rem so the
    text scale applies; a slide's own type scales with the slide (cqw). */
 
 .slides {
@@ -8,7 +8,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  --soft: #d9cdc0;
+  --soft: var(--quiet-on-dark);
   --key: rgba(255, 255, 255, 0.09);
   --key-hover: rgba(255, 255, 255, 0.16);
   --line: rgba(255, 255, 255, 0.16);
@@ -22,7 +22,7 @@
   font-weight: var(--fw-medium);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  color: var(--mist);
+  color: var(--on-dark);
 }
 .slides button {
   cursor: pointer;
@@ -57,12 +57,12 @@
   background: var(--key-hover);
 }
 .slides-go {
-  background: var(--coral, #8e3b22);
+  background: var(--brand-on-dark);
   border: 0;
   border-radius: 8px;
   padding: 0.375rem 1rem;
   min-height: 2rem;
-  color: #16141a !important;
+  color: var(--ink) !important;
   font-weight: var(--fw-bold) !important;
 }
 
@@ -94,10 +94,10 @@
 
 .notice {
   padding: 0.5rem 0.75rem;
-  background: rgba(140, 203, 234, 0.14);
+  background: color-mix(in srgb, var(--brand-on-dark) 14%, transparent);
 }
 .notice[data-bad="true"] {
-  background: rgba(142, 59, 34, 0.2);
+  background: color-mix(in srgb, var(--needs-you-on-dark) 20%, transparent);
 }
 .notice button {
   margin-left: 0.5rem;
@@ -137,7 +137,7 @@
   margin-bottom: 0.25rem;
 }
 .sorter-item[aria-current="true"] {
-  border-color: var(--coral, #8e3b22);
+  border-color: var(--brand-on-dark);
   background: var(--key);
 }
 .sorter-n {
@@ -278,7 +278,7 @@
 .presenter {
   position: fixed;
   inset: 0;
-  background: var(--ink);
+  background: var(--ground);
   display: grid;
   grid-template-columns: 3fr 2fr;
   gap: 1rem;

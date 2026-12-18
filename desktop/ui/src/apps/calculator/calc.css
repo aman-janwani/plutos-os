@@ -1,6 +1,6 @@
-/* The Calculator, in a 380 x 600 window (board: AppCalculator). Ink behind,
-   mist text, coral for "=" and the operators, sky for the scientific keys.
-   Unbounded for the numbers, Inter for the interface, IBM Plex Mono for labels.
+/* The Calculator, in a 380 x 600 window (board: AppCalculator). Dark ground behind,
+   light text, blue for "=" and the operators, green for the scientific keys.
+   Inter Display for the numbers, Inter for the interface, IBM Plex Mono for labels.
    All type is in rem so the text scale applies. */
 
 .calc {
@@ -10,7 +10,7 @@
   flex-direction: column;
   gap: 10px;
   padding: 12px;
-  --soft: #d9cdc0;
+  --soft: var(--quiet-on-dark);
   --key: rgba(255, 255, 255, 0.09);
   --key-hover: rgba(255, 255, 255, 0.16);
   --line: rgba(255, 255, 255, 0.16);
@@ -47,7 +47,7 @@
 }
 .seg[aria-checked="true"] {
   background: rgba(255, 255, 255, 0.16);
-  color: var(--mist);
+  color: var(--on-dark);
 }
 
 /* -------------------------------------------------------- display */
@@ -73,7 +73,7 @@
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: var(--sky);
+  color: var(--brand-on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
@@ -83,7 +83,7 @@
 }
 .hist-btn:hover,
 .hist-btn[aria-expanded="true"] {
-  background: rgba(140, 203, 234, 0.14);
+  background: color-mix(in srgb, var(--brand-on-dark) 14%, transparent);
 }
 .worked {
   min-height: 1.125rem;
@@ -107,7 +107,7 @@
   font-family: var(--font-ui-display);
   font-weight: var(--fw-semibold);
   font-variant-numeric: tabular-nums;
-  color: var(--mist);
+  color: var(--on-dark);
   -webkit-user-select: none;
   user-select: none;
 }
@@ -154,7 +154,7 @@
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 12px;
   background: var(--key);
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui-display);
   font-variant-numeric: tabular-nums;
   font-size: var(--fs-title);
@@ -178,14 +178,14 @@
   letter-spacing: var(--ls-headline);
 }
 .key.op {
-  background: rgba(201, 142, 98, 0.22);
-  color: #ffc9b8;
+  background: color-mix(in srgb, var(--brand-on-dark) 22%, transparent);
+  color: var(--brand-on-dark);
   font-size: var(--fs-title);
   line-height: var(--lh-title);
   letter-spacing: 0; /* Inter Display is already drawn tight */
 }
 .key.sci {
-  background: rgba(140, 203, 234, 0.13);
+  background: color-mix(in srgb, var(--brand-on-dark) 13%, transparent);
   color: #BFE3F3;
   font-family: var(--font-ui);
   font-size: var(--fs-body);
@@ -196,15 +196,15 @@
 }
 .key.eq {
   grid-column: 1 / -1;
-  background: var(--coral);
-  border-color: var(--coral);
-  color: #16141a;
+  background: var(--brand-on-dark);
+  border-color: var(--brand-on-dark);
+  color: var(--ink);
   font-size: var(--fs-large-title);
   line-height: var(--lh-large-title);
   letter-spacing: 0; /* Inter Display is already drawn tight */
 }
 .key.eq:hover {
-  background: #d2a785;
+  background: color-mix(in srgb, var(--brand-on-dark) 88%, white);
 }
 
 /* -------------------------------------------------------- history */
@@ -237,7 +237,7 @@
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: var(--sky);
+  color: var(--brand-on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-medium);
@@ -246,7 +246,7 @@
   cursor: pointer;
 }
 .link:hover {
-  background: rgba(140, 203, 234, 0.14);
+  background: color-mix(in srgb, var(--brand-on-dark) 14%, transparent);
 }
 .hist-list {
   flex: 1;
@@ -265,7 +265,7 @@
   border-radius: 10px;
   background: transparent;
   text-align: right;
-  color: var(--mist);
+  color: var(--on-dark);
   cursor: pointer;
 }
 .hrow:hover {
@@ -330,7 +330,7 @@
   border-radius: 10px;
   border: 1px solid var(--line);
   background: rgba(255, 255, 255, 0.07);
-  color: var(--mist);
+  color: var(--on-dark);
   padding: 0 12px;
   width: 100%;
 }
@@ -343,15 +343,21 @@
   letter-spacing: 0; /* Inter Display is already drawn tight */
 }
 .num-in.out {
-  background: rgba(201, 142, 98, 0.16);
-  color: #ffd2c4;
+  background: color-mix(in srgb, var(--brand-on-dark) 16%, transparent);
+  color: var(--brand-on-dark);
 }
 .convert select {
+  /* Without this the engine draws a white box under the light text. */
+  color-scheme: dark;
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   font-weight: var(--fw-regular);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
+}
+.convert select option {
+  background: var(--ground);
+  color: var(--on-dark);
 }
 .swap {
   align-self: center;
@@ -360,7 +366,7 @@
   border-radius: 10px;
   border: 1px solid var(--line);
   background: rgba(255, 255, 255, 0.07);
-  color: var(--mist);
+  color: var(--on-dark);
   font-size: var(--fs-headline);
   line-height: var(--lh-headline);
   letter-spacing: var(--ls-headline);
@@ -371,7 +377,7 @@
 }
 .conv-error {
   margin: 0;
-  color: #ffc9b8;
+  color: var(--needs-you-on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-regular);

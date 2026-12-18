@@ -14,8 +14,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../../.." || exit 2
 # shellcheck source=../rig/rig.sh
 . desktop/docker/rig/rig.sh
 
-INK="#16141A"
-CORAL="#C98E62"
+INK="#0E1116"
+BLUE="#8FB0FF"
 
 PROFILE="${RIG_PROBE_PROFILE:-debug}"
 cargo build --manifest-path desktop/Cargo.toml -p lock-probe --profile "${PROFILE/debug/dev}" >&2 || exit 1
@@ -63,8 +63,8 @@ output_is_ink() { # NAME OUTPUT
 rig_up
 probe_start --window
 probe_wait WINDOW 30
-rig_wait '[ "$(pixel_of ctl 100 100)" = "$CORAL" ]' 10 || true
-rig_assert_eq "$(pixel_of ctl 100 100)" "$CORAL" "control: an unlocked window shows coral"
+rig_wait '[ "$(pixel_of ctl 100 100)" = "$BLUE" ]' 10 || true
+rig_assert_eq "$(pixel_of ctl 100 100)" "$BLUE" "control: an unlocked window shows blue"
 rig_down
 
 # --- lock_succeeds_plain_and_with_webkit
@@ -81,13 +81,13 @@ rig_down
 
 # --- killed_locker_keeps_screen_covered
 # labwc 0.9.3 paints an abandoned lock black, and the bare rig desktop is black
-# too, so black proves nothing. The proof is that what was under the lock (a coral
+# too, so black proves nothing. The proof is that what was under the lock (a blue
 # window, started first) does not come back, and that no new window shows.
 rig_up
 probe_start --window
 probe_wait WINDOW 30
-rig_wait '[ "$(pixel_of under 100 100)" = "$CORAL" ]' 10 || true
-rig_assert_eq "$(pixel_of under 100 100)" "$CORAL" "killed_locker: the window under the lock shows before the lock"
+rig_wait '[ "$(pixel_of under 100 100)" = "$BLUE" ]' 10 || true
+rig_assert_eq "$(pixel_of under 100 100)" "$BLUE" "killed_locker: the window under the lock shows before the lock"
 probe_start --plain
 probe_wait LOCKED 30
 rig_wait '[ "$(pixel_of locked 100 100)" = "$INK" ]' 10 || true
@@ -97,15 +97,15 @@ kill -9 "$LOCKER_PID"
 wait "$LOCKER_PID" 2>/dev/null || true
 sleep 1
 AFTER="$(pixel_of killed 100 100)"
-if [ "$AFTER" = "$CORAL" ]; then
-  rig_assert_eq "$AFTER" "not $CORAL" "killed_locker: the screen unblanked after the locker was killed"
+if [ "$AFTER" = "$BLUE" ]; then
+  rig_assert_eq "$AFTER" "not $BLUE" "killed_locker: the screen unblanked after the locker was killed"
 fi
 probe_start --window
 probe_wait WINDOW 30
 sleep 1
 WIN="$(pixel_of newwin 100 100)"
-if [ "$WIN" = "$CORAL" ]; then
-  rig_assert_eq "$WIN" "not $CORAL" "killed_locker: a new window appeared over the lock"
+if [ "$WIN" = "$BLUE" ]; then
+  rig_assert_eq "$WIN" "not $BLUE" "killed_locker: a new window appeared over the lock"
 fi
 
 # --- second_locker_takes_over (the abandoned lock is still in force)

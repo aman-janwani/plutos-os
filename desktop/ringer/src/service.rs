@@ -1,15 +1,23 @@
 //! What `pikko-ringer` knows, and `org.pikkoos.Ringer1`, through which others ask and answer.
 //!
-//! A change is on the disk before the caller hears that it was made; if it can't be written it is
-//! taken back and the caller is told. Stopping a sound is the exception: it always works.
+//! A change is on the disk before the caller hears that it was made; if it can't be written it isn't
+//! made and the caller is told. Stopping a sound is the exception: it always works.
+//!
+//! A disk can take seconds to write. One thread has the file and does nothing else, so questions,
+//! Stop and the sound never wait for it.
 
+use std::fmt::Display;
+use std::future::poll_fn;
 use std::io;
 use std::path::PathBuf;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::Poll;
+use std::thread;
 use std::time::Duration;
 
 use chrono::{Local, NaiveDate};
+use futures_util::task::AtomicWaker;
 use pikko_apps_core::clock::keeper::{
     AlarmEdit, Answer, Book, Keeper, Machine, Refusal, Ring, Sentence, What,
 };
@@ -52,26 +60,43 @@ pub struct Look {
 pub struct Desk {
     boot: Uuid,
     inner: Mutex<Inner>,
+    /// The thread that has the file.
+    disk: Sender<Job>,
     wake: Sender<Wake>,
 }
 
 struct Inner {
     keeper: Keeper,
-    store: Store,
-    /// What the file holds.
-    saved: Book,
     machine: Machine,
     /// What others were last told about.
     told: Option<(Book, Vec<Ring>, Machine)>,
 }
 
-impl Inner {
-    fn save(&mut self) -> io::Result<()> {
-        if *self.keeper.book() != self.saved {
-            self.store.save(self.keeper.book())?;
-            self.saved = self.keeper.book().clone();
+/// The file, and what it holds.
+struct Kept {
+    store: Store,
+    saved: Book,
+}
+
+type Job = Box<dyn FnOnce(&mut Kept) + Send>;
+
+impl Kept {
+    fn save(&mut self, book: &Book) -> io::Result<()> {
+        if *book != self.saved {
+            self.store.save(book)?;
+            self.saved = book.clone();
         }
         Ok(())
+    }
+}
+
+/// What the sound is for. The newest alarm counts: one that begins is turned up even when an
+/// earlier one was turned down again.
+fn sound_for(rings: &[Ring]) -> Want {
+    match rings.iter().filter(|r| r.is_alarm()).map(|r| r.id).max() {
+        Some(newest) => Want::Alarm(newest),
+        None if rings.is_empty() => Want::Nothing,
+        None => Want::Timer,
     }
 }
 
@@ -126,22 +151,25 @@ impl Desk {
         } else {
             book.clone()
         };
+        let mut kept = Kept { store, saved };
+        let (disk, jobs) = channel::<Job>();
+        if let Err(e) = thread::Builder::new()
+            .name("ringer-disk".to_owned())
+            .spawn(move || jobs.iter().for_each(|job| job(&mut kept)))
+        {
+            // It rings all the same, and whoever changes something hears that it can't be saved.
+            eprintln!("pikko-ringer: nothing can be saved: {e}");
+        }
         Desk {
             boot,
             inner: Mutex::new(Inner {
                 keeper: Keeper::new(book),
-                store,
-                saved,
                 machine: Machine::default(),
                 told: None,
             }),
+            disk,
             wake,
         }
-    }
-
-    /// Which start of the computer this is.
-    pub fn boot(&self) -> Uuid {
-        self.boot
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -153,10 +181,6 @@ impl Desk {
         let mut d = self.lock();
         let now = now(self.boot);
         d.keeper.look(&now, &Local);
-        if let Err(e) = d.save() {
-            // It is tried again at the next look. Until then this one knows better than the file.
-            eprintln!("pikko-ringer: the alarms can't be saved: {e}");
-        }
         let changed = d.told.as_ref().is_none_or(|(book, rings, machine)| {
             book != d.keeper.book() || rings != d.keeper.rings() || *machine != d.machine
         });
@@ -170,47 +194,99 @@ impl Desk {
         }
         Look {
             changed,
-            want: match d.keeper.alarm_rings() {
-                None => Want::Nothing,
-                Some(false) => Want::Timer,
-                Some(true) => Want::Alarm,
-            },
+            want: sound_for(d.keeper.rings()),
             wait: Duration::from_millis(d.keeper.wait_ms(&now, &Local)),
         }
     }
 
-    /// Makes a change, unless it is refused or can't be written down.
-    fn change<T>(&self, f: impl FnOnce(&mut Keeper, &Now) -> Result<T, Refusal>) -> fdo::Result<T> {
-        let mut d = self.lock();
-        let before = d.keeper.clone();
-        let done = f(&mut d.keeper, &now(self.boot))
-            .map_err(|why| fdo::Error::Failed(why.words().to_owned()));
-        if done.is_ok()
-            && let Err(e) = d.save()
-        {
-            eprintln!("pikko-ringer: a change can't be saved: {e}");
-            d.keeper = before;
-            return Err(fdo::Error::Failed(NOT_SAVED.to_owned()));
-        }
-        drop(d);
-        self.again();
-        done
+    /// Has what is new written down.
+    pub fn save(self: &Arc<Self>) {
+        let desk = self.clone();
+        let _ = self.disk.send(Box::new(move |kept| {
+            let book = desk.lock().keeper.book().clone();
+            if let Err(e) = kept.save(&book) {
+                // It is tried again after the next look. Until then the file is behind.
+                eprintln!("pikko-ringer: the alarms can't be saved: {e}");
+            }
+        }));
     }
 
-    /// Makes a change that mustn't fail: the sound has to stop, also on a full disk.
+    /// The same, and waits until it is done.
+    pub fn save_and_wait(self: &Arc<Self>) {
+        self.save();
+        let (tell, told) = channel();
+        let _ = self.disk.send(Box::new(move |_| {
+            let _ = tell.send(());
+        }));
+        let _ = told.recv();
+    }
+
+    /// Makes a change, unless it is refused or can't be written down: it is tried and written
+    /// first, and made when it is safe.
+    async fn change<T: Send + 'static>(
+        self: &Arc<Self>,
+        f: impl FnOnce(&mut Keeper, &Now) -> Result<T, Refusal> + Clone + Send + 'static,
+    ) -> fdo::Result<T> {
+        let desk = self.clone();
+        // A timer counts from when it was asked for, however long the disk takes.
+        let now = now(self.boot);
+        let made = move |kept: &mut Kept| {
+            let mut tried = desk.lock().keeper.clone();
+            let ringing: Vec<u32> = tried.rings().iter().map(|r| r.id).collect();
+            let would = f.clone()(&mut tried, &now).map_err(refused)?;
+            if let Err(e) = kept.save(tried.book()) {
+                // What it would have silenced stops all the same, as Stop always does. For a timer
+                // that rings, that is all that was asked.
+                let mut d = desk.lock();
+                for ring in ringing {
+                    if !tried.rings().iter().any(|r| r.id == ring) {
+                        let _ = d.keeper.answer(ring, Answer::Stop, &now);
+                    }
+                }
+                let all = d.keeper.book() == tried.book();
+                drop(d);
+                desk.again();
+                return if all { Ok(would) } else { Err(not_saved(e)) };
+            }
+            // Something may have been answered meanwhile, so this isn't simply `tried`.
+            let done = f(&mut desk.lock().keeper, &now).map_err(refused);
+            desk.again();
+            done
+        };
+        let gone = || Err(not_saved("the thread for it is gone"));
+        self.on_disk(made).await.unwrap_or_else(gone)
+    }
+
+    /// What `work` comes to, done by the thread that has the file. The bus goes on meanwhile:
+    /// all its calls are answered by one thread, so none may wait there.
+    async fn on_disk<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Kept) -> T + Send + 'static,
+    ) -> Option<T> {
+        let done = Arc::new((Mutex::new(None), AtomicWaker::new()));
+        let tell = done.clone();
+        let job = move |kept: &mut Kept| {
+            let came_to = work(kept);
+            *tell.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(came_to);
+            tell.1.wake();
+        };
+        self.disk.send(Box::new(job)).ok()?;
+        let came_to = poll_fn(|cx| {
+            done.1.register(cx.waker());
+            let mut came_to = done.0.lock().unwrap_or_else(PoisonError::into_inner);
+            came_to.take().map_or(Poll::Pending, Poll::Ready)
+        });
+        Some(came_to.await)
+    }
+
+    /// Makes a change that mustn't fail or wait: the sound has to stop, also with a full disk.
     fn quieten(&self, f: impl FnOnce(&mut Keeper, &Now) -> Result<(), Refusal>) -> fdo::Result<()> {
-        let mut d = self.lock();
-        let done = f(&mut d.keeper, &now(self.boot));
-        drop(d);
+        let done = f(&mut self.lock().keeper, &now(self.boot));
         self.again();
-        match done {
-            // Two screens may both have the button.
-            Ok(()) | Err(Refusal::NotThere) => Ok(()),
-            Err(why) => Err(fdo::Error::Failed(why.words().to_owned())),
-        }
+        done.map_err(refused)
     }
 
-    /// The waiting thread looks again: it saves, tells others and sets the sound.
+    /// The waiting thread looks again: it sets the sound, tells others and has it written down.
     fn again(&self) {
         let _ = self.wake.send(Wake::Look);
     }
@@ -294,6 +370,15 @@ impl Desk {
     }
 }
 
+fn refused(why: Refusal) -> fdo::Error {
+    fdo::Error::Failed(why.words().to_owned())
+}
+
+fn not_saved(why: impl Display) -> fdo::Error {
+    eprintln!("pikko-ringer: a change can't be saved: {why}");
+    fdo::Error::Failed(NOT_SAVED.to_owned())
+}
+
 fn json(value: &impl Serialize) -> fdo::Result<String> {
     serde_json::to_string(value).map_err(|e| fdo::Error::Failed(e.to_string()))
 }
@@ -321,44 +406,47 @@ impl Ringer {
     }
 
     // Makes or changes an alarm, an [`AlarmEdit`] as JSON; its id.
-    fn set_alarm(&self, edit: &str) -> fdo::Result<u32> {
+    async fn set_alarm(&self, edit: &str) -> fdo::Result<u32> {
         let edit: AlarmEdit = serde_json::from_str(edit)
             .map_err(|e| fdo::Error::InvalidArgs(format!("not an alarm: {e}")))?;
-        self.0.change(|k, now| k.set_alarm(edit, now, &Local))
+        let set = move |k: &mut Keeper, now: &Now| k.set_alarm(edit, now, &Local);
+        self.0.change(set).await
     }
 
-    fn switch_alarm(&self, id: u32, on: bool) -> fdo::Result<()> {
-        self.0.change(|k, now| k.switch_alarm(id, on, now, &Local))
+    async fn switch_alarm(&self, id: u32, on: bool) -> fdo::Result<()> {
+        let switch = move |k: &mut Keeper, now: &Now| k.switch_alarm(id, on, now, &Local);
+        self.0.change(switch).await
     }
 
-    fn delete_alarm(&self, id: u32) -> fdo::Result<()> {
-        self.0.change(|k, now| k.delete_alarm(id, now))
+    async fn delete_alarm(&self, id: u32) -> fdo::Result<()> {
+        self.0.change(move |k, now| k.delete_alarm(id, now)).await
     }
 
-    fn start_timer(&self, seconds: u32, name: &str) -> fdo::Result<u32> {
-        self.0.change(|k, now| k.start_timer(seconds, name, now))
+    async fn start_timer(&self, seconds: u32, name: String) -> fdo::Result<u32> {
+        let start = move |k: &mut Keeper, now: &Now| k.start_timer(seconds, &name, now);
+        self.0.change(start).await
     }
 
-    fn pause_timer(&self, id: u32) -> fdo::Result<()> {
-        self.0.change(|k, now| k.pause_timer(id, now))
+    async fn pause_timer(&self, id: u32) -> fdo::Result<()> {
+        self.0.change(move |k, now| k.pause_timer(id, now)).await
     }
 
-    fn resume_timer(&self, id: u32) -> fdo::Result<()> {
-        self.0.change(|k, now| k.resume_timer(id, now))
+    async fn resume_timer(&self, id: u32) -> fdo::Result<()> {
+        self.0.change(move |k, now| k.resume_timer(id, now)).await
     }
 
-    fn stop_timer(&self, id: u32) -> fdo::Result<()> {
-        self.0.change(|k, now| k.stop_timer(id, now))
+    async fn stop_timer(&self, id: u32) -> fdo::Result<()> {
+        self.0.change(move |k, now| k.stop_timer(id, now)).await
     }
 
     // Undo, for the alarm or timer that was deleted last.
-    fn put_back(&self, id: u32) -> fdo::Result<()> {
-        self.0.change(|k, now| k.put_back(id, now))
+    async fn put_back(&self, id: u32) -> fdo::Result<()> {
+        self.0.change(move |k, now| k.put_back(id, now)).await
     }
 
     // Does what a typed sentence asks for; the id of the alarm or timer. One that isn't understood
     // is `InvalidArgs`, so the assistant can go on to something else.
-    fn say(&self, said: &str) -> fdo::Result<u32> {
+    async fn say(&self, said: &str) -> fdo::Result<u32> {
         let h12 = self.0.lock().machine.h12;
         let asked = understand(said, h12, now(self.0.boot).wall, &Local).map_err(|why| {
             let words = why.words().to_owned();
@@ -367,10 +455,11 @@ impl Ringer {
                 NotClear::NoonOrMidnight => fdo::Error::Failed(words),
             }
         })?;
-        self.0.change(|k, now| match asked {
+        let make = move |k: &mut Keeper, now: &Now| match asked {
             Asked::Alarm(edit) => k.set_alarm(edit, now, &Local),
             Asked::Timer { seconds, name } => k.start_timer(seconds, &name, now),
-        })
+        };
+        self.0.change(make).await
     }
 
     // Plays the chime once, as loud as an alarm gets.
@@ -386,7 +475,11 @@ impl Ringer {
             "add_minute" => Answer::AddMinute,
             _ => return Err(fdo::Error::InvalidArgs("not an answer".to_owned())),
         };
-        self.0.quieten(|k, now| k.answer(ring, answer, now))
+        self.0.quieten(|k, now| match k.answer(ring, answer, now) {
+            // Two screens may both have the button, and the second finds it stopped already.
+            Err(Refusal::NotThere) if answer == Answer::Stop => Ok(()),
+            done => done,
+        })
     }
 
     // OK on the quiet card, for the ones it showed.
@@ -429,4 +522,33 @@ pub async fn serve(desk: Arc<Desk>) -> zbus::Result<SignalEmitter<'static>> {
         .build()
         .await?;
     SignalEmitter::new(&conn, PATH).map(SignalEmitter::into_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use pikko_apps_core::clock::keeper::Source;
+
+    fn ring(id: u32, source: Source) -> Ring {
+        Ring {
+            id,
+            source,
+            what: What::Timer { length_s: 60 },
+            due: Utc::now(),
+            began_ms: 0,
+        }
+    }
+
+    #[test]
+    fn the_sound_is_for_the_newest_alarm() {
+        assert_eq!(sound_for(&[]), Want::Nothing);
+        assert_eq!(sound_for(&[ring(4, Source::Timer(1))]), Want::Timer);
+        let rings = [
+            ring(4, Source::Timer(1)),
+            ring(9, Source::Alarm(2)),
+            ring(7, Source::Alarm(3)),
+        ];
+        assert_eq!(sound_for(&rings), Want::Alarm(9));
+    }
 }

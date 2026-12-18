@@ -4,6 +4,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import type { Event } from "../src/gen/Event";
 import type { HomeJob } from "../src/gen/HomeJob";
+import { statusLine } from "../src/surfaces/home/model";
 import { calls, clearCalls, emit, mount } from "./harness";
 
 const AP = "6f1c2b9e-3d4a-4f5b-8c7d-9e0f1a2b3c4d";
@@ -48,7 +49,7 @@ const THREAD = {
     { id: "a1", at: 1, kind: "assistant", text: "Good morning. I looked through your week." },
     {
       id: "b1",
-      at: 2,
+      at: Math.floor(new Date(2026, 11, 12, 8, 0).getTime() / 1000),
       kind: "brief",
       made: "8:00 AM",
       lines: ["2 jobs are working for you.", "1 question is waiting for your OK.", "No calendar is connected yet."],
@@ -95,12 +96,153 @@ async function saved(page: Page) {
   return last && last.call === "home_thread_save" ? (JSON.parse(last.args.json) as typeof THREAD) : null;
 }
 
+/** An answered question must not look as if it still waits. */
+async function looksAnswered(page: Page) {
+  const card = page.locator(".card.approval");
+  await expect(card).toHaveCount(1);
+  await expect(card.locator(".dot")).toHaveCount(0);
+  await expect(card.getByRole("button")).toHaveCount(0);
+}
+
+/** The contrast of white on `rgb`, which is 0-255 a channel. */
+const whiteOn = (rgb: number[]) => {
+  const [r, g, b] = rgb.map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 1.05 / (0.2126 * r! + 0.7152 * g! + 0.0722 * b! + 0.05);
+};
+
+test("the line under the greeting says what is happening", () => {
+  expect(statusLine(0, 0)).toBe("Nothing is running.");
+  expect(statusLine(1, 0)).toBe("One job is running.");
+  expect(statusLine(1, 1)).toBe("Two jobs are running. One needs your OK.");
+  expect(statusLine(0, 1)).toBe("One job needs your OK.");
+  expect(statusLine(0, 2)).toBe("Two jobs need your OK.");
+  expect(statusLine(3, 2)).toBe("Five jobs are running. Two need your OK.");
+  expect(statusLine(12, 0)).toBe("12 jobs are running.");
+});
+
+test("the side panel opens each app, and All apps opens the grid", async ({ page }) => {
+  await mount(page, "home", [ASSISTANT, { event: "home_jobs", data: { jobs: [] } }]);
+  const rail = page.getByLabel("Working for you");
+  const ids: Record<string, string> = {
+    Files: "org.pikkoos.Files.desktop",
+    Office: "org.pikkoos.Office.desktop",
+    Notes: "org.pikkoos.Notes.desktop",
+    Photos: "org.pikkoos.Photos.desktop",
+    Music: "org.pikkoos.Music.desktop",
+    Browser: "firefox_firefox.desktop",
+    Calculator: "org.pikkoos.Calculator.desktop",
+    Settings: "org.pikkoos.Settings.desktop",
+  };
+  await clearCalls(page);
+  for (const name of Object.keys(ids)) await rail.getByRole("button", { name, exact: true }).click();
+  await rail.getByRole("button", { name: "All apps", exact: true }).click();
+  expect((await calls(page)).filter((c) => c.call === "apps_launch" || c.call === "shell_open")).toEqual([
+    ...Object.values(ids).map((desktop_id) => ({ call: "apps_launch", args: { desktop_id } })),
+    { call: "shell_open", args: { target: "apps_grid" } },
+  ]);
+});
+
+test("everything from before is still on the home", async ({ page }) => {
+  await mount(page, "home", [ASSISTANT, { event: "home_jobs", data: { jobs: [] } }], { replies: seeded() });
+  for (const name of ["New job", "Clear conversation", "Terminal", "Show in Files", "Voice isn't ready yet", "Send"]) {
+    await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
+  }
+  // In the side panel, and the message box's plus.
+  await expect(page.getByRole("button", { name: /^Open a file or app/ })).toHaveCount(2);
+  await page.getByRole("button", { name: "New job", exact: true }).click();
+  await expect(page.getByPlaceholder(/Ask Plutos/)).toHaveValue("Every morning, ");
+  await expect(page.getByPlaceholder(/Ask Plutos/)).toBeFocused();
+});
+
+test("a question says where it runs, with one filled button", async ({ page }) => {
+  const ask = (place: "device" | "cloud"): Event => ({
+    event: "agent_card_pushed",
+    data: { kind: "needs_approval", id: AP, summary: "Empty the Bin?", details: ["1 file"], not_run: [], approve_label: "Empty it", place },
+  });
+  await mount(page, "home", [ASSISTANT, ask("device")]);
+  const card = page.locator(".card.approval");
+  await expect(card).toContainText("Needs your OK, on this device");
+  await expect(card.locator(".dot")).toHaveCount(1);
+  const filled = await card.getByRole("button").evaluateAll((bs) => bs.filter((b) => getComputedStyle(b).backgroundColor !== "rgba(0, 0, 0, 0)").map((b) => b.textContent));
+  expect(filled).toEqual(["Empty it"]);
+  await emit(page, ask("cloud"));
+  await expect(card).toContainText("Needs your OK, in the cloud");
+});
+
+test("large text and a long job name wrap; nothing is cut off", async ({ page }) => {
+  const long = "Compare every electricity bill since 2019 with the new tariffs"; // 62 characters
+  await mount(page, "home", [
+    ASSISTANT,
+    { event: "a11y", data: { high_contrast: false, reduce_motion: false, text_scale: 2 } },
+    { event: "home_jobs", data: { jobs: [job(J1, long, { state: "running", step: 1, of: 2, status: "Reading" }), ...JOBS.slice(1)] } },
+  ], { replies: seeded() });
+  await expect(page.getByText(long).first()).toBeVisible();
+  for (const part of [".rail", ".thread", ".composer", "body", ".app-name"]) {
+    const over = await page.locator(part).evaluateAll((els) => els.map((e) => e.scrollWidth - e.clientWidth));
+    expect(Math.max(...over), part).toBeLessThanOrEqual(0);
+  }
+});
+
+test("right to left: the side panel is on the right, 16 px from the edge", async ({ page }) => {
+  await mount(page, "home", [ASSISTANT, { event: "home_jobs", data: { jobs: JOBS } }]);
+  const rail = page.getByLabel("Working for you");
+  expect((await rail.boundingBox())!.x).toBe(16);
+  await page.evaluate(() => document.documentElement.setAttribute("dir", "rtl"));
+  const box = (await rail.boundingBox())!;
+  expect(box.x + box.width).toBe(1440 - 16);
+  expect(box.width).toBe(248);
+});
+
+test("the conversation is 640 px wide and leaves the picture's tree clear", async ({ page }) => {
+  await mount(page, "home", [ASSISTANT, { event: "home_jobs", data: { jobs: JOBS } }], { replies: seeded() });
+  for (const part of [".card.brief", ".composer"]) {
+    const box = (await page.locator(part).boundingBox())!;
+    expect(Math.round(box.x), part).toBe(400);
+    expect(Math.round(box.width), part).toBe(640);
+  }
+});
+
+test("the greeting can be read on every wallpaper, and on a person's own picture", async ({ page }) => {
+  await mount(page, "home", [ASSISTANT]);
+  const hello = page.locator(".hello");
+  for (const [name, colour] of [["dawn", "rgb(18, 21, 28)"], ["sunrise", "rgb(255, 255, 255)"], ["monsoon", "rgb(255, 255, 255)"], ["night", "rgb(255, 255, 255)"]] as const) {
+    await emit(page, { event: "home_wallpaper", data: { name } });
+    await expect(hello, name).toHaveCSS("color", colour);
+    await expect(hello, name).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  }
+  // A photo: white words on a shade of their own, over the palest and the darkest picture.
+  await emit(page, { event: "home_wallpaper", data: { name: null } });
+  await expect(hello).toHaveCSS("color", "rgb(255, 255, 255)");
+  for (const photo of [[255, 255, 255], [0, 0, 0]]) {
+    const on = await hello.evaluate((el, under) => {
+      const c = document.createElement("canvas");
+      c.width = c.height = 1;
+      const g = c.getContext("2d")!;
+      g.fillStyle = `rgb(${under.join(",")})`;
+      g.fillRect(0, 0, 1, 1);
+      g.fillStyle = getComputedStyle(el).backgroundColor;
+      g.fillRect(0, 0, 1, 1);
+      return [...g.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+    }, photo);
+    expect(whiteOn(on), `on ${photo}`).toBeGreaterThanOrEqual(4.5);
+  }
+});
+
+test("the page lets the wallpaper through, except beside an app", async ({ page }) => {
+  await mount(page, "home", [ASSISTANT]);
+  for (const part of ["html", "body", ".home", ".thread-col", ".thread"]) {
+    await expect(page.locator(part), part).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  }
+  await emit(page, { event: "home_layout", data: { panel: true } });
+  await expect(page.locator(".home")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await expect(page.locator(".hello")).toHaveCSS("color", "rgb(18, 21, 28)");
+});
+
 test("an empty home greets, offers things to try, and shows an empty rail", async ({ page }) => {
   await mount(page, "home", [ASSISTANT, { event: "home_jobs", data: { jobs: [] } }]);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Good morning, Asha");
-  await expect(page.locator(".hello p")).toContainText(/Saturday.*12|12.*Saturday/);
+  await expect(page.locator(".hello p")).toHaveText("Nothing is running.");
   await expect(page.getByPlaceholder("Ask Plutos, give it a job, or drop a file")).toBeVisible();
-  await expect(page.getByText("Nothing running")).toBeVisible();
   await expect(page.getByText("Your assistant: Aster")).toBeVisible();
   await expect(page.locator(".first .chip")).toHaveText(["Find my electricity bill", "Every Sunday evening, check my bills", "Free up space"]);
   await expect(page.getByRole("button", { name: "Voice isn't ready yet" })).toHaveAttribute("aria-disabled", "true");
@@ -142,13 +284,13 @@ test("a saved thread comes back with every card type", async ({ page }) => {
   });
   await expect(page.getByText("Physics revision plan.xlsx")).toBeVisible();
   await expect(page.getByText("Here's your day")).toBeVisible();
-  await expect(page.getByText("Your brief, made at 8:00 AM.")).toBeVisible();
+  await expect(page.getByLabel("Your brief")).toContainText(/Saturday.*12.*Made at 8:00 AM\.|12.*Saturday.*Made at 8:00 AM\./);
   await expect(page.getByRole("button", { name: "Delete them" })).toBeVisible();
-  await expect(page.getByText("2 jobs running", { exact: false })).toBeVisible();
+  await expect(page.locator(".hello p")).toHaveText("Two jobs are running. One needs your OK.");
   await expect(page).toHaveScreenshot("home-thread.png");
 });
 
-test("the rail shows each job's state, a running job's progress, and a dashed draft", async ({ page }) => {
+test("the rail shows each job's state, a running job's progress, and a draft", async ({ page }) => {
   await mount(page, "home", [ASSISTANT, { event: "home_jobs", data: { jobs: JOBS } }, { event: "jobs_running", data: { running: 1, waiting: 1 } }]);
   const rail = page.getByLabel("Working for you");
   await expect(rail.locator(".job.running")).toContainText("Step 2 of 5");
@@ -191,7 +333,8 @@ test("an ask goes to the assistant and files come back as cards that open", asyn
   await clearCalls(page);
   await page.getByRole("button", { name: "Open", exact: true }).click();
   await expect.poll(async () => (await calls(page)).map((c) => c.call)).toContain("home_side_panel");
-  expect(await calls(page)).toEqual([
+  // The thread is saved a moment after it changed, which may be now.
+  expect((await calls(page)).filter((c) => c.call !== "home_thread_save")).toEqual([
     { call: "home_open_file", args: { token: "f7", with: "default" } },
     { call: "home_side_panel", args: { on: true } },
   ]);
@@ -241,12 +384,14 @@ test("Not now declines once and leaves a plain line", async ({ page }) => {
   ]);
   await page.getByRole("button", { name: "Not now" }).click();
   await expect(page.getByText("Not now. Nothing was changed.")).toBeVisible();
+  await looksAnswered(page);
   expect((await calls(page)).filter((c) => c.call === "agent_decline")).toHaveLength(1);
 });
 
 test("a question from before a restart expires unless agentd offers it again", async ({ page }) => {
   await mount(page, "home", [ASSISTANT], { replies: seeded() });
   await expect(page.getByText("Expired when Plutos restarted", { exact: false })).toBeVisible({ timeout: 6000 });
+  await looksAnswered(page);
   await expect(page.getByRole("button", { name: "Delete them" })).toHaveCount(0);
 });
 
@@ -312,6 +457,7 @@ test("the thread is saved after a change, within its envelope", async ({ page })
 });
 
 test("as a side panel only the conversation shows", async ({ page }) => {
+  await page.setViewportSize({ width: 380, height: 900 }); // PANEL_WIDTH in shell/src/surfaces/home.rs
   await mount(page, "home", [ASSISTANT, { event: "home_jobs", data: { jobs: JOBS } }, { event: "home_layout", data: { panel: true } }], {
     replies: seeded(),
   });

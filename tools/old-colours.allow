@@ -1,0 +1,8 @@
+# Files that may keep an old colour, each with its reason (see old-colours.mjs).
+tools/old-colours.mjs: the list itself
+tools/old-colours.test.mjs: the check's own tests
+desktop/ui/src/apps/slides/types.ts: themes of people's saved slides; they must not change
+desktop/ui/src/apps/sheets/Charts.tsx: colours of people's saved charts; they must not change
+desktop/ui/src/apps/docs/docs.css: links, lines and header rows of people's documents
+desktop/ui/tests/documents-colours.spec.ts: pins those document colours
+desktop/apps/office/: writes people's documents; their colours must not change

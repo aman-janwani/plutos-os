@@ -107,16 +107,22 @@ print("\n".join(walk(json.load(sys.stdin), False)))'
 calls_of() { grep -c "CALL $1 " "$CALLS" || true; }
 windows() { shell_json 'len(s["toplevels"])'; }
 notes() { shell_json 's["notifications"]'; }
-# The accent button on screen (light rust #C98E62, the dialog's .btn.go) (the dialog's going-ahead one): "x y left top".
-coral_button() {
-  rig_shot coral
-  python3 - "$RIG_OUT/coral.png" <<'PY'
+# The dialog's going-ahead button on screen (.btn.go: #8FB0FF, a little lighter
+# under the pointer, where a click before can have left it; a focus ring has the
+# same colour but is 2 px thin, so only points with colour around them count): "x y left top".
+go_button() {
+  rig_shot go
+  python3 - "$RIG_OUT/go.png" <<'PY'
 import sys
 from PIL import Image
 
 im = Image.open(sys.argv[1]).convert("RGB")
 w, h = im.size
-pts = [(x, y) for x in range(0, w, 2) for y in range(0, h, 2) if im.getpixel((x, y)) == (0xC9, 0x8E, 0x62)]
+GO, HOVER = (0x8F, 0xB0, 0xFF), (0x9C, 0xB9, 0xFF)  # HOVER: 88% of GO, the rest white
+px = im.load()
+fits = lambda p: any(max(abs(a - b) for a, b in zip(px[p], c)) <= 1 for c in (GO, HOVER))
+pts = [(x, y) for x in range(4, w - 4, 2) for y in range(4, h - 4, 2)
+       if all(fits(p) for p in ((x, y), (x - 4, y), (x + 4, y), (x, y - 4), (x, y + 4)))]
 if len(pts) < 50:
     sys.exit(1)
 xs, ys = [p[0] for p in pts], [p[1] for p in pts]
@@ -197,7 +203,7 @@ reply="$(shell_call_as menu_bar '{"id":1,"body":{"call":"power_request","args":{
 rig_assert_eq "$(json_get "$reply" 'j["err"]')" None "Shut down is accepted"
 dialog_says "Shut down now?" 15 "the menu bar's Shut down asks first"
 sleep 1
-read -r bx by _ _ < <(coral_button) || rig_assert_eq "none" "a coral button" "Shut down on screen"
+read -r bx by _ _ < <(go_button) || rig_assert_eq "none" "the going-ahead button" "Shut down on screen"
 "$CLICK" "$bx" "$by"
 dialog_gone "answered by pointer"
 dialog_says "Shut down anyway" 20 "the list"
@@ -208,7 +214,7 @@ rig_assert_eq "$(json_get "$reply" 'j["err"]')" "That's answered in the shut-dow
 reply="$(shell_call_as dialog '{"id":3,"body":{"call":"power_request","args":{"action":"restart"}}}')"
 rig_assert_eq "$(json_get "$reply" 'j["err"]')" "That's asked from the menu bar or the command bar." "the dialog surface can't ask"
 sleep 1 # the button arms
-read -r bx by _ _ < <(coral_button) || rig_assert_eq "none" "a coral button" "Shut down anyway on screen"
+read -r bx by _ _ < <(go_button) || rig_assert_eq "none" "the going-ahead button" "Shut down anyway on screen"
 "$CLICK" "$bx" "$by"
 rig_wait 'grep -q "CALL PowerOff /org/freedesktop/login1 true$" "$CALLS"' 10 ||
   rig_assert_eq "$(grep 'CALL PowerOff' "$CALLS" || true)" "CALL PowerOff … true" "Shut down anyway"
@@ -226,7 +232,7 @@ rig_key Down
 rig_key Return
 dialog_says "Log out now?" 20 "the root menu's Log out asks first"
 sleep 1
-read -r bx by _ _ < <(coral_button) || rig_assert_eq "none" "a coral button" "Log out on screen"
+read -r bx by _ _ < <(go_button) || rig_assert_eq "none" "the going-ahead button" "Log out on screen"
 "$CLICK" "$bx" "$by"
 dialog_gone "answered by pointer"
 dialog_says "Log out anyway" 20 "the Log out list"

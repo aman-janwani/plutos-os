@@ -30,9 +30,9 @@ if ! rig_wait 'grep -qx loaded "$RIG_OUT/probe.log"' 60; then
   rig_assert_eq "no load" "loaded" "probe page loads"
 fi
 
-rig_wait 'rig_shot shot && [ "$(rig_pixel shot 20 20)" = "#C98E62" ]' 15 || true
+rig_wait 'rig_shot shot && [ "$(rig_pixel shot 20 20)" = "#8FB0FF" ]' 15 || true
 rig_shot shot
-rig_assert_eq "$(rig_pixel shot 20 20)" "#C98E62" "the layer-shell web view draws the page"
+rig_assert_eq "$(rig_pixel shot 20 20)" "#8FB0FF" "the layer-shell web view draws the page"
 
 rig_type hello
 rig_wait 'grep -qx title=hello "$RIG_OUT/probe.log"' 10 || true

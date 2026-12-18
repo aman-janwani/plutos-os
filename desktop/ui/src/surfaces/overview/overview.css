@@ -9,7 +9,7 @@ body {
   height: 100%;
 }
 body {
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-regular);
@@ -27,10 +27,10 @@ body {
   height: 100%;
   padding: 48px 56px 24px;
   overflow-y: auto;
-  background: rgba(46, 43, 51, var(--tint-opacity));
+  background: rgba(24, 28, 36, var(--tint-opacity));
 }
 [data-hc] .overview {
-  background: var(--ink);
+  background: var(--ground);
 }
 /* A whole-screen surface only fades (scaling it would show its edges). */
 [data-motion="enter"] .overview {
@@ -72,7 +72,7 @@ h2 {
   letter-spacing: 0.04em;
   font-variant-numeric: tabular-nums;
   text-transform: uppercase;
-  color: #d9cdc0;
+  color: var(--quiet-on-glass);
 }
 
 .privacy,
@@ -81,10 +81,10 @@ h2 {
   padding: 8px 12px;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.06);
-  color: #d9cdc0;
+  color: var(--quiet-on-glass);
 }
 .privacy {
-  background: rgba(140, 203, 234, 0.12);
+  background: color-mix(in srgb, var(--brand-on-dark) 12%, transparent);
 }
 
 .btn {
@@ -93,7 +93,7 @@ h2 {
   border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgba(255, 255, 255, 0.04);
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-medium);
@@ -105,9 +105,9 @@ h2 {
   background: rgba(255, 255, 255, 0.1);
 }
 .btn.go {
-  background: var(--coral);
-  border-color: var(--coral);
-  color: #16141a;
+  background: var(--brand-on-dark);
+  border-color: var(--brand-on-dark);
+  color: var(--ink);
   font-weight: var(--fw-semibold);
 }
 .btn[aria-disabled="true"] {
@@ -133,13 +133,13 @@ h2 {
   background: rgba(255, 255, 255, 0.05);
 }
 .space[data-current="true"] {
-  border-color: var(--sky);
+  border-color: var(--brand-on-dark);
 }
 .space[data-over="true"] {
-  background: rgba(140, 203, 234, 0.16);
+  background: color-mix(in srgb, var(--brand-on-dark) 16%, transparent);
 }
 [data-hc] .space {
-  border-color: var(--mist);
+  border-color: var(--on-dark);
 }
 
 .space-head {
@@ -156,7 +156,7 @@ h2 {
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   font-weight: var(--fw-semibold);
@@ -179,7 +179,7 @@ h2 {
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: #d9cdc0;
+  color: var(--quiet-on-glass);
   font-family: var(--font-ui);
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
@@ -192,9 +192,9 @@ h2 {
   min-height: 32px;
   padding: 4px 8px;
   border-radius: 8px;
-  border: 1px solid var(--sky);
-  background: var(--ink);
-  color: var(--mist);
+  border: 1px solid var(--brand-on-dark);
+  background: var(--ground);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   font-weight: var(--fw-semibold);
@@ -221,7 +221,7 @@ h2 {
   border: 0;
   border-radius: 12px;
   background: rgba(255, 255, 255, 0.07);
-  color: var(--mist);
+  color: var(--on-dark);
   text-align: start;
 }
 .wtile:hover {
@@ -235,7 +235,7 @@ h2 {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--peach);
+  background: var(--on-dark);
   color: var(--ink);
   font-family: var(--font-ui);
   font-size: var(--fs-body);
@@ -265,11 +265,11 @@ h2 {
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
   font-variant-numeric: tabular-nums;
-  color: #d9cdc0;
+  color: var(--quiet-on-glass);
 }
 .empty {
   margin: 0;
-  color: #d9cdc0;
+  color: var(--quiet-on-glass);
 }
 
 .strip {
@@ -294,7 +294,7 @@ h2 {
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
   font-variant-numeric: tabular-nums;
-  color: #d9cdc0;
+  color: var(--quiet-on-glass);
 }
 .what {
   display: block;
@@ -302,7 +302,7 @@ h2 {
   border-radius: 12px;
   border: 1px solid rgba(255, 255, 255, 0.13);
   background: rgba(255, 255, 255, 0.05);
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-regular);
@@ -315,13 +315,13 @@ button.what:hover {
   background: rgba(255, 255, 255, 0.14);
 }
 .stop[data-now="true"] .what {
-  border-color: var(--sky);
+  border-color: var(--brand-on-dark);
 }
 
 .notice {
   min-height: 1.2em;
   margin: 0;
-  color: #d9cdc0;
+  color: var(--quiet-on-glass);
 }
 
 .veil {
@@ -340,11 +340,11 @@ button.what:hover {
   padding: 18px;
   border-radius: 20px;
   border: 1px solid rgba(255, 255, 255, 0.13);
-  background: var(--ink);
+  background: var(--ground);
   box-shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.7);
 }
 [data-hc] .ask {
-  border-color: var(--mist);
+  border-color: var(--on-dark);
 }
 .ask-text {
   margin: 0;

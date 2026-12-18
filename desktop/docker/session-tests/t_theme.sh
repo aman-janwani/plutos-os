@@ -19,10 +19,10 @@ cd "$(dirname "$0")/../../.."
 trap 'rig_down; kill ${APP1:-} ${APP2:-} 2>/dev/null || true' EXIT
 
 D="$PWD/desktop/session/data"
-INK='#16141A'
+INK='#0E1116'
 
 # Static: the shipped files say what the brief says.
-grep -q '^window.active.title.bg.color: #16141A$' "$D/themes/Pikko/labwc/themerc" ||
+grep -q '^window.active.title.bg.color: #0E1116$' "$D/themes/Pikko/labwc/themerc" ||
   rig_assert_eq "missing" "ink title bar" "themerc"
 grep -q '<name>Pikko</name>' "$D/labwc/rc.xml" || rig_assert_eq "missing" "theme Pikko" "rc.xml"
 grep -q '<cornerRadius>12</cornerRadius>' "$D/labwc/rc.xml" || rig_assert_eq "missing" "12" "cornerRadius"
@@ -83,7 +83,7 @@ rig_wait 'rig_shot probe && python3 - "$RIG_OUT/probe.png" <<PY
 import sys
 from PIL import Image
 im = Image.open(sys.argv[1]).convert("RGB")
-sys.exit(0 if any(im.getpixel((x, y)) == (22, 20, 26) for x in range(0, 1440, 4) for y in range(0, 300, 4)) else 1)
+sys.exit(0 if any(im.getpixel((x, y)) == (14, 17, 22) for x in range(0, 1440, 4) for y in range(0, 300, 4)) else 1)
 PY' 30 || rig_assert_eq "no ink" "a title bar" "the window gets an ink title bar"
 sleep 1
 rig_shot window
@@ -96,7 +96,7 @@ from collections import Counter
 from PIL import Image
 im = Image.open(sys.argv[1]).convert("RGB")
 w, h = im.size
-ink = (22, 20, 26)
+ink = (14, 17, 22)
 c = Counter()
 for x in range(w):
     y = 0
@@ -118,7 +118,7 @@ import sys
 from PIL import Image
 im = Image.open(sys.argv[1]).convert("RGB")
 w, h = im.size
-ink = (22, 20, 26)
+ink = (14, 17, 22)
 for x in range(w):
     col = [im.getpixel((x, y)) == ink for y in range(h)]
     for y in range(1, h - 41):
@@ -154,7 +154,7 @@ python3 - "$RIG_OUT/menu.png" <<'PY' || rig_assert_eq "no ink" "a menu" "the roo
 import sys
 from PIL import Image
 im = Image.open(sys.argv[1]).convert("RGB")
-n = sum(im.getpixel((x, y)) == (22, 20, 26) for x in range(104, 184, 2) for y in range(104, 164, 2))
+n = sum(im.getpixel((x, y)) == (14, 17, 22) for x in range(104, 184, 2) for y in range(104, 164, 2))
 sys.exit(0 if n > 300 else 1)
 PY
 rig_key Down

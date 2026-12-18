@@ -5,8 +5,8 @@
   inset: 0;
   display: flex;
   flex-direction: column;
-  background: var(--ink);
-  color: var(--mist);
+  background: var(--ground);
+  color: var(--on-dark);
   font-family: var(--font-ui);
 }
 
@@ -102,7 +102,7 @@
   width: 7px;
   height: 7px;
   border-radius: 999px;
-  background: var(--coral);
+  background: var(--needs-you-on-dark);
 }
 .dirty[hidden] {
   display: none;
@@ -146,7 +146,7 @@
   flex: 1;
   min-height: 0;
   position: relative;
-  background: #fbf6ee;
+  background: var(--page);
   color: var(--ink);
   border-top-left-radius: 18px;
   border-top-right-radius: 18px;
@@ -165,7 +165,7 @@
   width: 100%;
   height: 100%;
   border: 0;
-  background: var(--ink);
+  background: var(--ground);
 }
 .home-slot[hidden] {
   display: none;
@@ -206,7 +206,7 @@
   margin: 0 0 8px;
   font-size: var(--fs-body);
   font-weight: var(--fw-semibold);
-  color: #2f2c33;
+  color: var(--ink);
 }
 .pill {
   display: flex;
@@ -215,7 +215,7 @@
   height: 38px;
   padding: 0 16px;
   border-radius: 999px;
-  border: 1px solid #d4c8bc;
+  border: 1px solid var(--hairline);
   background: #fff;
   color: var(--ink);
   font: inherit;
@@ -227,13 +227,13 @@
   margin: 0;
   padding: 10px 14px;
   border-radius: 12px;
-  background: #f1dcc3;
-  color: #2E2B33;
+  background: var(--soft-fill);
+  color: var(--ink);
   font-size: var(--fs-body);
 }
 .home-notice[data-bad="true"] {
-  background: #fdeee8;
-  color: #6b2410;
+  background: color-mix(in srgb, var(--needs-you) 10%, var(--page));
+  color: var(--ink);
 }
 .home-notice[hidden] {
   display: none;
@@ -247,7 +247,7 @@
   height: 172px;
   padding: 0;
   border-radius: 20px;
-  border: 1px solid #e9e4de;
+  border: 1px solid var(--hairline);
   background: #fff;
   cursor: pointer;
   overflow: hidden;
@@ -256,10 +256,10 @@
   text-align: left;
   font: inherit;
   color: var(--ink);
-  box-shadow: 0 10px 24px -16px rgba(46, 43, 51, 0.35);
+  box-shadow: 0 10px 24px -16px rgba(18, 21, 28, 0.35);
 }
 .card:hover {
-  border-color: #cabeaf;
+  border-color: var(--brand);
 }
 .card-art {
   height: 108px;
@@ -280,7 +280,7 @@
 }
 .card-hint {
   font-size: var(--fs-footnote);
-  color: #57505e;
+  color: var(--quiet);
 }
 /* From a template: a row of small cards under the three big ones. */
 .templates {
@@ -299,7 +299,7 @@
   align-items: center;
   gap: 12px;
   border-radius: 16px;
-  border: 1px solid #e9e4de;
+  border: 1px solid var(--hairline);
   background: #fff;
   cursor: pointer;
   text-align: left;
@@ -307,7 +307,7 @@
   color: var(--ink);
 }
 .template:hover {
-  border-color: #cabeaf;
+  border-color: var(--brand);
 }
 .template-art {
   flex: none;
@@ -331,7 +331,7 @@
 /* A narrow window wraps the hint rather than cutting it off. */
 .template-hint {
   font-size: var(--fs-footnote);
-  color: #57505e;
+  color: var(--quiet);
 }
 .ask {
   display: flex;
@@ -341,8 +341,8 @@
   box-sizing: border-box;
   padding: 0 8px 0 14px;
   border-radius: 999px;
-  background: var(--moon);
-  color: var(--heart-ice);
+  background: var(--surface-dark);
+  color: var(--on-dark);
 }
 .orb {
   flex: none;
@@ -350,20 +350,20 @@
   height: 12px;
   margin-inline: 8px 2px;
   border-radius: 999px;
-  background: var(--haze);
+  background: var(--working-on-dark);
 }
 .ask input {
   flex: 1;
   min-width: 0;
   border: 0;
   background: transparent;
-  color: var(--heart-ice);
+  color: var(--on-dark);
   font: inherit;
   font-size: var(--fs-body);
   outline: none;
 }
 .ask input::placeholder {
-  color: rgba(244, 230, 210, 0.75);
+  color: color-mix(in srgb, var(--on-dark) 75%, transparent);
 }
 .ask:focus-within {
   outline: var(--focus-ring);
@@ -375,7 +375,7 @@
   padding: 0 18px;
   border-radius: 999px;
   border: 0;
-  background: var(--coral);
+  background: var(--brand-on-dark);
   color: var(--ink);
   font: inherit;
   font-size: var(--fs-body);
@@ -407,9 +407,9 @@
   height: 28px;
   padding: 0 12px;
   border-radius: 999px;
-  border: 1px solid #d4c8bc;
+  border: 1px solid var(--hairline);
   background: #fff;
-  color: #2f2c33;
+  color: var(--ink);
   font: inherit;
   font-size: var(--fs-footnote);
   cursor: pointer;
@@ -425,13 +425,13 @@
   padding: 0;
   border-radius: 16px;
   background: #fff;
-  border: 1px solid #e9e4de;
+  border: 1px solid var(--hairline);
 }
 .recent-list:empty {
   display: none;
 }
 .recent-list li + li {
-  border-top: 1px solid #f1e4d3;
+  border-top: 1px solid var(--hairline);
 }
 .recent-row {
   width: 100%;
@@ -448,14 +448,14 @@
   cursor: pointer;
 }
 .recent-row:hover {
-  background: #f8f1e6;
+  background: var(--soft-fill);
 }
 .recent-mark {
   flex: none;
   width: 26px;
   height: 26px;
   border-radius: 8px;
-  background: #f1e4d3;
+  background: var(--soft-fill);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -478,18 +478,18 @@
   flex: none;
   width: 130px;
   font-size: var(--fs-footnote);
-  color: #57505e;
+  color: var(--quiet);
 }
 .recent-when {
   flex: none;
   width: 190px;
   font-size: var(--fs-footnote);
-  color: #57505e;
+  color: var(--quiet);
 }
 .recent-empty {
   margin: 0;
   font-size: var(--fs-body);
-  color: #57505e;
+  color: var(--quiet);
 }
 .recent-empty[hidden] {
   display: none;
@@ -500,14 +500,14 @@
   outline-offset: 2px;
 }
 .office-home :focus-visible {
-  outline-color: #8E3B22;
+  outline-color: var(--brand);
 }
 
 /* The question before something unsaved is lost. */
 .office-backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(46, 43, 51, 0.55);
+  background: color-mix(in srgb, var(--surface-dark) 55%, transparent);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -531,7 +531,7 @@
 .office-ask p {
   margin: 0 0 16px;
   font-size: var(--fs-body);
-  color: #46414c;
+  color: var(--quiet);
 }
 .office-ask-buttons {
   display: flex;
@@ -542,7 +542,7 @@
   height: 36px;
   padding: 0 16px;
   border-radius: 999px;
-  border: 1px solid #d4c8bc;
+  border: 1px solid var(--hairline);
   background: #fff;
   color: var(--ink);
   font: inherit;
@@ -551,10 +551,11 @@
   cursor: pointer;
 }
 .office-ask-buttons .primary {
-  background: var(--coral);
-  border-color: var(--coral);
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
 }
 .office-ask :focus-visible {
-  outline: 2px solid #8E3B22;
+  outline: 2px solid var(--brand);
   outline-offset: 2px;
 }

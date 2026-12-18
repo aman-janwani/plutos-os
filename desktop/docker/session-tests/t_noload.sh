@@ -53,7 +53,7 @@ sleep 2
 rig_assert_eq "$(shell_json 'len(s["surfaces"])')" 1 "window.open made no pop-up surface"
 rig_assert_eq "$(shell_json 's["surfaces"][0]["visible"]')" True "the test page is still shown"
 rig_shot noload
-rig_assert_eq "$(rig_pixel noload 720 450)" "#16141A" "the page stayed where it was"
+rig_assert_eq "$(rig_pixel noload 720 450)" "#0E1116" "the page stayed where it was"
 
 NET_PIDS="$(pgrep -u "$(id -u)" -f WebKitNetworkProcess || true)"
 [ -n "$NET_PIDS" ] || rig_assert_eq "none" "a WebKitNetworkProcess" "the network process runs"

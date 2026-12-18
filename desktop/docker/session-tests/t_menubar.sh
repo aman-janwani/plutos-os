@@ -321,7 +321,7 @@ rig_wait 'shell_names | grep -qx "button:Wi-Fi: not connected"' 10 ||
 # Fresh glass. The bar's glass is an opaque, blurred cut of its screen's
 # wallpaper under a fixed tint, so its colour follows the picture it was
 # cut from. Expected: the slice's middle pixel (the shell's own GlassSlice)
-# under rgba(22, 20, 26, 0.62) (the bar's boot-black tint).
+# under rgba(14, 17, 22, 0.88) (the bar's dark tint).
 glass_expect() {
   python3 - "$SHELL_BUS_NAME" <<'PY'
 import io
@@ -334,8 +334,8 @@ obj = dbus.SessionBus().get_object(sys.argv[1], "/org/pikkoos/ShellTest1")
 png = bytes(dbus.Interface(obj, "org.pikkoos.ShellTest1").GlassSlice("glass/HEADLESS-1/menubar.png"))
 im = Image.open(io.BytesIO(png)).convert("RGB")
 px = im.getpixel((im.width // 2, im.height // 2))
-a = 0.62
-print("#%02X%02X%02X" % tuple(round(c * (1 - a) + t * a) for c, t in zip(px, (22, 20, 26))))
+a = 0.88
+print("#%02X%02X%02X" % tuple(round(c * (1 - a) + t * a) for c, t in zip(px, (14, 17, 22))))
 PY
 }
 near() { # A B [TOL]: within TOL (default 8) per channel
@@ -354,8 +354,7 @@ want="$(glass_expect)"
 if ! rig_wait 'near "$(bar_pixel)" "$want"' 10; then
   rig_assert_eq "$(bar_pixel)" "about $want (was $before)" "the bar's glass follows the new wallpaper"
 fi
-# The Heart sunrise and night skies are both dark and close at the bar, so
-# "changed" means any step of 2 or more in a channel (they differ by 3).
+# The day sky is bright and the night sky is not.
 if near "$(bar_pixel)" "$before" 1; then
   rig_assert_eq "$(bar_pixel)" "not $before" "the glass pixel changed"
 fi

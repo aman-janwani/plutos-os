@@ -23,6 +23,9 @@ body {
 }
 
 .card {
+  /* Clock's own colour, kept on the card as Settings keeps its own on .settings: the edge of a white
+     card that lies over something. In high contrast it is ink, as the hairlines are. */
+  --edge: #D9DEE8;
   width: 520px;
   max-width: min(600px, 100vw - 32px);
   margin: 44px auto 0;
@@ -36,6 +39,9 @@ body {
   width: fit-content;
   padding: 0 8px 0 16px;
   border-radius: 26px;
+}
+[data-hc] .card {
+  --edge: var(--ink);
 }
 [data-motion="enter"] .card {
   animation: var(--anim-rise-in);

@@ -2,7 +2,7 @@
 // as drawn (computed styles), plus goldens of two pages whose type matters
 // most: Settings (the Wi-Fi page) and first run.
 //   - every text size is one of the seven steps (or the lock/greeter clock);
-//   - Unbounded only from 20px up;
+//   - Unbounded only in the logo;
 //   - weights are 300 (the clocks), 400, 500, 600 or 700 (800 only for the
 //     logo's wordmark);
 //   - IBM Plex Mono only where there is code or typed text to line up;
@@ -34,6 +34,7 @@ function audit(page: Page, scale = 1, also: number[] = []): Promise<Offender[]> 
         const own = [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && (n.textContent ?? "").trim() !== "");
         const field = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
         if (!own && !field) continue;
+        if (el.closest(".logo-word")) continue; // drawn to the mark's size
         const cs = getComputedStyle(el);
         const px = parseFloat(cs.fontSize) / scale;
         const first = cs.fontFamily.split(",")[0]!.replace(/["']/g, "").trim();
@@ -140,31 +141,33 @@ test("first run: sizes, weights, fonts, and the body keeps to a readable line", 
   expect((await note.boundingBox())!.width).toBeLessThanOrEqual(600);
 });
 
-test("headings are Unbounded, and its one variable file draws every weight (300, 600, 800)", async ({ page }) => {
+test("headings are Inter; Unbounded is only the logo's letters", async ({ page }) => {
   await mount(page, "firstrun", [firstRun()]);
   const title = page.getByRole("heading", { name: "Where may Plutos's AI run?" });
   await expect(title).toBeVisible();
-  const w = await title.evaluate((h) => {
-    const width = (family: string, weight: string) => {
+  const family = (l: typeof title) => l.evaluate((el) => getComputedStyle(el).fontFamily);
+  expect(await family(title)).toMatch(/^"?Inter/);
+  const word = page.locator(".logo-word");
+  expect(await family(word)).toMatch(/^"?Unbounded/);
+  const others = await page.evaluate(() =>
+    [...document.querySelectorAll("body *")].filter((el) => !el.closest(".logo-word") && getComputedStyle(el).fontFamily.includes("Unbounded")).length,
+  );
+  expect(others).toBe(0);
+  // The font is there, and its one file draws every weight.
+  const w = await word.evaluate((el) => {
+    const width = (f: string, weight: string) => {
       const span = document.createElement("span");
-      const cs = getComputedStyle(h);
-      span.textContent = h.textContent;
-      span.style.cssText = `position:absolute;white-space:nowrap;font-size:${cs.fontSize};letter-spacing:${cs.letterSpacing};font-family:${family};font-weight:${weight}`;
-      document.body.append(span);
-      const w = span.getBoundingClientRect().width;
+      span.textContent = "plutos";
+      span.style.cssText = `position:absolute;white-space:nowrap;font-size:40px;font-family:${f};font-weight:${weight}`;
+      el.ownerDocument.body.append(span);
+      const px = span.getBoundingClientRect().width;
       span.remove();
-      return w;
+      return px;
     };
-    const heading = getComputedStyle(h).fontFamily;
-    return { heading, w300: width("Unbounded", "300"), w600: width("Unbounded", "600"), w800: width("Unbounded", "800"), inter: width("Inter", "600"), used: width(heading, "600") };
+    return { w300: width("Unbounded", "300"), w500: width("Unbounded", "500"), inter: width("Inter", "500") };
   });
-  // The weights differ (Sora's static files drew ExtraBold at every weight).
-  expect(w.w300).toBeLessThan(w.w600 - 2);
-  expect(w.w600).toBeLessThan(w.w800 - 2);
-  // The heading token is Unbounded at 600, and Unbounded is not Inter.
-  expect(w.heading.startsWith('"Unbounded"') || w.heading.startsWith("Unbounded")).toBe(true);
-  expect(w.used).toBeCloseTo(w.w600, 0);
-  expect(w.w600).toBeGreaterThan(w.inter + 20);
+  expect(w.w300).toBeLessThan(w.w500 - 2);
+  expect(w.w500).toBeGreaterThan(w.inter + 10);
 });
 
 test("golden settings-wifi", async ({ page }) => {

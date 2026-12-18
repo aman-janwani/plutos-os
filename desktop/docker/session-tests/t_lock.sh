@@ -18,7 +18,7 @@ cd "$(dirname "$0")/../../.." || exit 2
 . desktop/docker/session-tests/lock.sh
 trap rig_down EXIT
 
-INK="#16141A"
+INK="#0E1116"
 
 # --- the shipped unit and PAM file (checked as written, the binary swapped for one that exists)
 UNIT_DIR="$(mktemp -d)"

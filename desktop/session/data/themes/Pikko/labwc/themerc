@@ -1,6 +1,7 @@
 # Plutos window theme for labwc (labwc-theme(5)).
-# Colours: ink #16141A, mist #F4E6D2, sky #8CCBEA, coral #C98E62.
-# Over windows Plutos uses a solid tint (about 88% ink) instead of blur,
+# Colours (desktop/ui/src/lib/tokens.css): ground #0E1116, text #F2F4F8,
+# quiet text #9AA3B2, the choice #8FB0FF.
+# Over windows Plutos uses a solid tint (about 88% ground) instead of blur,
 # so the title bar is a plain colour.
 
 # Title bar: 40 px (button height 40, no extra padding).
@@ -11,43 +12,43 @@ padding.height: 0
 padding.width: 12
 
 border.width: 1
-window.active.border.color: #2A272E
-window.inactive.border.color: #201E23
+window.active.border.color: #262C37
+window.inactive.border.color: #1C212B
 
-window.active.title.bg.color: #16141A
-window.inactive.title.bg.color: #1E1C20
-window.active.label.text.color: #F4E6D2
-window.inactive.label.text.color: #A099A8
+window.active.title.bg.color: #0E1116
+window.inactive.title.bg.color: #181C24
+window.active.label.text.color: #F2F4F8
+window.inactive.label.text.color: #9AA3B2
 window.label.text.justify: left
 
-window.active.button.unpressed.image.color: #F4E6D2
-window.inactive.button.unpressed.image.color: #A099A8
-window.active.button.hover.bg.color: #322E36
-window.inactive.button.hover.bg.color: #322E36
+window.active.button.unpressed.image.color: #F2F4F8
+window.inactive.button.unpressed.image.color: #9AA3B2
+window.active.button.hover.bg.color: #262C37
+window.inactive.button.hover.bg.color: #262C37
 
 window.active.shadow.size: 40
 window.inactive.shadow.size: 16
 window.active.shadow.color: #00000099
 window.inactive.shadow.color: #00000066
 
-# Menus and the Alt+Tab switcher: the same ink glass, sky for the choice.
-menu.items.bg.color: #16141A
-menu.items.text.color: #F4E6D2
-menu.items.active.bg.color: #322E36
-menu.items.active.text.color: #8CCBEA
+# Menus and the Alt+Tab switcher: the same dark ground, blue for the choice.
+menu.items.bg.color: #0E1116
+menu.items.text.color: #F2F4F8
+menu.items.active.bg.color: #262C37
+menu.items.active.text.color: #8FB0FF
 menu.items.padding.x: 14
 menu.items.padding.y: 8
-menu.separator.color: #2A272E
-menu.border.color: #2A272E
+menu.separator.color: #262C37
+menu.border.color: #262C37
 menu.border.width: 1
 
-osd.bg.color: #16141A
-osd.border.color: #2A272E
+osd.bg.color: #0E1116
+osd.border.color: #262C37
 osd.border.width: 1
-osd.label.text.color: #F4E6D2
+osd.label.text.color: #F2F4F8
 osd.window-switcher.padding: 12
 osd.window-switcher.item.padding.x: 10
 osd.window-switcher.item.padding.y: 8
-osd.window-switcher.item.active.border.color: #8CCBEA
+osd.window-switcher.item.active.border.color: #8FB0FF
 osd.window-switcher.item.active.border.width: 2
-osd.window-switcher.item.active.bg.color: #322E36
+osd.window-switcher.item.active.bg.color: #262C37

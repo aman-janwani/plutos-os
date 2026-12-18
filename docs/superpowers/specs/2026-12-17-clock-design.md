@@ -105,7 +105,7 @@ The screen still turns off and locks as usual, and closing the lid or choosing S
 | Up to 10 minutes late (the computer just woke, or someone just signed in) | It rings at once |
 | Later than that | It doesn't ring. A quiet line says "Your 7:00 alarm didn't ring. The computer was asleep or off." |
 | The clock or the time zone is set past it | It doesn't ring. The line says "Your 7:00 alarm didn't ring. The clock was moved past it." |
-| The computer starts with the wrong time, and is put right a minute later | What was said about a time that is still to come is taken back, and what was stopped stays stopped |
+| The computer starts with the wrong time, and is put right a minute later | What was said about a time that is still to come is taken back, and what was stopped stays stopped. What it called too late rings then, if by the right time it is at most 10 minutes late |
 | Nobody answers an alarm | It rings for 10 minutes, then the line says "You missed the 7:00 alarm." |
 | Nobody answers a timer | It rings for 2 minutes, then the line says "Your 10 minute timer ended at 15:20." |
 | A one-time alarm that rang or was missed | It is switched off and stays in the list |

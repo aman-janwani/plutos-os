@@ -122,6 +122,8 @@ pub struct Hub {
     gone: RefCell<Vec<PathBuf>>,
     /// The roots from the last look, to see which went away.
     known: RefCell<Vec<PathBuf>>,
+    /// Hears where a drive was that went away.
+    removed: Box<dyn Fn(&Path)>,
 }
 
 /// Held while something is being copied or moved; a drive can't be ejected
@@ -135,7 +137,12 @@ impl Drop for Busy {
 }
 
 impl Hub {
-    pub fn new(source: Rc<dyn DriveSource>, dirs: MediaDirs, shared: Rc<AppShared>) -> Rc<Hub> {
+    pub fn new(
+        source: Rc<dyn DriveSource>,
+        dirs: MediaDirs,
+        shared: Rc<AppShared>,
+        removed: Box<dyn Fn(&Path)>,
+    ) -> Rc<Hub> {
         let hub = Rc::new(Hub {
             source,
             dirs,
@@ -145,6 +152,7 @@ impl Hub {
             busy: Cell::new(0),
             gone: RefCell::new(Vec::new()),
             known: RefCell::new(Vec::new()),
+            removed,
         });
         let weak = Rc::downgrade(&hub);
         hub.source.watch(Rc::new(move || {
@@ -168,6 +176,14 @@ impl Hub {
     pub fn begin(self: &Rc<Self>) -> Busy {
         self.busy.set(self.busy.get() + 1);
         Busy(self.clone())
+    }
+
+    /// No drive and no network folder goes while something is written.
+    pub fn check_idle(&self) -> Result<(), String> {
+        match self.busy.get() {
+            0 => Ok(()),
+            _ => Err(STILL_COPYING.to_owned()),
+        }
     }
 
     /// Whether `p` is on a drive that was removed.
@@ -195,8 +211,9 @@ impl Hub {
     }
 
     /// A drive was pulled out or ejected: its tokens go from every window,
-    /// a clipboard or drag that points into it is cleared, and a copy in
-    /// progress will fail with [`DRIVE_REMOVED`] (`is_gone`).
+    /// a clipboard or drag that points into it is cleared, what was done on it
+    /// can't be undone any more, and a copy in progress will fail with
+    /// [`DRIVE_REMOVED`] (`is_gone`).
     pub fn drive_removed(&self, mount_point: &Path) {
         {
             let mut gone = self.gone.borrow_mut();
@@ -225,6 +242,7 @@ impl Hub {
         self.remote
             .borrow_mut()
             .retain(|r| !r.path.starts_with(mount_point));
+        (self.removed)(mount_point);
     }
 
     pub fn add_remote(&self, r: Remote) {
@@ -349,9 +367,7 @@ impl Hub {
 
     /// `FilesEject`: refused while anything is being copied.
     pub async fn eject(&self, ctx: &AppCtx, token: &str) -> Result<(), String> {
-        if self.busy.get() > 0 {
-            return Err(STILL_COPYING.to_owned());
-        }
+        self.check_idle()?;
         let drive = self.drive_of(ctx, token)?;
         self.source
             .eject(&drive.id)

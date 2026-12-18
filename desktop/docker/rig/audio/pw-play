@@ -1,10 +1,12 @@
 #!/usr/bin/python3 -I
 """Stand-in for PipeWire's pw-play in the rig: appends its arguments, one JSON
 list per line, to $RIG_OUT/pw-play.calls and plays nothing. Only the three
-alert files the host uses, and the ringer's chime with a volume, are accepted;
-anything else exits 2. The chime takes its three seconds, so stopping it can
-be tested; $RIG_OUT/pw-play.fails makes it fail at once, as it does without a
-sound card. Started through a link, it writes beside the link instead."""
+alert files the host uses, and the ringer's chime with a volume and the props
+that keep WirePlumber from remembering it, are accepted; anything else exits
+2. The chime takes its three seconds, so stopping it can be tested;
+$RIG_OUT/pw-play.fails makes it fail at once, as it does without a sound card,
+and $RIG_OUT/pw-play.hangs makes it never end. Started through a link, it
+writes beside the link instead."""
 import json
 import os
 import re
@@ -18,10 +20,11 @@ args = sys.argv[1:]
 with open(os.path.join(out, "pw-play.calls"), "a") as f:
     f.write(json.dumps(args) + "\n")
 ok = {"/usr/share/sounds/freedesktop/stereo/" + n + ".oga" for n in ("message", "bell", "complete")}
-if len(args) == 3 and args[0] == "--volume" and re.fullmatch(r"[01]\.\d{3}", args[1]) \
-        and args[2] == "/usr/share/pikko/sounds/chime.wav":
+props = '{"state.restore-props":"false","state.restore-target":"false"}'
+if len(args) == 5 and args[0] == "--volume" and re.fullmatch(r"[01]\.\d{3}", args[1]) \
+        and args[2:4] == ["-P", props] and args[4] == "/usr/share/pikko/sounds/chime.wav":
     if os.path.exists(os.path.join(out, "pw-play.fails")):
         sys.exit(1)
-    time.sleep(3)
+    time.sleep(600 if os.path.exists(os.path.join(out, "pw-play.hangs")) else 3)
 elif len(args) != 1 or args[0] not in ok:
     sys.exit(2)

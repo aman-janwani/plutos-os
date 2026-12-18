@@ -2,9 +2,54 @@
 """Stand-in for PipeWire's pw-dump in the rig: two sinks (57 Speakers, the
 default; 61 HDMI), a microphone and an app's stream. A test that wants a
 capture stream (the menu bar's privacy dots) writes more nodes, as a JSON
-list, to $RIG_OUT/pw-extra.json; they are added to the graph."""
+list, to $RIG_OUT/pw-extra.json; they are added to the graph.
+
+`pw-dump 45` gives what the real one gives for the speakers' sound card: the
+card, with the microphone's port and the port that plays (the headphones'
+when $RIG_OUT/wpctl.route says "headphones", else the speakers'), all the
+ports it knows (more than a pipe holds at once), and an object whose serial
+is 45 too. Other arguments exit 2. $RIG_OUT/pw-dump.fails makes every call
+fail, as when it can't reach the sound system. Started through a link, it
+reads beside the link instead."""
 import json
 import os
+import sys
+
+out = os.environ.get("RIG_OUT", "")
+if os.path.islink(sys.argv[0]):
+    out = os.path.dirname(os.path.abspath(sys.argv[0]))
+args = sys.argv[1:]
+if os.path.exists(os.path.join(out, "pw-dump.fails")):
+    sys.exit(1)
+
+if args == ["45"]:
+    try:
+        headphones = open(os.path.join(out, "wpctl.route")).read().strip() == "headphones"
+    except OSError:
+        headphones = False
+    plays = "analog-output-headphones" if headphones else "analog-output-speaker"
+    known = [{"index": i, "direction": "Output", "name": f"analog-output-{i}",
+              "description": "A port this card knows of, " + "with a long name " * 20,
+              "devices": [6], "available": "no"} for i in range(400)]
+    print(json.dumps([
+        {"id": 99, "type": "PipeWire:Interface:Node",
+         "info": {"props": {"object.serial": 45, "node.name": "alsa_output.usb"},
+                  "params": {"Props": [{"volume": 1.0}]}}},
+        {"id": 45, "type": "PipeWire:Interface:Device",
+         "info": {"props": {"device.name": "alsa_card.analog", "object.serial": 46},
+                  "params": {
+                      "EnumRoute": known,
+                      "Route": [
+                          {"index": 1, "direction": "Input", "device": 6,
+                           "name": "analog-input-mic", "save": True},
+                          {"index": 3, "direction": "Output", "device": 6, "name": plays,
+                           "props": {"mute": False, "channelVolumes": [0.4, 0.4]},
+                           "save": True},
+                      ]}}},
+    ], indent=2))
+    sys.exit(0)
+if args:
+    sys.exit(2)
 
 nodes = [
     {"id": 30, "type": "PipeWire:Interface:Metadata", "props": {"metadata.name": "default"},
@@ -23,7 +68,7 @@ nodes = [
                         "application.name": "Firefox"},
               "params": {"Props": [{"volume": 0.5}]}}},
 ]
-extra = os.path.join(os.environ.get("RIG_OUT", ""), "pw-extra.json")
+extra = os.path.join(out, "pw-extra.json")
 if os.path.isfile(extra):
     with open(extra) as f:
         nodes += json.load(f)

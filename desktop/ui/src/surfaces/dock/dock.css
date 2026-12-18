@@ -2,20 +2,20 @@
    The dock is a glass pill over this screen's blurred wallpaper strip,
    16 px above the bottom; it and its 8 px gap make the 96 px the surface
    reserves. Cards, chips and notices float above it, over windows, so they
-   are a solid ink tint (no blur there). Type: Inter for the interface, Unbounded
+   are a solid ink tint (no blur there). Type: Inter for the interface, Inter Display
    for card headings, IBM Plex Mono for the where-tag and labels. */
 
 :root {
   --dock-height: 96px;
   --pill-height: 72px;
   --pill-bottom: 16px;
-  --card-tint: rgba(46, 43, 51, var(--tint-opacity));
+  --card-tint: rgba(24, 28, 36, var(--tint-opacity));
   --line: rgba(255, 255, 255, 0.12);
-  --soft: #d9cdc0;
+  --soft: var(--quiet-on-glass);
 }
 
 body {
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   font-weight: var(--fw-regular);
@@ -104,14 +104,15 @@ body {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: rgba(22, 20, 26, 0.62);
+  /* Strong enough for the quiet text over a white cloud or flower. */
+  background: color-mix(in srgb, var(--ground) 88%, transparent);
 }
 [data-hc] .dock .glass::after {
-  background: var(--ink);
+  background: var(--ground);
 }
 /* High contrast: the dock itself is solid ink under its text. */
 [data-hc] .dock {
-  background: var(--ink);
+  background: var(--ground);
 }
 
 .ask {
@@ -134,8 +135,8 @@ body {
   width: 40px;
   height: 40px;
   border-radius: 12px;
-  background: var(--coral);
-  color: #16141a;
+  background: var(--brand-on-dark);
+  color: var(--ink);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -148,16 +149,16 @@ body {
   border: 0;
   outline: none;
   background: transparent;
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-headline);
   font-weight: var(--fw-regular);
   line-height: var(--lh-headline);
   letter-spacing: var(--ls-headline);
-  caret-color: var(--coral);
+  caret-color: var(--brand-on-dark);
 }
 .ask input::placeholder {
-  color: #c5b8a8;
+  color: var(--quiet-on-glass);
   opacity: 1;
 }
 /* The ring is on the whole field, not the bare text box. */
@@ -180,7 +181,7 @@ body {
 }
 .mic:hover {
   background: rgba(255, 255, 255, 0.1);
-  color: var(--mist);
+  color: var(--on-dark);
 }
 
 .sep {
@@ -219,7 +220,7 @@ body {
 }
 .all-apps:hover,
 .overview-btn:hover {
-  color: var(--mist);
+  color: var(--on-dark);
 }
 .app:active {
   background: rgba(255, 255, 255, 0.2);
@@ -240,16 +241,16 @@ body {
   letter-spacing: var(--ls-body);
 }
 .tile.sky {
-  background: var(--sky);
+  background: var(--brand-on-dark);
 }
 .tile.coral {
-  background: var(--coral);
+  background: var(--brand-on-dark);
 }
 .tile.peach {
-  background: var(--peach);
+  background: var(--on-dark);
 }
 .tile.mist {
-  background: var(--mist);
+  background: var(--on-dark);
 }
 
 /* Running: a dot under the app; brighter for the one in front. */
@@ -261,13 +262,13 @@ body {
   height: 4px;
   margin-left: -2px;
   border-radius: 50%;
-  background: rgba(244, 230, 210, 0.7);
+  background: color-mix(in srgb, var(--on-dark) 70%, transparent);
 }
 .app[data-active="true"] .dot {
   width: 12px;
   margin-left: -6px;
   border-radius: 2px;
-  background: var(--mist);
+  background: var(--on-dark);
 }
 
 /* While the dock holds the keyboard: a clear layer over the screen that
@@ -317,7 +318,7 @@ body {
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: var(--card-tint);
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-medium);
@@ -325,7 +326,7 @@ body {
   letter-spacing: var(--ls-footnote);
 }
 .chip:hover {
-  border-color: var(--coral);
+  border-color: var(--brand-on-dark);
 }
 
 .cards {
@@ -347,8 +348,8 @@ body {
   box-shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.7);
 }
 [data-hc] .card {
-  background: var(--ink);
-  border-color: var(--mist);
+  background: var(--ground);
+  border-color: var(--on-dark);
 }
 
 .card-tags {
@@ -361,9 +362,9 @@ body {
 /* A card agentd raised by itself: said in the shell's words, in peach,
    with a peach edge, so it never passes for the answer to an ask. */
 .card.pushed {
-  border-color: rgba(244, 230, 210, 0.55);
+  border-color: color-mix(in srgb, var(--on-dark) 55%, transparent);
   box-shadow:
-    inset 3px 0 0 var(--peach),
+    inset 3px 0 0 var(--on-dark),
     0 30px 80px -20px rgba(0, 0, 0, 0.7);
 }
 .asker {
@@ -372,8 +373,8 @@ body {
   gap: 6px;
   padding: 3px 10px;
   border-radius: 6px;
-  background: rgba(244, 230, 210, 0.16);
-  color: var(--peach);
+  background: color-mix(in srgb, var(--on-dark) 16%, transparent);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-caption);
   font-weight: var(--fw-semibold);
@@ -385,7 +386,7 @@ body {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--peach);
+  background: var(--on-dark);
 }
 
 .where {
@@ -400,12 +401,12 @@ body {
   font-variant-numeric: tabular-nums;
 }
 .where.device {
-  background: rgba(140, 203, 234, 0.14);
-  color: var(--sky);
+  background: color-mix(in srgb, var(--working-on-dark) 14%, transparent);
+  color: var(--working-on-dark);
 }
 .where.cloud {
-  background: rgba(201, 142, 98, 0.14);
-  color: var(--coral);
+  background: color-mix(in srgb, var(--needs-you-on-dark) 14%, transparent);
+  color: var(--needs-you-on-dark);
 }
 
 .card-heading {
@@ -443,7 +444,7 @@ body {
   line-height: 1.5;
 }
 .card-note {
-  color: var(--peach);
+  color: var(--on-dark);
 }
 
 /* An approval's summary never pushes its list away: at most six lines,
@@ -544,7 +545,7 @@ body {
   border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgba(255, 255, 255, 0.04);
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   font-weight: var(--fw-medium);
@@ -555,13 +556,13 @@ body {
   background: rgba(255, 255, 255, 0.1);
 }
 .btn.go {
-  background: var(--coral);
-  border-color: var(--coral);
-  color: #16141a;
+  background: var(--brand-on-dark);
+  border-color: var(--brand-on-dark);
+  color: var(--ink);
   font-weight: var(--fw-semibold);
 }
 .btn.go:hover {
-  background: #d2a786;
+  background: color-mix(in srgb, var(--brand-on-dark) 88%, white);
 }
 .btn[aria-disabled="true"] {
   opacity: 0.55;
@@ -590,17 +591,17 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Working: the logo with its moon orbiting, in the colour of where it runs. */
+/* Working: the logo writing itself, in the colour of where it runs. */
 .pulse {
   flex: none;
   display: flex;
-  color: var(--grey);
+  color: var(--quiet-on-glass);
 }
 .pulse.device {
-  color: var(--sky);
+  color: var(--working-on-dark);
 }
 .pulse.cloud {
-  color: var(--coral);
+  color: var(--needs-you-on-dark);
 }
 
 /* The tour (first-run): one chip above the ask bar with a pointer down at
@@ -617,7 +618,7 @@ body {
   gap: 6px;
 }
 .tour .chip {
-  border-color: var(--coral);
+  border-color: var(--brand-on-dark);
 }
 .tour-x {
   width: 40px;
@@ -625,7 +626,7 @@ body {
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: var(--card-tint);
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-headline);
   font-weight: var(--fw-medium);
@@ -634,12 +635,12 @@ body {
   cursor: pointer;
 }
 .tour-x:hover {
-  border-color: var(--coral);
+  border-color: var(--brand-on-dark);
 }
 .tour-pointer {
   width: 0;
   height: 0;
   border-left: 8px solid transparent;
   border-right: 8px solid transparent;
-  border-top: 10px solid var(--coral);
+  border-top: 10px solid var(--brand-on-dark);
 }

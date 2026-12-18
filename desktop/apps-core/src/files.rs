@@ -4,8 +4,9 @@
 use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
-use std::time::Duration;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
@@ -149,7 +150,7 @@ fn natural_cmp(a: &str, b: &str) -> Ordering {
     }
 }
 
-fn name_cmp(a: &str, b: &str) -> Ordering {
+pub(crate) fn name_cmp(a: &str, b: &str) -> Ordering {
     natural_cmp(a, b).then_with(|| a.cmp(b))
 }
 
@@ -183,8 +184,18 @@ pub fn sort_by_meta<T>(v: &mut [T], s: SortSpec, meta: impl Fn(&T) -> &EntryMeta
     });
 }
 
-fn is_hostile(c: char) -> bool {
-    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{0}'..='\u{1F}' | '\u{7F}'..='\u{9F}')
+pub(crate) fn is_hostile(c: char) -> bool {
+    matches!(
+        c,
+        // What turns text around, or marks one way to read it.
+        '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{061C}'
+            | '\u{0}'..='\u{1F}'
+            | '\u{7F}'..='\u{9F}'
+    )
 }
 
 /// A name safe to show as text: bidi and control characters and invalid bytes become U+FFFD.
@@ -276,7 +287,7 @@ pub fn valid_new_name(s: &str) -> Result<(), NameError> {
 }
 
 /// Splits `a.tar.gz` into (`a`, `.tar.gz`), `a.txt` into (`a`, `.txt`), `.bashrc` into (`.bashrc`, ``).
-fn split_ext(name: &str) -> (&str, &str) {
+pub(crate) fn split_ext(name: &str) -> (&str, &str) {
     let Some(i) = name.rfind('.') else {
         return (name, "");
     };
@@ -292,7 +303,7 @@ fn split_ext(name: &str) -> (&str, &str) {
 }
 
 /// `(N)` at the end of a stem, with a space before it: returns (base, N).
-fn split_counter(stem: &str) -> (&str, u64) {
+pub(crate) fn split_counter(stem: &str) -> (&str, u64) {
     if let Some(body) = stem.strip_suffix(')')
         && let Some(i) = body.rfind(" (")
     {
@@ -365,6 +376,26 @@ pub const SMART_BUDGET: ScanBudget = ScanBudget {
     max_time: Duration::from_millis(800),
 };
 
+/// Which file or folder something is on its disk, whatever it is called now:
+/// the disk's number for it, and when it was made where the disk keeps that
+/// (a number can be given to another file once this one is deleted).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileId {
+    pub dev: u64,
+    pub ino: u64,
+    pub born: Option<SystemTime>,
+}
+
+impl FileId {
+    pub fn of(m: &std::fs::Metadata) -> FileId {
+        FileId {
+            dev: m.dev(),
+            ino: m.ino(),
+            born: m.created().ok(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UndoStep {
     MoveBack {
@@ -377,12 +408,100 @@ pub enum UndoStep {
     TrashCopies {
         paths: Vec<PathBuf>,
     },
+    /// What a job made, a zip or the folder that came out of one, goes to the
+    /// Bin: only that one, never something else that has its name now.
+    TrashMade {
+        path: PathBuf,
+        id: FileId,
+        folder: bool,
+    },
     RemoveEmptyFolder {
         path: PathBuf,
     },
     /// One action that touched several items (a paste, a trash of a
     /// selection): undone together, in reverse order.
     Batch(Vec<UndoStep>),
+    /// It was on a drive that went away. Another drive can come to the same
+    /// place with the same names on it, so it isn't tried there.
+    DriveGone,
+}
+
+impl UndoStep {
+    /// The drive at `drive` went away, and what would be taken back there.
+    pub fn drive_gone(&mut self, drive: &Path) {
+        let on_it = |p: &PathBuf| p.starts_with(drive);
+        let gone = match self {
+            UndoStep::MoveBack { from, to } => on_it(from) || on_it(to),
+            UndoStep::TrashCopies { paths } => paths.iter().any(on_it),
+            UndoStep::TrashMade { path, .. } | UndoStep::RemoveEmptyFolder { path } => on_it(path),
+            UndoStep::Batch(steps) => {
+                steps.iter_mut().for_each(|step| step.drive_gone(drive));
+                false
+            }
+            UndoStep::Restore { .. } | UndoStep::DriveGone => false,
+        };
+        if gone {
+            *self = UndoStep::DriveGone;
+        }
+    }
+
+    /// Whether the step still has something to take back when the thing at
+    /// `at` is gone. `at` is then where that was before the step, and none
+    /// before the step that made it.
+    fn outlives(&mut self, at: &mut Option<PathBuf>) -> bool {
+        let Some(now) = at else {
+            return true;
+        };
+        match self {
+            UndoStep::MoveBack { from, to } => {
+                let Some(before) = follow(now, from, to) else {
+                    return true;
+                };
+                // Or the folder around it was moved.
+                let itself = now == from;
+                *at = Some(before);
+                !itself
+            }
+            UndoStep::TrashCopies { paths } => {
+                let all = paths.len();
+                paths.retain(|p| p != now);
+                if paths.len() < all {
+                    *at = None;
+                }
+                !paths.is_empty()
+            }
+            UndoStep::TrashMade { path, .. } => {
+                let itself = path == now;
+                if itself {
+                    *at = None;
+                }
+                !itself
+            }
+            UndoStep::Batch(steps) => {
+                // The last of them was done last.
+                for i in (0..steps.len()).rev() {
+                    if !steps[i].outlives(at) {
+                        steps.remove(i);
+                    }
+                }
+                !steps.is_empty()
+            }
+            UndoStep::Restore { .. } | UndoStep::RemoveEmptyFolder { .. } | UndoStep::DriveGone => {
+                true
+            }
+        }
+    }
+}
+
+/// Where the thing at `at` is, now that what was at `from` is at `to`: that
+/// was the thing itself, or a folder around it. None if it was neither.
+pub fn follow(at: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let rest = at.strip_prefix(from).ok()?;
+    // Joining nothing would leave a slash at the end of a file's name.
+    Some(match rest.as_os_str().is_empty() {
+        true => to.to_path_buf(),
+        false => to.join(rest),
+    })
 }
 
 pub const UNDO_CAPACITY: usize = 20;
@@ -400,6 +519,17 @@ impl UndoStack {
     }
     pub fn pop(&mut self) -> Option<UndoStep> {
         self.steps.pop_front()
+    }
+    /// Takes off what is only about one thing that was made, and is at `now`:
+    /// the making of it, and every new name and place it got since.
+    pub fn forget(&mut self, now: &Path) {
+        let mut at = Some(now.to_path_buf());
+        // From the newest on, until it wasn't there yet.
+        self.steps.retain_mut(|step| step.outlives(&mut at));
+    }
+    /// [`UndoStep::drive_gone`] for all of them.
+    pub fn drive_gone(&mut self, drive: &Path) {
+        self.steps.iter_mut().for_each(|s| s.drive_gone(drive));
     }
     pub fn len(&self) -> usize {
         self.steps.len()

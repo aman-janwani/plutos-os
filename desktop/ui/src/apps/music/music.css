@@ -1,4 +1,4 @@
-/* Music, in a 960 x 640 window. Ink behind everything; coral for the one thing to do, sky for
+/* Music, in a 960 x 640 window. Dark ground behind everything; blue for the one thing to do, green for
    "on this device". All interface type is in rem so the text scale applies. */
 
 .music {
@@ -20,7 +20,7 @@
   font-weight: var(--fw-medium);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  color: var(--mist);
+  color: var(--on-dark);
 }
 .music button {
   cursor: pointer;
@@ -53,7 +53,7 @@
   margin-right: auto;
 }
 .mu-device {
-  color: var(--sky);
+  color: var(--working-on-dark);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
@@ -74,18 +74,18 @@
 }
 .mu-key[aria-selected="true"],
 .mu-key[aria-pressed="true"] {
-  border-color: var(--sky);
-  background: rgba(140, 203, 234, 0.18);
+  border-color: var(--brand-on-dark);
+  background: color-mix(in srgb, var(--brand-on-dark) 18%, transparent);
 }
 .mu-main {
-  background: var(--coral);
+  background: var(--brand-on-dark);
   border: 0;
   min-width: 3rem;
   color: var(--ink) !important;
   font-weight: var(--fw-bold) !important;
 }
 .mu-main:hover:not([disabled]) {
-  background: var(--coral);
+  background: var(--brand-on-dark);
   filter: brightness(1.08);
 }
 
@@ -96,14 +96,14 @@
   gap: 0.5rem;
   margin: 0;
   padding: 0.375rem 0.75rem;
-  color: var(--grey);
+  color: var(--quiet-on-dark);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
 }
 .mu-notice {
-  background: rgba(201, 142, 98, 0.22);
-  color: var(--mist);
+  background: color-mix(in srgb, var(--needs-you-on-dark) 22%, transparent);
+  color: var(--on-dark);
 }
 .mu-notice span {
   flex: 1;
@@ -116,7 +116,7 @@
   padding: 0.75rem;
 }
 .mu-hint {
-  color: var(--grey);
+  color: var(--quiet-on-dark);
   margin: 0.5rem 0;
 }
 
@@ -153,13 +153,13 @@
   letter-spacing: var(--ls-headline);
 }
 .mu-tile-n {
-  color: var(--grey);
+  color: var(--quiet-on-dark);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
 }
 .mu-tile-note {
-  color: var(--sky);
+  color: var(--brand-on-dark);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
@@ -200,7 +200,7 @@
   background: var(--key);
 }
 .mu-song[aria-current="true"] {
-  background: rgba(140, 203, 234, 0.18);
+  background: color-mix(in srgb, var(--brand-on-dark) 18%, transparent);
 }
 .mu-song-title,
 .mu-song-sub {
@@ -215,7 +215,7 @@
 .mu-song-sub,
 .mu-song-len,
 .mu-time {
-  color: var(--grey);
+  color: var(--quiet-on-dark);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
@@ -237,7 +237,7 @@
   align-items: center;
   justify-content: center;
   font-size: 4rem; /* type-exception: a glyph standing in for cover art, not text */
-  color: var(--grey);
+  color: var(--quiet-on-dark);
 }
 .mu-art img {
   width: 100%;
@@ -265,7 +265,7 @@
   overflow-wrap: anywhere;
 }
 .mu-now-album {
-  color: var(--grey);
+  color: var(--quiet-on-dark);
 }
 .mu-seek {
   display: flex;
@@ -275,7 +275,7 @@
 .mu-seek input[type="range"],
 .mu-volume input[type="range"] {
   flex: 1;
-  accent-color: var(--coral);
+  accent-color: var(--brand-on-dark);
   min-height: 1.5rem;
 }
 .mu-controls {
@@ -288,7 +288,7 @@
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  color: var(--grey);
+  color: var(--quiet-on-dark);
   max-width: 20rem;
 }
 .mu-queue {
@@ -310,7 +310,7 @@
   border-radius: 8px;
 }
 .mu-queue li[aria-current="true"] {
-  background: rgba(140, 203, 234, 0.18);
+  background: color-mix(in srgb, var(--brand-on-dark) 18%, transparent);
 }
 
 .mu-mini {
@@ -325,7 +325,7 @@
   min-height: 2.5rem;
 }
 .mu-mini-state {
-  color: var(--sky);
+  color: var(--brand-on-dark);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);

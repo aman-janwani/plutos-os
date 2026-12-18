@@ -84,6 +84,11 @@ done
 # The default handlers (ruling 16).
 grep -qx 'inode/directory=org.pikkoos.Files.desktop' /usr/share/applications/pikko-mimeapps.list ||
   fail "pikko-mimeapps.list: inode/directory"
+# Files shows what is in a zip, and takes its files out.
+grep -qx 'application/zip=org.pikkoos.Files.desktop' /usr/share/applications/pikko-mimeapps.list ||
+  fail "pikko-mimeapps.list: application/zip"
+grep -qx 'MimeType=inode/directory;application/zip;' /usr/share/applications/org.pikkoos.Files.desktop ||
+  fail "the Files entry's MimeType"
 grep -qx 'application/pdf=org.pikkoos.Viewer.desktop' /usr/share/applications/pikko-mimeapps.list ||
   fail "pikko-mimeapps.list: application/pdf"
 grep -qx 'text/plain=org.pikkoos.Viewer.desktop' /usr/share/applications/pikko-mimeapps.list ||

@@ -28,11 +28,15 @@ use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
 use gtk4_session_lock::Instance;
 use pikko_auth::{AuthOutcome, Authenticator, PamAuth};
-use pikko_bridge::{Call, Event, LockAuthState, LockCard, NativeSlot, Rect, RingingView, Surface};
+use pikko_bridge::{
+    Call, Event, LockAuthState, LockCard, NativeSlot, Rect, RingingView, Surface, TextScale,
+};
 use pikko_lock::{ask, shellinfo, since, slept};
 use pikko_login::session::{SessionRef, own_session, set_locked_hint};
 use pikko_ringer::client;
-use pikko_shell_core::a11y::web_zoom_level;
+use pikko_shell_core::a11y::{
+    A11Y_SCHEMA, ANIMATIONS_KEY, INTERFACE_SCHEMA, REDUCED_MOTION_KEY, web_zoom_level,
+};
 use pikko_shell_core::agent::AgentClient;
 use pikko_signin_core::slept::held_text;
 use pikko_web_host::password::PasswordField;
@@ -50,9 +54,10 @@ const EXIT_CANNOT_LOCK: u8 = 2;
 /// A page that died is made again at once, and one that dies again only this long after that.
 const PAGE_AGAIN: Duration = Duration::from_secs(60);
 // Square corners: a rounded window shows what is behind it at (5,5). While something rings the
-// page is blue (ui/src/surfaces/lock/lock.css), and the password field is a white bar on it.
+// page is blue (ui/src/surfaces/lock/lock.css), and the password field is a white bar on it. The
+// colours are the page's roles (ui/src/lib/tokens.css): --ground, then --page, --ink and --quiet.
 const CSS: &str = "
-window.pikko-lock { background-color: #16141A; border-radius: 0; box-shadow: none; }
+window.pikko-lock { background-color: #0E1116; border-radius: 0; box-shadow: none; }
 window.ringing entry {
   padding: 0 18px;
   border: none;
@@ -182,6 +187,8 @@ impl Lock {
 
     /// Tells a page that has just begun to listen what the others know.
     fn tell(&self, v: &WebView) {
+        // First, so nothing it shows moves before it knows.
+        view::emit(v, &a11y());
         view::emit(
             v,
             &Event::LockAuth {
@@ -540,6 +547,26 @@ fn load_page(view: &WebView) {
         "{}index.html",
         scheme::surface_prefix(Surface::Lock)
     ));
+}
+
+/// What the page is told of the person's settings, as the shell tells its pages: with Settings'
+/// "Reduce motion" on, or GNOME's animations off, nothing on it moves and the planet is simply
+/// there. WebKit's own `prefers-reduced-motion` didn't follow them in the rig: with animations off
+/// the planet still rose. The text scale is WebKit's ([`page_scale`]), so the page's own stays 1;
+/// high contrast stays the shell's.
+fn a11y() -> Event {
+    let on = |schema: &str, key: &str| {
+        let known = gio::SettingsSchemaSource::default()
+            .and_then(|s| s.lookup(schema, true))
+            .is_some_and(|s| s.has_key(key));
+        known.then(|| gio::Settings::new(schema).boolean(key))
+    };
+    Event::A11y {
+        high_contrast: false,
+        reduce_motion: on(INTERFACE_SCHEMA, ANIMATIONS_KEY) == Some(false)
+            || on(A11Y_SCHEMA, REDUCED_MOTION_KEY) == Some(true),
+        text_scale: TextScale::new(1.0),
+    }
 }
 
 /// How many of the window's pixels one of the page's is: WebKit draws the page larger by the

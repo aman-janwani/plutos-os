@@ -8,7 +8,20 @@ name: Remote test
 # The runner input can also be "pikko-box": a person's own computer, set up with
 # tools/box-setup.sh --runner. Nothing here may change that computer's system or
 # delete what isn't this run's, so those steps run on GitHub's machines only.
-# Never give a workflow that runs for pull requests the pikko-box label.
+# A workflow that runs for pull requests may use the pikko-box label only in
+# a runs-on guarded so that it applies to a pull request from a branch of this
+# repository (whose authors can already write to it) and to a push to main,
+# never to a fork's pull request (ci.yml, checked by
+# core/packaging/release/workflow-test.sh): those computers run what the
+# workflow says with Docker, which amounts to administrator rights there.
+# Never pull_request_target. This workflow stays dispatch-only: only someone
+# with write access can start it, which is why a remote test may use any of
+# the project's computers, the home PC (integration) included, while pull
+# requests may not (the founder's choice C, 2026-12-18). The runner input
+# remote (or its old names hetzner and pikko-box) goes to [self-hosted, remote],
+# the first free slot on any of them; otherwise it must be one of GitHub's.
+# A release branch's full run may wait up to about an hour behind remote tests
+# on the home PC.
 run-name: "remote-test ${{ inputs.ref }} ${{ inputs.label }}"
 on:
   workflow_dispatch:
@@ -22,9 +35,9 @@ on:
         required: true
         type: string
       runner:
-        description: Runner label (ubuntu-24.04, ubuntu-24.04-arm for arm64, or pikko-box)
+        description: Runner (remote, the first free slot on the project's computers, also as hetzner or pikko-box; ubuntu-24.04; ubuntu-24.04-arm for arm64)
         required: false
-        default: ubuntu-24.04
+        default: remote
         type: string
       label:
         description: Free text shown in the run name
@@ -38,20 +51,28 @@ concurrency:
   cancel-in-progress: false
 jobs:
   run:
-    runs-on: ${{ inputs.runner }}
+    if: contains(fromJSON('["ubuntu-24.04", "ubuntu-24.04-arm", "remote", "pikko-box", "hetzner"]'), inputs.runner)
+    runs-on: ${{ (inputs.runner == 'remote' || inputs.runner == 'pikko-box' || inputs.runner == 'hetzner') && fromJSON('["self-hosted", "remote"]') || inputs.runner }}
     timeout-minutes: 300
     steps:
-      # A kept workspace: the test containers write as other users, and checkout
-      # can't remove those files (a stopped run leaves them too).
-      - name: Take back the last run's files
+      # Our runners keep their workspace: start from an empty one (nothing a
+      # job before left, its .git hooks and config included, survives).
+      - name: Start from an empty workspace (self-hosted)
         if: runner.environment == 'self-hosted'
         working-directory: ${{ runner.temp }}
-        run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04 chown -R "$(id -u):$(id -g)" /w
+        run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
           persist-credentials: false
+      # Test runs leave big Docker caches behind (target folders, node_modules). When
+      # less than 60 GB is free, the least recently used pikko-* volumes go (one in use
+      # is skipped); nothing else, no build cache, since another project's runners share
+      # the Hetzner computer (tools/box-ci-cache.sh, when the tested ref has it).
+      - name: Keep room on the test computer
+        if: runner.environment == 'self-hosted'
+        run: if [ -x tools/box-ci-cache.sh ]; then tools/box-ci-cache.sh room 60; fi
       - name: Free disk space
         if: runner.environment == 'github-hosted' && runner.os == 'Linux'
         run: |
@@ -83,15 +104,15 @@ jobs:
         env:
           CMD: ${{ inputs.command }}
           # On pikko-box: the rig's own AppArmor profile (tools/box-apparmor.sh), and
-          # some memory left for the computer's owner.
+          # 9 GB a container (that computer is shared with other runners).
           PIKKO_RIG_APPARMOR: ${{ runner.environment == 'self-hosted' && 'pikko-rig' || '' }}
-          PIKKO_DOCKER_MEMORY: ${{ runner.environment == 'self-hosted' && '24g' || '' }}
+          PIKKO_DOCKER_MEMORY: ${{ runner.environment == 'self-hosted' && '9g' || '' }}
         run: |
           set -o pipefail
           bash -euo pipefail -c "$CMD" 2>&1 | tee "$RUNNER_TEMP/remote-test.log"
       - name: Make the output readable
         if: always() && runner.environment == 'self-hosted'
-        run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04 chown -R "$(id -u):$(id -g)" /w
+        run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db chown -R "$(id -u):$(id -g)" /w
       - name: Upload logs and artifacts
         if: always()
         uses: actions/upload-artifact@v4

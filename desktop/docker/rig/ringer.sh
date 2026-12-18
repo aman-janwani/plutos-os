@@ -2,7 +2,7 @@
 # rig_wait takes its command in single quotes on purpose; it is eval'd later.
 # shellcheck disable=SC2016
 # Helpers for tests with the real pikko-ringer (alarms and timers), whose sound is the rig's
-# stand-ins for pw-play and wpctl (rig/audio). Source after rig.sh, from the repository root.
+# stand-ins for pw-play, wpctl and pw-dump (rig/audio). Source after rig.sh, from the repository root.
 #
 #   ringer_build         cargo build pikko-ringer with test hooks
 #   ringer_start         start it (after rig_up); RINGER_PID is set

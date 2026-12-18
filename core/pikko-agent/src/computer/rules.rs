@@ -9,6 +9,7 @@ use regex::Regex;
 use serde::Deserialize;
 
 use super::action::{ComputerAction, Element, Point, Rect, Target};
+use super::private_titles;
 use crate::tier::{Policy, Tier};
 
 /// Keys the assistant may press.
@@ -146,7 +147,8 @@ pub struct NeverShow {
     pub bundle_ids: Vec<String>,
     /// Display names of the same apps, so opening them by name is refused too.
     pub app_names: Vec<String>,
-    /// A window whose title contains any of these (any capitals) is hidden.
+    /// A window whose title contains any of these (any capitals) is hidden,
+    /// and so is a private browser window in any language (`private_titles`).
     pub title_words: Vec<String>,
 }
 
@@ -233,7 +235,28 @@ impl NeverShow {
                 .title_words
                 .iter()
                 .any(|w| !w.is_empty() && title.contains(&w.to_lowercase()))
+            || private_titles::is_private(&e.window_title)
     }
+}
+
+/// Whether a button called `name` waits for a yes: a risky word in English,
+/// or in another language (the words named actions are judged by too). An
+/// invisible character inside a word never hides it (`pap_tree::readings`).
+fn risky(name: &str) -> bool {
+    english_risky(name) || pap_tree::risk_in_other_languages(name) > Risk::Read
+}
+
+/// Whether Enter in a window titled `title` waits for a yes: a risky word in
+/// English, or in a language with spaces (a title isn't a button's label).
+fn risky_title(title: &str) -> bool {
+    english_risky(title) || pap_tree::risk_in_spaced_languages(title) > Risk::Read
+}
+
+/// A risky English word in any reading of `text` ("Con\u{ad}firm").
+fn english_risky(text: &str) -> bool {
+    pap_tree::readings(text)
+        .iter()
+        .any(|t| RULES.risky.is_match(t))
 }
 
 fn word_regex(words: &str) -> Regex {
@@ -404,7 +427,7 @@ fn judge_in(
         action,
         ComputerAction::Click { .. } | ComputerAction::Drag { .. }
     ) && let Some(e) = target
-        && RULES.risky.is_match(&e.name)
+        && risky(&e.name)
     {
         return Verdict::AskFirst {
             preview: format!("Click \"{}\"", e.name),
@@ -415,8 +438,7 @@ fn judge_in(
         && let combo = combo.trim().to_lowercase()
         && (combo == "enter" || combo == "space")
         && let Some(f) = focused
-        && (RULES.risky.is_match(&f.name)
-            || (combo == "enter" && RULES.risky.is_match(&f.window_title)))
+        && (risky(&f.name) || (combo == "enter" && risky_title(&f.window_title)))
     {
         return Verdict::AskFirst {
             preview: format!("Press {combo} on \"{}\"", f.name),

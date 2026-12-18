@@ -1,5 +1,5 @@
-/* The App store, in a 1000 x 680 window. Ink behind, mist text, coral for the
-   one thing to do, sky for the source. Unbounded for headings, Inter for the
+/* The App store, in a 1000 x 680 window. Dark ground behind, light text, blue for the
+   one thing to do, green for the source. Inter for headings, Inter for the
    interface. All type is in rem so the text scale applies. */
 
 .store {
@@ -9,7 +9,7 @@
   flex-direction: column;
   gap: 10px;
   padding: 16px 20px 0;
-  --soft: #d9cdc0;
+  --soft: var(--quiet-on-dark);
   --key: rgba(255, 255, 255, 0.09);
   --key-hover: rgba(255, 255, 255, 0.16);
   --line: rgba(255, 255, 255, 0.16);
@@ -20,10 +20,10 @@
 .store h3 {
   margin: 0;
   font-family: var(--font-heading);
-  color: var(--mist);
+  color: var(--on-dark);
 }
 .store h3 {
-  font-family: var(--font-ui); /* 14px: below Unbounded's floor */
+  font-family: var(--font-ui); /* 14px: below the display cut's floor */
 }
 .store h1 {
   font-size: var(--fs-title);
@@ -78,7 +78,7 @@ button {
   font-weight: var(--fw-medium);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  color: var(--mist);
+  color: var(--on-dark);
   cursor: pointer;
   user-select: none;
 }
@@ -88,7 +88,7 @@ input:focus-visible {
   outline-offset: 2px;
 }
 
-/* Buttons: plain, or `go` (coral, the one thing to do). */
+/* Buttons: plain, or `go` (blue, the one thing to do). */
 .store .btn,
 .store .back,
 .store .searchbar button,
@@ -105,7 +105,7 @@ input:focus-visible {
 .store .btn.go,
 .store .searchbar button.go,
 .store .webform button.go {
-  background: var(--coral);
+  background: var(--brand-on-dark);
   border-color: transparent;
   color: var(--ink);
   font-weight: var(--fw-semibold);
@@ -124,7 +124,7 @@ input[type="text"] {
   font-weight: var(--fw-regular);
   line-height: var(--lh-headline);
   letter-spacing: var(--ls-headline);
-  color: var(--mist);
+  color: var(--on-dark);
   background: rgba(255, 255, 255, 0.07);
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -190,8 +190,8 @@ input[type="text"] {
 .note {
   padding: 8px 12px;
   border-radius: 10px;
-  background: rgba(140, 203, 234, 0.12);
-  color: var(--sky);
+  background: color-mix(in srgb, var(--brand-on-dark) 12%, transparent);
+  color: var(--brand-on-dark);
 }
 .notice {
   margin: 0;
@@ -201,8 +201,8 @@ input[type="text"] {
 }
 .error,
 .notice.error {
-  color: var(--peach);
-  background: rgba(201, 142, 98, 0.16);
+  color: var(--on-dark);
+  background: color-mix(in srgb, var(--needs-you-on-dark) 16%, transparent);
 }
 .error {
   margin: 8px 0;
@@ -276,10 +276,10 @@ input[type="text"] {
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
   font-variant-numeric: tabular-nums;
-  color: var(--grey);
+  color: var(--quiet-on-dark);
 }
 .source {
-  color: var(--sky);
+  color: var(--brand-on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
@@ -289,7 +289,7 @@ input[type="text"] {
   margin: 0;
 }
 .verified {
-  color: var(--peach);
+  color: var(--on-dark);
 }
 .also {
   flex-basis: 100%;
@@ -300,7 +300,7 @@ input[type="text"] {
   padding-left: 60px;
 }
 .also-label {
-  color: var(--grey);
+  color: var(--quiet-on-dark);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
@@ -369,19 +369,19 @@ input[type="text"] {
   letter-spacing: var(--ls-body);
 }
 .perm.strong {
-  background: rgba(201, 142, 98, 0.2);
-  color: var(--peach);
+  background: color-mix(in srgb, var(--needs-you-on-dark) 20%, transparent);
+  color: var(--on-dark);
   font-weight: var(--fw-semibold);
 }
 .perm.notice {
-  background: rgba(244, 230, 210, 0.12);
+  background: color-mix(in srgb, var(--on-dark) 12%, transparent);
 }
 .snapd {
   margin: 0;
   padding: 8px 12px;
   border-radius: 10px;
-  background: rgba(140, 203, 234, 0.14);
-  color: var(--sky);
+  background: color-mix(in srgb, var(--brand-on-dark) 14%, transparent);
+  color: var(--brand-on-dark);
 }
 .actions {
   display: flex;
@@ -390,12 +390,12 @@ input[type="text"] {
   margin-top: 8px;
 }
 .installed-mark {
-  color: var(--sky);
+  color: var(--working-on-dark);
   font-weight: var(--fw-semibold);
 }
 .waiting {
   margin: 0;
-  color: var(--peach);
+  color: var(--on-dark);
   font-size: var(--fs-body);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);

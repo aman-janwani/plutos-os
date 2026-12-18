@@ -35,7 +35,8 @@ function state(over: Partial<GreeterState> = {}): Event {
 async function open(page: Page, ...events: Event[]) {
   // A fixed clock keeps the goldens the same every day.
   await page.clock.setFixedTime(new Date("2026-11-27T10:42:00"));
-  await mount(page, "greeter", events);
+  // The window behind the page is plain (CSS in desktop/greeter/src/main.rs).
+  await mount(page, "greeter", events, { ground: "#0E1116" });
 }
 
 const options = (page: Page) => page.getByRole("option");

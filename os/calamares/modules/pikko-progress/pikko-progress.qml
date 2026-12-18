@@ -28,13 +28,13 @@ Item {
             model: Prep.data.stages
             delegate: Text {
                 required property string modelData
-                color: root.isDone(modelData) ? P.sky : P.mist
+                color: root.isDone(modelData) ? P.working : P.mist
                 font { family: P.font_body; pixelSize: 17 }
                 text: (root.isDone(modelData) ? "✓  " : "•  ") + root.names[modelData] + (root.isDone(modelData) ? " (" + root.w.done_mark + ")" : "")
                 Accessible.role: Accessible.StaticText; Accessible.name: text
             }
         }
-        Text { visible: root.resume !== null && root.resume !== undefined; color: P.coral
+        Text { visible: root.resume !== null && root.resume !== undefined; color: P.brand_on_dark
             font { family: P.font_body; pixelSize: 18; weight: Font.DemiBold }
             text: root.w.resume_hint
             Accessible.role: Accessible.StaticText; Accessible.name: text }

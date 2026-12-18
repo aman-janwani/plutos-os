@@ -2,7 +2,8 @@
 // Playwright: served from a local static server whose every response carries
 // `Content-Security-Policy: default-src 'self'; connect-src 'none'` (the
 // shell's own policy with 'self' for pikko:), with src/lib/mock-bridge.ts in
-// place of the host and the sunrise wallpaper drawn behind at 1440x900.
+// place of the host and the sunrise wallpaper drawn behind at 1440x900 (or a
+// plain colour, `ground`, for a surface whose window has no picture).
 import { createServer, type Server } from "node:http";
 import { readFileSync, statSync } from "node:fs";
 import { extname, join, normalize, resolve } from "node:path";
@@ -12,15 +13,15 @@ import type { Page } from "@playwright/test";
 import type { Event } from "../src/gen/Event";
 import type { MockReply } from "../src/lib/mock-bridge";
 import type { MockBook, MockClock, MockFs, MockNote } from "../src/lib/mock-appbridge";
-export type { MockApp, MockBook, MockClock, MockFs, MockItem, MockNote } from "../src/lib/mock-appbridge";
+export type { MockApp, MockBook, MockClock, MockFs, MockItem, MockNote, MockZip } from "../src/lib/mock-appbridge";
 
 const UI = resolve(import.meta.dirname, "..");
 const DIST = join(UI, "dist");
 const WALLPAPERS = resolve(UI, "../session/data/wallpapers");
-const WALLPAPER = join(WALLPAPERS, "sunrise.svg");
+const WALLPAPER = join(WALLPAPERS, "sunrise.jpg");
 // The host serves the bundled wallpapers to the picker as
-// pikko://shell/wallpaper/thumbs/<name>.svg; so does the harness.
-const THUMB = /^\/wallpaper\/thumbs\/(sunrise|dawn|night|monsoon)\.svg$/;
+// pikko://shell/wallpaper/thumbs/<name>.jpg; so does the harness.
+const THUMB = /^\/wallpaper\/thumbs\/(sunrise|dawn|night|monsoon)\.jpg$/;
 export const CSP = "default-src 'self'; connect-src 'none'";
 
 const TYPES: Record<string, string> = {
@@ -29,6 +30,7 @@ const TYPES: Record<string, string> = {
   ".css": "text/css",
   ".svg": "image/svg+xml",
   ".png": "image/png",
+  ".jpg": "image/jpeg",
 };
 
 let server: Promise<string> | undefined;
@@ -40,10 +42,10 @@ function serve(): Promise<string> {
       const path = decodeURIComponent((req.url ?? "/").split("?")[0] ?? "/");
       let file: string | undefined;
       const thumb = THUMB.exec(path);
-      if (path === "/__harness/wallpaper.svg") {
+      if (path === "/__harness/wallpaper.jpg") {
         file = WALLPAPER;
       } else if (thumb) {
-        file = join(WALLPAPERS, `${thumb[1]}.svg`);
+        file = join(WALLPAPERS, "thumbs", `${thumb[1]}.jpg`);
       } else {
         const p = normalize(join(DIST, path));
         if (p.startsWith(DIST + "/")) {
@@ -69,7 +71,7 @@ function serve(): Promise<string> {
 let mockScript: string | undefined;
 
 /** mock-bridge.ts, bundled for the page, plus the wallpaper behind it. */
-function initScript(): string {
+function initScript(ground?: string): string {
   mockScript ??= esbuild.buildSync({
     entryPoints: [join(UI, "src/lib/mock-bridge.ts")],
     bundle: true,
@@ -79,15 +81,17 @@ function initScript(): string {
   }).outputFiles[0]!.text;
   // The wallpaper is an <img> from 'self', styled through the CSSOM (which
   // the CSP allows), under everything the surface draws.
-  const wallpaper = `
+  const wallpaper = ground
+    ? `document.addEventListener("DOMContentLoaded", () => { document.documentElement.style.background = ${JSON.stringify(ground)}; });`
+    : `
     document.addEventListener("DOMContentLoaded", () => {
       const img = document.createElement("img");
-      img.src = "/__harness/wallpaper.svg";
+      img.src = "/__harness/wallpaper.jpg";
       img.alt = "";
       img.setAttribute("aria-hidden", "true");
       Object.assign(img.style, {
         position: "fixed", inset: "0", width: "100vw", height: "100vh",
-        objectFit: "cover", zIndex: "-1", pointerEvents: "none",
+        objectFit: "cover", objectPosition: "78% 45%", zIndex: "-1", pointerEvents: "none",
       });
       document.body.prepend(img);
     });`;
@@ -109,6 +113,8 @@ export interface MountOptions {
   replies?: Record<string, MockReply>;
   /** Query string for the page, e.g. "?output=HEADLESS-1". */
   query?: string;
+  /** A plain colour behind the page in place of the wallpaper. */
+  ground?: string;
   /** Let the page's own motion run (tests/motion.spec.ts). By default every
    * animation and transition is made instant, so a test never measures or
    * screenshots a surface half way through its enter. */
@@ -122,7 +128,7 @@ export interface MountOptions {
 export async function mount(page: Page, surface: string, events: Event[] = [], opts: MountOptions = {}) {
   const base = await serve();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.addInitScript({ content: initScript() });
+  await page.addInitScript({ content: initScript(opts.ground) });
   if (!opts.motion) await page.addInitScript({ content: NO_MOTION });
   // Answers a page asks for as it starts (the home reads its thread first).
   if (opts.replies) {
@@ -133,6 +139,10 @@ export async function mount(page: Page, surface: string, events: Event[] = [], o
     Object.assign(window.__mockBridge!.replies, replies);
   }, opts.replies ?? {});
   await page.waitForFunction(() => window.__mockBridge!.calls.some((c) => c.call === "surface_ready"));
+  // The wallpaper is a large photo: a picture taken before it is drawn is never twice the same.
+  if (!opts.ground && !opts.motion) {
+    await page.evaluate(() => document.querySelector<HTMLImageElement>('img[src="/__harness/wallpaper.jpg"]')?.decode());
+  }
   await emit(page, ...events);
 }
 

@@ -1,17 +1,17 @@
 /* The command bar (board: Launcher). The surface covers its screen's free
    area; the bar sits centred near the top, 760 px wide, over windows, so it
    is a solid ink tint (no blur). Everything else is a transparent click
-   catcher. Inter for the interface, Unbounded for the detail pane's title, IBM
+   catcher. Inter for the interface, Inter Display for the detail pane's title, IBM
    Plex Mono for group labels, keys and answers. */
 
 :root {
   --line: rgba(255, 255, 255, 0.13);
-  --soft: #d9cdc0;
+  --soft: var(--quiet-on-glass);
   --box: rgba(255, 255, 255, 0.06);
 }
 
 body {
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-regular);
@@ -38,13 +38,13 @@ body {
   flex-direction: column;
   border-radius: 22px;
   border: 1px solid var(--line);
-  background: rgba(46, 43, 51, var(--tint-opacity));
+  background: rgba(24, 28, 36, var(--tint-opacity));
   box-shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.7);
   overflow: hidden;
 }
 [data-hc] .bar {
-  background: var(--ink);
-  border-color: var(--mist);
+  background: var(--ground);
+  border-color: var(--on-dark);
 }
 /* Opens and closes with the host (motion.ts): it grows from the top centre,
    where the eye is, and leaves quicker than it came. */
@@ -67,7 +67,7 @@ body {
 }
 .search .glass {
   flex: none;
-  color: var(--sky);
+  color: var(--brand-on-dark);
 }
 #q {
   flex: 1;
@@ -75,16 +75,16 @@ body {
   height: 36px;
   border: 0;
   background: transparent;
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-title);
   font-weight: var(--fw-regular);
   line-height: var(--lh-title);
   letter-spacing: var(--ls-title);
-  caret-color: var(--sky);
+  caret-color: var(--brand-on-dark);
 }
 #q::placeholder {
-  color: #a8a2af;
+  color: var(--quiet-on-glass);
 }
 #q:focus-visible {
   outline: none;
@@ -111,12 +111,12 @@ body {
   letter-spacing: var(--ls-caption);
 }
 .mode[aria-pressed="true"] {
-  background: rgba(140, 203, 234, 0.16);
-  border-color: rgba(140, 203, 234, 0.45);
-  color: var(--mist);
+  background: color-mix(in srgb, var(--brand-on-dark) 16%, transparent);
+  border-color: color-mix(in srgb, var(--brand-on-dark) 45%, transparent);
+  color: var(--on-dark);
 }
 .mode:disabled {
-  color: #a8a2af;
+  color: var(--quiet-on-glass);
 }
 
 /* Results on the left, the selected one's details on the right. */
@@ -160,10 +160,10 @@ body {
 }
 .option[aria-selected="true"] {
   background: rgba(255, 255, 255, 0.11);
-  box-shadow: inset 2px 0 0 var(--sky);
+  box-shadow: inset 2px 0 0 var(--brand-on-dark);
 }
 [data-hc] .option[aria-selected="true"] {
-  outline: 2px solid var(--sky);
+  outline: 2px solid var(--brand-on-dark);
 }
 .title,
 .detail {
@@ -208,20 +208,20 @@ body {
   letter-spacing: var(--ls-large-title);
 }
 .tile.sky {
-  background: var(--sky);
+  background: var(--brand-on-dark);
 }
 .tile.coral {
-  background: var(--coral);
+  background: var(--brand-on-dark);
 }
 .tile.peach {
-  background: var(--peach);
+  background: var(--on-dark);
 }
 .tile.mist {
-  background: var(--mist);
+  background: var(--on-dark);
 }
 .tile.plain {
   background: rgba(255, 255, 255, 0.12);
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
 }
@@ -274,7 +274,7 @@ body {
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
   font-variant-numeric: tabular-nums;
-  color: var(--sky);
+  color: var(--brand-on-dark);
 }
 
 /* The footer: what Enter does, the Actions button and the status line. */
@@ -292,7 +292,7 @@ body {
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
-  color: var(--peach);
+  color: var(--on-dark);
 }
 .hint {
   font-size: var(--fs-caption);
@@ -305,7 +305,7 @@ kbd {
   padding: 1px 6px;
   border-radius: 5px;
   background: rgba(255, 255, 255, 0.1);
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
@@ -319,7 +319,7 @@ kbd {
   border: 0;
   border-radius: 9px;
   background: rgba(255, 255, 255, 0.08);
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
@@ -340,7 +340,7 @@ kbd {
   padding: 6px;
   border-radius: 14px;
   border: 1px solid rgba(255, 255, 255, 0.16);
-  background: var(--ink);
+  background: var(--ground);
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
   /* Grows from its corner, the button it came from. */
   transform-origin: 100% 100%;
@@ -358,7 +358,7 @@ kbd {
   border: 0;
   border-radius: 8px;
   background: none;
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-medium);
@@ -404,7 +404,7 @@ kbd {
   color: var(--soft);
 }
 .note svg {
-  color: var(--sky);
+  color: var(--brand-on-dark);
 }
 
 /* The detail pane's longer text (clipboard text, a snippet). */
@@ -420,7 +420,7 @@ kbd {
   font-weight: var(--fw-regular);
   line-height: 1.5;
   letter-spacing: var(--ls-code);
-  color: var(--mist);
+  color: var(--on-dark);
   -webkit-mask-image: linear-gradient(to bottom, #000 80%, transparent);
   mask-image: linear-gradient(to bottom, #000 80%, transparent);
 }
@@ -447,7 +447,7 @@ kbd {
   border: 1px solid var(--line);
   border-radius: 9px;
   background: rgba(255, 255, 255, 0.06);
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-regular);
@@ -486,12 +486,12 @@ kbd {
   letter-spacing: var(--ls-caption);
 }
 .primary {
-  background: var(--coral);
+  background: var(--brand-on-dark);
   color: var(--ink);
 }
 .secondary {
   background: rgba(255, 255, 255, 0.1);
-  color: var(--mist);
+  color: var(--on-dark);
 }
 
 /* Snippet Delete's question, in the detail pane's place. */
@@ -506,7 +506,7 @@ kbd {
   font-weight: var(--fw-semibold);
   line-height: 1.4;
   letter-spacing: var(--ls-body);
-  color: var(--mist);
+  color: var(--on-dark);
 }
 /* Delete waits a moment before it takes a click. */
 .primary.arming {

@@ -5,9 +5,9 @@
 .settings {
   --side-w: 16.25rem; /* 260px at the default text size */
   --row-h: 2rem;
-  --row-hover: rgba(244, 230, 210, 0.08);
-  --row-on: rgba(244, 230, 210, 0.16);
-  --edge: rgba(244, 230, 210, 0.12);
+  --row-hover: color-mix(in srgb, var(--on-dark) 8%, transparent);
+  --row-on: color-mix(in srgb, var(--on-dark) 16%, transparent);
+  --edge: color-mix(in srgb, var(--on-dark) 12%, transparent);
   flex: 1;
   min-height: 0;
   display: flex;
@@ -15,7 +15,7 @@
 [data-hc] .settings {
   --row-hover: transparent;
   --row-on: transparent;
-  --edge: var(--mist);
+  --edge: var(--on-dark);
 }
 
 /* ---- the sidebar ---- */
@@ -41,11 +41,11 @@
   border-radius: 999px;
   border: 1px solid var(--edge);
   background: rgba(0, 0, 0, 0.22);
-  color: var(--grey);
+  color: var(--quiet-on-dark);
 }
 [data-hc] .settings-search {
-  background: var(--ink);
-  color: var(--mist);
+  background: var(--ground);
+  color: var(--on-dark);
 }
 .settings-search:focus-within {
   outline: var(--focus-ring);
@@ -61,14 +61,14 @@
   min-inline-size: 0;
   border: 0;
   background: transparent;
-  color: var(--mist);
+  color: var(--on-dark);
   outline: none;
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
 }
 .settings-search input::placeholder {
-  color: var(--grey);
+  color: var(--quiet-on-dark);
   opacity: 1;
 }
 .settings-search input::-webkit-search-cancel-button {
@@ -85,14 +85,14 @@
 }
 .settings-group-h {
   padding: 0.5rem 0.625rem 0.25rem;
-  color: var(--grey);
+  color: var(--quiet-on-dark);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
   font-weight: var(--fw-semibold);
 }
 [data-hc] .settings-group-h {
-  color: var(--mist);
+  color: var(--on-dark);
 }
 .settings-row {
   display: flex;
@@ -102,7 +102,7 @@
   box-sizing: border-box;
   padding: 0.1875rem 0.625rem;
   border-radius: 0.5rem;
-  color: var(--mist);
+  color: var(--on-dark);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
@@ -117,7 +117,7 @@
   font-weight: var(--fw-semibold);
 }
 [data-hc] .settings-row[aria-selected="true"] {
-  outline: 2px solid var(--mist);
+  outline: 2px solid var(--on-dark);
   outline-offset: -2px;
 }
 .settings-row:focus-visible {
@@ -137,10 +137,10 @@
   color: #fff;
 }
 [data-hc] .settings-tile {
-  background: var(--ink);
-  border: 1px solid var(--mist);
+  background: var(--ground);
+  border: 1px solid var(--on-dark);
   box-shadow: none;
-  color: var(--mist);
+  color: var(--on-dark);
 }
 .settings-tile svg {
   inline-size: 0.8125rem;
@@ -148,14 +148,14 @@
 }
 .settings-none {
   margin: 0.5rem 0.625rem;
-  color: var(--grey);
+  color: var(--quiet-on-dark);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
   overflow-wrap: anywhere;
 }
 [data-hc] .settings-none {
-  color: var(--mist);
+  color: var(--on-dark);
 }
 
 /* ---- the page ---- */
@@ -193,14 +193,14 @@
   border: 0;
   border-radius: 0.5rem;
   background: transparent;
-  color: var(--sky);
+  color: var(--brand-on-dark);
   font-size: var(--fs-body);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
   cursor: pointer;
 }
 [data-hc] .settings-back {
-  color: var(--mist);
+  color: var(--on-dark);
 }
 .settings-back svg {
   inline-size: 1rem;
@@ -228,4 +228,14 @@
 }
 .settings [hidden] {
   display: none;
+}
+
+/* Every choice box in Settings: light text, so the box and its list are dark.
+   Without this the engine draws a white box under it. */
+.settings select {
+  color-scheme: dark;
+}
+.settings select option {
+  background: var(--ground);
+  color: var(--on-dark);
 }

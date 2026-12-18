@@ -125,7 +125,7 @@ grep -q "'os/image/\*\*'" "$imgwf" || fail "image.yml is not limited to os/image
 grep -q 't_boot.sh' "$imgwf" || fail "image.yml does not run t_boot.sh"
 if grep -Eq 'upload-artifact|gh release|sign\.sh|secrets\.' "$imgwf"; then fail "image.yml uploads or signs something"; fi
 # 9. The testing channel (docs/design/2026-12-13-testing-channel.md): testing.yml is only called, by
-#    ci.yml's testing-channel job, which waits for every test job and runs on integration-0.4.0
+#    ci.yml's testing-channel job, which waits for every test job and runs in a full run on integration-0.4.0 or release/*
 #    pushes only, once the founder turned PIKKO_TESTING_PUBLISH on. The signing key and the
 #    deploy are in one job, in the same environment and Pages group as a release.
 tw="$root/.github/workflows/testing.yml"
@@ -148,14 +148,24 @@ grep -q 'sh core/packaging/release/build-apt-site.sh ' "$tw" || fail "testing.ym
 if grep -q 'apt-ftparchive' "$tw"; then fail "testing.yml builds the repository inline"; fi
 cj=$(awk '$0 == "  testing-channel:" { f = 1; print; next } f && /^  [a-z]/ { exit } f { print }' "$ci")
 [ -n "$cj" ] || fail "ci.yml has no testing-channel job"
-echo "$cj" | grep -q "github.ref == 'refs/heads/integration-0.4.0'" || fail "testing-channel is not limited to integration-0.4.0"
+# Only the branches the github-pages environment allows, listed once: the list in
+# testing-channel's condition must stay within the policy the testing-channel doc
+# records (this test cannot read the environment itself).
+echo "$cj" | grep -qF "(contains(fromJSON('[\"refs/heads/integration-0.4.0\"]'), github.ref) || startsWith(github.ref, 'refs/heads/release/'))" || fail "testing-channel's branch list changed: update it, the doc's policy line and this check together"
+policy=$(sed -n 's/^- github-pages deployment policy ([^)]*): branches \(.*\); tags .*/\1/p' "$root/docs/design/2026-12-13-testing-channel.md")
+[ -n "$policy" ] || fail "the testing-channel doc does not record the github-pages deployment policy"
+# shellcheck disable=SC2016 # literal Markdown code spans
+for b in '`integration-0.4.0`' '`release/*`'; do
+    case ", $policy," in *", $b,"*) ;; *) fail "testing-channel publishes from $b, which the github-pages policy ($policy) does not allow" ;; esac
+done
 echo "$cj" | grep -q "github.event_name == 'push'" || fail "testing-channel can run on a pull request"
 echo "$cj" | grep -q "vars.PIKKO_TESTING_PUBLISH == 'true'" || fail "testing-channel is not gated on vars.PIKKO_TESTING_PUBLISH"
 echo "$cj" | grep -q "uses: ./.github/workflows/testing.yml" || fail "testing-channel does not call testing.yml"
+echo "$cj" | grep -q "needs.changes.outputs.full == 'true'" || fail "testing-channel can publish from a unit-only run"
 # every other job of ci.yml that runs on a push must be waited for
 awk '/^jobs:/ { j = 1; next } j && /^  [a-z][a-z0-9-]*:[ \t]*$/ { sub(/:.*/, ""); gsub(/ /, ""); print }' "$ci" > "$work/ci-jobs"
 while read -r job; do
-    case "$job" in testing-channel | no-attribution | labwc-upstream) continue ;; esac
+    case "$job" in testing-channel | no-attribution | labwc-upstream | full-report) continue ;; esac
     echo "$cj" | grep -q "^      - $job$" || fail "testing-channel does not wait for the $job job"
 done < "$work/ci-jobs"
 # the other site builders keep the testing suite, or their deploy would remove it
@@ -164,4 +174,156 @@ for f in "$wf" "$phase"; do
     # shellcheck disable=SC2016 # literal workflow text
     grep -q 'build-apt-site.sh site site/pool "$RUNNER_TEMP/phase-table" testing-debs' "$f" || fail "$(basename "$f") does not build the testing suite"
 done
+# 10. The project's own runners. hetzner (the Hetzner computer) takes remote
+#     tests, integration (the home PC) the full runs; neither ever
+#     runs anything for a fork's pull request, and nothing on them needs sudo
+#     or actions/cache. Every runs-on that names them is one of the guarded
+#     forms below, word for word, so a change to a guard has to change this
+#     test too.
+guard_box="(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))"
+guard_int="github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))"
+own_runs_on() { # $1: line -> prints box or integration when it is a guarded form
+    for pre in "" "matrix.arch == 'amd64' && "; do
+        for hosted in "'ubuntu-24.04'" "matrix.runner"; do
+            [ "$1" = "runs-on: \${{ $pre($guard_box) && fromJSON('[\"self-hosted\", \"hetzner\"]') || $hosted }}" ] && { echo box; return 0; }
+            [ "$1" = "runs-on: \${{ $pre($guard_int) && fromJSON('[\"self-hosted\", \"integration\"]') || $hosted }}" ] && { echo integration; return 0; }
+        done
+    done
+    return 1
+}
+for f in "$root"/.github/workflows/*.yml; do
+    name=$(basename "$f")
+    code=$(grep -v '^[[:space:]]*#' "$f")
+    if echo "$code" | grep -q 'pull_request_target'; then fail "$name uses pull_request_target"; fi
+    # What starts it: the keys under on:.
+    triggers=$(awk '/^on:/ { o = 1; next } o && /^[^ ]/ { exit } o && /^  [a-z_]+:/ { sub(/^  /, ""); sub(/:.*/, ""); print }' "$f")
+    if [ "$triggers" = workflow_dispatch ]; then
+        continue # started by hand by a writer (remote-test.yml, checked below)
+    fi
+    echo "$code" | sed 's/^ *//' > "$work/code"
+    while IFS= read -r line; do
+        case "$line" in
+            runs-on:*)
+                if own_runs_on "$line" >/dev/null; then continue; fi
+                if echo "$line" | grep -Eq '^runs-on: ([a-z0-9.-]+|\$\{\{ matrix\.(os|runner) \}\})$' &&
+                    ! echo "$line" | grep -Eq 'pikko|self-hosted|kvm|integration|hetzner'; then continue; fi
+                fail "$name: a runs-on that is neither a GitHub runner nor a guarded form: $line" ;;
+            name:* | "- name:"*) ;; # a step's name
+            *pikko-box* | *self-hosted* | *'"kvm"'* | *'"integration"'* | *'"hetzner"'* | *'"remote"'*)
+                # The only other mention allowed: a step's test of where it runs.
+                if echo "$line" | sed "s/runner\.environment == 'self-hosted'//g" | grep -Eq 'pikko-box|self-hosted|"kvm"|"integration"|"hetzner"|"remote"'; then
+                    fail "$name: an own runner named outside a guarded runs-on: $line"
+                fi ;;
+        esac
+    done < "$work/code"
+    # Matrix rows name GitHub runners only (the guard picks the own runner itself).
+    if grep -Eq '^ +(runner|os): .*(pikko|self-hosted|integration|hetzner)' "$f"; then fail "$name: a matrix row names an own runner"; fi
+    # A job that may run on an own runner: no sudo or actions/cache unless that
+    # step runs on GitHub's runners only.
+    awk -v name="$name" '
+        function check() {
+            if (own && step != "" && (step ~ /(^|[ ;&|(])sudo / || step ~ /uses: actions\/cache@/) && step !~ /if: [^\n]*runner\.environment == .github-hosted./) {
+                print name ": job " job " may run on an own runner, and a step needs sudo or actions/cache there:\n" step; bad = 1
+            }
+            step = ""
+        }
+        /^  [a-z][a-z0-9-]*:[ \t]*$/ { check(); job = $1; own = 0; insteps = 0; next }
+        /^    runs-on: .*self-hosted/ { own = 1 }
+        /^    steps:/ { insteps = 1; next }
+        /^    [a-z]/ { check(); insteps = 0 }
+        insteps && /^      - / { check() }
+        insteps && !/^[ \t]*#/ { step = step $0 "\n" }
+        END { check(); exit bad }
+    ' "$f" || fail "$name: sudo or actions/cache on an own runner (above)"
+done
+# The guards as GitHub evaluates them: a fork's pull request and the schedule
+# get GitHub's runners; release/** and integration-* pushes get integration. (The
+# hetzner form is still checked, in case a job needs that computer again.)
+eval_box() { # event repo-of-head ref
+    if { [ "$1" = pull_request ] && [ "$2" = plutos-operating-system/plutos-os ]; } ||
+        { [ "$1" = push ] && case "$3" in refs/heads/main | refs/heads/release/* | refs/heads/integration-*) true ;; *) false ;; esac; }; then echo box; else echo github; fi
+}
+eval_int() { # event ref
+    if [ "$1" = push ] && case "$2" in refs/heads/release/* | refs/heads/integration-*) true ;; *) false ;; esac; then echo integration; else echo github; fi
+}
+[ "$(eval_box pull_request someone/plutos-os refs/pull/1/merge)" = github ] || fail "a fork's pull request reaches pikko-box"
+[ "$(eval_int pull_request refs/pull/1/merge)" = github ] || fail "a pull request reaches integration"
+[ "$(eval_box pull_request "" refs/pull/1/merge)" = github ] || fail "a pull request from a deleted fork reaches pikko-box"
+[ "$(eval_box schedule "" refs/heads/main)" = github ] || fail "the schedule reaches pikko-box"
+[ "$(eval_int schedule refs/heads/main)" = github ] || fail "the schedule reaches integration"
+[ "$(eval_box push "" refs/heads/feature)" = github ] || fail "another branch reaches pikko-box"
+[ "$(eval_int push refs/heads/main)" = github ] || fail "main reaches integration"
+[ "$(eval_box pull_request plutos-operating-system/plutos-os refs/pull/1/merge)" = box ] || fail "this repository's pull request does not reach pikko-box"
+[ "$(eval_box push "" refs/heads/main)" = box ] || fail "main does not reach pikko-box"
+[ "$(eval_int push refs/heads/release/0.5)" = integration ] || fail "a release branch does not reach integration"
+[ "$(eval_int push refs/heads/integration-0.4.0)" = integration ] || fail "an integration branch does not reach integration"
+# Which job runs where, and when.
+job_text() { awk -v job="  $1:" '$0 == job { f = 1; next } f && /^  [a-z]/ { exit } f { print }' "$ci"; }
+for job in desktop-ui desktop-session os-labwc core-package desktop-package desktop-apps-package desktop-firefox test-macos; do
+    t=$(job_text "$job")
+    echo "$t" | grep -qx "    if: needs.changes.outputs.full == 'true'" || fail "ci.yml: $job is not a full-run job"
+done
+for job in desktop-ui desktop-session os-labwc core-package desktop-package desktop-apps-package desktop-firefox; do
+    line=$(job_text "$job" | sed -n 's/^    runs-on: /runs-on: /p')
+    [ "$(own_runs_on "$line")" = integration ] || fail "ci.yml: $job does not run on the integration runner"
+done
+# The unit jobs (what gates a merge) run on GitHub's runner, so a pull request
+# never waits behind the remote tests that fill our computers; ci.yml asks for
+# no hetzner runner at all.
+for job in changes no-attribution test packaging-scripts notices desktop-logic desktop-lint core-office core-appsrc; do
+    job_text "$job" | grep -Eqx '    runs-on: (ubuntu-24.04|\$\{\{ matrix\.os \}\})' || fail "ci.yml: the unit job $job does not run on GitHub's runner"
+done
+if grep -v '^[[:space:]]*#' "$ci" | grep -q '"hetzner"'; then fail "ci.yml asks for a hetzner runner"; fi
+# full-report holds an issues token: GitHub's runner only.
+job_text full-report | grep -qx '    runs-on: ubuntu-24.04' || fail "ci.yml: full-report runs on a shared computer"
+# Every job on our runners starts from an empty workspace, with the pinned image.
+awk '/^  [a-z][a-z0-9-]*:[ \t]*$/ { if (own && !wiped) { print job; bad = 1 } job = $1; own = 0; wiped = 0 }
+     /^    runs-on: .*self-hosted/ { own = 1 }
+     /find \/w -mindepth 1 -delete/ { wiped = 1 }
+     END { if (own && !wiped) { print job; bad = 1 } exit bad }' "$ci" || fail "ci.yml: a self-hosted job keeps the last job's workspace (above)"
+if grep -v '^[[:space:]]*#' "$ci" "$root/.github/workflows/remote-test.yml" "$root/tools/box-ci-cache.sh" | grep -E 'ubuntu:26\.04' | grep -qv 'ubuntu:26\.04@sha256:'; then
+    fail "a step on our runners uses ubuntu:26.04 without its digest"
+fi
+# Only full-run jobs reach integration.
+awk '/^  [a-z][a-z0-9-]*:[ \t]*$/ { job = $1 } /^    if: / { cond[job] = $0 } /^    runs-on: .*"integration"/ { if (cond[job] !~ /needs\.changes\.outputs\.full == .true./) { print job; bad = 1 } } END { exit bad }' "$ci" \
+    || fail "ci.yml: a job reaches integration outside a full run"
+# The unit jobs gate a merge: they run on every pull request with code changes.
+for job in test packaging-scripts notices desktop-logic desktop-lint core-office core-appsrc; do
+    job_text "$job" | grep -q "^    if: needs.changes.outputs.code == 'true'" || fail "ci.yml: $job is not a unit job"
+done
+grep -q "^    branches: \[main, 'release/\*\*', 'integration-\*'\]$" "$ci" || fail "ci.yml does not run on pushes to main, release/** and integration-*"
+if grep -E "^    - cron: " "$ci" | grep -vq "'17 6 \* \* 1'"; then fail "ci.yml has a schedule other than Monday's labwc-upstream"; fi
+job_text full-report | grep -q 'tools/ci-full-run.py report' || fail "full-report does not report"
+job_text full-report | grep -q '^      issues: write$' || fail "full-report cannot write issues"
+# What ci-plan.sh decides.
+plan() { env -i PATH="$PATH" GITHUB_EVENT_NAME="$1" GITHUB_REF="$2" sh "$root/tools/ci-plan.sh" | tr '\n' ' '; }
+[ "$(plan push refs/heads/main)" = "code=true full=false " ] || fail "ci-plan: main is not unit-only: $(plan push refs/heads/main)"
+[ "$(plan push refs/heads/release/0.5)" = "code=true full=true " ] || fail "ci-plan: a release branch is not a full run"
+[ "$(plan push refs/heads/integration-0.4.0)" = "code=true full=true " ] || fail "ci-plan: an integration branch is not a full run"
+[ "$(plan pull_request refs/pull/1/merge)" = "code=true full=false " ] || fail "ci-plan: a pull request is not unit-only"
+[ "$(plan schedule refs/heads/main)" = "code=false full=false " ] || fail "ci-plan: the schedule runs tests"
+# release.yml publishes only a commit with a green full run.
+# shellcheck disable=SC2016 # literal workflow text
+grep -q 'python3 tools/ci-full-run.py green "$GITHUB_SHA"' "$wf" || fail "release.yml does not require a green full run"
+# remote-test.yml (dispatch-only, by writers) sends remote and its old names
+# hetzner and pikko-box to [self-hosted, remote]; anything else must be one of
+# GitHub's runners.
+rt="$root/.github/workflows/remote-test.yml"
+grep -q "contains(fromJSON('\[\"ubuntu-24.04\", \"ubuntu-24.04-arm\", \"remote\", \"pikko-box\", \"hetzner\"\]'), inputs.runner)" "$rt" || fail "remote-test.yml does not limit its runners"
+grep -qF "runs-on: \${{ (inputs.runner == 'remote' || inputs.runner == 'pikko-box' || inputs.runner == 'hetzner') && fromJSON('[\"self-hosted\", \"remote\"]') || inputs.runner }}" "$rt" || fail "remote-test.yml does not send its runners to remote"
+# No other workflow asks for the remote label: pull requests and full runs never wait behind remote tests' slots.
+for f in "$root"/.github/workflows/*.yml; do
+    [ "$(basename "$f")" = remote-test.yml ] && continue
+    if grep -v '^[[:space:]]*#' "$f" | grep -Eq '"remote"|\[[^]]*\bremote\b[^]]*\]'; then fail "$(basename "$f") asks for the remote label"; fi
+done
+# remote-test.yml also starts from an empty workspace, wiped with the pinned image.
+grep -qF 'ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete' "$rt" || fail "remote-test.yml keeps the last job's workspace"
+w=$(grep -n 'find /w -mindepth 1 -delete' "$rt" | head -n 1 | cut -d: -f1)
+c=$(grep -n 'uses: actions/checkout@' "$rt" | head -n 1 | cut -d: -f1)
+[ "$w" -lt "$c" ] || fail "remote-test.yml wipes its workspace after checkout"
+# The release gate judges the test jobs only (a branch github-pages refuses still counts).
+grep -q '^NOT_TESTS = ("testing-channel", "full-report", "labwc-upstream")$' "$root/tools/ci-full-run.py" || fail "ci-full-run.py judges testing-channel or full-report"
+# sign-addons.yml signs only a commit with a green full run.
+# shellcheck disable=SC2016 # literal workflow text
+grep -q 'python3 tools/ci-full-run.py green "$GITHUB_SHA"' "$root/.github/workflows/sign-addons.yml" || fail "sign-addons.yml does not require a green full run"
 echo "WORKFLOW TEST OK"

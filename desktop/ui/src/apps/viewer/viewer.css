@@ -1,5 +1,5 @@
-/* The Viewer, in a 960 x 640 window (board: AppViewer). Ink behind, mist text,
-   coral for the one thing to do. The text is IBM Plex Mono, wrapped, and its
+/* The Viewer, in a 960 x 640 window (board: AppViewer). Dark ground behind, light text,
+   blue for the one thing to do. The text is IBM Plex Mono, wrapped, and its
    size is the base size times --zoom. All type is in rem so the text scale
    applies. */
 
@@ -9,7 +9,7 @@
   display: flex;
   flex-direction: column;
   --zoom: 1;
-  --soft: #d9cdc0;
+  --soft: var(--quiet-on-dark);
   --line: rgba(255, 255, 255, 0.16);
 }
 
@@ -28,7 +28,7 @@ button {
   font-weight: var(--fw-medium);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  color: var(--mist);
+  color: var(--on-dark);
   cursor: pointer;
 }
 button:focus-visible,
@@ -54,7 +54,7 @@ input:focus-visible,
   font-weight: var(--fw-regular);
   line-height: var(--lh-code);
   letter-spacing: var(--ls-code);
-  color: var(--mist);
+  color: var(--on-dark);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   tab-size: 4;
@@ -89,7 +89,7 @@ input:focus-visible,
   border: 1px solid var(--line);
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.06);
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   font-weight: var(--fw-regular);
@@ -97,7 +97,7 @@ input:focus-visible,
   letter-spacing: var(--ls-body);
 }
 .find input::placeholder {
-  color: var(--grey);
+  color: var(--quiet-on-dark);
 }
 .find button {
   min-height: 36px;
@@ -140,20 +140,20 @@ input:focus-visible,
   padding: 6px 14px;
   border: 0;
   border-radius: 10px;
-  background: var(--coral);
+  background: var(--brand-on-dark);
   color: var(--ink);
   font-weight: var(--fw-semibold);
 }
 .primary:hover {
-  background: #d4ab8c;
+  background: color-mix(in srgb, var(--brand-on-dark) 88%, white);
 }
 .primary:disabled {
   opacity: 0.6;
   cursor: default;
 }
 .lossy {
-  color: var(--grey);
+  color: var(--quiet-on-dark);
 }
 .error {
-  color: var(--coral);
+  color: var(--needs-you-on-dark);
 }

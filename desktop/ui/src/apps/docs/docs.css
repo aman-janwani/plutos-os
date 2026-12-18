@@ -1,5 +1,5 @@
-/* Docs, in a 960 x 640 window. Ink around a white page; coral for the one
-   thing to do, sky for "on this device". Unbounded for headings, Inter for the
+/* Docs, in a 960 x 640 window. Dark ground around a white page; blue for the one
+   thing to do, green for "on this device". Inter for headings, Inter for the
    interface. The page itself uses the document's own fonts (Carlito, Caladea
    and the Liberation set, metric twins of Calibri, Cambria, Arial, Times New
    Roman and Courier New), then Noto for Tamil and Hindi. All interface type is
@@ -11,7 +11,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  --soft: #d9cdc0;
+  --soft: var(--quiet-on-dark);
   --key: rgba(255, 255, 255, 0.09);
   --key-hover: rgba(255, 255, 255, 0.16);
   --line: rgba(255, 255, 255, 0.16);
@@ -26,7 +26,7 @@
   font-weight: var(--fw-medium);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  color: var(--mist);
+  color: var(--on-dark);
 }
 .docs button {
   cursor: pointer;
@@ -48,7 +48,7 @@
   padding: 5px 14px;
   border: 0;
   border-radius: 10px;
-  background: var(--coral);
+  background: var(--brand-on-dark);
   color: var(--ink);
   font-weight: var(--fw-semibold);
 }
@@ -84,7 +84,7 @@
   font-weight: var(--fw-semibold);
   line-height: var(--lh-headline);
   letter-spacing: var(--ls-headline);
-  color: var(--mist);
+  color: var(--on-dark);
   max-width: 24ch;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -120,7 +120,7 @@
   background: var(--key-hover);
 }
 .tb[aria-pressed="true"] {
-  background: rgba(140, 203, 234, 0.28);
+  background: color-mix(in srgb, var(--brand-on-dark) 28%, transparent);
 }
 .tb.wide {
   padding: 2px 10px;
@@ -157,7 +157,7 @@
 .scroll .none {
   margin: 0 auto;
   width: min(794px, 100%);
-  color: var(--mist);
+  color: var(--on-dark);
 }
 .paper[hidden] {
   display: none;
@@ -241,7 +241,7 @@
   margin: 0 0 8pt;
 }
 .paper .ProseMirror img.ProseMirror-selectednode {
-  outline: 2px solid var(--sky);
+  outline: 2px solid var(--brand);
 }
 .paper .ProseMirror hr.page-break {
   border: 0;
@@ -272,7 +272,7 @@
   content: "";
   position: absolute;
   inset: 0;
-  background: rgba(140, 203, 234, 0.35);
+  background: color-mix(in srgb, var(--brand-on-dark) 35%, transparent);
   pointer-events: none;
 }
 
@@ -296,10 +296,10 @@
   font-variant-numeric: tabular-nums;
 }
 .footer .problem {
-  color: var(--coral);
+  color: var(--needs-you-on-dark);
 }
 .footer .autosave-off {
-  color: var(--peach);
+  color: var(--on-dark);
 }
 
 /* --------------------------------------------------------- banners, cards */
@@ -311,8 +311,8 @@
   margin: 10px 12px 0;
   padding: 8px 12px;
   border-radius: 12px;
-  background: rgba(140, 203, 234, 0.12);
-  border: 1px solid rgba(140, 203, 234, 0.4);
+  background: color-mix(in srgb, var(--brand-on-dark) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--brand-on-dark) 40%, transparent);
 }
 .banner p {
   flex: 1;
@@ -322,11 +322,11 @@
   font-weight: var(--fw-regular);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  color: var(--mist);
+  color: var(--on-dark);
 }
 .banner.bad {
-  background: rgba(201, 142, 98, 0.12);
-  border-color: rgba(201, 142, 98, 0.5);
+  background: color-mix(in srgb, var(--needs-you-on-dark) 12%, transparent);
+  border-color: color-mix(in srgb, var(--needs-you-on-dark) 50%, transparent);
 }
 
 /* The unsaved-changes question, a sheet over the page. */
@@ -336,7 +336,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(46, 43, 51, 0.7);
+  background: color-mix(in srgb, var(--surface-dark) 70%, transparent);
   z-index: 5;
 }
 .sheet {
@@ -394,7 +394,7 @@
   font-weight: var(--fw-semibold);
   line-height: var(--lh-headline);
   letter-spacing: var(--ls-headline);
-  color: var(--mist);
+  color: var(--on-dark);
 }
 .ask-section h3 {
   font-size: var(--fs-body);
@@ -449,7 +449,7 @@
   font-weight: var(--fw-regular);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  color: var(--mist);
+  color: var(--on-dark);
 }
 .suggestion-actions {
   display: flex;
@@ -464,14 +464,14 @@
   font-variant-numeric: tabular-nums;
 }
 .where.device {
-  color: var(--sky);
+  color: var(--working-on-dark);
 }
 .where.cloud {
-  color: var(--coral);
+  color: var(--needs-you-on-dark);
 }
 .problem {
   margin: 0;
-  color: var(--coral);
+  color: var(--needs-you-on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   font-weight: var(--fw-regular);

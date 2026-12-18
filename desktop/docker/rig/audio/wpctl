@@ -2,22 +2,31 @@
 """Stand-in for WirePlumber's wpctl in the rig (no PipeWire there). Each run
 appends its arguments, one JSON list per line, to $RIG_OUT/wpctl.calls.
 
-There are two outputs, 57 (the default) and 61. A number in
-$RIG_OUT/wpctl.default makes that one the default, as plugging in headphones
-does. $RIG_OUT/wpctl.down stands for a sound system that isn't running: every
-call fails.
+There are two outputs: 57, the speakers (the default), on card 45, and 61, a
+screen, with no card. A number in $RIG_OUT/wpctl.default makes that one the
+default, as plugging in headphones does. 71 is the screen plugged in again:
+while it is the default, 61 is gone; $RIG_OUT/wpctl.gone.61 takes 61 away too.
+"headphones" in $RIG_OUT/wpctl.route plugs headphones into 57's card: 57 then
+plays through them, at a level of their own (pw-dump 45 says which port
+plays). $RIG_OUT/wpctl.down stands for a sound system that isn't running:
+every call fails; $RIG_OUT/wpctl.stuck for one that refuses every change,
+or only the one it holds ("set-mute" or "set-volume"). $RIG_OUT/wpctl.unread
+makes get-volume fail right after a change (set-volume or set-mute, also one
+that was refused), as when reading the level back is killed.
 
 - get-volume OUTPUT prints the volume set last (0.40 at first), with
   " [MUTED]" while muted;
-- set-volume OUTPUT N% -l 1.0 sets it;
+- set-volume OUTPUT N% [-l 1.0] sets it, to 100% at most with -l 1.0; a card
+  that knows only steps makes 50% into what $RIG_OUT/wpctl.rounds holds;
 - set-mute OUTPUT toggle|0|1;
-- inspect @DEFAULT_AUDIO_SINK@ prints the output's number, as wpctl does;
+- inspect OUTPUT prints the output's number, name and card, as wpctl does;
 - set-default ID accepts the ids pw-dump lists (57, 61, 70);
 - set-volume 80 N% -l 1.0 is the app stream's.
 
-OUTPUT is @DEFAULT_AUDIO_SINK@, 57 or 61. Anything else exits 2, as wpctl
-does. Started through a link, it keeps all this beside the link instead, so
-tests that run at the same time don't share it."""
+OUTPUT is @DEFAULT_AUDIO_SINK@ or one of the numbers. An output that isn't
+there exits 3, anything else 2, as wpctl does. Started through a link, it
+keeps all this beside the link instead, so tests that run at the same time
+don't share it."""
 import json
 import os
 import sys
@@ -40,38 +49,81 @@ def read(name, otherwise):
 
 
 default = read("wpctl.default", "57")
+there = {"57"}
+if default == "71":
+    there.add("71")
+elif not os.path.exists(os.path.join(out, "wpctl.gone.61")):
+    there.add("61")
+
+
+def number(output):
+    """The output's number; it exits when there is no such output."""
+    n = default if output == "@DEFAULT_AUDIO_SINK@" else output
+    if n not in ("57", "61", "71"):
+        sys.exit(2)
+    if n not in there:
+        print(f"Object '{n}' not found", file=sys.stderr)
+        sys.exit(3)
+    return n
 
 
 def files(output):
-    """Where the volume and the mute of an output are kept; none: not one."""
-    number = default if output == "@DEFAULT_AUDIO_SINK@" else output
-    if number not in ("57", "61"):
-        sys.exit(2)
-    end = "" if number == "57" else "." + number
+    """Where the volume and the mute of an output are kept."""
+    n = number(output)
+    if n == "57":
+        end = ".headphones" if read("wpctl.route", "") == "headphones" else ""
+    else:
+        end = ".61"
     return "wpctl.volume" + end, os.path.join(out, "wpctl.muted" + end)
 
 
-percent = len(args) == 5 and args[0] == "set-volume" and args[3:] == ["-l", "1.0"] \
+def change(command):
+    stuck = read("wpctl.stuck", None)
+    if stuck is not None and stuck in ("", command):
+        sys.exit(1)
+
+
+def just_changed():
+    """Whether the call before this one was a change: this one reads it back."""
+    with open(os.path.join(out, "wpctl.calls")) as f:
+        calls = f.read().splitlines()
+    return len(calls) > 1 and json.loads(calls[-2])[:1] in (["set-volume"], ["set-mute"])
+
+
+percent = len(args) in (3, 5) and args[0] == "set-volume" and args[3:] in ([], ["-l", "1.0"]) \
     and args[2].endswith("%") and args[2][:-1].isdigit()
 if len(args) == 2 and args[0] == "get-volume":
     volume, muted = files(args[1])
+    if os.path.exists(os.path.join(out, "wpctl.unread")) and just_changed():
+        sys.exit(1)
     print(f"Volume: {read(volume, '0.40')}" + (" [MUTED]" if os.path.exists(muted) else ""))
 elif len(args) == 3 and args[0] == "set-mute" and args[2] in ("toggle", "0", "1"):
     _, muted = files(args[1])
+    change(args[0])
     mute = not os.path.exists(muted) if args[2] == "toggle" else args[2] == "1"
     if mute:
         open(muted, "w").close()
     elif os.path.exists(muted):
         os.remove(muted)
-elif args == ["inspect", "@DEFAULT_AUDIO_SINK@"]:
-    print(f'id {default}, type PipeWire:Interface:Node\n  * media.class = "Audio/Sink"')
+elif len(args) == 2 and args[0] == "inspect":
+    n = number(args[1])
+    print(f"id {n}, type PipeWire:Interface:Node")
+    if n == "57":
+        print('    card.profile.device = "6"\n  * device.id = "45"')
+    print('  * media.class = "Audio/Sink"')
+    print('  * node.name = "' + ("alsa_output.analog" if n == "57" else "alsa_output.hdmi") + '"')
 elif len(args) == 2 and args[0] == "set-default" and args[1] in ("57", "61", "70"):
     pass
 elif percent and args[1] == "80":
     pass
 elif percent:
     volume, _ = files(args[1])
+    change(args[0])
+    value = int(args[2][:-1]) / 100
+    if len(args) == 5:
+        value = min(value, 1.0)
+    rounds = read("wpctl.rounds", None)
     with open(os.path.join(out, volume), "w") as f:
-        f.write(f"{int(args[2][:-1]) / 100:.2f}\n")
+        f.write((rounds if rounds and args[2] == "50%" else f"{value:.2f}") + "\n")
 else:
     sys.exit(2)

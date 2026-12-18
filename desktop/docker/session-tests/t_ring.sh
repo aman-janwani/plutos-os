@@ -9,11 +9,16 @@
 # - Focus doesn't hold it back. While presenting it is there without the name.
 # - A locked screen has no card (pikko-lock shows what rings itself). Unlocked, it is back, and the
 #   restart toast, which has the same place, waits for it.
-# - It goes below the assistant's bar, and on a small screen the banners go below it.
+# - It goes below the assistant's bar, and on a small screen the banners go below it: those that
+#   come while it is there, and those there already. When it goes they go back up.
 # - What was missed stays until OK.
 # - It goes when the ringer dies and is back when the ringer is. A page whose web process died is
 #   made again with what rings, and what is typed goes into the window again.
-# - The ringer hears from the shell about 12 or 24 hours, the battery and the lid.
+# - A name that comes after its ringer went is dropped: the next ringer numbers its rings from 1
+#   again, and its ring 1 has a name of its own.
+# - The ringer hears from the shell about 12 or 24 hours, the battery and the lid, and a new
+#   ringer hears it again. The rig's only screen isn't a laptop's own: plugged in, closing the lid
+#   does nothing (design 9.2.12), so the lid is checked on battery.
 # rig_wait takes its command in single quotes on purpose; it is eval'd later.
 # shellcheck disable=SC2016
 # shellcheck source-path=SCRIPTDIR
@@ -225,12 +230,64 @@ rig_key Return
 rig_wait '[ "$(missed)" = "[]" ]' 5 || rig_assert_eq "$(missed)" "[]" "OK takes it away"
 expect_no_card "OK closes the card"
 
+# ------------------------------------------------- a name from a ringer that went
+# A stand-in (rig/ringer_twice.py) goes while the card asks for ring 1's name, and answers a second
+# later. Then it is the next ringer, whose ring 1 is another timer with a name of its own.
+ringer_end TERM
+rig_wait '! rig_bus_has session org.pikkoos.Ringer1' 5 || rig_assert_eq "a ringer" "none" "the ringer ends"
+TWICE_LOG="$RIG_OUT/ringer-twice.log"
+rm -f "$TWICE_LOG"
+rig_spawn python3 desktop/docker/rig/ringer_twice.py "$TWICE_LOG" >"$RIG_OUT/ringer-twice.out" 2>&1
+twice="$RIG_LAST_PID"
+expect_card "Feed the cat" "the next ringer's ring 1 has its own name"
+grep -qx "answered Wake up" "$TWICE_LOG" ||
+  rig_assert_eq "$(tr '\n' ' ' <"$TWICE_LOG")" "... answered Wake up ..." "the first name came after its ringer went"
+kill "$twice"
+wait "$twice" 2>/dev/null || true
+expect_no_card "the stand-in is gone"
+ringer_start
+
 # ------------------------------------------------- a small screen
 wlr-randr --output HEADLESS-1 --custom-mode 1000x700
+# Where the first banner begins, from the top of the screen.
+banner_top() { shell_json 'next((str(round(p["rect"][1])) for p in s["protected"] if p["surface"] == "banners"), "")'; }
+# A notification that stays until it is closed: its id.
+note() { notify-send -p -t 0 "$@"; }
+unnote() { # ID
+  gdbus call --session -d org.freedesktop.Notifications -o /org/freedesktop/Notifications \
+    -m org.freedesktop.Notifications.CloseNotification "$1" >/dev/null
+  rig_wait '[ -z "$(banner_top)" ]' 5 || rig_assert_eq "$(banner_top)" "" "the banner closes"
+}
+# Its colour where Stop is: the button's blue when no banner lies over it.
+at_stop() { # SHOT
+  rig_shot "$1" && rig_pixel "$1" $((x + w - 14)) $((y + h / 2))
+}
+
+# A banner there first goes below the card, and back up when the card goes.
+note_id="$(note "Post" "A parcel is at the door.")"
+rig_wait '[ -n "$(banner_top)" ]' 10 || rig_assert_eq "$(shell_names)" "a banner" "a notification first"
+sleep 1 # its way in is over: it is where it rests
+alone="$(banner_top)"
 tell StartTimer 1 Rice
 expect_card Rice "a timer on a small screen"
 rig_wait '[ -n "$(rect)" ]' 5 || rig_assert_eq "nowhere" "somewhere" "where the card is"
-notify-send "Dinner" "It is nearly ready."
+sleep 1
+read -r x y w h < <(rect)
+rig_wait "[ \"\$(banner_top)\" -ge $((y + h)) ]" 5 ||
+  rig_assert_eq "$(banner_top) from the top" "$((y + h)) or more" "a banner that was there goes below the card"
+rig_wait '[ "$(at_stop small-first)" = "#1F4FC4" ]' 5 ||
+  rig_assert_eq "$(at_stop small-first)" "#1F4FC4" "the banner doesn't cover Stop"
+tell Answer "$(ring_id)" stop
+expect_no_card "answered"
+rig_wait "[ \"\$(banner_top)\" = $alone ]" 5 ||
+  rig_assert_eq "$(banner_top) from the top" "$alone" "the banner goes back up when the card goes"
+unnote "$note_id"
+
+# A banner that comes while the card is there opens below it, and goes back up after it too.
+tell StartTimer 1 Rice
+expect_card Rice "another timer on a small screen"
+rig_wait '[ -n "$(rect)" ]' 5 || rig_assert_eq "nowhere" "somewhere" "where the card is"
+note_id="$(note "Dinner" "It is nearly ready.")"
 rig_wait 'shell_names | grep -q "It is nearly ready"' 10 || rig_assert_eq "$(shell_names)" "a banner" "a notification meanwhile"
 sleep 0.5
 read -r x y w h < <(rect)
@@ -238,6 +295,9 @@ rig_shot small
 rig_assert_eq "$(rig_pixel small $((x + w - 14)) $((y + h / 2)))" "#1F4FC4" "the banner doesn't cover Stop"
 tell Answer "$(ring_id)" stop
 expect_no_card "answered"
+rig_wait "[ \"\$(banner_top)\" = $alone ]" 5 ||
+  rig_assert_eq "$(banner_top) from the top" "$alone" "the banner goes back up when the card goes"
+unnote "$note_id"
 wlr-randr --output HEADLESS-1 --custom-mode 1440x900
 
 # ------------------------------------------------- what the ringer hears about this computer
@@ -247,12 +307,23 @@ sentence() { ringer State | json 'v["sentence"]["text"]'; }
 expect_sentence() { # PATTERN WHAT
   rig_wait "sentence | grep -qE $(printf %q "$1")" 10 || rig_assert_eq "$(sentence)" "$1" "$2"
 }
+# On battery, where the screen doesn't hold the lid open. "Sleep after" is off there for now, or
+# the sentence would be about the battery.
+gsettings set org.pikkoos.power sleep-battery-minutes 0
+laptop_set OnBattery true
 expect_sentence 'Keep the lid open\.$' "closing the lid makes this computer sleep"
+laptop_set OnBattery false
+expect_sentence '^Next alarm in [^.]+\.$' "plugged in, with another screen, closing it does nothing"
+laptop_set OnBattery true
+expect_sentence 'lid open\.$' "unplugged, it sleeps"
+ringer_end TERM
+ringer_start
+expect_sentence 'lid open\.$' "a new ringer is told"
 gsettings set org.pikkoos.power lid-close-action nothing
 rig_wait '! sentence | grep -q lid' 10 || rig_assert_eq "$(sentence)" "nothing about the lid" "closing it does nothing"
 gsettings set org.pikkoos.power lid-close-action sleep
 expect_sentence 'lid open\.$' "it sleeps again"
 gsettings set org.gnome.desktop.interface clock-format 12h
-laptop_set OnBattery true
+gsettings set org.pikkoos.power sleep-battery-minutes 10
 expect_sentence '^Plug this computer in, or it may be asleep at [0-9]+:[0-9]{2} [AP]M\.$' "on battery, in 12 hours"
 echo "ring ok"

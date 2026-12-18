@@ -5,7 +5,8 @@
 //! `hidden(true)`: each window's web view is destroyed (the web process
 //! exits) while the windows keep their size and state; `hidden(false)`: the
 //! views come back and the pages get their state. When the last window
-//! closes the process exits (nothing holds the application).
+//! closes the process exits (only Files holds the application, until what it
+//! does in the background is done).
 
 use std::cell::OnceCell;
 use std::path::Path;

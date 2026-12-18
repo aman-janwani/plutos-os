@@ -4,6 +4,7 @@ Starts Firefox ESR headless on a new profile with the pikko-browser .deb install
 then over WebDriver BiDi (Firefox's own remote protocol) checks that:
   - the policy file is read: every policy in it is active, none has an error;
   - both add-ons are force-installed and enabled (Plutos page tools, Plutos theme);
+  - Firefox records the data the page tools say they send (the page's content);
   - the add-on reaches the native-messaging host (the same call the popup makes)
     and the host answers: with no agentd, the assistant is "off";
   - the host refuses a message it doesn't know.
@@ -182,6 +183,10 @@ def main():
         a = addons.get(aid, {})
         check(a.get("active") is True, f"{name} is installed and enabled",
               {k: a.get(k) for k in ("active", "userDisabled", "appDisabled", "location")} if a else "not installed")
+    # "Summarise this page" hands the page's text to the native host, which Mozilla
+    # counts as data sent outside the browser: Firefox must list it for the person.
+    said = (addons.get(ADDON, {}).get("userPermissions") or {}).get("data_collection")
+    check(said == ["websiteContent"], "Firefox lists the website content Plutos page tools sends", said)
 
     if failures:
         log.seek(0)

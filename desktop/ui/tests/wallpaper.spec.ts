@@ -163,5 +163,5 @@ test("a thumbnail's name is encoded into its path", async ({ page }) => {
     { event: "wallpaper", data: { opened: true, choices: ["sunrise", "../x?y#z"], screens: ONE } } as const,
   ]);
   const srcs = await page.locator("img.thumb").evaluateAll((imgs) => imgs.map((i) => i.getAttribute("src")));
-  expect(srcs).toEqual(["thumbs/sunrise.svg", "thumbs/..%2Fx%3Fy%23z.svg"]);
+  expect(srcs).toEqual(["thumbs/sunrise.jpg", "thumbs/..%2Fx%3Fy%23z.jpg"]);
 });

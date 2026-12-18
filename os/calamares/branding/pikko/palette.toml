@@ -1,20 +1,19 @@
-# Installer colours. First copied from the prototype boards and the brand sheet
-# (brand/README.md); replaced by a generated copy of desktop/ui/src/lib/tokens.css once
-# SP1 Task 8 is on the branch (os/calamares/tests/t_screens.sh palette_matches_tokens).
+# Installer colours: the values of desktop/ui/src/lib/tokens.css, by what each one does.
 [colors]
-coral = "#C98E62"        # primary buttons, highlights
-ink = "#16141A"          # text on light
-on_coral = "#16141A"     # text on the coral button
-night = "#16141A"        # window background
-surface = "#2E2B33"      # cards
-line = "#8E3B22"         # card borders
-mist = "#F4E6D2"         # text on dark
-muted = "#A8A2AF"        # secondary text
-sky = "#8CCBEA"          # "on this device" signals
-peach = "#F4E6D2"        # warm accents
-warn = "#C98E62"         # warnings
+brand = "#1F4FC4"        # the main button
+on_brand = "#FFFFFF"     # text on it
+brand_on_dark = "#8FB0FF" # a chosen row, a highlight
+ink = "#12151C"          # text on brand_on_dark
+night = "#0E1116"        # window background
+surface = "#181C24"      # cards
+line = "#262C37"         # card borders
+field_line = "#6B7485"   # borders of fields and buttons (3:1 on a card)
+mist = "#F2F4F8"         # text
+muted = "#9AA3B2"        # secondary text
+working = "#7BDCC0"      # "on this device" and steps that are done
+warn = "#FF8E88"         # warnings
 white = "#FFFFFF"
 
 [fonts]
 body = "Inter"
-heading = "Unbounded"
+heading = "Inter Display"

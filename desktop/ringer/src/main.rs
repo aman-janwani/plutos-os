@@ -45,9 +45,8 @@ fn main() -> ExitCode {
         }
     };
     look_after_sleep(wake);
-    // Dropped at the end, which stops the chime and puts the sound level back.
-    let sound = Sound::start(tools(), dir, desk.boot());
-    loop {
+    let sound = Sound::start(tools(), dir);
+    let code = loop {
         let look = desk.look();
         sound.want(look.want);
         if look.changed
@@ -55,14 +54,23 @@ fn main() -> ExitCode {
         {
             // Nobody could stop what rings. Starting again finds a new bus, if there is one.
             eprintln!("pikko-ringer: the session bus is gone: {e}");
-            return ExitCode::FAILURE;
+            break ExitCode::FAILURE;
         }
-        match woken.recv_timeout(look.wait) {
-            Ok(Wake::Quit) => return ExitCode::SUCCESS,
-            Ok(Wake::Hear) => sound.want(Want::Sample),
-            Ok(Wake::Look) | Err(_) => {}
+        desk.save();
+        // The next look is enough for everyone who has asked for one until then.
+        let first = woken.recv_timeout(look.wait).into_iter();
+        let woke: Vec<Wake> = first.chain(woken.try_iter()).collect();
+        if woke.contains(&Wake::Quit) {
+            break ExitCode::SUCCESS;
         }
-    }
+        if woke.contains(&Wake::Hear) {
+            sound.want(Want::Sample);
+        }
+    };
+    // This stops the chime and puts the sound level back.
+    drop(sound);
+    desk.save_and_wait();
+    code
 }
 
 fn tools() -> Tools {
@@ -76,6 +84,7 @@ fn tools() -> Tools {
     Tools {
         play: program("pw-play"),
         ctl: program("wpctl"),
+        dump: program("pw-dump"),
         chime: PathBuf::from(CHIME),
     }
 }

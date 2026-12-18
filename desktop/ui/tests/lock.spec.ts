@@ -234,7 +234,8 @@ const toPassword = async (page: Page) => (await calls(page)).filter((c) => c.cal
 test("an alarm turns the screen blue, with Stop and Snooze above the password", async ({ page }) => {
   await open(page, WITH_CARDS);
   const ground = () => page.locator("main").evaluate((m) => getComputedStyle(m).backgroundColor);
-  expect(await ground()).toBe("rgb(22, 20, 26)");
+  // --ground (#0E1116), and --brand while it rings.
+  expect(await ground()).toBe("rgb(14, 17, 22)");
   await emit(page, ringing([ALARM]));
   expect(await ground()).toBe("rgb(31, 79, 196)");
   await expect(part(page, "time")).toHaveText("10:42");
@@ -255,7 +256,7 @@ test("an alarm turns the screen blue, with Stop and Snooze above the password", 
   ]);
   // Answered: all is as it was.
   await emit(page, ringing([]));
-  expect(await ground()).toBe("rgb(22, 20, 26)");
+  expect(await ground()).toBe("rgb(14, 17, 22)");
   await expect(button(page, "Stop")).toHaveCount(0);
   await expect(section(page)).toBeVisible();
 });
@@ -403,6 +404,10 @@ test("the planet rises for half a minute, and with Reduce motion it is simply th
   expect(await planet()).toEqual([500, 340, 1120]);
   await page.setViewportSize({ width: 1920, height: 1080 });
   expect(await planet()).toEqual([667, 393, 1493]);
+  // In the wallpaper's blues: the lock screen's own --planet and --planet-heart (lock.css).
+  const fills = () =>
+    page.locator(".planet").evaluate((s) => ["circle", "path"].map((t) => getComputedStyle(s.querySelector(t)!).fill));
+  expect(await fills()).toEqual(["rgb(61, 107, 219)", "rgb(95, 136, 234)"]);
 });
 
 test("what was missed is a quiet card on the dark screen, one at a time", async ({ page }) => {
@@ -411,7 +416,7 @@ test("what was missed is a quiet card on the dark screen, one at a time", async 
   const before = await boxes();
   await emit(page, ringing([], [SLEPT, MISSED]));
   expect(await boxes()).toEqual(before);
-  expect(await page.locator("main").evaluate((m) => getComputedStyle(m).backgroundColor)).toBe("rgb(22, 20, 26)");
+  expect(await page.locator("main").evaluate((m) => getComputedStyle(m).backgroundColor)).toBe("rgb(14, 17, 22)");
   const card = part(page, "missed");
   await expect(card.locator("p")).toHaveText("You missed the 8:30 alarm. And 1 more.");
   await expect(section(page)).toBeVisible();

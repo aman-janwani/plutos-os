@@ -15,7 +15,7 @@ export const EDITOR_PAGE: Record<Kind, string> = { doc: "docs", sheet: "sheets",
 export const KIND_NAME: Record<Kind, string> = { doc: "Document", sheet: "Spreadsheet", slides: "Presentation" };
 
 /** A tab's colour: documents blue, sheets green, slides orange. */
-export const KIND_COLOUR: Record<Kind, string> = { doc: "#8CCBEA", sheet: "#A8A2AF", slides: "#C98E62" };
+export const KIND_COLOUR: Record<Kind, string> = { doc: "#8FB0FF", sheet: "#9AA3B2", slides: "#FF8E88" };
 
 /** A template Home offers: its name is the host's (a closed list, never a path),
  * and the editor it opens in follows from what it is. */

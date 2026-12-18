@@ -3,19 +3,19 @@
    panel fits in it without scrolling); the panel sits at the top right,
    360 px wide, over windows, so it is
    a solid ink tint (no blur). Everything else is a transparent click
-   catcher. Type: Inter for the interface, Unbounded for nothing here (no
+   catcher. Type: Inter for the interface, Inter Display for nothing here (no
    headings above 14 px), IBM Plex Mono for numbers. */
 
 :root {
-  --panel-tint: rgba(46, 43, 51, var(--tint-opacity));
+  --panel-tint: rgba(24, 28, 36, var(--tint-opacity));
   --line: rgba(255, 255, 255, 0.13);
-  --soft: #d9cdc0;
+  --soft: var(--quiet-on-glass);
   --box: rgba(255, 255, 255, 0.06);
-  --asks: #dbb89d;
+  --asks: var(--needs-you-on-dark);
 }
 
 body {
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-regular);
@@ -46,8 +46,8 @@ body {
   box-shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.7);
 }
 [data-hc] .panel {
-  background: var(--ink);
-  border-color: var(--mist);
+  background: var(--ground);
+  border-color: var(--on-dark);
 }
 /* Grows from its top right corner, under the menu bar's control icon. */
 .panel {
@@ -72,12 +72,12 @@ body {
   position: relative;
   border-radius: 16px;
   background: rgba(255, 255, 255, 0.08);
-  color: var(--mist);
+  color: var(--on-dark);
   min-height: 72px;
   display: flex;
 }
 .tile[data-on="true"] {
-  background: var(--mist);
+  background: var(--on-dark);
   color: var(--ink);
 }
 
@@ -182,7 +182,7 @@ body {
   align-items: center;
   gap: 10px;
   background: transparent;
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-medium);
@@ -243,7 +243,7 @@ body {
   position: absolute;
   inset: 0 auto 0 0;
   border-radius: 3px;
-  background: var(--mist);
+  background: var(--on-dark);
 }
 .slider-thumb {
   position: absolute;
@@ -252,7 +252,7 @@ body {
   height: 18px;
   margin: -9px 0 0 -9px;
   border-radius: 50%;
-  background: var(--mist);
+  background: var(--on-dark);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
 }
 
@@ -292,7 +292,7 @@ body {
   min-height: 36px;
 }
 .seg[aria-checked="true"] {
-  background: var(--mist);
+  background: var(--on-dark);
   color: var(--ink);
 }
 .seg[aria-disabled="true"] {
@@ -320,7 +320,7 @@ body {
   flex: none;
 }
 .tier-label.just_does_it {
-  color: var(--sky);
+  color: var(--working-on-dark);
 }
 .tier-label.asks_first {
   color: var(--asks);
@@ -331,7 +331,7 @@ body {
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
-  color: var(--peach);
+  color: var(--on-dark);
 }
 .notice:empty {
   display: none;

@@ -135,7 +135,7 @@ function Picker() {
                     aria-pressed={s.current === name}
                     onClick={() => choose(s, name, every)}
                   >
-                    <img class="thumb" src={`thumbs/${encodeURIComponent(name)}.svg`} alt="" draggable={false} />
+                    <img class="thumb" src={`thumbs/${encodeURIComponent(name)}.jpg`} alt="" draggable={false} />
                     <span class="choice-name">{title(name)}</span>
                   </button>
                 ))}

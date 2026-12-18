@@ -14,6 +14,8 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { AppGroup } from "../src/gen/AppGroup";
 import type { Call } from "../src/gen/Call";
 import type { Event } from "../src/gen/Event";
+import type { HomeChange } from "../src/gen/HomeChange";
+import type { HomeReview } from "../src/gen/HomeReview";
 import type { NotificationView } from "../src/gen/NotificationView";
 import type { PowerView } from "../src/gen/PowerView";
 import type { ResultGroup } from "../src/gen/ResultGroup";
@@ -166,6 +168,39 @@ const WALLPAPER: Event = {
   },
 };
 
+const HOME_ASSISTANT: Event = {
+  event: "home_assistant",
+  data: { mode: "cloud", name: "Plutos", provider: "Aster", person: "Asha", cloud_configured: true, online: true },
+};
+const HOME_THREAD = {
+  v: 1,
+  items: [{ id: `review-${ID}`, at: 2, kind: "review", run: ID, job: CHANGE, name: "Downloads tidy-up", rev: 0 }],
+};
+/** A line of every kind: each has a badge in its own colours. */
+const KINDS: HomeChange[] = ["created", "edited", "moved", "ran", "screen", "drafted", "scheduled", "trashed"];
+const HOME_REVIEW: HomeReview = {
+  run: ID,
+  job: CHANGE,
+  label: "Downloads tidy-up",
+  state: "open",
+  lines: KINDS.map((what, n) => ({
+    id: `0000000${n}-0000-4000-8000-000000000000`,
+    what,
+    label: `file ${n}`,
+    app: "Files",
+    state: "kept",
+    summary_line: "Changed",
+    from_dir: "Downloads",
+    to_dir: "Documents",
+    size_kb: 12,
+    preview: null,
+  })),
+  damaged: false,
+  keep_until_unix: null,
+  ask: null,
+  notice: "",
+};
+
 type Fixture = {
   name: string;
   surface: string;
@@ -256,6 +291,18 @@ const FIXTURES: Fixture[] = [
     opts: { query: "?kind=toast" },
   },
   { name: "wallpaper picker", surface: "wallpaper", events: [WALLPAPER] },
+  {
+    name: "home, with changes to check",
+    surface: "home",
+    events: [HOME_ASSISTANT, { event: "home_jobs", data: { jobs: [] } }],
+    opts: {
+      replies: {
+        home_thread_load: { ok: { json: JSON.stringify(HOME_THREAD), damaged: false } },
+        review_open: { ok: HOME_REVIEW },
+      },
+    },
+    settle: (page) => expect(page.getByRole("region", { name: "Changes from Downloads tidy-up" })).toBeVisible(),
+  },
   {
     name: "what rings",
     surface: "ringing",
@@ -403,14 +450,15 @@ function moving(page: Page) {
   });
 }
 
-/** The font size of every visible piece of text, in page order. */
+/** The font size of every visible piece of text, in page order. The logo is a drawing, so its letters keep their size. */
 function textSizes(page: Page) {
   return page.evaluate(() =>
     Array.from(document.body.querySelectorAll("*"))
       .filter(
         (el) =>
           Array.from(el.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && n.textContent!.trim() !== "") &&
-          el.getBoundingClientRect().width > 0,
+          el.getBoundingClientRect().width > 0 &&
+          !el.closest(".logo-word"),
       )
       .map((el) => ({
         what: `${el.tagName.toLowerCase()} "${el.textContent!.trim().slice(0, 30)}"`,

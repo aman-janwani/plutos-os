@@ -46,6 +46,8 @@ pub const MAX_TIMER_S: u32 = 24 * 60 * 60;
 /// The longest gap in a day's clock that is crossed to find the minute after it. Summer time
 /// takes an hour (half an hour in places); a whole day that a country skipped isn't crossed.
 const MAX_GAP_MINUTES: i64 = 180;
+/// No computer is on for longer than this, and nothing is to wait for longer.
+const CENTURY_MS: u64 = 100 * 365 * 24 * 60 * 60_000;
 
 /// The days of the week an alarm rings on: bit 0 is Monday, bit 6 is Sunday. None of them means
 /// it rings once.
@@ -115,6 +117,11 @@ impl Moment {
     pub fn on_the_wall(&self, now: &Now) -> DateTime<Utc> {
         now.wall + TimeDelta::milliseconds(self.left_ms(now))
     }
+
+    /// Whether it can be reckoned with, as [`is_near`] says of a day.
+    fn is_near(&self) -> bool {
+        is_near(self.at.date_naive()) && self.up_ms <= CENTURY_MS
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +156,12 @@ pub struct Timer {
     pub left_ms: u64,
 }
 
+/// Whether a day can be reckoned with. No computer's clock gets as far as the year 9999, and long
+/// after it comes the last day that `chrono` knows.
+fn is_near(day: NaiveDate) -> bool {
+    (0..=9999).contains(&day.year())
+}
+
 pub(crate) fn delta(ms: u64) -> TimeDelta {
     TimeDelta::milliseconds(i64::try_from(ms).unwrap_or(i64::MAX / 2))
 }
@@ -163,8 +176,12 @@ pub fn instant<Z: TimeZone>(
     zone: &Z,
 ) -> Option<DateTime<Utc>> {
     let wanted = date.and_hms_opt(u32::from(hour), u32::from(minute), 0)?;
-    (0..=MAX_GAP_MINUTES)
-        .find_map(|crossed| first_showing(wanted + TimeDelta::minutes(crossed), zone))
+    (0..=MAX_GAP_MINUTES).find_map(|crossed| {
+        first_showing(
+            wanted.checked_add_signed(TimeDelta::minutes(crossed))?,
+            zone,
+        )
+    })
 }
 
 /// The first moment the clock on the wall shows `shown`.
@@ -316,6 +333,16 @@ mod tests {
     fn a_time_that_is_no_time_is_never_due() {
         assert_eq!(instant(d(2026, 12, 17), 24, 0, &London), None);
         assert_eq!(instant(d(2026, 12, 17), 7, 60, &London), None);
+    }
+
+    #[test]
+    fn the_end_of_all_days_has_no_time() {
+        // In New York its last evening would be a day that isn't there any more.
+        assert_eq!(instant(NaiveDate::MAX, 23, 59, &New_York), None);
+        assert!(is_near(d(9999, 12, 31)) && is_near(d(1969, 12, 31)));
+        for far in [d(10_000, 1, 1), NaiveDate::MAX, NaiveDate::MIN] {
+            assert!(!is_near(far), "{far}");
+        }
     }
 
     #[test]
