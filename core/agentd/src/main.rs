@@ -85,6 +85,13 @@ struct Args {
     #[cfg(all(feature = "test-hooks", debug_assertions))]
     #[arg(long, requires = "fake_vision_script", value_name = "MS")]
     fake_vision_step_delay_ms: Option<u64>,
+    /// With --fake-system: with "This device only" on, `do` takes its actions
+    /// from this file, as --fake-vision-script does for the cloud model, but as
+    /// the on-device text model: only the tools it is offered, never a picture
+    /// (debug test builds only). --fake-vision-dump dumps what it was shown.
+    #[cfg(all(feature = "test-hooks", debug_assertions))]
+    #[arg(long, requires = "fake_system", value_name = "FILE")]
+    fake_local_script: Option<PathBuf>,
 }
 
 /// Settings that could redirect where requests go are honoured in debug builds only.
@@ -164,35 +171,54 @@ fn with_computer(service: Service, args: &Args, config_file: &Path) -> std::io::
     #[cfg(feature = "test-hooks")]
     {
         #[cfg(debug_assertions)]
-        let script = args.fake_vision_script.clone();
+        let (script, local_script) = (
+            args.fake_vision_script.clone(),
+            args.fake_local_script.clone(),
+        );
         #[cfg(not(debug_assertions))]
-        let script: Option<PathBuf> = None;
+        let (script, local_script): (Option<PathBuf>, Option<PathBuf>) = (None, None);
+        let looks = || fake::FakeVision {
+            dump: args.fake_vision_dump.clone(),
+            text: args
+                .fake_vision_text
+                .clone()
+                .unwrap_or_else(|| "(pretend screen description)".into()),
+            delay: Duration::from_millis(args.fake_vision_delay_ms.unwrap_or(0)),
+        };
+        let mut model: Option<Arc<dyn pikko_agent::computer::VisionModel>> = None;
         if args.fake_vision_dump.is_some()
             || args.fake_vision_text.is_some()
             || args.fake_vision_delay_ms.is_some()
             || script.is_some()
         {
-            let looks = fake::FakeVision {
-                dump: args.fake_vision_dump.clone(),
-                text: args
-                    .fake_vision_text
-                    .clone()
-                    .unwrap_or_else(|| "(pretend screen description)".into()),
-                delay: Duration::from_millis(args.fake_vision_delay_ms.unwrap_or(0)),
-            };
-            let model: Arc<dyn pikko_agent::computer::VisionModel> = match script {
+            model = Some(match script {
                 #[cfg(debug_assertions)]
-                Some(file) => match fake::ScriptedVision::load(&file, looks) {
+                Some(file) => match fake::ScriptedVision::load(&file, looks()) {
                     Ok(m) => Arc::new(m.with_step_delay(Duration::from_millis(
                         args.fake_vision_step_delay_ms.unwrap_or(0),
                     ))),
                     Err(words) => return Err(std::io::Error::other(words)),
                 },
-                _ => Arc::new(looks),
-            };
+                _ => Arc::new(looks()),
+            });
+        }
+        // The on-device text model (Task 39), played from its own script.
+        let local: Option<Arc<dyn pikko_agent::computer::VisionModel>> = match local_script {
+            Some(file) => match fake::ScriptedVision::load(&file, looks()) {
+                Ok(m) => Some(Arc::new(m.on_device())),
+                Err(words) => {
+                    return Err(std::io::Error::other(
+                        words.replace("--fake-vision-script", "--fake-local-script"),
+                    ));
+                }
+            },
+            None => None,
+        };
+        if model.is_some() || local.is_some() {
             vision = Arc::new(fake::FakeVisionSource {
                 handle: service.chooser.vision_handle(),
                 model,
+                local,
             });
         }
     }

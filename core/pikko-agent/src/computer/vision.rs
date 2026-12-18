@@ -222,7 +222,8 @@ pub fn device_system_prompt() -> String {
 /// The tools the on-device model is offered: the text loop's, less those
 /// that need a picture (look, and clicks, drags and scrolls by point; the
 /// named actions press, scroll and the rest by node). Small models do
-/// worse with many tools; Task 39 measures how many.
+/// worse with many tools; Task 39 measures this set against all of them
+/// (`device_tools_offered`).
 const DEVICE_TOOLS: [&str; 9] = [
     "computer.node.act",
     "computer.app.verb",
@@ -247,6 +248,18 @@ pub fn device_tool_schemas() -> Vec<Value> {
                 .cloned()
         })
         .collect()
+}
+
+/// The tools the on-device model is offered: [`device_tool_schemas`]. To
+/// measure how many tools a small model copes with (Task 39), a debug build
+/// offers every text-loop tool instead when `PIKKO_TEST_DEVICE_TOOLS=all`;
+/// a release build never reads it.
+fn device_tools_offered() -> Vec<Value> {
+    if cfg!(debug_assertions) && std::env::var("PIKKO_TEST_DEVICE_TOOLS").as_deref() == Ok("all") {
+        text_loop_tool_schemas()
+    } else {
+        device_tool_schemas()
+    }
 }
 
 /// Chooses the next on-screen action with a vision-capable model, or (on
@@ -282,7 +295,7 @@ impl OpenAiVisionModel {
     /// The text loop's prompt and tools for this model.
     fn text_loop_setup(&self) -> (String, Vec<Value>) {
         if self.on_device {
-            (device_system_prompt(), device_tool_schemas())
+            (device_system_prompt(), device_tools_offered())
         } else {
             (text_loop_system_prompt(), text_loop_tool_schemas())
         }
