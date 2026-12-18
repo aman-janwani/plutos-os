@@ -18,8 +18,8 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use gtk4::glib;
-use pikko_browser_core::update::{UpdateWatch, library_from_maps, may_restart};
 use pikko_browser_core::update::IDLE_BEFORE_RESTART_MS;
+use pikko_browser_core::update::{UpdateWatch, library_from_maps, may_restart};
 use webkit6::WebView;
 use webkit6::prelude::*;
 
@@ -117,7 +117,11 @@ fn idle_for_rule(idle_ms: u64) -> u64 {
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
     {
-        return if idle_ms >= test { IDLE_BEFORE_RESTART_MS } else { 0 };
+        return if idle_ms >= test {
+            IDLE_BEFORE_RESTART_MS
+        } else {
+            0
+        };
     }
     idle_ms
 }

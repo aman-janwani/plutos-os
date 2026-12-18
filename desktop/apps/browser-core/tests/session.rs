@@ -173,8 +173,7 @@ fn only_addresses_are_kept_never_what_a_page_was_sent() {
         }],
     };
     SessionFile::save(&path, &s).unwrap();
-    let raw: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let tab = raw["windows"][0]["tabs"][0].as_object().unwrap();
     let mut keys: Vec<&str> = tab.keys().map(String::as_str).collect();
     keys.sort();
@@ -183,7 +182,11 @@ fn only_addresses_are_kept_never_what_a_page_was_sent() {
     // Pages that aren't web addresses are saved as blank tabs.
     assert_eq!(raw["windows"][0]["tabs"][1]["url"], "");
     assert_eq!(raw["windows"][0]["tabs"][2]["url"], "");
-    assert!(!std::fs::read_to_string(&path).unwrap().contains("secret-marker"));
+    assert!(
+        !std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("secret-marker")
+    );
     let back = SessionFile::load(&path).unwrap();
     assert_eq!(back.windows[0].tabs.len(), 3);
     assert_eq!(back.windows[0].tabs[0].scroll, 640);

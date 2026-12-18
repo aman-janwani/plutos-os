@@ -312,7 +312,11 @@ impl PageTabs {
             .iter()
             .filter(|s| s.awake)
             .map(|s| s.id)
-            .filter(|id| self.view(*id).and_then(|v| v.uri()).is_some_and(|u| !u.is_empty()))
+            .filter(|id| {
+                self.view(*id)
+                    .and_then(|v| v.uri())
+                    .is_some_and(|u| !u.is_empty())
+            })
             .collect();
         let round = self.close_check_round.get().wrapping_add(1);
         self.close_check_round.set(round);
@@ -329,7 +333,11 @@ impl PageTabs {
         }
         self.close_check_step();
         let weak = Rc::downgrade(self);
-        let wait = if auto { AUTO_CLOSE_CHECK } else { ASKED_CLOSE_CHECK };
+        let wait = if auto {
+            AUTO_CLOSE_CHECK
+        } else {
+            ASKED_CLOSE_CHECK
+        };
         glib::timeout_add_local_once(wait, move || {
             if let Some(t) = weak.upgrade()
                 && t.close_check_round.get() == round
@@ -646,9 +654,7 @@ impl PageTabs {
                 }
                 LoadEvent::Finished => {
                     let failed = t.failed.borrow().contains(&id);
-                    if !failed
-                        && let (Some(h), Some(url)) = (&t.history, v.uri())
-                    {
+                    if !failed && let (Some(h), Some(url)) = (&t.history, v.uri()) {
                         let title = v.title().map(|s| s.to_string()).unwrap_or_default();
                         if let Err(e) = h.visit(&url, &title, unix_ms()) {
                             eprintln!("pikko-browser: history: {e}");
@@ -717,7 +723,8 @@ impl PageTabs {
             if let Some((_, older)) = older {
                 older.ignore();
             }
-            t.host.event("browser_resend", json!({ "tab": id.0, "site": site }));
+            t.host
+                .event("browser_resend", json!({ "tab": id.0, "site": site }));
             t.host.changed();
             true
         });

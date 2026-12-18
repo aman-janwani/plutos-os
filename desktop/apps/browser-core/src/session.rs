@@ -174,7 +174,11 @@ impl SessionFile {
 
 /// A web address as it is, anything else as a blank tab.
 fn web_or_blank(url: &str) -> String {
-    if is_web(url) { url.to_string() } else { String::new() }
+    if is_web(url) {
+        url.to_string()
+    } else {
+        String::new()
+    }
 }
 
 /// Writes `bytes` to `path` through a temporary file and a rename, so the
