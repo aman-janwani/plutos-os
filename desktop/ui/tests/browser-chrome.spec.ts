@@ -33,7 +33,8 @@ async function open(page: Page, first: BrowserState = EMPTY) {
   await page.waitForFunction(() => window.__mockApp!.calls.some((c) => c.call === "browser_ready"));
 }
 
-const address = (page: Page) => page.getByRole("textbox", { name: "Address" });
+// A combobox: the address bar suggests from history and bookmarks (Task 45c).
+const address = (page: Page) => page.getByRole("combobox", { name: "Address" });
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const security = (page: Page) => page.getByTestId("security");
 

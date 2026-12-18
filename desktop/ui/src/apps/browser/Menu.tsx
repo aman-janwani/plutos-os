@@ -1,9 +1,10 @@
-// The browser menu (Task 45d). It is drawn in the popover, a small chrome view over the page,
+// The browser menu (Task 45d; Task 45e's "New private window" and Task 45j's "Open in Firefox"). It is drawn in the popover, a small chrome view over the page,
 // never in the page. Each item is one call to the host; the host does the work.
 import { useEffect, useRef } from "preact/hooks";
 import type { BrowserTools } from "../../gen/apps/BrowserTools";
 import type { MenuItem } from "../../gen/apps/MenuItem";
 import { appCall } from "../../lib/appbridge";
+import { OPEN_IN_FIREFOX } from "./CompatBar";
 import "./tools.css";
 
 export const menu = (item: MenuItem) =>
@@ -63,6 +64,12 @@ export function Menu({ tools }: { tools: BrowserTools }) {
       </button>
       <button type="button" role="menuitem" class="bt-item" onClick={() => menu("print")}>
         Print…
+      </button>
+      <button type="button" role="menuitem" class="bt-item" onClick={() => menu("open_in_firefox")}>
+        {OPEN_IN_FIREFOX}
+      </button>
+      <button type="button" role="menuitem" class="bt-item" onClick={() => menu("new_private_window")}>
+        New private window
       </button>
       <hr class="bt-line" />
       <button type="button" role="menuitem" class="bt-item" onClick={() => menu("downloads")}>

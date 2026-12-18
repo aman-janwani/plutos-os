@@ -7,9 +7,9 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  --key: color-mix(in srgb, var(--mist) 9%, transparent);
-  --key-hover: color-mix(in srgb, var(--mist) 16%, transparent);
-  --line: color-mix(in srgb, var(--mist) 16%, transparent);
+  --key: color-mix(in srgb, var(--on-dark) 9%, transparent);
+  --key-hover: color-mix(in srgb, var(--on-dark) 16%, transparent);
+  --line: color-mix(in srgb, var(--on-dark) 16%, transparent);
 }
 .browser button,
 .browser input {
@@ -17,7 +17,7 @@
   font-size: var(--fs-body);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  color: var(--mist);
+  color: var(--on-dark);
 }
 .browser button {
   cursor: pointer;
@@ -86,10 +86,10 @@
   background: var(--key);
 }
 .br-field:focus-within {
-  border-color: var(--haze);
+  border-color: var(--brand-on-dark);
 }
 .br-field[data-problem] {
-  border-color: var(--coral);
+  border-color: var(--needs-you-on-dark);
 }
 .br-input {
   flex: 1;
@@ -100,7 +100,7 @@
   outline: none;
 }
 .br-input::placeholder {
-  color: var(--grey);
+  color: var(--quiet-on-dark);
 }
 .br-security {
   display: inline-flex;
@@ -113,13 +113,13 @@
   font-weight: var(--fw-medium);
 }
 .br-security[data-security="secure"] {
-  color: var(--haze);
+  color: var(--brand-on-dark);
 }
 .br-security[data-security="not_secure"] {
-  color: var(--grey);
+  color: var(--quiet-on-dark);
 }
 .br-security[data-security="error"] {
-  color: var(--coral);
+  color: var(--needs-you-on-dark);
 }
 .br-security .br-icon {
   inline-size: 1rem;
@@ -133,8 +133,8 @@
   margin: 0;
   padding: 0.375rem 0.75rem;
   border-radius: 8px;
-  background: var(--moon);
-  color: var(--mist);
+  background: var(--surface-dark);
+  color: var(--on-dark);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
@@ -151,14 +151,14 @@
 }
 .br-hint {
   margin: 0;
-  color: var(--grey);
+  color: var(--quiet-on-dark);
 }
 
 .br-card {
   max-inline-size: 34rem;
   padding: 2rem;
   border-radius: 16px;
-  background: var(--moon);
+  background: var(--surface-dark);
 }
 .br-card h1 {
   margin: 0 0 0.75rem;
@@ -174,14 +174,14 @@
 }
 .br-card .br-refused-problem {
   margin: 1rem 0 0;
-  color: var(--coral);
+  color: var(--needs-you-on-dark);
 }
 .br-primary {
   min-block-size: 2.25rem;
   padding: 0.5rem 1.25rem;
   border: 0;
   border-radius: 999px;
-  background: var(--coral);
+  background: var(--brand-on-dark);
   color: var(--ink) !important;
   font-weight: var(--fw-bold);
 }
@@ -196,14 +196,7 @@
 /* Task 45c: the tab strip, suggestions, first run, the restart and resend bars. */
 /* Plutos Browser's chrome. Task 45c's parts: the tab strip, the address
    bar's suggestions, the first-run question and the restart bar. */
-.browser {
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  background: var(--moon);
-  color: #fff;
-  font-family: var(--font-ui);
-}
+/* (45b's .browser rule above lays the chrome out; the strip sits on ink.) */
 .sr-only {
   position: absolute;
   width: 1px;
@@ -215,6 +208,7 @@
 
 /* ---- the tab strip ---- */
 .browser-strip {
+  background: var(--ink);
   display: flex;
   align-items: center;
   gap: 4px;
@@ -326,7 +320,7 @@
   padding: 4px;
   list-style: none;
   border-radius: 12px;
-  background: var(--boot-black);
+  background: var(--ground);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
 .browser-suggestion {
@@ -348,7 +342,7 @@
   text-overflow: ellipsis;
 }
 .browser-suggestion-url {
-  color: var(--haze);
+  color: var(--brand-on-dark);
   font-size: var(--fs-footnote);
   white-space: nowrap;
   overflow: hidden;
@@ -362,7 +356,7 @@
   justify-content: space-between;
   gap: 12px;
   padding: 6px 12px;
-  background: var(--heart-ice);
+  background: var(--soft-fill);
   color: var(--ink);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-medium);
@@ -382,7 +376,7 @@
   width: min(420px, calc(100% - 32px));
   padding: 24px;
   border-radius: 16px;
-  background: var(--heart-ice);
+  background: var(--soft-fill);
   color: var(--ink);
 }
 .browser-first-run h2 {
@@ -424,7 +418,7 @@
   justify-content: space-between;
   gap: 12px;
   padding: 8px 12px;
-  background: var(--heart-ice);
+  background: var(--soft-fill);
   color: var(--ink);
   font-size: var(--fs-footnote);
 }
@@ -434,32 +428,59 @@
   flex: none;
 }
 
-/* Task 45d's stand-in chrome (kept for its own rules until its parts join 45b's chrome). */
-/* Plutos Browser's chrome. Stub of Task 45b's styles: one row for the address. */
-.bc {
-  display: flex;
-  flex-direction: column;
-}
-.bc-row {
+/* Plutos Browser integration: the key icon (Task 45i), a tab's note (Task
+   45f), the save bar and the private window (Task 45e). */
+.br-note {
   display: flex;
   align-items: center;
-  gap: 0.375rem;
-  height: 52px;
-  padding: 0 0.625rem;
-  box-sizing: border-box;
+  gap: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--soft-fill);
+  color: var(--ink);
 }
-.bc-address {
+.br-note button {
+  color: var(--ink);
+}
+.save-bar,
+.br-compat {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--soft-fill);
+  color: var(--ink);
+}
+.save-bar p,
+.br-compat p {
+  margin: 0;
   flex: 1;
-  min-width: 0;
-  height: 2.125rem;
-  padding: 0 0.75rem;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 0.5rem;
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--mist);
-  font: inherit;
 }
-.bc-address:focus-visible {
-  outline: var(--focus-ring);
-  outline-offset: 1px;
+.save-bar button {
+  color: var(--ink);
+}
+.br-private-label {
+  padding: 0 0.5rem;
+  font-weight: 600;
+  color: var(--on-dark);
+}
+.browser-private .br-bar,
+.browser-private .browser-strip {
+  background: var(--ground);
+}
+
+/* The page is a native view laid over .br-page, above anything this page
+   draws there: lists and questions that would sit over the page take their
+   place in the flow instead, and the page area shrinks while they show. */
+.br-address .browser-suggestions {
+  position: static;
+  margin-block-start: 0.25rem;
+  box-shadow: none;
+}
+.browser .browser-scrim {
+  position: static;
+  inset: auto;
+  z-index: auto;
+  padding: 0.75rem;
+  background: var(--surface-dark);
 }

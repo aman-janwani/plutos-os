@@ -1,5 +1,5 @@
 /* Plutos Browser's tools (Task 45d): the find bar and the permission bar in the chrome, and the
-   menu, downloads and bookmarks in the popover over the page. Ink behind, coral for the one thing
+   menu, downloads and bookmarks in the popover over the page. Ink behind, the brand's light blue for the one thing
    to do. Sizes are in rem so the text scale applies. */
 .bt-key {
   min-height: 2rem;
@@ -7,7 +7,7 @@
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 0.5rem;
   background: rgba(255, 255, 255, 0.08);
-  color: var(--mist);
+  color: var(--on-dark);
   font: inherit;
   font-weight: var(--fw-medium);
   cursor: pointer;
@@ -30,12 +30,12 @@
   cursor: default;
 }
 .bt-primary {
-  background: var(--coral);
-  border-color: var(--coral);
+  background: var(--brand-on-dark);
+  border-color: var(--brand-on-dark);
   color: var(--ink);
 }
 .bt-primary:hover {
-  background: var(--rust-light);
+  background: color-mix(in srgb, var(--brand-on-dark) 85%, var(--on-dark));
 }
 
 /* The chrome's bars, under the address row. */
@@ -61,13 +61,13 @@
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 0.5rem;
   background: rgba(255, 255, 255, 0.06);
-  color: var(--mist);
+  color: var(--on-dark);
   font: inherit;
 }
 .bt-count {
   flex: 1;
   min-width: 0;
-  color: var(--grey);
+  color: var(--quiet-on-dark);
   font-size: var(--fs-footnote);
 }
 .bt-ask-text {
@@ -96,7 +96,7 @@
   box-sizing: border-box;
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 0.75rem;
-  background: var(--moon);
+  background: var(--surface-dark);
   overflow: auto;
 }
 .bt-menu {
@@ -113,7 +113,7 @@
   border: 0;
   border-radius: 0.5rem;
   background: transparent;
-  color: var(--mist);
+  color: var(--on-dark);
   font: inherit;
   text-align: start;
   cursor: pointer;
@@ -125,11 +125,11 @@
 }
 .bt-item[aria-checked="true"]::after {
   content: " ✓";
-  color: var(--sky);
+  color: var(--brand-on-dark);
 }
 .bt-back {
   width: auto;
-  color: var(--grey);
+  color: var(--quiet-on-dark);
 }
 .bt-zoom {
   display: flex;
@@ -162,7 +162,7 @@
 }
 .bt-empty {
   margin: 0.5rem;
-  color: var(--grey);
+  color: var(--quiet-on-dark);
 }
 .bt-rows {
   margin: 0;
@@ -186,7 +186,7 @@
   border: 0;
   border-radius: 0.5rem;
   background: transparent;
-  color: var(--mist);
+  color: var(--on-dark);
   font: inherit;
   text-align: start;
   cursor: pointer;
@@ -202,6 +202,6 @@
   white-space: nowrap;
 }
 .bt-sub {
-  color: var(--grey);
+  color: var(--quiet-on-dark);
   font-size: var(--fs-footnote);
 }
