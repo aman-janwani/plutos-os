@@ -174,24 +174,41 @@ fn a11y_touch(slot: &std::sync::Mutex<Option<Linger>>) -> bool {
 }
 
 /// Lets the switch go (blocking) when it has been idle for [`A11Y_IDLE`],
-/// or now with `force`, and stops following the apps' signals.
+/// or now with `force`, and stops following the apps' signals. The switch
+/// goes off while the slot is still held, so a read that starts meanwhile
+/// finds it off and turns it on again itself. With no switch held at all
+/// (the status couldn't be reached), nothing may follow either.
 fn a11y_release(
     slot: &std::sync::Mutex<Option<Linger>>,
     atspi: &std::sync::Mutex<Option<AtspiTree<ZbusAtspi>>>,
     force: bool,
 ) {
     use super::a11y_switch::A11yStatus;
-    let gone = {
+    let stop = {
         let mut held = slot.lock().unwrap_or_else(|e| e.into_inner());
-        let idle = held.as_ref().is_some_and(|l| l.last.elapsed() >= A11Y_IDLE);
-        if force || idle { held.take() } else { None }
+        match held.as_ref() {
+            None => true,
+            Some(l) if force || l.last.elapsed() >= A11Y_IDLE => {
+                if l.restore {
+                    l.status.set(false);
+                }
+                *held = None;
+                true
+            }
+            Some(_) => false,
+        }
     };
-    let Some(l) = gone else { return };
-    if l.restore {
-        l.status.set(false);
+    if !stop {
+        return;
     }
-    let mut tree = atspi.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(t) = tree.as_mut() {
+    // Not while a read holds the tree: it touched the switch, and stops
+    // nothing of its own.
+    let Ok(mut tree) = atspi.try_lock() else {
+        return;
+    };
+    if let Some(t) = tree.as_mut()
+        && (force || slot.lock().unwrap_or_else(|e| e.into_inner()).is_none())
+    {
         t.stop_following();
     }
 }
@@ -872,8 +889,9 @@ impl BridgeBus for LiveEnv<'_> {
     fn rate(&self) -> &BridgeRate {
         &self.0.bridge_rate
     }
-    async fn run(&self, job: BridgeJob) -> Result<BusDone, HelperError> {
+    async fn run(&self, job: BridgeJob, began: Instant) -> Result<BusDone, HelperError> {
         let (atspi, linger) = (self.0.atspi.clone(), self.0.linger.clone());
+        let latch = self.0.latch.clone();
         self.0.ensure_releaser();
         tokio::task::spawn_blocking(move || {
             let gap = a11y_touch(&linger);
@@ -889,7 +907,9 @@ impl BridgeBus for LiveEnv<'_> {
                     if gap {
                         tree.note_gap();
                     }
-                    bridge_act::act(tree.reader_mut(), &job)
+                    // Unknown counts as used: the safe answer is to pause.
+                    let typing = || latch.since(began).unwrap_or(true);
+                    bridge_act::act(tree.reader_mut(), &job, &typing)
                 }
                 None => BusDone::NoAction,
             };

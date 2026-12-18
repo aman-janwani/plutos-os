@@ -49,8 +49,8 @@ use super::bridge::{
 };
 use super::desktop::{Desktop, identity};
 use super::invoke::{
-    BAD_PARAMS, BUSY, Decided, LATE_HAND_OVER, NO_ACT_WORDS, PASSWORD, TIMED_OUT,
-    input_refusal_with,
+    BAD_PARAMS, BUSY, Decided, LATE_HAND_OVER, NO_ACT_WORDS, PASSWORD, TIMED_OUT, app_refusal,
+    input_refusal,
 };
 use super::sources::{ACT, Sources};
 use crate::pikko::atspi::{AtspiRead, CallMiss, NodeRef, is_secure};
@@ -118,15 +118,19 @@ pub enum BusDone {
     Late,
     /// The look before the call wasn't answered in time: nothing was asked.
     Unanswered,
+    /// The person used the mouse or keyboard: nothing was asked.
+    Paused,
 }
 
 /// What a look that wasn't answered in time answers.
 pub const UNANSWERED: &str = "The app didn't answer, so I didn't do it.";
 
 /// Does `job` with `r`: looks at the object as it is now, then makes the
-/// one call (see the module docs), all within `job.wait`. Blocking: run it
-/// off the async threads.
-pub fn act<R: AtspiRead>(r: &mut R, job: &BridgeJob) -> BusDone {
+/// one call (see the module docs), all within `job.wait`. `typing` says
+/// whether the person used the mouse or keyboard since the action began:
+/// asked again right before the call, after the look. Blocking: run it off
+/// the async threads.
+pub fn act<R: AtspiRead>(r: &mut R, job: &BridgeJob, typing: &dyn Fn() -> bool) -> BusDone {
     let began = Instant::now();
     let left = || job.wait.saturating_sub(began.elapsed());
     let now = match r.now(&job.node, job.wait) {
@@ -156,6 +160,10 @@ pub fn act<R: AtspiRead>(r: &mut R, job: &BridgeJob) -> BusDone {
     }
     if left().is_zero() {
         return BusDone::Unanswered;
+    }
+    // Nothing lands over what the person did during the look.
+    if typing() {
+        return BusDone::Paused;
     }
     let index = |verb: u32| action_index(&now, verb).and_then(|i| i32::try_from(i).ok());
     let answer = match &job.call {
@@ -328,18 +336,17 @@ pub enum Gate {
 
 /// The helper's own gate for an accessibility action in `window` (one of
 /// `windows`, as the compositor lists them now), the only one these
-/// actions pass:
-/// - the window must still be there;
+/// actions pass, checked on the window itself (no hit test):
+/// - the window must still be there, and not be Settings;
 /// - the session must have decided rights (`decided`, Task 24), and they
 ///   must give the window's app `act`. The app is the one its unit (cgroup,
-///   from the window's process) names, never what the window calls itself;
-///   one that calls itself something else is unproven. No decision is no;
+///   from the window's process) names; a window that calls itself something
+///   else, or whose process is in no unit, is unproven and gets nothing
+///   ([`app_refusal`]). No decision is no;
 /// - any scene the compositor sent for the window (read or not) must have
 ///   `act` too;
-/// - then the gate every click and key of the text loop goes through
-///   ([`input_refusal_with`]: Settings, unproven, no `act`, see-only), for
-///   this window alone: a window in front of it doesn't matter to an
-///   action.
+/// - then the rules on the window's own tree (see-only parts,
+///   [`input_refusal`]) for this window alone.
 pub fn window_gate(
     windows: &[CompWindow],
     sources: &Sources,
@@ -350,35 +357,36 @@ pub fn window_gate(
     let Some(w) = windows.iter().find(|w| w.id == window) else {
         return Gate::Gone;
     };
+    if w.app_id == SETTINGS_APP {
+        return Gate::No(SETTINGS_WORDS.into());
+    }
     let Some(decided) = decided else {
         return Gate::No(NO_ACT_WORDS.into());
     };
-    let (app, _) = identity(w, scope_of);
+    // The app itself, whatever is drawn where.
+    if let Some(words) = app_refusal(w, Some(decided), scope_of) {
+        return Gate::No(words.into());
+    }
     let no_act = sources
         .iter()
         .any(|(_, s)| s.window_id == Some(u64::from(window)) && s.rights & ACT == 0);
     if no_act {
         return Gate::No(NO_ACT_WORDS.into());
     }
+    // The rules that look at the window's own tree (see-only parts), for
+    // this window alone.
     let centre = pikko_agent::computer::Point {
         x: w.rect.x + w.rect.width / 2.0,
         y: w.rect.y + w.rect.height / 2.0,
     };
-    // A minimised window lands no input; it gets no action either.
     let on_screen = CompWindow {
         state: w.state & !crate::pikko::windows::STATE_MINIMISED,
         ..w.clone()
     };
-    match input_refusal_with(
-        std::slice::from_ref(&on_screen),
-        sources,
-        Some(centre),
-        Some(decided),
-        scope_of,
-    ) {
-        Some(words) => Gate::No(words.into()),
-        None => Gate::Go(app),
+    if let Some(words) = input_refusal(std::slice::from_ref(&on_screen), sources, Some(centre)) {
+        return Gate::No(words.into());
     }
+    Gate::Go(identity(w, scope_of).0)
 }
 
 /// The live side of a bridge action (a stand-in in the tests).
@@ -393,8 +401,9 @@ pub trait BridgeBus: Send + Sync {
     async fn gate(&self, window: u32) -> Result<Gate, HelperError>;
     /// The helper's rate limit for the apps' accessibility actions.
     fn rate(&self) -> &BridgeRate;
-    /// Does `job` on the accessibility bus ([`act`]).
-    async fn run(&self, job: BridgeJob) -> Result<BusDone, HelperError>;
+    /// Does `job` on the accessibility bus ([`act`]); the action began at
+    /// `began` (for the person's input).
+    async fn run(&self, job: BridgeJob, began: Instant) -> Result<BusDone, HelperError>;
 }
 
 /// At most this many accessibility actions a second for one app (its
@@ -436,6 +445,7 @@ pub async fn run(
     bus: &dyn BridgeBus,
     job: BridgeJob,
     risk: Risk,
+    began: Instant,
 ) -> Result<Option<PapInvokeOutcome>, HelperError> {
     if let Some(w) = bus.locked().await? {
         return Ok(Some(PapInvokeOutcome::Refused(w)));
@@ -448,7 +458,7 @@ pub async fn run(
     if !bus.rate().take(&app, Instant::now()) {
         return Ok(Some(refused(BUSY)));
     }
-    Ok(match bus.run(job).await? {
+    Ok(match bus.run(job, began).await? {
         BusDone::Done => Some(PapInvokeOutcome::Done {
             result_seq: 0,
             undo_token: None,
@@ -459,6 +469,7 @@ pub async fn run(
         BusDone::BadValue => Some(refused(BAD_PARAMS)),
         // Nothing was asked, and an app that doesn't answer isn't clicked.
         BusDone::Unanswered => Some(refused(UNANSWERED)),
+        BusDone::Paused => Some(PapInvokeOutcome::Paused),
         BusDone::Late if risk >= Risk::Send => {
             Some(PapInvokeOutcome::HandOver(LATE_HAND_OVER.into()))
         }

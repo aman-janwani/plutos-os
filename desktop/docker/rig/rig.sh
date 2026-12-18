@@ -156,6 +156,12 @@ rig_up() {
   export XDG_SESSION_ID=3
   export XDG_STATE_HOME="$RIG_RUNTIME/state"
   mkdir -p "$XDG_STATE_HOME"
+  # The rig has no systemd: a test app writes the unit it would run in
+  # here, by its pid, and the test-hook helper reads it in place of
+  # /proc/<pid>/cgroup. A window whose process has no unit is unproven
+  # (Task 41 ruling): never read, never acted on.
+  export PIKKO_TEST_CGROUP_DIR="$RIG_RUNTIME/cgroups"
+  mkdir -p "$PIKKO_TEST_CGROUP_DIR"
 
   # Private session bus. AT-SPI's bus launcher is D-Bus activated from it.
   export DBUS_SESSION_BUS_ADDRESS="unix:path=$RIG_RUNTIME/bus"

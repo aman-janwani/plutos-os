@@ -512,11 +512,23 @@ impl Desktop {
                 })
                 .map(|(id, c)| (*id, c.clone()))
                 .collect();
+            // An unproven window is never read (by its ring or the bridge):
+            // hidden whole, below. A never-show one still goes to the bridge,
+            // which hides it whole without reading it, as never-show.
+            let unproven = |w: &CompWindow| ident.get(&w.id).is_some_and(|(_, u)| *u);
+            let native: HashMap<u32, Claim> = native
+                .into_iter()
+                .filter(|(id, _)| !on_screen.iter().any(|w| w.id == *id && unproven(w)))
+                .collect();
             // Window ids first, front to back, so they are small and stay put.
             for w in &chosen {
                 self.ids.id_for(window_key(w, &native));
             }
-            let to_read = without_native(to_read(&on_screen, &chosen, scope), &native);
+            let to_read: Vec<CompWindow> =
+                without_native(to_read(&on_screen, &chosen, scope), &native)
+                    .into_iter()
+                    .filter(|w| !unproven(w) || private(w, view.never_show))
+                    .collect();
             let mut cx = BridgeCtx::new(view.never_show, view.screens).with_caps(self.caps.clone());
             let mut answers: HashMap<u32, BridgeRead> = if to_read.is_empty() {
                 HashMap::new()
@@ -731,11 +743,12 @@ fn boot_seq() -> u64 {
 }
 
 /// Who a window's app is (Task 24): the app its unit (cgroup) names, as the
-/// compositor names it, and true when the window gives itself another app id
-/// (unproven: it counts as unanswered, and never takes another id's rights).
-/// A process in no app unit is named by the window's own app id: such an
-/// app runs unsandboxed, so no name of its is proof (the spec's "What
-/// identity is worth").
+/// compositor names it, and true when that isn't proven: the window gives
+/// itself another app id, or its process is in no app unit at all (Task 41
+/// ruling: the window's own id is never proof). An unproven window is
+/// never read and never acted on, and never takes another id's rights. An
+/// app started from a terminal runs in the terminal's unit, so it counts as
+/// the terminal's app, and its windows are unproven.
 pub fn identity(w: &CompWindow, scope_of: &dyn Fn(i32) -> Option<String>) -> (String, bool) {
     match scope_of(w.pid).filter(|s| !s.is_empty()) {
         Some(s) => {
@@ -743,7 +756,7 @@ pub fn identity(w: &CompWindow, scope_of: &dyn Fn(i32) -> Option<String>) -> (St
             let same = s == w.app_id || w.app_id.split('_').next() == Some(s.as_str());
             (s, !same)
         }
-        None => (w.app_id.clone(), false),
+        None => (w.app_id.clone(), true),
     }
 }
 

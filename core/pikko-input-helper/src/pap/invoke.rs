@@ -580,7 +580,7 @@ async fn invoke_once(
                 if env.user_active_since(began).await? {
                     return Ok(PapInvokeOutcome::Paused);
                 }
-                if let Some(done) = bridge_act::run(bus, *job, risk).await? {
+                if let Some(done) = bridge_act::run(bus, *job, risk, began).await? {
                     return Ok(done);
                 }
                 tried = true;
@@ -800,13 +800,15 @@ fn window_at(windows: &[CompWindow], at: Option<Point>) -> Option<&CompWindow> {
 /// keys, which go to the focused window): a Settings window, whatever reads
 /// it, a window whose app the compositor gives no `act` right (Task 24), or
 /// a see-only part of a window's own tree (its node, or anything under it,
-/// holds the point, or has focus). None when it may.
+/// holds the point, or has focus). None when it may. These are the rules
+/// that need no window identity; the live helper always uses
+/// [`input_refusal_with`], which adds them.
 pub fn input_refusal(
     windows: &[CompWindow],
     sources: &Sources,
     at: Option<Point>,
 ) -> Option<&'static str> {
-    input_refusal_with(windows, sources, at, None, &|_| None)
+    refusal(windows, sources, at, None)
 }
 
 /// Whether a text-loop session may see what is at `at` (Task 24): the front
@@ -836,11 +838,12 @@ pub fn seen_at(
 /// app (its unit's id): an app not in it has no answer yet.
 pub type Decided = std::collections::HashMap<String, u8>;
 
-/// As [`input_refusal`], in a text-loop session that sent its decided
-/// rights (`decided`): no input lands in a window whose app is unproven
-/// (it gives itself another app id than its unit's), has no answer yet, or
-/// may not be used (no `act`). Fail closed: a window the session never read
-/// has no answer. Without `decided` (today's loop) only the rules above.
+/// As [`input_refusal`], and never in a window whose app is unproven (it
+/// gives itself another app id than its unit's, or is in no unit: Task 41
+/// ruling, for any input). In a text-loop session that sent its decided
+/// rights (`decided`), also not in one whose app has no answer yet or may
+/// not be used (no `act`). Fail closed: a window the session never read has
+/// no answer.
 pub fn input_refusal_with(
     windows: &[CompWindow],
     sources: &Sources,
@@ -848,18 +851,41 @@ pub fn input_refusal_with(
     decided: Option<&Decided>,
     scope_of: &dyn Fn(i32) -> Option<String>,
 ) -> Option<&'static str> {
+    refusal(windows, sources, at, Some((decided, scope_of)))
+}
+
+/// The app rules for window `w`: unproven, then (with `decided`) no `act`.
+pub fn app_refusal(
+    w: &CompWindow,
+    decided: Option<&Decided>,
+    scope_of: &dyn Fn(i32) -> Option<String>,
+) -> Option<&'static str> {
+    let (app, unproven) = super::desktop::identity(w, scope_of);
+    if unproven {
+        return Some(UNPROVEN_WORDS);
+    }
+    match decided {
+        Some(d) if d.get(&app).is_none_or(|r| u32::from(*r) & ACT == 0) => Some(NO_ACT_WORDS),
+        _ => None,
+    }
+}
+
+type AppRules<'a> = (Option<&'a Decided>, &'a dyn Fn(i32) -> Option<String>);
+
+fn refusal(
+    windows: &[CompWindow],
+    sources: &Sources,
+    at: Option<Point>,
+    app: Option<AppRules>,
+) -> Option<&'static str> {
     let w = window_at(windows, at)?;
     if w.app_id == SETTINGS_APP {
         return Some(SETTINGS_WORDS);
     }
-    if let Some(decided) = decided {
-        let (app, unproven) = super::desktop::identity(w, scope_of);
-        if unproven {
-            return Some(UNPROVEN_WORDS);
-        }
-        if decided.get(&app).is_none_or(|r| u32::from(*r) & ACT == 0) {
-            return Some(NO_ACT_WORDS);
-        }
+    if let Some((decided, scope_of)) = app
+        && let Some(words) = app_refusal(w, decided, scope_of)
+    {
+        return Some(words);
     }
     let tag = *window_sources(sources, windows).get(&w.id)?;
     let source = sources.get(tag)?;

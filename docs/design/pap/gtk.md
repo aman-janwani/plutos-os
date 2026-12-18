@@ -251,7 +251,12 @@ Built on branch `pap-t41`; every number is from the rig on the home PC
   To, Subject and Body set by `EditableText`, Send pressed by `DoAction`, the
   app saw every change and the click, and the pointer stayed at 100,100.
 - **Read once, then follow:** on the practice mail window the first read
-  asked the bus about 8 objects, the second about none.
+  asked the bus about 8 objects, the second about 3: the three text fields,
+  which are always read afresh (typed text isn't followed).
+- **Who an app is:** a window whose process is in no app unit is unproven
+  (the founder's ruling): never read and never acted on. An app started from
+  a terminal runs in the terminal's unit, so it counts as the terminal's app
+  and its windows are unproven.
 - **The right window:** GTK 4.22 in the rig tells pikko-labwc which object
   each window is (`/org/pikkoos/CcPractice/a11y/<uuid>`); the helper matches
   the window to that tree.
