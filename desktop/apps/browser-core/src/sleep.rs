@@ -9,8 +9,8 @@
 //! - beyond 6 awake tabs on an 8 GB laptop (12 on 16 GB, and so on).
 //!
 //! Never asleep: the front tab, and a tab in use ([`in_use`]): media playing
-//! (even muted), a camera, microphone or screen in use, an upload, keys or an
-//! assistant's value since the page loaded (typed text is never lost), the
+//! (even muted), a camera, microphone or screen in use, an upload, text
+//! entered or an assistant's value since the page loaded (never lost), the
 //! assistant's working tab, a page that asks before closing, a pinned tab, a
 //! popup and its opener.
 //!
@@ -154,13 +154,19 @@ pub enum MemoryUse {
     Stop,
 }
 
+/// How long a tab that went to the back over the limit gets before it is
+/// stopped (work done with the mouse alone counts as no use).
+pub const STOP_GRACE_MS: u64 = 30_000;
+
 /// The memory rule for one tab, from the memory its web process reported
 /// (`None`: not known yet). The tab the person sees is never stopped, nor
-/// one in use ([`in_use`]); a background tab over the limit is.
-pub fn memory_use(t: &TabState, memory_kb: Option<u64>, limit_kb: u64) -> MemoryUse {
+/// one in use ([`in_use`]); a background tab over the limit is, once it has
+/// been in the back for [`STOP_GRACE_MS`].
+pub fn memory_use(t: &TabState, memory_kb: Option<u64>, limit_kb: u64, now_ms: u64) -> MemoryUse {
     match memory_kb {
         Some(kb) if t.awake && kb > limit_kb => {
-            if t.front || in_use(t) {
+            let fresh = now_ms.saturating_sub(t.last_shown_ms) < STOP_GRACE_MS;
+            if t.front || in_use(t) || fresh {
                 MemoryUse::Notice
             } else {
                 MemoryUse::Stop
@@ -168,41 +174,6 @@ pub fn memory_use(t: &TabState, memory_kb: Option<u64>, limit_kb: u64) -> Memory
         }
         _ => MemoryUse::Fine,
     }
-}
-
-/// Two addresses may share WebKit's processes (a site's service and shared
-/// workers run in one of its pages' processes): the same host by number, or
-/// the same last two labels of the name. Wider than the real registrable
-/// domain (`a.co.uk` and `b.co.uk` count as one), which only errs toward
-/// keeping a process.
-pub fn same_site(a: &str, b: &str) -> bool {
-    match (site_key(a), site_key(b)) {
-        (Some(a), Some(b)) => a == b,
-        _ => false,
-    }
-}
-
-fn site_key(url: &str) -> Option<String> {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host_port = authority.rsplit('@').next()?;
-    let host = if let Some(v6) = host_port.strip_prefix('[') {
-        v6.split(']').next()?
-    } else {
-        host_port.split(':').next()?
-    };
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
-    if host.is_empty() {
-        return None;
-    }
-    let by_number = host.contains(':') || host.bytes().all(|b| b.is_ascii_digit() || b == b'.');
-    let labels: Vec<&str> = host.split('.').collect();
-    if by_number || labels.len() <= 2 {
-        return Some(host);
-    }
-    Some(labels[labels.len() - 2..].join("."))
 }
 
 /// When tabs sleep.

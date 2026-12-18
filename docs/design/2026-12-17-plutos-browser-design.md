@@ -308,8 +308,10 @@ turns them on. Ubuntu's rules turn none of them on.
   - a tab whose media plays, with sound or muted;
   - a tab using the camera, microphone or screen, even in a silent call;
   - a tab sending something (an upload);
-  - a tab with keys typed into it, or a value the assistant set, since its
-    page last loaded, so typed text is never lost;
+  - a tab with text entered in it (a text field or editable content), or a
+    value the assistant set, since its page last loaded, so typed text is
+    never lost. Keys that only scroll or act, such as space, arrows, j and k,
+    don't count;
   - a page that asks before closing
     ([`try_close`](https://webkitgtk.org/reference/webkitgtk/stable/method.WebView.try_close.html));
   - the assistant's working tab, a pinned tab, and a popup with its opener.
@@ -320,9 +322,12 @@ turns them on. Ubuntu's rules turn none of them on.
   ([`MemoryPressureSettings`](https://webkitgtk.org/reference/webkitgtk/stable/struct.MemoryPressureSettings.html)).
   WebKit frees its caches only near the limit, at 0.8 and 0.9 of it, and
   never kills a page. A tab in the background that goes over the limit is
-  stopped, and its page shows a Reload button. The tab the person is looking
-  at is never stopped. If it goes over the limit, it shows "This page is
-  using a lot of memory".
+  stopped once it has been in the back for 30 seconds, and its page shows a
+  Reload button. The tab the person is looking at is never stopped. If it goes
+  over the limit, it shows "This page is using a lot of memory". Each page's
+  memory comes from the browser's own web process extension. If that
+  extension is missing, the browser says so, and WebKit kills any page at 1.5
+  times the limit instead.
 - **Firefox open as well** costs its own memory, which is one reason for D2.
 
 ## 6. Mac, later

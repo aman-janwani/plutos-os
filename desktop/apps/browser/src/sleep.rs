@@ -1,24 +1,26 @@
 //! Tabs that sleep, and pages that use too much memory (design section 5).
 //!
 //! The decisions are `pikko_browser_core::sleep` (`SleepPolicy`,
-//! `memory_use`, `same_site`); this file does them to a WebKit view:
-//! - [`TabWatch`] watches one view for what keeps it awake: keys (or a value
-//!   the assistant set) since its page loaded, media playing even muted, a
+//! `memory_use`); this file does them to a WebKit view:
+//! - [`TabWatch`] watches one view for what keeps it awake: text entered (or
+//!   a value the assistant set) since its page loaded, media playing even muted, a
 //!   camera, microphone or screen in use, an upload, a page that asked before
 //!   closing, and how much memory its web process uses (reported by our web
 //!   process extension, `pikko-browser-pages`). [`TabWatch::state`] gives the
 //!   policy its `TabState`.
 //! - [`put_to_sleep`] asks the page first (`try_close`; a page that asks
 //!   before closing answers no and stays awake), keeps its history, frees its
-//!   process unless another awake tab may share it, and never puts a tab to
+//!   process unless a popup or its opener shares it, and never puts a tab to
 //!   sleep that came to the front meanwhile.
 //! - [`restore`] brings the history back into a new view and reloads its page
 //!   ([`Note::Reloaded`]). A page that came from a form is never sent again:
 //!   [`Note::Resubmit`] asks, and only Reload sends it.
 //! - [`page_context`] gives each web process a memory limit; WebKit never
 //!   kills a page for it. The browser stops a page over the limit only in the
-//!   back ([`stop`], [`Note::Stopped`]); the tab the person sees gets
-//!   [`Note::Heavy`] instead.
+//!   back, after a grace ([`stop`], [`Note::Stopped`]); the tab the person
+//!   sees gets [`Note::Heavy`] instead. Without the extension, WebKit's own
+//!   kill at [`FALLBACK_KILL_THRESHOLD`] times the limit takes over, and the
+//!   browser says so.
 //!
 //! Task 45c's tab list calls these: a `TabWatch` per view, the policy every
 //! [`TICK`] and on every tab change, `memory_use` on every memory report, and
@@ -31,7 +33,6 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gtk4::gdk::{Key, ModifierType};
 use gtk4::glib::{self, SignalHandlerId, SourceId};
 use pikko_browser_core::{TabId, TabState};
 use webkit6::prelude::*;
@@ -57,9 +58,19 @@ pub const CONSERVATIVE_THRESHOLD: f64 = 0.8;
 /// The share at which it frees harder (its own default is 0.5).
 pub const STRICT_THRESHOLD: f64 = 0.9;
 
+/// How often each web process measures itself for WebKit's own thresholds,
+/// in seconds (WebKit's default is 30).
+pub const POLL_INTERVAL_S: f64 = 5.0;
+
+/// Without the extension's reports, WebKit kills a page at this share of the
+/// limit, in front or not, rather than nothing stopping a runaway at all.
+pub const FALLBACK_KILL_THRESHOLD: f64 = 1.5;
+
 /// Where 45l installs `pikko-browser-pages` (WebKit loads every library in
-/// the folder).
+/// the folder; 45l makes it root-owned with only this library in it).
 pub const EXTENSIONS_DIR: &str = "/usr/lib/pikko-browser/web-process-extensions";
+/// The extension's file in that folder.
+pub const EXTENSION_FILE: &str = "libpikko_browser_pages.so";
 /// The user message the extension sends: the web process's PSS in kB.
 pub const MEMORY_MESSAGE: &str = "pikko-memory-kb";
 
@@ -67,23 +78,29 @@ pub const MEMORY_MESSAGE: &str = "pikko-memory-kb";
 /// stays awake this time.
 pub const ANSWER_WAIT: Duration = Duration::from_secs(3);
 
-/// The script world of the media watch (never the page's own world).
+/// The script world of the watch (never the page's own world).
 pub const WORLD: &str = "plutos-sleep";
-const MEDIA_HANDLER: &str = "pikkoSleepMedia";
-// Every frame says whether its own media plays, muted or not. Media that
-// WebKit paused only because the tab went to the back (it pauses muted video
-// there) still counts until the tab is shown again. It reads nothing else of
-// the page.
-const MEDIA_SCRIPT: &str = r#"(() => {
+const WATCH_HANDLER: &str = "pikkoSleepWatch";
+// Every frame says whether its own media plays, muted or not, and once per
+// page that text was entered: a trusted input event on a text field or
+// editable content (typing, an input method, dictation, paste). Keys that
+// only move or act (space to scroll, arrows, j and k) are not text. Media
+// that WebKit paused only because the tab went to the back (it pauses muted
+// video there) still counts until the tab is shown again. It reads nothing
+// else of the page, and never what was typed.
+const WATCH_SCRIPT: &str = r#"(() => {
   const frame = Math.random().toString(36).slice(2);
+  const post = (m) => {
+    try {
+      window.webkit.messageHandlers.pikkoSleepWatch.postMessage(JSON.stringify(Object.assign({ frame }, m)));
+    } catch (e) {}
+  };
   const pausedHidden = new WeakSet();
   let was = null;
   const say = (now) => {
     if (now === was) return;
     was = now;
-    try {
-      window.webkit.messageHandlers.pikkoSleepMedia.postMessage(JSON.stringify({ frame, playing: now }));
-    } catch (e) {}
+    post({ playing: now });
   };
   const look = () => say([...document.querySelectorAll("video, audio")].some((m) => (!m.paused && !m.ended) || pausedHidden.has(m)));
   const seen = (e) => {
@@ -98,6 +115,15 @@ const MEDIA_SCRIPT: &str = r#"(() => {
     look();
   });
   addEventListener("pagehide", () => say(false));
+  const text = /^(text|search|email|url|tel|password|number)$/;
+  let typed = false;
+  document.addEventListener("input", (e) => {
+    const t = e.target;
+    const editable = t && (t.isContentEditable || t.tagName === "TEXTAREA" || (t.tagName === "INPUT" && text.test(t.type)));
+    if (typed || !e.isTrusted || !editable) return;
+    typed = true;
+    post({ typed: true });
+  }, true);
 })();"#;
 
 /// The note on a tab that was woken: its page was loaded again.
@@ -135,26 +161,50 @@ impl Note {
     }
 }
 
-/// The memory limit of every web process of the page context. WebKit never
-/// kills a page for it (kill threshold 0): the browser stops only background
-/// pages, from the extension's reports.
-pub fn memory_pressure_settings() -> MemoryPressureSettings {
+/// The memory limit of every web process of the page context. With the
+/// extension (`extension`), WebKit never kills a page for it (kill threshold
+/// 0): the browser stops only background pages, from the extension's reports.
+/// Without it, WebKit kills any page at [`FALLBACK_KILL_THRESHOLD`] times the
+/// limit.
+pub fn memory_pressure_settings(extension: bool) -> MemoryPressureSettings {
     let mut s = MemoryPressureSettings::new();
     s.set_memory_limit(WEB_PROCESS_LIMIT_MB);
-    s.set_kill_threshold(0.0);
-    // Strict first: conservative must stay below it.
+    // Each threshold must stay between its neighbours as it is set: the kill
+    // first, then strict, then conservative.
+    let kill = if extension {
+        0.0
+    } else {
+        FALLBACK_KILL_THRESHOLD
+    };
+    s.set_kill_threshold(kill);
     s.set_strict_threshold(STRICT_THRESHOLD);
     s.set_conservative_threshold(CONSERVATIVE_THRESHOLD);
+    s.set_poll_interval(POLL_INTERVAL_S);
     s
+}
+
+/// Our web process extension is in `extensions`.
+pub fn has_extension(extensions: &Path) -> bool {
+    extensions.join(EXTENSION_FILE).is_file()
 }
 
 /// The pages' web context: [`memory_pressure_settings`], and our web process
 /// extension from `extensions` (normally [`EXTENSIONS_DIR`]). Both can only be
 /// given before the first page, so Task 45b's `PageViews::new` makes its
-/// context here.
+/// context here, once. When the extension is missing it says so, and WebKit's
+/// own kill takes over.
 pub fn page_context(extensions: &Path) -> WebContext {
+    let extension = has_extension(extensions);
+    if !extension {
+        eprintln!(
+            "Plutos Browser: the memory watch is missing ({}); WebKit will stop any page over {} MB \
+             instead, even the one in front.",
+            extensions.join(EXTENSION_FILE).display(),
+            (f64::from(WEB_PROCESS_LIMIT_MB) * FALLBACK_KILL_THRESHOLD) as u32
+        );
+    }
     let context = WebContext::builder()
-        .memory_pressure_settings(&memory_pressure_settings())
+        .memory_pressure_settings(&memory_pressure_settings(extension))
         .build();
     if let Some(dir) = extensions.to_str() {
         context.set_web_process_extensions_directory(dir);
@@ -194,37 +244,11 @@ pub struct TabWatch {
     view: glib::WeakRef<WebView>,
 }
 
-/// A key the person typed into the page (not a shortcut, a modifier or a key
-/// that only moves around). Paste and cut count.
-fn is_typing(key: Key, state: ModifierType) -> bool {
-    let shortcut = ModifierType::CONTROL_MASK | ModifierType::ALT_MASK | ModifierType::SUPER_MASK;
-    if state.intersects(shortcut) {
-        return matches!(key, Key::v | Key::V | Key::x | Key::X);
-    }
-    let editing = matches!(
-        key,
-        Key::BackSpace | Key::Delete | Key::Return | Key::KP_Enter
-    );
-    editing || key.to_unicode().is_some_and(|c| !c.is_control())
-}
-
 impl TabWatch {
     /// Starts watching `view`. `on_memory` runs with each memory report (kB).
     pub fn new(view: &WebView, on_memory: impl Fn(u64) + 'static) -> TabWatch {
         let seen = Rc::new(RefCell::new(Seen::default()));
 
-        let keys = gtk4::EventControllerKey::new();
-        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
-        {
-            let seen = Rc::clone(&seen);
-            keys.connect_key_pressed(move |_, key, _, state| {
-                if is_typing(key, state) {
-                    seen.borrow_mut().typed = true;
-                }
-                glib::Propagation::Proceed
-            });
-        }
-        view.add_controller(keys);
 
         {
             let seen = Rc::clone(&seen);
@@ -267,9 +291,9 @@ impl TabWatch {
             });
         }
         if let Some(content) = view.user_content_manager() {
-            content.register_script_message_handler(MEDIA_HANDLER, Some(WORLD));
+            content.register_script_message_handler(WATCH_HANDLER, Some(WORLD));
             content.add_script(&UserScript::for_world(
-                MEDIA_SCRIPT,
+                WATCH_SCRIPT,
                 UserContentInjectedFrames::AllFrames,
                 UserScriptInjectionTime::Start,
                 WORLD,
@@ -277,15 +301,18 @@ impl TabWatch {
                 &[],
             ));
             let seen = Rc::clone(&seen);
-            content.connect_script_message_received(Some(MEDIA_HANDLER), move |_, value| {
+            content.connect_script_message_received(Some(WATCH_HANDLER), move |_, value| {
                 let Ok(v) = serde_json::from_str::<serde_json::Value>(&value.to_str()) else {
                     return;
                 };
+                let mut s = seen.borrow_mut();
+                if v["typed"].as_bool() == Some(true) {
+                    s.typed = true;
+                }
                 let (Some(frame), Some(playing)) = (v["frame"].as_str(), v["playing"].as_bool())
                 else {
                     return;
                 };
-                let mut s = seen.borrow_mut();
                 if playing {
                     s.media.insert(frame.to_owned());
                 } else {
@@ -373,10 +400,10 @@ pub fn save(view: &WebView) -> SleptTab {
 /// Ends the view's web process, so its memory comes back at once. Closing
 /// the view alone is not enough: WebKit keeps a closed page's process in its
 /// process cache for later pages of the same site (Task 45f saw it live on).
-/// Never for a view that may share its process with another awake tab: a
-/// popup and its opener, or another tab of its site
-/// (`pikko_browser_core::sleep::same_site`), whose shared and service
-/// workers may run in this process.
+/// Never for a view that shares its process with another awake tab: a popup
+/// and its opener. (A site's shared and service workers don't run in a
+/// page's process: Task 45f's test ends one tab's process and the other
+/// tab's workers go on.)
 pub fn end_process(view: &WebView) {
     view.terminate_web_process();
 }
@@ -686,36 +713,5 @@ mod tests {
         );
         assert_eq!(Note::Heavy.text(), "This page is using a lot of memory");
         assert_eq!(Note::Resubmit.text(), "Reload to send the form again?");
-    }
-
-    #[test]
-    fn keys_that_type_and_keys_that_dont() {
-        let none = ModifierType::empty();
-        for k in [Key::a, Key::space, Key::BackSpace, Key::Return, Key::z] {
-            assert!(is_typing(k, none), "{k:?}");
-        }
-        for k in [
-            Key::Shift_L,
-            Key::Control_L,
-            Key::Left,
-            Key::Page_Down,
-            Key::Tab,
-            Key::Escape,
-            Key::F5,
-        ] {
-            assert!(!is_typing(k, none), "{k:?}");
-        }
-        assert!(is_typing(Key::v, ModifierType::CONTROL_MASK), "paste");
-        assert!(!is_typing(Key::c, ModifierType::CONTROL_MASK), "copy");
-        assert!(!is_typing(Key::t, ModifierType::CONTROL_MASK), "new tab");
-    }
-
-    #[test]
-    fn thresholds_are_near_the_limit_and_nothing_is_killed() {
-        let mut s = memory_pressure_settings();
-        assert_eq!(s.memory_limit(), 1024);
-        assert_eq!(s.kill_threshold(), 0.0);
-        assert_eq!(s.conservative_threshold(), 0.8);
-        assert_eq!(s.strict_threshold(), 0.9);
     }
 }

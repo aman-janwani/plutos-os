@@ -26,7 +26,8 @@ pub struct TabState {
     pub capturing: bool,
     /// It is sending a body (a POST, PUT or PATCH not yet answered).
     pub uploading: bool,
-    /// It got keys, or a value the assistant set, since its page last loaded.
+    /// Text was entered in it (an input event on a text field or editable
+    /// content), or the assistant set a value, since its page last loaded.
     pub typed: bool,
     /// The person pinned it (Task 45c sets this).
     pub pinned: bool,

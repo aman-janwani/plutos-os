@@ -7,7 +7,7 @@
 //! extension from `SLEEP_RIG_EXTENSIONS`). What it does with them is what
 //! 45c's tabs will do: a `sleep::TabWatch` per view, the core's
 //! `SleepPolicy` on every tick and tab change, `memory_use` on every memory
-//! report, `same_site` before ending a process. It names its process
+//! report. It names its process
 //! `pikko-browser`, so `pikko-mem` counts it as the Browser group.
 //!
 //! `SLEEP_RIG_DIR` holds `cmd` (a FIFO the test writes lines to) and
@@ -41,7 +41,7 @@ use std::time::{Duration, Instant};
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use pikko_browser::sleep::{self, Note, Outcome, SleptTab, TabWatch};
-use pikko_browser_core::sleep::{MemoryUse, memory_use, same_site};
+use pikko_browser_core::sleep::{MemoryUse, memory_use};
 use pikko_browser_core::{SleepPolicy, TabId, TabState, read_memory};
 use serde_json::json;
 use webkit6::prelude::*;
@@ -124,24 +124,6 @@ impl Rig {
 
     fn states(&self) -> Vec<TabState> {
         self.tabs.iter().map(|t| self.state_of(t)).collect()
-    }
-
-    /// Another awake tab may share this one's process (its site's workers).
-    fn shares_process(&self, id: u32) -> bool {
-        let url_of = |t: &Tab| {
-            t.view
-                .as_ref()
-                .and_then(|v| v.uri())
-                .map(|u| u.to_string())
-                .unwrap_or_default()
-        };
-        let Some(me) = self.tabs.iter().find(|t| t.id == id).map(url_of) else {
-            return false;
-        };
-        self.tabs
-            .iter()
-            .filter(|t| t.id != id && t.view.is_some())
-            .any(|t| same_site(&me, &url_of(t)))
     }
 
     fn write_state(&self) {
@@ -233,7 +215,8 @@ fn memory_report(rig: &Shared, id: u32, kb: u64) {
         let Some(t) = r.tabs.iter().find(|t| t.id == id) else {
             return;
         };
-        let use_ = memory_use(&r.state_of(t), Some(kb), sleep::WEB_PROCESS_LIMIT_KB);
+        let now = r.now_ms();
+        let use_ = memory_use(&r.state_of(t), Some(kb), sleep::WEB_PROCESS_LIMIT_KB, now);
         let Some(t) = r.tab(id) else { return };
         match use_ {
             MemoryUse::Stop if !t.stopped => {
@@ -285,6 +268,21 @@ fn new_view(rig: &Shared, id: u32) -> (WebView, TabWatch) {
             false
         });
     }
+    // Without the extension, WebKit's own kill stops the page.
+    let weak = Rc::downgrade(rig);
+    sleep::on_stopped(&view, move |_| {
+        eprintln!("sleep-rig: tab {id} stopped by WebKit's own limit");
+        let Some(rig) = weak.upgrade() else { return };
+        let Ok(mut r) = rig.try_borrow_mut() else {
+            return;
+        };
+        if let Some(t) = r.tab(id) {
+            t.stopped = true;
+            t.note = Some(Note::Stopped);
+        }
+        r.show_note();
+        r.write_state();
+    });
     let weak = Rc::downgrade(rig);
     let watch = TabWatch::new(&view, move |kb| {
         if let Some(rig) = weak.upgrade() {
@@ -399,7 +397,8 @@ fn put_to_sleep(rig: &Shared, id: u32) {
         if id == r.front {
             return;
         }
-        (view, watch, !r.shares_process(id))
+        // No tab here opens another, so none shares a process.
+        (view, watch, true)
     };
     let in_back = {
         let weak = Rc::downgrade(rig);
