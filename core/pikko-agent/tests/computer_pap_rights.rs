@@ -1220,3 +1220,64 @@ async fn a_window_to_black_out_with_no_place_stops_the_session() {
     assert!(r.model.calls().is_empty(), "nothing went to the model");
     assert_eq!(r.helper.captures(), 0);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_first_read_that_fails_shows_nothing_the_rights_dont_allow() {
+    // The session's first tree read fails (too slow, Task 8's list): no gate
+    // has run, so the picture step fails closed. Mail said no, another app
+    // has no answer yet; Notes (built in) may be seen.
+    let mut g = gate(None);
+    g.grant(MAIL, FIRST_USE_NO);
+    let r = rig(true, g);
+    r.helper.set_screens(vec![frame(0.0, 0.0, 200.0, 150.0)]);
+    r.helper.push_step(
+        vec![
+            el("e1", "Secret mail", MAIL, frame(0.0, 0.0, 100.0, 60.0)),
+            el(
+                "e2",
+                "Unknown app",
+                "org.example.Other",
+                frame(100.0, 0.0, 100.0, 60.0),
+            ),
+            el("e3", "New note", NOTES, frame(0.0, 100.0, 100.0, 40.0)),
+        ],
+        cap(),
+    );
+    r.helper.advance();
+    // Frames that make no tree: the read fails.
+    r.helper.push_pap(vec![vec![1, 2, 3]]);
+    let mut s = session();
+    step(
+        &r,
+        &mut s,
+        SCROLL,
+        json!({ "direction": "down", "amount": 1 }),
+    )
+    .await;
+    let calls = r.model.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(!calls[0].by_turns, "a picture step");
+    // The helper was told the session's rights first: none decided yet, so
+    // it blacks out every window it can't prove allowed.
+    assert_eq!(
+        r.helper.pap_rights_sent(),
+        vec![std::collections::BTreeMap::new()]
+    );
+    for gone in ["Secret mail", "Unknown app"] {
+        assert!(
+            !calls[0].outline.contains(gone),
+            "{gone}: {}",
+            calls[0].outline
+        );
+    }
+    assert!(
+        calls[0].outline.contains("New note"),
+        "{}",
+        calls[0].outline
+    );
+    assert!(black(&calls[0].png, 0, 0, 100, 60), "Mail's pixels");
+    assert!(
+        black(&calls[0].png, 100, 0, 200, 60),
+        "the unanswered app's pixels"
+    );
+}

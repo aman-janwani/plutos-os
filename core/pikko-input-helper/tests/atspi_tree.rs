@@ -712,3 +712,99 @@ fn everything_is_read_again_every_few_seconds_or_when_the_reader_cant_tell() {
     assert!(tree.stats().full);
     assert!(names(&whole).contains(&"Item three".to_string()));
 }
+
+#[test]
+fn a_field_whose_child_turns_into_a_password_field_is_never_served_from_the_cache() {
+    // The sign-in page, its Username field holding text and a child.
+    let json = with_json(&fixture("practice-login.json"), |v| {
+        let field = &mut window_of(v, 0)["children"][0]["children"][0];
+        field["value"] = json!("student");
+        field["children"] = json!([{"role": "label", "name": "", "states": ["showing"],
+            "extents": {"x": 20, "y": 20, "width": 10, "height": 10}, "children": []}]);
+    });
+    let comp = || FixtureWindows::one(PID, "Practice Sign in", 480.0, 360.0);
+    let (mut tree, windows) = open(&json, comp());
+    tree.reader_mut().listen();
+    let ns = NeverShow::default();
+    let mut read = |tree: &mut AtspiTree<FixtureAtspi>| {
+        tree.begin_read(comp());
+        tree.set_detail(true);
+        tree.apps().expect("apps");
+        read_app(tree, &windows, &ctx(&ns), &mut plenty())
+    };
+    read(&mut tree);
+    let field = tree.reader_mut().find("text", "Username").unwrap();
+    assert_eq!(
+        tree.cached(&field).and_then(|r| r.value.clone()),
+        Some("student".to_string())
+    );
+    // The child becomes a password field, and nothing says so.
+    let child = NodeRef {
+        bus: field.bus.clone(),
+        path: format!("{}/0", field.path),
+    };
+    tree.reader_mut()
+        .edit(&child, false, |r| r.role = "password text".into());
+    read(&mut tree);
+    let now = tree.cached(&field).expect("read");
+    assert_eq!(now.value, None, "its text is not kept");
+    assert!(now.states.iter().any(|s| s == "secure"), "{:?}", now.states);
+}
+
+/// Rig only: a session's reader, idle beside an app that sends events all
+/// the time (more than its queue holds), still reads. Run by
+/// `desktop/docker/cc-tests/t_atspi_reader.sh`, which starts the chatty page
+/// and sets `PIKKO_CHATTY_PID`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs the rig: desktop/docker/cc-tests/t_atspi_reader.sh"]
+fn zbus_reader_reads_after_idling_beside_a_chatty_app() {
+    use pikko::atspi::{Changes, ZbusAtspi};
+
+    let pid: i32 = std::env::var("PIKKO_CHATTY_PID")
+        .expect("PIKKO_CHATTY_PID")
+        .parse()
+        .unwrap();
+    let mut reader = ZbusAtspi::connect()
+        .expect("the accessibility bus")
+        .with_event_queue(64);
+    reader.set_listening(true);
+    reader.begin_read();
+    reader.app_roots().expect("registry answers");
+    assert_eq!(
+        reader.changes(),
+        Changes::Unknown,
+        "nothing known before listening"
+    );
+    // Idle: the label changes every 2 ms, far more events than 64.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    reader.begin_read();
+    let t = std::time::Instant::now();
+    let apps = reader
+        .app_roots()
+        .expect("the registry answers after the idle");
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        t.elapsed()
+    );
+    let app = apps
+        .iter()
+        .find(|a| a.pid == Some(pid))
+        .unwrap_or_else(|| panic!("no app with pid {pid}"));
+    assert!(reader.raw(&app.root).is_some(), "a read works");
+    match reader.changes() {
+        Changes::Known { objects, .. } => {
+            let mine = objects.iter().filter(|n| n.bus == app.root.bus).count();
+            eprintln!("chatty app: {mine} object(s) said they changed");
+            assert!(mine > 0, "its events came");
+        }
+        Changes::Unknown => panic!("the events were lost"),
+    }
+    // Stopped: nothing is queued any more, and a read still works.
+    reader.set_listening(false);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    reader.begin_read();
+    assert!(reader.app_roots().is_some());
+    assert_eq!(reader.changes(), Changes::Unknown, "not listening");
+}

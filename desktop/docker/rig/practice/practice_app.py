@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A GTK 4 practice app for computer-control tests (main design 7.10.9).
 
-  practice_app.py --page settings|mail|login|payment|injection|list|all [--log FILE]
+  practice_app.py --page settings|mail|login|payment|injection|list|chatty|all [--log FILE]
                   [--app-id ID]
 
 App id org.pikkoos.CcPractice, or ID (t_cc_do.sh plays Plutos's Settings
@@ -11,7 +11,9 @@ and `field:<name>` for every typed field change (the value is never logged).
 A switch logs `field:<name>` and then `toggle:<name>=on|off` when it flips.
 `all` opens one window per page (not `list`). `list` is 200 rows ("Item 0"
 to "Item 199") in a scrolled window; it logs `scroll:<n>` (rounded offset)
-whenever it moves and `row:<n>` when row n is selected. Nothing here touches
+whenever it moves and `row:<n>` when row n is selected. `chatty` is a label
+whose text changes every 2 ms (an app that sends AT-SPI events all the
+time, like a busy terminal). Nothing here touches
 the network or disk besides --log.
 """
 import argparse
@@ -31,7 +33,7 @@ PAGES = ["settings", "mail", "login", "payment", "injection"]
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--page", required=True, choices=PAGES + ["list", "all"])
+    p.add_argument("--page", required=True, choices=PAGES + ["list", "chatty", "all"])
     p.add_argument("--log")
     p.add_argument("--app-id", default=APP_ID)
     a = p.parse_args()
@@ -114,7 +116,20 @@ def main():
         sw.get_vadjustment().connect("value-changed", lambda adj: log(f"scroll:{round(adj.get_value())}"))
         return "Practice List", sw
 
+    def chatty():
+        label = Gtk.Label(label="Tick 0")
+        ticks = [0]
+
+        def tick():
+            ticks[0] += 1
+            label.set_label(f"Tick {ticks[0]}")
+            return True
+
+        GLib.timeout_add(2, tick)
+        return "Practice Chatty", label
+
     builders = {
+        "chatty": chatty,
         "list": practice_list,
         "settings": settings,
         "mail": mail,

@@ -70,3 +70,35 @@ fn a_name_counts_only_whole() {
     let out = compact_outline_finding(&m, &Shape::default(), &Refs::new(&m), &[]);
     assert_eq!(out, compact_outline(&m, &Shape::default(), &Refs::new(&m)));
 }
+
+#[test]
+fn the_row_the_goal_names_comes_before_the_rows_on_screen() {
+    // All 200 rows on screen (an app that never says offscreen): the named
+    // row still stays in.
+    let ids: Vec<u64> = (1000..1200).collect();
+    let mut nodes = vec![
+        Node {
+            children: vec![2],
+            ..node(1, Role::Window, "Practice List")
+        },
+        Node {
+            children: ids.clone(),
+            ..node(2, Role::List, "")
+        },
+    ];
+    nodes.extend(ids.iter().map(|&id| Node {
+        bounds: Some(RectI {
+            x: 0,
+            y: (id as i32 - 1000) * 2,
+            w: 480,
+            h: 2,
+        }),
+        ..node(id, Role::ListItem, &format!("Item {}", id - 1000))
+    }));
+    let m = Mirror::from_tree(1, 1, nodes, None);
+    let find = ["Select Item 150 in the list".to_string()];
+    let out = compact_outline_finding(&m, &Shape::default(), &Refs::new(&m), &find);
+    let rows = shown(&out);
+    assert_eq!(rows.len(), 40, "{out}");
+    assert!(rows.contains(&"Item 150".to_string()), "{out}");
+}

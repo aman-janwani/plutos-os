@@ -1351,3 +1351,46 @@ async fn an_older_helper_settles_on_whole_reads() {
     step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
     assert_eq!(r.helper.pap_reads().len(), n);
 }
+
+#[test]
+fn a_page_whose_main_part_is_a_blank_leaf_is_thin() {
+    // Every control named, but most of the window is a node the tree can't
+    // show: no name, no value, no action, no children (a drawing area).
+    let page = small_page(vec![
+        Node {
+            bounds: rect(10, 10, 80, 30),
+            ..node(10, Role::Button, "Apply")
+        },
+        Node {
+            bounds: rect(0, 50, 480, 300),
+            ..node(11, Role::GenericContainer, "")
+        },
+    ]);
+    assert!(is_thin(&page, 2, 5));
+    // A small one is fine.
+    let page = small_page(vec![
+        Node {
+            bounds: rect(10, 10, 80, 30),
+            ..node(10, Role::Button, "Apply")
+        },
+        Node {
+            bounds: rect(0, 50, 40, 40),
+            ..node(11, Role::GenericContainer, "")
+        },
+    ]);
+    assert!(!is_thin(&page, 2, 5));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_that_fails_for_another_reason_ends_the_step_as_before() {
+    let r = rig(text_on());
+    r.helper.push_pap(snap(&desk(), 10));
+    r.helper.fail_reads_with(HelperError::Failed(
+        "I can't list the windows right now.".into(),
+    ));
+    let mut s = session();
+    let st = step(&r, &mut s, SCROLL, scroll()).await;
+    assert!(matches!(st, SessionState::GaveUp { .. }), "{st:?}");
+    assert_eq!(r.helper.captures(), 0, "no picture step");
+    assert!(r.model.calls().is_empty());
+}
