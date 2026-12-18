@@ -685,12 +685,21 @@ pub fn verbs(actions: &[String], expanded: bool) -> Vec<u32> {
 /// The standard verbs of one object (Task 41): those its AT-SPI actions
 /// name ([`verbs`]), and `focus` and `set_value` for a field whose text can
 /// be set (`EditableText`, `editable`, not secure) or a slider, spin button
-/// or dial with a value. A secure field never offers `set_value`.
+/// or dial with a value. A secure field never offers `set_value`, and a
+/// text field's `activate` (its Enter key) is not a press.
 pub fn node_verbs(raw: &Raw, expanded: bool) -> Vec<u32> {
-    let mut out = verbs(&raw.actions, expanded);
     let has = |s: &str| raw.states.iter().any(|x| x == s);
-    let secure = is_secure(&raw.role, &raw.states);
     let text = raw.editable_text && has("editable");
+    // A text field's "activate" is its Enter key, not a press: a click on
+    // the field must stay a click (it puts the caret there).
+    let actions: Vec<String> = raw
+        .actions
+        .iter()
+        .filter(|a| !(text && a.eq_ignore_ascii_case("activate")))
+        .cloned()
+        .collect();
+    let mut out = verbs(&actions, expanded);
+    let secure = is_secure(&raw.role, &raw.states);
     let number = raw.current_value.is_some() && settable_value_role(&raw.role);
     if !secure && (text || number) {
         out.extend([VERB_FOCUS, VERB_SET_VALUE]);

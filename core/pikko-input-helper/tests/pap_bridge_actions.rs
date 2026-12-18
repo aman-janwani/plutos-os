@@ -87,6 +87,8 @@ const BUTTON: &[&str] = &["focusable", "sensitive", "showing", "visible"];
 fn mail_json() -> String {
     let mut to = node("text", "To", FIELD, 10);
     to["value"] = json!("friend@example.org");
+    // As GTK 4's entry: its one action is its Enter key.
+    to["actions"] = json!(["activate"]);
     let mut save = node("button", "Save draft", BUTTON, 50);
     save["actions"] = json!(["click"]);
     let mut send = node("button", "Send", BUTTON, 90);
@@ -379,6 +381,10 @@ async fn bridge_set_value_uses_editable_text() {
         "a field that takes text: set_value"
     );
     assert!(to.actions.contains(&2), "and focus");
+    assert!(
+        !to.actions.contains(&1),
+        "a field's activate (Enter) is no press: a click on it stays a click"
+    );
 
     let value = json!({"value": "teacher@example.org"});
     let out = run(&w, &env, inv(&seen, to, "set_value", value, Risk::Read)).await;
