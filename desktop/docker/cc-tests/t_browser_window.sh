@@ -255,6 +255,17 @@ OWN_IP="$(python3 -I -c 'import socket; print(socket.gethostbyname(socket.gethos
 mkdir -p "$TMP/plain"
 python3 -I -m http.server --bind 0.0.0.0 --directory "$TMP/plain" "$MIXED_PORT" >"$RIG_OUT/mixed-server.log" 2>&1 &
 SERVER_PIDS+=($!)
+cat >"$TMP/good/spa.html" <<'HTML'
+<!doctype html><html><head><meta charset="utf-8"><title>One-page app</title></head><body>
+<script>
+setTimeout(() => history.pushState({}, "", "/spa/next"), 800);
+setTimeout(() => { location.hash = "part2"; }, 1600);
+</script></body></html>
+HTML
+cat >"$TMP/good/replace.html" <<HTML
+<!doctype html><html><head><meta charset="utf-8"><title>Replacing page</title></head><body>
+<script>setTimeout(() => { location = "http://127.0.0.1:$HANG_PORT/page-did"; }, 5000);</script></body></html>
+HTML
 cat >"$TMP/good/mixed.html" <<HTML
 <!doctype html><html><head><meta charset="utf-8"><title>Mixed page</title></head><body>
 <img src="http://$OWN_IP:$MIXED_PORT/pixel.png" alt=""></body></html>
@@ -340,6 +351,46 @@ else
   rig_assert_eq "$(last 's["state"]["tabs"][0]["security"]')" secure "mixed_content_clears_the_lock: nothing insecure was loaded"
 fi
 echo "ok mixed_content_clears_the_lock"
+
+# --- same_page_navigation_updates_the_bar (pushState, a hash, back) --------
+SPA="https://127.0.0.1:$GOOD_PORT/spa.html"
+NEXT="https://127.0.0.1:$GOOD_PORT/spa/next"
+rig_key ctrl+l
+sleep 0.5
+rig_type "$SPA"
+rig_key Return
+rig_wait 'ever "s[\"state\"][\"tabs\"][0][\"url\"] == \"'"$NEXT"'\" and s[\"state\"][\"tabs\"][0][\"security\"] == \"secure\""' 20 ||
+  rig_assert_eq "$(last 's["state"]["tabs"][0]["url"]')" "$NEXT" "same_page_navigation_updates_the_bar: pushState"
+rig_wait 'ever "s[\"state\"][\"tabs\"][0][\"url\"] == \"'"$NEXT#part2"'\" and s[\"state\"][\"tabs\"][0][\"security\"] == \"secure\""' 20 ||
+  rig_assert_eq "$(last 's["state"]["tabs"][0]["url"]')" "$NEXT#part2" "same_page_navigation_updates_the_bar: a hash"
+sleep 0.5
+rig_key alt+Left
+rig_wait 'last "s[\"state\"][\"tabs\"][0][\"url\"]" | grep -qx "'"$NEXT"'"' 10 ||
+  rig_assert_eq "$(last 's["state"]["tabs"][0]["url"]')" "$NEXT" "same_page_navigation_updates_the_bar: back to the pushed entry"
+rig_assert_eq "$(last 's["state"]["tabs"][0]["security"]')" secure "the lock stays as committed"
+echo "ok same_page_navigation_updates_the_bar"
+
+# --- typed_address_cleared_when_replaced ----------------------------------
+REPLACE="https://127.0.0.1:$GOOD_PORT/replace.html"
+TYPED="http://127.0.0.1:$HANG_PORT/typed"
+rig_key ctrl+l
+sleep 0.5
+rig_type "$REPLACE"
+rig_key Return
+rig_wait 'ever "s[\"state\"][\"tabs\"][0][\"title\"] == \"Replacing page\" and not s[\"state\"][\"tabs\"][0][\"loading\"]"' 20 ||
+  rig_assert_eq "$(tail -n 2 "$STATE")" "the replacing page" "the replacing page loads"
+# Typed before the page's own move (5 s after it loaded): it never answers.
+rig_key ctrl+l
+sleep 0.3
+rig_type "$TYPED"
+rig_key Return
+rig_wait 'ever "s[\"state\"][\"tabs\"][0][\"url\"] == \"'"$TYPED"'\" and s[\"state\"][\"tabs\"][0][\"security\"] == \"not_secure\""' 10 ||
+  rig_assert_eq "$(last 's["state"]["tabs"][0]["url"]')" "$TYPED" "the typed address shows while it loads"
+# The page's own move replaces the typed load; neither commits.
+rig_wait 'last "s[\"state\"][\"tabs\"][0][\"url\"]" | grep -qx "'"$REPLACE"'"' 15 ||
+  rig_assert_eq "$(last 's["state"]["tabs"][0]["url"]')" "$REPLACE" "typed_address_cleared_when_replaced: the committed page's address is back"
+rig_assert_eq "$(last 's["state"]["tabs"][0]["security"]')" secure "and its lock"
+echo "ok typed_address_cleared_when_replaced"
 browser_stop
 
 # --- refusal_screen_when_sandbox_off ---------------------------------------
