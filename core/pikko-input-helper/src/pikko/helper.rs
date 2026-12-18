@@ -767,7 +767,10 @@ impl perform::Surface for Live<'_> {
         let r = r.to_string();
         self.0
             .on_desktop(state, screens.to_vec(), move |desktop, tree, view| {
-                let tree = tree.inspect(|t| t.note_gap());
+                let mut tree = tree;
+                if let Some(t) = tree.as_deref_mut() {
+                    t.note_gap();
+                }
                 desktop.ref_now(tree, view, &r, pap_seq)
             })
             .await
