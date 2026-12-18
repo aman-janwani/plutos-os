@@ -19,6 +19,8 @@
 #                                  the note "Reloaded to save memory"
 # typed_text_stays_awake           text typed into a page with no beforeunload
 #                                  keeps it awake
+# space_scroll_does_not_keep_awake keys that only scroll a page are not text:
+#                                  the tab still sleeps
 # sound_tab_stays_awake            a tab playing sound stays awake
 # muted_video_stays_awake          a muted video that plays keeps its tab awake
 # call_without_sound_stays_awake   camera and microphone on, no sound: awake
@@ -27,17 +29,22 @@
 #                                  again by waking: "Reload to send the form
 #                                  again?", and only Reload sends it
 # same_site_worker_survives_sleep  two tabs of one site share a shared worker
-#                                  and a service worker; one sleeping leaves the
-#                                  other's workers running (and the test says
-#                                  whether WebKit runs them in a page's process)
+#                                  and a service worker; ending the first tab's
+#                                  process, outright or by sleep, leaves the
+#                                  other's workers running (WebKit doesn't run
+#                                  them in a page's process)
 # front_heavy_page_is_left_alone   the 20,000-row table (about 580 MB) in front:
 #                                  never stopped, no notice
 # front_tab_over_the_limit_gets_a_notice  a page over 1,024 MB in front gets
 #                                  "This page is using a lot of memory" and is
-#                                  never stopped; sent to the back, it is
+#                                  never stopped; sent to the back, it is, after
+#                                  30 s of grace
 # runaway_tab_stopped              a page that grows without end in the back is
 #                                  stopped, and its page shows Reload; the other
 #                                  tabs and the browser live on
+# runaway_stopped_without_extension  with the memory watch missing, the browser
+#                                  says so and WebKit's own limit (1.5 times)
+#                                  stops the growing page
 # browser_mem_stays_under_budget   in an 8 GB container: ten heavy tabs one by
 #                                  one, never more than 6 awake; with 5 busy tabs
 #                                  pikko-mem's Browser group is under 1.5 GB PSS;
@@ -310,6 +317,24 @@ if want typed_text_stays_awake; then
   [ "$(tab 1 .title)" = "notes unsent words" ] || fail "typed_text_stays_awake: text lost"
 fi
 
+# --- space_scroll_does_not_keep_awake ------------------------------------
+if want space_scroll_does_not_keep_awake; then
+  start_app SLEEP_RIG_TICK_MS=3600000
+  cmd open "$(url 11 article.html)"
+  rig_wait '[ "$(tab 1 .title)" = "article ready" ]' 30 || fail "space_scroll_does_not_keep_awake: page"
+  sleep 2
+  rig_type "   jk"
+  rig_key Page_Down
+  rig_key Down
+  sleep 1
+  [ "$(tab 1 .typed)" = false ] || fail "space_scroll_does_not_keep_awake: scrolling counted as text"
+  cmd open "$(url 12 article.html)"
+  cmd advance 700000
+  cmd tick
+  rig_wait '[ "$(tab 1 .awake)" = false ]' 15 || fail "space_scroll_does_not_keep_awake: kept awake"
+  echo "PASS space_scroll_does_not_keep_awake"
+fi
+
 # --- sound_tab_stays_awake -----------------------------------------------
 if want sound_tab_stays_awake; then
   start_app SLEEP_RIG_TICK_MS=3600000
@@ -400,21 +425,25 @@ if want same_site_worker_survives_sleep; then
     rig_wait '[ -n "$(title_num 2 sw)" ] && [ "$(title_num 2 shared)" -gt 0 ]' 30 \
       || fail "same_site_worker_survives_sleep: second tab (title: $(tab 2 .title))"
   }
-  # What WebKit does: end the first tab's process outright, and watch the other.
+  # Ending the first tab's process outright leaves the other tab's workers
+  # running: WebKit doesn't run them in that page's process.
   two_tabs
   sw_before="$(title_num 2 sw)"
   cmd end 1
   sleep 4
-  if rising 2 shared; then shared_lives=yes; else shared_lives=no; fi
+  rising 2 shared || fail "same_site_worker_survives_sleep: the shared worker died with the first tab's process"
   sw_after="$(title_num 2 sw)"
-  if [ -n "$sw_after" ] && [ "$sw_after" -gt "$sw_before" ]; then sw_lives=yes; else sw_lives=no; fi
-  echo "INFO ending one tab's process: the other tab's shared worker lives on: $shared_lives; its service worker keeps its count: $sw_lives ($sw_before -> $sw_after)"
-  # What sleep does: the other tab keeps both workers.
+  [ -n "$sw_after" ] && [ "$sw_after" -gt "$sw_before" ] \
+    || fail "same_site_worker_survives_sleep: the service worker started again with the first tab's process ($sw_before -> $sw_after)"
+  # Sleep ends the first tab's process too, and the workers go on.
   two_tabs
+  before="$(web_count)"
   sw_before="$(title_num 2 sw)"
   cmd advance 700000
   cmd tick
   rig_wait '[ "$(tab 1 .awake)" = false ]' 15 || fail "same_site_worker_survives_sleep: did not sleep"
+  rig_wait '[ "$(web_count)" -lt '"$before"' ]' 20 \
+    || fail "same_site_worker_survives_sleep: the sleeping tab's process lives on ($(web_count) of $before)"
   sleep 3
   rising 2 shared || fail "same_site_worker_survives_sleep: the shared worker stopped ($(tab 2 .title))"
   sw_after="$(title_num 2 sw)"
@@ -447,9 +476,11 @@ if want front_tab_over_the_limit_gets_a_notice; then
   if [ "$(tab 1 .stopped)" != false ] || [ "$(tab 1 .title)" != "hold 1100" ]; then
     fail "front_tab_over_the_limit_gets_a_notice: the front tab was stopped"
   fi
-  # Sent to the back, it is stopped.
+  # Sent to the back, it is stopped, after 30 s of grace.
   cmd open "$(url 52 article.html)"
-  rig_wait '[ "$(tab 1 .stopped)" = true ]' 20 || fail "front_tab_over_the_limit_gets_a_notice: not stopped in the back"
+  sleep 20
+  [ "$(tab 1 .stopped)" = false ] || fail "front_tab_over_the_limit_gets_a_notice: stopped within its grace"
+  rig_wait '[ "$(tab 1 .stopped)" = true ]' 40 || fail "front_tab_over_the_limit_gets_a_notice: not stopped in the back"
   echo "PASS front_tab_over_the_limit_gets_a_notice"
 fi
 
@@ -463,8 +494,9 @@ if want runaway_tab_stopped; then
   # It grows on in the back.
   cmd open "$(url 9 article.html)"
   rig_wait '[ "$(tab 3 .title)" = "article ready" ]' 30 || fail "runaway_tab_stopped: third tab"
-  rig_wait '[ "$(tab 2 .stopped)" = true ]' 60 \
+  rig_wait '[ "$(tab 2 .stopped)" = true ]' 120 \
     || fail "runaway_tab_stopped: the growing page was never stopped (title $(tab 2 .title))"
+  echo "runaway_tab_stopped: stopped at about $(tab 2 .memory_kb) kB"
   app_alive || fail "runaway_tab_stopped: the browser died"
   [ "$(tab 2 .note)" = "$STOPPED" ] || fail "runaway_tab_stopped: no note"
   # The page itself: its words and its Reload link, read from the page.
@@ -479,6 +511,26 @@ if want runaway_tab_stopped; then
   if [ "$(tab 1 .title)" != "hold 50" ] || [ "$(tab 1 .awake)" != true ]; then fail "runaway_tab_stopped: tab 1 harmed"; fi
   if [ "$(tab 3 .title)" != "article ready" ] || [ "$(tab 3 .awake)" != true ]; then fail "runaway_tab_stopped: tab 3 harmed"; fi
   echo "PASS runaway_tab_stopped"
+fi
+
+# --- runaway_stopped_without_extension -----------------------------------
+if want runaway_stopped_without_extension; then
+  mkdir -p "$TMP/no-extensions"
+  log_before="$(wc -l <"$RIG_OUT/sleep-rig.log")"
+  start_app SLEEP_RIG_EXTENSIONS="$TMP/no-extensions"
+  rig_wait 'tail -n +"$((log_before + 1))" "$RIG_OUT/sleep-rig.log" | grep -q "memory watch is missing"' 10 \
+    || fail "runaway_stopped_without_extension: the missing extension was not said"
+  cmd open "$(url 13 'hold.html?mb=50')"
+  rig_wait '[ "$(tab 1 .title)" = "hold 50" ]' 30 || fail "runaway_stopped_without_extension: first tab"
+  cmd open "$(url 14 grow.html)"
+  rig_wait 'tab 2 .title | grep -q "^grow "' 30 || fail "runaway_stopped_without_extension: the growing page"
+  cmd open "$(url 15 article.html)"
+  [ "$(tab 2 .memory_kb)" = null ] || fail "runaway_stopped_without_extension: a memory report came anyway"
+  rig_wait '[ "$(tab 2 .stopped)" = true ]' 150 \
+    || fail "runaway_stopped_without_extension: WebKit never stopped the growing page (title $(tab 2 .title))"
+  app_alive || fail "runaway_stopped_without_extension: the browser died"
+  [ "$(tab 1 .title)" = "hold 50" ] || fail "runaway_stopped_without_extension: tab 1 harmed"
+  echo "PASS runaway_stopped_without_extension"
 fi
 
 # --- browser_mem_stays_under_budget --------------------------------------

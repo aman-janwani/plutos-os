@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use pikko_browser_core::sleep::{MemoryUse, memory_use, same_site};
+use pikko_browser_core::sleep::{MemoryUse, memory_use};
 use pikko_browser_core::{Memory, SleepPolicy, TabId, TabState, read_memory};
 
 const MIN: u64 = 60_000;
@@ -378,30 +378,26 @@ fn in_use_tabs_stay_awake() {
 
 const LIMIT_KB: u64 = 1024 * 1024;
 
+/// The memory rule for a tab whose process uses `mb` MB.
+fn use_of(t: &TabState, mb: u64) -> MemoryUse {
+    memory_use(t, Some(mb * 1024), LIMIT_KB, NOW)
+}
+
 #[test]
 fn front_tab_over_the_limit_gets_a_notice_never_a_stop() {
     let t = front(1);
-    assert_eq!(memory_use(&t, Some(582 * 1024), LIMIT_KB), MemoryUse::Fine);
-    assert_eq!(
-        memory_use(&t, Some(LIMIT_KB + 1), LIMIT_KB),
-        MemoryUse::Notice
-    );
-    assert_eq!(
-        memory_use(&t, Some(8 * LIMIT_KB), LIMIT_KB),
-        MemoryUse::Notice
-    );
+    assert_eq!(use_of(&t, 582), MemoryUse::Fine);
+    assert_eq!(use_of(&t, 1025), MemoryUse::Notice);
+    assert_eq!(use_of(&t, 8 * 1024), MemoryUse::Notice);
 }
 
 #[test]
 fn background_runaway_is_stopped_unless_in_use() {
     let t = tab(2, MIN);
-    assert_eq!(memory_use(&t, Some(900 * 1024), LIMIT_KB), MemoryUse::Fine);
-    assert_eq!(
-        memory_use(&t, Some(LIMIT_KB + 1), LIMIT_KB),
-        MemoryUse::Stop
-    );
+    assert_eq!(use_of(&t, 900), MemoryUse::Fine);
+    assert_eq!(use_of(&t, 1025), MemoryUse::Stop);
     // Not known yet: nothing is done.
-    assert_eq!(memory_use(&t, None, LIMIT_KB), MemoryUse::Fine);
+    assert_eq!(memory_use(&t, None, LIMIT_KB, NOW), MemoryUse::Fine);
     // Something the person is using is never stopped: a notice instead.
     for in_use in [
         TabState {
@@ -437,45 +433,21 @@ fn background_runaway_is_stopped_unless_in_use() {
             ..tab(2, MIN)
         },
     ] {
-        assert_eq!(
-            memory_use(&in_use, Some(2 * LIMIT_KB), LIMIT_KB),
-            MemoryUse::Notice,
-            "{in_use:?}"
-        );
+        assert_eq!(use_of(&in_use, 2048), MemoryUse::Notice, "{in_use:?}");
     }
     // A sleeping tab has no process to stop.
     let asleep = TabState {
         awake: false,
         ..tab(2, MIN)
     };
-    assert_eq!(
-        memory_use(&asleep, Some(2 * LIMIT_KB), LIMIT_KB),
-        MemoryUse::Fine
-    );
+    assert_eq!(use_of(&asleep, 2048), MemoryUse::Fine);
 }
 
 #[test]
-fn same_site_is_the_last_two_labels_or_the_whole_address() {
-    assert!(same_site(
-        "https://mail.example.com/a",
-        "https://docs.example.com/b"
-    ));
-    assert!(same_site(
-        "https://example.com/",
-        "http://www.example.com:8080/"
-    ));
-    assert!(!same_site("https://example.com/", "https://example.org/"));
-    // An address by number is its own site.
-    assert!(same_site(
-        "http://127.0.0.30:8765/a",
-        "http://127.0.0.30:8765/b"
-    ));
-    assert!(!same_site(
-        "http://127.0.0.30:8765/a",
-        "http://127.0.0.31:8765/a"
-    ));
-    assert!(same_site("http://localhost:1/", "http://localhost:2/"));
-    // Pages that are not on the web share with nothing.
-    assert!(!same_site("about:blank", "about:blank"));
-    assert!(!same_site("", "https://example.com/"));
+fn a_tab_just_sent_to_the_back_has_30_seconds_of_grace() {
+    // Sent to the back 10 s ago, over the limit: a notice, not yet a stop.
+    assert_eq!(use_of(&tab(2, 10_000), 2048), MemoryUse::Notice);
+    assert_eq!(use_of(&tab(2, 29_999), 2048), MemoryUse::Notice);
+    // 30 s on: stopped.
+    assert_eq!(use_of(&tab(2, 30_000), 2048), MemoryUse::Stop);
 }

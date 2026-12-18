@@ -24,3 +24,4 @@ webkit6.workspace = true
 
 [dev-dependencies]
 libc = "0.2"
+tempfile = "3"
