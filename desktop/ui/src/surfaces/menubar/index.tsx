@@ -486,9 +486,6 @@ function MenuBar() {
     if ("err" in r) notice(r.err);
   };
 
-  // "Stop all jobs": the menu closes first; the host asks agentd, which
-  // pauses every job, stops every run and undoes nothing. What it did is said
-  // in words, and a refusal is shown, never swallowed.
   /** The looking dot's "Stop reading <App>": the host takes the app's
    * sight away for this job; the card follows the list it sends back. */
   const stopReading = async (app: PapReadingView) => {
@@ -496,6 +493,9 @@ function MenuBar() {
     if ("err" in r) notice(r.err);
   };
 
+  // "Stop all jobs": the menu closes first; the host asks agentd, which
+  // pauses every job, stops every run and undoes nothing. What it did is said
+  // in words, and a refusal is shown, never swallowed.
   const stopJobs = async () => {
     setPopup(null);
     release();
