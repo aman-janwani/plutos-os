@@ -555,21 +555,66 @@ fn an_answer_waits_with_the_change_that_shows_it() {
 }
 
 #[test]
-fn an_answer_due_while_changes_wait_goes_with_them_anyway() {
+fn an_answer_due_while_changes_wait_goes_without_naming_a_frame() {
     let mut r = deferred();
     let save = r.save();
     r.call(&press(1, save));
     r.wire.busy.set(true);
     r.p.deliver(NOW + 5, &mut r.app, &mut r.verbs);
     r.p.update_if_active(|| window("Saved")).unwrap();
-    // The deadline comes first: the change goes behind what waits, and the
-    // answer names it.
-    r.p.poll(NOW + 2_000);
+    // Its time comes while a whole tree still waits: no change goes behind
+    // it, and the answer can't name one.
+    let due = NOW + 5 + pap_accesskit::ANSWER_HOLD_MS;
+    assert_eq!(
+        r.p.poll(NOW + 6),
+        Some(due),
+        "it waits the hold, not the deadline"
+    );
+    r.p.poll(due);
     let frames = r.read();
+    assert_eq!(diff_seq(&frames), None);
     let got = answers_in(&frames);
     assert_eq!(got.len(), 1);
-    assert_eq!(status(&got[0]), pb::InvokeStatus::Done);
+    assert_eq!(
+        (status(&got[0]), got[0].result_seq),
+        (pb::InvokeStatus::Done, 0)
+    );
+    // The change goes once there is room.
+    r.wire.busy.set(false);
+    r.p.catch_up().unwrap();
+    assert!(diff_seq(&r.read()).is_some());
+}
+
+#[test]
+fn an_answer_due_when_there_is_room_names_the_change() {
+    let mut r = deferred();
+    let save = r.save();
+    r.call(&press(1, save));
+    r.wire.busy.set(true);
+    r.p.deliver(NOW + 5, &mut r.app, &mut r.verbs);
+    r.p.update_if_active(|| window("Saved")).unwrap();
+    r.wire.busy.set(false);
+    r.p.poll(NOW + 5 + pap_accesskit::ANSWER_HOLD_MS);
+    let frames = r.read();
+    let got = answers_in(&frames);
     assert_eq!(Some(got[0].result_seq), diff_seq(&frames));
+}
+
+#[test]
+fn an_app_that_queues_its_requests_answers_without_a_frame() {
+    let mut r = deferred();
+    r.p.set_answers_name_frames(false);
+    let save = r.save();
+    r.call(&press(1, save));
+    r.p.deliver(NOW + 5, &mut r.app, &mut r.verbs);
+    r.p.update_if_active(|| window("Saved")).unwrap();
+    let frames = r.read();
+    assert!(diff_seq(&frames).is_some());
+    let got = answers_in(&frames);
+    assert_eq!(
+        (status(&got[0]), got[0].result_seq),
+        (pb::InvokeStatus::Done, 0)
+    );
 }
 
 #[test]

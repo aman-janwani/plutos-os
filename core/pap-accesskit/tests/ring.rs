@@ -105,7 +105,7 @@ fn a_whole_tree_waits_however_big_it_is() {
 
 #[test]
 fn changes_behind_a_tree_are_capped_and_answers_kept() {
-    let (mut t, _c) = ring();
+    let (mut t, mut c) = ring();
     let mut seq = 1;
     // A whole tree that waits, an answer behind it, then changes no reader
     // takes.
@@ -124,6 +124,8 @@ fn changes_behind_a_tree_are_capped_and_answers_kept() {
     }
     assert!(lost, "the changes grew past four rings");
     assert!(t.take_lost());
+    c.read();
+    assert!(c.take_resync(), "the reader is told");
     assert!(!t.waiting());
     let answers = t.take_lost_answers();
     assert_eq!(answers.len(), 1);

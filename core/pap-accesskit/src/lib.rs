@@ -207,6 +207,8 @@ pub struct Provider<T> {
     deferred: bool,
     /// Changes wait for the transport (see [`Provider::catch_up`]).
     dirty: bool,
+    /// Answers name the frame that shows what they did.
+    name_frames: bool,
 }
 
 impl<T: Transport> Provider<T> {
@@ -228,7 +230,17 @@ impl<T: Transport> Provider<T> {
             verbs: Vec::new(),
             deferred: false,
             dirty: false,
+            name_frames: true,
         }
+    }
+
+    /// Whether an answer names the frame that shows what it did (on by
+    /// default). An app whose handlers only queue the request for a later
+    /// frame (as some immediate-mode toolkits do) can't say which frame
+    /// that is: it turns this off, and its answers are `DONE` with
+    /// `result_seq` 0, "answered, frame unknown".
+    pub fn set_answers_name_frames(&mut self, on: bool) {
+        self.name_frames = on;
     }
 
     /// Whether requests wait for the app to take them on its own thread
@@ -260,6 +272,9 @@ impl<T: Transport> Provider<T> {
             }
             run_request(run, &mut *app, &mut *verbs);
             h.since = self.tree_seq;
+            // From now it waits for the app's update, as an answer to a
+            // request run at once does.
+            h.until = now_unix_ms.saturating_add(self.hold_ms).min(h.deadline);
         }
         for id in late {
             self.refuse_held(id, "late");
@@ -521,9 +536,9 @@ impl<T: Transport> Provider<T> {
 
     /// Answers the invokes whose answer has waited its time for the app's
     /// next update, and refuses `late` those the app never took. Changes
-    /// that wait for the transport go first, behind what waits there, so
-    /// that an answer can name them. Returns when to call again (Unix ms),
-    /// while one waits.
+    /// that were held back go first if the transport has room, so that an
+    /// answer can name them; if it hasn't, the answer names no frame.
+    /// Returns when to call again (Unix ms), while one waits.
     pub fn poll(&mut self, now_unix_ms: u64) -> Option<u64> {
         let due = |h: &Held| h.until <= now_unix_ms;
         let never: Vec<u64> = self
@@ -536,7 +551,10 @@ impl<T: Transport> Provider<T> {
             self.refuse_held(id, "late");
         }
         if self.dirty && self.held.iter().any(due) {
-            let done = self.publish_now();
+            // Only if the transport has room: a change never waits behind a
+            // whole tree. If it stays held back, the answer goes without
+            // naming a frame.
+            let done = self.publish();
             let _ = self.checked(done);
         }
         self.release(due);
@@ -584,7 +602,8 @@ impl<T: Transport> Provider<T> {
             .partition(|h| h.run.is_none() && due(h));
         self.held = keep;
         for mut h in go {
-            if self.tree_seq > h.since {
+            // Changes held back: no frame sent shows it for sure.
+            if self.name_frames && !self.dirty && self.tree_seq > h.since {
                 h.result.result_seq = self.tree_seq;
             }
             self.remember(h.deadline, h.result.clone());

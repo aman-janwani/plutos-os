@@ -137,10 +137,15 @@ impl PapAdapter {
     /// Hands the app the requests that wait for it (to `actions` and the
     /// verbs' handler, on this thread), then asks `f` for an update and
     /// sends what it changes to the reader, if there is one, with the
-    /// answers to those requests. A handler does what it is asked there and
-    /// then, so that `f`'s tree shows it. `f` is asked whether or not
-    /// someone reads (the crate docs say why). The app's next surface
-    /// commit carries what this sends.
+    /// answers to those requests. `f` is asked whether or not someone reads
+    /// (the crate docs say why). The app's next surface commit carries what
+    /// this sends.
+    ///
+    /// Each answer names the frame that shows what its request did, so two
+    /// rules hold: a handler finishes what it is asked before it returns,
+    /// and the app builds its tree inside `f`, not before the call. An app
+    /// that can't keep them (its handlers queue the request for a later
+    /// frame) calls [`set_answers_name_frames(false)`](Self::set_answers_name_frames).
     pub fn update_if_active(&mut self, f: impl FnOnce() -> TreeUpdate) {
         let Some(live) = &self.live else {
             return;
@@ -193,6 +198,14 @@ impl PapAdapter {
         drop(s);
         let _ = live.conn.flush();
         live.wake.ring();
+    }
+
+    /// See [`Provider::set_answers_name_frames`]: off for an app whose
+    /// handlers only queue a request for a later frame.
+    pub fn set_answers_name_frames(&mut self, on: bool) {
+        if let Some(live) = &self.live {
+            live.lock().provider.set_answers_name_frames(on);
+        }
     }
 
     /// How soon frames that found no room in the ring are tried again

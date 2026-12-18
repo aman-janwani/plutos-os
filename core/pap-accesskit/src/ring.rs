@@ -10,7 +10,8 @@
 //! once a frame). A whole tree waits however big it is: it is what the
 //! reader needs. Changes don't wait behind it (the provider holds them back
 //! while the transport isn't [ready](crate::Transport::ready)); were more
-//! than four rings of them to wait, all that waits goes, as if lost.
+//! than four rings of them to wait, all that waits goes, as if lost, and
+//! the ring's resync flag says so.
 //!
 //! [`waiting`]: RingTransport::waiting
 
@@ -81,6 +82,9 @@ impl RingTransport {
         }
         if self.changes > self.most {
             self.drop_all();
+            // The reader learns of it as of any drop: a frame shorter than
+            // a header is dropped and sets the resync flag.
+            let _ = self.ring.write(&[]);
             return false;
         }
         true
