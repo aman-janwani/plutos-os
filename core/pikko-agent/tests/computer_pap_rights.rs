@@ -466,7 +466,8 @@ fn covered_home_is_never_acted_on() {
             reason: PIKKO_OWN_WORDS.into()
         }
     );
-    // A point the window covers is the window's.
+    // A point the window covers is the window's, not Plutos's: off a
+    // canvas it is asked first (Task 34), never refused as Plutos's own.
     assert_eq!(
         judge_pap(
             &click(Target::Point(Point { x: 60.0, y: 65.0 })),
@@ -474,7 +475,9 @@ fn covered_home_is_never_acted_on() {
             &refs,
             &ns
         ),
-        Verdict::Allow
+        Verdict::AskFirst {
+            preview: "Click at (60, 65), outside a drawing area.".into()
+        }
     );
     // A point only the home has: Plutos's.
     assert_eq!(
