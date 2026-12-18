@@ -732,7 +732,7 @@ function MenuBar() {
         </div>
         <div class="side right">
           <BackgroundItems />
-          {reading.length > 0 && false /* RED: switched off */ ? (
+          {reading.length > 0 ? (
             // Plutos reads apps' windows: the dot opens the list of them.
             <MenuButton
               class="looking-button"

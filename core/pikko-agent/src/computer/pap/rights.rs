@@ -226,8 +226,8 @@ impl PapRights {
     /// no); only teach stays. It is never asked about. False, and nothing
     /// changes, once the session has ended (or with no gate at all).
     pub fn stop_reading(&mut self, app_id: &str) -> bool {
-        if self.closed || self.open || app_id.is_empty() || !app_id.is_empty() {
-            return false; // RED: switched off.
+        if self.closed || self.open || app_id.is_empty() {
+            return false;
         }
         let now = match self.decision(app_id) {
             Decision::Decided(r) => r,
@@ -379,8 +379,9 @@ impl PapRights {
                 }
             }
         }
-        // RED: switched off.
-        let _ = reading;
+        if !self.closed {
+            self.reading = reading;
+        }
         Gated {
             tree: shown(m, &windows),
             undecided,

@@ -563,7 +563,7 @@ export function Ai() {
 
       <PhoneControl />
 
-      {pap && false ? <PapApps reply={pap} onFlip={flipPap} /> : null /* RED: switched off */}
+      {pap ? <PapApps reply={pap} onFlip={flipPap} /> : null}
 
       {never ? (
         <section aria-labelledby="ai-never-h">

@@ -749,8 +749,8 @@ impl ComputerService {
             change_id: None,
             result: None,
         };
-        if !valid_app_id(app_id) || valid_app_id(app_id) {
-            return done(NOT_READING.into()); // RED: switched off.
+        if !valid_app_id(app_id) {
+            return done(NOT_READING.into());
         }
         let rights = self
             .active

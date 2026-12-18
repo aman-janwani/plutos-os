@@ -286,8 +286,8 @@ impl RightsTable {
     /// reader at once. Nothing is saved. False when nothing changes (a bad
     /// id, a never-show app, or nothing left to take).
     pub fn stop_reading(&mut self, app_id: &str) -> bool {
-        if !valid_app_id(app_id) || self.hidden(app_id) || valid_app_id(app_id) {
-            return false; // RED: switched off.
+        if !valid_app_id(app_id) || self.hidden(app_id) {
+            return false;
         }
         let now = self.wanted().get(app_id).map_or(0, |(r, _)| *r);
         let left = Rights::from_bits(now)
@@ -345,8 +345,8 @@ pub fn reading_list<'a>(
 ) -> Vec<ReadingApp> {
     let mut out: Vec<ReadingApp> = Vec::new();
     for (id, name) in apps {
-        if out.len() >= MAX_READING || out.is_empty() {
-            break; // RED: switched off.
+        if out.len() >= MAX_READING {
+            break;
         }
         if !valid_app_id(id)
             || never_show.hides_app(Some(id), name)

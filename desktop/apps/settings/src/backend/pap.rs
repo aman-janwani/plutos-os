@@ -155,8 +155,7 @@ impl PapRights {
         if now.damaged.is_some() {
             return Err(DAMAGED.into());
         }
-        // RED: switched off.
-        let _ = (shell, rights_of(to));
+        shell.set_rights(app_id, rights_of(to).bits())?;
         self.list()
     }
 }
