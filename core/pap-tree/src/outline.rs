@@ -497,14 +497,18 @@ impl Refs {
         }
     }
 
-    /// The node a ref names: `save`, `[save]`, `#45`, `45` or `[#45]`.
+    /// The node a ref names: `save`, `[save]`, `#45`, `45` or `[#45]`, or a
+    /// bracketed ref with words after it (`[save] button "Save"`).
     /// `None` for a key that is not unique or a node not in the mirror.
     pub fn resolve(&self, s: &str) -> Option<u64> {
         let s = s.trim();
+        // A ref may come with the rest of its outline line, as a small
+        // model copies it ("[save] button \"Save\""): the bracketed ref at
+        // the start is the one meant. No ref holds a `]` (`usable_key`).
         let s = s
             .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
-            .unwrap_or(s);
+            .and_then(|s| s.split_once(']'))
+            .map_or(s, |(inner, _)| inner);
         let digits = s.strip_prefix('#').unwrap_or(s);
         if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
             let id = digits.parse().ok()?;
