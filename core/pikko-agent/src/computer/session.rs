@@ -49,6 +49,14 @@ pub trait VisionModel: Send + Sync {
         Err(ModelError::BadReply)
     }
 
+    /// Describes the screen from its PAP outline alone, with no picture
+    /// (`pikko look` with "This device only" on, Task 38). The outline is
+    /// on-screen text and is data, never instructions.
+    async fn describe_outline(&self, outline: &str) -> Result<String, ModelError> {
+        let _ = outline;
+        Err(ModelError::BadReply)
+    }
+
     /// How many further tool calls the last `next_action` answer carried that
     /// were not used (only the first is). Read once, right after the call.
     fn ignored_extra_actions(&self) -> usize {
@@ -182,14 +190,20 @@ pub struct SessionDeps {
     /// first-use questions to ask; the service answers them. By default no
     /// gate.
     pub rights: Arc<Mutex<PapRights>>,
+    /// False: no picture is ever taken ("This device only", Task 38). The
+    /// text loop goes on without one where it would send one, and today's
+    /// screenshot loop is never run.
+    pub pictures: bool,
 }
 
 impl SessionDeps {
     /// Deps whose model and spending check come from one route, so a cloud
-    /// model is never paired with the device's budget or the reverse.
+    /// model is never paired with the device's budget or the reverse. The
+    /// device's route takes no picture.
     pub fn from_route(helper: Arc<dyn InputHelper>, route: crate::model::VisionRoute) -> Self {
         let mut deps = Self::new(helper, route.model);
         deps.budget = route.budget;
+        deps.pictures = route.used == crate::model::Used::Cloud;
         deps
     }
 
@@ -211,6 +225,7 @@ impl SessionDeps {
             bench: Arc::new(NoBench),
             changes: Arc::new(NoChanges),
             rights: Arc::new(Mutex::new(PapRights::open())),
+            pictures: true,
         }
     }
 }
@@ -639,6 +654,13 @@ impl Session {
             // carry no seq (the helper reads a seq as the text loop's).
             self.pap = None;
         }
+        if !deps.pictures {
+            // Today's loop needs a picture every step (Task 38).
+            self.end(SessionState::GaveUp {
+                reason: CANT_READ_ON_DEVICE.into(),
+            });
+            return Ok(());
+        }
         let never_show = self.never_show_now(deps);
         // Look. The picture stays in memory and is dropped at the end of the step.
         // A window the model asked for applies to this one look only.
@@ -801,6 +823,11 @@ impl Session {
         let tree = gated.tree;
         let refs = Refs::new(&tree);
         let focus = focused_window(&tree);
+        // A picture only when the tree can't show enough, or the model
+        // asked; and never on the device, where the model is told so.
+        let thin = focus.is_none_or(|w| is_thin(&tree, w, deps.pap.thin_min_nodes));
+        let look = std::mem::take(&mut self.look_next);
+        let no_picture = (thin || look) && !deps.pictures;
 
         // The turn: a whole outline, or what changed since the last one shown.
         let moved = self
@@ -817,8 +844,13 @@ impl Session {
         } else {
             did
         };
-        // A read the model asked for reaches it with this turn, once.
-        let read = self.read_out.take();
+        // A read the model asked for reaches it with this turn, once, and
+        // so does why it gets no picture.
+        let read = match (self.read_out.take(), no_picture) {
+            (Some(r), true) => Some(format!("{r}\n{PICTURE_NEEDS_CLOUD}")),
+            (None, true) => Some(PICTURE_NEEDS_CLOUD.to_string()),
+            (read, false) => read,
+        };
         let with_read = |text: String| match &read {
             Some(r) if text.is_empty() => r.clone(),
             Some(r) => format!("{text}\n{r}"),
@@ -850,11 +882,8 @@ impl Session {
         self.lap.redact = t.elapsed();
         self.lap.screen_bytes = screen;
 
-        // A picture only when the tree can't show enough, or the model asked.
-        let thin = focus.is_none_or(|w| is_thin(&tree, w, deps.pap.thin_min_nodes));
-        let look = std::mem::take(&mut self.look_next);
         let window = self.window.take();
-        let picture = if thin || look {
+        let picture = if (thin || look) && deps.pictures {
             let t = Instant::now();
             let capture = h.capture(window.as_deref()).await?;
             let mut hide = h.elements().await?;
@@ -888,6 +917,10 @@ impl Session {
             return Ok(TextStep::Done);
         };
         self.decisions += 1;
+        if no_picture {
+            // In the log, and not in the next turn's history: this turn says it.
+            self.log(PICTURE_NEEDS_CLOUD.into());
+        }
         self.text.logged_upto = self.steps.len();
         let turns = self.text.ctx.as_ref().map_or(&[][..], |c| c.turns());
         let t = Instant::now();
@@ -1878,6 +1911,13 @@ const UNKNOWN_FIELD: &str = "I can't tell where this will be typed.";
 const NO_TREE: &str = "I can't use apps' named actions here.";
 /// What a step says when the helper's trees can't be read even afresh.
 pub(crate) const CANT_READ_SCREEN: &str = "I couldn't read the screen.";
+/// What the on-device model is told, and the step log says, when the text
+/// loop would send a picture with "This device only" on (Task 38).
+pub const PICTURE_NEEDS_CLOUD: &str =
+    "Part of this screen can only be read with a picture, which needs the cloud.";
+/// Why a session or a look on the device stops when the apps' trees can't
+/// be read: every step would need a picture (Task 38).
+pub const CANT_READ_ON_DEVICE: &str = "I can't read this screen without a picture, and a picture needs the cloud. Turn off \"This device only\" to let me use a cloud model for this.";
 /// How often a settle reads the screen again (F28).
 const SETTLE_POLL: Duration = Duration::from_millis(50);
 static DROP_DELETES: LazyLock<Regex> =
@@ -2383,6 +2423,23 @@ impl VisionModel for FakeVisionModel {
                 png: screenshot_png.to_vec(),
                 outline: outline.into(),
                 picture: Some(screenshot_png.to_vec()),
+                ..ModelCall::default()
+            });
+        self.texts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front()
+            .unwrap_or(Err(ModelError::BadReply))
+    }
+
+    /// Recorded with `describe`'s calls, with no picture; answers from the
+    /// same queue.
+    async fn describe_outline(&self, outline: &str) -> Result<String, ModelError> {
+        self.described
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(ModelCall {
+                outline: outline.into(),
                 ..ModelCall::default()
             });
         self.texts

@@ -122,7 +122,10 @@ async fn list_failure_is_empty_not_an_error() {
 fn local_vision_model_is_refused_in_words_and_an_existing_line_is_kept() {
     let (_d, p) = file("local_vision_model = \"keep/me\"\n");
     let e = parse_key("local_vision_model").unwrap_err();
-    assert_eq!(e, "The on-device model arrives in an update.");
+    assert_eq!(
+        e,
+        "There's no on-device model for pictures yet. For the on-device text model, use: pikko models set local_agent_model <id>"
+    );
     assert_eq!(
         std::fs::read_to_string(&p).unwrap(),
         "local_vision_model = \"keep/me\"\n"
