@@ -413,8 +413,10 @@ async fn device_only_without_local_model_keeps_todays_words() {
         NO_LOCAL_MODEL
     );
     // A model, but the text loop off: a picture would be needed every step.
-    for pap in ["", "[pap]\ntext_loop = false\n"] {
-        let r = rig_with(pap);
+    // (The text loop is on by default on the PAP branch, so it is turned
+    // off by name.)
+    {
+        let r = rig_with("[pap]\ntext_loop = false\n");
         assert_eq!(refused(r.computer.look(None).await), DEVICE_ONLY_WORDS);
         assert_eq!(
             refused(r.computer.start("x".into(), false).await),
