@@ -2356,6 +2356,7 @@ dependencies = [
  "pikko-bridge",
  "pikko-browser-core",
  "pikko-web-host",
+ "serde",
  "serde_json",
  "webkit6",
 ]

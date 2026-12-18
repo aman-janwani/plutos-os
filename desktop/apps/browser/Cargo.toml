@@ -16,7 +16,8 @@ default = []
 # sandbox) and PIKKO_BROWSER_TEST_STATE (every browser_state, as JSON lines);
 # Task 45c's control folder (PIKKO_BROWSER_TEST_CONTROL), a proxy on the page
 # session (PIKKO_BROWSER_TEST_PROXY), and a watched library and poll time of
-# the test's choosing.
+# the test's choosing; Task 45d's org.pikkoos.BrowserTest1 bus object
+# (src/test_hooks.rs) that its cc tests drive the browser with.
 test-hooks = ["pikko-web-host/test-hooks"]
 
 [lib]
@@ -35,8 +36,10 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc"]
 # The codec check: which GStreamer decoders WebKit can use.
 gstreamer = "0.25"
 gtk4.workspace = true
+serde = { workspace = true }
 serde_json = "1"
-# v2_42: WebKit's feature list (webkit_settings_get_all_features).
+# v2_42: WebKit's feature list (webkit_settings_get_all_features; the doctor,
+# and views.rs turns on WebRTC's mDNS candidates by name).
 webkit6 = { workspace = true, features = ["v2_42"] }
 
 # GTK wants one thread, so the WebKit test runs its checks from its own main

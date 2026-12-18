@@ -52,9 +52,10 @@ pub use apps::{
 };
 pub use bluetooth::{BtDeviceView, BtKind, BtListReply, BtPromptKind, BtPromptView};
 pub use browser::{
-    BrowserFirstRun, BrowserResendAsk, BrowserState, BrowserUpdate, EngineView,
-    MAX_BROWSER_INPUT_BYTES, MAX_ENGINE_ID_CHARS, MAX_PAGE_AREA_PX, Security, Suggestion, TabOp,
-    TabView, browser_state_event,
+    BookmarkItem, BookmarkOp, BrowserFirstRun, BrowserResendAsk, BrowserState, BrowserTools,
+    BrowserUpdate, DownloadItem, DownloadOp, DownloadState, EngineView, FindView,
+    MAX_BROWSER_INPUT_BYTES, MAX_ENGINE_ID_CHARS, MAX_FIND_CHARS, MAX_PAGE_AREA_PX, MenuItem,
+    PermissionAsk, Popover, Security, Suggestion, TabOp, TabView, browser_state_event,
 };
 pub use call::{
     Angle, AppAgentReply, AppCall, AppEnvelope, AppId, AppNs, CalcEvalReply, CalcGroupingReply,

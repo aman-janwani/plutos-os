@@ -122,10 +122,44 @@ pub fn web_settings() -> Settings {
     // WebKit's fixes for sites that refuse browsers they don't know.
     s.set_enable_site_specific_quirks(true);
     s.set_enable_webgl(true);
+    // Task 45d: reader view turns markup scripts off for one load in one
+    // tab, so every view has settings of its own, on by default.
+    s.set_enable_javascript_markup(true);
+    // Calls and the camera, asked per site (permissions.rs).
+    s.set_enable_media_stream(true);
+    s.set_enable_webrtc(true);
+    hide_local_addresses(&s);
     if let Some(policy) = acceleration_policy(std::env::var("PIKKO_WEBKIT_ACCEL").ok().as_deref()) {
         s.set_hardware_acceleration_policy(policy);
     }
     s
+}
+
+/// WebRTC never shows a page the computer's own addresses: host ICE
+/// candidates carry a random `.local` name (mDNS) instead. WebKit's feature
+/// for it is turned on by name, whatever its default in this build; test
+/// hooks log what was found (t_browser_tools checks the candidates).
+fn hide_local_addresses(s: &Settings) {
+    let Some(features) = Settings::all_features() else {
+        return;
+    };
+    for i in 0..features.length() {
+        let Some(f) = features.get(i) else { continue };
+        let id = f.identifier().map(|i| i.to_string()).unwrap_or_default();
+        if id.to_ascii_lowercase().contains("mdns") {
+            if cfg!(feature = "test-hooks") {
+                eprintln!(
+                    "pikko-browser: feature {id} was {}",
+                    if s.is_feature_enabled(&f) {
+                        "on"
+                    } else {
+                        "off"
+                    }
+                );
+            }
+            s.set_feature_enabled(&f, true);
+        }
+    }
 }
 
 /// Test hooks only: `PIKKO_BROWSER_TEST_TRUST=HOST=PATH` trusts the

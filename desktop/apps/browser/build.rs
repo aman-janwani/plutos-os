@@ -1,5 +1,6 @@
 //! Builds the web UI (`npm ci && node build.mjs` in desktop/ui) and embeds
-//! the browser's page only, `dist/apps/browser/**`, as `static ASSETS: &[(&str, &[u8], &str)]`
+//! the browser's pages only, `dist/apps/browser/**` (the chrome and the
+//! popover), as `static ASSETS: &[(&str, &[u8], &str)]`
 //! (key, bytes, mime), key `<app>/<path>` (`calculator/index.html`). With
 //! `PIKKO_UI_DIST` set to a prebuilt `dist/`, npm is skipped and that folder
 //! is embedded (the test rig has no npm; desktop/docker/ui-run.sh builds it).

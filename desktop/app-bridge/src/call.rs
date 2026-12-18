@@ -969,6 +969,35 @@ pub enum AppCall {
     BrowserResend {
         send: bool,
     },
+    /// Browser: a menu item (Task 45d). The menu itself opens in a small
+    /// chrome view over the page, never in the page.
+    BrowserMenu {
+        item: crate::browser::MenuItem,
+    },
+    /// Browser: the star, and the bookmarks list.
+    BrowserBookmark {
+        op: crate::browser::BookmarkOp,
+    },
+    /// Browser: the downloads list.
+    BrowserDownloads {
+        op: crate::browser::DownloadOp,
+    },
+    /// Browser: find `text` in the front tab (the next match, or the one
+    /// before with `backwards`); empty text closes the find bar.
+    BrowserFind {
+        text: String,
+        backwards: bool,
+    },
+    /// Browser: the front tab's zoom, kept for its site (0.3 to 3.0).
+    BrowserZoom {
+        level: f64,
+    },
+    /// Browser: the person's answer to the site's question in the
+    /// permission bar; `remember` keeps it for that exact site.
+    BrowserPermission {
+        allow: bool,
+        remember: bool,
+    },
     /// Made app: the value kept under `key` (`{"value": <json or null>}`).
     /// `key` is `^[a-z0-9_-]{1,40}$`; the host checks it.
     MadeDataGet {
@@ -2008,6 +2037,8 @@ pub enum AppNs {
     Music,
     MadeApp,
     Camera,
+    /// Plutos Browser's chrome (`pikko-browser`) only.
+    Browser,
     /// Settings' own calls, and the namespaces each of its pages uses (every
     /// later Settings task adds its calls inside one of these).
     Settings,
@@ -2242,7 +2273,13 @@ impl AppCall {
             | AppCall::BrowserSuggest { .. }
             | AppCall::BrowserFirstRun { .. }
             | AppCall::BrowserRestart
-            | AppCall::BrowserResend { .. } => AppNs::Browser,
+            | AppCall::BrowserResend { .. }
+            | AppCall::BrowserMenu { .. }
+            | AppCall::BrowserBookmark { .. }
+            | AppCall::BrowserDownloads { .. }
+            | AppCall::BrowserFind { .. }
+            | AppCall::BrowserZoom { .. }
+            | AppCall::BrowserPermission { .. } => AppNs::Browser,
             AppCall::MadeDataGet { .. }
             | AppCall::MadeDataSet { .. }
             | AppCall::MadeDataList

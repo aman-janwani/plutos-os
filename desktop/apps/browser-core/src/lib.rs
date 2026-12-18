@@ -12,16 +12,22 @@
 //! - [`session`]: the session file that brings tabs back after a crash.
 //! - [`update`]: seeing that WebKitGTK was replaced, and when a restart may
 //!   happen by itself.
+//! - [`downloads`], [`zoom`] and [`permissions`] (Task 45d): a free file
+//!   name, written as `<name>.part` until done (only the name reaches the
+//!   chrome); zoom and site permissions per exact origin, in `sites.sqlite`.
 
 pub mod bookmarks;
+pub mod downloads;
 pub mod history;
 pub mod omnibox;
-mod origin;
+pub mod origin;
+pub mod permissions;
 pub mod search;
 pub mod session;
 pub mod tabs;
 mod text;
 pub mod update;
+pub mod zoom;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};

@@ -17,15 +17,27 @@
 //! with `pikko_browser_core::tabs::Tabs`, saves the session, records history
 //! and asks before a form is sent again; [`restore`] brings tabs back after a
 //! crash or an update.
+//!
+//! Task 45d, tools: [`downloads`], [`find`], [`permissions`], [`popover`],
+//! [`print`] and [`reader`] (and the bookmarks and zoom calls in
+//! [`window`]); in test-hooks builds the rig's bus object (`test_hooks`).
 #![allow(clippy::collapsible_if, clippy::type_complexity)]
 
 pub mod area;
 pub mod bridge;
 pub mod doctor;
+pub mod downloads;
 pub mod env;
 pub mod errors;
+pub mod find;
+pub mod permissions;
+pub mod popover;
+pub mod print;
+pub mod reader;
 pub mod restore;
 pub mod tabs;
+#[cfg(feature = "test-hooks")]
+mod test_hooks;
 #[cfg(feature = "test-hooks")]
 pub mod testctl;
 pub mod views;
