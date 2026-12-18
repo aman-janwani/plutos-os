@@ -257,6 +257,7 @@ python3 -I -m http.server --bind 0.0.0.0 --directory "$TMP/plain" "$MIXED_PORT" 
 SERVER_PIDS+=($!)
 cat >"$TMP/good/spa.html" <<'HTML'
 <!doctype html><html><head><meta charset="utf-8"><title>One-page app</title></head><body>
+<a href="#part3">Part 3</a>
 <script>
 setTimeout(() => history.pushState({}, "", "/spa/next"), 800);
 setTimeout(() => { location.hash = "part2"; }, 1600);
@@ -363,10 +364,18 @@ rig_wait 'ever "s[\"state\"][\"tabs\"][0][\"url\"] == \"'"$NEXT"'\" and s[\"stat
   rig_assert_eq "$(last 's["state"]["tabs"][0]["url"]')" "$NEXT" "same_page_navigation_updates_the_bar: pushState"
 rig_wait 'ever "s[\"state\"][\"tabs\"][0][\"url\"] == \"'"$NEXT#part2"'\" and s[\"state\"][\"tabs\"][0][\"security\"] == \"secure\""' 20 ||
   rig_assert_eq "$(last 's["state"]["tabs"][0]["url"]')" "$NEXT#part2" "same_page_navigation_updates_the_bar: a hash"
+# A hash link followed from the keyboard (a person's own step, so WebKit
+# keeps its history entry; the entries the script added are skipped by Back).
+sleep 0.5
+rig_key Tab
+rig_key Return
+rig_wait 'ever "s[\"state\"][\"tabs\"][0][\"url\"] == \"'"$NEXT#part3"'\""' 10 ||
+  rig_assert_eq "$(last 's["state"]["tabs"][0]["url"]')" "$NEXT#part3" "same_page_navigation_updates_the_bar: a hash link"
 sleep 0.5
 rig_key alt+Left
-rig_wait 'last "s[\"state\"][\"tabs\"][0][\"url\"]" | grep -qx "'"$NEXT"'"' 10 ||
-  rig_assert_eq "$(last 's["state"]["tabs"][0]["url"]')" "$NEXT" "same_page_navigation_updates_the_bar: back to the pushed entry"
+rig_wait 'last "s[\"state\"][\"tabs\"][0][\"url\"]" | grep -qx "'"$SPA"'"' 10 ||
+  rig_assert_eq "$(last 's["state"]["tabs"][0]["url"]')" "$SPA" "same_page_navigation_updates_the_bar: back within the page"
+rig_assert_eq "$(last 's["state"]["tabs"][0]["title"]')" "One-page app" "back within the page loads nothing"
 rig_assert_eq "$(last 's["state"]["tabs"][0]["security"]')" secure "the lock stays as committed"
 echo "ok same_page_navigation_updates_the_bar"
 
