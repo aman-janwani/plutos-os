@@ -602,12 +602,18 @@ impl PikkoHelper {
             };
             #[cfg(feature = "test-hooks")]
             if let Some(d) = self.delay_before_copy {
+                eprintln!("capture: waiting before the copy");
                 tokio::time::sleep(d).await;
             }
             let frame = self.capture_output(&out.name).await?;
             let Some(before) = before else {
                 break (frame, None);
             };
+            #[cfg(feature = "test-hooks")]
+            if let Some(d) = self.delay_after_copy {
+                eprintln!("capture: copied; waiting before the second window list");
+                tokio::time::sleep(d).await;
+            }
             let after = self.window_list().await.map_err(|_| cant_hide())?;
             if super::windows::same_windows(&before, &after) {
                 break (frame, Some(after));
