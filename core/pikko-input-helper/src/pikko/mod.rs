@@ -3,6 +3,8 @@
 //! and `focused` (Task 19) are wired; the shell client and the pause
 //! latch (`shellbus`, `activity`, Task 22) are wired; the input actions (Task 29) run
 //! through `input` and `keymap`, and `perform` (Task 30) decides every action.
+//! Every screen copy is taken with the shell's teaching marks hidden (`teach`,
+//! PAP Task 31).
 
 pub mod activity;
 pub mod breakflag;
@@ -12,6 +14,7 @@ pub mod input;
 pub mod keymap;
 pub mod perform;
 pub mod shellbus;
+pub mod teach;
 #[cfg(target_os = "linux")]
 pub mod xkb;
 

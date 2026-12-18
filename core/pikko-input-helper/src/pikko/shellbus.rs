@@ -4,7 +4,9 @@
 //! (`DBusShellGuard`) is Linux only.
 //!
 //! No answer within the time means refuse (R5): `Guard()` gets 200 ms, `Bar`
-//! 1 s, `OpenApp` 2 s, `TakeEvents` 1 s.
+//! 1 s, `OpenApp` 2 s, `TakeEvents` 1 s, `TeachHide` and `TeachShow` 1 s (PAP Task 31). A
+//! shell that isn't on the bus, or doesn't know `TeachHide`, draws no marks:
+//! that is 0, nothing to hide.
 
 use pikko_agent::computer::{BarState, HelperEvent, Rect};
 
@@ -45,6 +47,14 @@ where
         })
         .collect()
 }
+
+/// The bus errors that mean no shell with a teach layer is there: nothing
+/// drawn, so nothing to hide.
+pub const NO_TEACH_LAYER: [&str; 3] = [
+    "org.freedesktop.DBus.Error.ServiceUnknown",
+    "org.freedesktop.DBus.Error.NameHasNoOwner",
+    "org.freedesktop.DBus.Error.UnknownMethod",
+];
 
 /// `Guard()`'s answer: `(b locked, b shared, b system_prompt, b protected_focus, a(dddds))`.
 pub type GuardReply = (bool, bool, bool, bool, Vec<(f64, f64, f64, f64, String)>);
@@ -91,6 +101,7 @@ mod bus {
     const BAR_TIMEOUT: Duration = Duration::from_secs(1);
     const EVENTS_TIMEOUT: Duration = Duration::from_secs(1);
     const OPEN_TIMEOUT: Duration = Duration::from_secs(2);
+    const TEACH_TIMEOUT: Duration = Duration::from_secs(1);
 
     const NO_SHELL: &str = "I can't reach the Plutos desktop's guard, so I stopped.";
     const NO_ANSWER: &str = "I couldn't ask the Plutos desktop whether this is safe, so I stopped.";
@@ -219,6 +230,71 @@ mod bus {
             self.call("OpenApp", &(name,), OPEN_TIMEOUT, "I couldn't open that.")
                 .await
                 .map(|_| ())
+        }
+
+        async fn teach_hide(&self) -> Result<u64, HelperError> {
+            let Ok(conn) = self.connection().await else {
+                // No session bus: no shell, so no marks.
+                return Ok(0);
+            };
+            // No shell on the bus draws no marks. (A call to a name nobody
+            // owns could start a service, or wait for one.)
+            let owned = tokio::time::timeout(
+                TEACH_TIMEOUT,
+                conn.call_method(
+                    Some("org.freedesktop.DBus"),
+                    "/org/freedesktop/DBus",
+                    Some("org.freedesktop.DBus"),
+                    "NameHasOwner",
+                    &(BUS_NAME,),
+                ),
+            )
+            .await;
+            match owned {
+                Ok(Ok(m)) => {
+                    if !m.body().deserialize::<bool>().unwrap_or(true) {
+                        return Ok(0);
+                    }
+                }
+                _ => return Err(HelperError::Failed(NO_ANSWER.into())),
+            }
+            let call = conn.call_method(
+                Some(BUS_NAME),
+                OBJECT_PATH,
+                Some(INTERFACE),
+                "TeachHide",
+                &(),
+            );
+            match tokio::time::timeout(TEACH_TIMEOUT, call).await {
+                Ok(Ok(m)) => m
+                    .body()
+                    .deserialize::<u64>()
+                    .map_err(|_| HelperError::Failed(NO_ANSWER.into())),
+                Ok(Err(zbus::Error::MethodError(name, _, _)))
+                    if super::NO_TEACH_LAYER.contains(&name.as_str()) =>
+                {
+                    Ok(0)
+                }
+                Ok(Err(_)) | Err(_) => Err(HelperError::Failed(NO_ANSWER.into())),
+            }
+        }
+
+        async fn teach_show(&self, until: u64) -> Result<(), HelperError> {
+            let Ok(conn) = self.connection().await else {
+                return Ok(());
+            };
+            let body = (until,);
+            let call = conn.call_method(
+                Some(BUS_NAME),
+                OBJECT_PATH,
+                Some(INTERFACE),
+                "TeachShow",
+                &body,
+            );
+            match tokio::time::timeout(TEACH_TIMEOUT, call).await {
+                Ok(Ok(_)) => Ok(()),
+                _ => Err(HelperError::Failed(NO_ANSWER.into())),
+            }
         }
     }
 }

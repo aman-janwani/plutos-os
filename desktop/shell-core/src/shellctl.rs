@@ -54,6 +54,9 @@ pub const XML: &str = r#"<node>
       <arg name="app_id" type="s" direction="in"/>
       <arg name="rights" type="y" direction="in"/>
     </method>
+    <method name="SharePickerOpen">
+      <arg name="open" type="b" direction="in"/>
+    </method>
     <property name="SystemPromptOpen" type="b" access="read"/>
   </interface>
 </node>"#;
@@ -138,6 +141,13 @@ pub const CANNED_ASK: &str = "CannedAsk";
 /// a layout the screens can have is ignored and logged.
 pub const HEADS: &str = "Heads";
 pub const REAPPLY_DISPLAYS: &str = "ReapplyDisplays";
+/// The screen-share card (`pikko-share-picker`) opened (true) or closed
+/// (false): while it is up it counts as a system prompt
+/// (`SystemPromptOpen`), so no teaching mark is drawn over it. Only that
+/// program may say so, and its card counts as closed when its bus name goes.
+pub const SHARE_PICKER_OPEN: &str = "SharePickerOpen";
+/// The one program `SharePickerOpen` is taken from (its executable's name).
+pub const SHARE_PICKER_EXE: &str = "pikko-share-picker";
 
 /// The step of a volume or brightness key, in percentage points.
 pub const KEY_STEP: i32 = 5;

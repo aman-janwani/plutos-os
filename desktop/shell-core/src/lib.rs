@@ -42,6 +42,7 @@ pub mod screenshot;
 pub mod sharing;
 pub mod shellctl;
 pub mod snippets;
+pub mod teach;
 pub mod test_state;
 pub mod toplevel;
 pub mod wallpaper;

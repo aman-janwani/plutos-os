@@ -16,6 +16,11 @@
 //!
 //! The bar closes before any picture is taken, so it is never in it. A
 //! picture goes to `~/Pictures/Screenshots` and nowhere else.
+//!
+//! The teaching marks (PAP Task 31, [`super::teach`]) stay in a picture or
+//! recording the person makes here: they are part of what the person sees
+//! and may want to keep or share. Only the input helper's pictures, which
+//! the assistant reads, are taken with them hidden (`TeachHide`).
 
 /// The layer-shell namespace of the screenshot bar.
 pub const NAMESPACE: &str = "pikko-shotbar";

@@ -278,6 +278,23 @@ const SURFACES: [string, Event[], string?][] = [
   ["osd", [{ event: "osd", data: { kind: "volume", percent: 45 } }]],
   ["overview", []],
   ["shotbar", []],
+  [
+    "teach",
+    [
+      {
+        event: "teach_marks",
+        data: {
+          marks: [
+            { kind: "arrow", rect: { x: 600, y: 400, w: 80, h: 32 }, text: "", n: 0 },
+            { kind: "highlight", rect: { x: 100, y: 100, w: 80, h: 32 }, text: "", n: 0 },
+            { kind: "note", rect: { x: 600, y: 400, w: 80, h: 32 }, text: "Press Send", n: 0 },
+            { kind: "steps", rect: { x: 300, y: 300, w: 80, h: 32 }, text: "", n: 1 },
+          ],
+          keep_clear: [],
+        },
+      },
+    ],
+  ],
   ["wallpaper", []],
   ["appsgrid", []],
 ];

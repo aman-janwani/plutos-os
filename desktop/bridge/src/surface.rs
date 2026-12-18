@@ -39,6 +39,11 @@ pub enum Surface {
     /// The conversation home: the thread, the jobs rail and the composer,
     /// below every window on the main display.
     Home,
+    /// The teach layer (PAP Task 31): the marks Plutos draws over the
+    /// screen to show a person where to click, one per screen, over
+    /// everything. It never takes a click or the keyboard, publishes no
+    /// tree and is never in a picture the assistant sees.
+    Teach,
     TestPage,
 }
 
@@ -160,6 +165,9 @@ pub fn allowed(s: Surface, ns: Namespace) -> bool {
             ns,
             N::Surface | N::Shell | N::Agent | N::Apps | N::Windows | N::Home
         ),
+        // The teach layer only says it is ready: its marks come from the
+        // host, and it asks for nothing.
+        Surface::Teach => matches!(ns, N::Surface),
         Surface::TestPage => matches!(ns, N::Surface),
     }
 }

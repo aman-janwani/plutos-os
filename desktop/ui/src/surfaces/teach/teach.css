@@ -1,0 +1,140 @@
+/* The teach layer: marks over everything, in the assistant's colour (haze)
+   edged with ink so they read on any window. The page itself is
+   transparent and lets every click through. Colours are tokens only. */
+
+#root {
+  position: fixed;
+  inset: 0;
+  --note-max: 320px;
+  --ring-line: 3px;
+  --ring-gap: 6px;
+}
+
+/* No element is a target: the pointer passes through every mark. */
+#root,
+#root * {
+  pointer-events: none;
+  user-select: none;
+}
+
+.mark {
+  position: absolute;
+  animation: var(--anim-fade-in);
+}
+
+/* A ring around the rectangle, just outside it, with an ink edge either
+   side so it shows on light and dark windows alike. */
+.ring {
+  margin: calc(-1 * (var(--ring-gap) + var(--ring-line)));
+  box-sizing: content-box;
+  padding: var(--ring-gap);
+  border: var(--ring-line) solid var(--haze);
+  border-radius: 10px;
+  box-shadow:
+    0 0 0 1px var(--ink),
+    inset 0 0 0 1px var(--ink);
+}
+.ring.steps {
+  border-style: dashed;
+}
+
+/* A step's number, on the ring's top-left corner. */
+.badge {
+  position: absolute;
+  left: -14px;
+  top: -14px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  display: grid;
+  place-items: center;
+  border-radius: 13px;
+  border: 2px solid var(--ink);
+  background: var(--haze);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--fs-footnote);
+  font-weight: var(--fw-bold);
+  line-height: var(--lh-footnote);
+  letter-spacing: var(--ls-footnote);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The arrow turns about its tip (the right end of its box). */
+.arrow {
+  transform-origin: 100% 50%;
+}
+.arrow svg {
+  display: block;
+  overflow: visible;
+}
+.arrow path {
+  fill: var(--haze);
+  stroke: var(--ink);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+/* It nudges toward what it points at, again and again. */
+.nudge {
+  animation: teach-nudge var(--dur-loop) var(--ease-loop) infinite alternate;
+}
+@keyframes teach-nudge {
+  from {
+    translate: -8px 0;
+  }
+  to {
+    translate: 0 0;
+  }
+}
+
+.notes {
+  position: absolute;
+  inset: 0;
+}
+.note {
+  width: max-content;
+  max-width: var(--note-max);
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--haze);
+  background: var(--ink);
+  color: var(--mist);
+  font-family: var(--font-ui);
+  font-size: var(--fs-footnote);
+  font-weight: var(--fw-medium);
+  line-height: var(--lh-footnote);
+  letter-spacing: var(--ls-footnote);
+  overflow-wrap: anywhere;
+  box-shadow: 0 8px 24px -12px var(--ink);
+}
+
+/* High contrast: thicker lines in mist on ink, and solid everything. */
+[data-hc] #root {
+  --ring-line: 5px;
+}
+[data-hc] .ring {
+  border-color: var(--mist);
+  box-shadow:
+    0 0 0 2px var(--ink),
+    inset 0 0 0 2px var(--ink);
+}
+[data-hc] .badge {
+  background: var(--mist);
+}
+[data-hc] .arrow path {
+  fill: var(--mist);
+  stroke-width: 3;
+}
+[data-hc] .note {
+  border: 2px solid var(--mist);
+}
+
+/* Reduced motion: the arrow stays still. */
+[data-reduce-motion] .nudge {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .nudge {
+    animation: none;
+  }
+}

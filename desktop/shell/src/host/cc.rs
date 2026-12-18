@@ -93,6 +93,8 @@ impl Host {
     /// Hides the bar and frees the holds because nothing is driving them.
     /// A bar that is already hidden stays as it is.
     fn cc_clear_dead(self: &Rc<Self>, why: &str) {
+        // Teaching marks go with a helper that went, whatever the bar shows.
+        self.teach_session_over();
         if self.cc.borrow().view().state == pikko_shell_core::cc::BarState::Hidden {
             return;
         }
@@ -140,6 +142,9 @@ impl Host {
         self.notifications
             .set_hold(HoldReason::ComputerControl, view.hold);
         self.cc_show_bars();
+        if view.state == pikko_shell_core::cc::BarState::Hidden {
+            self.teach_session_over();
+        }
         self.cc_poll(view.looking || view.bar);
         self.cc_watchdog(view.bar || view.looking);
         Ok(())

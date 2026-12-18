@@ -1,5 +1,6 @@
 //! `org.pikkoos.Shell.ComputerControl1` on the shell's session-bus name:
-//! the bar, the events, the guard and `OpenApp`, for the input helper that
+//! the bar, the events, the guard, `OpenApp` and the teach layer
+//! (`TeachMarks`, `TeachHide`, `TeachShow`, PAP Task 31), for the input helper that
 //! agentd starts and for nothing else.
 //!
 //! Every call is checked first: the bus says which process sent it
@@ -118,6 +119,33 @@ async fn dispatch(
                 Err(words) => invocation.return_dbus_error(ERROR_FAILED, &words),
             }
         }
+        "TeachMarks" => {
+            let Some((json,)) = params.get::<(String,)>() else {
+                invocation.return_dbus_error(ERROR_FAILED, "TeachMarks takes the marks as JSON.");
+                return;
+            };
+            match pikko_shell_core::teach::parse(&json) {
+                Ok(marks) => match host.teach_marks(marks) {
+                    Ok(()) => invocation.return_value(None),
+                    Err(e) => invocation.return_dbus_error(ERROR_FAILED, &e.words()),
+                },
+                Err(e) => invocation.return_dbus_error(ERROR_FAILED, &e.words()),
+            }
+        }
+        // Hides the teach layer for one picture; the answer is until when.
+        "TeachHide" => {
+            let until = host.teach_hide();
+            invocation.return_value(Some(&(until,).to_variant()));
+        }
+        // The picture is taken: the hidden marks come back now.
+        "TeachShow" => {
+            let Some((until,)) = params.get::<(u64,)>() else {
+                invocation.return_dbus_error(ERROR_FAILED, "TeachShow takes the hide's time.");
+                return;
+            };
+            host.teach_show(until);
+            invocation.return_value(None);
+        }
         _ => invocation.return_dbus_error(
             "org.freedesktop.DBus.Error.UnknownMethod",
             &format!("no method {method}"),
@@ -132,7 +160,7 @@ async fn open_app(name: &str) -> Result<(), String> {
 }
 
 /// The process on the other end of `sender`, from the bus.
-async fn caller_pid(conn: &gio::DBusConnection, sender: &str) -> Option<u32> {
+pub(crate) async fn caller_pid(conn: &gio::DBusConnection, sender: &str) -> Option<u32> {
     let reply = conn
         .call_future(
             Some("org.freedesktop.DBus"),

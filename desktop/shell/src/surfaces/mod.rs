@@ -14,3 +14,4 @@ pub mod osd;
 pub mod overview;
 pub mod panel;
 pub mod shotbar;
+pub mod teach;

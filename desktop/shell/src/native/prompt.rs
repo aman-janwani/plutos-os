@@ -392,7 +392,10 @@ fn build(spec: &PromptSpec, tx: async_channel::Sender<PromptResult>) -> Option<g
             r.set_keyboard_focus(PROTECTED_ID, true);
         });
     });
-    window.connect_unmap(|_| protect::with(|r| r.remove(PROTECTED_ID)));
+    window.connect_unmap(|_| {
+        protect::with(|r| r.remove(PROTECTED_ID));
+        crate::host::teach::prompts_changed();
+    });
 
     CURRENT.with(|c| *c.borrow_mut() = Some(window.downgrade()));
     window.present();

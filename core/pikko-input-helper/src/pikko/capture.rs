@@ -32,6 +32,7 @@ use super::layout::{
     OutputInfo, Px, RgbaFrame, Shown, crop_window, frame_from_shm, frame_to_png, keep_only,
     origin_most, window_pixels,
 };
+use super::teach::{now_ms, without_teach};
 use super::toplevels;
 use super::windows::CompWindow;
 use super::wl::{State, WlHandle};
@@ -604,7 +605,10 @@ impl PikkoHelper {
             if let Some(d) = self.delay_before_copy {
                 tokio::time::sleep(d).await;
             }
-            let frame = self.capture_output(&out.name).await?;
+            // The shell's teaching marks are never in the picture (Task 31).
+            let (me, name): (&Self, &str) = (self, &out.name);
+            let frame =
+                without_teach(&*self.guard, now_ms, move || me.capture_output(name)).await?;
             let Some(before) = before else {
                 break (frame, None);
             };

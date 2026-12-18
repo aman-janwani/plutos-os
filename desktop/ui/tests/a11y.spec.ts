@@ -255,6 +255,25 @@ const FIXTURES: Fixture[] = [
     opts: { query: "?kind=toast" },
   },
   { name: "wallpaper picker", surface: "wallpaper", events: [WALLPAPER] },
+  {
+    name: "teaching marks",
+    surface: "teach",
+    events: [
+      {
+        event: "teach_marks",
+        data: {
+          marks: [
+            { kind: "arrow", rect: { x: 600, y: 400, w: 80, h: 32 }, text: "", n: 0 },
+            { kind: "highlight", rect: { x: 600, y: 400, w: 80, h: 32 }, text: "", n: 0 },
+            { kind: "note", rect: { x: 600, y: 400, w: 80, h: 32 }, text: "Press Send when the mail is ready", n: 0 },
+            { kind: "steps", rect: { x: 300, y: 300, w: 80, h: 32 }, text: "", n: 1 },
+            { kind: "steps", rect: { x: 300, y: 500, w: 80, h: 32 }, text: "", n: 2 },
+          ],
+          keep_clear: [],
+        },
+      },
+    ],
+  },
 ];
 
 async function open(page: Page, f: Fixture) {
