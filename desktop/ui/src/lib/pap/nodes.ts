@@ -8,7 +8,11 @@
 // - not: hidden, aria-hidden, display:none, and decorative images and SVGs.
 //   Plain wrappers pass their children up to the nearest node.
 //
-// Controls (buttons, fields, images…) are leaves. A list, grid or table with
+// Controls (buttons, fields, images…) are leaves, and so are canvases: a
+// <canvas>, a <video>, and any element marked data-pap-canvas (a slide, a
+// game board) is one Canvas node whose pixels are its content, so nothing
+// inside it is read (Task 34), apart from its secure parts: each is still a
+// node (no value), so its bounds can be blacked out. A list, grid or table with
 // more than `viewportRows` rows sends only the rows that show, plus the total
 // in rowCount. A secure element (a password field, or anything marked
 // data-pap-secure) never carries its value or caret, its text is never read
@@ -249,6 +253,13 @@ class Walk {
     const node = this.node(el, info, ownText, rect, clip, sb === "scroll", inert, isRoot);
     if (isRoot && !(node.states & STATE.SEE_ONLY)) node.actions.push(...verbDescriptors().map((d) => d.index));
     out.push(node.id);
+    if (node.role === "Canvas" && !isSecure(el) && depth < this.limits.maxDepth) {
+      // A canvas is its pixels, but a secure part inside it is still a node,
+      // so its bounds can be blacked out (Task 34). Nothing else is read.
+      this.securesIn(el, inner, { ...ctx, inert, rows: undefined, rowClip: undefined }, depth + 1, node.children);
+      for (const c of node.children) this.tree.parent.set(c, node.id);
+      return;
+    }
     if (LEAF.has(node.role) || isSecure(el) || depth >= this.limits.maxDepth) return;
 
     const kidCtx: Ctx = { named: ctx.named || NAME_FROM_CONTENT.has(node.role), inert, rows: ctx.rows, rowClip: ctx.rowClip };
@@ -274,6 +285,16 @@ class Walk {
       // (the nodes under plain wrappers that were never walked are unknown).
       this.cutMarked = true;
       if (!node.rowCount) node.rowCount = el.childElementCount;
+    }
+  }
+
+  /** The outermost secure elements inside `canvas`, each as its one node. */
+  private securesIn(canvas: Element, clip: Box, ctx: Ctx, depth: number, out: number[]) {
+    for (const s of canvas.querySelectorAll("[data-pap-secure], input")) {
+      if (!isSecure(s)) continue;
+      let p = s.parentElement;
+      while (p && p !== canvas && !isSecure(p)) p = p.parentElement;
+      if (p === canvas) this.visit(s, clip, ctx, depth, out);
     }
   }
 

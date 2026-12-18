@@ -270,10 +270,22 @@ fn subtree(m: &Mirror, top: u64) -> Vec<&Node> {
 
 /// True when the tree can't show the focused window well enough, so a
 /// picture goes too: the window isn't in the tree, it has fewer than
-/// `min_nodes` nodes (itself aside) with a name or an action, or a hidden
-/// or canvas node in it (or the window itself, hidden) covers more than
-/// half its area.
+/// `min_nodes` nodes (itself aside) with a name or an action, it is hidden,
+/// or its hidden and canvas nodes together cover more than half its area
+/// (Task 34: a canvas is where pixels must still be read; overlapping ones
+/// count once).
 pub fn is_thin(m: &Mirror, focused_window: u64, min_nodes: u16) -> bool {
+    thin(m, focused_window, min_nodes, true)
+}
+
+/// As [`is_thin`], with canvas nodes counted as tree: true when the window
+/// is thin for any reason but its canvases. A step thin only because of
+/// its canvases sends their pixels only with the pixels right (Task 34).
+pub fn is_thin_without_canvas(m: &Mirror, focused_window: u64, min_nodes: u16) -> bool {
+    thin(m, focused_window, min_nodes, false)
+}
+
+fn thin(m: &Mirror, focused_window: u64, min_nodes: u16, canvas: bool) -> bool {
     let Some(window) = m.node(focused_window) else {
         return true;
     };
@@ -293,17 +305,76 @@ pub fn is_thin(m: &Mirror, focused_window: u64, min_nodes: u16) -> bool {
         return false;
     };
     let area = i64::from(w.w) * i64::from(w.h);
-    nodes.iter().any(|n| {
-        (n.states.contains(States::HIDDEN) || n.role == Role::Canvas)
-            && n.bounds.is_some_and(|b| {
-                let x0 = i64::from(b.x.max(w.x));
-                let y0 = i64::from(b.y.max(w.y));
-                let x1 = (i64::from(b.x) + i64::from(b.w)).min(i64::from(w.x) + i64::from(w.w));
-                let y1 = (i64::from(b.y) + i64::from(b.h)).min(i64::from(w.y) + i64::from(w.h));
-                let covered = (x1 - x0).max(0) * (y1 - y0).max(0);
-                covered * 2 > area
-            })
-    })
+    let (wx1, wy1) = (
+        i64::from(w.x) + i64::from(w.w),
+        i64::from(w.y) + i64::from(w.h),
+    );
+    let pixels: Vec<Area> = nodes
+        .iter()
+        .filter(|n| n.states.contains(States::HIDDEN) || (canvas && n.role == Role::Canvas))
+        .filter_map(|n| {
+            let b = n.bounds?;
+            let a = Area {
+                x0: i64::from(b.x.max(w.x)),
+                y0: i64::from(b.y.max(w.y)),
+                x1: (i64::from(b.x) + i64::from(b.w)).min(wx1),
+                y1: (i64::from(b.y) + i64::from(b.h)).min(wy1),
+            };
+            (a.x1 > a.x0 && a.y1 > a.y0).then_some(a)
+        })
+        .collect();
+    // So many that adding them up would take long: mostly pixels.
+    if pixels.len() > MAX_PIXEL_AREAS {
+        return true;
+    }
+    covered(&pixels) * 2 > area
+}
+
+/// More hidden or canvas parts than this in one window make it thin
+/// without adding up their area.
+const MAX_PIXEL_AREAS: usize = 512;
+
+/// A rectangle, edges inclusive-exclusive, in screen points.
+#[derive(Clone, Copy)]
+struct Area {
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
+}
+
+/// The area the rectangles cover together, each point once: strip by strip
+/// between their left and right edges, the union of their spans down it.
+fn covered(rects: &[Area]) -> i64 {
+    let mut xs: Vec<i64> = rects.iter().flat_map(|r| [r.x0, r.x1]).collect();
+    xs.sort_unstable();
+    xs.dedup();
+    let mut total = 0;
+    let mut spans: Vec<(i64, i64)> = Vec::with_capacity(rects.len());
+    for strip in xs.windows(2) {
+        let (l, r) = (strip[0], strip[1]);
+        spans.clear();
+        spans.extend(
+            rects
+                .iter()
+                .filter(|a| a.x0 <= l && a.x1 >= r)
+                .map(|a| (a.y0, a.y1)),
+        );
+        spans.sort_unstable();
+        let mut down = 0;
+        let mut end = i64::MIN;
+        for &(y0, y1) in &spans {
+            if y0 > end {
+                down += y1 - y0;
+                end = y1;
+            } else if y1 > end {
+                down += y1 - end;
+                end = y1;
+            }
+        }
+        total += down * (r - l);
+    }
+    total
 }
 
 /// Node `n` of `window` as today's rules see an element. Its id is its ref
@@ -368,6 +439,38 @@ pub fn tree_elements(m: &Mirror) -> Vec<Element> {
         }
     }
     out
+}
+
+/// The canvases of every window whose app `may_capture` says no to, as
+/// elements `redact` always hides: until each canvas is captured on its own
+/// (Task 35), a picture of the screen shows a canvas only with its app's
+/// pixels right. A window with no app id counts as no.
+pub fn canvas_elements(m: &Mirror, may_capture: impl Fn(&str) -> bool) -> Vec<Element> {
+    let Some(root) = m.root() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for w in root.children.iter().filter_map(|c| m.node(*c)) {
+        if window_app_of(w).is_some_and(&may_capture) {
+            continue;
+        }
+        for n in subtree(m, w.id) {
+            if n.role == Role::Canvas && n.bounds.is_some() {
+                let mut e = node_to_element(n, w);
+                e.secure = true;
+                out.push(e);
+            }
+        }
+    }
+    out
+}
+
+/// The app id of window node `w` (its `window.<app id>` key).
+fn window_app_of(w: &Node) -> Option<&str> {
+    w.key
+        .as_deref()?
+        .strip_prefix("window.")
+        .filter(|a| !a.is_empty())
 }
 
 /// What a picture taken beside the tree blacks out, as elements `redact`

@@ -29,6 +29,9 @@ pub enum SourceKey {
     /// never become helper ids: two sources, or the same app connecting
     /// again, never share a node.
     Native { serial: u64, id: u64 },
+    /// The canvas node that stands for a whole window with no tree, whose
+    /// app may be captured (Task 34): the compositor window's id.
+    Canvas { window: u32 },
 }
 
 /// A helper's first node id is random in `[FIRST_ID_LOW, FIRST_ID_HIGH)`:

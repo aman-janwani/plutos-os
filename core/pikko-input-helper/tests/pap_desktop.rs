@@ -2546,3 +2546,330 @@ fn a_window_is_keyed_by_its_unit_and_unproven_when_it_says_otherwise() {
         );
     }
 }
+
+// ---- canvas nodes (Task 34) ---------------------------------------------------
+
+/// `plutos_agent_v1` right: the window may be captured.
+const PIXELS: u32 = 8;
+const GAME: &str = "org.example.Rocks";
+
+/// A game window the accessibility tree has no app for (pid 77).
+fn game_window() -> CompWindow {
+    win(5, 77, GAME, "Space Rocks", 0)
+}
+
+/// The apps processes belong to (their cgroups'): 46 is the practice app,
+/// 77 the game, 99 the password manager.
+fn scopes(pid: i32) -> Option<String> {
+    match pid {
+        46 => Some(APP.into()),
+        77 => Some(GAME.into()),
+        99 => Some(KEEPASS.into()),
+        _ => None,
+    }
+}
+
+/// One whole-desktop read of `json` with `windows`, processes in `scope_of`'s
+/// apps.
+fn read_scoped(
+    d: &mut Desktop,
+    json: &str,
+    windows: &[CompWindow],
+    native: Option<&SharedSources>,
+    scope_of: &dyn Fn(i32) -> Option<String>,
+) -> PapUpdate {
+    let mut tree = AtspiTree::new(FixtureAtspi::from_json(json).unwrap(), windows.to_vec());
+    let never_show = NeverShow::default();
+    let view = View {
+        windows,
+        screens: SCREENS,
+        never_show: &never_show,
+        scope_of,
+        system_prompt: false,
+        protected: &[],
+        native,
+    };
+    serve(d, Some(&mut tree), &view, &req(None, PapScope::All)).expect("a read")
+}
+
+/// The window with no provider and no tree to read: the practice app hung
+/// (the bridge reads nothing of it), or a game the bridge has no app for.
+fn unread_cases() -> Vec<(String, CompWindow)> {
+    vec![
+        (fixture("hung-app.json"), mail_window()),
+        (fixture("practice-mail.json"), game_window()),
+    ]
+}
+
+/// The window is the canvas: one window node, named by its title, with one
+/// canvas node covering it.
+fn assert_one_canvas(u: &PapUpdate, w: &CompWindow) -> u64 {
+    let m = mirror_of(u);
+    let win = root_children(&m)[0];
+    assert_eq!(win.role, Role::Window);
+    assert!(!win.states.contains(States::HIDDEN), "not hidden");
+    assert_eq!(win.name, w.title);
+    assert_eq!(
+        win.key.as_deref(),
+        Some(format!("window.{}", w.app_id).as_str())
+    );
+    assert_eq!(win.bounds, rect(100, 50, 480, 360));
+    assert_eq!(win.children.len(), 1, "one canvas, nothing else");
+    let c = m.node(win.children[0]).unwrap();
+    assert_eq!(c.role, Role::Canvas);
+    assert_eq!(c.bounds, win.bounds, "it covers the window");
+    assert!(c.children.is_empty() && c.actions.is_empty() && c.value.is_none());
+    assert!(!c.states.intersects(States::HIDDEN | States::SECURE));
+    let outline = compact_outline(&m, &Shape::default(), &Refs::new(&m));
+    assert!(
+        outline
+            .lines()
+            .any(|l| l.trim() == format!("[#{}] canvas", c.id)),
+        "{outline}"
+    );
+    // A point target: a ref to it is its window's rectangle, not hidden.
+    let e = ref_element(&m, &format!("#{}", c.id)).expect("the canvas");
+    assert_eq!(e.frame, r(100.0, 50.0, 480.0, 360.0));
+    assert!(!e.secure);
+    assert_eq!(e.app_bundle, w.app_id);
+    c.id
+}
+
+#[test]
+fn unread_window_with_pixels_is_one_canvas() {
+    for (json, w) in unread_cases() {
+        let mut d = Desktop::new();
+        d.set_pixels(&w.app_id, true);
+        let u = read_scoped(&mut d, &json, std::slice::from_ref(&w), None, &scopes);
+        let canvas = assert_one_canvas(&u, &w);
+        // Nothing of the app's own tree is sent (the hung app's fields).
+        all_frames_lack(&u, &["friend@example.org", "Subject"]);
+        // The canvas keeps its id from read to read.
+        let u = read_scoped(&mut d, &json, std::slice::from_ref(&w), None, &scopes);
+        assert_eq!(assert_one_canvas(&u, &w), canvas);
+    }
+    // A scene the compositor says may be captured counts the same: the
+    // practice app's ring has no tree, and the bridge reads nothing.
+    let mut d = Desktop::new();
+    d.set_pixels(APP, true);
+    let mut s = ring_source(APP, SEE | SEE_TEXT | PIXELS);
+    s.mirror = Mirror::new();
+    let native = shared(vec![s]);
+    let u = read_scoped(
+        &mut d,
+        &fixture("hung-app.json"),
+        &[mail_window()],
+        Some(&native),
+        &scopes,
+    );
+    assert_one_canvas(&u, &mail_window());
+}
+
+/// What a window hidden whole looks like: no title, no children.
+fn assert_hidden(u: &PapUpdate, w: &CompWindow, why: &str) {
+    let m = mirror_of(u);
+    let win = root_children(&m)[0];
+    assert!(win.states.contains(States::HIDDEN), "{why}");
+    assert!(win.children.is_empty(), "{why}");
+    assert!(!m.iter().any(|n| n.role == Role::Canvas), "{why}");
+    all_frames_lack(u, &[w.title.as_str()]);
+}
+
+#[test]
+fn unread_window_without_pixels_stays_hidden() {
+    for (json, w) in unread_cases() {
+        // No pixels right: hidden whole, as before.
+        let u = read_scoped(
+            &mut Desktop::new(),
+            &json,
+            std::slice::from_ref(&w),
+            None,
+            &scopes,
+        );
+        assert_hidden(&u, &w, "no pixels");
+        // Pixels for another app.
+        let mut d = Desktop::new();
+        d.set_pixels("org.example.Other", true);
+        let u = read_scoped(&mut d, &json, std::slice::from_ref(&w), None, &scopes);
+        assert_hidden(&u, &w, "another app's pixels");
+        // Given, then taken back.
+        let mut d = Desktop::new();
+        d.set_pixels(&w.app_id, true);
+        d.set_pixels(&w.app_id, false);
+        let u = read_scoped(&mut d, &json, std::slice::from_ref(&w), None, &scopes);
+        assert_hidden(&u, &w, "taken back");
+        // A process in no app has no identity, so no rights.
+        let mut d = Desktop::new();
+        d.set_pixels(&w.app_id, true);
+        let u = read_scoped(&mut d, &json, std::slice::from_ref(&w), None, &no_scope);
+        assert_hidden(&u, &w, "no identity");
+        // The window calls itself the app with pixels; its process is
+        // another app's.
+        let mut d = Desktop::new();
+        d.set_pixels(&w.app_id, true);
+        let liar = |_: i32| Some("org.example.Other".to_string());
+        let u = read_scoped(&mut d, &json, std::slice::from_ref(&w), None, &liar);
+        assert_hidden(&u, &w, "a borrowed app id");
+    }
+    // A never-show app is hidden whole, whatever it was given.
+    let mut d = Desktop::new();
+    d.set_pixels(KEEPASS, true);
+    let u = read_scoped(
+        &mut d,
+        &fixture("practice-mail.json"),
+        &[keepass_window()],
+        None,
+        &scopes,
+    );
+    assert_hidden(&u, &keepass_window(), "never-show");
+    assert_eq!(root_children(&mirror_of(&u))[0].name, "");
+    // The compositor's word on a scene wins: a ring without the pixels
+    // right stays hidden, whatever the helper was told.
+    let mut d = Desktop::new();
+    d.set_pixels(APP, true);
+    let mut s = ring_source(APP, SEE | SEE_TEXT);
+    s.mirror = Mirror::new();
+    let native = shared(vec![s]);
+    let u = read_scoped(
+        &mut d,
+        &fixture("hung-app.json"),
+        &[mail_window()],
+        Some(&native),
+        &scopes,
+    );
+    assert_hidden(&u, &mail_window(), "the scene lacks pixels");
+    // A window the bridge did read is its tree, never a canvas.
+    let mut d = Desktop::new();
+    d.set_pixels(APP, true);
+    let u = read_scoped(
+        &mut d,
+        &fixture("practice-mail.json"),
+        &[mail_window()],
+        None,
+        &scopes,
+    );
+    let m = mirror_of(&u);
+    assert!(named(&m, Role::Button, "Send").id > 0);
+    assert!(!m.iter().any(|n| n.role == Role::Canvas));
+}
+
+#[test]
+fn pixels_come_from_the_decided_rights_and_never_for_an_unproven_window() {
+    // The merge of Tasks 24 and 34: the pixels list is the text-loop
+    // session's decided rights, by each app's real identity.
+    let decided = |bits: u8| -> HashMap<String, u8> {
+        [(APP.to_string(), bits), (GAME.to_string(), bits)]
+            .into_iter()
+            .collect()
+    };
+    for (json, w) in unread_cases() {
+        // Decided with pixels: a canvas, keyed by its unit's app.
+        let mut d = Desktop::new();
+        d.pixels_from(Some(&decided(1 | 2 | 8)));
+        let u = read_scoped(&mut d, &json, std::slice::from_ref(&w), None, &scopes);
+        assert_one_canvas(&u, &w);
+        // Decided without pixels (see, see text, act, teach): hidden whole.
+        let mut d = Desktop::new();
+        d.pixels_from(Some(&decided(1 | 2 | 4 | 16)));
+        let u = read_scoped(&mut d, &json, std::slice::from_ref(&w), None, &scopes);
+        assert_hidden(&u, &w, "decided without pixels");
+        // The session ended: nothing decided, hidden whole.
+        let mut d = Desktop::new();
+        d.pixels_from(Some(&decided(1 | 2 | 8)));
+        d.pixels_from(None);
+        let u = read_scoped(&mut d, &json, std::slice::from_ref(&w), None, &scopes);
+        assert_hidden(&u, &w, "no session");
+        // Unproven (its unit is another app's, which has pixels too): never
+        // a canvas, and keyed by its unit's app.
+        let mut d = Desktop::new();
+        let mut both = decided(1 | 2 | 8);
+        both.insert("org.example.Other".into(), 1 | 2 | 8);
+        d.pixels_from(Some(&both));
+        let other = |_: i32| Some("org.example.Other".to_string());
+        let u = read_scoped(&mut d, &json, std::slice::from_ref(&w), None, &other);
+        assert_hidden(&u, &w, "unproven");
+        let m = mirror_of(&u);
+        let top = root_children(&m)[0];
+        assert!(top.states.contains(States::UNPROVEN));
+        assert_eq!(top.key.as_deref(), Some("window.org.example.Other"));
+    }
+}
+
+#[test]
+fn slide_editor_toolbar_is_tree_and_slide_is_canvas() {
+    // A slide editor's own tree: a toolbar of buttons, and the slide it
+    // draws itself, which it marks as a canvas. No pixels right is needed:
+    // the canvas is the app's word on where its pixels are.
+    let nodes = vec![
+        root("Slides", vec![2, 5]),
+        Node {
+            name: "Format".into(),
+            bounds: rect(0, 0, 480, 40),
+            children: vec![3, 4],
+            ..Node::new(2, Role::Toolbar)
+        },
+        Node {
+            name: "Bold".into(),
+            key: Some("bold".into()),
+            states: States::ENABLED,
+            bounds: rect(4, 4, 32, 32),
+            actions: vec![1],
+            ..Node::new(3, Role::Button)
+        },
+        Node {
+            name: "New slide".into(),
+            states: States::ENABLED,
+            bounds: rect(40, 4, 80, 32),
+            actions: vec![1],
+            ..Node::new(4, Role::Button)
+        },
+        Node {
+            name: "Slide 1".into(),
+            states: States::ENABLED,
+            bounds: rect(20, 50, 440, 300),
+            ..Node::new(5, Role::Canvas)
+        },
+    ];
+    let native = shared(vec![app_source(1, APP, nodes, vec![])]);
+    let mut d = Desktop::new();
+    let (u, _) = read_native(&mut d, &[mail_window()], &native, &req(None, PapScope::All));
+    let m = mirror_of(&u);
+    let w = root_children(&m)[0];
+    assert!(!w.states.contains(States::HIDDEN));
+    let bar = named(&m, Role::Toolbar, "Format");
+    assert_eq!(bar.children.len(), 2, "the toolbar is a tree");
+    assert_eq!(keyed(&m, "bold").actions, vec![1]);
+    assert_eq!(named(&m, Role::Button, "New slide").actions, vec![1]);
+    let slide = named(&m, Role::Canvas, "Slide 1");
+    assert_eq!(slide.bounds, rect(120, 100, 440, 300), "screen points");
+    assert!(!slide.states.contains(States::HIDDEN));
+    assert_eq!(w.children, vec![bar.id, slide.id], "siblings, in order");
+    let outline = compact_outline(&m, &Shape::default(), &Refs::new(&m));
+    assert!(outline.contains(r#"[bold] button "Bold""#), "{outline}");
+    assert!(outline.contains(r#"canvas "Slide 1""#), "{outline}");
+    // The slide covers most of the window: agentd sends a picture too.
+    assert!(pikko_agent::computer::pap::is_thin(&m, w.id, 2));
+}
+
+/// Asking which app a process is in may take time (it reads `/proc`), so
+/// the helper never asks while it holds the apps' trees.
+#[test]
+fn a_canvas_windows_app_is_asked_before_the_sources_are_held() {
+    let native = shared(vec![]);
+    let free = std::cell::Cell::new(true);
+    let scope_of = |pid: i32| {
+        free.set(free.get() && native.try_lock().is_ok());
+        scopes(pid)
+    };
+    let mut d = Desktop::new();
+    d.set_pixels(GAME, true);
+    let u = read_scoped(
+        &mut d,
+        &fixture("practice-mail.json"),
+        &[game_window()],
+        Some(&native),
+        &scope_of,
+    );
+    assert!(free.get(), "asked while the sources were held");
+    assert_one_canvas(&u, &game_window());
+}

@@ -509,13 +509,23 @@ impl InputHelper for PikkoHelper {
         &self,
         rights: std::collections::BTreeMap<String, u8>,
     ) -> Result<(), HelperError> {
-        *self.pap_rights.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(rights.into_iter().collect());
+        let decided: invoke::Decided = rights.into_iter().collect();
+        // A window with no tree is a canvas only for an app decided with
+        // `pixels` (Task 34).
+        self.desktop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pixels_from(Some(&decided));
+        *self.pap_rights.lock().unwrap_or_else(|e| e.into_inner()) = Some(decided);
         Ok(())
     }
     async fn pap_end(&self) -> Result<(), HelperError> {
         // The session is over: input goes by the other rules again.
         *self.pap_rights.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.desktop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pixels_from(None);
         let live = self.rings.lock().await.live.take();
         if let Some(c) = live {
             c.stop().await;

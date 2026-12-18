@@ -439,10 +439,17 @@ async fn fallbacks_are_logged_on_the_pap_path() {
     step(&r, &mut s, ACT, json!({ "node": "#6", "action": "press" })).await;
     // A press it did.
     step(&r, &mut s, ACT, json!({ "node": "#6", "action": "press" })).await;
-    // A click at a point on a node: the model guessed a point.
+    // A click at a point on a node: the model guessed a point. A point
+    // outside a canvas asks first (Task 34); the step that asked has no
+    // fallback, and its tail after the yes has the guess.
     r.helper
         .set_element_at(Some(element("e7", "AXStaticText", "Plain label")));
-    step(&r, &mut s, CLICK, json!({ "x": 50, "y": 100 })).await;
+    let st = step(&r, &mut s, CLICK, json!({ "x": 50, "y": 100 })).await;
+    let SessionState::WaitingApproval { id, .. } = st else {
+        panic!("{st:?}");
+    };
+    s.approve(id);
+    s.step(&r.deps).await;
     // A click on a node with no press: the helper clicks its centre.
     step(&r, &mut s, CLICK, json!({ "element": "#7" })).await;
     let got: Vec<Value> = steps(&r.log)
@@ -453,6 +460,7 @@ async fn fallbacks_are_logged_on_the_pap_path() {
         got,
         vec![
             json!("shortcut"),
+            Value::Null,
             Value::Null,
             json!("guessed_point"),
             json!("point")

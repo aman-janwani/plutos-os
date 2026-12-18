@@ -1,6 +1,6 @@
 //! One computer-control job: look, decide, check, act, until done or stopped.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -20,14 +20,15 @@ use super::pap::undo::{CANT_UNDO_THIS, NoChanges, ScreenChanges, ScreenStep, Scr
 use super::pap::wire::CANT_WAIT_HERE;
 use super::pap::{
     CANT_INVOKE, CANT_READ_TREES, PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead, PapRights,
-    PapScope, PapSettings, PapUpdate, TextContext, Turn, focused_window, hidden_elements, is_thin,
-    node_to_element, tree_elements,
+    PapScope, PapSettings, PapUpdate, TextContext, Turn, canvas_elements, focused_window,
+    hidden_elements, is_thin, is_thin_without_canvas, node_to_element, tree_elements,
 };
 use super::redact::{is_notification_owner, redact};
 use super::rules::{
     LIMITED_UNDO, NO_ACT_WORDS, NeverShow, PapPlan, SEE_ONLY_WORDS, SETTINGS_WORDS, UNPROVEN_WORDS,
     Verdict, input_refused, judge, judge_pap_in, judge_text, namespace, path_at, path_to, plan_pap,
 };
+use crate::ipc::pap_rights::Rights;
 use crate::model::{ModelError, Usage};
 use crate::tier::Policy;
 use pap_tree::{
@@ -816,6 +817,14 @@ impl Session {
         }
         // The helper keeps input out of every window whose app isn't
         // decided with `act` (or is unproven), in any step of this session.
+        // The apps whose canvases' pixels may be shown (Task 34): those
+        // decided with `pixels` (Task 24). None without a gate (fail closed).
+        let pixels: HashSet<String> = gated
+            .decided
+            .iter()
+            .filter(|(_, r)| Rights::from_bits(**r).contains(Rights::PIXELS))
+            .map(|(app, _)| app.clone())
+            .collect();
         if !open && self.text.rights_sent.as_ref() != Some(&gated.decided) {
             h.pap_rights(gated.decided.clone()).await?;
             self.text.rights_sent = Some(gated.decided);
@@ -829,8 +838,19 @@ impl Session {
         let refs = Refs::new(&tree);
         let focus = focused_window(&tree);
         // A picture only when the tree can't show enough, or the model
-        // asked; and never on the device, where the model is told so.
-        let thin = focus.is_none_or(|w| is_thin(&tree, w, deps.pap.thin_min_nodes));
+        // asked; and never on the device, where the model is told so. A
+        // window thin only because of its canvases sends their pixels only
+        // with its app's pixels right (Task 34; Task 35 crops each canvas).
+        let may_capture = |app: &str| pixels.contains(app);
+        let min = deps.pap.thin_min_nodes;
+        let thin = focus.is_none_or(|w| {
+            is_thin_without_canvas(&tree, w, min)
+                || (is_thin(&tree, w, min)
+                    && tree
+                        .node(w)
+                        .and_then(|n| n.key.as_deref()?.strip_prefix("window."))
+                        .is_some_and(may_capture))
+        });
         let look = std::mem::take(&mut self.look_next);
         let no_picture = (thin || look) && !deps.pictures;
 
@@ -898,6 +918,8 @@ impl Session {
             // too, whatever the helper's element list says.
             hide.extend(hidden_elements(&tree));
             hide.extend(self.blackout_elements());
+            // So are the canvases of apps without the pixels right.
+            hide.extend(canvas_elements(&tree, may_capture));
             let png = redact(&capture, &hide, &self.never_show_now(deps));
             drop(capture);
             self.lap.redact += t.elapsed();

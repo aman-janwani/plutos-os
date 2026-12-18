@@ -113,6 +113,8 @@ pub const SEE_TEXT: u32 = 2;
 /// Actions may be run and input sent (the helper keeps input out of a
 /// window whose app hasn't it, whatever reads the window).
 pub const ACT: u32 = 4;
+/// The `pixels` right: the window may be captured.
+pub const PIXELS: u32 = 8;
 /// Teaching marks may be drawn over the app's windows.
 pub const TEACH: u32 = 16;
 /// The longest invoke the compositor passes on.

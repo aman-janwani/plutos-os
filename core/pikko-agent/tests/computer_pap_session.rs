@@ -9,12 +9,13 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use image::{ImageFormat, Rgba, RgbaImage};
 use pap_schema::{Body, StringTable, encode_frame, encode_parts};
-use pap_tree::{Mirror, Node, NodeValue, RectI, Role, States};
+use pap_tree::{Mirror, Node, NodeValue, RectI, Refs, Role, States};
 use pikko_agent::computer::pap::{
-    PapConfig, PapScope, PapSettings, TextContext, Turn, is_thin, load_pap_settings,
+    PapConfig, PapRights, PapScope, PapSettings, TextContext, Turn, is_thin, load_pap_settings,
     node_to_element,
 };
 use pikko_agent::computer::*;
+use pikko_agent::ipc::pap_rights::Rights;
 use serde_json::{Value, json};
 
 const APP: &str = "org.pikkoos.CcPractice";
@@ -1172,5 +1173,254 @@ async fn a_saved_just_does_it_for_sending_still_asks() {
         );
         assert!(r.helper.invokes().is_empty(), "{args}");
         assert!(r.helper.performed().is_empty(), "{args}");
+    }
+}
+
+// ---- canvas nodes (Task 34) ---------------------------------------------------
+
+const DRAG: &str = "computer__pointer__drag";
+
+/// `desk()` with a canvas (20, "Drawing") along the foot of the mail window.
+fn with_canvas() -> Mirror {
+    desk_with(5, |n| {
+        n[1].children.push(20);
+        n.push(Node {
+            bounds: rect(0, 450, 800, 150),
+            ..node(20, Role::Canvas, "Drawing")
+        });
+    })
+}
+
+/// What the helper's own reading finds under any point: a spot of the mail
+/// window with no name.
+fn spot() -> Element {
+    Element {
+        id: ElementId("46:0.9".into()),
+        role: "panel".into(),
+        name: String::new(),
+        frame: Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 600.0,
+        },
+        secure: false,
+        enabled: true,
+        app_bundle: APP.into(),
+        window_title: "Practice Mail".into(),
+        default_button: false,
+        default_button_unknown: false,
+    }
+}
+
+fn at(x: i32, y: i32) -> Value {
+    json!({ "x": x, "y": y })
+}
+
+#[tokio::test(start_paused = true)]
+async fn point_outside_canvas_is_converted_or_asks() {
+    let r = rig(text_on());
+    r.helper.push_pap(snap(&with_canvas(), 10));
+    r.helper.push_pap(snap(&with_canvas(), 20));
+    r.helper.set_element_at(Some(spot()));
+    let mut s = session();
+    // Inside the canvas: clicked at the point, as today, with no question.
+    let st = step(&r, &mut s, CLICK, at(400, 500)).await;
+    assert_eq!(st, SessionState::Running, "{:?}", logs(&s));
+    assert_eq!(r.helper.performed().len(), 1);
+    assert!(matches!(
+        &r.helper.performed()[0],
+        ComputerAction::Click { target: Target::Point(p), .. } if (p.x, p.y) == (400.0, 500.0)
+    ));
+    // On a node with a press ("Apply"): converted, nothing clicked.
+    let st = step(&r, &mut s, CLICK, at(60, 65)).await;
+    assert_eq!(st, SessionState::Running);
+    let inv = r.helper.invokes();
+    assert_eq!((inv.len(), inv[0].node), (1, Some(6)));
+    assert_eq!(inv[0].action, "press");
+    assert_eq!(r.helper.performed().len(), 1, "no guessed point");
+    // Elsewhere it asks first: on "Body" (no press), on the window itself,
+    // with the right button on "Apply", and a drag out of the canvas.
+    for (tool, args) in [
+        (CLICK, at(300, 300)),
+        (CLICK, at(700, 440)),
+        (CLICK, json!({ "x": 60, "y": 65, "button": "right" })),
+        (
+            DRAG,
+            json!({ "from": { "x": 400, "y": 500 }, "to": { "x": 300, "y": 300 } }),
+        ),
+    ] {
+        let st = step(&r, &mut s, tool, args.clone()).await;
+        let SessionState::WaitingApproval { id, preview } = st else {
+            panic!("{args}: {st:?}");
+        };
+        assert!(
+            preview.contains("outside a drawing area"),
+            "{args}: {preview}"
+        );
+        assert_eq!(r.helper.performed().len(), 1, "{args}: nothing clicked");
+        assert_eq!(r.helper.invokes().len(), 1, "{args}: nothing invoked");
+        s.decline(id);
+    }
+    // After a yes, the click happens where the model said.
+    let st = step(&r, &mut s, CLICK, at(300, 300)).await;
+    let SessionState::WaitingApproval { id, preview } = st else {
+        panic!("{st:?}");
+    };
+    assert!(preview.contains("(300, 300)"), "{preview}");
+    s.approve(id);
+    assert_eq!(s.step(&r.deps).await, SessionState::Running);
+    assert_eq!(r.helper.performed().len(), 2);
+    // A drag that stays inside the canvas needs no yes.
+    let drag = json!({ "from": { "x": 100, "y": 500 }, "to": { "x": 700, "y": 560 } });
+    assert_eq!(step(&r, &mut s, DRAG, drag).await, SessionState::Running);
+    assert_eq!(r.helper.performed().len(), 3, "{:?}", logs(&s));
+}
+
+#[test]
+fn canvas_area_adds_up_across_nodes() {
+    // Two canvases, each a third of the mail window (800x600): together
+    // more than half of it is pixels.
+    let two = |h2: i32| {
+        desk_with(5, |n| {
+            n[1].children.extend([20, 21]);
+            n.push(Node {
+                bounds: rect(0, 0, 800, 200),
+                ..node(20, Role::Canvas, "Page 1")
+            });
+            n.push(Node {
+                bounds: rect(0, 200, 800, h2),
+                ..node(21, Role::Canvas, "Page 2")
+            });
+        })
+    };
+    assert!(is_thin(&two(200), 2, 5), "two thirds");
+    assert!(!is_thin(&two(50), 2, 5), "five twelfths");
+    // Overlapping canvases count their area once.
+    let m = desk_with(5, |n| {
+        n[1].children.extend([20, 21]);
+        n.push(Node {
+            bounds: rect(0, 0, 800, 250),
+            ..node(20, Role::Canvas, "Page")
+        });
+        n.push(Node {
+            bounds: rect(0, 0, 800, 250),
+            ..node(21, Role::Canvas, "Same page")
+        });
+    });
+    assert!(!is_thin(&m, 2, 5), "the same 5/12 twice");
+}
+
+/// `desk()` with a big canvas (20, "Video") over the mail window's lower
+/// part: the tree is rich, but more than half the window is pixels.
+fn big_canvas() -> Mirror {
+    desk_with(5, |n| {
+        n[1].children.push(20);
+        n.push(Node {
+            bounds: rect(0, 100, 800, 400),
+            ..node(20, Role::Canvas, "Video")
+        });
+    })
+}
+
+fn black_at(picture: &[u8], x: u32, y: u32) -> bool {
+    let img = image::load_from_memory(picture).unwrap().to_rgba8();
+    *img.get_pixel(x, y) == Rgba([0, 0, 0, 255])
+}
+
+/// Until each canvas is captured on its own (Task 35), a canvas's pixels
+/// reach the model only when its app has the pixels right.
+/// A rights gate (Task 24) with each of `apps` decided as given: the
+/// pixels right comes from these decided rights.
+fn granted(apps: &[(&str, Rights)]) -> Arc<std::sync::Mutex<PapRights>> {
+    let mut g = PapRights::from_text(None, NeverShow::default());
+    for (app, r) in apps {
+        g.grant(app, *r);
+    }
+    Arc::new(std::sync::Mutex::new(g))
+}
+
+#[tokio::test(start_paused = true)]
+async fn canvas_pixels_go_only_with_the_pixels_right() {
+    // No right: a step thin only because of the canvas sends no picture,
+    // and a picture the model asks for has the canvas blacked out.
+    let r = rig(text_on());
+    r.helper.push_pap(snap(&big_canvas(), 10));
+    let mut s = session();
+    step(&r, &mut s, LOOK, json!({})).await;
+    step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+    let calls = r.model.calls();
+    assert!(calls[0].picture.is_none(), "no pixels without the right");
+    let look = calls[1].picture.clone().expect("the look");
+    assert!(black_at(&look, 50, 120), "the canvas is blacked out");
+    assert!(!black_at(&look, 150, 60), "the rest shows");
+    assert_eq!(r.helper.captures(), 1);
+    // With the right: the thin step sends the picture, canvas and all.
+    let mut r = rig(text_on());
+    r.deps.rights = granted(&[(APP, Rights::ALL)]);
+    r.helper.push_pap(snap(&big_canvas(), 10));
+    let mut s = session();
+    step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+    let picture = r.model.calls()[0].picture.clone().expect("a picture");
+    assert!(!black_at(&picture, 50, 120), "the canvas shows");
+    // Another app's right is not this one's.
+    let mut r = rig(text_on());
+    let no_pixels = Rights::SEE | Rights::SEE_TEXT | Rights::ACT | Rights::TEACH;
+    r.deps.rights = granted(&[(APP, no_pixels), (NOTES, Rights::ALL)]);
+    r.helper.push_pap(snap(&big_canvas(), 10));
+    let mut s = session();
+    step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+    assert!(r.model.calls()[0].picture.is_none());
+}
+
+#[test]
+fn a_point_is_for_one_canvas_that_nothing_hides() {
+    let click = |x: f64, y: f64| ComputerAction::Click {
+        target: Target::Point(Point { x, y }),
+        button: Button::Left,
+        count: 1,
+    };
+    let drag = |a: (f64, f64), b: (f64, f64)| ComputerAction::Drag {
+        from: Point { x: a.0, y: a.1 },
+        to: Point { x: b.0, y: b.1 },
+    };
+    let asks = |m: &Mirror, a: &ComputerAction| {
+        matches!(
+            judge_pap(a, m, &Refs::new(m), &NeverShow::default()),
+            Verdict::AskFirst { .. }
+        )
+    };
+    // A canvas in each window: 20 in the mail window, 33 in Notes (whose
+    // window may carry `bit`).
+    let canvases = |bit: Option<States>| {
+        desk_with(5, |n| {
+            n[1].children.push(20);
+            n.push(Node {
+                bounds: rect(0, 450, 800, 150),
+                ..node(20, Role::Canvas, "Drawing")
+            });
+            n[8].children.push(33);
+            if let Some(b) = bit {
+                n[8].states.insert(b);
+            }
+            n.push(Node {
+                bounds: rect(830, 450, 500, 100),
+                ..node(33, Role::Canvas, "Board")
+            });
+        })
+    };
+    let m = canvases(None);
+    assert!(
+        !asks(&m, &drag((100.0, 500.0), (700.0, 560.0))),
+        "one canvas"
+    );
+    assert!(
+        asks(&m, &drag((400.0, 500.0), (900.0, 500.0))),
+        "from one canvas to another"
+    );
+    assert!(!asks(&m, &click(900.0, 500.0)));
+    // A canvas under a secure or hidden node is no place for a point.
+    for bit in [States::SECURE, States::HIDDEN] {
+        assert!(asks(&canvases(Some(bit)), &click(900.0, 500.0)), "{bit:?}");
     }
 }
