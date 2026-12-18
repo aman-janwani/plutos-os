@@ -70,10 +70,13 @@ pub const ANSWER_WAIT: Duration = Duration::from_secs(3);
 /// The script world of the media watch (never the page's own world).
 pub const WORLD: &str = "plutos-sleep";
 const MEDIA_HANDLER: &str = "pikkoSleepMedia";
-// Every frame says whether its own media plays, muted or not. It reads
-// nothing else of the page.
+// Every frame says whether its own media plays, muted or not. Media that
+// WebKit paused only because the tab went to the back (it pauses muted video
+// there) still counts until the tab is shown again. It reads nothing else of
+// the page.
 const MEDIA_SCRIPT: &str = r#"(() => {
   const frame = Math.random().toString(36).slice(2);
+  const pausedHidden = new WeakSet();
   let was = null;
   const say = (now) => {
     if (now === was) return;
@@ -82,8 +85,18 @@ const MEDIA_SCRIPT: &str = r#"(() => {
       window.webkit.messageHandlers.pikkoSleepMedia.postMessage(JSON.stringify({ frame, playing: now }));
     } catch (e) {}
   };
-  const look = () => say([...document.querySelectorAll("video, audio")].some((m) => !m.paused && !m.ended));
-  for (const e of ["playing", "play", "pause", "ended", "emptied", "abort"]) document.addEventListener(e, look, true);
+  const look = () => say([...document.querySelectorAll("video, audio")].some((m) => (!m.paused && !m.ended) || pausedHidden.has(m)));
+  const seen = (e) => {
+    if (e.type === "pause" && document.hidden) pausedHidden.add(e.target);
+    else pausedHidden.delete(e.target);
+    look();
+  };
+  for (const e of ["playing", "play", "pause", "ended", "emptied", "abort"]) document.addEventListener(e, seen, true);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    for (const m of document.querySelectorAll("video, audio")) pausedHidden.delete(m);
+    look();
+  });
   addEventListener("pagehide", () => say(false));
 })();"#;
 
