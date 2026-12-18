@@ -838,12 +838,12 @@ pub fn seen_at(
 /// app (its unit's id): an app not in it has no answer yet.
 pub type Decided = std::collections::HashMap<String, u8>;
 
-/// As [`input_refusal`], and never in a window whose app is unproven (it
-/// gives itself another app id than its unit's, or is in no unit: Task 41
-/// ruling, for any input). In a text-loop session that sent its decided
-/// rights (`decided`), also not in one whose app has no answer yet or may
-/// not be used (no `act`). Fail closed: a window the session never read has
-/// no answer.
+/// As [`input_refusal`], and never in a window whose process is in no unit
+/// (the founder's ruling on Task 41, for any input). In a text-loop session
+/// that sent its decided rights (`decided`), also not in one whose app is
+/// unproven (it gives itself another app id than its unit's), has no
+/// answer yet or may not be used (no `act`). Fail closed: a window the
+/// session never read has no answer.
 pub fn input_refusal_with(
     windows: &[CompWindow],
     sources: &Sources,
@@ -854,20 +854,24 @@ pub fn input_refusal_with(
     refusal_at(windows, sources, at, Some((decided, scope_of)))
 }
 
-/// The app rules for window `w`: unproven, then (with `decided`) no `act`.
+/// The app rules for window `w`: in no unit; then, with `decided`,
+/// unproven or no `act`.
 pub fn app_refusal(
     w: &CompWindow,
     decided: Option<&Decided>,
     scope_of: &dyn Fn(i32) -> Option<String>,
 ) -> Option<&'static str> {
-    let (app, unproven) = super::desktop::identity(w, scope_of);
-    if unproven {
+    let who = super::desktop::identify(w, scope_of);
+    if !who.in_unit {
         return Some(UNPROVEN_WORDS);
     }
-    match decided {
-        Some(d) if d.get(&app).is_none_or(|r| u32::from(*r) & ACT == 0) => Some(NO_ACT_WORDS),
-        _ => None,
+    let d = decided?;
+    if who.unproven {
+        return Some(UNPROVEN_WORDS);
     }
+    d.get(&who.app)
+        .is_none_or(|r| u32::from(*r) & ACT == 0)
+        .then_some(NO_ACT_WORDS)
 }
 
 type AppRules<'a> = (Option<&'a Decided>, &'a dyn Fn(i32) -> Option<String>);

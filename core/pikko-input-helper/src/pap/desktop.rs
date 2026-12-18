@@ -748,9 +748,10 @@ fn boot_seq() -> u64 {
 /// Who a window's app is (Task 24): the app its unit (cgroup) names, as the
 /// compositor names it, and true when that isn't proven: the window gives
 /// itself another app id, or its process is in no app unit at all (Task 41
-/// ruling: the window's own id is never proof). An unproven window is never
-/// acted on and never takes another id's rights; one in no unit is also
-/// never read ([`Identity::in_unit`]). An app started from a terminal runs
+/// ruling: the window's own id is never proof). An unproven window never
+/// takes another id's rights and is never acted on in a session with
+/// decided rights; one in no unit is never read nor acted on at all
+/// ([`Identity::in_unit`], the founder's ruling). An app started from a terminal runs
 /// in the terminal's unit, so it counts as the terminal's app, and its
 /// windows are unproven.
 pub fn identity(w: &CompWindow, scope_of: &dyn Fn(i32) -> Option<String>) -> (String, bool) {

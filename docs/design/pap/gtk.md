@@ -257,8 +257,9 @@ Built on branch `pap-t41`; every number is from the rig on the home PC
   (the founder's ruling): never read and never acted on. An app started from
   a terminal runs in the terminal's unit, so it counts as the terminal's app
   and its windows are unproven. A window in a unit that calls itself another
-  app id is still read (only marked unproven) and never acted on: only a
-  window in no unit is hidden (the founder's ruling, 2026-12-18).
+  app id keeps the Task 24 rules: read, marked unproven, and never acted on
+  in a session with decided rights. Only a window in no unit is hidden (the
+  founder's ruling, 2026-12-18).
 - **The right window:** GTK 4.22 in the rig tells pikko-labwc which object
   each window is (`/org/pikkoos/CcPractice/a11y/<uuid>`); the helper matches
   the window to that tree.
