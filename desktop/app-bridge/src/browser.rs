@@ -117,7 +117,7 @@ pub struct BrowserResendAsk {
 
 /// The `browser_update` event: WebKitGTK was updated, and a restart finishes
 /// it ("Restart to finish an update").
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../ui/src/gen/apps/")]
 pub struct BrowserUpdate {
     pub restart: bool,
