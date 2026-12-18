@@ -1,0 +1,31 @@
+[package]
+name = "pikko-browser"
+description = "Plutos Browser: Plutos's own web browser on Ubuntu's WebKitGTK (never patched), with WebKit's sandbox always on. Linux only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+build = "build.rs"
+
+[features]
+default = []
+# Test rig only, never packaged: keeps the inspector variables (as web-host's
+# test hooks do).
+test-hooks = ["pikko-web-host/test-hooks"]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "pikko-browser"
+path = "src/main.rs"
+
+[dependencies]
+pikko-web-host = { path = "../../web-host" }
+# The codec check: which GStreamer decoders WebKit can use.
+gstreamer = "0.25"
+gtk4.workspace = true
+serde_json = "1"
+# v2_42: WebKit's feature list (webkit_settings_get_all_features).
+webkit6 = { workspace = true, features = ["v2_42"] }
