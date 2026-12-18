@@ -572,6 +572,27 @@ Three things the calculation shows:
   drops to 6.7 times, under the 10 times target. Outline size and how often
   it is resent need tuning in stage 1.
 
+### Measured, stage 7 (interim)
+
+Offline run on 18 December 2026, by `t_pap_offline.sh`:
+- **Where:** a container with no network, on a shared test server (AMD EPYC-Genoa, 8 threads, 9 GB). This is not the 8 GB reference laptop.
+- **What:** "This device only" on, the task `notes-groceries` in Notes, read through Notes's own tree.
+- **Model:** Qwen3-4B Q4_K_M on llama.cpp b12751, on the processor (pinned in `desktop/docker/rig/offline/model.lock`).
+
+| Measure | Result |
+|---|---|
+| Offline task, scripted on-device model | Pass: it ends Done, makes no try to reach an address off the computer, and sends no picture |
+| Offline task, real on-device model | 0 of 10 finished (both tool sets); not yet a fair figure, see below |
+| Steps per minute, real model | 3.7 (9 tools) and 5.3 (every tool), against about 27 calculated |
+| Model call per step | 15 s mean: prompt read at 20 to 35 tokens a second, answers at 5 to 7 tokens a second, on a shared server |
+| Prompt tokens per step | About 1,700, of which 1,156 are fixed with 9 tools and 1,576 with every tool |
+
+The 10 runs are not yet a fair test of the model, for two reasons, both fixed since:
+- After Notes restarted, 9 runs read it through the accessibility bridge, so the model saw no Notes tree.
+- In the run that read the tree, the model named nodes as `[notes.new] button`, which named nothing. Refs now resolve when they are followed by words.
+
+The pass/fail run on the reference laptop (Task 39 step 5) is still to do.
+
 Skydive is not a measured baseline, because OpenAI publishes no frame rate or
 token figures. Its "over 10 times" claim is context only.
 
