@@ -1,6 +1,10 @@
 //! The page views: one WebKit context and one lasting network session for
 //! every tab, never the chrome's. No `pikko://` scheme is registered here,
 //! so no page can load the chrome or another Plutos page.
+//!
+//! Task 45e: a private window's pages ([`PageViews::private`]) have a context
+//! and a throwaway session of their own; every page's content manager gets
+//! the tracker list, and every session tracking prevention.
 
 use std::path::Path;
 
@@ -13,6 +17,8 @@ use webkit6::{
     TLSErrorsPolicy, UserContentManager, WebContext, WebView,
 };
 
+use crate::filters;
+
 /// Schemes a page view may navigate to. Anything else (`pikko:`, a program's
 /// own scheme) is refused before it loads.
 const PAGE_SCHEMES: [&str; 6] = ["http", "https", "file", "about", "data", "blob"];
@@ -21,6 +27,7 @@ const PAGE_SCHEMES: [&str; 6] = ["http", "https", "file", "about", "data", "blob
 pub struct PageViews {
     context: WebContext,
     session: NetworkSession,
+    private: bool,
 }
 
 impl PageViews {
@@ -58,7 +65,44 @@ impl PageViews {
         }
         // Downloads arrive with Task 45d; until then nothing is saved.
         session.connect_download_started(|_, download| download.cancel());
-        PageViews { context, session }
+        filters::enable_itp(&session, "lasting");
+        PageViews {
+            context,
+            session,
+            private: false,
+        }
+    }
+
+    /// A private window's pages (Task 45e): a context of their own and a
+    /// throwaway session, so nothing is written to disk and nothing is
+    /// shared with any other window, private or not. Tracking prevention is
+    /// on here too; it keeps what it learns in memory only.
+    pub fn private() -> PageViews {
+        let context = WebContext::new();
+        context.set_automation_allowed(false);
+        context.set_cache_model(CacheModel::WebBrowser);
+        let session = NetworkSession::new_ephemeral();
+        session.set_tls_errors_policy(TLSErrorsPolicy::Fail);
+        if let Some((host, cert)) = test_trust() {
+            match gio::TlsCertificate::from_file(&cert) {
+                Ok(c) => session.allow_tls_certificate_for_host(&c, &host),
+                Err(e) => glib::g_warning!("pikko-browser", "test certificate not read: {e}"),
+            }
+        }
+        session.connect_download_started(|_, download| download.cancel());
+        filters::enable_itp(&session, "private");
+        PageViews {
+            context,
+            session,
+            private: true,
+        }
+    }
+
+    /// Whether these are a private window's pages: their history, session
+    /// file, downloads list, bookmarks suggestions and saved passwords stay
+    /// off (Tasks 45c, 45d and 45i check this before they record anything).
+    pub fn is_private(&self) -> bool {
+        self.private
     }
 
     pub fn context(&self) -> &WebContext {
@@ -73,9 +117,11 @@ impl PageViews {
     /// shares the opener's web process, context and session, as WebKit
     /// requires for `window.opener`, and gets the same page rules.
     pub fn create_related(&self, opener: &WebView) -> WebView {
+        let manager = UserContentManager::new();
+        filters::attach(&manager);
         let view = WebView::builder()
             .related_view(opener)
-            .user_content_manager(&UserContentManager::new())
+            .user_content_manager(&manager)
             .settings(&web_settings())
             .build();
         page_rules(&view);
@@ -85,10 +131,14 @@ impl PageViews {
     /// A new tab's view: the pages' context and session, [`web_settings`],
     /// a content manager of its own, and the page rules. Nothing is loaded.
     pub fn create(&self) -> WebView {
+        // The tracker list on every page's content manager (load nothing
+        // before `filters::when_ready`).
+        let manager = UserContentManager::new();
+        filters::attach(&manager);
         let view = WebView::builder()
             .web_context(&self.context)
             .network_session(&self.session)
-            .user_content_manager(&UserContentManager::new())
+            .user_content_manager(&manager)
             .settings(&web_settings())
             .build();
         page_rules(&view);

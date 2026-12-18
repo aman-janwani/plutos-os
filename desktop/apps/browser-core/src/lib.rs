@@ -15,9 +15,12 @@
 //! - [`downloads`], [`zoom`] and [`permissions`] (Task 45d): a free file
 //!   name, written as `<name>.part` until done (only the name reaches the
 //!   chrome); zoom and site permissions per exact origin, in `sites.sqlite`.
+//! - [`filters`] (Task 45e): the tracker list's shape is checked whole
+//!   before WebKit compiles it.
 
 pub mod bookmarks;
 pub mod downloads;
+pub mod filters;
 pub mod history;
 pub mod omnibox;
 pub mod origin;
@@ -33,6 +36,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 pub use bookmarks::{Bookmark, BookmarkId, Bookmarks};
+pub use filters::{FilterError, MAX_FILTER_BYTES, MAX_RULES, filter_id, validate_filter};
 pub use history::{History, Visit};
 pub use omnibox::{Input, Omnibox, Suggestion, classify};
 pub use origin::{Origin, full_web_address};

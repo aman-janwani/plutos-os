@@ -17,7 +17,8 @@ default = []
 # Task 45c's control folder (PIKKO_BROWSER_TEST_CONTROL), a proxy on the page
 # session (PIKKO_BROWSER_TEST_PROXY), and a watched library and poll time of
 # the test's choosing; Task 45d's org.pikkoos.BrowserTest1 bus object
-# (src/test_hooks.rs) that its cc tests drive the browser with.
+# (src/test_hooks.rs) that its cc tests drive the browser with; Task 45e's
+# PIKKO_BROWSER_FILTERS (the tracker list) and the logs its rig tests check.
 test-hooks = ["pikko-web-host/test-hooks"]
 
 [lib]
@@ -32,6 +33,8 @@ pikko-app-bridge = { path = "../../app-bridge" }
 pikko-bridge = { path = "../../bridge" }
 pikko-browser-core = { path = "../browser-core" }
 pikko-web-host = { path = "../../web-host" }
+# The private window's own Wayland app id (WaylandToplevel::set_application_id).
+gdk4-wayland = "0.11"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 # The codec check: which GStreamer decoders WebKit can use.
 gstreamer = "0.25"

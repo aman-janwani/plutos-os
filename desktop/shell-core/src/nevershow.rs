@@ -24,7 +24,7 @@ use crate::menubar::plain_text;
 use crate::toplevel::Toplevel;
 
 /// The built-in never-show apps, by id.
-pub const BUILT_IN_IDS: [&str; 8] = [
+pub const BUILT_IN_IDS: [&str; 10] = [
     "com.1password.1password",
     "com.bitwarden.desktop",
     "org.keepassxc.KeePassXC",
@@ -33,6 +33,9 @@ pub const BUILT_IN_IDS: [&str; 8] = [
     "org.gnome.seahorse.Application",
     "org.gnome.World.Secrets",
     "org.pikkoos.shell.bar",
+    // Plutos Browser's private windows and fill choice (Task 45e).
+    "org.pikkoos.Browser.Private",
+    "org.pikkoos.Browser.Fill",
 ];
 /// The built-in never-show apps, by name.
 pub const BUILT_IN_NAMES: [&str; 7] = [

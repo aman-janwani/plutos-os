@@ -21,6 +21,10 @@
 //! Task 45d, tools: [`downloads`], [`find`], [`permissions`], [`popover`],
 //! [`print`] and [`reader`] (and the bookmarks and zoom calls in
 //! [`window`]); in test-hooks builds the rig's bus object (`test_hooks`).
+//!
+//! Task 45e: [`private`] windows (their own throwaway session, the app id
+//! `org.pikkoos.Browser.Private`, a locked title) and the tracker list
+//! ([`filters`]).
 #![allow(clippy::collapsible_if, clippy::type_complexity)]
 
 pub mod area;
@@ -29,10 +33,12 @@ pub mod doctor;
 pub mod downloads;
 pub mod env;
 pub mod errors;
+pub mod filters;
 pub mod find;
 pub mod permissions;
 pub mod popover;
 pub mod print;
+pub mod private;
 pub mod reader;
 pub mod restore;
 pub mod tabs;
@@ -48,6 +54,8 @@ pub mod window;
 pub mod assets {
     include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 }
+
+pub use private::{PRIVATE_APP_ID, open_private_window};
 
 use doctor::SandboxReport;
 
@@ -81,5 +89,53 @@ impl PageGate {
         } else {
             PageGate::Refuse
         }
+    }
+}
+
+/// What the command line asks for: `pikko-browser [--private-window] [URL]`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Opening {
+    pub private: bool,
+    pub url: Option<String>,
+}
+
+/// Reads the arguments after the program's name. Only http and https
+/// addresses are taken; anything else is left out.
+pub fn parse_args(args: &[String]) -> Opening {
+    let mut out = Opening::default();
+    for a in args {
+        match a.as_str() {
+            "--private-window" => out.private = true,
+            u if private::is_web_address(u) => out.url = Some(u.to_owned()),
+            other => eprintln!(
+                "pikko-browser: left out an argument: {}",
+                other.chars().take(40).collect::<String>()
+            ),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_web_addresses_are_opened_from_the_command_line() {
+        let a = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            a(&["--private-window", "https://example.com/"]),
+            Opening {
+                private: true,
+                url: Some("https://example.com/".into())
+            }
+        );
+        assert_eq!(a(&["file:///etc/passwd"]).url, None);
+        assert_eq!(a(&["javascript:alert(1)"]).url, None);
+        assert_eq!(
+            a(&["HTTP://example.com/"]).url.as_deref(),
+            Some("HTTP://example.com/")
+        );
+        assert!(!a(&[]).private);
     }
 }

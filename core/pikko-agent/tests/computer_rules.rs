@@ -483,6 +483,40 @@ fn never_show_defaults_include_keepassxc_mixed_case() {
     assert!(ns.hides(&e));
 }
 
+/// Plutos Browser's private windows and its fill choice (Task 45e) are
+/// hidden whole by their own app ids, whatever the title says and in any
+/// language; the browser's ordinary windows are not.
+#[test]
+fn never_show_lists_private_and_fill_windows() {
+    let ns = NeverShow::default();
+    let mut e = el("AXWindow", "");
+    // A Tamil page title: no title word can catch it, only the app id.
+    e.window_title = "தனிப்பட்ட பக்கம்".into();
+    for id in ["org.pikkoos.Browser.Private", "org.pikkoos.Browser.Fill"] {
+        assert!(
+            ns.bundle_ids.iter().any(|b| b.eq_ignore_ascii_case(id)),
+            "{id} is on the built-in list"
+        );
+        e.app_bundle = id.into();
+        assert!(ns.hides(&e), "{id} is hidden whole");
+        e.app_bundle = id.to_lowercase();
+        assert!(ns.hides(&e), "{id} in any capitals");
+        assert!(ns.hides_app_name(id), "{id} can't be opened by id");
+        assert!(
+            matches!(judge_click(&e), Verdict::Reject { .. }),
+            "a click in {id} is refused"
+        );
+    }
+    // A file of the person's own never takes them off.
+    let edited = NeverShow::from_toml("bundle_ids = [\"com.example.vault\"]").unwrap();
+    e.app_bundle = "org.pikkoos.Browser.Private".into();
+    assert!(edited.hides(&e));
+    // The browser's ordinary windows stay readable.
+    e.app_bundle = "org.pikkoos.Browser".into();
+    assert!(!ns.hides(&e));
+    assert!(!ns.hides_app_name("org.pikkoos.Browser"));
+}
+
 #[test]
 fn design_in_figma_title_does_not_hand_over() {
     let mut e = el("AXButton", "Continue");
