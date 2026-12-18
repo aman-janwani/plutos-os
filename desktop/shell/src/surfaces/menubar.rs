@@ -85,6 +85,8 @@ pub struct MenuBarState {
     /// The apps Plutos's screen session reads now (Task 25): the same dot,
     /// whose card offers "Stop reading" for each.
     reading: Vec<ReadingApp>,
+    /// A screen session runs: the dot is on from its start to its end.
+    session: bool,
     /// The never-show list: a front app on it is marked, so the page leaves
     /// its name out of its PAP tree (Task 15).
     never_show: NeverShowFile,
@@ -101,7 +103,11 @@ impl MenuBarState {
             wifi: self.wifi.clone(),
             network: self.network,
             battery: self.battery,
-            looking: self.looking || self.recording || self.shared || !self.reading.is_empty(),
+            looking: self.looking
+                || self.recording
+                || self.shared
+                || self.session
+                || !self.reading.is_empty(),
         }
     }
 
@@ -133,6 +139,13 @@ impl MenuBarState {
     pub fn set_reading(&mut self, reading: Vec<ReadingApp>) -> bool {
         let changed = reading != self.reading;
         self.reading = reading;
+        changed
+    }
+
+    /// A screen session started or ended; true when that changed.
+    pub fn set_session(&mut self, on: bool) -> bool {
+        let changed = on != self.session;
+        self.session = on;
         changed
     }
 

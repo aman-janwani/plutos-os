@@ -223,15 +223,16 @@ impl PapRights {
 
     /// The looking dot's "Stop reading <App>": for the rest of the session
     /// the app has no `see`, and so no see text, act or pixels either (as a
-    /// no); only teach stays. It is never asked about. False, and nothing
-    /// changes, once the session has ended (or with no gate at all).
+    /// no); only teach stays (an app with no answer yet has its default,
+    /// teach, as the shell gives it). It is never asked about. False, and
+    /// nothing changes, once the session has ended (or with no gate at all).
     pub fn stop_reading(&mut self, app_id: &str) -> bool {
         if self.closed || self.open || app_id.is_empty() {
             return false;
         }
         let now = match self.decision(app_id) {
             Decision::Decided(r) => r,
-            Decision::Undecided => Rights::NONE,
+            Decision::Undecided => Rights::NONE, // RED: switched off
         };
         let left = now.without(Rights::SEE | Rights::SEE_TEXT | Rights::ACT | Rights::PIXELS);
         self.session.insert(app_id.to_string(), left);

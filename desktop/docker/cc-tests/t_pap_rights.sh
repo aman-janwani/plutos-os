@@ -177,7 +177,22 @@ fi
 rig_assert_eq "$(paths | tr '\n' ' ')" "pap " "one text step, no picture step"
 echo "ok: rig_practice_app_is_pre_granted"
 
+# Settings, for the last two cases. It reads a copy of the file in its own
+# config folder, which it can't write (read-only): whatever lands in the
+# shell's file came through SetRights.
+SETTINGS_CONFIG="$TMP/settings-config"
+mkdir -p "$SETTINGS_CONFIG/pikko"
+cp "$RIGHTS" "$SETTINGS_CONFIG/pikko/pap-rights.toml"
+chmod 0444 "$SETTINGS_CONFIG/pikko/pap-rights.toml"
+chmod 0555 "$SETTINGS_CONFIG/pikko"
+SETTINGS_SEEN="$(sha256sum <"$SETTINGS_CONFIG/pikko/pap-rights.toml")"
+APP_BUS=org.pikkoos.Settings
+rig_spawn env XDG_CONFIG_HOME="$SETTINGS_CONFIG" PIKKO_APP_TEST_PAGE=testapp "$APP_BIN" settings >"$TMP/settings.out" 2>&1
+rig_wait 'app_bus_up' 30 || fail "Settings did not start"
+READ_TEXT_OFF='{"id":2,"body":{"call":"ai_pap_set","args":{"app_id":"org.example.Unknown","rights":{"see":true,"see_text":false,"act":true,"pixels":false,"teach":true}}}}'
+
 # ---- dot_shows_while_ring_read_and_revoke_hides_app_mid_session
+dot() { shell_json 's["dot"]'; }
 reading() { shell_json '" ".join(s["reading"])'; }
 observed() { grep -o '"observed":{"on":[01]' "$TMP/app.out" | tail -n 1 | grep -o '[01]$' || true; }
 SAVED_BEFORE="$(sha256sum <"$RIGHTS")"
@@ -185,6 +200,7 @@ SAVED_BEFORE="$(sha256sum <"$RIGHTS")"
 begin pap-rights-reading.json "Keep reading the unknown app" --fake-vision-step-delay-ms 700
 # The session reads the app's ring: the app hears it is observed, and the
 # shell's looking dot lists it, as agentd says.
+rig_wait '[ "$(dot)" = True ]' 30 || fail "the looking dot didn't come on with the session"
 rig_wait '[ "$(observed)" = 1 ]' 30 || fail "the app's ring was never read: $(tail -n 3 "$TMP/app.out")"
 rig_wait 'case " $(reading) " in *" $UNKNOWN "*) true ;; *) false ;; esac' 30 || fail "the dot doesn't list the app: '$(reading)'"
 jq -e --arg a "$UNKNOWN" 'select(.type == "pap_reading") | .data.apps | map(.app_id) | index($a)' "$EVENTS" >/dev/null \
@@ -201,9 +217,15 @@ rig_wait 'jq -s -e --arg a "$UNKNOWN" "[.[] | select(.type == \"pap_reading\")] 
 case "$(cc_phase "$EVENTS")" in
   Done | HandedOver | GaveUp | Stopped | LimitReached) fail "the session ended: $(cc_text "$EVENTS")" ;;
 esac
-# A few steps later it is still not read (agentd doesn't ask for it back).
+# A few steps later it is still not read (agentd doesn't ask for it back),
+# and the dot stays on while the session runs.
 sleep 3
 rig_assert_eq "$(observed)" 0 "the app stays unread for the session"
+rig_assert_eq "$(dot)" True "the dot stays on for the whole session"
+# While Plutos runs, Settings can't change the rights (so the assistant
+# can't change its own): the shell refuses, and the file is as it was.
+reply="$(app_call_as settings "$READ_TEXT_OFF")"
+rig_assert_eq "$(json_get "$reply" 'j["err"]')" "Stop Plutos first to change this." "Settings waits for the session's end: $reply"
 # Nothing was saved: it is for this session only.
 rig_assert_eq "$(sha256sum <"$RIGHTS")" "$SAVED_BEFORE" "pap-rights.toml is as it was"
 # The menu bar can't stop an app it doesn't list; no other surface can at all.
@@ -214,27 +236,16 @@ rig_assert_eq "$(json_get "$reply" 'j["err"] is not None')" True "the dock can't
 # The session's end: nothing is read, and the dot goes.
 "$PIKKO" stop >/dev/null 2>&1 || true
 wait_end 30
-rig_wait '[ -z "$(reading)" ]' 10 || fail "the dot outlived the session: '$(reading)'"
+rig_wait '[ -z "$(reading)" ] && [ "$(dot)" = False ]' 10 || fail "the dot outlived the session: '$(reading)' $(dot)"
 echo "ok: dot_shows_while_ring_read_and_revoke_hides_app_mid_session"
 
 # ---- settings_change_is_written_by_the_shell
-# Settings reads a copy of the file in its own config folder, which it can't
-# write (read-only): whatever lands in the shell's file came through SetRights.
-SETTINGS_CONFIG="$TMP/settings-config"
-mkdir -p "$SETTINGS_CONFIG/pikko"
-cp "$RIGHTS" "$SETTINGS_CONFIG/pikko/pap-rights.toml"
-chmod 0444 "$SETTINGS_CONFIG/pikko/pap-rights.toml"
-chmod 0555 "$SETTINGS_CONFIG/pikko"
-SETTINGS_SEEN="$(sha256sum <"$SETTINGS_CONFIG/pikko/pap-rights.toml")"
-APP_BUS=org.pikkoos.Settings
-rig_spawn env XDG_CONFIG_HOME="$SETTINGS_CONFIG" PIKKO_APP_TEST_PAGE=testapp "$APP_BIN" settings >"$TMP/settings.out" 2>&1
-rig_wait 'app_bus_up' 30 || fail "Settings did not start"
 unknown_row='next(a for a in j["ok"]["apps"] if a["id"] == "org.example.Unknown")'
 reply="$(app_call_as settings '{"id":1,"body":{"call":"ai_pap_rights"}}')"
 rig_assert_eq "$(json_get "$reply" "json.dumps(${unknown_row}[\"rights\"], sort_keys=True)")" \
   '{"act": true, "pixels": false, "see": true, "see_text": true, "teach": true}' "Settings shows the saved answer"
 # "Read text" off.
-reply="$(app_call_as settings '{"id":2,"body":{"call":"ai_pap_set","args":{"app_id":"org.example.Unknown","rights":{"see":true,"see_text":false,"act":true,"pixels":false,"teach":true}}}}')"
+reply="$(app_call_as settings "$READ_TEXT_OFF")"
 rig_assert_eq "$(json_get "$reply" 'j["err"]')" None "Settings' change is taken: $reply"
 saved() { # the shell's file, Unknown's entry
   python3 -I -c 'import json, sys, tomllib; print(json.dumps(tomllib.load(open(sys.argv[1], "rb"))["apps"][sys.argv[2]], sort_keys=True))' "$RIGHTS" "$UNKNOWN"

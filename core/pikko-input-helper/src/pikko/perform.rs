@@ -6,6 +6,7 @@
 
 use async_trait::async_trait;
 use pikko_agent::computer::pap::CHANGED;
+use pikko_agent::computer::rules::{RIGHTS_WORDS, SETTINGS_WORDS, in_rights_section};
 use pikko_agent::computer::{
     Button, ComputerAction, Dir, Element, HelperError, NeverShow, Point, Rect, Target,
 };
@@ -92,6 +93,40 @@ async fn refuse_where_it_lands(
     for at in lands {
         if let Some(why) = surface.input_refusal(state, at).await? {
             return Err(HelperError::Failed(why.into()));
+        }
+    }
+    Ok(())
+}
+
+/// Settings' "Apps Plutos can see and use" is never acted on, in any loop
+/// (Task 25): no click or drag lands on one of its switches in a Settings
+/// window, and no key goes to a Settings window while they are on screen
+/// (fail closed: which control has the keyboard isn't known here).
+async fn refuse_rights_section(
+    surface: &dyn Surface,
+    state: &GuardState,
+    screens: &[Rect],
+    act: &Act,
+) -> Result<(), HelperError> {
+    let lands: Vec<Option<Point>> = match act {
+        Act::Click(p, ..) => vec![Some(*p)],
+        Act::Drag(from, to) => vec![Some(*from), Some(*to)],
+        Act::Type(_) | Act::Press(_) | Act::Shortcut(_) => vec![None],
+        Act::Scroll(..) => vec![],
+    };
+    for at in lands {
+        // Only where a Settings window takes it.
+        if surface.input_refusal(state, at).await? != Some(SETTINGS_WORDS) {
+            continue;
+        }
+        let list = surface.elements(state, screens).await?;
+        let mut switches = list.iter().filter(|e| in_rights_section(e));
+        let hit = match at {
+            Some(p) => switches.any(|e| e.frame.contains(p)),
+            None => switches.next().is_some(),
+        };
+        if hit {
+            return Err(HelperError::Failed(RIGHTS_WORDS.into()));
         }
     }
     Ok(())
@@ -260,6 +295,10 @@ async fn perform_checked(
             if let Some(refused) = logic::refuse_hidden_target(&e, surface.never_show()) {
                 return Err(refused);
             }
+            // The rights switches in Settings, in any loop (Task 25).
+            if in_rights_section(&e) {
+                return Err(HelperError::Failed(RIGHTS_WORDS.into()));
+            }
             if expect_name.is_some_and(|want| e.name != want) {
                 return Err(HelperError::Failed(CHANGED.into()));
             }
@@ -315,6 +354,8 @@ async fn perform_checked(
     if pap_seq.is_some() {
         refuse_where_it_lands(surface, &state, &act).await?;
     }
+    // Whatever the loop, nothing lands on what Plutos may see and use.
+    refuse_rights_section(surface, &state, &screens, &act).await?;
     surface.run(act, screens).await
 }
 
@@ -529,6 +570,55 @@ mod tests {
             perform(&g, &s, a).await.unwrap();
         }
         assert_eq!(s.ran().len(), acts.len(), "every one ran");
+    }
+
+    /// Settings' rights switches (Task 25) are never acted on, in any loop:
+    /// a click on one by id or at its spot, a drag onto it, or keys while
+    /// Settings shows them; the rest of Settings is as before.
+    #[tokio::test]
+    async fn the_rights_switches_are_never_acted_on_in_any_loop() {
+        use crate::pap::invoke::SETTINGS_WORDS;
+        let settings = r(700.0, 50.0, 500.0, 400.0);
+        let mut use_switch = el("use", false, r(720.0, 300.0, 60.0, 20.0));
+        use_switch.name = "Use".into();
+        use_switch.role = "switch".into();
+        use_switch.app_bundle = pikko_agent::computer::rules::SETTINGS_APP.into();
+        let mut wifi = el("wifi", false, r(720.0, 60.0, 40.0, 20.0));
+        wifi.app_bundle = pikko_agent::computer::rules::SETTINGS_APP.into();
+        let mut s = FakeSurface::new(vec![use_switch, wifi]);
+        s.refuse = vec![(Some(settings), SETTINGS_WORDS)];
+        let g = FakeGuard::new(GuardState::default());
+        let by_id = |id: &str| ComputerAction::Click {
+            target: Target::Element(ElementId(id.into())),
+            button: Button::Left,
+            count: 1,
+        };
+        for seq in [None, Some(7)] {
+            for a in [
+                by_id("use"),
+                click(pt(730.0, 305.0)),
+                ComputerAction::Drag {
+                    from: pt(10.0, 10.0),
+                    to: pt(730.0, 305.0),
+                },
+            ] {
+                let why = words(perform_seen(&g, &s, &a, seq).await.unwrap_err());
+                // The text loop refuses all of Settings first; either way, no.
+                assert!(
+                    why == RIGHTS_WORDS || why == SETTINGS_WORDS,
+                    "{seq:?} {a:?}: {why}"
+                );
+            }
+        }
+        // Today's loop: the rest of Settings as before.
+        perform(&g, &s, &by_id("wifi")).await.unwrap();
+        perform(&g, &s, &click(pt(900.0, 200.0))).await.unwrap();
+        assert_eq!(s.ran().len(), 2);
+        // Keys while Settings has the keyboard and shows the switches.
+        s.refuse.push((None, SETTINGS_WORDS));
+        let typed = perform(&g, &s, &ComputerAction::Type { text: " ".into() }).await;
+        assert_eq!(words(typed.unwrap_err()), RIGHTS_WORDS);
+        assert_eq!(s.ran().len(), 2, "nothing more ran");
     }
 
     fn el(id: &str, secure: bool, frame: Rect) -> Element {

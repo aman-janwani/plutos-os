@@ -3078,6 +3078,11 @@ impl Host {
         let rights = self.pap_rights.borrow().clone();
         if let Some(rights) = rights {
             rights.on_agent(s);
+            // The looking dot stays on for the whole screen session.
+            let running = rights.running() && false; // RED: switched off
+            if self.menubar.borrow_mut().set_session(running) {
+                self.menubar_changed();
+            }
         }
         // The looking dot: what the screen session reads (Task 25).
         match s {
@@ -4426,6 +4431,15 @@ impl Host {
         let reading = self.menubar.borrow().reading_event();
         self.emit_to(Surface::MenuBar, &reading);
         self.menubar_changed();
+    }
+
+    /// Whether the menu bar's dot is on (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn menubar_dot(&self) -> bool {
+        matches!(
+            self.menubar.borrow().event(),
+            Event::MenuBar { looking: true, .. }
+        )
     }
 
     /// The apps the looking dot lists now, by id (test hooks).

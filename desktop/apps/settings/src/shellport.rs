@@ -6,7 +6,9 @@
 
 use gio::glib::prelude::ToVariant;
 use pikko_shell_core::outputs::{Head, heads_from_json};
-use pikko_shell_core::pap_rights::{BAD_APP, DAMAGED, NEVER_SHOWN, NOT_READY, SETTINGS_ONLY};
+use pikko_shell_core::pap_rights::{
+    BAD_APP, DAMAGED, NEVER_SHOWN, NOT_READY, SETTINGS_ONLY, STOP_FIRST,
+};
 use pikko_shell_core::shellctl::{
     BUS_NAME, CANNED_ASK, HEADS, INTERFACE, PATH, REAPPLY_DISPLAYS, SET_RIGHTS,
 };
@@ -34,10 +36,17 @@ pub fn wire_name(kind: CannedAsk) -> String {
 /// ends with one of its known answers; anything else (no shell, a timeout)
 /// is [`UNREACHABLE`]. Nothing else of a D-Bus error is shown.
 pub fn set_rights_words(message: &str) -> String {
-    [NEVER_SHOWN, DAMAGED, BAD_APP, SETTINGS_ONLY, NOT_READY]
-        .iter()
-        .find(|w| message.ends_with(**w))
-        .map_or_else(|| UNREACHABLE.to_owned(), |w| (*w).to_owned())
+    [
+        NEVER_SHOWN,
+        DAMAGED,
+        BAD_APP,
+        SETTINGS_ONLY,
+        NOT_READY,
+        STOP_FIRST,
+    ]
+    .iter()
+    .find(|w| message.ends_with(**w))
+    .map_or_else(|| UNREACHABLE.to_owned(), |w| (*w).to_owned())
 }
 
 pub struct ZbusShell;
@@ -151,7 +160,7 @@ mod tests {
     #[test]
     fn set_rights_shows_only_the_shells_known_words() {
         let remote = |w: &str| format!("GDBus.Error:org.freedesktop.DBus.Error.Failed: {w}");
-        for w in [NEVER_SHOWN, DAMAGED, BAD_APP, NOT_READY] {
+        for w in [NEVER_SHOWN, DAMAGED, BAD_APP, NOT_READY, STOP_FIRST] {
             assert_eq!(set_rights_words(&remote(w)), w);
         }
         assert_eq!(

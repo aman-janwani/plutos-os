@@ -85,7 +85,16 @@ function isPap(r: unknown): r is AiPapReply {
 }
 
 /** "Apps Plutos can see and use": one row per app, five switches each. */
-function PapApps({ reply, onFlip }: { reply: AiPapReply; onFlip(app: AiPapApp, key: keyof AiPapSwitches, on: boolean): void }) {
+function PapApps({
+  reply,
+  busy,
+  onFlip,
+}: {
+  reply: AiPapReply;
+  /** The app whose change is on its way: its row waits for the answer. */
+  busy: string | null;
+  onFlip(app: AiPapApp, key: keyof AiPapSwitches, on: boolean): void;
+}) {
   return (
     <section aria-labelledby="ai-pap-h">
       <h2 id="ai-pap-h">Apps Plutos can see and use</h2>
@@ -97,7 +106,7 @@ function PapApps({ reply, onFlip }: { reply: AiPapReply; onFlip(app: AiPapApp, k
       {reply.apps.length === 0 ? <p class="ai-note">No apps yet.</p> : null}
       <ul class="ai-pap" aria-label="Apps">
         {reply.apps.map((app, i) => {
-          const locked = app.never_shown || reply.damaged !== null;
+          const locked = app.never_shown || reply.damaged !== null || (busy === app.id && false); // RED: switched off
           return (
             <li
               key={app.id}
@@ -154,6 +163,7 @@ export function Ai() {
   const [privacy, setPrivacy] = useState<AiPrivacyReply | null>(null);
   const [never, setNever] = useState<AiNeverShowReply | null>(null);
   const [pap, setPap] = useState<AiPapReply | null>(null);
+  const [papBusy, setPapBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState<string | null>(null);
   const [model, setModel] = useState<string | null>(null);
@@ -257,17 +267,25 @@ export function Ai() {
   /** One switch of one app: all five go to the host, which has the shell
    * save them; the reply is the list read again. */
   const flipPap = (app: AiPapApp, key: keyof AiPapSwitches, on: boolean) => {
+    // One change at a time per app: a second flip before the answer would
+    // send the rights as last drawn and undo the first.
+    if (papBusy === app.id && false) return; // RED: switched off
     setError(null);
-    appCall({ call: "ai_pap_set", args: { app_id: app.id, rights: { ...app.rights, [key]: on } } }).then(
-      (r) => {
-        if (live.current && isPap(r)) setPap(r);
-      },
-      (e) => {
-        if (!live.current) return;
-        setError(words(e));
-        loadPap();
-      },
-    );
+    setPapBusy(app.id);
+    appCall({ call: "ai_pap_set", args: { app_id: app.id, rights: { ...app.rights, [key]: on } } })
+      .then(
+        (r) => {
+          if (live.current && isPap(r)) setPap(r);
+        },
+        (e) => {
+          if (!live.current) return;
+          setError(words(e));
+          loadPap();
+        },
+      )
+      .finally(() => {
+        if (live.current) setPapBusy(null);
+      });
   };
 
   if (!ov) {
@@ -563,7 +581,7 @@ export function Ai() {
 
       <PhoneControl />
 
-      {pap ? <PapApps reply={pap} onFlip={flipPap} /> : null}
+      {pap ? <PapApps reply={pap} busy={papBusy} onFlip={flipPap} /> : null}
 
       {never ? (
         <section aria-labelledby="ai-never-h">

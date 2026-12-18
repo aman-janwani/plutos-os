@@ -329,3 +329,31 @@ fn the_looking_dot_lists_apps_once_by_plain_names() {
     // A never-show list that can't be read shows none.
     assert!(reading_list([(MAIL, "Mail")], &NeverShow::everything()).is_empty());
 }
+
+// ---- Task 25, fix round 1 ---------------------------------------------------
+
+#[test]
+fn settings_waits_while_a_screen_session_runs() {
+    use pikko_shell_core::pap_rights::STOP_FIRST;
+    let mut t = table(RightsFile::default());
+    t.set_running(true);
+    assert!(t.running());
+    assert_eq!(t.set_rights(MAIL, Rights::ALL), Err(STOP_FIRST));
+    // The session's end lets Settings change them again.
+    t.end_session();
+    assert!(!t.running());
+    assert!(t.set_rights(MAIL, Rights::SEE).is_ok());
+}
+
+#[test]
+fn stop_reading_an_app_with_no_answer_leaves_its_default_teach() {
+    let mut t = table(RightsFile::default());
+    t.sync();
+    assert!(t.stop_reading("org.example.New"));
+    // As agentd has it: teach, the default of an app with no answer.
+    assert_eq!(
+        t.sync(),
+        vec![set("org.example.New", Rights::TEACH.bits(), 0)]
+    );
+    assert!(!t.stop_reading("org.example.New"), "nothing more to take");
+}

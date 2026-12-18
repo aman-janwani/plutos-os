@@ -58,6 +58,7 @@ fn state_json_has_the_documented_fields() {
         privacy: PrivacyInfo::default(),
         phones: vec![],
         reading: vec!["org.example.Mail".into()],
+        dot: true,
         idle: "active".into(),
         first_run: None,
     };
@@ -71,6 +72,7 @@ fn state_json_has_the_documented_fields() {
             "canned_asks",
             "cc_bar",
             "cc_calls",
+            "dot",
             "first_run",
             "gamma",
             "held",

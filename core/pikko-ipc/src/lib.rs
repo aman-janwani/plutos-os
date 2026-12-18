@@ -268,8 +268,9 @@ pub enum Request {
         window: Option<String>,
     },
     /// The looking dot's "Stop reading <App>": the running screen session
-    /// stops reading that app (its `see` right is taken away until the
-    /// session ends; nothing is saved). It only ever takes a right away.
+    /// stops reading and using that app until it ends, as if the person had
+    /// said no: see, see text, act and pixels are taken away, and only
+    /// teach stays. Nothing is saved. It only ever takes rights away.
     /// Answered `Done` in plain words, also when no session runs. An older
     /// agentd answers `Error` to this unknown type.
     PapStopReading {

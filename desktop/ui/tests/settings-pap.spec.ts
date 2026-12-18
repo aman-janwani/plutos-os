@@ -150,3 +150,23 @@ test("an older host has no list, and the page shows no section", async ({ page }
   await expect(page.getByRole("heading", { name: "Apps it never looks at" })).toBeVisible();
   await expect(section(page)).toHaveCount(0);
 });
+
+test("a row waits for its answer, so a quick second flip can't undo the first", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    window.__mockApp!.delays["ai_pap_set"] = 1500;
+  });
+  const seen: AiPapReply = {
+    ...RIGHTS,
+    apps: RIGHTS.apps.map((a) => (a.id === "org.example.Mail" ? { ...a, rights: { ...TEACH_ONLY, see: true }, asks_first: false } : a)),
+  };
+  await setReply(page, "ai_pap_set", seen);
+  await sw(page, "Mail", "See").click();
+  // While the call is on its way the row's switches are locked; other rows aren't.
+  for (const label of LABELS) await expect(sw(page, "Mail", label)).toBeDisabled();
+  await expect(sw(page, "Notes", "See")).toBeEnabled();
+  await sw(page, "Mail", "Read text").click({ force: true });
+  await expect(sw(page, "Mail", "See")).toBeEnabled({ timeout: 5000 });
+  expect(await calls(page, "ai_pap_set")).toHaveLength(1);
+  await expectSwitches(page, "Mail", { ...TEACH_ONLY, see: true });
+});

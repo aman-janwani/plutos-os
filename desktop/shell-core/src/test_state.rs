@@ -69,6 +69,10 @@ pub struct ShellTestState {
     /// shows while this isn't empty, with "Stop reading" for each (Task 25).
     #[serde(default)]
     pub reading: Vec<String>,
+    /// The menu bar's dot is on, for any of its reasons (computer control
+    /// looking, a screen session running, apps read, recording, sharing).
+    #[serde(default)]
+    pub dot: bool,
     /// The idle machine: `active` or `screen_off`.
     #[serde(default)]
     pub idle: String,

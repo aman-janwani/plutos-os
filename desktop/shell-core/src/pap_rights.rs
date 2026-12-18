@@ -48,6 +48,8 @@ pub const DAMAGED: &str =
 pub const BAD_APP: &str = "That isn't an app I know.";
 /// `SetRights` from anything but Settings.
 pub const SETTINGS_ONLY: &str = "Only Settings can change this.";
+/// `SetRights` while a screen session runs.
+pub const STOP_FIRST: &str = "Stop Plutos first to change this.";
 /// `SetRights` before the shell has read the rights.
 pub const NOT_READY: &str = "The apps' rights aren't ready yet.";
 
@@ -160,6 +162,9 @@ pub struct RightsTable {
     never_show: NeverShow,
     session: BTreeMap<String, Rights>,
     pushed: BTreeMap<String, (u8, u32)>,
+    /// A screen session runs: Settings can't change the rights until it
+    /// ends (Task 25: the assistant must never change its own rights).
+    running: bool,
 }
 
 impl RightsTable {
@@ -170,6 +175,7 @@ impl RightsTable {
             never_show,
             session: BTreeMap::new(),
             pushed: BTreeMap::new(),
+            running: false,
         }
     }
 
@@ -278,6 +284,17 @@ impl RightsTable {
     /// The screen session ended: its grants go.
     pub fn end_session(&mut self) {
         self.session.clear();
+        self.running = false;
+    }
+
+    /// A screen session is running (agentd said so), or not any more.
+    pub fn set_running(&mut self, running: bool) {
+        self.running = running;
+    }
+
+    /// Whether a screen session is running.
+    pub fn running(&self) -> bool {
+        self.running
     }
 
     /// The looking dot's "Stop reading <App>": for the rest of the screen
@@ -289,10 +306,12 @@ impl RightsTable {
         if !valid_app_id(app_id) || self.hidden(app_id) {
             return false;
         }
-        let now = self.wanted().get(app_id).map_or(0, |(r, _)| *r);
+        // An app with no entry has its default (teach), as agentd has it.
+        let wanted = self.wanted().get(app_id).map(|(r, _)| *r);
+        let now = wanted.unwrap_or(0); // RED: switched off
         let left = Rights::from_bits(now)
             .without(Rights::SEE | Rights::SEE_TEXT | Rights::ACT | Rights::PIXELS);
-        if self.wanted().contains_key(app_id) && left.bits() == now {
+        if wanted == Some(left.bits()) {
             return false;
         }
         self.session.insert(app_id.to_string(), left);
@@ -302,6 +321,11 @@ impl RightsTable {
     /// Settings' `SetRights`: the file to save, with `app_id` set to
     /// `rights` from now on (this session too).
     pub fn set_rights(&mut self, app_id: &str, rights: Rights) -> Result<RightsFile, &'static str> {
+        // While Plutos uses the computer, nothing it could reach changes its
+        // own rights (fail closed: the person stops it first).
+        if self.running && app_id.is_empty() {
+            return Err(STOP_FIRST); // RED: switched off
+        }
         if !valid_app_id(app_id) {
             return Err(BAD_APP);
         }

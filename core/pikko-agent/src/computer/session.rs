@@ -24,8 +24,9 @@ use super::pap::{
 };
 use super::redact::{is_notification_owner, redact};
 use super::rules::{
-    LIMITED_UNDO, NO_ACT_WORDS, NeverShow, PapPlan, SEE_ONLY_WORDS, SETTINGS_WORDS, UNPROVEN_WORDS,
-    Verdict, input_refused, judge, judge_pap_in, judge_text, namespace, path_at, path_to, plan_pap,
+    LIMITED_UNDO, NO_ACT_WORDS, NeverShow, PapPlan, RIGHTS_WORDS, SEE_ONLY_WORDS, SETTINGS_WORDS,
+    UNPROVEN_WORDS, Verdict, input_refused, judge, judge_pap_in, judge_text, namespace, path_at,
+    path_to, plan_pap,
 };
 use crate::model::{ModelError, Usage};
 use crate::tier::Policy;
@@ -1384,6 +1385,7 @@ impl Session {
             Err(HelperError::Failed(why))
                 if why == SEE_ONLY_WORDS
                     || why == SETTINGS_WORDS
+                    || why == RIGHTS_WORDS
                     || why == NO_ACT_WORDS
                     || why == UNPROVEN_WORDS =>
             {

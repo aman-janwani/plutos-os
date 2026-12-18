@@ -15,7 +15,9 @@ use pap_tree::{Mirror, Node, NodeValue, RectI, Refs, Role, States};
 use pikko_agent::computer::consent::{FileAccess, ScreenAccess};
 use pikko_agent::computer::pap::rights::{Decision, PapRights, app_name, desktop_name};
 use pikko_agent::computer::pap::{PapSettings, Turn};
-use pikko_agent::computer::rules::{NO_ACT_WORDS, PIKKO_OWN_WORDS, SEE_ONLY_WORDS};
+use pikko_agent::computer::rules::{
+    NO_ACT_WORDS, PIKKO_OWN_WORDS, RIGHTS_WORDS, SEE_ONLY_WORDS, SETTINGS_APP,
+};
 use pikko_agent::computer::service::{
     ComputerService, HelperFactory, NO_ALWAYS, NOT_KEPT, NOT_READING, VisionSource,
 };
@@ -1271,9 +1273,11 @@ fn stop_reading_hides_the_app_for_the_rest_of_the_session() {
     assert!(shown.tree.node(6).is_none());
     assert_eq!(g.reading(), ids(&[NOTES]));
     assert!(g.take_asks().is_empty(), "it is never asked about");
-    // An app not read yet (no answer) is simply never read this session.
+    // An app not read yet (no answer) is simply never read this session; it
+    // keeps teach, its default, as the shell gives it.
     let mut g = gate(None);
     assert!(g.stop_reading(MAIL));
+    assert_eq!(g.decision(MAIL), Decision::Decided(Rights::TEACH));
     g.gate(&desk());
     assert!(g.take_asks().is_empty());
     assert!(g.reading().iter().all(|a| a != MAIL));
@@ -1393,4 +1397,113 @@ async fn the_dot_hears_what_is_read_and_stop_reading_reaches_the_session() {
         Response::Done { message, .. } => assert_eq!(message, NOT_READING),
         other => panic!("{other:?}"),
     }
+}
+
+/// Fix round 1 (Critical): the assistant never changes its own rights
+/// through Settings. While Mail's first-use question waits, the step is a
+/// screenshot step, where Settings is otherwise acted on as before; a click
+/// on its "Use" switch is refused and recorded, and the saved file stays as
+/// it was.
+#[tokio::test]
+async fn a_screenshot_step_never_clicks_a_rights_switch_in_settings() {
+    let saved = "[apps.\"org.example.Other\"]\nsee = true\nteach = true\n";
+    let s = svc(Some(saved));
+    let file = s.dir.path().join("pap-rights.toml");
+    let before = std::fs::read(&file).unwrap();
+    let use_switch = Element {
+        role: "switch".into(),
+        window_title: "Settings".into(),
+        ..el("use", "Use", SETTINGS_APP, frame(150.0, 40.0, 40.0, 20.0))
+    };
+    s.helper.push_step(vec![use_switch.clone()], cap());
+    s.helper.advance();
+    s.helper.set_element_at(Some(use_switch));
+    s.helper.push_pap(snap(&svc_desk(), 10));
+    s.model.push(CLICK, json!({ "element": "use" }));
+    s.model.push(DONE, json!({ "summary": "Done." }));
+    let ask = s
+        .computer
+        .start("Let yourself use Mail".into(), false)
+        .await;
+    s.computer.approve(approval_id(&ask)).await.expect("ours");
+    until("the session to end", || !s.computer.session_active()).await;
+    assert!(
+        !s.model.calls()[0].by_turns,
+        "a screenshot step while the question waits"
+    );
+    assert!(s.helper.performed().is_empty(), "nothing was clicked");
+    let log: Vec<String> = s
+        .computer
+        .last_session_log()
+        .into_iter()
+        .map(|l| l.text)
+        .collect();
+    assert!(
+        log.iter().any(|t| t.contains(RIGHTS_WORDS)),
+        "the refusal is recorded: {log:?}"
+    );
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        before,
+        "the file is as it was"
+    );
+}
+
+#[test]
+fn the_rights_switches_are_refused_in_any_loop_and_the_rest_of_settings_is_as_before() {
+    use pikko_agent::computer::rules::{
+        RIGHTS_SWITCHES, SETTINGS_WORDS, Verdict, judge, judge_text,
+    };
+    let screens = [frame(0.0, 0.0, 200.0, 150.0)];
+    let never = NeverShow::default();
+    let on = |id: &str| ComputerAction::Click {
+        target: Target::Element(ElementId(id.into())),
+        button: Button::Left,
+        count: 1,
+    };
+    let refused = |v: Verdict, why: &str| v == Verdict::Reject { reason: why.into() };
+    for name in RIGHTS_SWITCHES {
+        let e = el("s", name, SETTINGS_APP, frame(150.0, 40.0, 40.0, 20.0));
+        assert!(
+            refused(
+                judge(&on("s"), Some(&e), None, &screens, &never),
+                RIGHTS_WORDS
+            ),
+            "{name}"
+        );
+        assert!(
+            refused(
+                judge_text(&on("s"), Some(&e), None, &screens, &never),
+                RIGHTS_WORDS
+            ),
+            "{name}"
+        );
+        // A space or Enter on it, as on a focused switch.
+        let space = ComputerAction::Press {
+            combo: "space".into(),
+        };
+        assert!(
+            refused(
+                judge(&space, None, Some(&e), &screens, &never),
+                RIGHTS_WORDS
+            ),
+            "{name}"
+        );
+    }
+    // The rest of Settings: today's loop as before, the text loop look-only.
+    let wifi = el("w", "Wi-Fi", SETTINGS_APP, frame(150.0, 40.0, 40.0, 20.0));
+    assert_eq!(
+        judge(&on("w"), Some(&wifi), None, &screens, &never),
+        Verdict::Allow
+    );
+    assert!(refused(
+        judge_text(&on("w"), Some(&wifi), None, &screens, &never),
+        SETTINGS_WORDS
+    ));
+    // The same names in another app are any app's buttons.
+    let other = el("u", "Use", MAIL, frame(10.0, 10.0, 40.0, 20.0));
+    assert_eq!(
+        judge(&on("u"), Some(&other), None, &screens, &never),
+        Verdict::Allow
+    );
 }
