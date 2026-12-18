@@ -760,9 +760,17 @@ impl perform::Surface for Live<'_> {
         pap_seq: Option<u64>,
     ) -> Result<Option<Element>, HelperError> {
         // Read now, not the last tree sent: a window may have moved since.
+        // Input lands where the read says, so this read walks afresh: an
+        // object can move inside its window without a change signal from
+        // some toolkits, and what is kept would put the click elsewhere
+        // (Task 41).
         let r = r.to_string();
         self.0
             .on_desktop(state, screens.to_vec(), move |desktop, tree, view| {
+                let tree = tree.map(|t| {
+                    t.note_gap();
+                    t
+                });
                 desktop.ref_now(tree, view, &r, pap_seq)
             })
             .await

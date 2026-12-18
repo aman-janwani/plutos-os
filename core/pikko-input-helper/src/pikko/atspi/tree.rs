@@ -15,7 +15,9 @@
 //! (its objects' extents move without a signal from some toolkits), when
 //! the accessibility switch was off between reads (`note_gap`), and at
 //! least every `fresh_every`, so an app that changes without saying so is
-//! caught within that time. A plain read (the screenshot loop) never uses
+//! caught within that time. The read a click or a key lands by walks
+//! afresh too (the helper notes a gap first): an object can move inside its
+//! window without a signal. A plain read (the screenshot loop) never uses
 //! or changes what is kept.
 //!
 //! The compositor may say which accessibility object a window is
