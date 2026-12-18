@@ -34,10 +34,15 @@
 //! keyring and offers to save one after a person submits a form; [`fill`]
 //! watches the page from its own script world and fills a sign-in only after
 //! a person clicks it in the fill window, which the assistant never sees.
+//!
+//! Task 45j: Open in Firefox ([`compat`]): the menu item, the known-sites
+//! bar and the refusal screen's button all hand Firefox the address alone,
+//! started as an app unit of its own.
 #![allow(clippy::collapsible_if, clippy::type_complexity)]
 
 pub mod area;
 pub mod bridge;
+pub mod compat;
 pub mod doctor;
 pub mod downloads;
 pub mod env;

@@ -20,7 +20,7 @@ default = []
 # (src/test_hooks.rs) that its cc tests drive the browser with; Task 45e's
 # PIKKO_BROWSER_FILTERS (the tracker list) and the logs its rig tests check;
 # Task 45i's fill rig (examples/fill_rig.rs), which t_browser_passwords.sh
-# drives.
+# drives; Task 45j's `--test-firefox` hook (compat::hook_main).
 test-hooks = ["pikko-web-host/test-hooks"]
 
 [lib]
@@ -44,6 +44,9 @@ required-features = ["test-hooks"]
 pikko-app-bridge = { path = "../../app-bridge" }
 pikko-bridge = { path = "../../bridge" }
 pikko-browser-core = { path = "../browser-core" }
+# Open in Firefox (Task 45j): the app unit's name and environment, as the
+# shell makes them (appstart.rs).
+pikko-shell-core = { path = "../../shell-core" }
 pikko-web-host = { path = "../../web-host" }
 # Keyring answers come back to the main thread over a channel (Task 45i).
 async-channel = "2.5"
@@ -59,6 +62,8 @@ secret-service = { version = "~6.0", features = ["crypto-rust"] }
 secrecy.workspace = true
 serde = { workspace = true }
 serde_json = "1"
+# StartTransientUnit (the shell's app_unit.rs, included by #[path]), Task 45j.
+zbus.workspace = true
 # v2_42: WebKit's feature list (webkit_settings_get_all_features; the doctor,
 # and views.rs turns on WebRTC's mDNS candidates by name).
 webkit6 = { workspace = true, features = ["v2_42"] }

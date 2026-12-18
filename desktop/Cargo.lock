@@ -2471,6 +2471,7 @@ dependencies = [
  "pikko-app-bridge",
  "pikko-bridge",
  "pikko-browser-core",
+ "pikko-shell-core",
  "pikko-web-host",
  "secrecy",
  "secret-service",
@@ -2478,6 +2479,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "webkit6",
+ "zbus",
 ]
 
 [[package]]
@@ -2488,6 +2490,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "toml",
  "url",
 ]
 

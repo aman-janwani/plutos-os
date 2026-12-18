@@ -19,10 +19,14 @@
 //!   before WebKit compiles it.
 //! - [`sleep`] (Task 45f): when a background tab is put to sleep, and how
 //!   much memory the computer has left.
+//! - [`handoff`] (Task 45j): Open in Firefox hands over the address alone;
+//!   the known-sites list (shipped, never fetched) says which sites need
+//!   features Plutos Browser doesn't have yet.
 
 pub mod bookmarks;
 pub mod downloads;
 pub mod filters;
+pub mod handoff;
 pub mod history;
 pub mod omnibox;
 pub mod origin;
