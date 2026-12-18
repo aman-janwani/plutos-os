@@ -516,9 +516,10 @@ fi
 # --- runaway_stopped_without_extension -----------------------------------
 if want runaway_stopped_without_extension; then
   mkdir -p "$TMP/no-extensions"
+  touch "$RIG_OUT/sleep-rig.log"
   log_before="$(wc -l <"$RIG_OUT/sleep-rig.log")"
   start_app SLEEP_RIG_EXTENSIONS="$TMP/no-extensions"
-  rig_wait 'tail -n +"$((log_before + 1))" "$RIG_OUT/sleep-rig.log" | grep -q "memory watch is missing"' 10 \
+  rig_wait "tail -n +$((log_before + 1)) '$RIG_OUT/sleep-rig.log' | grep -q 'memory watch is missing'" 10 \
     || fail "runaway_stopped_without_extension: the missing extension was not said"
   cmd open "$(url 13 'hold.html?mb=50')"
   rig_wait '[ "$(tab 1 .title)" = "hold 50" ]' 30 || fail "runaway_stopped_without_extension: first tab"

@@ -249,7 +249,6 @@ impl TabWatch {
     pub fn new(view: &WebView, on_memory: impl Fn(u64) + 'static) -> TabWatch {
         let seen = Rc::new(RefCell::new(Seen::default()));
 
-
         {
             let seen = Rc::clone(&seen);
             view.connect_load_changed(move |_, event| {
