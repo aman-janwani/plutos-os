@@ -3016,7 +3016,7 @@ dependencies = [
 
 [[package]]
 name = "pap-accesskit"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "accesskit",
  "libc",
@@ -3030,7 +3030,7 @@ dependencies = [
 
 [[package]]
 name = "pap-conformance"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "libc",
  "pap-schema",
