@@ -642,7 +642,10 @@ pub fn on_canvas(path: &[&Node]) -> bool {
 
 /// The innermost canvas node on `path`, by id.
 fn canvas_of(path: &[&Node]) -> Option<u64> {
-    path.iter().rev().find(|n| n.role == Role::Canvas).map(|n| n.id)
+    path.iter()
+        .rev()
+        .find(|n| n.role == Role::Canvas)
+        .map(|n| n.id)
 }
 
 /// A Plutos surface the shell protects: a pane right under the root that

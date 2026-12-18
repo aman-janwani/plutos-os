@@ -467,7 +467,10 @@ pub fn canvas_elements(m: &Mirror, may_capture: impl Fn(&str) -> bool) -> Vec<El
 
 /// The app id of window node `w` (its `window.<app id>` key).
 fn window_app_of(w: &Node) -> Option<&str> {
-    w.key.as_deref()?.strip_prefix("window.").filter(|a| !a.is_empty())
+    w.key
+        .as_deref()?
+        .strip_prefix("window.")
+        .filter(|a| !a.is_empty())
 }
 
 /// What a picture taken beside the tree blacks out, as elements `redact`

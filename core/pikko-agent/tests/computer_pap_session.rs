@@ -1347,7 +1347,10 @@ fn a_point_is_for_one_canvas_that_nothing_hides() {
         })
     };
     let m = canvases(None);
-    assert!(!asks(&m, &drag((100.0, 500.0), (700.0, 560.0))), "one canvas");
+    assert!(
+        !asks(&m, &drag((100.0, 500.0), (700.0, 560.0))),
+        "one canvas"
+    );
     assert!(
         asks(&m, &drag((400.0, 500.0), (900.0, 500.0))),
         "from one canvas to another"
