@@ -1,0 +1,217 @@
+Subject: capture filter: the compositor's last word on a screen picture (Plutos)
+
+wlr_capture_filter_set() names one function that runs after a frame was
+copied into a client's buffer and before the client hears it is ready: in
+wlr_screencopy_v1, and in the output and output-cursor sources of
+ext-image-copy-capture. It may change the client's buffer; false fails the
+frame. pikko-labwc's plutos_agent_capture_v1 (patches/0013) paints in it
+the surfaces of the apps the input helper may not see, black, from the
+scene the picture was drawn from (the copy runs in the output's commit).
+
+wlr_scene_node_get_visible() gives a node's visible region (its area less
+what opaque nodes in front cover), which the scene keeps in a private field.
+
+Not for upstream as it is: one global filter suits a compositor that has one
+policy for every capture.
+
+diff --git a/include/wlr/types/wlr_capture_filter.h b/include/wlr/types/wlr_capture_filter.h
+new file mode 100644
+index 0000000..7936f10
+--- /dev/null
++++ b/include/wlr/types/wlr_capture_filter.h
+@@ -0,0 +1,47 @@
++/*
++ * This an unstable interface of wlroots. No guarantees are made regarding the
++ * future consistency of this API.
++ */
++#ifndef WLR_USE_UNSTABLE
++#error "Add -DWLR_USE_UNSTABLE to enable unstable wlroots features"
++#endif
++
++#ifndef WLR_TYPES_WLR_CAPTURE_FILTER_H
++#define WLR_TYPES_WLR_CAPTURE_FILTER_H
++
++#include <stdbool.h>
++#include <wayland-server-core.h>
++#include <wlr/util/box.h>
++
++struct wlr_buffer;
++struct wlr_output;
++
++/**
++ * The compositor's last word on a screen capture (Plutos): called after a
++ * frame was copied into the client's buffer and before the client is told
++ * it is ready, by wlr_screencopy_v1 and by the output sources of
++ * ext-image-copy-capture. It may change the client's buffer (to black out
++ * what the client may not see). Returning false fails the frame.
++ *
++ * output is the captured output, or NULL for a source that is not an
++ * output's picture (an output's cursor). box is the part of the output's
++ * buffer the copy holds, in buffer pixels: the buffer's pixel (0, 0) is the
++ * output buffer's (box.x, box.y).
++ */
++typedef bool (*wlr_capture_filter_func_t)(struct wl_client *client,
++	struct wlr_output *output, struct wlr_buffer *buffer,
++	const struct wlr_box *box, void *data);
++
++/**
++ * Sets the one filter (NULL for none, the default).
++ */
++void wlr_capture_filter_set(wlr_capture_filter_func_t filter, void *data);
++
++/**
++ * Runs the filter; true when there is none.
++ */
++bool wlr_capture_filter_apply(struct wl_client *client,
++	struct wlr_output *output, struct wlr_buffer *buffer,
++	const struct wlr_box *box);
++
++#endif
+diff --git a/include/wlr/types/wlr_scene.h b/include/wlr/types/wlr_scene.h
+index 2292f1f..820306d 100644
+--- a/include/wlr/types/wlr_scene.h
++++ b/include/wlr/types/wlr_scene.h
+@@ -315,6 +315,13 @@ void wlr_scene_node_reparent(struct wlr_scene_node *node,
+  * True is returned if the node and all of its ancestors are enabled.
+  */
+ bool wlr_scene_node_coords(struct wlr_scene_node *node, int *lx, int *ly);
++/**
++ * The part of the node that is drawn, in layout coordinates: its area less
++ * what opaque nodes above it cover (all of its area when the scene does not
++ * calculate visibility). Up to date only while the node and its ancestors
++ * are enabled (see wlr_scene_node_coords).
++ */
++const pixman_region32_t *wlr_scene_node_get_visible(struct wlr_scene_node *node);
+ /**
+  * Call `iterator` on each buffer in the scene-graph, with the buffer's
+  * position in layout coordinates. The function is called from root to leaves
+diff --git a/types/ext_image_capture_source_v1/output.c b/types/ext_image_capture_source_v1/output.c
+index e661aad..ec34d1e 100644
+--- a/types/ext_image_capture_source_v1/output.c
++++ b/types/ext_image_capture_source_v1/output.c
+@@ -3,6 +3,7 @@
+ #include <wlr/interfaces/wlr_ext_image_capture_source_v1.h>
+ #include <wlr/interfaces/wlr_output.h>
+ #include <wlr/render/swapchain.h>
++#include <wlr/types/wlr_capture_filter.h>
+ #include <wlr/types/wlr_ext_image_capture_source_v1.h>
+ #include <wlr/types/wlr_ext_image_copy_capture_v1.h>
+ #include <wlr/types/wlr_output.h>
+@@ -82,11 +83,22 @@ static void output_source_copy_frame(struct wlr_ext_image_capture_source_v1 *bas
+ 	struct wlr_ext_output_image_capture_source_v1_frame_event *event =
+ 		wl_container_of(base_event, event, base);
+ 
+-	if (wlr_ext_image_copy_capture_frame_v1_copy_buffer(frame,
++	if (!wlr_ext_image_copy_capture_frame_v1_copy_buffer(frame,
+ 			event->buffer, source->output->renderer)) {
+-		wlr_ext_image_copy_capture_frame_v1_ready(frame,
+-			source->output->transform, event->when);
++		return;
++	}
++	struct wlr_box box = {
++		.width = event->buffer->width,
++		.height = event->buffer->height,
++	};
++	if (!wlr_capture_filter_apply(wl_resource_get_client(frame->resource),
++			source->output, frame->buffer, &box)) {
++		wlr_ext_image_copy_capture_frame_v1_fail(frame,
++			EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_UNKNOWN);
++		return;
+ 	}
++	wlr_ext_image_copy_capture_frame_v1_ready(frame,
++		source->output->transform, event->when);
+ }
+ 
+ static struct wlr_ext_image_capture_source_v1_cursor *output_source_get_pointer_cursor(
+@@ -279,6 +291,16 @@ static void output_cursor_source_copy_frame(struct wlr_ext_image_capture_source_
+ 			src_buffer, cursor_source->output->renderer)) {
+ 		return;
+ 	}
++	struct wlr_box box = {
++		.width = src_buffer->width,
++		.height = src_buffer->height,
++	};
++	if (!wlr_capture_filter_apply(wl_resource_get_client(frame->resource),
++			NULL, frame->buffer, &box)) {
++		wlr_ext_image_copy_capture_frame_v1_fail(frame,
++			EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_UNKNOWN);
++		return;
++	}
+ 
+ 	struct timespec now;
+ 	clock_gettime(CLOCK_MONOTONIC, &now);
+diff --git a/types/meson.build b/types/meson.build
+index 831698e..6230bfa 100644
+--- a/types/meson.build
++++ b/types/meson.build
+@@ -37,6 +37,7 @@ wlr_files += files(
+ 	'buffer/resource.c',
+ 	'wlr_alpha_modifier_v1.c',
+ 	'wlr_color_management_v1.c',
++	'wlr_capture_filter.c',
+ 	'wlr_compositor.c',
+ 	'wlr_content_type_v1.c',
+ 	'wlr_cursor_shape_v1.c',
+diff --git a/types/scene/wlr_scene.c b/types/scene/wlr_scene.c
+index e823d62..f02cb19 100644
+--- a/types/scene/wlr_scene.c
++++ b/types/scene/wlr_scene.c
+@@ -1247,6 +1247,10 @@ void wlr_scene_node_reparent(struct wlr_scene_node *node,
+ 	scene_node_update(node, &visible);
+ }
+ 
++const pixman_region32_t *wlr_scene_node_get_visible(struct wlr_scene_node *node) {
++	return &node->visible;
++}
++
+ bool wlr_scene_node_coords(struct wlr_scene_node *node,
+ 		int *lx_ptr, int *ly_ptr) {
+ 	assert(node);
+diff --git a/types/wlr_capture_filter.c b/types/wlr_capture_filter.c
+new file mode 100644
+index 0000000..9e1914e
+--- /dev/null
++++ b/types/wlr_capture_filter.c
+@@ -0,0 +1,18 @@
++#include <wlr/types/wlr_capture_filter.h>
++
++static wlr_capture_filter_func_t capture_filter = NULL;
++static void *capture_filter_data = NULL;
++
++void wlr_capture_filter_set(wlr_capture_filter_func_t filter, void *data) {
++	capture_filter = filter;
++	capture_filter_data = data;
++}
++
++bool wlr_capture_filter_apply(struct wl_client *client,
++		struct wlr_output *output, struct wlr_buffer *buffer,
++		const struct wlr_box *box) {
++	if (capture_filter == NULL) {
++		return true;
++	}
++	return capture_filter(client, output, buffer, box, capture_filter_data);
++}
+diff --git a/types/wlr_screencopy_v1.c b/types/wlr_screencopy_v1.c
+index c49ed6b..e4f235c 100644
+--- a/types/wlr_screencopy_v1.c
++++ b/types/wlr_screencopy_v1.c
+@@ -5,6 +5,7 @@
+ #include <wlr/render/allocator.h>
+ #include <wlr/render/swapchain.h>
+ #include <wlr/render/wlr_renderer.h>
++#include <wlr/types/wlr_capture_filter.h>
+ #include <wlr/types/wlr_screencopy_v1.h>
+ #include <wlr/backend.h>
+ #include <wlr/util/box.h>
+@@ -332,6 +333,11 @@ static void frame_handle_output_commit(struct wl_listener *listener,
+ 		abort(); // unreachable
+ 	}
+ 
++	if (!wlr_capture_filter_apply(wl_resource_get_client(frame->resource),
++			output, frame->buffer, &frame->box)) {
++		goto err;
++	}
++
+ 	zwlr_screencopy_frame_v1_send_flags(frame->resource, 0);
+ 	frame_send_damage(frame);
+ 	frame_send_ready(frame, event->when);

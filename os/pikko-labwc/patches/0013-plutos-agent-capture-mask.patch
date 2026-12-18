@@ -1,0 +1,543 @@
+Subject: plutos_agent_capture_v1: the input helper's pictures show only the apps it names
+
+Closes the two gaps Task 24's black-out left (KB #71): the helper blacks out
+apps by the compositor's window list, which has no popups or tooltips, and
+reads that list before and after the copy, so a window that changes and
+changes back meanwhile was not seen. Now the compositor masks the picture
+itself.
+
+plutos_agent_capture_v1 is a privileged global with the consumer's bind rule
+(plutos_agent_global_allowed; named in server.c's privileged list). The
+helper names the apps its session may see (allow, then mask); while a mask
+is on, every picture the client takes (wlr-screencopy, or ext-image-copy-capture
+of an output) has every surface of any other app painted opaque black.
+
+The painting runs in wlroots' capture filter (wlroots-patches/0002), after
+the copy and before ready, in the output commit whose buffer was drawn from
+the scene as it is then. mask_collect walks the scene graph: each enabled
+buffer or visible rectangle belongs to its surface's client, or, for what
+labwc draws for a window (decorations), to the view whose tree holds it;
+the compositor's own menus, on-screen displays and animation ghosts belong
+to no app. Its app is the client's identity (client_record, the same as
+scene_added's app_id). What a node gives the picture is its visible region
+(wlr_scene_node_get_visible: its area less what opaque nodes in front
+cover); the union for the apps the mask does not name is taken to the
+output buffer's pixels as wlr_scene draws (scale, rounding out at fractional
+scales, the inverse transform) and painted. An app the admin made
+never_readable, and a client with no identity, are never shown.
+
+Fails closed: a masked picture into anything but a 32-bit 8888 shm buffer,
+of an output's cursor, or while the magnifier is on (it draws a part of the
+scene again elsewhere) fails.
+
+diff --git a/include/protocols/plutos-agent.h b/include/protocols/plutos-agent.h
+index 1909526..93603b7 100644
+--- a/include/protocols/plutos-agent.h
++++ b/include/protocols/plutos-agent.h
+@@ -39,6 +39,17 @@ struct wlr_surface;
+  * - The compositor never maps a ring. It checks the ring's seals, file system,
+  *   size and wake fd with the rules of core/pap-schema/src/ring.rs, so a ring
+  *   that reaches the helper is one its RingConsumer accepts.
++ * - Capture masks: plutos_agent_capture_v1 is privileged and bound as the
++ *   consumer is (the input helper, on any of its connections). While a
++ *   client has a mask on, every screen picture it takes (wlr-screencopy, or
++ *   ext-image-copy-capture of an output) has every surface of an app the
++ *   mask does not name painted black: windows, popups, tooltips,
++ *   subsurfaces, layer surfaces, a window's decorations, and the
++ *   compositor's own menus and on-screen displays (no app). The mask is
++ *   painted in wlroots' capture filter (wlroots-patches/0002), from the
++ *   scene the picture was drawn from, so it never lags the picture. Only a
++ *   32-bit 8888 shm picture can be masked; any other fails, as does one
++ *   taken while the magnifier is on.
+  * - Limits: a ring only on a surface with the xdg_toplevel role (or one of
+  *   the shell's four), and at most 32 rings per client, so an app cannot run
+  *   the compositor out of fds; an
+@@ -72,8 +83,9 @@ void plutos_agent_layer_gone(struct wlr_surface *surface);
+ void plutos_agent_session_unlocked(void);
+ 
+ /*
+- * For server_global_filter: false for the consumer and admin globals unless
+- * the client's process is the one program each is for.
++ * For server_global_filter: false for the consumer, capture and admin
++ * globals unless the client's process is the one program each is for (the
++ * capture's is the consumer's).
+  */
+ bool plutos_agent_global_allowed(const struct wl_client *client,
+ 	const struct wl_global *global);
+diff --git a/src/protocols/plutos-agent.c b/src/protocols/plutos-agent.c
+index 9055040..4e77ebb 100644
+--- a/src/protocols/plutos-agent.c
++++ b/src/protocols/plutos-agent.c
+@@ -58,8 +58,11 @@
+ #include <unistd.h>
+ #include <wayland-server-core.h>
+ #include <wlr/render/wlr_texture.h>
++#include <wlr/types/wlr_buffer.h>
++#include <wlr/types/wlr_capture_filter.h>
+ #include <wlr/types/wlr_compositor.h>
+ #include <wlr/types/wlr_layer_shell_v1.h>
++#include <wlr/types/wlr_output.h>
+ #include <wlr/types/wlr_scene.h>
+ #include <wlr/types/wlr_security_context_v1.h>
+ #include <wlr/types/wlr_session_lock_v1.h>
+@@ -67,9 +70,12 @@
+ #include <wlr/util/addon.h>
+ #include <wlr/util/box.h>
+ #include <wlr/util/log.h>
++#include <wlr/util/region.h>
++#include <wlr/util/transform.h>
+ #include "common/macros.h"
+ #include "common/mem.h"
+ #include "labwc.h"
++#include "magnifier.h"
+ #include "plutos-agent-v1-protocol.h"
+ #include "session-lock.h"
+ #include "view.h"
+@@ -110,6 +116,8 @@
+ #define PLUTOS_INVOKE_MAX 4000
+ /* The most invokes passed to one scene in a second; more are refused. */
+ #define PLUTOS_INVOKES_PER_SECOND 64
++/* The most apps one capture mask allows; more are left out (they stay black). */
++#define PLUTOS_MASK_MAX 1024
+ 
+ #define PLUTOS_RIGHTS_ALL (PLUTOS_AGENT_CONSUMER_V1_RIGHTS_SEE \
+ 	| PLUTOS_AGENT_CONSUMER_V1_RIGHTS_SEE_TEXT \
+@@ -136,10 +144,12 @@ struct plutos_agent {
+ 	struct wl_global *provider_global;
+ 	struct wl_global *consumer_global;
+ 	struct wl_global *admin_global;
++	struct wl_global *capture_global;
+ 	struct wl_list live;      /* struct plutos_scene.live_link */
+ 	struct wl_list shell;     /* struct plutos_scene.shell_link */
+ 	struct wl_list consumers; /* struct plutos_consumer.link */
+ 	struct wl_list rights;    /* struct plutos_rights.link */
++	struct wl_list captures;  /* struct plutos_capture.link */
+ 	uint32_t rights_count;
+ 	struct wl_listener display_destroy;
+ };
+@@ -220,6 +230,20 @@ struct plutos_consumer {
+ 	struct wl_list link;
+ };
+ 
++/*
++ * One plutos_agent_capture_v1: a mask on its client's own screen pictures
++ * (capture_filter). Lives as long as its resource.
++ */
++struct plutos_capture {
++	struct wl_client *client;
++	char **pending;     /* allow requests since the last mask or unmask */
++	size_t n_pending;
++	char **allowed;     /* the apps the mask in effect lets be seen */
++	size_t n_allowed;
++	bool masked;
++	struct wl_list link; /* struct plutos_agent.captures */
++};
++
+ /* One consumer's name for one scene. Lives as long as its resource. */
+ struct plutos_handle {
+ 	struct wl_resource *resource;
+@@ -978,7 +1002,8 @@ plutos_agent_global_allowed(const struct wl_client *client,
+ 		const struct wl_global *global)
+ {
+ 	const struct wl_interface *iface = wl_global_get_interface(global);
+-	if (iface == &plutos_agent_consumer_v1_interface) {
++	if (iface == &plutos_agent_consumer_v1_interface
++			|| iface == &plutos_agent_capture_v1_interface) {
+ 		return peer_may_bind((struct wl_client *)client,
+ 			PLUTOS_PRIVILEGED_CONSUMER);
+ 	}
+@@ -2184,6 +2209,335 @@ admin_bind(struct wl_client *client, void *data, uint32_t version,
+ 	wl_resource_set_implementation(resource, &admin_impl, data, NULL);
+ }
+ 
++/* ---- plutos_agent_capture_v1 (the consumer's program only) */
++
++static void
++id_list_free(char **list, size_t n)
++{
++	for (size_t i = 0; i < n; i++) {
++		free(list[i]);
++	}
++	free(list);
++}
++
++static void
++capture_drop_pending(struct plutos_capture *cap)
++{
++	id_list_free(cap->pending, cap->n_pending);
++	cap->pending = NULL;
++	cap->n_pending = 0;
++}
++
++static void
++capture_drop_mask(struct plutos_capture *cap)
++{
++	id_list_free(cap->allowed, cap->n_allowed);
++	cap->allowed = NULL;
++	cap->n_allowed = 0;
++	cap->masked = false;
++}
++
++static void
++capture_destroy(struct wl_client *client, struct wl_resource *resource)
++{
++	wl_resource_destroy(resource);
++}
++
++static void
++capture_allow(struct wl_client *client, struct wl_resource *resource,
++		const char *app_id)
++{
++	struct plutos_capture *cap = wl_resource_get_user_data(resource);
++	if (!admin_app_id_ok(app_id)) {
++		return;
++	}
++	if (cap->n_pending >= PLUTOS_MASK_MAX) {
++		wlr_log(WLR_ERROR, "plutos_agent: a capture mask allows at most "
++			"%d apps; '%s' stays black", PLUTOS_MASK_MAX, app_id);
++		return;
++	}
++	cap->pending = xrealloc(cap->pending,
++		(cap->n_pending + 1) * sizeof(*cap->pending));
++	cap->pending[cap->n_pending++] = xstrdup(app_id);
++}
++
++static void
++capture_mask(struct wl_client *client, struct wl_resource *resource)
++{
++	struct plutos_capture *cap = wl_resource_get_user_data(resource);
++	capture_drop_mask(cap);
++	cap->allowed = cap->pending;
++	cap->n_allowed = cap->n_pending;
++	cap->pending = NULL;
++	cap->n_pending = 0;
++	cap->masked = true;
++}
++
++static void
++capture_unmask(struct wl_client *client, struct wl_resource *resource)
++{
++	struct plutos_capture *cap = wl_resource_get_user_data(resource);
++	capture_drop_pending(cap);
++	capture_drop_mask(cap);
++}
++
++static void
++capture_resource_destroy(struct wl_resource *resource)
++{
++	struct plutos_capture *cap = wl_resource_get_user_data(resource);
++	wl_list_remove(&cap->link);
++	capture_drop_pending(cap);
++	capture_drop_mask(cap);
++	free(cap);
++}
++
++static const struct plutos_agent_capture_v1_interface capture_impl = {
++	.destroy = capture_destroy,
++	.allow = capture_allow,
++	.mask = capture_mask,
++	.unmask = capture_unmask,
++};
++
++static void
++capture_bind(struct wl_client *client, void *data, uint32_t version,
++		uint32_t id)
++{
++	struct plutos_agent *agent = data;
++	struct wl_resource *resource = wl_resource_create(client,
++		&plutos_agent_capture_v1_interface, version, id);
++	if (!resource) {
++		wl_client_post_no_memory(client);
++		return;
++	}
++	struct plutos_capture *cap = znew(*cap);
++	cap->client = client;
++	wl_list_insert(agent->captures.prev, &cap->link);
++	wl_resource_set_implementation(resource, &capture_impl, cap,
++		capture_resource_destroy);
++}
++
++/* Whether any of the client's capture objects has a mask on. */
++static bool
++client_masked(struct plutos_agent *agent, struct wl_client *client)
++{
++	struct plutos_capture *cap;
++	wl_list_for_each(cap, &agent->captures, link) {
++		if (cap->client == client && cap->masked) {
++			return true;
++		}
++	}
++	return false;
++}
++
++/*
++ * Whether the masked client may see the app: every mask the client has on
++ * names it. An app with no identity, and one the admin made never readable,
++ * never.
++ */
++static bool
++mask_allows(struct plutos_agent *agent, struct wl_client *client,
++		const char *app_id)
++{
++	if (!app_id) {
++		return false;
++	}
++	struct plutos_rights *r = rights_find(agent, app_id);
++	if (r && (r->flags & PLUTOS_AGENT_ADMIN_V1_FLAGS_NEVER_READABLE)) {
++		return false;
++	}
++	struct plutos_capture *cap;
++	wl_list_for_each(cap, &agent->captures, link) {
++		if (cap->client != client || !cap->masked) {
++			continue;
++		}
++		bool named = false;
++		for (size_t i = 0; i < cap->n_allowed && !named; i++) {
++			named = !strcmp(cap->allowed[i], app_id);
++		}
++		if (!named) {
++			return false;
++		}
++	}
++	return true;
++}
++
++static bool
++node_is_under(struct wlr_scene_node *node, struct wlr_scene_tree *tree)
++{
++	for (struct wlr_scene_node *n = node; n;
++			n = n->parent ? &n->parent->node : NULL) {
++		if (n == &tree->node) {
++			return true;
++		}
++	}
++	return false;
++}
++
++/*
++ * The client whose app a drawn node shows: a surface's own client (windows,
++ * popups, tooltips, subsurfaces, layer surfaces); for what the compositor
++ * draws for a window (its decorations), the window's client; NULL for the
++ * compositor's own (menus, on-screen displays), which belong to no app.
++ */
++static struct wl_client *
++node_owner(struct server *server, struct wlr_scene_node *node)
++{
++	if (node->type == WLR_SCENE_NODE_BUFFER) {
++		struct wlr_scene_surface *scene_surface =
++			wlr_scene_surface_try_from_buffer(
++				wlr_scene_buffer_from_node(node));
++		if (scene_surface && scene_surface->surface
++				&& scene_surface->surface->resource) {
++			return wl_resource_get_client(
++				scene_surface->surface->resource);
++		}
++	}
++	struct view *view;
++	wl_list_for_each(view, &server->views, link) {
++		if (view->surface && view->surface->resource && view->scene_tree
++				&& node_is_under(node, view->scene_tree)) {
++			return wl_resource_get_client(view->surface->resource);
++		}
++	}
++	return NULL;
++}
++
++/*
++ * Adds to black, in layout coordinates, what each enabled node the masked
++ * client may not see gives to the picture: the node's visible region (its
++ * area less what opaque nodes in front cover), as wlr_scene drew it.
++ */
++static void
++mask_collect(struct plutos_agent *agent, struct wl_client *client,
++		struct wlr_scene_node *node, pixman_region32_t *black)
++{
++	if (!node->enabled) {
++		return;
++	}
++	if (node->type == WLR_SCENE_NODE_TREE) {
++		struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
++		struct wlr_scene_node *child;
++		wl_list_for_each(child, &tree->children, link) {
++			mask_collect(agent, client, child, black);
++		}
++		return;
++	}
++	if (node->type == WLR_SCENE_NODE_RECT
++			&& wlr_scene_rect_from_node(node)->color[3] == 0.f) {
++		return; /* invisible: input areas such as the resize extents */
++	}
++	if (node->type == WLR_SCENE_NODE_BUFFER
++			&& !wlr_scene_buffer_from_node(node)->buffer) {
++		return; /* nothing drawn (labwc sets no textures alone) */
++	}
++	const pixman_region32_t *visible = wlr_scene_node_get_visible(node);
++	if (pixman_region32_empty(visible)) {
++		return;
++	}
++	struct wl_client *owner = node_owner(agent->server, node);
++	const char *app_id = owner ? client_record(owner)->identity : NULL;
++	if (!mask_allows(agent, client, app_id)) {
++		pixman_region32_union(black, black, visible);
++	}
++}
++
++/*
++ * Paints the region (buffer pixels) black, opaque. Only a 32-bit 8888 shm
++ * buffer can be masked; any other fails the picture.
++ */
++static bool
++paint_black(struct wlr_buffer *buffer, pixman_region32_t *region)
++{
++	void *data;
++	uint32_t format;
++	size_t stride;
++	if (!wlr_buffer_begin_data_ptr_access(buffer,
++			WLR_BUFFER_DATA_PTR_ACCESS_WRITE, &data, &format, &stride)) {
++		wlr_log(WLR_ERROR, "plutos_agent: a masked picture into a "
++			"buffer without pixel access (dmabuf) fails");
++		return false;
++	}
++	uint32_t black;
++	switch (format) {
++	case DRM_FORMAT_XRGB8888:
++	case DRM_FORMAT_ARGB8888:
++	case DRM_FORMAT_XBGR8888:
++	case DRM_FORMAT_ABGR8888:
++		black = 0xff000000u;
++		break;
++	case DRM_FORMAT_RGBX8888:
++	case DRM_FORMAT_RGBA8888:
++	case DRM_FORMAT_BGRX8888:
++	case DRM_FORMAT_BGRA8888:
++		black = 0x000000ffu;
++		break;
++	default:
++		wlr_buffer_end_data_ptr_access(buffer);
++		wlr_log(WLR_ERROR, "plutos_agent: a masked picture in format "
++			"0x%08x fails", format);
++		return false;
++	}
++	pixman_region32_intersect_rect(region, region, 0, 0,
++		buffer->width, buffer->height);
++	int n = 0;
++	const pixman_box32_t *rects = pixman_region32_rectangles(region, &n);
++	for (int i = 0; i < n; i++) {
++		for (int y = rects[i].y1; y < rects[i].y2; y++) {
++			uint32_t *row = (uint32_t *)((char *)data + (size_t)y * stride);
++			for (int x = rects[i].x1; x < rects[i].x2; x++) {
++				row[x] = black;
++			}
++		}
++	}
++	wlr_buffer_end_data_ptr_access(buffer);
++	return true;
++}
++
++/*
++ * wlroots' capture filter (wlr_capture_filter.h): runs after a frame was
++ * copied into a client's buffer, before the client hears it is ready, in
++ * the output commit whose buffer was drawn from the scene as it is now. A
++ * client with a mask on gets every surface of an app it may not see black.
++ */
++static bool
++capture_filter(struct wl_client *client, struct wlr_output *output,
++		struct wlr_buffer *buffer, const struct wlr_box *box, void *data)
++{
++	struct plutos_agent *agent = data;
++	if (!client_masked(agent, client)) {
++		return true;
++	}
++	if (!output) {
++		return false; /* a cursor's picture: there is no scene to mask by */
++	}
++	if (magnifier_is_enabled()) {
++		/* It draws a part of the scene again, larger, elsewhere. */
++		return false;
++	}
++	struct wlr_scene_output *scene_output =
++		wlr_scene_get_scene_output(agent->server->scene, output);
++	if (!scene_output) {
++		return false;
++	}
++	pixman_region32_t black;
++	pixman_region32_init(&black);
++	mask_collect(agent, client, &agent->server->scene->tree.node, &black);
++	/* Layout points to the output buffer's pixels, as wlr_scene draws. */
++	pixman_region32_translate(&black, -scene_output->x, -scene_output->y);
++	wlr_region_scale(&black, &black, output->scale);
++	if (output->scale != (float)(int)output->scale) {
++		wlr_region_expand(&black, &black, 1);
++	}
++	int width, height;
++	wlr_output_transformed_resolution(output, &width, &height);
++	wlr_region_transform(&black, &black,
++		wlr_output_transform_invert(output->transform), width, height);
++	pixman_region32_translate(&black, -box->x, -box->y);
++	bool ok = paint_black(buffer, &black);
++	pixman_region32_fini(&black);
++	return ok;
++}
++
+ /* ---- view hooks */
+ 
+ void
+@@ -2292,6 +2646,8 @@ handle_display_destroy(struct wl_listener *listener, void *data)
+ 	wl_global_destroy(agent->provider_global);
+ 	wl_global_destroy(agent->consumer_global);
+ 	wl_global_destroy(agent->admin_global);
++	wl_global_destroy(agent->capture_global);
++	wlr_capture_filter_set(NULL, NULL);
+ 	/*
+ 	 * Clients are destroyed after this signal and their resource
+ 	 * destructors still use agent, so it is left allocated (the process is
+@@ -2309,6 +2665,7 @@ plutos_agent_create(struct server *server)
+ 	wl_list_init(&agent->shell);
+ 	wl_list_init(&agent->consumers);
+ 	wl_list_init(&agent->rights);
++	wl_list_init(&agent->captures);
+ 	agent->provider_global = wl_global_create(server->wl_display,
+ 		&plutos_agent_provider_v1_interface, PLUTOS_AGENT_VERSION, agent,
+ 		provider_bind);
+@@ -2318,14 +2675,18 @@ plutos_agent_create(struct server *server)
+ 	agent->admin_global = wl_global_create(server->wl_display,
+ 		&plutos_agent_admin_v1_interface, PLUTOS_AGENT_VERSION, agent,
+ 		admin_bind);
++	agent->capture_global = wl_global_create(server->wl_display,
++		&plutos_agent_capture_v1_interface, PLUTOS_AGENT_VERSION, agent,
++		capture_bind);
+ 	if (!agent->provider_global || !agent->consumer_global
+-			|| !agent->admin_global) {
++			|| !agent->admin_global || !agent->capture_global) {
+ 		wlr_log(WLR_ERROR, "unable to create plutos_agent_v1");
+ 		exit(EXIT_FAILURE);
+ 	}
+ 	agent->display_destroy.notify = handle_display_destroy;
+ 	wl_display_add_destroy_listener(server->wl_display,
+ 		&agent->display_destroy);
++	wlr_capture_filter_set(capture_filter, agent);
+ 	g_agent = agent;
+ }
+ 
+diff --git a/src/server.c b/src/server.c
+index 521ccc2..9cc1b30 100644
+--- a/src/server.c
++++ b/src/server.c
+@@ -249,6 +249,8 @@ protocol_is_privileged(const struct wl_interface *iface)
+ 		/* Pikko: reads every app's ring, sets every app's rights (plutos-agent.h). */
+ 		"plutos_agent_consumer_v1",
+ 		"plutos_agent_admin_v1",
++		/* Pikko: masks the consumer's own screen pictures (plutos-agent.h). */
++		"plutos_agent_capture_v1",
+ 	};
+ 	for (size_t i = 0; i < ARRAY_SIZE(rejected); i++) {
+ 		if (!strcmp(iface->name, rejected[i])) {
+@@ -365,7 +367,7 @@ server_global_filter(const struct wl_client *client, const struct wl_global *glo
+ 		return allow;
+ 	}
+ 
+-	/* Pikko: plutos_agent's consumer and admin, each for one program only. */
++	/* Pikko: plutos_agent's consumer, capture and admin, each for one program only. */
+ 	if (!plutos_agent_global_allowed(client, global)) {
+ 		return false;
+ 	}

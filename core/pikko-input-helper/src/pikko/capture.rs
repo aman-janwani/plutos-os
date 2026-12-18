@@ -26,6 +26,7 @@ use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_captu
 use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1};
 use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_frame_v1::{self, ZwlrScreencopyFrameV1};
 use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::{self, ZwlrScreencopyManagerV1};
+use pikko_wl_protocols::plutos_agent::client::plutos_agent_capture_v1::{self, PlutosAgentCaptureV1};
 
 use super::helper::PikkoHelper;
 use super::layout::{
@@ -398,6 +399,18 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, u64> for State {
     }
 }
 
+impl Dispatch<PlutosAgentCaptureV1, ()> for State {
+    fn event(
+        _: &mut Self,
+        _: &PlutosAgentCaptureV1,
+        _: plutos_agent_capture_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
 impl Dispatch<ZwlrScreencopyManagerV1, ()> for State {
     fn event(
         _: &mut Self,
@@ -539,11 +552,16 @@ impl PikkoHelper {
         Ok(super::layout::screens_from(&outputs))
     }
 
-    /// One picture of the named screen. Nothing is written anywhere.
-    pub(super) async fn capture_output(&self, output: &str) -> Result<RgbaFrame, HelperError> {
+    /// One picture of the named screen, masked by the compositor to the
+    /// apps named in `mask`, if any. Nothing is written anywhere.
+    pub(super) async fn capture_output(
+        &self,
+        output: &str,
+        mask: Option<Vec<String>>,
+    ) -> Result<RgbaFrame, HelperError> {
         self.wl()
             .await?
-            .capture(output, self.config.force_screencopy)
+            .capture(output, self.config.force_screencopy, mask)
             .await
     }
 
@@ -593,19 +611,30 @@ impl PikkoHelper {
         // A text-loop session (Task 24): the picture shows only what its
         // decided rights let it see, by the windows as they are when it is
         // taken. Two reads of the list around the copy must agree, or it is
-        // taken again; a list that keeps changing stops the step.
+        // taken again; a list that keeps changing stops the step. The
+        // compositor masks the copy itself to the apps the session may see
+        // (KB #71): popups and tooltips, which the list doesn't have, and a
+        // window that changes and changes back during the copy.
         let mut tries = 0;
         let (mut frame, after) = loop {
             let before = match &decided {
                 Some(_) => Some(self.window_list().await.map_err(|_| cant_hide())?),
                 None => None,
             };
+            let mask = match (&decided, &before) {
+                (Some(d), Some(b)) => Some(crate::pap::invoke::picture_apps(
+                    b,
+                    d,
+                    &super::windows::proc_scope_app_id,
+                )),
+                _ => None,
+            };
             #[cfg(feature = "test-hooks")]
             if let Some(d) = self.delay_before_copy {
                 eprintln!("capture: waiting before the copy");
                 tokio::time::sleep(d).await;
             }
-            let frame = self.capture_output(&out.name).await?;
+            let frame = self.capture_output(&out.name, mask).await?;
             let Some(before) = before else {
                 break (frame, None);
             };

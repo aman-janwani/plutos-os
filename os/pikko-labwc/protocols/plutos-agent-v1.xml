@@ -31,11 +31,11 @@
     never reads it itself.
 
     plutos_agent_provider_v1 is offered to every client, apps on the
-    restricted apps' socket included. plutos_agent_consumer_v1 and
-    plutos_agent_admin_v1 are offered only on the trusted socket (clients
-    with a security context never see them), and there only to one program
-    each: the consumer to Plutos's input helper started by agentd, the
-    admin to Plutos's shell.
+    restricted apps' socket included. plutos_agent_consumer_v1,
+    plutos_agent_capture_v1 and plutos_agent_admin_v1 are offered only on
+    the trusted socket (clients with a security context never see them),
+    and there only to one program each: the consumer and the capture to
+    Plutos's input helper started by agentd, the admin to Plutos's shell.
 
     Who an app is: the compositor names the app of a window from the
     systemd or Snap unit of the client's process (its cgroup), never from
@@ -58,7 +58,9 @@
     (the session lock's, and the layer-shell surfaces of Plutos's lock and
     prompt namespaces) never become scenes. While the session is locked,
     no invoke reaches any app and no scene_committed is sent; rings stay
-    with their consumers.
+    with their consumers. The input helper's screen pictures show only the
+    apps it names (plutos_agent_capture_v1), every other app's surfaces
+    black.
 
     What the compositor does not enforce: Plutos's protected-surface
     registry (the shell's own panes, which the shell names to agentd on
@@ -452,6 +454,79 @@
         never_readable flag goes with the entry.
       </description>
       <arg name="app_id" type="string"/>
+    </request>
+  </interface>
+
+  <interface name="plutos_agent_capture_v1" version="1">
+    <description summary="masks the input helper's own screen pictures">
+      Privileged, and bound as plutos_agent_consumer_v1 is: offered only to
+      clients without a security context, and among those only to Plutos's
+      input helper (pap-conformance too in test builds). It may be bound on
+      any of the helper's connections: the helper takes its pictures on a
+      connection of their own.
+
+      While a mask is on (mask), every screen picture this client takes
+      (zwlr_screencopy_manager_v1, or ext_image_copy_capture_manager_v1 of
+      an ext_output_image_capture_source_manager_v1 source) shows only the
+      apps the mask names: every pixel a surface of any other app gives to
+      the picture is opaque black. The app of a surface is its client's
+      identity, as scene_added's app_id names it, whatever the surface is:
+      a window, a popup, a tooltip, a subsurface or a layer surface. The
+      decorations the compositor draws for a window are its app's; the
+      compositor's own menus and on-screen displays, and a client with no
+      identity, are no app's, so they are black too. So is an app the admin
+      made never_readable, even if the mask names it.
+
+      A surface gives the picture its part that nothing opaque in front of
+      it covers. Where a surface the mask allows lies over a black one and
+      is not opaque there (its buffer has alpha and its opaque region
+      leaves the place out), the place is black.
+
+      The black is painted into the client's buffer after the copy and
+      before ready, from the scene the picture was drawn from: a window
+      that moves, maps or unmaps while the picture is taken is masked as it
+      was drawn. Only a picture into a 32-bit 8888 shm buffer can be
+      masked. A picture into any other buffer, a picture of an output's
+      cursor (ext_image_copy_capture_cursor_session_v1), and a picture
+      taken while the compositor's magnifier is on fail instead (failed;
+      for ext_image_copy_capture_frame_v1, with reason unknown).
+
+      Without a mask, pictures are as they would be without this object.
+      With several capture objects on one connection, a picture shows an
+      app only if every mask that is on names it.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the capture object">
+        Its mask, if one is on, ends: as unmask.
+      </description>
+    </request>
+
+    <request name="allow">
+      <description summary="name an app for the next mask">
+        Adds app_id (an identity, as scene_added's app_id) to the apps the
+        next mask request allows. An app_id that is empty or longer than 255
+        bytes is ignored, and so is any after the 1024th since the last mask
+        or unmask: those apps stay black.
+      </description>
+      <arg name="app_id" type="string"/>
+    </request>
+
+    <request name="mask">
+      <description summary="mask the pictures from now on">
+        The apps named by allow since the last mask or unmask are the mask
+        from now on, in place of any mask before: every picture copied
+        after this request, those of frames already requested included, is
+        masked by it. The list for the next mask starts empty again. A mask
+        that names no app makes every picture all black.
+      </description>
+    </request>
+
+    <request name="unmask">
+      <description summary="stop masking">
+        Pictures copied after this request are not masked by this object.
+        The apps named since the last mask are dropped.
+      </description>
     </request>
   </interface>
 

@@ -12,6 +12,7 @@
 #   a_hidden_apps_tooltip_over_a_shown_window_is_black
 #   todays_pictures_without_rights_are_unchanged (before, and after pap_end)
 #   a_window_that_maps_and_unmaps_during_the_copy_is_black
+#   only_the_helper_is_offered_the_capture
 # shellcheck disable=SC2016
 # shellcheck source-path=SCRIPTDIR
 set -euo pipefail
@@ -188,6 +189,13 @@ cat "$TMP/s2.pics"
 read -r _ _ Y3 _ CORNER3 _ < "$TMP/s2.pics"
 check "a_window_that_maps_and_unmaps_during_the_copy_is_black (no pixel of it)" "$Y3" 0
 check "a_window_that_maps_and_unmaps_during_the_copy_is_black (the shown window is still there)" "$CORNER3" "#0000FF"
+
+# ---- only_the_helper_is_offered_the_capture (the probe is no agentd's helper)
+"$PROBE" globals >"$TMP/probe.globals"
+grep -qx wl_compositor "$TMP/probe.globals" || fail "probe globals listed nothing"
+if grep -qx plutos_agent_capture_v1 "$TMP/probe.globals"; then
+  check "only_the_helper_is_offered_the_capture" "offered to the probe" "not offered"
+fi
 
 [ "${#failures[@]}" -eq 0 ] || fail "failed: ${failures[*]}"
 echo "pap_popup_mask OK"
