@@ -747,7 +747,7 @@ for (const [name, shown] of Object.entries(CLOCK)) {
 
 // Files, a white window (board PvFiles): the drawing's list with a file
 // chosen, the sort menu, and the lines of zip files.
-const FILES = {
+const FILES_APP = {
   "a folder as a list, a file chosen": showDocuments,
   "the sort menu": async (page: Page) => {
     await showDocuments(page);
@@ -757,7 +757,7 @@ const FILES = {
   "a zip chosen, a job and a result": showZipLines,
 } as const;
 
-for (const [name, show] of Object.entries(FILES)) {
+for (const [name, show] of Object.entries(FILES_APP)) {
   test(`Files, ${name}: axe, high contrast, no motion`, async ({ page }) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await mountApp(page, "files", { fs: filesView() });
