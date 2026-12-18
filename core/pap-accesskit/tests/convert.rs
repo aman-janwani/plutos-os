@@ -1824,24 +1824,37 @@ fn naming_cells_by_their_group_is_linear() {
 
 #[test]
 fn naming_many_nodes_by_one_long_text_is_linear() {
-    let many = 12_000;
-    let cells: Vec<u64> = (3..many).collect();
-    let mut nodes = vec![
-        (0, parent(Role::Window, &[1, 2])),
-        (1, label(&"word ".repeat(800_000))),
-        (2, parent(Role::Group, &cells)),
-    ];
-    nodes.extend(cells.iter().map(|&i| {
-        let mut n = Node::new(Role::Cell);
-        n.set_labelled_by(vec![NodeId(1); 10]);
-        (i, n)
-    }));
-    let start = Instant::now();
-    let r = Rig::new(full(nodes));
-    let took = start.elapsed();
-    let cell = r.mirror.iter().last().unwrap();
-    assert_eq!(cell.name.len(), pap_schema::MAX_STRING_BYTES);
-    assert!(took < SOON, "{took:?}");
+    // n cells and then 4n, all named by one very long label, timed in the
+    // same run: linear work takes about 4 times as long, quadratic about 16.
+    // A ratio, not a bound, so it holds on any machine and in a debug build.
+    let named = |many: u64| {
+        let cells: Vec<u64> = (3..3 + many).collect();
+        let mut nodes = vec![
+            (0, parent(Role::Window, &[1, 2])),
+            (1, label(&"word ".repeat(800_000))),
+            (2, parent(Role::Group, &cells)),
+        ];
+        nodes.extend(cells.iter().map(|&i| {
+            let mut n = Node::new(Role::Cell);
+            n.set_labelled_by(vec![NodeId(1); 10]);
+            (i, n)
+        }));
+        let start = Instant::now();
+        let r = Rig::new(full(nodes));
+        let took = start.elapsed();
+        let cell = r.mirror.iter().last().unwrap();
+        assert_eq!(cell.name.len(), pap_schema::MAX_STRING_BYTES);
+        took
+    };
+    let n = 3_000;
+    let small = named(n);
+    let big = named(4 * n);
+    let ratio = big.as_secs_f64() / small.as_secs_f64().max(1e-3);
+    assert!(
+        ratio < 6.0,
+        "{n} cells {small:?}, {} cells {big:?}: {ratio:.1}x",
+        4 * n
+    );
 }
 
 #[test]
