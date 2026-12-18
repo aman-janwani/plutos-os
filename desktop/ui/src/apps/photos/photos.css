@@ -1,15 +1,26 @@
-/* Photos, in a 960 x 640 window. Dark ground behind everything, so the photos carry
-   the colour; blue for the one thing to do, green for "on this device". All
-   interface type is in rem so the text scale applies. */
+/* Photos, in a 960 x 640 window, white (board: PvPhotos; startApp's look
+   "light", so the frame draws the page --page and the text --ink). The group
+   names (the months, or the places) are ink, the pictures sit in a grid with
+   8px corners, second text is --quiet, keys sit on --soft-fill, a chosen
+   group or key is on --chosen-fill (its second text turns ink: --quiet on it
+   is 4.46:1), and "Save a copy" is the one --brand button. "On this device"
+   is a --working dot beside quiet words. The viewer and the editor draw one
+   picture on the same white page: the code never had a backdrop of its own
+   (it was the dark frame showing through), so none is kept. All interface
+   type is in rem so the text scale applies.
+
+   High contrast (hc.css) turns --hairline ink and deepens --quiet; keys then
+   get an ink edge, and a chosen one a second ink edge inside it. It also sets
+   --line for the dark surfaces, so that name is not used here. */
 
 .photos {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  --key: rgba(255, 255, 255, 0.09);
-  --key-hover: rgba(255, 255, 255, 0.16);
-  --line: rgba(255, 255, 255, 0.16);
+  /* Under the pointer: a touch of ink over the soft fill or the page. */
+  --key-hover: color-mix(in srgb, var(--ink) 6%, var(--soft-fill));
+  --row-hover: color-mix(in srgb, var(--ink) 4%, var(--page));
 }
 .photos [hidden] {
   display: none !important;
@@ -21,7 +32,7 @@
   font-weight: var(--fw-medium);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  color: var(--on-dark);
+  color: var(--ink);
 }
 .photos button {
   cursor: pointer;
@@ -43,7 +54,7 @@
   align-items: center;
   gap: 0.5rem;
   padding: 0.5rem 0.75rem;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--hairline);
 }
 .ph-title {
   font-family: var(--font-ui);
@@ -62,24 +73,41 @@
   font-weight: var(--fw-semibold);
 }
 .ph-count {
-  color: var(--quiet-on-dark);
+  color: var(--quiet);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
 }
 .ph-device {
-  color: var(--working-on-dark);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--quiet);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
+}
+/* "Working" on light is a dot beside the words, never the words' colour. */
+.ph-device::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--working);
+}
+@media (forced-colors: active) {
+  .ph-device::before {
+    background: CanvasText;
+  }
 }
 .ph-by {
   display: flex;
   gap: 0.25rem;
 }
 .ph-key {
-  background: var(--key);
-  border: 1px solid var(--line);
+  background: var(--soft-fill);
+  border: 1px solid transparent;
   border-radius: 8px;
   padding: 0.375rem 0.75rem;
   min-height: 2rem;
@@ -89,17 +117,27 @@
 }
 .ph-key[aria-checked="true"],
 .ph-key[aria-pressed="true"] {
-  border-color: var(--brand-on-dark);
-  background: color-mix(in srgb, var(--brand-on-dark) 18%, transparent);
+  background: var(--chosen-fill);
+  font-weight: var(--fw-semibold);
+}
+[data-hc] .ph-key {
+  border-color: var(--hairline);
+}
+[data-hc] .ph-key[aria-checked="true"],
+[data-hc] .ph-key[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px var(--ink);
 }
 .ph-go {
-  background: var(--brand-on-dark);
+  background: var(--brand);
   border: 0;
   border-radius: 8px;
   padding: 0.375rem 1rem;
   min-height: 2rem;
-  color: var(--ink) !important;
-  font-weight: var(--fw-bold) !important;
+  color: var(--page) !important;
+  font-weight: var(--fw-semibold) !important;
+}
+.ph-go:hover:not([aria-disabled="true"]) {
+  background: color-mix(in srgb, var(--ink) 14%, var(--brand));
 }
 
 .ph-notice,
@@ -109,10 +147,22 @@
   gap: 0.5rem;
   margin: 0;
   padding: 0.5rem 0.75rem;
-  background: color-mix(in srgb, var(--brand-on-dark) 14%, transparent);
+  background: var(--soft-fill);
+  border-bottom: 1px solid var(--hairline);
 }
-.ph-notice[data-bad="true"] {
-  background: color-mix(in srgb, var(--needs-you-on-dark) 22%, transparent);
+/* A problem: a --needs-you dot beside ink words (the words say it too). */
+.ph-notice[data-bad="true"]::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--needs-you);
+}
+@media (forced-colors: active) {
+  .ph-notice[data-bad="true"]::before {
+    background: CanvasText;
+  }
 }
 .ph-notice span,
 .ph-scan span {
@@ -132,7 +182,7 @@
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
-  border-right: 1px solid var(--line);
+  border-right: 1px solid var(--hairline);
 }
 .ph-group {
   display: flex;
@@ -143,13 +193,20 @@
   border: 0;
   border-radius: 8px;
   padding: 0.375rem 0.5rem;
-  min-height: 2.25rem;
+  min-height: 2.5rem;
 }
 .ph-group:hover {
-  background: var(--key);
+  background: var(--row-hover);
 }
 .ph-group[aria-current="true"] {
-  background: color-mix(in srgb, var(--brand-on-dark) 18%, transparent);
+  background: var(--chosen-fill);
+  font-weight: var(--fw-semibold);
+}
+.ph-group[aria-current="true"] .ph-n {
+  color: var(--ink);
+}
+[data-hc] .ph-group[aria-current="true"] {
+  box-shadow: inset 0 0 0 1px var(--hairline);
 }
 .ph-group img {
   border-radius: 6px;
@@ -163,13 +220,13 @@
   white-space: nowrap;
 }
 .ph-n {
-  color: var(--quiet-on-dark);
+  color: var(--quiet);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
 }
 .ph-hint {
-  color: var(--quiet-on-dark);
+  color: var(--quiet);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
@@ -190,7 +247,7 @@
   text-align: center;
   padding: 2rem;
   margin: 0;
-  color: var(--quiet-on-dark);
+  color: var(--quiet);
   pointer-events: none;
 }
 .ph-grid {
@@ -208,7 +265,7 @@
   overflow: hidden;
   border: 0;
   border-radius: 8px;
-  background: var(--key);
+  background: var(--soft-fill);
 }
 .ph-cell img {
   display: block;
@@ -258,7 +315,7 @@
   font-size: 2rem !important; /* type-exception: an arrow glyph on a picture, not text */
 }
 .ph-arrow:hover:not([disabled]) {
-  background: var(--key);
+  background: var(--row-hover);
 }
 .ph-info {
   position: absolute;
@@ -266,16 +323,17 @@
   right: 3.75rem;
   margin: 0;
   padding: 0.75rem 1rem;
-  background: color-mix(in srgb, var(--surface-dark) 92%, transparent);
-  border: 1px solid var(--line);
+  background: var(--page);
+  border: 1px solid var(--hairline);
   border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(9, 20, 55, 0.12);
   display: grid;
   grid-template-columns: auto 1fr;
   gap: 0.25rem 0.75rem;
   max-width: 20rem;
 }
 .ph-info dt {
-  color: var(--quiet-on-dark);
+  color: var(--quiet);
 }
 .ph-info dd {
   margin: 0;
@@ -295,7 +353,7 @@
   display: flex;
   flex-direction: column;
   gap: 0.625rem;
-  border-left: 1px solid var(--line);
+  border-left: 1px solid var(--hairline);
 }
 .ph-row {
   display: flex;
@@ -309,10 +367,10 @@
 }
 .ph-field input {
   grid-column: 1 / -1;
-  accent-color: var(--brand-on-dark);
+  accent-color: var(--brand);
 }
 .ph-field output {
-  color: var(--quiet-on-dark);
+  color: var(--quiet);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);

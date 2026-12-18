@@ -217,4 +217,4 @@ function Photos({ app }: { app: AppApi }) {
   );
 }
 
-startApp((app) => <Photos app={app} />);
+startApp((app) => <Photos app={app} />, { look: "light" });
