@@ -11,7 +11,7 @@ and is reused in stages 2 to 7. The report's rows are the Benchmarks rows of
 | `tasks.json` | The fixed task list: id, practice page, goal, success lines, and the questions to approve |
 | `run_bench.sh` | Runs every task on each path, each run its own `pikko do` session |
 | `sample_helper.py` | Samples the helper from `/proc` at 10 Hz |
-| `report.py` | Prints the markdown table; `--self-test` checks its arithmetic |
+| `report.py` | Prints the markdown table; `--per-task` prints one line per task and path; `--self-test` checks its arithmetic |
 | `../../cc-tests/scripts/bench-<task>-<path>.json` | The scripted model's answers, one file per task and path |
 | `../../cc-tests/t_pap_bench.sh` | The CI smoke: one scripted run of everything |
 
@@ -32,7 +32,8 @@ desktop/docker/ui-run.sh npm run build:test
 desktop/docker/rig-run.sh desktop/docker/rig/bench/run_bench.sh --runs 5 --model script
 ```
 
-The report is printed at the end and saved as `out/<time>-script/report.md`.
+The report is printed at the end and saved as `out/<time>-script/report.md`,
+with the per-task table beside it in `per-task.md`.
 
 ### With the real model, on the 8 GB reference laptop (Task 8)
 
@@ -88,7 +89,12 @@ To print the table again from a folder:
 
 ```sh
 python3 desktop/docker/rig/bench/report.py OUT --stage 1
+python3 desktop/docker/rig/bench/report.py OUT --per-task
 ```
+
+The per-task table has, for each task and path: success, end phases, steps a
+run, seconds a step, read and act (mean and p95), build, settle, bytes a step,
+picture steps and fallbacks.
 
 ## What one run does
 
@@ -196,6 +202,14 @@ machine (CPU and RAM), and any kept `[pap]` tuning keys.
 The practice app's lines for each run: `click:`, `field:`, `toggle:`, `row:`
 and `scroll:` lines with labels only, never what was typed.
 
+### AT-SPI read counts in `agentd.log`
+
+In script mode the harness sets `PIKKO_ATSPI_STATS=1`, so the helper logs one
+line per AT-SPI read: `atspi read: asked A, kept K, changed C, full F`. A is
+the objects read in full, K the objects kept from the last read (their states
+and extents asked again), C the objects the apps' events said changed, and F
+whether everything was read again. Counts only, never names.
+
 ### `agentd.log` and `dump/<path>-<task>-<run>/`
 
 These are written in script mode only. `dump/…/outline.txt` is what the
@@ -232,8 +246,11 @@ run (`--model script`) measures no model, so its speed, success and token
 rows say "scripted: not a measurement" in place of pass or miss.
 
 `--stage 2` prints the fallback row. `--stage 3` prints the laptop cost rows,
-plus the stage 3 rows that this harness doesn't measure yet, which say so.
-The same goes for stages 4, 6 and 7.
+plus the stage 3 rows (protocol overhead, snapshot time, ring overflow and
+resync, invoke round trip) that this harness doesn't measure yet. Those are
+**placeholders**: every cell says `placeholder` and the result says
+`placeholder: not measured yet (Task 27)`, so nobody reads them as results.
+The same goes for stages 4, 6 and 7 (Tasks 30, 37 and 39).
 
 ## Known limits (stage 1)
 
@@ -242,9 +259,16 @@ These were seen on the first scripted runs (CI, 2026-12-16):
 - **mail-send can't finish on the PAP path with AT-SPI apps.** Send, delete
   and spend never fall back to input on a bridge node (Task 17), so the
   approved Send hands over.
-- **list-150 depends on the 40-children cap.** The outline shows a list's
-  first 40 rows (`max_children`), not the rows in view. Item 150 never shows
-  on the PAP path unless `max_children` is raised.
+- **list-150 and the 40-children cap.** A list past `max_children` rows
+  keeps the rows that matter: the ones holding the focus or a selection
+  (and their neighbours), the ones on screen, and the ones the goal names
+  ("Item 150"); each gap is one `… <n> more rows` line. A row off the
+  window says `offscreen`, so the scripted run scrolls until Item 150's
+  line no longer does, then clicks it.
+- **A window too slow to read** (its app doesn't answer, or the read runs
+  out of time) gets a picture step, as the screenshot loop takes it; the
+  session goes on. A read that fails, or a settle read that fails, does the
+  same. Such a step is logged on the PAP path with `picture: true`.
 - **The screenshot loop lists rows the list clips.** The helper's element
   list holds every row on the screen, even the rows below the list's
   viewport, so a row is "shown" before it can be clicked. The scripted

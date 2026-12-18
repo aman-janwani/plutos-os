@@ -189,7 +189,7 @@ pub fn role_name(role: Role, _raw: Option<&str>) -> &'static str {
 /// True for roles a student operates: for these the outline says
 /// `disabled` when the `ENABLED` bit is off. (Other nodes, such as labels
 /// and windows, often don't carry the bit at all.)
-pub(crate) fn is_control(role: Role) -> bool {
+pub fn is_control(role: Role) -> bool {
     use Role::*;
     matches!(
         role,

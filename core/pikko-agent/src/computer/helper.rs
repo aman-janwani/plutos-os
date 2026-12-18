@@ -254,6 +254,8 @@ struct State {
     active_from: Option<Instant>,
     events: VecDeque<Vec<HelperEvent>>,
     fail: Option<HelperError>,
+    /// `pap_read` alone fails with this.
+    read_fail: Option<HelperError>,
     perform_fail: Option<HelperError>,
     performed: Vec<ComputerAction>,
     /// The `pap_seq` each `perform_seen` call carried (None for `perform`).
@@ -379,6 +381,10 @@ impl FakeHelper {
     /// Makes every call fail with `e`.
     pub fn fail_with(&self, e: HelperError) {
         self.st().fail = Some(e);
+    }
+    /// Makes every `pap_read` fail with `e`; other calls still answer.
+    pub fn fail_reads_with(&self, e: HelperError) {
+        self.st().read_fail = Some(e);
     }
     /// Queues the frames one `pap_read` answers. Reads take them in order;
     /// past the last, the last repeats. With none pushed, `pap_read` says
@@ -593,6 +599,9 @@ impl InputHelper for FakeHelper {
         let settle = req.scope == PapScope::Settle;
         s.pap_reads.push(req);
         s.pap_calls.push("read");
+        if let Some(e) = s.read_fail.clone() {
+            return Err(e);
+        }
         if settle {
             if s.no_looks {
                 return Err(HelperError::Failed(CANT_READ_TREES.into()));

@@ -653,3 +653,122 @@ fn a_key_shaped_like_a_screenshot_element_id_is_never_a_ref() {
     assert_eq!(refs.resolve("save:1"), Some(5));
     assert!(!is_element_id("#46") && !is_element_id("46"));
 }
+
+/// A window with a 200-row list (rows 1000…1199, "Item 0"…"Item 199"),
+/// each row `edit`ed, focus on `focus`.
+fn item_list(focus: Option<u64>, edit: impl Fn(u64, &mut Node)) -> Mirror {
+    let ids: Vec<u64> = (1000..1200).collect();
+    let mut nodes = vec![
+        with_children(node(1, Role::Window, "Practice List"), &[2]),
+        with_children(node(2, Role::List, ""), &ids),
+    ];
+    for &id in &ids {
+        let mut row = node(id, Role::ListItem, &format!("Item {}", id - 1000));
+        edit(id, &mut row);
+        nodes.push(row);
+    }
+    Mirror::from_tree(1, 1, nodes, focus)
+}
+
+fn shows(out: &str, item: u64) -> bool {
+    out.lines()
+        .any(|l| l.contains(&format!("list item \"Item {item}\"")))
+}
+
+#[test]
+fn a_capped_list_keeps_the_focused_and_selected_rows_and_their_neighbours() {
+    let m = item_list(Some(1120), |id, n| {
+        if id == 1120 {
+            n.states |= States::FOCUSED;
+        }
+        if id == 1150 {
+            n.states |= States::SELECTED;
+        }
+    });
+    let out = compact_outline(&m, &Shape::default(), &Refs::new(&m));
+    assert!(shows(&out, 120) && shows(&out, 150), "{out}");
+    assert!(out.contains(r#"list item "Item 120" focused"#), "{out}");
+    assert!(out.contains(r#"list item "Item 150" selected"#), "{out}");
+    // Their neighbours, nearest first: 19 rows round each, 40 in all.
+    assert!(
+        shows(&out, 110) && shows(&out, 129) && shows(&out, 141),
+        "{out}"
+    );
+    assert_eq!(
+        out.lines().filter(|l| l.contains(" list item ")).count(),
+        40
+    );
+    assert!(!shows(&out, 0), "the first rows give way: {out}");
+    // Each gap is one elision line, in place.
+    let l = lines(&out);
+    assert_eq!(l[2], "… 110 more rows in [#2]", "{out}");
+    let gaps: usize = l
+        .iter()
+        .filter_map(|x| x.strip_prefix("… "))
+        .filter_map(|x| x.split(' ').next()?.parse::<usize>().ok())
+        .sum();
+    assert_eq!(gaps, 160, "{out}");
+    assert!(
+        l.iter()
+            .all(|x| !x.starts_with("… ") || x.ends_with("in [#2]"))
+    );
+}
+
+#[test]
+fn a_capped_list_keeps_the_rows_on_screen() {
+    // Scrolled to rows 140-153: the rest are off the window.
+    let m = item_list(None, |id, n| {
+        let i = id as i32 - 1000;
+        n.bounds = Some(RectI {
+            x: 0,
+            y: (i - 140) * 24,
+            w: 480,
+            h: 24,
+        });
+        if !(140..154).contains(&i) {
+            n.states |= States::OFFSCREEN;
+        }
+    });
+    let out = compact_outline(&m, &Shape::default(), &Refs::new(&m));
+    for i in 140..154 {
+        assert!(shows(&out, i), "row {i}: {out}");
+    }
+    assert_eq!(
+        out.lines().filter(|l| l.contains(" list item ")).count(),
+        40
+    );
+    // Rows off the window say so.
+    assert!(out.contains(r#"list item "Item 0" offscreen"#), "{out}");
+    assert!(!out.contains(r#"list item "Item 140" offscreen"#), "{out}");
+}
+
+#[test]
+fn a_list_whose_rows_that_matter_are_in_the_first_forty_is_cut_as_before() {
+    let m = item_list(Some(1005), |_, _| {});
+    let out = compact_outline(&m, &Shape::default(), &Refs::new(&m));
+    let l = lines(&out);
+    assert_eq!(l.len(), 2 + 40 + 1, "{out}");
+    assert_eq!(l[2 + 40], "… 160 more rows in [#2]");
+    assert!(shows(&out, 0) && shows(&out, 39) && !shows(&out, 40));
+}
+
+#[test]
+fn offscreen_is_a_state_word_and_a_change() {
+    let n = Node {
+        states: States::OFFSCREEN,
+        ..node(4, Role::ListItem, "Item 150")
+    };
+    assert_eq!(
+        outline_line(Change::Added, &n, "[#4]"),
+        r#"+ [#4] list item "Item 150" offscreen"#
+    );
+    // Scrolling it into view changes its line.
+    let before = item_list(None, |_, n| n.states |= States::OFFSCREEN);
+    let after = item_list(None, |id, n| {
+        if id != 1150 {
+            n.states |= States::OFFSCREEN;
+        }
+    });
+    let diff = outline_diff(&before, &after, &Refs::new(&after), &Shape::default());
+    assert_eq!(diff, r#"~ [#1150] list item "Item 150""#);
+}

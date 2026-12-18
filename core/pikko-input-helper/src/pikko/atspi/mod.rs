@@ -11,7 +11,7 @@ pub mod tree;
 #[cfg(target_os = "linux")]
 pub mod proxies;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use pikko_agent::computer::Rect;
 use serde_json::Value;
@@ -94,9 +94,60 @@ pub struct AtspiApp {
     pub pid: Option<i32>,
 }
 
+/// What a reader knows changed since it last said (`AtspiRead::changes`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum Changes {
+    /// It can't tell (it doesn't listen, or it may have missed events):
+    /// read everything again.
+    #[default]
+    Unknown,
+    /// The objects that said they changed (AT-SPI object events), and the
+    /// apps (bus names) whose events the reader trusts to say so.
+    Known {
+        objects: HashSet<NodeRef>,
+        steady: HashSet<String>,
+    },
+}
+
+/// What may change about an object without a word of its own: what it is,
+/// its states, and where it is (a scroll moves rows; the event comes from
+/// the list or the scroll bar).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fresh {
+    pub role: String,
+    pub states: Vec<String>,
+    pub rel_extents: Option<Rect>,
+}
+
 pub trait AtspiRead {
     /// The object's details, or None if it didn't answer in time.
     fn raw(&mut self, n: &NodeRef) -> Option<Raw>;
+    /// Each of `ns` as `raw` answers it, in order. The real reader asks the
+    /// bus about many objects at once (`ZbusAtspi`); this one asks in turn.
+    fn raw_many(&mut self, ns: &[NodeRef]) -> Vec<Option<Raw>> {
+        ns.iter().map(|n| self.raw(n)).collect()
+    }
+    /// What changed since the last call. Asked right after `app_roots`,
+    /// whose answers come after any event the apps sent before them.
+    fn changes(&mut self) -> Changes {
+        Changes::Unknown
+    }
+    /// Each of `ns`'s role, states and extents now, or None if it didn't
+    /// answer.
+    fn refresh_many(&mut self, ns: &[NodeRef]) -> Vec<Option<Fresh>> {
+        ns.iter()
+            .map(|n| {
+                self.raw(n).map(|r| Fresh {
+                    role: r.role,
+                    states: r.states,
+                    rel_extents: r.rel_extents,
+                })
+            })
+            .collect()
+    }
+    /// Listen to the apps' events (a session reads), or stop. A reader that
+    /// can't listen ignores it, and `changes` can't tell.
+    fn set_listening(&mut self, _on: bool) {}
     /// Every application on the bus, or None if the registry didn't answer.
     fn app_roots(&mut self) -> Option<Vec<AtspiApp>>;
     /// Types `text` into an editable object at its caret.
@@ -132,6 +183,14 @@ pub struct FixtureAtspi {
     apps: Vec<AtspiApp>,
     /// Every `raw` call made, in order.
     pub raw_calls: Vec<NodeRef>,
+    /// How many objects each `raw_many` call asked about, in order.
+    pub batches: Vec<usize>,
+    /// How many objects each `refresh_many` call asked about, in order.
+    pub refreshed: Vec<usize>,
+    /// It says what changed (`listen`), as the real reader does with AT-SPI
+    /// events; else it can't tell.
+    listening: bool,
+    changed: HashSet<NodeRef>,
     /// Every successful `insert_text`.
     pub inserted: Vec<(NodeRef, String)>,
     /// The detail calls the real reader would have made, in order:
@@ -307,6 +366,23 @@ impl FixtureAtspi {
         &self.apps
     }
 
+    /// From now on it says what changed, as the real reader does with
+    /// AT-SPI events, and every app's word is trusted.
+    pub fn listen(&mut self) {
+        self.listening = true;
+    }
+
+    /// Changes node `n`. With `event`, the app says so (an AT-SPI object
+    /// event); without, it changes silently.
+    pub fn edit(&mut self, n: &NodeRef, event: bool, f: impl FnOnce(&mut Raw)) {
+        if let Some(node) = self.nodes.get_mut(n) {
+            f(&mut node.raw);
+            if event {
+                self.changed.insert(n.clone());
+            }
+        }
+    }
+
     /// Makes a node stop answering.
     pub fn hang(&mut self, n: &NodeRef) {
         if let Some(f) = self.nodes.get_mut(n) {
@@ -356,6 +432,35 @@ impl AtspiRead for FixtureAtspi {
 
     fn set_detail(&mut self, on: bool) {
         self.detail = on;
+    }
+
+    fn raw_many(&mut self, ns: &[NodeRef]) -> Vec<Option<Raw>> {
+        self.batches.push(ns.len());
+        ns.iter().map(|n| self.raw(n)).collect()
+    }
+
+    fn changes(&mut self) -> Changes {
+        if !self.listening {
+            return Changes::Unknown;
+        }
+        Changes::Known {
+            objects: std::mem::take(&mut self.changed),
+            steady: self.apps.iter().map(|a| a.root.bus.clone()).collect(),
+        }
+    }
+
+    fn refresh_many(&mut self, ns: &[NodeRef]) -> Vec<Option<Fresh>> {
+        self.refreshed.push(ns.len());
+        ns.iter()
+            .map(|n| {
+                let f = self.nodes.get(n).filter(|f| !f.unanswered)?;
+                Some(Fresh {
+                    role: f.raw.role.clone(),
+                    states: f.raw.states.clone(),
+                    rel_extents: f.raw.rel_extents,
+                })
+            })
+            .collect()
     }
 
     fn app_roots(&mut self) -> Option<Vec<AtspiApp>> {

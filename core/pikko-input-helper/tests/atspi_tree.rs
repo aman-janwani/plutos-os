@@ -545,3 +545,266 @@ fn zbus_reader_matches_recorded_shape() {
 fn recorded_root(f: &FixtureAtspi) -> NodeRef {
     f.apps()[0].root.clone()
 }
+
+/// One app with a window ("Practice List", 480 by 360) holding a list of
+/// `rows` rows, each a list item with a label child.
+fn list_fixture(rows: usize) -> String {
+    let items: Vec<Value> = (0..rows)
+        .map(|i| {
+            json!({"role": "list item", "name": "", "states": ["enabled", "sensitive", "showing"],
+                   "extents": {"x": 0, "y": 24 * i, "width": 480, "height": 24},
+                   "children": [{"role": "label", "name": format!("Item {i}"),
+                                 "states": ["enabled", "showing"],
+                                 "extents": {"x": 4, "y": 24 * i, "width": 200, "height": 24},
+                                 "children": []}]})
+        })
+        .collect();
+    json!({"apps": [{"name": "practice_app.py", "pid": PID, "root": {
+        "role": "application", "name": "practice_app.py", "states": [], "extents": null,
+        "children": [{"role": "frame", "name": "Practice List", "states": ["active", "showing"],
+                      "extents": {"x": 0, "y": 0, "width": 480, "height": 360},
+                      "children": [{"role": "list", "name": "", "states": ["showing"],
+                                    "extents": {"x": 0, "y": 0, "width": 480, "height": 360},
+                                    "children": items}]}]}}]})
+    .to_string()
+}
+
+#[test]
+fn a_long_list_is_read_in_batches_not_one_object_at_a_time() {
+    // Task 8's bench: a 200-row list took 5.6 s over AT-SPI, one object
+    // (and one call) at a time, and the read ran out of time.
+    let (mut tree, windows) = open(
+        &list_fixture(200),
+        FixtureWindows::one(PID, "Practice List", 480.0, 360.0),
+    );
+    tree.reader_mut().raw_calls.clear();
+    tree.reader_mut().batches.clear();
+    let ns = NeverShow::default();
+    let read = read_app(&mut tree, &windows, &ctx(&ns), &mut plenty());
+    assert!(read.surfaces.iter().all(|s| s.complete), "read whole");
+    let reader = tree.reader_mut();
+    // The rows in one batch, their labels in another.
+    assert!(reader.batches.contains(&200), "{:?}", reader.batches);
+    let batched: usize = reader.batches.iter().sum();
+    assert!(batched >= 400, "{:?}", reader.batches);
+    // Nothing is asked twice.
+    let mut seen = std::collections::HashSet::new();
+    assert!(
+        reader.raw_calls.iter().all(|n| seen.insert(n.clone())),
+        "an object was asked twice"
+    );
+    // Only a handful asked one by one (the window and the list).
+    assert!(
+        reader.raw_calls.len() - batched <= 3,
+        "{} calls, {batched} in batches",
+        reader.raw_calls.len()
+    );
+}
+
+/// One read as the helper makes it: begin, the apps (where what is still
+/// true is kept), then the window.
+fn read_list_again(tree: &mut AtspiTree<FixtureAtspi>, windows: &[NodeRef]) -> walk::AppRead {
+    let ns = NeverShow::default();
+    tree.reader_mut().raw_calls.clear();
+    tree.begin_read(FixtureWindows::one(PID, "Practice List", 480.0, 360.0));
+    tree.apps().expect("apps");
+    read_app(tree, windows, &ctx(&ns), &mut plenty())
+}
+
+fn names(read: &walk::AppRead) -> Vec<String> {
+    read.elements.iter().map(|e| e.name.clone()).collect()
+}
+
+#[test]
+fn a_second_read_asks_only_for_what_the_apps_said_changed() {
+    // Task 8's working cost: each settle and step read the 200-row list
+    // again in full.
+    let (mut tree, windows) = open(
+        &list_fixture(200),
+        FixtureWindows::one(PID, "Practice List", 480.0, 360.0),
+    );
+    tree.reader_mut().listen();
+    let first = read_list_again(&mut tree, &windows);
+    assert_eq!(tree.stats().kept, 0, "nothing kept yet: {:?}", tree.stats());
+    assert!(tree.reader_mut().raw_calls.len() >= 402);
+
+    // Nothing said it changed: nothing is asked again at all.
+    let second = read_list_again(&mut tree, &windows);
+    assert_eq!(tree.reader_mut().raw_calls, Vec::<NodeRef>::new());
+    assert!(
+        tree.reader_mut().refreshed.is_empty(),
+        "a quiet app: nothing asked"
+    );
+    assert_eq!(tree.stats().kept, 402, "{:?}", tree.stats());
+    assert!(!tree.stats().full);
+    assert_eq!(names(&first), names(&second));
+    assert!(second.surfaces.iter().all(|s| s.complete));
+
+    // A label renamed, and the app says so: that label alone is read, and
+    // the rest of that app's objects have their extents asked again (a
+    // scroll moves rows without a word of their own).
+    let label = tree.reader_mut().find("label", "Item 7").unwrap();
+    tree.reader_mut()
+        .edit(&label, true, |r| r.name = "Item seven".into());
+    let third = read_list_again(&mut tree, &windows);
+    assert_eq!(tree.reader_mut().raw_calls, vec![label.clone()]);
+    assert_eq!(tree.reader_mut().refreshed.last(), Some(&401));
+    assert!(
+        names(&third).contains(&"Item seven".to_string()),
+        "{:?}",
+        names(&third)
+    );
+
+    // A row moved without a word: fresh once its app says anything.
+    let row = tree.reader_mut().find("list item", "").unwrap();
+    let moved = Rect {
+        x: 0.0,
+        y: 2000.0,
+        width: 480.0,
+        height: 24.0,
+    };
+    tree.reader_mut()
+        .edit(&row, false, |r| r.rel_extents = Some(moved));
+    let other = tree.reader_mut().find("label", "Item 8").unwrap();
+    tree.reader_mut()
+        .edit(&other, true, |r| r.name = "Item eight".into());
+    read_list_again(&mut tree, &windows);
+    assert_eq!(
+        tree.cached(&row).and_then(|r| r.rel_extents).map(|e| e.y),
+        Some(2000.0)
+    );
+    // A state the app says changed is read again.
+    tree.reader_mut()
+        .edit(&row, true, |r| r.states.push("selected".into()));
+    read_list_again(&mut tree, &windows);
+    assert!(
+        tree.cached(&row)
+            .is_some_and(|r| r.states.iter().any(|s| s == "selected"))
+    );
+}
+
+#[test]
+fn everything_is_read_again_every_few_seconds_or_when_the_reader_cant_tell() {
+    let (mut tree, windows) = open(
+        &list_fixture(50),
+        FixtureWindows::one(PID, "Practice List", 480.0, 360.0),
+    );
+    // A reader that can't tell what changed: every read is whole.
+    read_list_again(&mut tree, &windows);
+    read_list_again(&mut tree, &windows);
+    assert!(tree.stats().full);
+    assert!(tree.reader_mut().raw_calls.len() >= 102);
+    assert!(tree.reader_mut().refreshed.is_empty());
+
+    // A name changed without a word is seen at the safety net's read.
+    tree.reader_mut().listen();
+    read_list_again(&mut tree, &windows);
+    let label = tree.reader_mut().find("label", "Item 3").unwrap();
+    tree.reader_mut()
+        .edit(&label, false, |r| r.name = "Item three".into());
+    let kept = read_list_again(&mut tree, &windows);
+    assert!(
+        !names(&kept).contains(&"Item three".to_string()),
+        "kept for now"
+    );
+    tree.set_full_read_every(std::time::Duration::ZERO);
+    let whole = read_list_again(&mut tree, &windows);
+    assert!(tree.stats().full);
+    assert!(names(&whole).contains(&"Item three".to_string()));
+}
+
+#[test]
+fn a_field_whose_child_turns_into_a_password_field_is_never_served_from_the_cache() {
+    // The sign-in page, its Username field holding text and a child.
+    let json = with_json(&fixture("practice-login.json"), |v| {
+        let field = &mut window_of(v, 0)["children"][0]["children"][0];
+        field["value"] = json!("student");
+        field["children"] = json!([{"role": "label", "name": "", "states": ["showing"],
+            "extents": {"x": 20, "y": 20, "width": 10, "height": 10}, "children": []}]);
+    });
+    let comp = || FixtureWindows::one(PID, "Practice Sign in", 480.0, 360.0);
+    let (mut tree, windows) = open(&json, comp());
+    tree.reader_mut().listen();
+    let ns = NeverShow::default();
+    let read = |tree: &mut AtspiTree<FixtureAtspi>| {
+        tree.begin_read(comp());
+        tree.set_detail(true);
+        tree.apps().expect("apps");
+        read_app(tree, &windows, &ctx(&ns), &mut plenty())
+    };
+    read(&mut tree);
+    let field = tree.reader_mut().find("text", "Username").unwrap();
+    assert_eq!(
+        tree.cached(&field).and_then(|r| r.value.clone()),
+        Some("student".to_string())
+    );
+    // The child becomes a password field, and nothing says so.
+    let child = NodeRef {
+        bus: field.bus.clone(),
+        path: format!("{}/0", field.path),
+    };
+    tree.reader_mut()
+        .edit(&child, false, |r| r.role = "password text".into());
+    read(&mut tree);
+    let now = tree.cached(&field).expect("read");
+    assert_eq!(now.value, None, "its text is not kept");
+    assert!(now.states.iter().any(|s| s == "secure"), "{:?}", now.states);
+}
+
+/// Rig only: a session's reader, idle beside an app that sends events all
+/// the time (more than its queue holds), still reads. Run by
+/// `desktop/docker/cc-tests/t_atspi_reader.sh`, which starts the chatty page
+/// and sets `PIKKO_CHATTY_PID`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs the rig: desktop/docker/cc-tests/t_atspi_reader.sh"]
+fn zbus_reader_reads_after_idling_beside_a_chatty_app() {
+    use pikko::atspi::{Changes, ZbusAtspi};
+
+    let pid: i32 = std::env::var("PIKKO_CHATTY_PID")
+        .expect("PIKKO_CHATTY_PID")
+        .parse()
+        .unwrap();
+    let mut reader = ZbusAtspi::connect()
+        .expect("the accessibility bus")
+        .with_event_queue(64);
+    reader.set_listening(true);
+    reader.begin_read();
+    reader.app_roots().expect("registry answers");
+    assert_eq!(
+        reader.changes(),
+        Changes::Unknown,
+        "nothing known before listening"
+    );
+    // Idle: the label changes every 2 ms, far more events than 64.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    reader.begin_read();
+    let t = std::time::Instant::now();
+    let apps = reader
+        .app_roots()
+        .expect("the registry answers after the idle");
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        t.elapsed()
+    );
+    let app = apps
+        .iter()
+        .find(|a| a.pid == Some(pid))
+        .unwrap_or_else(|| panic!("no app with pid {pid}"));
+    assert!(reader.raw(&app.root).is_some(), "a read works");
+    match reader.changes() {
+        Changes::Known { objects, .. } => {
+            let mine = objects.iter().filter(|n| n.bus == app.root.bus).count();
+            eprintln!("chatty app: {mine} object(s) said they changed");
+            assert!(mine > 0, "its events came");
+        }
+        Changes::Unknown => panic!("the events were lost"),
+    }
+    // Stopped: nothing is queued any more, and a read still works.
+    reader.set_listening(false);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    reader.begin_read();
+    assert!(reader.app_roots().is_some());
+    assert_eq!(reader.changes(), Changes::Unknown, "not listening");
+}

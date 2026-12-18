@@ -27,8 +27,9 @@ pub mod wire;
 
 pub use config::{PapSettings, load_pap_settings};
 pub use context::{
-    SettleView, TextContext, Turn, canvas_elements, focused_window, hidden_elements, is_thin,
-    is_thin_without_canvas, node_to_element, tree_elements, turns_text,
+    SettleView, TextContext, Turn, UNANSWERED_WINDOW, canvas_elements, focused_window,
+    hidden_elements, is_thin, is_thin_without_canvas, is_unanswered, node_to_element,
+    tree_elements, turns_text,
 };
 pub use read::{CANT_READ_FIELD, MAX_READ_CHARS, read_text};
 pub use rights::{Decision, Gated, PapRights};

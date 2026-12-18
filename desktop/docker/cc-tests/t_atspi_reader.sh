@@ -21,4 +21,12 @@ sleep 1
 
 PIKKO_PRACTICE_PID="$PAGE_PID" cargo test --manifest-path core/Cargo.toml -p pikko-input-helper \
   --test atspi_tree -- --ignored --exact zbus_reader_matches_recorded_shape
+# A session's reader beside an app that sends events all the time: after
+# idling with a full event queue, a read still works.
+rig_spawn python3 desktop/docker/rig/practice/practice_app.py --page chatty >"$TMP/chatty.out" 2>&1
+CHATTY_PID="$RIG_LAST_PID"
+rig_wait "grep -q '^ready' '$TMP/chatty.out'" 30 || { cat "$TMP/chatty.out" >&2; echo "chatty page did not start" >&2; exit 1; }
+sleep 1
+PIKKO_CHATTY_PID="$CHATTY_PID" cargo test --manifest-path core/Cargo.toml -p pikko-input-helper \
+  --test atspi_tree -- --ignored --exact --nocapture zbus_reader_reads_after_idling_beside_a_chatty_app
 echo "atspi reader OK"

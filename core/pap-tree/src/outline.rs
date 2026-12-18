@@ -7,7 +7,7 @@
 //!   `generic "<raw role>"`;
 //! - `enabled` is shown only when it changes; `disabled` (on controls),
 //!   `focused`, `selected`, `checked`, `expanded`, `busy`, `required`,
-//!   `invalid` and `hidden` whenever set;
+//!   `invalid`, `hidden`, `see only` and `offscreen` whenever set;
 //! - the value is shown as `= "<first 80 characters>"` (numbers bare), never
 //!   for a secure node;
 //! - a list, grid or table sent viewport-only adds `<n> rows` (and, in the
@@ -347,7 +347,27 @@ enum Item {
 /// No elision line starts like a node line. A hidden node's children are
 /// never shown.
 pub fn compact_outline(m: &Mirror, shape: &Shape, refs: &Refs) -> String {
+    compact_outline_finding(m, shape, refs, &[])
+}
+
+/// [`compact_outline`], where the per-parent cap keeps the children that
+/// matter. When a parent has more than `max_children` children and one that
+/// matters lies past the first `max_children`, the children shown are, up
+/// to the cap and in this order: those holding the focus or a selected
+/// node; those holding a node whose name one of `find` names (agentd passes
+/// the goal: "Select Item 150" keeps "Item 150"); those on screen (with
+/// bounds and not offscreen), in their order; then the neighbours of the
+/// focus and the selection, nearest first; then the first ones. They print in their own
+/// order, each gap as `… <n> more rows in [#id]`. With nothing that matters
+/// past the cap, the first `max_children` show, as ever.
+///
+/// A name counts as named in `find` when it is at least 3 characters and
+/// appears there whole (case aside, not inside a longer word or number):
+/// "Item 150" is named by "Select Item 150", "Item 15" isn't.
+pub fn compact_outline_finding(m: &Mirror, shape: &Shape, refs: &Refs, find: &[String]) -> String {
     let t = m.tree();
+    let near = holders(m, &[], true);
+    let found = holders(m, find, false);
     let shown = |n: &Node| !(shape.viewport_only && n.states.contains(States::OFFSCREEN));
     let max_children = cap(shape.max_children);
     let focus_window = focused_child_of_root(m);
@@ -407,13 +427,48 @@ pub fn compact_outline(m: &Mirror, shape: &Shape, refs: &Refs) -> String {
             continue;
         }
         if kids.len() > max_children {
-            stack.push(Item::More {
-                parent: id,
-                count: kids.len() - max_children,
-                depth: child_depth,
-                word: if lists_rows(n) { "rows" } else { "items" },
-            });
-            kids.truncate(max_children);
+            let word = if lists_rows(n) { "rows" } else { "items" };
+            let keep = pick_children(
+                &kids,
+                max_children,
+                |c| near.contains(&c),
+                |c| found.contains(&c),
+                |c| {
+                    t.nodes.get(&c).is_some_and(|k| {
+                        k.bounds.is_some() && !k.states.contains(States::OFFSCREEN)
+                    })
+                },
+            );
+            // In display order: each run of kept children, and a line for
+            // each gap; pushed in reverse onto the stack.
+            let mut items = Vec::new();
+            let mut gap = 0;
+            for (&c, &kept) in kids.iter().zip(&keep) {
+                if kept {
+                    if gap > 0 {
+                        items.push(Item::More {
+                            parent: id,
+                            count: gap,
+                            depth: child_depth,
+                            word,
+                        });
+                        gap = 0;
+                    }
+                    items.push(Item::Node(c, child_depth));
+                } else {
+                    gap += 1;
+                }
+            }
+            if gap > 0 {
+                items.push(Item::More {
+                    parent: id,
+                    count: gap,
+                    depth: child_depth,
+                    word,
+                });
+            }
+            stack.extend(items.into_iter().rev());
+            continue;
         }
         stack.extend(kids.iter().rev().map(|&c| Item::Node(c, child_depth)));
     }
@@ -422,6 +477,108 @@ pub fn compact_outline(m: &Mirror, shape: &Shape, refs: &Refs) -> String {
         out.lines.push(format!("… {over} more not shown"));
     }
     out.lines.join("\n")
+}
+
+/// The nodes that are, or are above, the focus or a selected node (with
+/// `focus`), or a node whose name `find` names (see
+/// [`compact_outline_finding`]).
+fn holders(m: &Mirror, find: &[String], focus: bool) -> HashSet<u64> {
+    let t = m.tree();
+    let finds: Vec<String> = find.iter().map(|f| f.to_lowercase()).collect();
+    let marked: Vec<u64> = t
+        .nodes
+        .iter()
+        .filter(|(id, n)| {
+            (focus && (t.focus == Some(**id) || n.states.contains(States::SELECTED)))
+                || (!finds.is_empty() && named_in(&n.name, &finds))
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    let mut out = HashSet::new();
+    if marked.is_empty() {
+        return out;
+    }
+    let parents: HashMap<u64, Option<u64>> =
+        t.walk().into_iter().map(|(id, p, _)| (id, p)).collect();
+    for id in marked {
+        let mut at = Some(id);
+        // Each step goes one level up; a node already in holds its parents.
+        while let Some(a) = at {
+            if !out.insert(a) {
+                break;
+            }
+            at = parents.get(&a).copied().flatten();
+        }
+    }
+    out
+}
+
+/// True when `name` (at least 3 characters) appears whole in one of
+/// `finds` (lower case already): not inside a longer word or number.
+fn named_in(name: &str, finds: &[String]) -> bool {
+    let name = name.trim().to_lowercase();
+    if name.chars().count() < 3 {
+        return false;
+    }
+    let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+    finds.iter().any(|f| {
+        f.match_indices(name.as_str()).any(|(at, _)| {
+            edge(f[..at].chars().next_back()) && edge(f[at + name.len()..].chars().next())
+        })
+    })
+}
+
+/// Which of `kids` a capped parent shows (see [`compact_outline_finding`]):
+/// a flag per child, at most `max` of them set. `near`: holds the focus or a
+/// selection (its neighbours come too); `named`: named by the goal; `seen`:
+/// on screen. They are taken in that order.
+fn pick_children(
+    kids: &[u64],
+    max: usize,
+    near: impl Fn(u64) -> bool,
+    named: impl Fn(u64) -> bool,
+    seen: impl Fn(u64) -> bool,
+) -> Vec<bool> {
+    let n = kids.len();
+    let held: Vec<usize> = (0..n).filter(|&i| near(kids[i])).collect();
+    let found: Vec<usize> = (0..n).filter(|&i| named(kids[i])).collect();
+    let shown: Vec<usize> = (0..n).filter(|&i| seen(kids[i])).collect();
+    if held.iter().chain(&found).chain(&shown).all(|&i| i < max) {
+        return (0..n).map(|i| i < max).collect();
+    }
+    let mut keep = vec![false; n];
+    let mut left = max;
+    for &i in held.iter().chain(&found).chain(&shown) {
+        keep_child(&mut keep, &mut left, i);
+    }
+    // The rows near the focus and the selection, nearest first.
+    if !held.is_empty() {
+        for d in 1..n {
+            if left == 0 {
+                break;
+            }
+            for &i in &held {
+                if i >= d {
+                    keep_child(&mut keep, &mut left, i - d);
+                }
+                if i + d < n {
+                    keep_child(&mut keep, &mut left, i + d);
+                }
+            }
+        }
+    }
+    for i in 0..n {
+        keep_child(&mut keep, &mut left, i);
+    }
+    keep
+}
+
+/// Keeps child `i`, while there is room.
+fn keep_child(keep: &mut [bool], left: &mut usize, i: usize) {
+    if *left > 0 && !keep[i] {
+        keep[i] = true;
+        *left -= 1;
+    }
 }
 
 /// The child of the root that holds the focus (the focused window on the
@@ -552,7 +709,7 @@ fn shows_enabled(n: &Node) -> bool {
 }
 
 /// The state words, in order.
-const STATE_WORDS: [(States, &str); 9] = [
+const STATE_WORDS: [(States, &str); 10] = [
     (States::FOCUSED, "focused"),
     (States::SELECTED, "selected"),
     (States::CHECKED, "checked"),
@@ -562,6 +719,9 @@ const STATE_WORDS: [(States, &str); 9] = [
     (States::INVALID, "invalid"),
     (States::HIDDEN, "hidden"),
     (States::SEE_ONLY, "see only"),
+    // Off the window: a list's row scrolled away. A click at it can't land;
+    // the model scrolls first.
+    (States::OFFSCREEN, "offscreen"),
 ];
 
 /// What the model sees of a node, to tell whether its line changed.

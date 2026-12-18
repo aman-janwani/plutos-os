@@ -269,6 +269,15 @@ fn hung_app_window_is_hidden_whole() {
 }
 
 #[test]
+fn agentd_knows_the_name_of_a_window_that_didnt_answer() {
+    // agentd gives such a window a picture step (Task 8's slow list).
+    assert_eq!(
+        walk::UNANSWERED_NAME,
+        pikko_agent::computer::pap::UNANSWERED_WINDOW
+    );
+}
+
+#[test]
 fn ids_are_stable_across_reads_and_never_reused() {
     let mut ids = IdAlloc::new();
     let json = fixture("practice-mail.json");

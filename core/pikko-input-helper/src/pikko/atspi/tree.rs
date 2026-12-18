@@ -8,10 +8,11 @@
 //! has no frame, which `walk.rs` takes to mean the window is hidden whole.
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use pikko_agent::computer::Point;
 
-use super::{AtspiApp, AtspiRead, NodeRef, Raw};
+use super::{AtspiApp, AtspiRead, Changes, NodeRef, Raw, is_secure, may_read_text};
 use crate::logic::{NameParts, element_name};
 use crate::pikko::atspi_roles::{is_secure_role, translate_role_with_states};
 use crate::pikko::frames::{screen_frame, window_origin_ok};
@@ -20,6 +21,75 @@ use crate::walk::{DefaultButton, NodeInfo, Tree};
 
 /// Most nodes looked at when searching a window for its default button.
 const DEFAULT_SEARCH_CAP: usize = 5000;
+/// Most objects one prefetch asks the reader about (children and
+/// grandchildren together).
+pub const PREFETCH_CAP: usize = 512;
+/// The longest a read may keep what an earlier read saw: then everything is
+/// read again, whatever the apps said changed (a safety net for an event
+/// that went missing).
+pub const FULL_READ_EVERY: Duration = Duration::from_secs(10);
+
+/// Objects a read never keeps: whatever holds text or is secure (a text,
+/// entry or password field, anything editable or with a value), and
+/// everything up to two levels under it (a password field inside a text
+/// field makes the field secure: `WRAP_DEPTH`). They are read fresh, every
+/// time, so secure state never comes from the cache.
+fn fragile(kept: &HashMap<NodeRef, Option<Raw>>) -> HashSet<NodeRef> {
+    let mut out = HashSet::new();
+    for (n, raw) in kept {
+        let Some(raw) = raw else { continue };
+        let texty = is_secure(&raw.role, &raw.states)
+            || raw.states.iter().any(|s| s == "editable" || s == "secure")
+            || raw.value.is_some()
+            || raw.current_value.is_some()
+            || TEXT_ROLES.contains(&raw.role.as_str());
+        if !texty {
+            continue;
+        }
+        out.insert(n.clone());
+        let mut level: Vec<&NodeRef> = raw.children.iter().collect();
+        for _ in 0..2 {
+            let mut next = Vec::new();
+            for k in level {
+                out.insert(k.clone());
+                if let Some(Some(r)) = kept.get(k) {
+                    next.extend(r.children.iter());
+                }
+            }
+            level = next;
+        }
+    }
+    out
+}
+
+/// Roles that hold text a person types (AT-SPI role names).
+const TEXT_ROLES: &[&str] = &[
+    "text",
+    "entry",
+    "password text",
+    "terminal",
+    "editbar",
+    "spin button",
+    "combo box",
+    "document text",
+    "paragraph",
+];
+
+/// What one read cost, for `PIKKO_ATSPI_STATS` (counts only, never names).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ReadStats {
+    /// Objects asked about in full (`raw`, `raw_many`).
+    pub asked: usize,
+    /// Objects kept from the last read.
+    pub kept: usize,
+    /// Of those, the ones whose extents were asked again (their app said
+    /// something).
+    pub refreshed: usize,
+    /// Objects the apps said changed since the last read.
+    pub changed: usize,
+    /// Everything was read again (no events to go on, or the safety net).
+    pub full: bool,
+}
 
 pub struct AtspiTree<R: AtspiRead> {
     reader: R,
@@ -36,6 +106,21 @@ pub struct AtspiTree<R: AtspiRead> {
     /// This read asks for detail (the PAP bridge), and so follows children
     /// on their parent's own bus only (`followed`).
     detail: bool,
+    /// The objects read with detail, in `raws`.
+    detailed: HashSet<NodeRef>,
+    /// What the last read saw, set aside at `begin_read`; `apps` takes back
+    /// what is still true (see `keep_what_is_still_true`).
+    kept: HashMap<NodeRef, Option<Raw>>,
+    kept_detailed: HashSet<NodeRef>,
+    /// The objects this read used, and the ones the last read used.
+    used: HashSet<NodeRef>,
+    last_used: HashSet<NodeRef>,
+    /// When everything was last read in full.
+    full_at: Option<Instant>,
+    full_every: Duration,
+    stats: ReadStats,
+    /// `PIKKO_ATSPI_STATS` is set: each read logs its counts.
+    log_stats: bool,
 }
 
 impl<R: AtspiRead> AtspiTree<R> {
@@ -48,18 +133,142 @@ impl<R: AtspiRead> AtspiTree<R> {
             raws: HashMap::new(),
             origin: HashMap::new(),
             detail: false,
+            detailed: HashSet::new(),
+            kept: HashMap::new(),
+            kept_detailed: HashSet::new(),
+            used: HashSet::new(),
+            last_used: HashSet::new(),
+            full_at: None,
+            full_every: FULL_READ_EVERY,
+            stats: ReadStats::default(),
+            log_stats: std::env::var_os("PIKKO_ATSPI_STATS").is_some(),
         }
     }
 
-    /// Starts a read: forgets what the last one saw and lets every app be
-    /// asked again. The read is plain until `set_detail` asks for more.
+    /// Starts a read: lets every app be asked again, and sets aside what the
+    /// last read saw. `apps` takes back what is still true; a read that
+    /// never calls `apps` reads everything. The read is plain until
+    /// `set_detail` asks for more.
     pub fn begin_read(&mut self, windows: Vec<CompWindow>) {
+        if self.log_stats && self.stats != ReadStats::default() {
+            let s = self.stats;
+            eprintln!(
+                "atspi read: asked {}, kept {}, refreshed {}, changed {}, full {}",
+                s.asked, s.kept, s.refreshed, s.changed, s.full
+            );
+        }
+        self.stats = ReadStats::default();
         self.windows = windows;
         self.dead.clear();
-        self.raws.clear();
+        self.kept = std::mem::take(&mut self.raws);
+        self.kept_detailed = std::mem::take(&mut self.detailed);
+        self.last_used = std::mem::take(&mut self.used);
         self.origin.clear();
         self.reader.begin_read();
         self.set_detail(false);
+    }
+
+    /// Listen to the apps' events while a session reads; stop at its end
+    /// (the helper, `pap_config` and `pap_end`). Not listening, every read
+    /// is whole.
+    pub fn set_listening(&mut self, on: bool) {
+        self.reader.set_listening(on);
+    }
+
+    /// How long a read may keep what earlier reads saw (`FULL_READ_EVERY`;
+    /// tests set it).
+    pub fn set_full_read_every(&mut self, every: Duration) {
+        self.full_every = every;
+    }
+
+    /// The last read's counts.
+    pub fn stats(&self) -> ReadStats {
+        self.stats
+    }
+
+    /// Takes back what the last read saw and is still true, before this
+    /// read asks the bus for anything (AT-SPI events, Task 8's working
+    /// cost): an object kept must have been used by the last read, belong to
+    /// an app whose events the reader trusts, not have said it changed, and
+    /// have been read with detail if this read wants it. When its app said
+    /// anything at all since, its extents are asked again (one batch, one
+    /// call an object): a scroll moves rows, and only the list or the scroll
+    /// bar says so. A quiet app costs nothing. Everything is read again when
+    /// the reader can't tell what changed, and at least every `full_every`.
+    /// An app's root is never kept: it lists the app's windows.
+    fn keep_what_is_still_true(&mut self, apps: &[AtspiApp]) {
+        let kept = std::mem::take(&mut self.kept);
+        let kept_detailed = std::mem::take(&mut self.kept_detailed);
+        let last_used = std::mem::take(&mut self.last_used);
+        let (objects, steady) = match self.reader.changes() {
+            Changes::Known { objects, steady } => (objects, steady),
+            Changes::Unknown => {
+                self.stats.full = true;
+                self.full_at = Some(Instant::now());
+                return;
+            }
+        };
+        self.stats.changed = objects.len();
+        if self.full_at.is_none_or(|t| t.elapsed() >= self.full_every) {
+            self.stats.full = true;
+            self.full_at = Some(Instant::now());
+            return;
+        }
+        let roots: HashSet<&NodeRef> = apps.iter().map(|a| &a.root).collect();
+        let loud: HashSet<&String> = objects.iter().map(|n| &n.bus).collect();
+        let fragile = fragile(&kept);
+        let keep: Vec<(NodeRef, Raw)> = kept
+            .into_iter()
+            .filter_map(|(n, raw)| Some((n, raw?)))
+            .filter(|(n, _)| {
+                steady.contains(&n.bus)
+                    && last_used.contains(n)
+                    && !objects.contains(n)
+                    && !roots.contains(n)
+                    && !fragile.contains(n)
+                    && (!self.detail || kept_detailed.contains(n))
+            })
+            .collect();
+        let (quiet, keep): (Vec<_>, Vec<_>) =
+            keep.into_iter().partition(|(n, _)| !loud.contains(&n.bus));
+        for (n, raw) in quiet {
+            if kept_detailed.contains(&n) {
+                self.detailed.insert(n.clone());
+            }
+            self.stats.kept += 1;
+            self.raws.insert(n, Some(raw));
+        }
+        if keep.is_empty() {
+            return;
+        }
+        let nodes: Vec<NodeRef> = keep.iter().map(|(n, _)| n.clone()).collect();
+        let fresh = self.reader.refresh_many(&nodes);
+        self.stats.refreshed += nodes.len();
+        for ((n, mut raw), now) in keep.into_iter().zip(fresh) {
+            // One that doesn't answer now is read again in full.
+            let Some(now) = now else { continue };
+            // What it is changed: it is read again in full.
+            if now.role != raw.role {
+                continue;
+            }
+            // A text field found around a password field stays secure.
+            let wrapped = raw.states.iter().any(|s| s == "secure");
+            raw.states = now.states;
+            if wrapped && !raw.states.iter().any(|s| s == "secure") {
+                raw.states.push("secure".into());
+            }
+            // Text it may now hold, or secure now: read again in full.
+            if is_secure(&raw.role, &raw.states) || may_read_text(&raw.role, &raw.states) {
+                continue;
+            }
+            raw.is_default = raw.states.iter().any(|s| s == "default");
+            raw.rel_extents = now.rel_extents;
+            if kept_detailed.contains(&n) {
+                self.detailed.insert(n.clone());
+            }
+            self.stats.kept += 1;
+            self.raws.insert(n, Some(raw));
+        }
     }
 
     /// Makes this read also ask for the detail fields of `Raw` (the PAP
@@ -98,6 +307,9 @@ impl<R: AtspiRead> AtspiTree<R> {
                 self.pids.insert(a.root.bus.clone(), pid);
             }
         }
+        // The apps' answers came after any event they sent before: what
+        // they said changed is all in by now.
+        self.keep_what_is_still_true(&apps);
         Some(apps)
     }
 
@@ -143,7 +355,52 @@ impl<R: AtspiRead> AtspiTree<R> {
         None
     }
 
+    /// Asks the reader about `kids` and, in a second batch, their children,
+    /// all at once, before the walker gets to them one by one: a long
+    /// list's rows and their labels cost two batches, not a round trip
+    /// each. At most `PREFETCH_CAP` objects; what is known already, and
+    /// apps that missed a call, are not asked.
+    fn prefetch(&mut self, parent: &NodeRef, kids: Vec<NodeRef>) {
+        let mut level = vec![(parent.clone(), kids)];
+        let mut left = PREFETCH_CAP;
+        for _ in 0..2 {
+            let mut want: Vec<NodeRef> = Vec::new();
+            for (p, ks) in level {
+                for k in self.followed(&p, ks) {
+                    if want.len() < left
+                        && !self.raws.contains_key(&k)
+                        && !self.dead.contains(&k.bus)
+                        && !want.contains(&k)
+                    {
+                        want.push(k);
+                    }
+                }
+            }
+            // One object is no batch: the walker asks for it itself.
+            if want.len() < 2 {
+                return;
+            }
+            left -= want.len();
+            let got = self.reader.raw_many(&want);
+            self.stats.asked += want.len();
+            level = Vec::new();
+            for (k, r) in want.into_iter().zip(got) {
+                match &r {
+                    Some(raw) => level.push((k.clone(), raw.children.clone())),
+                    None => {
+                        self.dead.insert(k.bus.clone());
+                    }
+                }
+                if self.detail {
+                    self.detailed.insert(k.clone());
+                }
+                self.raws.insert(k, r);
+            }
+        }
+    }
+
     fn fetch(&mut self, n: &NodeRef) -> Option<Raw> {
+        self.used.insert(n.clone());
         if let Some(known) = self.raws.get(n) {
             return known.clone();
         }
@@ -151,10 +408,23 @@ impl<R: AtspiRead> AtspiTree<R> {
             return None;
         }
         let r = self.reader.raw(n);
+        self.stats.asked += 1;
         if r.is_none() {
             self.dead.insert(n.bus.clone());
         }
+        if self.detail {
+            self.detailed.insert(n.clone());
+        }
         self.raws.insert(n.clone(), r.clone());
+        // Whatever walks the tree next (the default-button search, the
+        // focus search or the walker) finds the children read already. An
+        // app's root lists its windows, which are read one at a time (a
+        // window that doesn't answer stops the app's read).
+        if let Some(raw) = &r
+            && raw.role != "application"
+        {
+            self.prefetch(n, raw.children.clone());
+        }
         r
     }
 
