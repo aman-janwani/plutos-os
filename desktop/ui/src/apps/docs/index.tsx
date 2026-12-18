@@ -871,7 +871,7 @@ function Docs({ app }: { app: AppApi }) {
           words={words}
         />
         <span class="spacer" />
-        <button type="button" class="quiet" aria-pressed={panel} onClick={() => setPanel(!panel)}>
+        <button type="button" class="quiet ask-button" aria-pressed={panel} onClick={() => setPanel(!panel)}>
           Ask the assistant
         </button>
         <button type="button" class="quiet" onClick={() => void closeWindow()}>
@@ -1011,4 +1011,4 @@ function Docs({ app }: { app: AppApi }) {
   );
 }
 
-startApp((app) => <Docs app={app} />);
+startApp((app) => <Docs app={app} />, { look: "light" });

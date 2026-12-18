@@ -548,4 +548,4 @@ function Office({ app }: { app: AppApi }) {
   );
 }
 
-startApp((app) => <Office app={app} />);
+startApp((app) => <Office app={app} />, { look: "light" });

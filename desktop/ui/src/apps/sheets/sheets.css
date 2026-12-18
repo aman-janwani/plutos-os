@@ -1,5 +1,8 @@
-/* Sheets, in a 960 x 640 window. Same ink and colours as Docs. The grid draws
-   only the cells in view (see Grid.tsx); all interface type is in rem. */
+/* Sheets, in a 960 x 640 window. The same white window as Docs (PvOffice):
+   quiet buttons, Save the one blue button, the chosen sheet on the chosen
+   fill. The grid is the sheet itself, white, and draws only the cells in view
+   (see Grid.tsx); charts keep their own colours. All interface type is in
+   rem. */
 
 .sheets {
   position: relative;
@@ -7,10 +10,10 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  --soft: var(--quiet-on-dark);
-  --key: rgba(255, 255, 255, 0.09);
-  --key-hover: rgba(255, 255, 255, 0.16);
-  --line: rgba(255, 255, 255, 0.16);
+  --soft: var(--quiet);
+  --key: var(--soft-fill);
+  --key-hover: color-mix(in srgb, var(--ink) 6%, transparent);
+  --line: var(--hairline);
 }
 .sheets button,
 .sheets select,
@@ -21,7 +24,7 @@
   font-weight: var(--fw-medium);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  color: var(--on-dark);
+  color: var(--ink);
 }
 .sheets button {
   cursor: pointer;
@@ -44,38 +47,65 @@
   padding: 5px 8px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--key);
   font-weight: var(--fw-regular);
 }
 .sheets select option {
-  color: #111;
+  color: var(--ink);
+}
+/* A field on the soft-fill side bar is white. */
+.side-panel select,
+.side-panel input[type="text"],
+.side-panel textarea {
+  background: var(--page);
 }
 .primary {
   min-height: 34px;
   padding: 5px 14px;
   border: 0;
-  border-radius: 10px;
-  background: var(--brand-on-dark);
-  color: var(--ink);
+  border-radius: 9px;
+  background: var(--brand);
+  color: var(--page);
   font-weight: var(--fw-semibold);
 }
 .sheets .primary {
-  color: var(--ink);
+  color: var(--page);
 }
+/* A quiet button: no fill, quiet words (the drawing's Export). */
 .quiet {
   min-height: 34px;
-  padding: 5px 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--key);
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  font-weight: var(--fw-semibold);
+}
+.sheets .quiet {
   color: var(--soft);
 }
 .quiet:hover {
   background: var(--key-hover);
 }
-.quiet[aria-pressed="true"],
-.quiet[aria-selected="true"] {
-  background: color-mix(in srgb, var(--brand-on-dark) 28%, transparent);
+.sheets .quiet:hover {
+  color: var(--ink);
+}
+.sheets .quiet[aria-pressed="true"],
+.sheets .quiet[aria-selected="true"] {
+  background: var(--chosen-fill);
+  color: var(--ink);
+}
+/* The assistant's button reads blue, as the drawing's Ask Plutos. */
+.sheets .quiet.ask-button {
+  color: var(--brand);
+}
+/* High contrast: a quiet button has an edge, a chosen one a thick ink edge. */
+[data-hc] .quiet {
+  border: 1px solid var(--line);
+}
+[data-hc] .quiet[aria-pressed="true"],
+[data-hc] .quiet[aria-selected="true"] {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
 }
 
 .filebar {
@@ -93,7 +123,7 @@
   font-weight: var(--fw-semibold);
   line-height: var(--lh-headline);
   letter-spacing: var(--ls-headline);
-  color: var(--on-dark);
+  color: var(--ink);
   max-width: 24ch;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -118,7 +148,7 @@
   flex-wrap: wrap;
   padding: 6px 12px;
   border-bottom: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--page);
 }
 .name-box {
   min-width: 56px;
@@ -149,7 +179,10 @@
 }
 .formula-message {
   flex: 1 0 100%;
-  color: var(--needs-you-on-dark);
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--ink);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-regular);
@@ -171,6 +204,9 @@
   overflow: auto;
   background: #fff;
   color: #111;
+  /* The line under the column letters and beside the row numbers: firmer
+     than a cell's hairline (it deepens with --quiet in high contrast). */
+  --head-line: color-mix(in srgb, var(--quiet) 60%, var(--page));
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   font-weight: var(--fw-regular);
@@ -195,7 +231,7 @@
 .head-row {
   top: 0;
   background: var(--soft-fill);
-  border-bottom: 1px solid var(--quiet-on-dark);
+  border-bottom: 1px solid var(--head-line);
   z-index: 2;
 }
 .corner,
@@ -206,7 +242,7 @@
   bottom: 0;
   box-sizing: border-box;
   background: var(--soft-fill);
-  border-right: 1px solid var(--quiet-on-dark);
+  border-right: 1px solid var(--head-line);
   z-index: 1;
 }
 .rowhead {
@@ -293,6 +329,7 @@
   gap: 4px;
   padding: 4px 12px;
   border-top: 1px solid var(--line);
+  background: var(--soft-fill);
 }
 
 /* ------------------------------------------------------- footer, banners */
@@ -315,7 +352,7 @@
   font-variant-numeric: tabular-nums;
 }
 .footer .autosave-off {
-  color: var(--on-dark);
+  color: var(--ink);
 }
 .banner {
   display: flex;
@@ -324,8 +361,12 @@
   margin: 10px 12px 0;
   padding: 8px 12px;
   border-radius: 12px;
-  background: color-mix(in srgb, var(--brand-on-dark) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--brand-on-dark) 40%, transparent);
+  background: var(--soft-fill);
+  border: 1px solid var(--line);
+}
+/* Words on a banner's tint are ink: --quiet is too faint on the red one. */
+.sheets .banner .quiet {
+  color: var(--ink);
 }
 .banner p {
   flex: 1;
@@ -335,11 +376,15 @@
   font-weight: var(--fw-regular);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  color: var(--on-dark);
+  color: var(--ink);
 }
 .banner.bad {
-  background: color-mix(in srgb, var(--needs-you-on-dark) 12%, transparent);
-  border-color: color-mix(in srgb, var(--needs-you-on-dark) 50%, transparent);
+  background: color-mix(in srgb, var(--needs-you) 10%, var(--page));
+  border-color: color-mix(in srgb, var(--needs-you) 40%, var(--page));
+}
+[data-hc] .banner,
+[data-hc] .banner.bad {
+  border-color: var(--ink);
 }
 .sheet-backdrop {
   position: absolute;
@@ -347,15 +392,16 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: color-mix(in srgb, var(--surface-dark) 70%, transparent);
+  background: color-mix(in srgb, var(--ink) 40%, transparent);
   z-index: 5;
 }
 .sheet-card {
   width: min(420px, 90%);
   padding: 18px 20px;
   border-radius: 14px;
-  background: #221f25;
+  background: var(--page);
   border: 1px solid var(--line);
+  box-shadow: 0 24px 60px -20px rgba(9, 20, 55, 0.45);
 }
 .sheet-card h2 {
   margin: 0 0 6px;
@@ -390,7 +436,7 @@
   overflow-y: auto;
   padding: 12px 14px;
   border-inline-start: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--soft-fill);
 }
 .side-head {
   display: flex;
@@ -405,7 +451,7 @@
   font-weight: var(--fw-semibold);
   line-height: var(--lh-headline);
   letter-spacing: var(--ls-headline);
-  color: var(--on-dark);
+  color: var(--ink);
 }
 .side-section {
   display: flex;
@@ -431,7 +477,7 @@
   gap: 8px;
   padding: 10px 12px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--page);
   border: 1px solid var(--line);
 }
 .suggestion-top {
@@ -477,17 +523,23 @@
 }
 .diff .at {
   flex: 0 0 3.5em;
-  color: var(--brand-on-dark);
+  color: var(--brand);
 }
 .diff del {
   color: var(--soft);
 }
 .diff ins {
   text-decoration: none;
-  color: var(--on-dark);
+  color: var(--ink);
   font-weight: var(--fw-semibold);
 }
+/* Where the answer came from: ink words after a dot, green for this device,
+   red for the cloud (on light these colours are dots, never text). */
 .where {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
   font-family: var(--font-ui);
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
@@ -495,15 +547,36 @@
   letter-spacing: var(--ls-caption);
   font-variant-numeric: tabular-nums;
 }
-.where.device {
-  color: var(--working-on-dark);
+.where::before,
+.problem::before,
+.formula-message::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
 }
-.where.cloud {
-  color: var(--needs-you-on-dark);
+.where.device::before {
+  background: var(--working);
+}
+.where.cloud::before,
+.problem::before,
+.formula-message::before {
+  background: var(--needs-you);
+}
+/* A problem: ink words after a red dot, the dot on the first line. */
+.problem::before {
+  margin-top: calc((var(--lh-body) * 1em - 8px) / 2);
+}
+.formula-message::before {
+  margin-top: calc((var(--lh-footnote) * 1em - 8px) / 2);
 }
 .problem {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
   margin: 0;
-  color: var(--needs-you-on-dark);
+  color: var(--ink);
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   font-weight: var(--fw-regular);
@@ -514,7 +587,8 @@
   margin: 0;
   padding: 8px;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--page);
+  border: 1px solid var(--line);
 }
 .chart figcaption {
   font-family: var(--font-ui);

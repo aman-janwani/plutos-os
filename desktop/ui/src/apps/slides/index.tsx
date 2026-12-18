@@ -589,7 +589,7 @@ function Slides({ app }: { app: AppApi }) {
         <button type="button" class="slides-key" onClick={() => void openDeck()}>
           Open
         </button>
-        <button type="button" class="slides-key" data-pap-key="save" onClick={() => void save()} disabled={busy}>
+        <button type="button" class="slides-go" data-pap-key="save" onClick={() => void save()} disabled={busy}>
           {word("save")}
         </button>
         <label>
@@ -633,7 +633,7 @@ function Slides({ app }: { app: AppApi }) {
         <button type="button" class="slides-key" onClick={() => void present(index)}>
           Present from here
         </button>
-        <button type="button" class="slides-go" onClick={() => void present(0)}>
+        <button type="button" class="slides-key" onClick={() => void present(0)}>
           Present
         </button>
       </div>
@@ -671,4 +671,4 @@ function Slides({ app }: { app: AppApi }) {
   );
 }
 
-startApp((app) => <Slides app={app} />);
+startApp((app) => <Slides app={app} />, { look: "light" });

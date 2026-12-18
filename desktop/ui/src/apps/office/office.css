@@ -1,12 +1,14 @@
-/* Office: a dark bar with the tabs, a light page under it (the design's one
-   window). The editors keep their own look inside their frames. */
+/* Office: a white window (PvOffice): a white bar with the tabs, the chosen
+   tab on --chosen-fill, and the Home page or a file's editor under it. Each
+   editor draws its own light look inside its frame; documents keep their own
+   colours. */
 .office {
   position: absolute;
   inset: 0;
   display: flex;
   flex-direction: column;
-  background: var(--ground);
-  color: var(--on-dark);
+  background: var(--page);
+  color: var(--ink);
   font-family: var(--font-ui);
 }
 
@@ -18,6 +20,7 @@
   gap: 14px;
   padding: 0 14px 0 18px;
   box-sizing: border-box;
+  border-bottom: 1px solid var(--hairline);
 }
 .brand {
   flex: none;
@@ -56,7 +59,7 @@
   border-radius: 10px;
   border: 0;
   background: transparent;
-  color: #fff;
+  color: var(--ink);
   font: inherit;
   font-size: var(--fs-footnote);
   font-weight: var(--fw-medium);
@@ -73,15 +76,18 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
-.tab[aria-selected="true"] {
-  background: rgba(255, 255, 255, 0.22);
+.tab:hover {
+  background: var(--soft-fill);
+}
+.tab[aria-selected="true"],
+.tab[aria-selected="true"]:hover {
+  background: var(--chosen-fill);
   font-weight: var(--fw-semibold);
 }
-.tab:hover {
-  background: rgba(255, 255, 255, 0.12);
-}
-.tab[aria-selected="true"]:hover {
-  background: rgba(255, 255, 255, 0.26);
+/* High contrast: the chosen tab also has an ink edge, not only a pale fill. */
+[data-hc] .tab[aria-selected="true"] {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
 }
 .mark {
   flex: none;
@@ -90,7 +96,7 @@
   border-radius: 3px;
 }
 .mark-home {
-  background: #fff;
+  background: var(--quiet);
 }
 .label {
   white-space: nowrap;
@@ -102,7 +108,7 @@
   width: 7px;
   height: 7px;
   border-radius: 999px;
-  background: var(--needs-you-on-dark);
+  background: var(--needs-you);
 }
 .dirty[hidden] {
   display: none;
@@ -114,16 +120,15 @@
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: #fff;
+  color: var(--quiet);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  opacity: 0.75;
 }
 .tab-close:hover {
-  background: rgba(255, 255, 255, 0.2);
-  opacity: 1;
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  color: var(--ink);
 }
 .tab-plus {
   flex: none;
@@ -132,14 +137,15 @@
   border: 0;
   border-radius: 10px;
   background: transparent;
-  color: #fff;
+  color: var(--quiet);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
 }
 .tab-plus:hover {
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--soft-fill);
+  color: var(--ink);
 }
 
 .body {
@@ -148,8 +154,6 @@
   position: relative;
   background: var(--page);
   color: var(--ink);
-  border-top-left-radius: 18px;
-  border-top-right-radius: 18px;
   overflow: hidden;
 }
 .panel {
@@ -165,7 +169,7 @@
   width: 100%;
   height: 100%;
   border: 0;
-  background: var(--ground);
+  background: var(--page);
 }
 .home-slot[hidden] {
   display: none;
@@ -216,7 +220,7 @@
   padding: 0 16px;
   border-radius: 999px;
   border: 1px solid var(--hairline);
-  background: #fff;
+  background: var(--page);
   color: var(--ink);
   font: inherit;
   font-size: var(--fs-body);
@@ -248,7 +252,7 @@
   padding: 0;
   border-radius: 20px;
   border: 1px solid var(--hairline);
-  background: #fff;
+  background: var(--page);
   cursor: pointer;
   overflow: hidden;
   display: flex;
@@ -300,7 +304,7 @@
   gap: 12px;
   border-radius: 16px;
   border: 1px solid var(--hairline);
-  background: #fff;
+  background: var(--page);
   cursor: pointer;
   text-align: left;
   font: inherit;
@@ -341,8 +345,8 @@
   box-sizing: border-box;
   padding: 0 8px 0 14px;
   border-radius: 999px;
-  background: var(--surface-dark);
-  color: var(--on-dark);
+  background: var(--soft-fill);
+  color: var(--ink);
 }
 .orb {
   flex: none;
@@ -350,20 +354,20 @@
   height: 12px;
   margin-inline: 8px 2px;
   border-radius: 999px;
-  background: var(--working-on-dark);
+  background: var(--working);
 }
 .ask input {
   flex: 1;
   min-width: 0;
   border: 0;
   background: transparent;
-  color: var(--on-dark);
+  color: var(--ink);
   font: inherit;
   font-size: var(--fs-body);
   outline: none;
 }
 .ask input::placeholder {
-  color: color-mix(in srgb, var(--on-dark) 75%, transparent);
+  color: var(--quiet);
 }
 .ask:focus-within {
   outline: var(--focus-ring);
@@ -375,8 +379,8 @@
   padding: 0 18px;
   border-radius: 999px;
   border: 0;
-  background: var(--brand-on-dark);
-  color: var(--ink);
+  background: var(--brand);
+  color: var(--page);
   font: inherit;
   font-size: var(--fs-body);
   font-weight: var(--fw-semibold);
@@ -408,23 +412,37 @@
   padding: 0 12px;
   border-radius: 999px;
   border: 1px solid var(--hairline);
-  background: #fff;
+  background: var(--page);
   color: var(--ink);
   font: inherit;
   font-size: var(--fs-footnote);
   cursor: pointer;
 }
+.chip:hover {
+  background: var(--soft-fill);
+}
 .chip[aria-checked="true"] {
-  background: var(--ink);
+  background: var(--chosen-fill);
+  border-color: var(--chosen-fill);
+  font-weight: var(--fw-semibold);
+}
+[data-hc] .chip[aria-checked="true"] {
   border-color: var(--ink);
-  color: #fff;
+  outline: 1px solid var(--ink);
+  outline-offset: -2px;
+}
+@media (forced-colors: active) {
+  .chip[aria-checked="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }
 .recent-list {
   list-style: none;
   margin: 0;
   padding: 0;
   border-radius: 16px;
-  background: #fff;
+  background: var(--page);
   border: 1px solid var(--hairline);
 }
 .recent-list:empty {
@@ -499,15 +517,12 @@
   outline: var(--focus-ring);
   outline-offset: 2px;
 }
-.office-home :focus-visible {
-  outline-color: var(--brand);
-}
 
 /* The question before something unsaved is lost. */
 .office-backdrop {
   position: absolute;
   inset: 0;
-  background: color-mix(in srgb, var(--surface-dark) 55%, transparent);
+  background: color-mix(in srgb, var(--ink) 40%, transparent);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -518,9 +533,10 @@
   max-width: calc(100% - 32px);
   padding: 22px;
   border-radius: 18px;
-  background: #fff;
+  background: var(--page);
   color: var(--ink);
-  box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.6);
+  border: 1px solid var(--hairline);
+  box-shadow: 0 24px 60px -20px rgba(9, 20, 55, 0.45);
 }
 .office-ask h2 {
   margin: 0 0 6px;
@@ -543,7 +559,7 @@
   padding: 0 16px;
   border-radius: 999px;
   border: 1px solid var(--hairline);
-  background: #fff;
+  background: var(--page);
   color: var(--ink);
   font: inherit;
   font-size: var(--fs-body);
@@ -553,9 +569,9 @@
 .office-ask-buttons .primary {
   background: var(--brand);
   border-color: var(--brand);
-  color: #fff;
+  color: var(--page);
 }
 .office-ask :focus-visible {
-  outline: 2px solid var(--brand);
+  outline: var(--focus-ring);
   outline-offset: 2px;
 }

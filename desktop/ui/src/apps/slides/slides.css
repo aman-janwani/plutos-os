@@ -1,5 +1,7 @@
-/* Slides, in a 960 x 640 window. Dark ground around white slides; blue for the one
-   thing to do, green for "on this device". All interface type is in rem so the
+/* Slides, in a 960 x 640 window: the same white window as Docs (PvOffice).
+   Quiet buttons, Save the one blue button; the slide being edited on a
+   --soft-fill desk with a soft shadow; slides keep their own colours. The
+   slideshow and the presenter view stay dark (below). All interface type is in rem so the
    text scale applies; a slide's own type scales with the slide (cqw). */
 
 .slides {
@@ -8,10 +10,10 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  --soft: var(--quiet-on-dark);
-  --key: rgba(255, 255, 255, 0.09);
-  --key-hover: rgba(255, 255, 255, 0.16);
-  --line: rgba(255, 255, 255, 0.16);
+  --soft: var(--quiet);
+  --key: var(--soft-fill);
+  --key-hover: color-mix(in srgb, var(--ink) 6%, transparent);
+  --line: var(--hairline);
 }
 .slides button,
 .slides select,
@@ -22,7 +24,7 @@
   font-weight: var(--fw-medium);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  color: var(--on-dark);
+  color: var(--ink);
 }
 .slides button {
   cursor: pointer;
@@ -46,24 +48,36 @@
   clip-path: inset(50%);
 }
 
+/* A quiet button: no fill, quiet words (the drawing's Export). */
 .slides-key {
-  background: var(--key);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 0.375rem 0.75rem;
+  background: none;
+  border: 0;
+  border-radius: 9px;
+  padding: 0.375rem 0.625rem;
   min-height: 2rem;
+}
+.slides .slides-key {
+  color: var(--soft);
+  font-weight: var(--fw-semibold);
 }
 .slides-key:hover:not([disabled]) {
   background: var(--key-hover);
 }
+.slides .slides-key:hover:not([disabled]) {
+  color: var(--ink);
+}
+[data-hc] .slides-key {
+  border: 1px solid var(--line);
+}
+/* The one main action (Save): blue with white words. */
 .slides-go {
-  background: var(--brand-on-dark);
+  background: var(--brand);
   border: 0;
-  border-radius: 8px;
-  padding: 0.375rem 1rem;
+  border-radius: 9px;
+  padding: 0.375rem 0.875rem;
   min-height: 2rem;
-  color: var(--ink) !important;
-  font-weight: var(--fw-bold) !important;
+  color: var(--page) !important;
+  font-weight: var(--fw-semibold) !important;
 }
 
 .slides-toolbar {
@@ -73,6 +87,7 @@
   gap: 0.5rem;
   padding: 0.5rem 0.75rem;
   border-bottom: 1px solid var(--line);
+  background: var(--page);
 }
 .slides-toolbar .name {
   font-family: var(--font-ui);
@@ -91,13 +106,25 @@
   border-radius: 8px;
   padding: 0.375rem 0.5rem;
 }
+/* Fields on the desk are white. */
+.field input,
+.field select,
+.field textarea {
+  background: var(--page);
+}
 
 .notice {
   padding: 0.5rem 0.75rem;
-  background: color-mix(in srgb, var(--brand-on-dark) 14%, transparent);
+  background: var(--soft-fill);
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
 }
 .notice[data-bad="true"] {
-  background: color-mix(in srgb, var(--needs-you-on-dark) 20%, transparent);
+  background: color-mix(in srgb, var(--needs-you) 10%, var(--page));
+}
+/* Words on a notice's tint are ink: --quiet is too faint on the red one. */
+.slides .notice .slides-key {
+  color: var(--ink);
 }
 .notice button {
   margin-left: 0.5rem;
@@ -117,6 +144,7 @@
   flex-direction: column;
   border-right: 1px solid var(--line);
   min-height: 0;
+  background: var(--page);
 }
 .sorter ol {
   list-style: none;
@@ -136,14 +164,25 @@
   padding: 0.25rem;
   margin-bottom: 0.25rem;
 }
+.sorter-item:hover {
+  background: var(--soft-fill);
+}
 .sorter-item[aria-current="true"] {
-  border-color: var(--brand-on-dark);
-  background: var(--key);
+  border-color: var(--brand);
+  background: var(--chosen-fill);
 }
 .sorter-n {
   width: 1.25rem;
   text-align: right;
   color: var(--soft);
+}
+/* --quiet is too faint on the chosen fill: the chosen slide's number is ink. */
+.sorter-item[aria-current="true"] .sorter-n {
+  color: var(--ink);
+}
+/* A white slide shows its edge on the white list (its colours stay its own). */
+.sorter-thumb .slide {
+  box-shadow: 0 0 0 1px var(--line);
 }
 .sorter-thumb {
   flex: 1;
@@ -164,10 +203,15 @@
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+  /* The desk the slide lies on. */
+  background: var(--soft-fill);
 }
 .stage-preview {
   width: min(100%, 34rem);
   align-self: center;
+}
+.stage-preview .slide {
+  box-shadow: 0 1px 5px rgba(20, 35, 80, 0.14);
 }
 .stage-fields {
   display: flex;
@@ -257,7 +301,10 @@
   border: 0.3cqw dashed var(--accent);
 }
 
-/* The slideshow and the presenter view. */
+/* The slideshow and the presenter view stay dark: the show is the slide on
+   black, as a projector shows it, and the presenter view is read in a dim
+   room beside it, where a white screen would glare. So they keep the dark
+   roles (--ground, --on-dark, --brand-on-dark) on purpose. */
 .show {
   position: fixed;
   inset: 0;
@@ -279,6 +326,12 @@
   position: fixed;
   inset: 0;
   background: var(--ground);
+  color: var(--on-dark);
+  --soft: var(--quiet-on-dark);
+  --key: rgba(255, 255, 255, 0.09);
+  --key-hover: rgba(255, 255, 255, 0.16);
+  --line: rgba(255, 255, 255, 0.16);
+  --focus-ring: 2px solid var(--brand-on-dark);
   display: grid;
   grid-template-columns: 3fr 2fr;
   gap: 1rem;
@@ -317,6 +370,35 @@
   display: flex;
   align-items: center;
   gap: 0.75rem;
+}
+[data-hc] .presenter {
+  --soft: var(--on-dark);
+  --line: var(--on-dark);
+}
+.presenter button {
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  line-height: var(--lh-body);
+  letter-spacing: var(--ls-body);
+  color: var(--on-dark);
+  cursor: pointer;
+}
+.presenter button:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+.presenter [disabled] {
+  opacity: 0.55;
+  cursor: default;
+}
+.presenter .slides-key {
+  background: var(--key);
+  border: 1px solid var(--line);
+}
+.presenter .slides-go {
+  background: var(--brand-on-dark);
+  color: var(--ink) !important;
 }
 .presenter-timer {
   font-family: var(--font-ui);

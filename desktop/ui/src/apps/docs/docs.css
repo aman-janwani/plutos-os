@@ -1,5 +1,6 @@
-/* Docs, in a 960 x 640 window. Dark ground around a white page; blue for the one
-   thing to do, green for "on this device". Inter for headings, Inter for the
+/* Docs, in a 960 x 640 window (PvOffice): a white window, the page white on a
+   --soft-fill desk; quiet buttons, Save the one blue button; "on this device"
+   and "the cloud" as dots beside words. Inter for headings, Inter for the
    interface. The page itself uses the document's own fonts (Carlito, Caladea
    and the Liberation set, metric twins of Calibri, Cambria, Arial, Times New
    Roman and Courier New), then Noto for Tamil and Hindi. All interface type is
@@ -11,10 +12,10 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  --soft: var(--quiet-on-dark);
-  --key: rgba(255, 255, 255, 0.09);
-  --key-hover: rgba(255, 255, 255, 0.16);
-  --line: rgba(255, 255, 255, 0.16);
+  --soft: var(--quiet);
+  --key: var(--soft-fill);
+  --key-hover: color-mix(in srgb, var(--ink) 6%, transparent);
+  --line: var(--hairline);
 }
 
 .docs button,
@@ -26,7 +27,7 @@
   font-weight: var(--fw-medium);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  color: var(--on-dark);
+  color: var(--ink);
 }
 .docs button {
   cursor: pointer;
@@ -47,24 +48,43 @@
   min-height: 34px;
   padding: 5px 14px;
   border: 0;
-  border-radius: 10px;
-  background: var(--brand-on-dark);
-  color: var(--ink);
+  border-radius: 9px;
+  background: var(--brand);
+  color: var(--page);
   font-weight: var(--fw-semibold);
 }
 .docs .primary {
-  color: var(--ink);
+  color: var(--page);
 }
+/* A quiet button: no fill, quiet words (the drawing's Export). */
 .quiet {
   min-height: 34px;
-  padding: 5px 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--key);
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  font-weight: var(--fw-semibold);
+}
+.docs .quiet {
   color: var(--soft);
 }
 .quiet:hover {
   background: var(--key-hover);
+}
+.docs .quiet:hover {
+  color: var(--ink);
+}
+.docs .quiet[aria-pressed="true"] {
+  background: var(--chosen-fill);
+  color: var(--ink);
+}
+/* The assistant's button reads blue, as the drawing's Ask Plutos. */
+.docs .quiet.ask-button {
+  color: var(--brand);
+}
+/* High contrast: a quiet button has an edge. */
+[data-hc] .quiet {
+  border: 1px solid var(--line);
 }
 
 /* ------------------------------------------------------------ the bars */
@@ -84,7 +104,7 @@
   font-weight: var(--fw-semibold);
   line-height: var(--lh-headline);
   letter-spacing: var(--ls-headline);
-  color: var(--on-dark);
+  color: var(--ink);
   max-width: 24ch;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -101,26 +121,40 @@
   gap: 4px 10px;
   padding: 6px 12px;
   border-bottom: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--page);
 }
 .tb-group {
   display: flex;
   align-items: center;
   gap: 2px;
 }
+/* Formatting keys: quiet icons; a chosen one (bold on, say) on the chosen
+   fill in ink. */
 .tb {
   min-width: 32px;
   min-height: 32px;
   padding: 2px 6px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 7px;
   background: transparent;
+}
+.docs .tb {
+  color: var(--soft);
 }
 .tb:hover {
   background: var(--key-hover);
 }
-.tb[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--brand-on-dark) 28%, transparent);
+.docs .tb:hover {
+  color: var(--ink);
+}
+.docs .tb[aria-pressed="true"] {
+  background: var(--chosen-fill);
+  color: var(--ink);
+  font-weight: var(--fw-semibold);
+}
+[data-hc] .tb[aria-pressed="true"] {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
 }
 .tb.wide {
   padding: 2px 10px;
@@ -132,7 +166,7 @@
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 2px 8px;
-  background: #221f25;
+  background: var(--key);
 }
 .tb-select.narrow {
   width: 5.5rem;
@@ -152,12 +186,14 @@
   flex: 1;
   min-width: 0;
   overflow-y: auto;
-  padding: 22px 16px 40px;
+  padding: 24px 16px 40px;
+  /* The desk the page lies on. */
+  background: var(--soft-fill);
 }
 .scroll .none {
   margin: 0 auto;
   width: min(794px, 100%);
-  color: var(--on-dark);
+  color: var(--ink);
 }
 .paper[hidden] {
   display: none;
@@ -171,7 +207,8 @@
   background: #fff;
   color: #111;
   border-radius: 4px;
-  box-shadow: 0 6px 30px rgba(0, 0, 0, 0.45);
+  /* A soft shadow on the desk (the page and its text keep their colours). */
+  box-shadow: 0 1px 5px rgba(20, 35, 80, 0.14);
 }
 
 /* The document's own text. */
@@ -272,7 +309,7 @@
   content: "";
   position: absolute;
   inset: 0;
-  background: color-mix(in srgb, var(--brand-on-dark) 35%, transparent);
+  background: color-mix(in srgb, var(--brand) 22%, transparent);
   pointer-events: none;
 }
 
@@ -295,11 +332,8 @@
   font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
 }
-.footer .problem {
-  color: var(--needs-you-on-dark);
-}
 .footer .autosave-off {
-  color: var(--on-dark);
+  color: var(--ink);
 }
 
 /* --------------------------------------------------------- banners, cards */
@@ -311,8 +345,12 @@
   margin: 10px 12px 0;
   padding: 8px 12px;
   border-radius: 12px;
-  background: color-mix(in srgb, var(--brand-on-dark) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--brand-on-dark) 40%, transparent);
+  background: var(--soft-fill);
+  border: 1px solid var(--line);
+}
+/* Words on a banner's tint are ink: --quiet is too faint on the red one. */
+.docs .banner .quiet {
+  color: var(--ink);
 }
 .banner p {
   flex: 1;
@@ -322,11 +360,15 @@
   font-weight: var(--fw-regular);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  color: var(--on-dark);
+  color: var(--ink);
 }
 .banner.bad {
-  background: color-mix(in srgb, var(--needs-you-on-dark) 12%, transparent);
-  border-color: color-mix(in srgb, var(--needs-you-on-dark) 50%, transparent);
+  background: color-mix(in srgb, var(--needs-you) 10%, var(--page));
+  border-color: color-mix(in srgb, var(--needs-you) 40%, var(--page));
+}
+[data-hc] .banner,
+[data-hc] .banner.bad {
+  border-color: var(--ink);
 }
 
 /* The unsaved-changes question, a sheet over the page. */
@@ -336,15 +378,16 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: color-mix(in srgb, var(--surface-dark) 70%, transparent);
+  background: color-mix(in srgb, var(--ink) 40%, transparent);
   z-index: 5;
 }
 .sheet {
   width: min(420px, 90%);
   padding: 18px 20px;
   border-radius: 14px;
-  background: #221f25;
+  background: var(--page);
   border: 1px solid var(--line);
+  box-shadow: 0 24px 60px -20px rgba(9, 20, 55, 0.45);
 }
 .sheet h2 {
   margin: 0 0 6px;
@@ -379,7 +422,7 @@
   overflow-y: auto;
   padding: 12px 14px;
   border-inline-start: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--soft-fill);
 }
 .ask-head {
   display: flex;
@@ -394,7 +437,7 @@
   font-weight: var(--fw-semibold);
   line-height: var(--lh-headline);
   letter-spacing: var(--ls-headline);
-  color: var(--on-dark);
+  color: var(--ink);
 }
 .ask-section h3 {
   font-size: var(--fs-body);
@@ -411,7 +454,7 @@
   padding: 8px 10px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--page);
   font-weight: var(--fw-regular);
 }
 .field-label,
@@ -430,7 +473,7 @@
   gap: 8px;
   padding: 10px 12px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--page);
   border: 1px solid var(--line);
 }
 .suggestion-top {
@@ -449,13 +492,19 @@
   font-weight: var(--fw-regular);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  color: var(--on-dark);
+  color: var(--ink);
 }
 .suggestion-actions {
   display: flex;
   gap: 8px;
 }
+/* Where the answer came from: ink words after a dot, green for this device,
+   red for the cloud (on light these colours are dots, never text). */
 .where {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
   font-family: var(--font-ui);
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
@@ -463,15 +512,31 @@
   letter-spacing: var(--ls-caption);
   font-variant-numeric: tabular-nums;
 }
-.where.device {
-  color: var(--working-on-dark);
+.where::before,
+.problem::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
 }
-.where.cloud {
-  color: var(--needs-you-on-dark);
+.where.device::before {
+  background: var(--working);
+}
+.where.cloud::before,
+.problem::before {
+  background: var(--needs-you);
+}
+/* A problem: ink words after a red dot, the dot on the first line. */
+.problem::before {
+  margin-top: calc((var(--lh-body) * 1em - 8px) / 2);
 }
 .problem {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
   margin: 0;
-  color: var(--needs-you-on-dark);
+  color: var(--ink);
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   font-weight: var(--fw-regular);
