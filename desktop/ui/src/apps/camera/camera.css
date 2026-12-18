@@ -1,5 +1,16 @@
-/* Camera: a short strip of controls under the native preview. Dark ground behind, blue for the one
-   thing to do, green for "on this device". Type is in rem so the text scale applies. */
+/* Camera: a short strip of controls under the live picture, white (board:
+   PvCamera; startApp's look "light", so the frame draws the page --page and
+   the text --ink). The picture itself is not in this page: the window draws
+   it natively above the strip (desktop/apps/camera), so no video passes
+   through here and nothing here colours it. Photo / Video / Scan / Check
+   before a call are one switch on --soft-fill with the chosen mode on
+   --chosen-fill, the shutter is the one --brand button with white words, and
+   "on this device" is a --working dot beside quiet words. Type is in rem so
+   the text scale applies.
+
+   High contrast (hc.css) turns --hairline ink and deepens --quiet; the
+   switch, keys, cards and the meter then get an ink edge. It also sets
+   --line for the dark surfaces, so that name is not used here. */
 .camera {
   flex: 1;
   min-height: 0;
@@ -7,9 +18,8 @@
   flex-direction: column;
   gap: 0.5rem;
   padding: 0.5rem 0.75rem;
-  --key: rgba(255, 255, 255, 0.09);
-  --key-hover: rgba(255, 255, 255, 0.16);
-  --line: rgba(255, 255, 255, 0.16);
+  /* Under the pointer: a touch of ink over the soft fill. */
+  --key-hover: color-mix(in srgb, var(--ink) 6%, var(--soft-fill));
 }
 .camera [hidden] {
   display: none !important;
@@ -21,7 +31,7 @@
   font-weight: var(--fw-medium);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  color: var(--on-dark);
+  color: var(--ink);
 }
 .camera button {
   cursor: pointer;
@@ -45,19 +55,27 @@
 }
 .cam-device {
   margin-inline-start: auto;
-  color: var(--working-on-dark);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--quiet);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
 }
-.cam-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem;
+/* "Working" (on this device) on light is a dot beside the words. */
+.cam-device::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--working);
 }
+
 .cam-key {
-  background: var(--key);
-  border: 1px solid var(--line);
+  background: var(--soft-fill);
+  border: 1px solid transparent;
   border-radius: 8px;
   padding: 0.375rem 0.75rem;
   min-height: 2rem;
@@ -65,44 +83,82 @@
 .cam-key:hover:not([disabled]) {
   background: var(--key-hover);
 }
-.cam-key[aria-selected="true"] {
-  border-color: var(--brand-on-dark);
-  background: color-mix(in srgb, var(--brand-on-dark) 18%, transparent);
+[data-hc] .cam-key {
+  border-color: var(--hairline);
 }
+
+/* The modes: one switch below the picture, as drawn (Photo, then Video). */
+.cam-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--soft-fill);
+}
+[data-hc] .cam-tabs {
+  background: var(--page);
+  border-color: var(--hairline);
+}
+.cam-tabs .cam-key {
+  background: transparent;
+  border-color: transparent;
+  border-radius: 10px;
+  color: var(--quiet);
+}
+.cam-tabs .cam-key:hover:not([disabled]) {
+  background: var(--key-hover);
+  color: var(--ink);
+}
+.cam-tabs .cam-key[aria-selected="true"] {
+  background: var(--chosen-fill);
+  color: var(--ink);
+  font-weight: var(--fw-semibold);
+}
+/* High contrast: the chosen mode gets an ink edge as well as its fill. */
+[data-hc] .cam-tabs .cam-key[aria-selected="true"] {
+  border-color: var(--hairline);
+}
+
 .cam-shutter {
-  background: var(--brand-on-dark);
+  background: var(--brand);
   border: 0;
   border-radius: 999px;
   min-height: 2.5rem;
   padding: 0.5rem 1.5rem;
-  color: var(--ink) !important;
-  font-weight: var(--fw-bold) !important;
+  color: var(--page) !important;
+  font-weight: var(--fw-semibold) !important;
 }
 .cam-shutter:hover:not([disabled]) {
-  filter: brightness(1.08);
+  background: color-mix(in srgb, var(--ink) 14%, var(--brand));
 }
-.cam-rec {
-  background: var(--on-dark);
+/* While a video records, the shutter turns ink, so it reads apart from
+   "Start recording" (its words say "Stop recording" too). */
+.cam-rec,
+.cam-rec:hover:not([disabled]) {
+  background: var(--ink);
 }
 .cam-time {
   font-variant-numeric: tabular-nums;
-  color: var(--on-dark);
+  color: var(--ink);
 }
 .cam-look {
   display: flex;
   align-items: center;
   gap: 0.375rem;
-  color: var(--quiet-on-dark);
+  color: var(--quiet);
 }
 .cam-look select {
-  background: var(--key);
-  border: 1px solid var(--line);
+  color-scheme: light;
+  background: var(--soft-fill);
+  border: 1px solid var(--hairline);
   border-radius: 8px;
   padding: 0.25rem 0.5rem;
 }
 .cam-hint {
   margin: 0.25rem 0 0;
-  color: var(--quiet-on-dark);
+  color: var(--quiet);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
@@ -116,15 +172,15 @@
   flex: 1;
   min-width: 8rem;
   height: 0.75rem;
-  border: 1px solid var(--line);
+  border: 1px solid var(--hairline);
   border-radius: 999px;
   overflow: hidden;
-  background: var(--key);
+  background: var(--soft-fill);
 }
 .cam-meter-fill {
   /* As wide as the meter and slid in from the left (the meter clips it). */
   height: 100%;
-  background: var(--brand-on-dark);
+  background: var(--brand);
   transition: translate var(--dur-fast) var(--ease-standard);
 }
 .cam-card,
@@ -134,18 +190,41 @@
   gap: 0.5rem;
   margin: 0;
   padding: 0.5rem 0.75rem;
+  border: 1px solid transparent;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--needs-you-on-dark) 22%, transparent);
-  color: var(--on-dark);
+  background: var(--soft-fill);
+  color: var(--ink);
   font-size: var(--fs-body);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
+}
+[data-hc] .cam-card,
+[data-hc] .cam-notice {
+  border-color: var(--hairline);
+}
+/* A problem (no camera, or the camera was lost): a --needs-you dot beside
+   ink words, which say it too. */
+.cam-card::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--needs-you);
+}
+/* A key on a soft card stands on the page, so it still reads as a key. */
+.cam-card .cam-key,
+.cam-notice .cam-key {
+  background: var(--page);
 }
 .cam-card p,
 .cam-notice span {
   flex: 1;
   margin: 0;
 }
-.cam-notice {
-  background: var(--key);
+@media (forced-colors: active) {
+  .cam-device::before,
+  .cam-card::before {
+    background: CanvasText;
+  }
 }

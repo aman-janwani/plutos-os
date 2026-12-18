@@ -123,4 +123,4 @@ function Camera({ app }: { app: AppApi }) {
   );
 }
 
-startApp((app) => <Camera app={app} />);
+startApp((app) => <Camera app={app} />, { look: "light" });
