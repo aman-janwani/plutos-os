@@ -60,7 +60,7 @@ use tokio::sync::watch;
 
 use super::bridge::{Glance, SettleGuess, WRAP_DEPTH};
 use super::desktop::{Desktop, NodeOrigin, SourceRef, WINDOW_KEY, helpers_key, wraps_secure};
-use super::invoke::lock;
+use super::invoke::{Decided, lock};
 use super::sources::{NativeSource, SEE, SEE_TEXT, SHELL_KEY, SharedSources, Sources};
 pub use crate::pikko::config::WaitLimits;
 
@@ -132,6 +132,13 @@ pub trait WaitWatch: Send + Sync {
     /// `words` ([`your_turn_words`]).
     async fn your_turn(&self, words: &str) {
         let _ = words;
+    }
+    /// The rights a text-loop session decided (Task 24), by each app's real
+    /// identity; None outside one (today's loop: every readable source).
+    /// A wait reads and reports on only the apps decided with `see` and
+    /// `see text`, and Plutos's own surfaces.
+    fn decided(&self) -> Option<Decided> {
+        None
     }
 }
 
@@ -233,6 +240,7 @@ pub async fn wait(
     // its window is where the student's keys are expected.
     let mut press_windows: Vec<u64> = Vec::new();
     let mut press_name: Option<String> = None;
+    let mut decided = watch.decided();
     {
         let d = lock(desktop);
         let s = lock(native);
@@ -242,6 +250,7 @@ pub async fn wait(
             sources: &s,
             cache: &cache,
             bridge: None,
+            decided: decided.as_ref(),
         };
         for r in cond.pressed_refs() {
             let Located::One(_, src, own) = view.locate(r) else {
@@ -327,6 +336,8 @@ pub async fn wait(
         }
         // Seen: a bump from now on wakes it.
         let _ = bumps.borrow_and_update();
+        // The session's rights as they are now (an answer may come meanwhile).
+        decided = watch.decided();
         let (out, at) = {
             // The desktop first, then the sources (the order every reader
             // takes).
@@ -337,6 +348,7 @@ pub async fn wait(
                 sources: &s,
                 cache: &cache,
                 bridge: guess.as_ref(),
+                decided: decided.as_ref(),
             };
             let doubt = Doubt {
                 watch,
@@ -407,10 +419,18 @@ pub async fn wait(
 /// What a look (`u`, a `PapScope::Settle` read) shows of the apps the
 /// accessibility bridge reads, for the settle guess: None when none of its
 /// nodes came from the bridge.
-pub fn glance(desktop: &Desktop, u: &pikko_agent::computer::pap::PapUpdate) -> Option<Glance> {
+pub fn glance(
+    desktop: &Desktop,
+    u: &pikko_agent::computer::pap::PapUpdate,
+    decided: Option<&Decided>,
+) -> Option<Glance> {
     let mut m = Mirror::new();
     if !u.apply_to(&mut m) {
         return None;
+    }
+    // A session sees only the apps its rights let it (Task 24).
+    if let Some(d) = decided {
+        m = only_allowed(&m, d);
     }
     let mut any = false;
     let mut busy = false;
@@ -650,6 +670,9 @@ struct LiveView<'a> {
     cache: &'a RefCell<KeyCache>,
     /// The bridge's settle guess, for the whole screen only.
     bridge: Option<&'a SettleGuess>,
+    /// A text-loop session's decided rights (Task 24): only the sources
+    /// they let it see are read.
+    decided: Option<&'a Decided>,
 }
 
 /// A source whose tree may be read.
@@ -657,7 +680,69 @@ fn readable(s: &NativeSource) -> bool {
     !s.unread && s.rights & SEE != 0
 }
 
+/// Whether a session's decided rights (`decided`; None: no session) let a
+/// wait read source `s`: Plutos's own surfaces always, an app's window
+/// only when its app (the compositor's identity) was decided with `see`
+/// and `see text`, as the session's reads show it.
+pub fn allowed(decided: Option<&Decided>, s: &NativeSource) -> bool {
+    let Some(d) = decided else {
+        return true;
+    };
+    if s.shell_surface.is_some() {
+        return true;
+    }
+    d.get(&s.app_id)
+        .is_some_and(|r| u32::from(*r) & (SEE | SEE_TEXT) == SEE | SEE_TEXT)
+}
+
+/// `m` (a look) without the windows a session's decided rights don't let it
+/// see: a window whose app isn't decided with `see` and `see text`, or is
+/// unproven (Task 24), goes with everything under it.
+fn only_allowed(m: &Mirror, decided: &Decided) -> Mirror {
+    let root = m.root_id();
+    let mut gone: HashSet<u64> = HashSet::new();
+    if let Some(r) = m.root() {
+        for w in r.children.iter().filter_map(|c| m.node(*c)) {
+            if w.role != pap_tree::Role::Window {
+                continue;
+            }
+            let app = w
+                .key
+                .as_deref()
+                .and_then(|k| k.strip_prefix(WINDOW_KEY))
+                .unwrap_or("");
+            let ok = !w.states.contains(States::UNPROVEN)
+                && decided
+                    .get(app)
+                    .is_some_and(|r| u32::from(*r) & (SEE | SEE_TEXT) == SEE | SEE_TEXT);
+            if !ok {
+                gone.insert(w.id);
+            }
+        }
+    }
+    let mut nodes: Vec<Node> = Vec::new();
+    for n in m.iter() {
+        if gone.contains(&n.id) {
+            gone.extend(n.children.iter().copied());
+            continue;
+        }
+        let mut n = n.clone();
+        if n.id == root {
+            n.children.retain(|c| !gone.contains(c));
+        }
+        nodes.push(n);
+    }
+    let focus = m.focus().filter(|f| !gone.contains(f));
+    Mirror::from_tree(m.seq(), root, nodes, focus)
+}
+
 impl LiveView<'_> {
+    /// A source this wait may read: readable, and allowed by the session's
+    /// decided rights.
+    fn readable(&self, s: &NativeSource) -> bool {
+        readable(s) && allowed(self.decided, s)
+    }
+
     /// The student's presses since `mark` join `held`; each one the input
     /// monitor believes is given to `w`, and each it doubts is dropped.
     /// Returns the newest mark. `targets` are the pressed keys' nodes at
@@ -672,7 +757,7 @@ impl LiveView<'_> {
         now: Instant,
     ) -> Option<Instant> {
         let from = *mark;
-        for (&tag, s) in self.sources.iter().filter(|(_, s)| readable(s)) {
+        for (&tag, s) in self.sources.iter().filter(|(_, s)| self.readable(s)) {
             for p in s.presses.0.iter().filter(|p| p.mark > from) {
                 *mark = (*mark).max(p.mark);
                 held.push(Held {
@@ -723,7 +808,7 @@ impl LiveView<'_> {
         let all = self
             .sources
             .iter()
-            .filter(|(_, s)| readable(s))
+            .filter(|(_, s)| self.readable(s))
             .map(|(&t, s)| (t, s));
         let Some(r) = window else {
             return all.collect();
@@ -750,7 +835,7 @@ impl LiveView<'_> {
             let NodeOrigin::Native(src, own) = self.desktop.node_origin(id) else {
                 return Located::None;
             };
-            return match self.sources.by_ref(&src).filter(|s| readable(s)) {
+            return match self.sources.by_ref(&src).filter(|s| self.readable(s)) {
                 Some(s) if self.shown(src.tag, s, own) => Located::One(src.tag, s, own),
                 _ => Located::None,
             };
@@ -770,7 +855,7 @@ impl LiveView<'_> {
             return found;
         }
         let mut found = Located::None;
-        for (&tag, s) in self.sources.iter().filter(|(_, s)| readable(s)) {
+        for (&tag, s) in self.sources.iter().filter(|(_, s)| self.readable(s)) {
             for own in self.keyed(tag, s, r) {
                 if matches!(found, Located::One(..)) {
                     return Located::Many;

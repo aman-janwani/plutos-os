@@ -684,13 +684,20 @@ impl crate::pap::wait::WaitWatch for PikkoHelper {
             scope: PapScope::Settle,
             shape: pap_tree::Shape::default(),
         };
+        let decided = crate::pap::wait::WaitWatch::decided(self);
         self.read_pap(move |desktop, tree, view| {
             let u = serve(desktop, tree, view, &req)?;
-            Ok(crate::pap::wait::glance(desktop, &u))
+            Ok(crate::pap::wait::glance(desktop, &u, decided.as_ref()))
         })
         .await
         .ok()
         .flatten()
+    }
+    fn decided(&self) -> Option<invoke::Decided> {
+        self.pap_rights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     fn settle_ms(&self) -> u32 {
         self.pap_config
