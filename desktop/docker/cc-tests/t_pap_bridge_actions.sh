@@ -60,8 +60,8 @@ start_page() { # PAGE TITLE
 }
 
 # The rights a text-loop session decided (Task 24): the practice app may be used.
-GRANT="{\"PapRights\":{\"rights\":{\"$PRACTICE\":7}}}"
-NO_GRANT='{"PapRights":{"rights":{}}}'
+GRANT="{\"op\":\"pap_rights\",\"rights\":{\"$PRACTICE\":7}}"
+NO_GRANT='{"op":"pap_rights","rights":{}}'
 RIGHTS="$GRANT"
 act() { # NAME VERB [PARAMS]: one named action on the node called NAME; prints its outcome
   local req
