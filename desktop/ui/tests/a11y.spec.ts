@@ -20,6 +20,7 @@ import type { NotificationView } from "../src/gen/NotificationView";
 import type { PowerView } from "../src/gen/PowerView";
 import type { ResultGroup } from "../src/gen/ResultGroup";
 import { clockWith } from "./clock-view";
+import { filesView, showDocuments, showZipLines } from "./files-view";
 import { calls, clearCalls, emit, emitApp, mount, mountApp, type MountOptions } from "./harness";
 
 // ---------------------------------------------------------------- fixtures
@@ -732,6 +733,36 @@ for (const [name, shown] of Object.entries(CLOCK)) {
       await page.getByRole("combobox").fill("L");
       await expect(page.getByRole("option")).toHaveCount(4);
     }
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 4.5)).toEqual([]);
+    expect(await moving(page)).toEqual([]);
+    await page.emulateMedia({ contrast: "more" });
+    await expect(page.locator("html")).toHaveAttribute("data-hc", "");
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 7)).toEqual([]);
+    await page.emulateMedia({ contrast: "no-preference" });
+    await expect(page.locator("html")).not.toHaveAttribute("data-hc");
+  });
+}
+
+// Files, a white window (board PvFiles): the drawing's list with a file
+// chosen, the sort menu, and the lines of zip files.
+const FILES = {
+  "a folder as a list, a file chosen": showDocuments,
+  "the sort menu": async (page: Page) => {
+    await showDocuments(page);
+    await page.getByRole("button", { name: "Sort", exact: true }).click();
+    await expect(page.getByRole("menu", { name: "Sort" })).toBeVisible();
+  },
+  "a zip chosen, a job and a result": showZipLines,
+} as const;
+
+for (const [name, show] of Object.entries(FILES)) {
+  test(`Files, ${name}: axe, high contrast, no motion`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await mountApp(page, "files", { fs: filesView() });
+    await expect(page.getByRole("option", { name: "Goa trip.zip," })).toBeVisible();
+    await show(page);
     expect(await serious(page)).toEqual([]);
     expect(await faintText(page, 4.5)).toEqual([]);
     expect(await moving(page)).toEqual([]);

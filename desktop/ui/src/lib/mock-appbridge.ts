@@ -423,6 +423,8 @@ function entryOf(it: MockItem) {
   return { token: it.token, name: it.name, kind, size: it.is_dir ? 0 : 1200, modified: 1_700_000_000, is_dir: it.is_dir, hidden: it.name.startsWith("."), link_outside: false };
 }
 
+const PLACE_KINDS = ["home", "desktop", "documents", "downloads", "pictures", "music", "videos", "recent", "bin"];
+
 /** The Files calls, answered from `mock.fs` (null: not a Files call). */
 function answerFs(fs: MockFs, body: AppCall): { ok: unknown } | null {
   const crumbs = (token: string) => {
@@ -447,7 +449,8 @@ function answerFs(fs: MockFs, body: AppCall): { ok: unknown } | null {
   };
   switch (body.call) {
     case "files_places":
-      return { ok: fs.places.map((p) => ({ ...p, kind: p.id === "home" ? "home" : "documents" })) };
+      // As the host does, a place's kind is its id (the side bar draws its picture by it).
+      return { ok: fs.places.map((p) => ({ ...p, kind: PLACE_KINDS.includes(p.id) ? p.id : "documents" })) };
     case "files_drives":
       return { ok: fs.drives ?? [] };
     case "files_bin_list":

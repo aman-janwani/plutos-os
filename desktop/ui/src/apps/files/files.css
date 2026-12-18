@@ -1,17 +1,22 @@
-/* Files, in a 960 x 640 window (board: AppFiles). Dark ground behind, light text, green
-   for "on this device", blue for the one thing to do. Inter for headings,
-   Inter for the interface. All type is in rem so the text scale applies. */
+/* Files, a white window (board: PvFiles; startApp's look "light"). Ink text
+   on the page, --quiet for second text and file icons, --brand for folders,
+   the chosen place's icon and the one main action, --chosen-fill behind a
+   chosen place or row (its second text turns ink: --quiet on it is 4.46:1).
+   Lines are --hairline, which high contrast turns ink (hc.css). Inter for
+   everything; all type is in rem so the text scale applies.
+
+   High contrast sets --soft and --line on the page for the dark surfaces, so
+   none of those names is used here. A hover is a touch of ink over the page,
+   so it never darkens the text it is under, in high contrast too. */
 
 .files {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 220px 1fr;
-  --soft: var(--quiet-on-dark);
-  --key: rgba(255, 255, 255, 0.09);
-  --key-hover: rgba(255, 255, 255, 0.16);
-  --line: rgba(255, 255, 255, 0.16);
-  --card-tint: color-mix(in srgb, var(--surface-dark) 96%, transparent);
+  grid-template-columns: 170px 1fr;
+  --hover: color-mix(in srgb, var(--ink) 4%, var(--page));
+  --press: color-mix(in srgb, var(--ink) 8%, var(--soft-fill));
+  --lift: 0 18px 40px rgba(9, 20, 55, 0.18);
 }
 
 button,
@@ -21,7 +26,7 @@ input {
   font-weight: var(--fw-medium);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  color: var(--on-dark);
+  color: var(--ink);
 }
 button {
   cursor: pointer;
@@ -38,7 +43,7 @@ button:disabled {
 }
 .soft {
   margin: 0;
-  color: var(--soft);
+  color: var(--quiet);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
@@ -46,15 +51,18 @@ button:disabled {
 
 /* ---------------------------------------------------------- the side */
 
+/* The places: about 170 px, a hairline on the inner edge, rows 7 x 10 px
+   with 8 px corners; the chosen one on --chosen-fill, its icon --brand and
+   its name 600. */
 .side {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px 10px;
-  background: rgba(255, 255, 255, 0.04);
-  border-right: 1px solid var(--line);
+  padding: 12px 10px;
+  background: var(--page);
+  border-inline-end: 1px solid var(--hairline);
 }
 .places {
   margin: 0;
@@ -64,36 +72,46 @@ button:disabled {
   flex-direction: column;
   gap: 2px;
 }
+/* "Devices": a quiet label, as the drawing writes it. */
 .side-head {
-  margin: 14px 10px 4px;
+  margin: 0;
+  padding: 14px 10px 4px;
   font-family: var(--font-ui);
-  font-size: var(--fs-caption);
-  font-weight: var(--fw-semibold);
-  line-height: var(--lh-caption);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--soft);
+  font-size: var(--fs-footnote);
+  font-weight: var(--fw-regular);
+  line-height: var(--lh-footnote);
+  letter-spacing: var(--ls-footnote);
+  color: var(--quiet);
 }
 .place {
   width: 100%;
-  min-height: 36px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 10px;
+  gap: 10px;
+  padding: 7px 10px;
   border: 0;
-  border-radius: 10px;
+  border-radius: 8px;
   background: transparent;
+  font-weight: var(--fw-regular);
   text-align: start;
 }
 .place:hover {
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--hover);
 }
 .place[aria-current="true"] {
-  background: rgba(255, 255, 255, 0.16);
+  background: var(--chosen-fill);
+  font-weight: var(--fw-semibold);
+}
+.p-icon {
+  flex: none;
+  color: var(--quiet);
+}
+.place[aria-current="true"] .p-icon {
+  color: var(--brand);
 }
 .place-name {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -102,8 +120,8 @@ button:disabled {
   min-width: 1.5em;
   padding: 1px 7px;
   border-radius: 99px;
-  background: var(--key);
-  color: var(--soft);
+  background: var(--soft-fill);
+  color: var(--quiet);
   font-family: var(--font-ui);
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
@@ -112,8 +130,13 @@ button:disabled {
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
+/* High contrast: the chosen place and row keep an ink edge. */
+[data-hc] .place[aria-current="true"],
+[data-hc] .item.sel {
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
 .quiet-place {
-  color: var(--soft);
+  color: var(--quiet);
 }
 .drive {
   display: flex;
@@ -126,13 +149,15 @@ button:disabled {
   border: 0;
   border-radius: 8px;
   background: transparent;
+  color: var(--quiet);
 }
 .eject:hover {
-  background: var(--key-hover);
+  background: var(--hover);
+  color: var(--ink);
 }
 .none {
   padding: 6px 10px;
-  color: var(--soft);
+  color: var(--quiet);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
@@ -148,7 +173,7 @@ button:disabled {
   padding-top: 10px;
 }
 .drop {
-  outline: 2px dashed var(--brand-on-dark);
+  outline: 2px dashed var(--brand);
   outline-offset: -2px;
 }
 
@@ -161,11 +186,14 @@ button:disabled {
   min-width: 0;
   min-height: 0;
 }
+/* The folder's heading, 52 px high: the last crumb is the folder's name at
+   17 px 600, the crumbs before it quiet. */
 .toolbar {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px 14px 8px;
+  min-height: 52px;
+  padding: 6px 14px 6px 12px;
 }
 .crumbs {
   flex: 1;
@@ -182,7 +210,7 @@ button:disabled {
 }
 .sep {
   padding: 0 2px;
-  color: var(--soft);
+  color: var(--quiet);
 }
 .crumb {
   max-width: 14em;
@@ -190,47 +218,65 @@ button:disabled {
   border: 0;
   border-radius: 8px;
   background: transparent;
+  color: var(--quiet);
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .crumb:hover {
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--hover);
+  color: var(--ink);
 }
 .crumb[aria-current="page"] {
+  color: var(--ink);
+  font-size: var(--fs-headline);
   font-weight: var(--fw-semibold);
+  line-height: var(--lh-headline);
+  letter-spacing: var(--ls-headline);
   cursor: default;
 }
+.crumb[aria-current="page"]:hover {
+  background: transparent;
+}
+/* Fields: --soft-fill with a hairline edge (ink in high contrast). */
 .filter,
 .ask,
 .connect input {
   min-height: 36px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--hairline);
   border-radius: 10px;
   padding: 6px 12px;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--soft-fill);
 }
 .filter {
   width: 150px;
 }
 .filter::placeholder,
-.ask::placeholder {
-  color: var(--quiet-on-dark);
+.ask::placeholder,
+.connect input::placeholder {
+  color: var(--quiet);
 }
+/* The tool buttons: keys on --soft-fill, ink words. */
 .tool {
   min-height: 36px;
   padding: 6px 12px;
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: 10px;
-  background: var(--key);
-  color: var(--soft);
+  background: var(--soft-fill);
+  color: var(--ink);
 }
 .tool:hover:not(:disabled) {
-  background: var(--key-hover);
-  color: var(--on-dark);
+  background: var(--press);
 }
+/* The layout that is chosen: blue on the chosen fill. */
 .tool[aria-pressed="true"] {
-  background: rgba(255, 255, 255, 0.16);
-  color: var(--on-dark);
+  background: var(--chosen-fill);
+  color: var(--brand);
+  font-weight: var(--fw-semibold);
+}
+[data-hc] .tool,
+[data-hc] .chip,
+[data-hc] .btn {
+  border-color: var(--ink);
 }
 .toggle {
   display: flex;
@@ -246,10 +292,10 @@ button:disabled {
   z-index: 5;
   width: 240px;
   padding: 6px;
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--surface-dark) 97%, transparent);
-  border: 1px solid var(--line);
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
+  border-radius: 12px;
+  background: var(--page);
+  border: 1px solid var(--hairline);
+  box-shadow: var(--lift);
 }
 .menu-item {
   display: block;
@@ -259,33 +305,46 @@ button:disabled {
   border: 0;
   border-radius: 8px;
   background: none;
+  font-weight: var(--fw-regular);
   text-align: start;
 }
 .menu-item:hover,
 .menu-item:focus-visible {
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--soft-fill);
 }
 
 .smart {
   display: flex;
   gap: 8px;
-  padding: 0 14px 8px;
+  padding: 0 20px 8px;
 }
 .chip {
   min-height: 32px;
   padding: 4px 14px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--hairline);
   border-radius: 99px;
   background: transparent;
-  color: var(--soft);
+  color: var(--quiet);
 }
 .chip:hover {
-  background: var(--key);
+  background: var(--hover);
+  color: var(--ink);
 }
 .chip[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--brand-on-dark) 16%, transparent);
-  border-color: var(--brand-on-dark);
-  color: var(--on-dark);
+  background: var(--chosen-fill);
+  border-color: var(--chosen-fill);
+  color: var(--brand);
+  font-weight: var(--fw-semibold);
+}
+[data-hc] .chip[aria-pressed="true"] {
+  border-color: var(--brand);
+}
+/* High contrast wants 7:1: --brand on the chosen fill is 6.1:1, so words
+   that are blue at rest turn ink there. */
+[data-hc] .tool[aria-pressed="true"],
+[data-hc] .chip[aria-pressed="true"],
+[data-hc] .tool.next {
+  color: var(--ink);
 }
 
 .body {
@@ -318,12 +377,13 @@ button:disabled {
 .list.list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 0;
+  padding: 0 8px 14px;
 }
 .empty {
   grid-column: 1 / -1;
   margin: 24px 0;
-  color: var(--soft);
+  color: var(--quiet);
   text-align: center;
 }
 .more {
@@ -333,16 +393,25 @@ button:disabled {
 
 .item {
   position: relative;
-  border-radius: 12px;
-  color: var(--on-dark);
+  border-radius: 8px;
+  color: var(--ink);
   cursor: default;
   user-select: none;
 }
 .item:hover {
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--hover);
 }
+/* The chosen row: --chosen-fill, its name 600 and its second text ink. */
 .item.sel {
-  background: color-mix(in srgb, var(--brand-on-dark) 18%, transparent);
+  background: var(--chosen-fill);
+}
+.item.sel .name {
+  font-weight: var(--fw-semibold);
+}
+.item.sel .col,
+.item.sel .sub,
+.item.sel .mark {
+  color: var(--ink);
 }
 .item.cur {
   outline: var(--focus-ring);
@@ -357,21 +426,53 @@ button:disabled {
   align-items: center;
   gap: 6px;
   padding: 10px 6px;
+  border-radius: 10px;
   text-align: center;
 }
+/* A row: 38 px, 8 px corners, the icon at 18 px; size, kind and date in
+   their own columns, quiet at 13 px; what the Bin says under the name. */
 .list.list .item {
   display: grid;
-  grid-template-columns: 32px 1fr 80px 110px 110px;
+  grid-template-columns: 18px minmax(0, 1fr) 72px 104px 96px;
   align-items: center;
-  gap: 10px;
-  padding: 4px 10px;
-  min-height: 40px;
+  column-gap: 12px;
+  row-gap: 0;
+  padding: 4px 12px;
+  min-height: 38px;
 }
+.list.list .glyph {
+  width: 18px;
+  height: 18px;
+  grid-row: 1;
+  stroke-width: 1.8;
+}
+.list.list .item > .name,
+.list.list .item > .rename {
+  grid-row: 1;
+  grid-column: 2;
+}
+.list.list .item > .col {
+  grid-row: 1;
+}
+.list.list .item > .size {
+  grid-column: 3;
+}
+.list.list .item > .kind {
+  grid-column: 4;
+}
+.list.list .item > .date {
+  grid-column: 5;
+}
+.list.list .item > .sub {
+  grid-row: 2;
+}
+/* Folders blue, files quiet. */
 .glyph {
-  color: var(--brand-on-dark);
+  flex: none;
+  color: var(--quiet);
 }
 .glyph.k-folder {
-  color: var(--on-dark);
+  color: var(--brand);
 }
 .name,
 .sub,
@@ -389,6 +490,7 @@ button:disabled {
   line-clamp: 2;
   overflow: hidden;
   font-size: var(--fs-footnote);
+  font-weight: var(--fw-regular);
   letter-spacing: var(--ls-footnote);
   line-height: 1.3;
 }
@@ -400,7 +502,7 @@ button:disabled {
 }
 .sub {
   grid-column: 2 / -1;
-  color: var(--soft);
+  color: var(--quiet);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
@@ -409,17 +511,21 @@ button:disabled {
   grid-column: auto;
 }
 .col {
-  color: var(--soft);
+  color: var(--quiet);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
-  text-align: end;
+  text-align: start;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
+/* A link that leads outside: a quiet mark (its words are its name). */
 .mark {
   position: absolute;
   top: 6px;
   right: 8px;
-  color: var(--needs-you-on-dark);
+  color: var(--quiet);
   font-size: var(--fs-body);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
@@ -427,15 +533,15 @@ button:disabled {
 .rename {
   width: 100%;
   min-height: 30px;
-  border: 1px solid var(--brand-on-dark);
+  border: 1px solid var(--brand);
   border-radius: 8px;
   padding: 2px 6px;
-  background: var(--ground);
+  background: var(--page);
 }
 
 .moved {
   padding: 8px 14px 14px;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--hairline);
 }
 .moved h2 {
   margin: 0 0 2px;
@@ -465,12 +571,13 @@ button:disabled {
   white-space: nowrap;
 }
 .m-at {
-  color: var(--soft);
+  color: var(--quiet);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
 }
 
+/* The preview: white, a hairline on its inner edge. */
 .preview {
   display: flex;
   flex-direction: column;
@@ -478,8 +585,8 @@ button:disabled {
   min-height: 0;
   overflow-y: auto;
   padding: 14px;
-  border-left: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.03);
+  border-inline-start: 1px solid var(--hairline);
+  background: var(--page);
 }
 .p-name {
   margin: 0;
@@ -495,6 +602,9 @@ button:disabled {
   margin: 0;
   max-height: 260px;
   overflow: auto;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--soft-fill);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-family: var(--font-mono);
@@ -502,7 +612,7 @@ button:disabled {
   font-weight: var(--fw-regular);
   line-height: 1.4;
   letter-spacing: var(--ls-code);
-  color: var(--soft);
+  color: var(--quiet);
 }
 .p-img {
   max-width: 100%;
@@ -516,7 +626,7 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  color: var(--soft);
+  color: var(--quiet);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
@@ -543,7 +653,7 @@ button:disabled {
   display: flex;
   gap: 8px;
   padding: 10px 14px 14px;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--hairline);
 }
 .ask {
   flex: 1;
@@ -566,22 +676,25 @@ button:disabled {
   flex-direction: column;
   gap: 10px;
   padding: 18px 20px;
-  border-radius: 20px;
-  border: 1px solid var(--line);
-  background: var(--card-tint);
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
-}
-[data-hc] .card {
-  background: var(--ground);
-  border-color: var(--on-dark);
+  border-radius: 18px;
+  border: 1px solid var(--hairline);
+  background: var(--page);
+  box-shadow: var(--lift);
 }
 .card-tags {
   display: flex;
   gap: 8px;
 }
+/* Where it runs: a quiet tag with a dot, --working for this device and
+   --needs-you for the cloud (on light they are dots, never text). */
 .where {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 3px 10px;
   border-radius: 6px;
+  background: var(--soft-fill);
+  color: var(--ink);
   font-family: var(--font-ui);
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
@@ -589,13 +702,18 @@ button:disabled {
   letter-spacing: var(--ls-caption);
   font-variant-numeric: tabular-nums;
 }
-.where.device {
-  background: color-mix(in srgb, var(--working-on-dark) 14%, transparent);
-  color: var(--working-on-dark);
+.where::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
 }
-.where.cloud {
-  background: color-mix(in srgb, var(--needs-you-on-dark) 14%, transparent);
-  color: var(--needs-you-on-dark);
+.where.device::before {
+  background: var(--working);
+}
+.where.cloud::before {
+  background: var(--needs-you);
 }
 .card-heading {
   margin: 0;
@@ -616,7 +734,7 @@ button:disabled {
 }
 .pulse {
   display: flex;
-  color: var(--quiet-on-dark);
+  color: var(--brand);
 }
 
 .details,
@@ -625,14 +743,14 @@ button:disabled {
   padding: 0 0 0 1.2em;
   max-height: 150px;
   overflow-y: auto;
-  color: var(--soft);
+  color: var(--quiet);
   font-size: var(--fs-body);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
 }
 .not-run .label {
   margin: 4px 0;
-  color: var(--soft);
+  color: var(--quiet);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
@@ -642,24 +760,27 @@ button:disabled {
   flex-wrap: wrap;
   gap: 10px;
 }
+/* A card's buttons: plain ones on --soft-fill, the one main action --brand
+   with white words. */
 .btn {
   min-height: 40px;
   padding: 8px 16px;
   border-radius: 10px;
-  border: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid transparent;
+  background: var(--soft-fill);
+  color: var(--ink);
 }
 .btn:hover {
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--press);
 }
 .btn.go {
-  background: var(--brand-on-dark);
-  border-color: var(--brand-on-dark);
-  color: var(--ink);
+  background: var(--brand);
+  border-color: var(--brand);
+  color: var(--page);
   font-weight: var(--fw-semibold);
 }
 .btn.go:hover {
-  background: color-mix(in srgb, var(--brand-on-dark) 88%, white);
+  background: color-mix(in srgb, var(--brand) 88%, var(--ink));
 }
 .btn[aria-disabled="true"] {
   opacity: 0.55;
@@ -680,10 +801,11 @@ button:disabled {
   border: 0;
   border-radius: 8px;
   background: transparent;
+  font-weight: var(--fw-regular);
   text-align: start;
 }
 .result:hover {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--soft-fill);
 }
 .r-name,
 .r-folder {
@@ -694,14 +816,14 @@ button:disabled {
 .r-folder,
 .r-size,
 .r-date {
-  color: var(--soft);
+  color: var(--quiet);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
 }
 .hidden-note {
   margin: 0;
-  color: var(--soft);
+  color: var(--quiet);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
@@ -717,8 +839,9 @@ button:disabled {
   gap: 12px;
   padding: 8px 8px 8px 16px;
   border-radius: 12px;
-  border: 1px solid var(--line);
-  background: var(--card-tint);
+  border: 1px solid var(--hairline);
+  background: var(--page);
+  box-shadow: var(--lift);
   font-size: var(--fs-body);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
@@ -730,7 +853,7 @@ button:disabled {
   flex: none;
   max-height: 40vh;
   overflow-y: auto;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--hairline);
 }
 .line {
   display: flex;
@@ -743,7 +866,7 @@ button:disabled {
   letter-spacing: var(--ls-body);
 }
 .line + .line {
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--hairline);
 }
 .l-text,
 .l-title {
@@ -761,7 +884,7 @@ button:disabled {
   white-space: nowrap;
 }
 .l-far {
-  color: var(--soft);
+  color: var(--quiet);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
@@ -778,28 +901,29 @@ button:disabled {
   width: 7px;
   height: 7px;
   border-radius: 99px;
-  background: var(--brand-on-dark);
+  background: var(--brand);
 }
 .l-bar {
   flex: 0 0 100%;
   height: 6px;
   overflow: hidden;
   border-radius: 3px;
-  background: var(--line);
+  background: var(--soft-fill);
+  box-shadow: inset 0 0 0 1px var(--hairline);
 }
-/* High contrast draws a hairline as light as the fill: the rest gets an edge. */
+/* High contrast turns the hairline ink: the track is an ink edge, not filled. */
 [data-hc] .l-bar {
   background: none;
-  box-shadow: inset 0 0 0 1px var(--line);
+  box-shadow: inset 0 0 0 1px var(--ink);
 }
 /* The main button's colour, so it changes when that does. */
 .l-bar > div {
   width: 100%;
   height: 100%;
-  background: var(--brand-on-dark);
+  background: var(--brand);
   transition: translate var(--dur-base) var(--ease-standard);
 }
 .tool.next {
-  color: var(--brand-on-dark);
+  color: var(--brand);
   font-weight: var(--fw-semibold);
 }

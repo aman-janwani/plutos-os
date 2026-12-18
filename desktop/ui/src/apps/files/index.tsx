@@ -1,4 +1,4 @@
-// The Files app (board: AppFiles): places, devices and the Bin on the left;
+// The Files app (board: PvFiles, a white window): places, devices and the Bin on the left;
 // breadcrumbs, a filter, a sort menu and a grid or list in the middle; a
 // preview pane; and "Ask Files" with agentd's answer drawn as the dock draws
 // it. The page holds tokens only: every path stays in the host, and every name
@@ -38,6 +38,7 @@ import type { MovedItem } from "../../gen/apps/MovedItem";
 import type { OpenReply } from "../../gen/apps/OpenReply";
 import type { PasteMode } from "../../gen/apps/PasteMode";
 import type { Place } from "../../gen/apps/Place";
+import type { PlaceKind } from "../../gen/apps/PlaceKind";
 import type { Preview } from "../../gen/apps/Preview";
 import type { SmartFolder } from "../../gen/apps/SmartFolder";
 import type { Where } from "../../gen/Where";
@@ -156,6 +157,31 @@ function Glyph({ kind }: { kind: Entry["kind"] }) {
       ) : (
         <path d="M6 3h8l4 4v14H6zM14 3v4h4" />
       )}
+    </svg>
+  );
+}
+
+/** The small picture beside a place or a drive in the side bar (board:
+ * PvFiles). It only decorates: the place's name says what it is. */
+const PLACE_PATHS: Record<PlaceKind | "drive", string[]> = {
+  home: ["M4 11l8-7 8 7", "M6 10v10h12V10"],
+  desktop: ["M4 5h16v11H4z", "M12 16v4", "M8 20h8"],
+  documents: ["M6 3h8l4 4v14H6z", "M14 3v4h4"],
+  downloads: ["M12 4v11", "M7 11l5 5 5-5", "M5 20h14"],
+  pictures: ["M4 5h16v14H4z", "M4 16l5-5 4 4 2-2 5 5"],
+  music: ["M9 17V5l10-2v12", "M9 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z", "M19 15a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z"],
+  videos: ["M4 6h16v12H4z", "M10 9.5v5l4-2.5z"],
+  recent: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z", "M12 7v5l3 2"],
+  bin: ["M5 7h14", "M9 7V4h6v3", "M7 7l1 13h8l1-13"],
+  drive: ["M4 14h16v5H4z", "M6 14l2-9h8l2 9"],
+};
+
+function PlaceIcon({ kind }: { kind: PlaceKind | "drive" }) {
+  return (
+    <svg class="p-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      {(PLACE_PATHS[kind] ?? PLACE_PATHS.documents).map((d) => (
+        <path key={d} d={d} />
+      ))}
     </svg>
   );
 }
@@ -1674,7 +1700,8 @@ function Files({ app }: { app: AppApi }) {
                   onClick={() => void nav(p.token, { placeId: p.id })}
                   {...(dropPlaces.includes(p) ? target(p.token) : {})}
                 >
-                  {p.label}
+                  <PlaceIcon kind={p.kind} />
+                  <span class="place-name">{p.label}</span>
                 </button>
               </li>
             ))}
@@ -1691,6 +1718,7 @@ function Files({ app }: { app: AppApi }) {
                 onClick={() => void openDrive(d)}
                 {...(d.mounted ? target(d.token) : {})}
               >
+                <PlaceIcon kind="drive" />
                 <span class="place-name">{d.label}</span>
               </button>
               {(d.removable || d.network) && d.mounted && (
@@ -1748,6 +1776,7 @@ function Files({ app }: { app: AppApi }) {
             data-pap-key="files.bin"
             onClick={() => void loadBin(true)}
           >
+            <PlaceIcon kind="bin" />
             <span class="place-name">Bin</span>
             <span class="count" aria-hidden="true">{binCount}</span>
           </button>
@@ -1994,4 +2023,4 @@ function Files({ app }: { app: AppApi }) {
   );
 }
 
-startApp((app) => <Files app={app} />);
+startApp((app) => <Files app={app} />, { look: "light" });
