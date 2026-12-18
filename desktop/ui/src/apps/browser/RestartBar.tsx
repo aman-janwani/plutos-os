@@ -4,7 +4,7 @@
 import { appCall } from "../../lib/appbridge";
 import { Button } from "../../lib/components/Button";
 
-export function RestartBar() {
+export function RestartBar({ note }: { note?: string | undefined }) {
   const restart = () => {
     appCall({ call: "browser_restart" }).catch((e: unknown) =>
       console.log(`browser: browser_restart failed: ${e instanceof Error ? e.message : String(e)}`),
@@ -12,7 +12,10 @@ export function RestartBar() {
   };
   return (
     <div class="browser-restart" role="status">
-      <span>Restart to finish an update</span>
+      <span>
+        Restart to finish an update
+        {note && <span class="browser-restart-note"> {note}</span>}
+      </span>
       <Button primary onClick={restart}>
         Restart
       </Button>

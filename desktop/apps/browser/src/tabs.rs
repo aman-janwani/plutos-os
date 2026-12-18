@@ -42,7 +42,6 @@ use webkit6::{
     ScriptDialogType, WebView,
 };
 
-use crate::restore::session_bytes;
 use crate::views::{PageViews, Profile};
 
 /// How long after a change the session file is written.
@@ -210,7 +209,6 @@ impl PageTabs {
     /// Closes a tab; it can be reopened with its back list. The last tab's
     /// close leaves a new empty tab.
     pub fn close(self: &Rc<Self>, id: TabId) {
-        self.capture(id);
         let closed = {
             let mut tabs = self.tabs.borrow_mut();
             tabs.set_now(self.now_ms());
@@ -277,6 +275,11 @@ impl PageTabs {
             }
         }
         self.host.changed();
+    }
+
+    /// Sends the chrome an event.
+    pub fn tell_chrome(&self, name: &str, data: Value) {
+        self.host.event(name, data);
     }
 
     /// The tab whose load waits for "Send the form again?" (0 for none).
@@ -575,25 +578,6 @@ impl PageTabs {
         }
     }
 
-    /// A tab's view's back list into the record (an awake view only: a
-    /// restored one that never loaded keeps the saved list).
-    fn capture(&self, id: TabId) {
-        let awake = self
-            .tabs
-            .borrow()
-            .list()
-            .iter()
-            .any(|s| s.id == id && s.awake);
-        if !awake {
-            return;
-        }
-        if let Some(view) = self.view(id) {
-            self.tabs
-                .borrow_mut()
-                .set_back_list(id, session_bytes(&view));
-        }
-    }
-
     /// Keeps a tab's record in step with its view.
     fn attach(self: &Rc<Self>, id: TabId, view: &WebView) {
         self.pages.borrow_mut().insert(id, view.clone());
@@ -633,6 +617,12 @@ impl PageTabs {
                         t.requested.borrow_mut().insert(id, uri.to_string());
                     }
                     t.failed.borrow_mut().remove(&id);
+                }
+                LoadEvent::Redirected => {
+                    // The load now goes to its redirect's target.
+                    if let Some(uri) = v.uri() {
+                        t.requested.borrow_mut().insert(id, uri.to_string());
+                    }
                 }
                 LoadEvent::Committed => {
                     // A new page: whether it asks before closing is not known yet.
@@ -674,12 +664,18 @@ impl PageTabs {
         let w = weak.clone();
         view.connect_load_failed(move |_, _, failing_uri, _| {
             let Some(t) = w.upgrade() else { return false };
-            t.failed.borrow_mut().insert(id);
-            // True: handled, no error page for a load that was replaced.
-            t.requested
+            let replaced = t
+                .requested
                 .borrow()
                 .get(&id)
-                .is_some_and(|wanted| wanted != failing_uri)
+                .is_some_and(|wanted| wanted != failing_uri);
+            // Only the tab's current load counts as failed: a late failure
+            // of a replaced one says nothing about the page now loading.
+            if !replaced {
+                t.failed.borrow_mut().insert(id);
+            }
+            // True: handled, no error page for a load that was replaced.
+            replaced
         });
 
         // Sending a form again (a reload or a step back to a page a form
@@ -695,7 +691,18 @@ impl PageTabs {
             else {
                 return false;
             };
-            if action.navigation_type() != NavigationType::FormResubmitted {
+            // WebKit tags some replays of a form as a reload or a step back,
+            // not as FormResubmitted: hold those too when they would POST.
+            let posts = action
+                .request()
+                .and_then(|r| r.http_method())
+                .is_some_and(|m| m.eq_ignore_ascii_case("POST"));
+            let resend = match action.navigation_type() {
+                NavigationType::FormResubmitted => true,
+                NavigationType::Reload | NavigationType::BackForward => posts,
+                _ => false,
+            };
+            if !resend {
                 return false;
             }
             let Some(t) = w.upgrade() else {
@@ -782,7 +789,9 @@ impl PageTabs {
             let Some(t) = w.upgrade() else { return };
             let checking = {
                 let mut check = t.close_check.borrow_mut();
-                check.as_mut().map(|c| c.waiting.remove(&id)).is_some()
+                // Only a page the check is waiting on answers it; any other
+                // close is the page's own (window.close()).
+                check.as_mut().is_some_and(|c| c.waiting.remove(&id))
             };
             if checking {
                 t.close_check_step();

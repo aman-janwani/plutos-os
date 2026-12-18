@@ -4,8 +4,8 @@
 //! The session file keeps each tab's address, title and scroll
 //! ([`crate::tabs::PageTabs`]); a restored tab loads its address with a GET,
 //! the front one at once and the others when first shown. WebKit's
-//! `session_state` (which can hold what a form sent) stays in memory only,
-//! for a closed tab that is reopened.
+//! `session_state` (which can hold what a form sent) is never kept: a
+//! reopened tab loads its address with a GET too.
 //!
 //! The restart after an update waits until nobody has used the browser for
 //! ten minutes and no awake page plays sound or asks before closing, then
@@ -19,21 +19,11 @@ use std::time::Duration;
 
 use gtk4::glib;
 use pikko_browser_core::update::{UpdateWatch, library_from_maps, may_restart};
-use webkit6::WebView;
-use webkit6::prelude::*;
 
 use crate::tabs::PageTabs;
 
 /// How often the library file is checked.
 pub const UPDATE_POLL: Duration = Duration::from_secs(60);
-
-/// A view's back and forward list, serialized (empty if it has none).
-pub fn session_bytes(view: &WebView) -> Vec<u8> {
-    view.session_state()
-        .and_then(|s| s.serialize())
-        .map(|b| b.to_vec())
-        .unwrap_or_default()
-}
 
 /// The WebKitGTK library this process loaded, from `/proc/self/maps`. With
 /// test hooks, `PIKKO_BROWSER_TEST_LIBRARY` names a file to watch instead.
@@ -131,8 +121,17 @@ fn idle_for_rule(idle_ms: u64) -> u64 {
 pub fn restart_when_pages_allow(tabs: &Rc<PageTabs>) {
     let weak = Rc::downgrade(tabs);
     tabs.close_check(false, move |all_may_close| {
-        if all_may_close && let Some(t) = weak.upgrade() {
+        let Some(t) = weak.upgrade() else { return };
+        if all_may_close {
             restart(&t);
+        } else {
+            t.tell_chrome(
+                "browser_update",
+                serde_json::json!({
+                    "restart": true,
+                    "note": "Plutos Browser didn't restart: a page asked to stay open. Restart when you're done with it.",
+                }),
+            );
         }
     });
 }

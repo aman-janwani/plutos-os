@@ -96,6 +96,7 @@ function Browser({ app }: { app: AppApi }) {
   const [state, setState] = useState<BrowserState>(EMPTY);
   const [firstRun, setFirstRun] = useState<BrowserFirstRun | null>(null);
   const [restart, setRestart] = useState(false);
+  const [restartNote, setRestartNote] = useState<string | undefined>(undefined);
   const [resend, setResend] = useState<BrowserResendAsk | null>(null);
 
   useEffect(
@@ -104,7 +105,11 @@ function Browser({ app }: { app: AppApi }) {
         const ev = e as { event?: string; data?: unknown };
         if (ev.event === "browser_state" && ev.data) setState(ev.data as BrowserState);
         else if (ev.event === "browser_first_run" && ev.data) setFirstRun(ev.data as BrowserFirstRun);
-        else if (ev.event === "browser_update" && ev.data) setRestart((ev.data as BrowserUpdate).restart);
+        else if (ev.event === "browser_update" && ev.data) {
+          const u = ev.data as BrowserUpdate;
+          setRestart(u.restart);
+          setRestartNote(u.note);
+        }
         else if (ev.event === "browser_resend" && ev.data) setResend(ev.data as BrowserResendAsk);
       }),
     [],
@@ -127,7 +132,7 @@ function Browser({ app }: { app: AppApi }) {
 
   return (
     <div class="browser">
-      {restart && <RestartBar />}
+      {restart && <RestartBar note={restartNote} />}
       <Tabs tabs={state.tabs} front={state.front} />
       <AddressBar url={front?.url ?? ""} />
       {resend && <ResendBar ask={resend} onDone={() => setResend(null)} />}

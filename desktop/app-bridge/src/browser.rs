@@ -121,4 +121,8 @@ pub struct BrowserResendAsk {
 #[ts(export, export_to = "../../ui/src/gen/apps/")]
 pub struct BrowserUpdate {
     pub restart: bool,
+    /// Why a restart the person asked for did not happen, in plain words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub note: Option<String>,
 }

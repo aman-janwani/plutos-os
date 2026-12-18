@@ -122,7 +122,10 @@ fn build(app: &gtk4::Application) {
     let updates = Updates::start(&tabs, move || {
         c.emit(
             "browser_update",
-            serde_json::to_value(BrowserUpdate { restart: true }).unwrap_or_default(),
+            serde_json::to_value(BrowserUpdate {
+                restart: true,
+                note: None,
+            }).unwrap_or_default(),
         );
     });
 
