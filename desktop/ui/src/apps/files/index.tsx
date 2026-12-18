@@ -42,7 +42,7 @@ import { LogoMark } from "../../lib/components/Logo";
 import { Card } from "../../lib/components/Card";
 import { Menu } from "../../lib/components/Menu";
 import { type AppApi, startApp } from "../_shell";
-import { documentsChanged, failed, refused, startPap } from "../_shell/pap";
+import { documentsChanged, failed, refused, startPap, useSettle } from "../_shell/pap";
 import "./files.css";
 
 /** The one type a drag carries: a marker, never a path or a name. */
@@ -224,6 +224,8 @@ function Files({ app }: { app: AppApi }) {
   const [renaming, setRenaming] = useState<{ token: string; value: string } | null>(null);
   const [card, setCard] = useState<CardState | null>(null);
   const [busy, setBusy] = useState(false);
+  // Saving, exporting or a file operation: busy for the agent too.
+  useSettle(busy);
   const [status, setStatus] = useState<Status | null>(null);
   const [preview, setPreview] = useState<{ token: string; p: Preview } | null>(null);
   const [dropOn, setDropOn] = useState<string | null>(null);

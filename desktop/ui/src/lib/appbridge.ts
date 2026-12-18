@@ -6,6 +6,7 @@ import type { AppCall } from "../gen/apps/AppCall";
 import type { AppEnvelope } from "../gen/apps/AppEnvelope";
 import type { Reply } from "../gen/Reply";
 import { startProvider, type Provider, type ProviderOptions } from "./pap/observe";
+import { trackCall } from "./pap/settle";
 import type { PapHostEvent, PapPageFrame } from "./pap/types";
 
 interface PikkoHandler {
@@ -64,22 +65,30 @@ function nextCallId(): number {
   return id;
 }
 
-/** Asks the host; resolves with the reply's `ok`, rejects with its `err`. */
-export async function appCall(c: AppCall): Promise<unknown> {
-  if (embedded) {
-    const id = nextCallId();
-    return new Promise<unknown>((ok, fail) => {
-      waiting.set(id, { ok, fail });
-      const m: FrameCall = { pikko: "call", id, body: c };
-      window.parent.postMessage(m, "*");
-    });
-  }
-  return hostCall(c, undefined);
+/** Asks the host; resolves with the reply's `ok`, rejects with its `err`.
+ * While it is in flight the page is busy for the agent (pap/settle.ts). */
+export function appCall(c: AppCall): Promise<unknown> {
+  // Not embedded, it goes through hostCall, which counts it.
+  return embedded ? trackCall(c.call, () => frameCall(c)) : hostCall(c, undefined);
+}
+
+/** An embedded editor's call, through the Office page (its parent). */
+function frameCall(c: AppCall): Promise<unknown> {
+  const id = nextCallId();
+  return new Promise<unknown>((ok, fail) => {
+    waiting.set(id, { ok, fail });
+    const m: FrameCall = { pikko: "call", id, body: c };
+    window.parent.postMessage(m, "*");
+  });
 }
 
 /** The Office page's own way to the host: `tab` says which tab's editor the
  * call is for (the host holds each tab to its one editor), or none for Home's. */
-export async function hostCall(c: AppCall, tab: number | undefined): Promise<unknown> {
+export function hostCall(c: AppCall, tab: number | undefined): Promise<unknown> {
+  return trackCall(c.call, () => postToHost(c, tab));
+}
+
+async function postToHost(c: AppCall, tab: number | undefined): Promise<unknown> {
   const handler = window.webkit?.messageHandlers?.pikko;
   if (!handler) {
     throw new Error("Not running inside Plutos's app host.");

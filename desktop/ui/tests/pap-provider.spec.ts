@@ -7,7 +7,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import ts from "typescript";
-import { clearCalls, mount } from "./harness";
+import { appCalls, clearCalls, emitApp, mount, mountApp } from "./harness";
 import * as pap from "../src/lib/pap/types";
 import type {
   PapPageFrame,
@@ -1497,3 +1497,126 @@ test("app provider talks to its host through the bridge", async ({ page }) => {
   await settled(page);
   expect(await bridgeCalls(page)).toEqual([]);
 });
+
+// ---------------------------------------------------------------------------
+// Busy and idle (Task 29, settle.ts)
+// ---------------------------------------------------------------------------
+
+/** The settle frames among `fs`: their busy, in order. */
+const settles = (fs: PapPageFrame[]) => fs.flatMap((f) => (f.kind === "settle" ? [f.busy] : []));
+
+test("app_call_in_flight_is_busy", async ({ page }) => {
+  await mount(page, "testpage", [], {
+    query: "?probe=pap&fixture=actions&carrier=app",
+    replies: {
+      pap_open: { ok: { on: true } },
+      // The page's own frames going out slowly are not the app being busy.
+      pap_frame: { delayMs: 300 },
+      docs_export: { ok: { name: "Notes.pdf" }, delayMs: 600 },
+    } as never,
+  });
+  await expect.poll(async () => sentFrames(await bridgeCalls(page)).some((f) => f.kind === "snapshot" && !f.more)).toBe(true);
+  await page.waitForFunction(() => window.__papAppCall !== undefined);
+  // The page may have been busy loading when observed; that is over.
+  await expect.poll(async () => settles(sentFrames(await bridgeCalls(page))).at(-1) ?? false).toBe(false);
+  await settled(page);
+  const from = settles(sentFrames(await bridgeCalls(page))).length;
+
+  // A call to the host: busy until its answer, then idle. Two at once:
+  // idle only once the last has its answer.
+  const mid = await page.evaluate(async () => {
+    const said = () =>
+      (window.__mockBridge!.calls as unknown as { call: string; args?: { frame?: { kind: string; busy?: boolean } } }[])
+        .flatMap((c) => (c.call === "pap_frame" && c.args?.frame?.kind === "settle" ? [c.args.frame.busy] : []));
+    const call = () => window.__papAppCall!({ call: "docs_export", args: { doc: 1, format: "pdf" } });
+    const a = call();
+    await new Promise((r) => setTimeout(r, 200));
+    const b = call();
+    await a;
+    await new Promise((r) => setTimeout(r, 50));
+    const first = said();
+    await b;
+    return first;
+  });
+  expect(mid.slice(from)).toEqual([true]);
+  await expect.poll(async () => settles(sentFrames(await bridgeCalls(page))).slice(from)).toEqual([true, false]);
+});
+
+test("busy_sources_combine_and_idle_comes_after_the_last", async ({ page }) => {
+  await open(page, "basic");
+  await firstSnapshot(page);
+  await settled(page);
+  const from = (await frames(page)).length;
+  const root = "section[aria-label='PAP fixture']";
+  // A save says busy; the root says aria-busy meanwhile; the save ends.
+  await page.evaluate(() => window.__papProvider!.settle(true));
+  await page.locator(root).evaluate((r) => r.setAttribute("aria-busy", "true"));
+  await settled(page);
+  await page.evaluate(() => window.__papProvider!.settle(false));
+  await settled(page);
+  expect(settles((await frames(page)).slice(from))).toEqual([true]);
+  // The root is idle too: now idle, once.
+  await page.locator(root).evaluate((r) => r.removeAttribute("aria-busy"));
+  await expect.poll(async () => settles((await frames(page)).slice(from))).toEqual([true, false]);
+  // An idle with nothing busy says nothing.
+  await page.evaluate(() => window.__papProvider!.settle(false));
+  await settled(page);
+  expect(settles((await frames(page)).slice(from))).toEqual([true, false]);
+});
+
+test("save_reports_busy_then_idle", async ({ page }) => {
+  await mountApp(page, "office", {
+    replies: { pap_open: { on: true }, office_recent: { files: [] } },
+    book: { name: "Marks.pikkosheet", token: "tok-marks", cells: { A1: "Name", B1: "Mark", A2: "Asha", B2: "40" } },
+  });
+  await expect.poll(async () => (await appCalls(page)).some((c) => c.call === "office_dirty")).toBe(true);
+  await emitApp(page, { event: "office_open", data: { open: [{ kind: "sheet", token: "tok-marks", name: "Marks.pikkosheet" }] } });
+  await expect(page.getByRole("tab", { name: /Marks/ })).toBeVisible();
+  // The workbook's tab (0): its frames as the host gets them.
+  const tabFrames = () =>
+    page.evaluate(() => {
+      const m = window.__mockApp!;
+      return structuredClone(m.calls.flatMap((c, i) => (c.call === "pap_frame" && (m.tabs[i] ?? -1) === 0 ? [c.args.frame] : []))) as PapPageFrame[];
+    });
+  await expect.poll(async () => (await tabFrames()).some((f) => f.kind === "snapshot" && !f.more)).toBe(true);
+  // Opening may have been busy; it is over.
+  await expect.poll(async () => settles(await tabFrames()).at(-1) ?? false).toBe(false);
+  const sheet = page.frameLocator('iframe[title^="Spreadsheet"]');
+  // A change, so there is something to save; then idle again.
+  await sheet.getByRole("grid").focus();
+  await page.keyboard.type("5");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await appCalls(page)).some((c) => c.call === "sheets_set_cell" || c.call === "sheets_apply")).toBe(true);
+  await expect.poll(async () => settles(await tabFrames()).at(-1) ?? false).toBe(false);
+  const from = (await tabFrames()).length;
+  // The host's answer to the save waits until the test lets it go.
+  await page.evaluate(() => {
+    type Pikko = { postMessage(m: string): Promise<unknown> };
+    const w = window as unknown as { webkit: { messageHandlers: { pikko: Pikko } }; __letGo?: () => void };
+    const pikko = w.webkit.messageHandlers.pikko;
+    const send = pikko.postMessage.bind(pikko);
+    pikko.postMessage = async (m) => {
+      const answer = await send(m);
+      if ((JSON.parse(m) as { body: { call: string } }).body.call === "sheets_save") {
+        pikko.postMessage = send;
+        await new Promise<void>((ok) => (w.__letGo = ok));
+      }
+      return answer;
+    };
+  });
+  await sheet.getByRole("button", { name: "Save", exact: true }).click();
+  await page.waitForFunction(() => (window as unknown as { __letGo?: () => void }).__letGo !== undefined);
+  // Saving: busy (other calls, an autosave say, may come and go around it,
+  // but never an idle while the save is under way).
+  await expect.poll(async () => settles((await tabFrames()).slice(from)).at(-1)).toBe(true);
+  const saving = (await tabFrames()).length;
+  await settled(page);
+  await page.waitForTimeout(300);
+  expect(settles((await tabFrames()).slice(saving))).not.toContain(false);
+  expect(settles((await tabFrames()).slice(from)).at(-1)).toBe(true);
+  await page.evaluate(() => (window as unknown as { __letGo: () => void }).__letGo());
+  // Saved: idle.
+  await expect.poll(async () => settles((await tabFrames()).slice(from)).at(-1)).toBe(false);
+  expect((await appCalls(page)).some((c) => c.call === "sheets_save")).toBe(true);
+});
+

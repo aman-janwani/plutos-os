@@ -314,8 +314,25 @@ impl ShellGuard for FileGuard {
         }
         Ok(())
     }
+    /// The bar's buttons: each line of `FILE.events` (`stop`, `pause` or
+    /// `resume`) is one press, taken once (the file is emptied).
     async fn events(&self) -> Result<Vec<HelperEvent>, HelperError> {
-        Ok(Vec::new())
+        let mut path = self.0.clone().into_os_string();
+        path.push(".events");
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        if text.is_empty() {
+            return Ok(Vec::new());
+        }
+        let _ = std::fs::write(&path, "");
+        Ok(text
+            .lines()
+            .filter_map(|l| match l.trim() {
+                "stop" => Some(HelperEvent::Stop),
+                "pause" => Some(HelperEvent::Pause),
+                "resume" => Some(HelperEvent::Resume),
+                _ => None,
+            })
+            .collect())
     }
     async fn open_app(&self, _name: &str) -> Result<(), HelperError> {
         Ok(())

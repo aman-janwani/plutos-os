@@ -23,7 +23,7 @@ use super::helper_protocol::{
     BAD_REQUEST, Envelope, GARBLED, MAX_RESPONSE_BYTES, Request, Response,
 };
 use super::pap::stream::{FrameReader, NotTaken};
-use super::pap::wire::{CANT_WAIT_HERE, MAX_WAIT_MS};
+use super::pap::wire::{CANT_WAIT_HERE, MAX_PRESS_WAIT_MS, MAX_WAIT_MS};
 use super::pap::{
     CANT_INVOKE, CANT_NAME_FILES, CANT_READ_TREES, INVOKE_ANSWER_WITHIN, PapConfig, PapFiles,
     PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead, PapUpdate,
@@ -669,9 +669,14 @@ impl RemoteHelper {
         cond: &str,
         timeout: Duration,
     ) -> Result<pap_tree::WaitOutcome, HelperError> {
+        let cap = if pap_tree::parse(cond).is_ok_and(|c| c.waits_for_the_student()) {
+            MAX_PRESS_WAIT_MS
+        } else {
+            MAX_WAIT_MS
+        };
         let timeout_ms = u32::try_from(timeout.as_millis())
             .unwrap_or(u32::MAX)
-            .min(MAX_WAIT_MS);
+            .min(cap);
         let req = Request::PapWait {
             cond: cond.to_string(),
             timeout_ms,

@@ -26,7 +26,7 @@ import { registerUndoVerb, registerVerb, type VerbResult } from "../../lib/pap/v
 import type { OfficeTemplate } from "../../gen/apps/OfficeTemplate";
 import { type AppApi, startApp } from "../_shell";
 import { OnlyOfficeButton } from "../office/OnlyOffice";
-import { documentsChanged, done, failed, Loads, refused, startPap } from "../_shell/pap";
+import { documentsChanged, done, failed, Loads, refused, startPap, useSettle } from "../_shell/pap";
 import { word } from "../office/words";
 import { AskPanel, type AskResult, type MakeState, type Range, type Source } from "./AskPanel";
 import { plugins } from "./commands";
@@ -126,6 +126,8 @@ function Docs({ app }: { app: AppApi }) {
   const [autosaveOff, setAutosaveOff] = useState(false);
   const [draftAt, setDraftAt] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Saving, exporting or a file operation: busy for the agent too.
+  useSettle(busy);
   const [started, setStarted] = useState(false);
   /** The file changed from outside while this window holds unsaved edits (`ask`), or is gone. */
   const [outside, setOutside] = useState<"ask" | "gone" | null>(null);

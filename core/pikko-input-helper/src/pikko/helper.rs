@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use pap_schema::StringTable;
 use pikko_agent::computer::pap::{
     MAX_INVOKE_TIMEOUT_MS, PapConfig, PapFiles, PapFilesQuery, PapInvoke, PapInvokeOutcome,
-    PapRead, PapUpdate,
+    PapRead, PapScope, PapUpdate,
 };
 use pikko_agent::computer::{
     BarState, Capture, ComputerAction, Element, HelperError, HelperEvent, InputHelper, Point, Rect,
@@ -644,13 +644,70 @@ impl crate::pap::wait::WaitWatch for PikkoHelper {
                 return Ok(Some(WaitOutcome::Interrupted));
             }
         }
-        if !input_expected && self.latch.since(since) == Some(true) {
+        // The student's mouse or keyboard ends it, but for the keys a wait
+        // for their press expects (the latch doesn't count those).
+        let _ = input_expected;
+        if self.latch.since(since) == Some(true) {
             return Ok(Some(WaitOutcome::Interrupted));
         }
         Ok(None)
     }
-    fn input_since(&self, t: Instant) -> Option<bool> {
-        self.latch.since(t)
+    fn input_between(&self, from: Instant, to: Instant) -> Option<bool> {
+        self.latch.input_between(from, to)
+    }
+    /// A look (`PapScope::Settle`: the focused window, the others by id
+    /// only; nothing kept, no id aged), through the same guard as any read.
+    async fn glance(&self) -> Option<crate::pap::bridge::Glance> {
+        // No window on screen without its own tree: nothing is bridge-read,
+        // and nothing is looked at.
+        let list = windows_now(self.windows.clone()).await.ok()?;
+        let native: std::collections::HashSet<u64> = {
+            let s = self.native.lock().unwrap_or_else(|e| e.into_inner());
+            s.iter().filter_map(|(_, src)| src.window_id).collect()
+        };
+        if list.iter().all(|w| native.contains(&u64::from(w.id))) {
+            return None;
+        }
+        let req = PapRead {
+            keep: false,
+            since: None,
+            scope: PapScope::Settle,
+            shape: pap_tree::Shape::default(),
+        };
+        self.read_pap(move |desktop, tree, view| {
+            let u = serve(desktop, tree, view, &req)?;
+            Ok(crate::pap::wait::glance(desktop, &u))
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+    fn settle_ms(&self) -> u32 {
+        self.pap_config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settle_ms
+    }
+    fn expect_press(&self) {
+        self.latch.expect_press();
+    }
+    async fn keys_go_to(&self, window: u64) -> Option<bool> {
+        let list = windows_now(self.windows.clone()).await.ok()?;
+        Some(
+            list.iter()
+                .any(|w| u64::from(w.id) == window && w.focused()),
+        )
+    }
+    fn keys_expected(&self, on: bool) {
+        self.latch.keys_expected(on);
+    }
+    fn press_over(&self, press: Option<Instant>, within: std::time::Duration) {
+        self.latch.press_over(press, within);
+    }
+    /// The bar says it is the student's turn. agentd shows its own bar
+    /// again after the wait.
+    async fn your_turn(&self, words: &str) {
+        let _ = InputHelper::bar(self, BarState::NeedsYou(words.to_string())).await;
     }
 }
 

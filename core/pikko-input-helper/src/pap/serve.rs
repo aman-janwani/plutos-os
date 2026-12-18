@@ -21,7 +21,7 @@
 use pap_schema::{Body, StringTable, encode_frame, encode_parts};
 use pap_tree::{Mirror, diff, fits_in_one_frame};
 use pikko_agent::computer::HelperError;
-use pikko_agent::computer::pap::wire::MAX_WAIT_MS;
+use pikko_agent::computer::pap::wire::{MAX_PRESS_WAIT_MS, MAX_WAIT_MS};
 use pikko_agent::computer::pap::{PapRead, PapUpdate};
 
 use super::desktop::{Desktop, View, strings_fit};
@@ -135,7 +135,8 @@ pub fn frames(
 }
 
 /// `PapWait` (Task 28): waits for `cond` on the apps' own trees for at most
-/// `timeout` (never past [`MAX_WAIT_MS`]), watched by `watch`, and answers
+/// `timeout` (never past [`MAX_WAIT_MS`], or [`MAX_PRESS_WAIT_MS`] for the
+/// student's press), watched by `watch`, and answers
 /// once. A condition it can't watch is refused before it waits
 /// (`wait::prepare`).
 pub async fn serve_wait(
@@ -150,6 +151,13 @@ pub async fn serve_wait(
         let d = desktop.lock().unwrap_or_else(|e| e.into_inner());
         super::wait::prepare(&d, cond)?
     };
-    let most = std::time::Duration::from_millis(u64::from(MAX_WAIT_MS));
+    // A wait for the student's own press waits for a person (Task 29 fix
+    // round 1): its own, longer cap.
+    let cap = if cond.waits_for_the_student() {
+        MAX_PRESS_WAIT_MS
+    } else {
+        MAX_WAIT_MS
+    };
+    let most = std::time::Duration::from_millis(u64::from(cap));
     super::wait::wait(desktop, native, cond, timeout.min(most), watch, limits).await
 }

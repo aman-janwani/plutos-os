@@ -116,6 +116,10 @@ pub enum ComputerAction {
         node: String,
         action: String,
         params: Value,
+        /// A condition to wait for after acting (`pap_tree::parse`'s
+        /// grammar), in place of the screen settling (Task 29).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait_for: Option<String>,
     },
     /// An app verb, on its window or (with none named) the one window that
     /// has it.
@@ -123,6 +127,8 @@ pub enum ComputerAction {
         window: Option<String>,
         verb: String,
         params: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait_for: Option<String>,
     },
     /// Up to `len` characters of a node's value from character `from`,
     /// read from agentd's own copy of the tree.
@@ -240,6 +246,7 @@ pub fn parse_action(tool_name: &str, args: &Value) -> Result<ComputerAction, Str
             node: ref_arg(args, "node")?,
             action: str_arg(args, "action")?,
             params: params_arg(args)?,
+            wait_for: wait_arg(args)?,
         }),
         "computer__app__verb" => Ok(ComputerAction::Verb {
             window: match args.get("window") {
@@ -248,6 +255,7 @@ pub fn parse_action(tool_name: &str, args: &Value) -> Result<ComputerAction, Str
             },
             verb: str_arg(args, "verb")?,
             params: params_arg(args)?,
+            wait_for: wait_arg(args)?,
         }),
         "computer__node__read_text" => Ok(ComputerAction::ReadText {
             node: ref_arg(args, "node")?,
@@ -271,6 +279,16 @@ fn params_arg(args: &Value) -> Result<Value, String> {
         None | Some(Value::Null) => Ok(Value::Object(Default::default())),
         Some(v @ Value::Object(_)) => Ok(v.clone()),
         Some(_) => Err("\"params\" must be an object.".into()),
+    }
+}
+
+/// What to wait for after acting: text, or nothing (none, or empty).
+fn wait_arg(args: &Value) -> Result<Option<String>, String> {
+    match args.get("wait_for") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if s.trim().is_empty() => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.trim().to_string())),
+        Some(_) => Err("\"wait_for\" must be text, such as: node save enabled.".into()),
     }
 }
 

@@ -17,10 +17,11 @@ use super::helper::{
 use super::pap::read::{fence, read_window};
 use super::pap::rights::app_name;
 use super::pap::undo::{CANT_UNDO_THIS, NoChanges, ScreenChanges, ScreenStep, ScreenToken};
+use super::pap::wire::CANT_WAIT_HERE;
 use super::pap::{
     CANT_INVOKE, CANT_READ_TREES, PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead, PapRights,
-    PapScope, PapSettings, PapUpdate, SettleView, TextContext, Turn, focused_window,
-    hidden_elements, is_thin, node_to_element, tree_elements,
+    PapScope, PapSettings, PapUpdate, TextContext, Turn, focused_window, hidden_elements, is_thin,
+    node_to_element, tree_elements,
 };
 use super::redact::{is_notification_owner, redact};
 use super::rules::{
@@ -29,7 +30,10 @@ use super::rules::{
 };
 use crate::model::{ModelError, Usage};
 use crate::tier::Policy;
-use pap_tree::{Mirror, Refs, Risk, Role, UndoKind, compact_outline, is_element_id, outline_diff};
+use pap_tree::{
+    CANT_WAIT, Mirror, Refs, Risk, Role, UndoKind, WaitOutcome, compact_outline, is_element_id,
+    outline_diff,
+};
 
 /// Picks the next on-screen action. Returns the wire tool name and its arguments.
 #[async_trait]
@@ -290,6 +294,9 @@ pub struct Session {
     look_next: bool,
     /// The last action did something on screen (the step then settles).
     acted: bool,
+    /// What the model asked to wait for after that action (Task 29); the
+    /// screen settling when none.
+    wait_for: Option<String>,
     /// The text-first loop's own state.
     text: TextLoop,
     /// The benchmark's calibration call was made (or skipped).
@@ -310,7 +317,8 @@ struct Lap {
     model: Duration,
     act: Duration,
     settle: Duration,
-    /// The settle's reads: how many, their time, and how many changes they saw.
+    /// The settle's calls to the helper (its waits, Task 29) and their
+    /// time. agentd sees no changes meanwhile: `settle_changes` stays 0.
     settle_reads: u32,
     settle_read: Duration,
     settle_changes: u32,
@@ -349,11 +357,6 @@ struct TextLoop {
     /// agentd's copy of the tree (`have_tree` once it holds one).
     mirror: Mirror,
     have_tree: bool,
-    /// The mirror was read by a settle just now: the next step uses it.
-    settled: bool,
-    /// The helper can't answer a settle's look (an older one): settles
-    /// read the whole desktop, as before.
-    no_settle_look: bool,
     ctx: Option<TextContext>,
     /// The step log's length at the last model call: what came after is
     /// what the next turn says was done.
@@ -422,6 +425,7 @@ impl Session {
             read_out: None,
             look_next: false,
             acted: false,
+            wait_for: None,
             text: TextLoop::default(),
             calibrated: false,
             lap: Lap::new(BenchPath::Screenshot),
@@ -603,6 +607,7 @@ impl Session {
             let mut agreed = yes.agreed;
             agreed.push(yes.preview);
             self.acted = false;
+            self.wait_for = None;
             self.fallback = None;
             self.check_and_act(deps, yes.action, &elements, &agreed, now)
                 .await?;
@@ -789,7 +794,7 @@ impl Session {
                 Err(e) => return Err(e),
             }
         }
-        if !std::mem::take(&mut self.text.settled) && !self.read_tree(deps).await? {
+        if !self.read_tree(deps).await? {
             return Ok(TextStep::NoTrees);
         }
         self.lap.read = t.elapsed();
@@ -933,6 +938,7 @@ impl Session {
         drop(picture);
         drop(hold);
         self.acted = false;
+        self.wait_for = None;
         self.fallback = None;
         let t = Instant::now();
         self.act_on_reply(deps, reply, &elements, now).await?;
@@ -1029,87 +1035,92 @@ impl Session {
         Err(HelperError::Failed(CANT_READ_SCREEN.into()))
     }
 
-    /// After an action: looks every 50 ms until two looks `settle_ms` apart
-    /// show the same (`SettleView`: the windows, the focus and the focused
-    /// window), for at most `settle_max_ms` (F28). A look (`PapScope::Settle`,
-    /// nothing kept) reads the focused window only and lists the others, so
-    /// it costs a fraction of a whole read and ages no id; the next step
-    /// then reads the whole desktop. An older helper that can't look gets
-    /// whole reads, the last of them the next step's. Stop and Pause are
-    /// read before every poll: either ends the settle (and the step) at once.
+    /// After an action (Task 29): the helper is asked once to wait, for at
+    /// most `settle_max_ms`, for what the model said to wait for, or else
+    /// for the screen to settle (`settled <settle_ms>`, F28). The helper
+    /// checks the apps' own trees as their frames come, and its guess for
+    /// apps the accessibility bridge reads; agentd neither sleeps nor reads
+    /// meanwhile, and the next step reads the desktop.
+    ///
+    /// - A condition the helper can't wait for is said in the history, and
+    ///   the screen settles instead. One that didn't come true is said too.
+    /// - Stop and Pause end a wait at once, and come back twice: as its
+    ///   outcome and as the event the helper kept for `events`. They are
+    ///   acted on once: the events are read, and the outcome counts only
+    ///   when its event didn't come.
+    /// - An older helper that can't wait: a pause of `settle_ms`.
+    /// - A wait for the student's press: see [`Session::wait`].
     async fn settle(&mut self, deps: &SessionDeps) -> Result<(), HelperError> {
-        let quiet = Duration::from_millis(u64::from(deps.pap.settle_ms));
         let most = Duration::from_millis(u64::from(deps.pap.settle_max_ms));
-        let start = tokio::time::Instant::now();
-        let Some(mut last) = self.settle_read(deps).await? else {
-            return Ok(());
-        };
-        let mut quiet_from = tokio::time::Instant::now();
-        loop {
-            let t = tokio::time::Instant::now();
-            if t - quiet_from >= quiet || t - start >= most {
-                break;
-            }
-            tokio::time::sleep(SETTLE_POLL).await;
-            self.drain_events(deps, false).await?;
-            if self.state != SessionState::Running {
-                return Ok(());
-            }
-            let Some(now) = self.settle_read(deps).await? else {
-                return Ok(());
-            };
-            if now.differs(&last) {
-                last = now;
-                quiet_from = tokio::time::Instant::now();
-                self.lap.settle_changes += 1;
-            }
+        let settled = format!("settled {}", deps.pap.settle_ms);
+        let asked = self.wait_for.take();
+        let cond = asked.clone().unwrap_or_else(|| settled.clone());
+        let mut out = self.wait(deps, &cond, most).await;
+        if asked.is_some() && matches!(&out, Err(HelperError::Failed(w)) if w == CANT_WAIT) {
+            self.log(format!(
+                "Didn't wait for \"{}\": {CANT_WAIT}",
+                capped(&cond)
+            ));
+            out = self.wait(deps, &settled, most).await;
         }
-        // Only a whole read can be the next step's.
-        self.text.settled = self.text.no_settle_look;
+        match out {
+            Ok(WaitOutcome::True { .. }) => {}
+            Ok(WaitOutcome::TimedOut) => {
+                if let Some(c) = &asked {
+                    let s = most.as_secs_f64();
+                    self.log(format!(
+                        "I waited for \"{}\", but it didn't happen in {s:.1} s.",
+                        capped(c)
+                    ));
+                }
+            }
+            Ok(WaitOutcome::Stopped) => {
+                self.drain_events(deps, false).await?;
+                if !self.is_over() {
+                    self.stop();
+                }
+            }
+            Ok(WaitOutcome::Interrupted) => {
+                self.drain_events(deps, false).await?;
+                if self.state == SessionState::Running {
+                    self.pause_for_activity(deps).await?;
+                }
+            }
+            Err(HelperError::Failed(w)) if w == CANT_WAIT_HERE => {
+                tokio::time::sleep(Duration::from_millis(u64::from(deps.pap.settle_ms))).await;
+            }
+            Err(e) => return Err(e),
+        }
         Ok(())
     }
 
-    /// One read of a settle, timed: a look, or (from an older helper) a
-    /// whole read. None when the helper can't read app trees at all: the
-    /// text loop is off from here.
-    async fn settle_read(&mut self, deps: &SessionDeps) -> Result<Option<SettleView>, HelperError> {
+    /// One wait in the helper, timed for the benchmark. A wait for the
+    /// student's own press waits for a person: `press_wait_ms`, not
+    /// `settle_max_ms`. The helper shows NeedsYou meanwhile (after its wait
+    /// has begun, so a press as soon as the bar shows counts) and excuses
+    /// only the keys of the press it believed; agentd's own bar comes back
+    /// after it. `since` is left as it was: any other input still pauses.
+    async fn wait(
+        &mut self,
+        deps: &SessionDeps,
+        cond: &str,
+        timeout: Duration,
+    ) -> Result<WaitOutcome, HelperError> {
+        let theirs = pap_tree::parse(cond).is_ok_and(|c| c.waits_for_the_student());
+        let timeout = if theirs {
+            Duration::from_millis(u64::from(deps.pap.press_wait_ms))
+        } else {
+            timeout
+        };
         let t = Instant::now();
-        let got = self.settle_view(deps).await;
+        let out = deps.helper.pap_wait(cond, timeout).await;
         self.lap.settle_reads += 1;
         self.lap.settle_read += t.elapsed();
-        let got = got?;
-        if got.is_none() {
-            self.text.off = true;
+        if theirs {
+            // The helper's NeedsYou is on the bar: agentd's goes up again.
+            self.bar = None;
         }
-        Ok(got)
-    }
-
-    async fn settle_view(&mut self, deps: &SessionDeps) -> Result<Option<SettleView>, HelperError> {
-        if !self.text.no_settle_look {
-            let look = PapRead {
-                keep: false,
-                since: None,
-                scope: PapScope::Settle,
-                shape: deps.pap.shape(),
-            };
-            match deps.helper.pap_read(look).await {
-                Ok(u) => {
-                    if let Some(m) = look_mirror(&u) {
-                        return Ok(Some(SettleView::of(&m)));
-                    }
-                    return Err(HelperError::Failed(CANT_READ_SCREEN.into()));
-                }
-                // An older helper can't read this scope: whole reads.
-                Err(HelperError::Failed(w)) if w == CANT_READ_TREES => {
-                    self.text.no_settle_look = true;
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        if !self.read_tree(deps).await? {
-            return Ok(None);
-        }
-        Ok(Some(SettleView::of(&self.text.mirror)))
+        out
     }
 
     /// What follows the model's answer, on either loop: notes, the person's
@@ -1558,6 +1569,14 @@ impl Session {
         if self.state != SessionState::Running {
             return Ok(());
         }
+        // What to wait for after it: the helper is asked once it is done
+        // (`settle`), never with the invoke.
+        let wait_for = match &action {
+            ComputerAction::Act { wait_for, .. } | ComputerAction::Verb { wait_for, .. } => {
+                wait_for.clone()
+            }
+            _ => None,
+        };
         let inv = PapInvoke {
             node: plan.node,
             action: plan.verb.clone(),
@@ -1576,6 +1595,9 @@ impl Session {
                 | PapInvokeOutcome::FellBack(_)
                 | PapInvokeOutcome::Failed(_))
         );
+        if self.acted {
+            self.wait_for = wait_for;
+        }
         if let Ok(PapInvokeOutcome::FellBack(f)) = &answer {
             self.fallback = Some(*f);
         }
@@ -1719,8 +1741,6 @@ impl Session {
         self.pending = None;
         self.approved = None;
         self.pause_held = false;
-        // The screen is read again on resume.
-        self.text.settled = false;
     }
 
     fn end(&mut self, state: SessionState) {
@@ -1728,7 +1748,6 @@ impl Session {
         self.pending = None;
         self.approved = None;
         self.pause_held = false;
-        self.text.settled = false;
     }
 
     /// A PAP ref (`#45`, `[save]`) in the tree the model saw, as an element
@@ -1918,8 +1937,6 @@ pub const PICTURE_NEEDS_CLOUD: &str =
 /// Why a session or a look on the device stops when the apps' trees can't
 /// be read: every step would need a picture (Task 38).
 pub const CANT_READ_ON_DEVICE: &str = "I can't read this screen without a picture, and a picture needs the cloud. Turn off \"This device only\" to let me use a cloud model for this.";
-/// How often a settle reads the screen again (F28).
-const SETTLE_POLL: Duration = Duration::from_millis(50);
 static DROP_DELETES: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b(?:trash|bin)\b").expect("fixed pattern"));
 const SPENT: &str = "I stopped because you've reached your spending limit for cloud AI.";
@@ -1969,6 +1986,7 @@ fn as_press(v: &PapView, action: &ComputerAction) -> Option<ComputerAction> {
         node: format!("#{}", n.id),
         action: "press".into(),
         params: Value::Object(Default::default()),
+        wait_for: None,
     })
 }
 

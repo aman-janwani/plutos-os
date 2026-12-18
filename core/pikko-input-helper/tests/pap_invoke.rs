@@ -1516,6 +1516,7 @@ async fn a_windows_own_name_counts_for_risk_on_neither_side() {
         node: format!("#{window}"),
         action: "press".into(),
         params: json!({}),
+        wait_for: None,
     };
     let plan = plan_pap(&act, &seen, &Refs::new(&seen), &NeverShow::default()).unwrap();
     assert_eq!(plan.risk, Risk::Read);

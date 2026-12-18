@@ -457,6 +457,7 @@ impl Named {
                     node: format!("#{node}"),
                     action: self.verb.clone(),
                     params: self.params.clone(),
+                    wait_for: None,
                 };
                 let refs = pap_tree::Refs::new(&m);
                 let never_show = pikko_agent::computer::NeverShow::default();

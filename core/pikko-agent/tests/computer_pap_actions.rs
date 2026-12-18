@@ -310,6 +310,7 @@ async fn risk_is_the_higher_of_the_apps_and_plutoss() {
         window: None,
         verb: "mail.discard".into(),
         params: json!({}),
+        wait_for: None,
     };
     assert!(matches!(
         judge_pap(&discard, &m, &refs, &ns),
@@ -320,6 +321,7 @@ async fn risk_is_the_higher_of_the_apps_and_plutoss() {
         window: None,
         verb: "mail.buy".into(),
         params: json!({}),
+        wait_for: None,
     };
     let Verdict::AskFirst { preview } = judge_pap(&buy, &m, &refs, &ns) else {
         panic!("a purchase asks first");
@@ -341,6 +343,7 @@ async fn risk_is_the_higher_of_the_apps_and_plutoss() {
         node: "#7".into(),
         action: "press".into(),
         params: json!({}),
+        wait_for: None,
     };
     assert_eq!(judge_pap(&apply, &m, &refs, &ns), Verdict::Allow);
 }
@@ -538,6 +541,7 @@ async fn judge_keeps_its_signature() {
         node: "#9".into(),
         action: "press".into(),
         params: json!({}),
+        wait_for: None,
     };
     let today: Judge = judge;
     assert_eq!(today(&press_pw, None, None, &screens, &ns), Verdict::Allow);
@@ -700,6 +704,7 @@ fn new_actions_parse_from_their_wire_names() {
             node: "[save]".into(),
             action: "press".into(),
             params: json!({}),
+            wait_for: None,
         })
     );
     assert_eq!(
@@ -711,6 +716,7 @@ fn new_actions_parse_from_their_wire_names() {
             window: Some("#3".into()),
             verb: "notes.new".into(),
             params: json!({ "title": "x" }),
+            wait_for: None,
         })
     );
     assert_eq!(
@@ -941,6 +947,7 @@ async fn settings_named_actions_are_refused_but_scrolling() {
             node: node.into(),
             action: verb.into(),
             params: json!({}),
+            wait_for: None,
         };
         assert_eq!(judge_pap(&a, &m, &refs, &ns), refused, "{node} {verb}");
     }
@@ -948,12 +955,14 @@ async fn settings_named_actions_are_refused_but_scrolling() {
         window: None,
         verb: "mail.buy".into(),
         params: json!({}),
+        wait_for: None,
     };
     assert_eq!(judge_pap(&by_verb, &m, &refs, &ns), refused);
     let scroll = ComputerAction::Act {
         node: "[list]".into(),
         action: "scroll_into_view".into(),
         params: json!({}),
+        wait_for: None,
     };
     assert_eq!(judge_pap(&scroll, &m, &refs, &ns), Verdict::Allow);
 }

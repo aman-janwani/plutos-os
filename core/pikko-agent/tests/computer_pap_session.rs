@@ -554,54 +554,134 @@ async fn text_loop_going_off_mid_session_drops_the_tree() {
     assert_eq!(r.helper.perform_seqs(), vec![Some(10), None]);
 }
 
+/// After an action the helper is asked once to wait for the screen to
+/// settle (Task 29): `settled <settle_ms>`, for at most `settle_max_ms`.
+/// agentd neither sleeps nor reads again meanwhile; the next step reads.
 #[tokio::test(start_paused = true)]
-async fn settle_uses_settle_ms() {
+async fn session_waits_on_settle_not_sleep() {
     let pap = PapSettings {
-        settle_ms: 300,
+        settle_ms: 150,
+        settle_max_ms: 900,
         ..text_on()
     };
-    let (a, b) = (desk(), subject_filled());
-    // Quiet from the start: two equal reads 300 ms apart end it.
-    let r = rig(pap.clone());
-    r.helper.push_pap(snap(&a, 10));
-    let mut s = session();
-    r.model.push(SCROLL, scroll());
-    let t = tokio::time::Instant::now();
-    s.step(&r.deps).await;
-    assert_eq!(t.elapsed(), Duration::from_millis(300));
-    // The step's own read, then one every 50 ms from 0 to 300.
-    assert_eq!(r.helper.pap_reads().len(), 1 + 7);
-    // A change 100 ms in starts the wait again.
     let r = rig(pap);
+    let (a, b) = (desk(), subject_filled());
     r.helper.push_pap(snap(&a, 10));
-    for m in [&a, &a, &b] {
-        r.helper.push_pap_look(snap(m, 1));
-    }
+    r.helper.push_pap(diff_frame(&a, &b, 10, 11));
     let mut s = session();
     r.model.push(SCROLL, scroll());
     let t = tokio::time::Instant::now();
     s.step(&r.deps).await;
-    assert_eq!(t.elapsed(), Duration::from_millis(400));
+    assert_eq!(t.elapsed(), Duration::ZERO, "no sleep: the helper's answer");
+    assert_eq!(
+        r.helper.pap_waits(),
+        vec![("settled 150".to_string(), Duration::from_millis(900))]
+    );
+    // The step's own read, and no second one while it settled.
+    assert_eq!(r.helper.pap_reads().len(), 1, "{:?}", r.helper.pap_reads());
+    // A named action settles the same way.
+    step(
+        &r,
+        &mut s,
+        ACT,
+        json!({ "node": "#7", "action": "set_value", "params": { "value": "Practice note" } }),
+    )
+    .await;
+    assert_eq!(r.helper.pap_waits().len(), 2);
+    assert_eq!(r.helper.pap_waits()[1].0, "settled 150");
+    assert_eq!(
+        r.helper.invokes()[0].wait_for,
+        None,
+        "never sent with the invoke"
+    );
+    // The next step reads from where agentd's copy is: once.
+    let reads = r.helper.pap_reads();
+    assert_eq!(reads.len(), 2, "{reads:?}");
+    assert!(reads.iter().all(|q| q.keep && q.scope == PapScope::All));
+    assert_eq!(reads[1].since, Some(10));
+    // Nothing done on screen: no wait.
+    step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+    assert_eq!(r.helper.pap_waits().len(), 2);
 }
 
+/// The model's own condition is what the helper waits for, in place of
+/// the settle; its words go to the helper as they are.
 #[tokio::test(start_paused = true)]
-async fn settle_stops_at_settle_max_ms() {
+async fn model_wait_for_is_passed_through() {
     let r = rig(PapSettings {
-        settle_ms: 300,
-        settle_max_ms: 400,
+        settle_max_ms: 900,
         ..text_on()
     });
-    let (a, b) = (desk(), subject_filled());
-    r.helper.push_pap(snap(&a, 10));
-    for i in 0..20u64 {
-        let m = if i % 2 == 0 { &b } else { &a };
-        r.helper.push_pap_look(snap(m, 1));
-    }
+    r.helper.push_pap(snap(&desk(), 10));
     let mut s = session();
-    r.model.push(SCROLL, scroll());
-    let t = tokio::time::Instant::now();
-    s.step(&r.deps).await;
-    assert_eq!(t.elapsed(), Duration::from_millis(400));
+    step(
+        &r,
+        &mut s,
+        ACT,
+        json!({ "node": "#7", "action": "set_value", "params": { "value": "x" },
+                "wait_for": "node apply enabled" }),
+    )
+    .await;
+    assert_eq!(
+        r.helper.pap_waits(),
+        vec![("node apply enabled".to_string(), Duration::from_millis(900))]
+    );
+    assert_eq!(
+        r.helper.invokes()[0].wait_for,
+        None,
+        "never sent with the invoke"
+    );
+    // Both named actions offer it, in the words the brief gives.
+    for name in ["computer__node__act", "computer__app__verb"] {
+        let schema = pikko_agent::computer::vision::pap_tool_schemas()
+            .into_iter()
+            .find(|t| t.to_string().contains(name))
+            .unwrap();
+        let text = schema.to_string();
+        assert!(text.contains("\"wait_for\""), "{name}: {text}");
+        assert!(
+            text.contains("a condition to wait for after acting, such as: node save enabled"),
+            "{name}: {text}"
+        );
+    }
+    // The model's condition did not come true: the history says so.
+    r.helper.push_wait(Ok(pap_tree::WaitOutcome::TimedOut));
+    step(
+        &r,
+        &mut s,
+        ACT,
+        json!({ "node": "#7", "action": "set_value", "params": { "value": "y" },
+                "wait_for": "node apply enabled" }),
+    )
+    .await;
+    let said = logs(&s);
+    assert!(
+        said.last()
+            .unwrap()
+            .contains("I waited for \"node apply enabled\", but it didn't happen"),
+        "{said:?}"
+    );
+    // One it can't wait for is said too, and the screen settles instead.
+    r.helper
+        .push_wait(Err(HelperError::Failed(pap_tree::CANT_WAIT.into())));
+    step(
+        &r,
+        &mut s,
+        ACT,
+        json!({ "node": "#7", "action": "set_value", "params": { "value": "z" },
+                "wait_for": "when it feels right" }),
+    )
+    .await;
+    let waits = r.helper.pap_waits();
+    assert_eq!(waits[2].0, "when it feels right");
+    assert_eq!(waits[3].0, "settled 150");
+    assert_eq!(waits.len(), 4);
+    let said = logs(&s);
+    assert!(
+        said.last().unwrap().contains("I can't wait for that."),
+        "{said:?}"
+    );
+    assert_eq!(s.state(), &SessionState::Running);
 }
 
 #[tokio::test(start_paused = true)]
@@ -935,92 +1015,140 @@ fn step_results_stay_inside_the_fence() {
 
 // ---- fix round 1 ------------------------------------------------------------
 
-/// One settle with these events from the helper at its first poll. Before
-/// it, three checks find none: the step's own, the one after the model
-/// answers, and the last one right before acting.
-async fn settle_with(poll_events: Vec<HelperEvent>) -> (Rig, SessionState, Duration) {
-    let r = rig(PapSettings {
-        settle_ms: 300,
-        ..text_on()
-    });
+/// One step whose settle the helper ends with `outcome`; `events` are
+/// what the helper's next `events()` gives after the wait (the Stop or
+/// Pause it heard, kept for agentd). Before it, three checks find none:
+/// the step's own, the one after the model answers, and the last one
+/// right before acting.
+async fn wait_ends(
+    outcome: pap_tree::WaitOutcome,
+    events: Vec<HelperEvent>,
+) -> (Rig, Session, SessionState) {
+    let r = rig(text_on());
     r.helper.push_pap(snap(&desk(), 10));
     for _ in 0..3 {
         r.helper.push_events(vec![]);
     }
-    r.helper.push_events(poll_events);
+    r.helper.push_events(events);
+    r.helper.push_wait(Ok(outcome));
     let mut s = session();
     r.model.push(SCROLL, scroll());
-    let t = tokio::time::Instant::now();
     let st = s.step(&r.deps).await;
-    let took = t.elapsed();
-    (r, st, took)
+    (r, s, st)
 }
 
+/// A Stop comes back twice: as the wait's outcome, and as the Stop event
+/// the helper kept. It is acted on once.
 #[tokio::test(start_paused = true)]
-async fn stop_or_pause_during_a_settle_ends_the_step_at_once() {
-    let (r, st, took) = settle_with(vec![HelperEvent::Stop]).await;
+async fn a_stop_from_a_wait_is_acted_on_once() {
+    let (r, s, st) = wait_ends(pap_tree::WaitOutcome::Stopped, vec![HelperEvent::Stop]).await;
     assert_eq!(st, SessionState::Stopped);
-    assert_eq!(
-        took,
-        Duration::from_millis(50),
-        "the first poll, not 300 ms"
-    );
     assert_eq!(r.helper.performed().len(), 1);
-    // The step's read and the settle's first: none after the Stop.
-    assert_eq!(r.helper.pap_reads().len(), 2);
-    let (r, st, took) = settle_with(vec![HelperEvent::Pause]).await;
-    assert!(matches!(st, SessionState::Paused { .. }), "{st:?}");
-    assert_eq!(took, Duration::from_millis(50));
-    assert_eq!(r.helper.pap_reads().len(), 2);
+    assert_eq!(r.helper.pap_reads().len(), 1, "nothing read after the Stop");
+    let bars = r.helper.bar_states();
+    assert_eq!(
+        bars.iter().filter(|b| **b == BarState::Hidden).count(),
+        1,
+        "{bars:?}"
+    );
+    // The helper's outcome alone (its event lost) still stops it.
+    let (_, _, st) = wait_ends(pap_tree::WaitOutcome::Stopped, vec![]).await;
+    assert_eq!(st, SessionState::Stopped);
+    drop(s);
 }
 
-/// `desk()` with the Notes window's title field (a background window)
-/// showing `text`, as a ticking clock would.
-fn ticked(text: &str) -> Mirror {
-    desk_with(5, |n| {
-        n[10].value = Some(NodeValue::Text(text.into()));
-    })
-}
-
+/// A Pause, or the student's input, ends a wait as `Interrupted`, and the
+/// Pause the helper kept comes after it: the session pauses once, and
+/// after Resume it carries on.
 #[tokio::test(start_paused = true)]
-async fn a_background_tick_doesnt_hold_a_settle_but_a_new_window_does() {
-    let pap = PapSettings {
-        settle_ms: 300,
-        ..text_on()
-    };
-    // A clock in the Notes window ticks on every read.
-    let r = rig(pap.clone());
+async fn a_pause_from_a_wait_is_acted_on_once() {
+    let (r, mut s, st) =
+        wait_ends(pap_tree::WaitOutcome::Interrupted, vec![HelperEvent::Pause]).await;
+    assert!(matches!(st, SessionState::Paused { .. }), "{st:?}");
+    s.resume();
+    let st = step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+    assert!(matches!(st, SessionState::Done { .. }), "{st:?}");
+    assert_eq!(r.model.calls().len(), 2);
+    // The student's input with no Pause kept: it pauses all the same.
+    let (_, _, st) = wait_ends(pap_tree::WaitOutcome::Interrupted, vec![]).await;
+    assert!(matches!(st, SessionState::Paused { .. }), "{st:?}");
+}
+
+/// A wait for the student's own press waits for a person (`press_wait_ms`,
+/// 60 s by default, not `settle_max_ms`). The helper shows NeedsYou and
+/// excuses only the press's own keys; agentd doesn't start `since` again,
+/// so any other input during the wait still pauses the session, and its
+/// own bar comes back after.
+#[tokio::test(start_paused = true)]
+async fn a_pressed_wait_waits_for_a_person_and_other_input_still_pauses() {
+    let clock = Arc::new(FakeClock::new());
+    let mut r = rig(text_on());
+    r.deps.clock = clock.clone();
     r.helper.push_pap(snap(&desk(), 10));
-    for i in 0..30u64 {
-        r.helper
-            .push_pap_look(snap(&ticked(&format!("10:{i:02}")), 1));
-    }
     let mut s = session();
-    r.model.push(SCROLL, scroll());
-    let t = tokio::time::Instant::now();
-    s.step(&r.deps).await;
-    assert_eq!(t.elapsed(), Duration::from_millis(300));
-    // A window that opens 100 ms in starts the wait again.
-    let opened = desk_with(5, |n| {
-        n[0].children.push(50);
-        n.push(Node {
-            key: Some(format!("window.{NOTES}")),
-            name: "Saved".into(),
-            bounds: rect(100, 100, 300, 200),
-            ..Node::new(50, Role::Window)
-        });
+    // A step before it: the bar shows Working.
+    r.helper
+        .push_wait(Ok(pap_tree::WaitOutcome::True { after_ms: 0 }));
+    step(&r, &mut s, SCROLL, scroll()).await;
+    let (helper, at) = (r.helper.clone(), clock.clone());
+    r.helper.push_wait_doing(
+        Ok(pap_tree::WaitOutcome::True { after_ms: 5000 }),
+        move || {
+            // Input the helper didn't excuse, during the wait.
+            at.advance(Duration::from_millis(5000));
+            helper.set_user_active_from(at.now());
+        },
+    );
+    let st = step(
+        &r,
+        &mut s,
+        ACT,
+        json!({ "node": "#7", "action": "focus", "wait_for": "pressed apply" }),
+    )
+    .await;
+    assert_eq!(st, SessionState::Running);
+    assert_eq!(
+        r.helper.pap_waits()[1],
+        ("pressed apply".to_string(), Duration::from_secs(60))
+    );
+    // agentd shows no NeedsYou of its own (the helper does, once its wait
+    // has begun), and its bar goes up again after.
+    let during = r.helper.bar_during_waits();
+    assert!(
+        !during
+            .iter()
+            .any(|b| matches!(b, Some(BarState::NeedsYou(_)))),
+        "{during:?}"
+    );
+    let bars = r.helper.bar_states();
+    assert_eq!(
+        bars.iter().filter(|b| **b == BarState::Working).count(),
+        2,
+        "{bars:?}"
+    );
+    // The input during the wait pauses the next step.
+    r.model.push(DONE, json!({ "summary": "ok" }));
+    let st = s.step(&r.deps).await;
+    assert!(matches!(st, SessionState::Paused { .. }), "{st:?}");
+    // A plain wait keeps the screen's cap.
+    let r = rig(PapSettings {
+        settle_max_ms: 900,
+        ..text_on()
     });
-    let r = rig(pap);
-    let a = desk();
-    r.helper.push_pap(snap(&a, 10));
-    for m in [&a, &a, &opened] {
-        r.helper.push_pap_look(snap(m, 1));
-    }
+    r.helper.push_pap(snap(&desk(), 10));
     let mut s = session();
-    r.model.push(SCROLL, scroll());
-    let t = tokio::time::Instant::now();
-    s.step(&r.deps).await;
-    assert_eq!(t.elapsed(), Duration::from_millis(400));
+    step(&r, &mut s, SCROLL, scroll()).await;
+    assert_eq!(r.helper.pap_waits()[0].1, Duration::from_millis(900));
+}
+
+#[test]
+fn press_wait_ms_has_its_own_range() {
+    assert_eq!(PapSettings::default().press_wait_ms, 60_000);
+    let at = |v: i64| load_pap_settings(&format!("[pap]\npress_wait_ms = {v}\n")).press_wait_ms;
+    assert_eq!(at(300_000), 300_000);
+    assert_eq!(at(1000), 1000);
+    assert_eq!(at(300_001), 60_000);
+    assert_eq!(at(999), 60_000);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1045,101 +1173,4 @@ async fn a_saved_just_does_it_for_sending_still_asks() {
         assert!(r.helper.invokes().is_empty(), "{args}");
         assert!(r.helper.performed().is_empty(), "{args}");
     }
-}
-
-// ---- Task 7 fix round 1: the settle reads -----------------------------------
-
-/// `desk()` with the shell's own surfaces under the root, as an `All` read
-/// has them: a protected pane and the session-status surface showing
-/// `status`.
-fn with_shell(status: &str, protected: bool) -> Mirror {
-    desk_with(5, |n| {
-        if protected {
-            n[0].children.insert(0, 60);
-            n.push(Node {
-                bounds: rect(1200, 0, 240, 40),
-                ..node(60, Role::Pane, "Plutos")
-            });
-        }
-        n[0].children.push(61);
-        n.push(Node {
-            key: Some("shell.session-status".into()),
-            children: vec![62],
-            bounds: rect(0, 860, 1440, 40),
-            ..node(61, Role::Pane, status)
-        });
-        n.push(node(62, Role::Label, status));
-    })
-}
-
-#[tokio::test(start_paused = true)]
-async fn settle_reads_are_looks_and_the_next_step_reads_the_desktop() {
-    let r = rig(PapSettings {
-        settle_ms: 300,
-        ..text_on()
-    });
-    r.helper.push_pap(snap(&desk(), 10));
-    let mut s = session();
-    step(&r, &mut s, SCROLL, scroll()).await;
-    r.model.push(SCROLL, scroll());
-    s.step(&r.deps).await;
-    let reads = r.helper.pap_reads();
-    // Step 1: its read, then 7 looks (0 to 300 ms); step 2: its read, then 7.
-    assert_eq!(reads.len(), 16, "{reads:?}");
-    for (i, rd) in reads.iter().enumerate() {
-        if i == 0 || i == 8 {
-            assert!(rd.keep, "{i}: {rd:?}");
-            assert_eq!(rd.scope, PapScope::All, "{i}");
-        } else {
-            assert!(!rd.keep, "{i}: {rd:?}");
-            assert_eq!(rd.scope, PapScope::Settle, "{i}");
-            assert_eq!(rd.since, None, "{i}");
-        }
-    }
-    // The second step's read asks from where agentd's copy is.
-    assert_eq!(reads[8].since, Some(10));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_change_in_the_shells_own_surfaces_doesnt_hold_a_settle() {
-    let r = rig(PapSettings {
-        settle_ms: 300,
-        ..text_on()
-    });
-    r.helper.push_pap(snap(&with_shell("Step 1", true), 10));
-    for i in 0..30u64 {
-        let m = with_shell(&format!("Step 1 · {i} s"), i % 2 == 0);
-        r.helper.push_pap_look(snap(&m, 1));
-    }
-    let mut s = session();
-    r.model.push(SCROLL, scroll());
-    let t = tokio::time::Instant::now();
-    s.step(&r.deps).await;
-    assert_eq!(t.elapsed(), Duration::from_millis(300));
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_older_helper_settles_on_whole_reads() {
-    let (a, b) = (desk(), subject_filled());
-    let r = rig(PapSettings {
-        settle_ms: 300,
-        ..text_on()
-    });
-    r.helper.refuse_looks();
-    for (m, seq) in [(&a, 10), (&a, 11), (&a, 12), (&b, 13)] {
-        r.helper.push_pap(snap(m, seq));
-    }
-    let mut s = session();
-    r.model.push(SCROLL, scroll());
-    let t = tokio::time::Instant::now();
-    let st = s.step(&r.deps).await;
-    assert_eq!(st, SessionState::Running);
-    assert_eq!(t.elapsed(), Duration::from_millis(400));
-    let reads = r.helper.pap_reads();
-    // One look is tried once; every read after it is a whole one.
-    assert_eq!(reads.iter().filter(|r| !r.keep).count(), 1, "{reads:?}");
-    // The last whole read is the next step's: it reads nothing more.
-    let n = reads.len();
-    step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
-    assert_eq!(r.helper.pap_reads().len(), n);
 }
