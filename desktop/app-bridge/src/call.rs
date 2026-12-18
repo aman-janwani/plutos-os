@@ -2037,8 +2037,6 @@ pub enum AppNs {
     Music,
     MadeApp,
     Camera,
-    /// Plutos Browser's chrome (`pikko-browser`) only.
-    Browser,
     /// Settings' own calls, and the namespaces each of its pages uses (every
     /// later Settings task adds its calls inside one of these).
     Settings,
