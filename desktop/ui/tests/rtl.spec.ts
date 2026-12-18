@@ -9,11 +9,11 @@ const bidi = (page: Page, selector: string) =>
 
 test("a surface's field follows the direction of its own text", async ({ page }) => {
   await mount(page, "appsgrid");
-  const field = page.getByLabel("Describe an app to make");
-  await field.fill("تطبيق للملاحظات");
-  expect(await bidi(page, "#make-box")).toBe("plaintext");
-  // The field itself is not turned around: it keeps its place in the form.
-  expect(await page.locator("#make-box").evaluate((el) => getComputedStyle(el).direction)).toBe("ltr");
+  const field = page.getByRole("searchbox", { name: "Find an app" });
+  await field.fill("الملاحظات");
+  expect(await bidi(page, "#find")).toBe("plaintext");
+  // The field itself is not turned around: it keeps its place in the pill.
+  expect(await page.locator("#find").evaluate((el) => getComputedStyle(el).direction)).toBe("ltr");
 });
 
 test("an app's text area follows each line's direction", async ({ page }) => {

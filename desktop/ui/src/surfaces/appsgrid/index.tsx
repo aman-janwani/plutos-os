@@ -1,18 +1,25 @@
-// The Apps grid (board: Apps, design 9.2.8), a panel opened by the dock's All
-// apps button or the command bar's "Apps". Esc closes it (the host sees Esc
-// first and closes it from anywhere).
+// The launchpad (boards LaunchAll "Every app, over your wallpaper" and
+// LaunchFind "Type to find one"), opened by the dock's All apps button or the
+// command bar's "Apps". The wallpaper stays in view under a navy tint; Esc
+// closes it (the host sees Esc first and closes it from anywhere), and so
+// does a press on the tint itself.
+// - "Apps", a white search pill ("Find an app") and "Get more apps" (only
+//   when the App Store is installed).
 // - Sections: "Built in" (the apps Pikko ships), "Made by you" and "From the
 //   web" (only when they have apps: agentd phase 2). An empty section is not
 //   drawn at all.
-// - Each app is a tile: Open (the tile itself) starts it and the grid closes;
-//   the pin switch ("Pin {name} to the dock") writes the dock's pinned apps;
-//   Remove (made and web apps only, never built-in ones) asks first.
-// - "Describe an app to make": until phase 2 it answers on this page, "Making
-//   apps isn't ready yet. It's coming in a later update.", and sends nothing
-//   anywhere (there is no call for it).
-// - "Get more apps" shows only when the App Store is installed.
-// - The arrow keys move between tiles.
-// App names are outside text: text nodes only.
+// - Typing in the pill shows only the apps whose name, or a word in it,
+//   starts with what is typed (whole names first, each by name), and says
+//   how many and what Return opens: "2 apps. Press Return to open
+//   Calculator." Return opens the first one.
+// - Each app is a tile: Open (the tile itself) starts it and the grid closes.
+//   Pointing at a tile or moving the focus into it shows a small white card
+//   under its name with the pin switch ("Pin {name} to the dock"), which
+//   writes the dock's pinned apps, and Remove (made and web apps only, never
+//   built-in ones), which asks first.
+// - The arrow keys move between tiles; Down from the pill goes to the first
+//   tile and Up from the top row back to the pill.
+// App names and what is typed are outside text: text nodes only.
 import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import "../../lib/base.css";
@@ -24,7 +31,6 @@ import type { AppGridItem } from "../../gen/AppGridItem";
 import { AppIcon, appIconKey } from "../../lib/components/AppIcon";
 import { Button } from "../../lib/components/Button";
 
-export const MAKE_NOT_READY = "Making apps isn't ready yet. It's coming in a later update.";
 export const APP_STORE_ID = "org.pikkoos.AppStore.desktop";
 
 /** The remove question, in the exact words. */
@@ -32,11 +38,42 @@ export function removeQuestion(name: string): string {
   return `Remove ${name}? Your other apps stay as they are.`;
 }
 
+/** Folded for finding: no case, no accents. */
+function fold(s: string): string {
+  return s.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase();
+}
+
+/** How well `name` is found by `query`: 0 when the name starts with what was
+ * typed, 1 when one of its words does ("st" finds App store), null when
+ * neither ("ca" finds Calculator and Camera, not Notes). */
+export function match(name: string, query: string): 0 | 1 | null {
+  const q = fold(query.trim());
+  const n = fold(name);
+  if (n.startsWith(q)) return 0;
+  return n.split(/[\s\-_.]+/).some((w) => w.startsWith(q)) ? 1 : null;
+}
+
+const byName = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+
+/** The apps found: names that start with what was typed first, then names
+ * with a word that does, each in the order of their names (the board's
+ * "ca": Calculator, then Camera). */
+export function findApps<T extends { app: { name: string } }>(all: T[], query: string): T[] {
+  return all
+    .flatMap((f) => {
+      const m = match(f.app.name, query);
+      return m === null ? [] : [{ f, m }];
+    })
+    .sort((a, b) => a.m - b.m || byName.compare(a.f.app.name, b.f.app.name))
+    .map(({ f }) => f);
+}
+
 function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
 type Section = { id: string; title: string; apps: AppGridItem[]; removable: boolean };
+type Found = { app: AppGridItem; removable: boolean };
 
 /** The next tile in `dir` from `from`: the nearest one in that direction (rows for up and down, the
  * same row for left and right), so it works across sections and any width. */
@@ -71,6 +108,44 @@ function neighbour(from: HTMLElement, dir: "left" | "right" | "up" | "down"): HT
   return best;
 }
 
+/** The magnifier in the pill (the board's own drawing). */
+function SearchGlyph() {
+  return (
+    <svg
+      class="find-glyph"
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.8"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z" />
+      <path d="M16.2 16.2L21 21" />
+    </svg>
+  );
+}
+
+/** What the find line says: how many were found and what Return opens. */
+function FoundLine({ found, query }: { found: Found[]; query: string }) {
+  const first = found[0];
+  if (!first) {
+    return (
+      <>
+        No apps match “<bdi>{query.trim()}</bdi>”.
+      </>
+    );
+  }
+  return (
+    <>
+      {found.length === 1 ? "1 app" : `${found.length} apps`}. Press Return to open <bdi>{first.app.name}</bdi>.
+    </>
+  );
+}
+
 function AppsGrid() {
   const [builtin, setBuiltin] = useState<AppGridItem[]>([]);
   const [made, setMade] = useState<AppGridItem[]>([]);
@@ -78,15 +153,14 @@ function AppsGrid() {
   const [store, setStore] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [notice, setNotice] = useState("");
-  const [makeNote, setMakeNote] = useState("");
-  const [draft, setDraft] = useState("");
+  const [query, setQuery] = useState("");
   const [removing, setRemoving] = useState<AppGridItem | null>(null);
   // The question stays drawn (as `leaving`) while its exit plays.
   const askPresence = usePresence(removing !== null);
   const keptRemoving = useRef<AppGridItem | null>(null);
   if (removing) keptRemoving.current = removing;
   const askShown = removing ?? (askPresence.leaving ? keptRemoving.current : null);
-  const titleRef = useRef<HTMLHeadingElement>(null);
+  const findRef = useRef<HTMLInputElement>(null);
   const notNowRef = useRef<HTMLButtonElement>(null);
   const returnTo = useRef<string | null>(null);
 
@@ -102,9 +176,9 @@ function AppsGrid() {
         setLoaded(true);
       }),
     ];
-    // The heading has the focus as it opens, so a screen reader says what
-    // opened.
-    titleRef.current?.focus();
+    // The pill has the focus as it opens, so typing finds an app at once; a
+    // screen reader says "Apps" (the page) and "Find an app".
+    findRef.current?.focus();
     call({ call: "surface_ready" }).catch(() => undefined);
     return () => offs.forEach((off) => off());
   }, []);
@@ -166,103 +240,139 @@ function AppsGrid() {
     call({ call: "apps_remove", args: { id: app.desktop_id } }).catch((e: unknown) => setNotice(message(e)));
   };
 
-  /** Describe an app to make: answered here, nothing is sent (phase 2). */
-  const make = (e: Event) => {
-    e.preventDefault();
-    setMakeNote(MAKE_NOT_READY);
-  };
-
-  const keys = (e: KeyboardEvent) => {
-    const t = e.target;
-    if (!(t instanceof HTMLElement) || !t.classList.contains("open")) return;
-    const dir = ({ ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" } as const)[
-      e.key as "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"
-    ];
-    if (!dir) return;
-    e.preventDefault();
-    neighbour(t, dir)?.focus();
-  };
-
   const sections: Section[] = [
     { id: "builtin", title: "Built in", apps: builtin, removable: false },
     { id: "made", title: "Made by you", apps: made, removable: true },
     { id: "web", title: "From the web", apps: web, removable: true },
   ].filter((s) => s.apps.length > 0);
 
+  const finding = query.trim() !== "";
+  const found: Found[] = finding ? findApps(sections.flatMap((s) => s.apps.map((app) => ({ app, removable: s.removable }))), query) : [];
+
+  const keys = (e: KeyboardEvent) => {
+    const t = e.target;
+    if (!(t instanceof HTMLElement)) return;
+    if (t === findRef.current) {
+      if (e.key === "Enter") {
+        // Return opens the first app found.
+        e.preventDefault();
+        const first = found[0];
+        if (first) launch(first.app.desktop_id);
+      } else if (e.key === "ArrowDown") {
+        const first = document.querySelector<HTMLElement>(".open");
+        if (first) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+      return;
+    }
+    if (!t.classList.contains("open")) return;
+    const dir = ({ ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" } as const)[
+      e.key as "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"
+    ];
+    if (!dir) return;
+    e.preventDefault();
+    const next = neighbour(t, dir);
+    if (next) next.focus();
+    else if (dir === "up") findRef.current?.focus();
+  };
+
+  /** A press on the tint itself, away from every app, word and control,
+   * closes the grid, as a click outside any other panel does. */
+  const pressed = (e: PointerEvent) => {
+    const t = e.target;
+    if (!(t instanceof Element)) return;
+    if (t.closest("button, input, h1, h2, .cell, .find, .count, .notice, .empty")) return;
+    close();
+  };
+
+  const tile = (app: AppGridItem, removable: boolean) => (
+    <li key={app.desktop_id} class="cell">
+      <button type="button" class="open" onClick={() => launch(app.desktop_id)}>
+        <AppIcon class="icon" name={app.name} icon={appIconKey(app.desktop_id)} />
+        <span class="name" dir="auto">
+          {app.name}
+        </span>
+      </button>
+      <div class="cell-actions">
+        <button
+          type="button"
+          class="pin"
+          role="switch"
+          aria-checked={app.pinned ? "true" : "false"}
+          aria-label={`Pin ${app.name} to the dock`}
+          onClick={() => setPinned(app, !app.pinned)}
+        >
+          <span class="pin-word">Dock</span>
+          <span class="pin-track" aria-hidden="true">
+            <span class="pin-knob" />
+          </span>
+        </button>
+        {removable && (
+          <button type="button" class="remove" data-remove={app.desktop_id} aria-label={`Remove ${app.name}`} onClick={() => askRemove(app)}>
+            Remove
+          </button>
+        )}
+      </div>
+    </li>
+  );
+
+  const sectionView = (s: Section) => (
+    <section key={s.id} class={`group ${s.id}`} aria-labelledby={`h-${s.id}`}>
+      <h2 id={`h-${s.id}`}>{s.title}</h2>
+      <ul class="grid">{s.apps.map((app) => tile(app, s.removable))}</ul>
+    </section>
+  );
+  const builtinSection = sections.find((s) => s.id === "builtin");
+  // "Made by you" and "From the web" sit side by side when both have apps.
+  const others = sections.filter((s) => s.id !== "builtin");
+
   return (
     <>
-      <main class="apps" aria-label="Apps" onKeyDown={keys}>
+      <main class={finding ? "apps finding" : "apps"} aria-label="Apps" onKeyDown={keys} onPointerDown={pressed}>
         <div class="top">
-          <h1 tabIndex={-1} ref={titleRef}>
-            Apps
-          </h1>
-          <div class="top-actions">
-            {store && <Button onClick={() => launch(APP_STORE_ID)}>Get more apps</Button>}
-            <Button onClick={close}>Close</Button>
-          </div>
-        </div>
-
-        <form class="make" onSubmit={make}>
-          <label for="make-box" class="make-label">
-            Describe an app to make
-          </label>
-          <div class="make-row">
+          <h1>Apps</h1>
+          <div class="find">
+            <SearchGlyph />
             <input
-              id="make-box"
-              class="make-field"
+              ref={findRef}
+              id="find"
+              class="find-field"
               type="text"
+              role="searchbox"
+              aria-label="Find an app"
+              placeholder="Find an app"
               autocomplete="off"
               spellcheck={false}
-              value={draft}
-              onInput={(e) => setDraft(e.currentTarget.value)}
+              value={query}
+              onInput={(e) => setQuery(e.currentTarget.value)}
             />
-            <button type="submit" class="btn go">
-              Make it
-            </button>
           </div>
-          <p class="make-note" role="status">
-            {makeNote}
-          </p>
-        </form>
+          {store && !finding && (
+            <button type="button" class="more" onClick={() => launch(APP_STORE_ID)}>
+              Get more apps
+            </button>
+          )}
+        </div>
 
-        {sections.map((s) => (
-          <section key={s.id} aria-labelledby={`h-${s.id}`}>
-            <h2 id={`h-${s.id}`}>{s.title}</h2>
-            <ul class="grid">
-              {s.apps.map((app) => {
-                return (
-                  <li key={app.desktop_id} class="cell">
-                    <button type="button" class="open" onClick={() => launch(app.desktop_id)}>
-                      <AppIcon class="icon" name={app.name} icon={appIconKey(app.desktop_id)} />
-                      <span class="name" dir="auto">
-                        {app.name}
-                      </span>
-                    </button>
-                    <div class="cell-actions">
-                      <button
-                        type="button"
-                        class="pin"
-                        role="switch"
-                        aria-checked={app.pinned ? "true" : "false"}
-                        aria-label={`Pin ${app.name} to the dock`}
-                        onClick={() => setPinned(app, !app.pinned)}
-                      >
-                        <span class="pin-knob" aria-hidden="true" />
-                      </button>
-                      {s.removable && (
-                        <button type="button" class="remove" data-remove={app.desktop_id} aria-label={`Remove ${app.name}`} onClick={() => askRemove(app)}>
-                          Remove
-                        </button>
-                      )}
-                    </div>
-                  </li>
-                );
-              })}
+        {finding ? (
+          found.length > 0 && (
+            <ul class="found" aria-label="Apps found">
+              {found.map((f) => tile(f.app, f.removable))}
             </ul>
-          </section>
-        ))}
+          )
+        ) : (
+          <>
+            {builtinSection && sectionView(builtinSection)}
+            {others.length > 0 && <div class={others.length === 2 ? "others both" : "others"}>{others.map(sectionView)}</div>}
+            {loaded && sections.length === 0 && <p class="empty">No apps are installed yet.</p>}
+          </>
+        )}
 
-        {loaded && sections.length === 0 && <p class="empty">No apps are installed yet.</p>}
+        <p class="count" role="status">
+          {finding && <FoundLine found={found} query={query} />}
+        </p>
 
         <p class="notice" role="status">
           {notice}

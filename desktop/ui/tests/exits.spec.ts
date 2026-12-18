@@ -110,6 +110,8 @@ const GRID: Event = { event: "apps_grid", data: { builtin: [], made: [MADE], web
 
 test("the remove question fades and shrinks out, takes no clicks, and is then removed", async ({ page }) => {
   await mount(page, "appsgrid", [GRID], { motion: true });
+  // Remove shows on the tile's card while the tile is pointed at.
+  await page.locator(".open", { hasText: "Habits" }).hover();
   await page.locator('[data-remove="made-habits"]').click();
   const ask = page.getByRole("alertdialog");
   await expect(ask).toBeVisible();
@@ -135,6 +137,7 @@ test("the remove question fades and shrinks out, takes no clicks, and is then re
 
 test("under reduced motion the remove question is dropped at once", async ({ page }) => {
   await mount(page, "appsgrid", [A11Y(true), GRID], { motion: true });
+  await page.locator(".open", { hasText: "Habits" }).hover();
   await page.locator('[data-remove="made-habits"]').click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Not now" }).click();
   await expect(page.locator(".veil")).toHaveCount(0);

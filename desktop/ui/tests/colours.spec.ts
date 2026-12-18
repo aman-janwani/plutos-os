@@ -88,6 +88,19 @@ for (const bar of ["dock", "menubar"]) {
   });
 }
 
+test("launchpad: white words are readable on its tint over the brightest wallpaper, and on high contrast's solid surface", () => {
+  const css = readFileSync(join(SRC, "surfaces/appsgrid/appsgrid.css"), "utf8");
+  const m = /--launch-tint:\s*rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)/.exec(css)!;
+  const navy = `#${[m[1], m[2], m[3]].map((v) => Number(v).toString(16).padStart(2, "0")).join("")}`;
+  const tint = over(navy, Number(m[4]), "#FFFFFF");
+  // The words on the tint are white (--page), as the board draws them.
+  expect(/--on-tint:\s*var\(--page\)/.test(css)).toBe(true);
+  expect(ratio(VALUES.page, tint), "white on the tint over white").toBeGreaterThanOrEqual(4.5);
+  // High contrast: no tint, a solid surface, and 7:1.
+  expect(/\[data-hc\] \.apps \{\s*background: var\(--ground\);/.test(css)).toBe(true);
+  expect(ratio(VALUES.page, VALUES.ground), "white on high contrast's ground").toBeGreaterThanOrEqual(7);
+});
+
 test("panels you can see through: words are readable over a white window, on a lit row too", () => {
   const tint = Number(/--tint-opacity:\s*([\d.]+)/.exec(TOKENS)![1]);
   const row = over("#FFFFFF", 0.12, over(VALUES["surface-dark"], tint, "#FFFFFF"));

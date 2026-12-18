@@ -169,6 +169,22 @@ const WALLPAPER: Event = {
   },
 };
 
+const LAUNCHPAD: Event = {
+  event: "apps_grid",
+  data: {
+    builtin: ["Files", "Notes", "Camera", "Calculator", "Settings"].map((n) => ({
+      desktop_id: `org.pikkoos.${n}.desktop`,
+      name: n,
+      pinned: n === "Files",
+      kind: "builtin" as const,
+    })),
+    made: [{ desktop_id: "made-bread-timer", name: "Bread timer", pinned: false, kind: "made" }],
+    web: [{ desktop_id: "web-maps", name: "Maps", pinned: true, kind: "web" }],
+    can_make: false,
+    store: true,
+  },
+};
+
 const HOME_ASSISTANT: Event = {
   event: "home_assistant",
   data: { mode: "cloud", name: "Plutos", provider: "Aster", person: "Asha", cloud_configured: true, online: true },
@@ -292,6 +308,16 @@ const FIXTURES: Fixture[] = [
     opts: { query: "?kind=toast" },
   },
   { name: "wallpaper picker", surface: "wallpaper", events: [WALLPAPER] },
+  { name: "launchpad", surface: "appsgrid", events: [LAUNCHPAD] },
+  {
+    name: "launchpad, finding",
+    surface: "appsgrid",
+    events: [LAUNCHPAD],
+    settle: async (page) => {
+      await page.getByRole("searchbox", { name: "Find an app" }).fill("ca");
+      await expect(page.locator(".count")).toHaveText("2 apps. Press Return to open Calculator.");
+    },
+  },
   {
     name: "home, with changes to check",
     surface: "home",
