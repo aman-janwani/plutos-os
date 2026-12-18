@@ -3,17 +3,18 @@
 //!
 //! A surface has one page ([`Layout::Single`]) or several sources merged into
 //! one tree ([`Layout::Tabs`], Office: the window's own page as source 0 and
-//! each tab's editor as source `tab + 1`). In the merged tree a source's node
-//! ids carry its number in their top 16 bits and its app verbs carry it in
-//! theirs, so no source can name, change or remove another's nodes or verbs:
-//! whatever id a page writes lands in its own space. The host's own nodes (the
-//! merged root and one `Tab` node per tab) use number 0xFFFF, which no page
-//! has.
+//! each tab's editor as source `tab + 1`). A source's node ids carry its
+//! number in their top 16 bits and its app verbs carry it in theirs, so no
+//! source can name, change or remove another's nodes or verbs: whatever id a
+//! page writes lands in its own space. The host's own nodes (the merged root
+//! and one `Tab` node per tab) use number 0xFFFF, which no page has.
 //!
-//! A tab's slot is used again once its file is closed, and the next page in it
-//! counts from 1 again, but an id or a verb index is never reused for the life
-//! of a surface. So a source gets a new number each time its page starts over:
-//! `source + generation * sources`, which still says which source it is.
+//! A page that starts over (it loads again, or a tab's slot is used again once
+//! its file is closed) counts from 1 again, but an id or a verb index is never
+//! reused for the life of a surface. So a source gets a new number each time
+//! its page starts over: `source + generation * sources`, which still says
+//! which source it is. A lone page's first number is 0, so its first ids go
+//! out as they are.
 //!
 //! A page lists its app verbs on its root. A tab's `Tab` node (key `tab.<n>`)
 //! lists them too, so a verb is chosen from the tab it runs in: with several
@@ -44,7 +45,7 @@ const FIRST_APP_VERB: u32 = 100;
 /// How a surface's sources share its tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layout {
-    /// One page; its ids and verb indices go out as they are.
+    /// One page (source 0), its tree the surface's.
     Single,
     /// The window's page (source 0) and up to `tabs` tabs (sources 1..=tabs),
     /// each under its own `Tab` node.
@@ -65,17 +66,13 @@ impl Layout {
     }
 
     /// The number source `source` has the `generation`th time its page starts
-    /// over (from 0). `None` when its numbers are used up. One page alone has
-    /// no number: its ids go out as they are.
+    /// over (from 0). `None` when its numbers are used up.
     pub fn number(self, source: u16, generation: u32) -> Option<u16> {
-        match self {
-            Layout::Single => Some(0),
-            Layout::Tabs { .. } => generation
-                .checked_mul(u32::from(self.sources()))
-                .and_then(|n| n.checked_add(u32::from(source)))
-                .and_then(|n| u16::try_from(n).ok())
-                .filter(|&n| u64::from(n) != HOST_SOURCE),
-        }
+        generation
+            .checked_mul(u32::from(self.sources()))
+            .and_then(|n| n.checked_add(u32::from(source)))
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|&n| u64::from(n) != HOST_SOURCE)
     }
 
     /// The source that has, or had, `number`.
@@ -89,10 +86,7 @@ impl Layout {
         if !(1..=MAX_PAGE_ID).contains(&local) {
             return Err(format!("node id {local}"));
         }
-        Ok(match self {
-            Layout::Single => local,
-            Layout::Tabs { .. } => (u64::from(number) << SOURCE_SHIFT) | local,
-        })
+        Ok((u64::from(number) << SOURCE_SHIFT) | local)
     }
 
     /// A focus id: 0 (nothing focused) stays 0.
@@ -110,26 +104,22 @@ impl Layout {
         if index == 0 {
             return Err("action index 0".into());
         }
-        match self {
-            Layout::Single => Ok(index),
-            Layout::Tabs { .. } if index < FIRST_APP_VERB => Ok(index),
-            Layout::Tabs { .. } if index > VERB_LOCAL_MAX => Err(format!("action index {index}")),
-            Layout::Tabs { .. } => Ok((u32::from(number) << VERB_SHIFT) | index),
+        if index < FIRST_APP_VERB {
+            Ok(index)
+        } else if index > VERB_LOCAL_MAX {
+            Err(format!("action index {index}"))
+        } else {
+            Ok((u32::from(number) << VERB_SHIFT) | index)
         }
     }
 
     /// The number in a surface node's id; `None` for the host's own nodes and
     /// for ids no page can have.
     pub fn number_of_node(self, id: u64) -> Option<u16> {
-        match self {
-            Layout::Single => (1..=MAX_PAGE_ID).contains(&id).then_some(0),
-            Layout::Tabs { .. } => {
-                let number = id >> SOURCE_SHIFT;
-                (number != HOST_SOURCE && id & MAX_PAGE_ID != 0)
-                    .then(|| u16::try_from(number).ok())
-                    .flatten()
-            }
-        }
+        let number = id >> SOURCE_SHIFT;
+        (number != HOST_SOURCE && id & MAX_PAGE_ID != 0)
+            .then(|| u16::try_from(number).ok())
+            .flatten()
     }
 
     /// The source a surface node belongs to (see
@@ -141,11 +131,7 @@ impl Layout {
     /// The number in an action index; `None` for a standard verb, which every
     /// source shares.
     fn number_of_action(self, index: u32) -> Option<u16> {
-        match self {
-            Layout::Single => Some(0),
-            Layout::Tabs { .. } if index < FIRST_APP_VERB => None,
-            Layout::Tabs { .. } => Some((index >> VERB_SHIFT) as u16),
-        }
+        (index >= FIRST_APP_VERB).then_some((index >> VERB_SHIFT) as u16)
     }
 
     /// The source an action index belongs to; `None` for a standard verb.
@@ -167,7 +153,7 @@ impl Layout {
             None => None,
             Some(id) => Some(self.number_of_node(id)?),
         };
-        let action_number = self.number_of_action(action).filter(|_| self.merged());
+        let action_number = self.number_of_action(action);
         let number = match (node_number, action_number) {
             (Some(a), Some(b)) if a != b => return None,
             (a, b) => a.or(b),
