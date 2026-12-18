@@ -57,6 +57,7 @@ fn state_json_has_the_documented_fields() {
         },
         privacy: PrivacyInfo::default(),
         phones: vec![],
+        reading: vec!["org.example.Mail".into()],
         idle: "active".into(),
         first_run: None,
     };
@@ -81,6 +82,7 @@ fn state_json_has_the_documented_fields() {
             "phones",
             "privacy",
             "protected",
+            "reading",
             "refused_loads",
             "surfaces",
             "toplevels",

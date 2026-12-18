@@ -256,3 +256,76 @@ fn only_settings_own_unit_may_set_rights() {
         assert!(!settings_scope(&at(other)), "{other}");
     }
 }
+
+// ---- Task 25: the looking dot ----------------------------------------------
+
+#[test]
+fn stop_reading_takes_see_away_for_the_session_only() {
+    let mut saved = RightsFile::default();
+    let yes = Rights::SEE | Rights::SEE_TEXT | Rights::ACT | Rights::TEACH;
+    saved.apps.insert(MAIL.into(), yes);
+    let mut t = table(saved.clone());
+    t.sync();
+    assert!(t.stop_reading(MAIL));
+    // See goes, and with it see text, act and pixels: teach stays. The
+    // compositor is told at once (it takes the app's scenes away).
+    assert_eq!(t.sync(), vec![set(MAIL, Rights::TEACH.bits(), 0)]);
+    assert_eq!(t.saved(), &saved, "nothing is saved");
+    assert!(!t.stop_reading(MAIL), "nothing more to take");
+    // A built-in app too.
+    assert!(t.stop_reading("org.pikkoos.Notes"));
+    assert_eq!(t.sync(), vec![set("org.pikkoos.Notes", 16, 0)]);
+    // The session's end gives back what was saved and the defaults.
+    t.end_session();
+    let ops = t.sync();
+    assert!(ops.contains(&set(MAIL, yes.bits(), 0)), "{ops:?}");
+    assert!(
+        ops.contains(&set("org.pikkoos.Notes", yes.bits(), 0)),
+        "{ops:?}"
+    );
+    // Never-show apps and bad ids: nothing to take.
+    assert!(!t.stop_reading(KEEPASS));
+    assert!(!t.stop_reading(""));
+    assert!(!t.stop_reading("an app"));
+    assert_eq!(t.sync(), vec![]);
+}
+
+#[test]
+fn the_looking_dot_lists_apps_once_by_plain_names() {
+    use pikko_shell_core::pap_rights::{MAX_READING, ReadingApp, reading_list};
+    let list = reading_list(
+        [
+            (MAIL, "Mail\u{202e}"),
+            (MAIL, "Mail again"),
+            ("org.example.Blank", "  "),
+            (KEEPASS, "KeePassXC"),
+            ("org.example.Locked", "1Password"),
+            ("", "Nothing"),
+            ("an app", "Spaces"),
+        ],
+        &NeverShow::default(),
+    );
+    assert_eq!(
+        list,
+        vec![
+            ReadingApp {
+                app_id: MAIL.into(),
+                name: "Mail".into()
+            },
+            ReadingApp {
+                app_id: "org.example.Blank".into(),
+                name: "Blank".into()
+            },
+        ]
+    );
+    let many: Vec<(String, String)> = (0..40)
+        .map(|i| (format!("org.example.App{i}"), format!("App {i}")))
+        .collect();
+    let list = reading_list(
+        many.iter().map(|(a, b)| (a.as_str(), b.as_str())),
+        &NeverShow::default(),
+    );
+    assert_eq!(list.len(), MAX_READING);
+    // A never-show list that can't be read shows none.
+    assert!(reading_list([(MAIL, "Mail")], &NeverShow::everything()).is_empty());
+}

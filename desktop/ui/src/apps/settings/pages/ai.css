@@ -137,3 +137,43 @@
   margin: 0.25rem 0;
   padding-left: 1.25rem;
 }
+/* Apps Plutos can see and use: one quiet card per app, its name over five
+   switches; a never-show app is greyed and locked. */
+.ai-pap {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.ai-pap-app {
+  padding: 0.5rem 0.75rem 0.75rem;
+  border-radius: 0.5rem;
+  background: rgba(244, 230, 210, 0.06);
+}
+.ai-pap-app.never {
+  opacity: 0.55;
+}
+.ai-pap-name {
+  margin: 0 0 0.5rem;
+  font-weight: var(--fw-semibold);
+  overflow-wrap: anywhere;
+}
+.ai-pap-name > span[dir] {
+  unicode-bidi: isolate;
+}
+.ai-pap-name .ai-note-inline {
+  font-weight: var(--fw-regular);
+}
+.ai-pap-switches {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr));
+  gap: 0.25rem 1rem;
+}
+.ai-pap-switch label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2rem;
+}

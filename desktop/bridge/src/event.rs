@@ -596,6 +596,15 @@ pub struct SnippetView {
     pub text: String,
 }
 
+/// One app the looking dot lists: its id, which "Stop reading" names, and
+/// its name as shown (plain text).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/")]
+pub struct PapReadingView {
+    pub app_id: String,
+    pub name: String,
+}
+
 /// One app window, for the command bar's Windows mode. `title` and `app`
 /// are outside text, made plain and short by the host, shown as text
 /// nodes only and never sent to agentd.
@@ -826,6 +835,14 @@ pub enum Event {
     /// every change.
     Phone {
         names: Vec<String>,
+    },
+    /// The apps Plutos's screen session reads now, for the menu bar's
+    /// looking dot (Task 25): it shows while this isn't empty, and its card
+    /// offers "Stop reading <App>" for each (`ShellStopReading`). Names are
+    /// outside text, made plain and short by the host; at most 16. Sent to
+    /// the menu bar when its page is ready and on every change.
+    PapReading {
+        apps: Vec<PapReadingView>,
     },
     /// Wi-Fi on or off, and the networks in range (strongest first, the
     /// one in use at the top). Joined with `NetWifiConnect` by token.

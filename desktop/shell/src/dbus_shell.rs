@@ -154,7 +154,7 @@ pub fn register(
                     if !settings_app(&conn, &sender).await {
                         invocation.return_dbus_error(
                             "org.freedesktop.DBus.Error.AccessDenied",
-                            "Only Settings can change this.",
+                            pikko_shell_core::pap_rights::SETTINGS_ONLY,
                         );
                         return;
                     }

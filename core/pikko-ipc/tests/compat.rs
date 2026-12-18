@@ -1420,3 +1420,37 @@ fn pap_ask_round_trips() {
     // An older client doesn't know it, and shows the question as before.
     assert!(serde_json::from_str::<v030::Response>(&json(&ask)).is_err());
 }
+
+/// The looking dot (Task 25): what a session reads, and "Stop reading".
+#[test]
+fn pap_reading_and_stop_reading_round_trip() {
+    let reading = Response::PapReading {
+        apps: vec![PapReadingApp {
+            app_id: "org.example.Mail".into(),
+            name: "Mail".into(),
+        }],
+    };
+    assert_eq!(
+        json(&reading),
+        r#"{"type":"pap_reading","data":{"apps":[{"app_id":"org.example.Mail","name":"Mail"}]}}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<Response>(&json(&reading)).unwrap(),
+        reading
+    );
+    let none = Response::PapReading { apps: vec![] };
+    assert_eq!(json(&none), r#"{"type":"pap_reading","data":{"apps":[]}}"#);
+    // An older client doesn't know it, and shows nothing.
+    assert!(serde_json::from_str::<v030::Response>(&json(&reading)).is_err());
+
+    let stop = Request::PapStopReading {
+        app_id: "org.example.Mail".into(),
+    };
+    assert_eq!(
+        json(&stop),
+        r#"{"type":"pap_stop_reading","app_id":"org.example.Mail"}"#
+    );
+    assert_eq!(serde_json::from_str::<Request>(&json(&stop)).unwrap(), stop);
+    // An older agentd answers Error: nothing is read differently.
+    assert!(serde_json::from_str::<v030::Request>(&json(&stop)).is_err());
+}

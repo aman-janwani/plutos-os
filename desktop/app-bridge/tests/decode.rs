@@ -447,7 +447,7 @@ fn no_call_takes_a_path_or_command() {
     let call_inline = &types[0].1;
     assert_eq!(
         call_inline.matches("{ \"call\": ").count(),
-        278,
+        280,
         "{call_inline}"
     );
 
@@ -760,6 +760,39 @@ fn a_template_is_named_never_a_path() {
         )
         .is_err()
     );
+}
+
+// ---- Settings: the apps' rights (PAP Task 25) ---------------------------------
+
+#[test]
+fn the_rights_calls_belong_to_settings_alone_and_are_bounded() {
+    let set = |id: &str| {
+        call(
+            "ai_pap_set",
+            &format!(
+                r#"{{"app_id":"{id}","rights":{{"see":true,"see_text":false,"act":true,"pixels":false,"teach":true}}}}"#
+            ),
+        )
+    };
+    for raw in [call("ai_pap_rights", "null"), set("org.example.Mail")] {
+        let env = decode(AppId::Settings, &raw)
+            .or_else(|_| decode(AppId::Settings, &raw.replace(r#","args":null"#, "")))
+            .unwrap_or_else(|e| panic!("{raw}: {e:?}"));
+        assert_eq!(env.body.namespace(), AppNs::Ai, "{raw}");
+        for other in [AppId::Notes, AppId::Files, AppId::Calculator, AppId::Office] {
+            assert!(decode(other, &raw).is_err(), "{other:?} {raw}");
+        }
+    }
+    assert!(decode(AppId::Settings, &set("")).is_err());
+    assert!(decode(AppId::Settings, &set(&"a".repeat(256))).is_err());
+    // All five switches, and nothing else.
+    let missing = call("ai_pap_set", r#"{"app_id":"a","rights":{"see":true}}"#);
+    assert!(decode(AppId::Settings, &missing).is_err());
+    let extra = call(
+        "ai_pap_set",
+        r#"{"app_id":"a","rights":{"see":true,"see_text":true,"act":true,"pixels":true,"teach":true,"all":true}}"#,
+    );
+    assert!(decode(AppId::Settings, &extra).is_err());
 }
 
 // ---- Settings: Control from your phone ---------------------------------------

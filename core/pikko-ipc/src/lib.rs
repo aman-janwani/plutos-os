@@ -15,7 +15,8 @@ use uuid::Uuid;
 ///
 /// 5: `pap_dump` (Plutos Agent Protocol).
 ///
-/// 6: `approve_always` and the `pap_grant` event (the rights of apps, PAP).
+/// 6: `approve_always` and the `pap_grant` event (the rights of apps, PAP),
+/// with the `pap_reading` event and `pap_stop_reading` (the looking dot).
 pub const PROTOCOL_VERSION: u32 = 6;
 
 pub mod pap_rights;
@@ -265,6 +266,14 @@ pub enum Request {
     PapDump {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         window: Option<String>,
+    },
+    /// The looking dot's "Stop reading <App>": the running screen session
+    /// stops reading that app (its `see` right is taken away until the
+    /// session ends; nothing is saved). It only ever takes a right away.
+    /// Answered `Done` in plain words, also when no session runs. An older
+    /// agentd answers `Error` to this unknown type.
+    PapStopReading {
+        app_id: String,
     },
     /// The full text of one waiting question, as a one-item `Pending` reply
     /// (empty when it is not waiting). Covers every kind of question, which
@@ -942,4 +951,20 @@ pub enum Response {
         always_label: String,
         decline_label: String,
     },
+    /// Event: the apps whose windows the running screen session reads now
+    /// (its trees, natively or through accessibility), sent each time the
+    /// list changes, and empty when it reads none or the session ends. The
+    /// shell's looking dot shows while it isn't empty, and offers "Stop
+    /// reading" for each (`PapStopReading`).
+    PapReading {
+        apps: Vec<PapReadingApp>,
+    },
+}
+
+/// One app a screen session reads (`Response::PapReading`): its id (as the
+/// rights name it) and its name for people (the desktop entry's).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PapReadingApp {
+    pub app_id: String,
+    pub name: String,
 }

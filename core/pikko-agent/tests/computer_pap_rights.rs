@@ -17,7 +17,7 @@ use pikko_agent::computer::pap::rights::{Decision, PapRights, app_name, desktop_
 use pikko_agent::computer::pap::{PapSettings, Turn};
 use pikko_agent::computer::rules::{NO_ACT_WORDS, PIKKO_OWN_WORDS, SEE_ONLY_WORDS};
 use pikko_agent::computer::service::{
-    ComputerService, HelperFactory, NO_ALWAYS, NOT_KEPT, VisionSource,
+    ComputerService, HelperFactory, NO_ALWAYS, NOT_KEPT, NOT_READING, VisionSource,
 };
 use pikko_agent::computer::*;
 use pikko_agent::ipc::pap_rights::{FIRST_USE_NO, FIRST_USE_YES, Rights};
@@ -1219,4 +1219,178 @@ async fn a_window_to_black_out_with_no_place_stops_the_session() {
     );
     assert!(r.model.calls().is_empty(), "nothing went to the model");
     assert_eq!(r.helper.captures(), 0);
+}
+
+// ---- Task 25: the looking dot ----------------------------------------------
+
+/// Mail saved with see, see text, act and teach.
+const MAIL_SAVED: &str =
+    "[apps.\"org.example.Mail\"]\nsee = true\nsee_text = true\nact = true\nteach = true\n";
+
+fn ids(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn reading_lists_the_apps_whose_windows_are_read() {
+    // Mail (saved) and Notes (built in) are both read.
+    let mut g = gate(Some(MAIL_SAVED));
+    g.gate(&desk());
+    assert_eq!(g.reading(), ids(&[MAIL, NOTES]));
+    assert_eq!(g.reading_news(), Some(ids(&[MAIL, NOTES])));
+    assert_eq!(g.reading_news(), None, "each change is told once");
+    // An app with no answer yet isn't read, nor one the person said no to.
+    let mut g = gate(None);
+    g.gate(&desk());
+    assert_eq!(g.reading(), ids(&[NOTES]));
+    let mut g = gate(Some("[apps.\"org.example.Mail\"]\nteach = true\n"));
+    g.gate(&desk());
+    assert_eq!(g.reading(), ids(&[NOTES]));
+    // At the session's end nothing is read, and the shell is told so.
+    assert_eq!(g.reading_news(), Some(ids(&[NOTES])));
+    g.close();
+    assert_eq!(g.reading_news(), Some(vec![]));
+    g.gate(&desk());
+    assert!(g.reading().is_empty(), "a step after the end reads nothing");
+}
+
+#[test]
+fn stop_reading_hides_the_app_for_the_rest_of_the_session() {
+    let mut g = gate(Some(MAIL_SAVED));
+    g.gate(&desk());
+    assert!(g.stop_reading(MAIL));
+    // See goes, and with it see text, act and pixels: only teach stays.
+    assert_eq!(g.decision(MAIL), Decision::Decided(Rights::TEACH));
+    assert_eq!(g.reading(), ids(&[NOTES]), "off the list at once");
+    let shown = g.gate(&desk());
+    assert!(shown.hidden.contains(&MAIL.to_string()));
+    assert!(
+        shown.tree.node(5).is_none(),
+        "nothing of its window is shown"
+    );
+    assert!(shown.tree.node(6).is_none());
+    assert_eq!(g.reading(), ids(&[NOTES]));
+    assert!(g.take_asks().is_empty(), "it is never asked about");
+    // An app not read yet (no answer) is simply never read this session.
+    let mut g = gate(None);
+    assert!(g.stop_reading(MAIL));
+    g.gate(&desk());
+    assert!(g.take_asks().is_empty());
+    assert!(g.reading().iter().all(|a| a != MAIL));
+    // After the end, and with no gate at all, nothing changes.
+    let mut g = gate(Some(MAIL_SAVED));
+    g.close();
+    assert!(!g.stop_reading(MAIL));
+    assert!(!PapRights::open().stop_reading(MAIL));
+}
+
+/// Mail (saved) and Notes side by side; Notes has a "Send" button, which
+/// asks first.
+fn dot_desk() -> Mirror {
+    let nodes = vec![
+        Node {
+            key: Some("desktop".into()),
+            children: vec![2, 30],
+            bounds: rect(0, 0, 200, 150),
+            ..Node::new(1, Role::Desktop)
+        },
+        Node {
+            key: Some(format!("window.{MAIL}")),
+            name: "Practice Mail".into(),
+            bounds: rect(0, 0, 100, 75),
+            children: vec![5],
+            ..Node::new(2, Role::Window)
+        },
+        Node {
+            value: Some(NodeValue::Text("friend@example.org".into())),
+            bounds: rect(10, 10, 40, 20),
+            actions: vec![2, 3],
+            ..node(5, Role::TextInput, "To")
+        },
+        Node {
+            key: Some(format!("window.{NOTES}")),
+            name: "Notes".into(),
+            bounds: rect(100, 0, 100, 75),
+            children: vec![31],
+            ..Node::new(30, Role::Window)
+        },
+        Node {
+            bounds: rect(110, 10, 40, 20),
+            actions: vec![1],
+            ..node(31, Role::Button, "Send")
+        },
+    ];
+    Mirror::from_tree(0, 1, nodes, Some(5))
+}
+
+/// The lists the shell was told (`PapReading`), by app id.
+fn readings(rx: &mut tokio::sync::broadcast::Receiver<Response>) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    while let Ok(e) = rx.try_recv() {
+        if let Response::PapReading { apps } = e {
+            out.push(apps.into_iter().map(|a| a.app_id).collect());
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn the_dot_hears_what_is_read_and_stop_reading_reaches_the_session() {
+    let s = svc(Some(MAIL_SAVED));
+    let mut rx = s.events.subscribe();
+    // Nothing runs: nothing to stop.
+    match s.computer.stop_reading(MAIL) {
+        Response::Done { message, .. } => assert_eq!(message, NOT_READING),
+        other => panic!("{other:?}"),
+    }
+    s.helper.push_pap(snap(&dot_desk(), 10));
+    s.model
+        .push(ACT, json!({ "node": "#31", "action": "press" }));
+    s.model.push(DONE, json!({ "summary": "Done." }));
+    let ask = s.computer.start("Send the note".into(), false).await;
+    s.computer.approve(approval_id(&ask)).await.expect("ours");
+    // The press of Send waits for a yes: the first step has read both apps.
+    until("the click question", || s.computer.pending().len() == 1).await;
+    assert_eq!(readings(&mut rx), vec![ids(&[MAIL, NOTES])]);
+    assert!(outline_of(&s.model.calls()[0]).contains("Practice Mail"));
+
+    // "Stop reading Mail", mid-session.
+    match s.computer.stop_reading(MAIL) {
+        Response::Done { message, .. } => {
+            assert!(
+                message.starts_with("Okay, I've stopped reading "),
+                "{message}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(readings(&mut rx), vec![ids(&[NOTES])], "told at once");
+    s.computer.decline(click_question(&s).id).expect("ours");
+    until("the session to end", || !s.computer.session_active()).await;
+    // The next step showed Mail as one hidden window, nothing in it (the
+    // earlier turns stay in the history as they were).
+    let last = s.model.calls().last().cloned().expect("a call");
+    assert!(last.by_turns);
+    let turn = match last.turns.last().expect("a turn") {
+        Turn::Outline(o) => o.clone(),
+        Turn::Step { diff, .. } => diff.clone(),
+    };
+    for gone in ["Practice Mail", "friend@example.org"] {
+        assert!(!turn.contains(gone), "{gone} in {turn}");
+    }
+    // The helper keeps input out of it: teach is all it has.
+    let sent = s.helper.pap_rights_sent();
+    assert_eq!(sent.last().and_then(|r| r.get(MAIL)), Some(&16), "{sent:?}");
+    // The session's end: nothing is read, and the dot goes.
+    assert_eq!(readings(&mut rx), vec![Vec::<String>::new()]);
+    // Nothing was saved: the shell writes the file, and this is for the
+    // session only.
+    assert_eq!(
+        std::fs::read_to_string(s.dir.path().join("pap-rights.toml")).unwrap(),
+        MAIL_SAVED
+    );
+    match s.computer.stop_reading(MAIL) {
+        Response::Done { message, .. } => assert_eq!(message, NOT_READING),
+        other => panic!("{other:?}"),
+    }
 }

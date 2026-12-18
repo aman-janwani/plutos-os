@@ -6,7 +6,10 @@
 
 use gio::glib::prelude::ToVariant;
 use pikko_shell_core::outputs::{Head, heads_from_json};
-use pikko_shell_core::shellctl::{BUS_NAME, CANNED_ASK, HEADS, INTERFACE, PATH, REAPPLY_DISPLAYS};
+use pikko_shell_core::pap_rights::{BAD_APP, DAMAGED, NEVER_SHOWN, NOT_READY, SETTINGS_ONLY};
+use pikko_shell_core::shellctl::{
+    BUS_NAME, CANNED_ASK, HEADS, INTERFACE, PATH, REAPPLY_DISPLAYS, SET_RIGHTS,
+};
 use pikko_syscore::canned::CannedAsk;
 
 use crate::ports::ShellPort;
@@ -25,6 +28,16 @@ pub fn wire_name(kind: CannedAsk) -> String {
         // The type is a closed list of unit variants; this cannot happen.
         _ => String::new(),
     }
+}
+
+/// The shell's words for a refused `SetRights`, when the error's message
+/// ends with one of its known answers; anything else (no shell, a timeout)
+/// is [`UNREACHABLE`]. Nothing else of a D-Bus error is shown.
+pub fn set_rights_words(message: &str) -> String {
+    [NEVER_SHOWN, DAMAGED, BAD_APP, SETTINGS_ONLY, NOT_READY]
+        .iter()
+        .find(|w| message.ends_with(**w))
+        .map_or_else(|| UNREACHABLE.to_owned(), |w| (*w).to_owned())
 }
 
 pub struct ZbusShell;
@@ -105,5 +118,54 @@ impl ShellPort for ZbusShell {
 
     fn reapply_displays(&self) -> Result<(), String> {
         self.call(REAPPLY_DISPLAYS, None).map(|_| ())
+    }
+
+    fn set_rights(&self, app_id: &str, rights: u8) -> Result<(), String> {
+        let refused = |why: gio::glib::Error| {
+            // For whoever debugs it; never shown, and holds no user text.
+            gio::glib::g_debug!("pikko-settings", "Shell1.{SET_RIGHTS}: {why}");
+            set_rights_words(why.message())
+        };
+        let conn = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
+            .map_err(|_| UNREACHABLE.to_owned())?;
+        conn.call_sync(
+            Some(BUS_NAME),
+            PATH,
+            INTERFACE,
+            SET_RIGHTS,
+            Some(&(app_id.to_owned(), rights).to_variant()),
+            None,
+            gio::DBusCallFlags::NO_AUTO_START,
+            TIMEOUT_MS,
+            gio::Cancellable::NONE,
+        )
+        .map(|_| ())
+        .map_err(refused)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_rights_shows_only_the_shells_known_words() {
+        let remote = |w: &str| format!("GDBus.Error:org.freedesktop.DBus.Error.Failed: {w}");
+        for w in [NEVER_SHOWN, DAMAGED, BAD_APP, NOT_READY] {
+            assert_eq!(set_rights_words(&remote(w)), w);
+        }
+        assert_eq!(
+            set_rights_words(&format!(
+                "GDBus.Error:org.freedesktop.DBus.Error.AccessDenied: {SETTINGS_ONLY}"
+            )),
+            SETTINGS_ONLY
+        );
+        for other in [
+            "GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable",
+            "Timeout was reached",
+            "",
+        ] {
+            assert_eq!(set_rights_words(other), UNREACHABLE, "{other}");
+        }
     }
 }

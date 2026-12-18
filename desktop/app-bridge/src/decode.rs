@@ -254,6 +254,9 @@ fn check_ai(call: &AppCall) -> Result<(), AppError> {
             }
             Ok(())
         }
+        AppCall::AiPapSet { app_id, .. } if app_id.is_empty() || app_id.len() > 255 => {
+            bad("app id")
+        }
         _ => Ok(()),
     }
 }

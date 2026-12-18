@@ -1,0 +1,4 @@
+[
+  {"tool": "computer__screen__look", "repeat": 30},
+  {"tool": "computer__session__done", "args": {"summary": "Read."}}
+]

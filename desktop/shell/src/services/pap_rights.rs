@@ -9,7 +9,10 @@
 //!   given at once; "Always" is also saved; a session's grants go when its
 //!   session ends, or agentd goes;
 //! - Settings' changes come as `Shell1.SetRights`, which only the installed
-//!   `pikko-app` may call (`dbus_shell`), and are saved.
+//!   `pikko-app` may call (`dbus_shell`), and are saved;
+//! - the looking dot's "Stop reading <App>" (Task 25) takes the app's `see`
+//!   away for the screen session, in the compositor at once; nothing is
+//!   saved.
 //!
 //! The logic is `pikko_shell_core::pap_rights`; this is the GTK side.
 
@@ -136,6 +139,15 @@ impl PapRights {
         Ok(())
     }
 
+    /// The looking dot's "Stop reading <App>": its rights without see (and
+    /// see text, act and pixels) until the screen session ends, given to
+    /// the compositor at once. True when that changed anything.
+    pub fn stop_reading(&self, app_id: &str) -> bool {
+        let changed = self.table.borrow_mut().stop_reading(app_id);
+        self.push();
+        changed
+    }
+
     /// Saves `file` and takes it as the saved rights.
     fn write(&self, file: RightsFile) -> Result<(), String> {
         let path = self
@@ -160,7 +172,7 @@ fn load(path: Option<&std::path::Path>) -> RightsFile {
 }
 
 /// A session phase after which nothing more is done.
-fn ended(phase: SessionPhase) -> bool {
+pub fn ended(phase: SessionPhase) -> bool {
     matches!(
         phase,
         SessionPhase::Done

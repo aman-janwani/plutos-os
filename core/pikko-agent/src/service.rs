@@ -734,6 +734,16 @@ impl Service {
                     place: None,
                 },
             },
+            // The looking dot's "Stop reading": it only takes rights away.
+            Request::PapStopReading { app_id } => match &self.computer {
+                Some(c) => c.stop_reading(&app_id),
+                None => Response::Done {
+                    message: crate::computer::service::NOT_READING.into(),
+                    place: None,
+                    change_id: None,
+                    result: None,
+                },
+            },
             Request::QuestionDetails { id } => Response::Pending(
                 self.computer
                     .as_ref()

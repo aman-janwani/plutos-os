@@ -22,6 +22,7 @@ import type { MenuGroup } from "./MenuGroup";
 import type { NetworkKind } from "./NetworkKind";
 import type { NotificationView } from "./NotificationView";
 import type { OsdKind } from "./OsdKind";
+import type { PapReadingView } from "./PapReadingView";
 import type { PowerView } from "./PowerView";
 import type { ResultGroup } from "./ResultGroup";
 import type { SleptCardView } from "./SleptCardView";
@@ -71,7 +72,7 @@ looking: boolean, } } | { "event": "app_menu", "data": { app_id: string, groups:
  * them, and the assistant's PAP tree calls each "an app". Left out
  * when there are none.
  */
-never_show?: Array<string>, } } | { "event": "phone", "data": { names: Array<string>, } } | { "event": "wifi", "data": { enabled: boolean, networks: Array<WifiNet>, 
+never_show?: Array<string>, } } | { "event": "phone", "data": { names: Array<string>, } } | { "event": "pap_reading", "data": { apps: Array<PapReadingView>, } } | { "event": "wifi", "data": { enabled: boolean, networks: Array<WifiNet>, 
 /**
  * This computer has a Wi-Fi adapter.
  */

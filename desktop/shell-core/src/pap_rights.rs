@@ -15,6 +15,10 @@
 //! - A damaged file counts for nothing: built-in apps keep their defaults,
 //!   no other app has rights, and the shell never writes over it (fail
 //!   closed). The person mends it, or deletes it.
+//! - The looking dot (Task 25) lists the apps a screen session reads
+//!   ([`reading_list`], from agentd's `PapReading`); its "Stop reading
+//!   <App>" takes that app's `see` away for the session, and with it see
+//!   text, act and pixels ([`RightsTable::stop_reading`]). Nothing is saved.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
@@ -25,6 +29,7 @@ pub use pikko_ipc::pap_rights::{
     is_builtin, valid_app_id,
 };
 
+use crate::menubar::plain_text;
 use crate::nevershow::NeverShow;
 
 /// The file's name, in `~/.config/pikko`.
@@ -41,6 +46,10 @@ pub const DAMAGED: &str =
     "The list of apps the assistant can use isn't written correctly, so I left it as it is.";
 /// Settings named an app id the compositor wouldn't take.
 pub const BAD_APP: &str = "That isn't an app I know.";
+/// `SetRights` from anything but Settings.
+pub const SETTINGS_ONLY: &str = "Only Settings can change this.";
+/// `SetRights` before the shell has read the rights.
+pub const NOT_READY: &str = "The apps' rights aren't ready yet.";
 
 /// The saved choices.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -271,6 +280,25 @@ impl RightsTable {
         self.session.clear();
     }
 
+    /// The looking dot's "Stop reading <App>": for the rest of the screen
+    /// session the app has its rights without see, see text, act and
+    /// pixels (teach stays), so the compositor takes its scenes from the
+    /// reader at once. Nothing is saved. False when nothing changes (a bad
+    /// id, a never-show app, or nothing left to take).
+    pub fn stop_reading(&mut self, app_id: &str) -> bool {
+        if !valid_app_id(app_id) || self.hidden(app_id) || valid_app_id(app_id) {
+            return false; // RED: switched off.
+        }
+        let now = self.wanted().get(app_id).map_or(0, |(r, _)| *r);
+        let left = Rights::from_bits(now)
+            .without(Rights::SEE | Rights::SEE_TEXT | Rights::ACT | Rights::PIXELS);
+        if self.wanted().contains_key(app_id) && left.bits() == now {
+            return false;
+        }
+        self.session.insert(app_id.to_string(), left);
+        true
+    }
+
     /// Settings' `SetRights`: the file to save, with `app_id` set to
     /// `rights` from now on (this session too).
     pub fn set_rights(&mut self, app_id: &str, rights: Rights) -> Result<RightsFile, &'static str> {
@@ -292,6 +320,50 @@ impl RightsTable {
         file.apps.insert(app_id.to_string(), rights);
         Ok(file)
     }
+}
+
+/// The most apps the looking dot lists.
+pub const MAX_READING: usize = 16;
+/// An app's name in the looking dot is cut to this many characters.
+pub const MAX_READING_NAME: usize = 40;
+
+/// One app the looking dot lists: its id (what "Stop reading" names) and
+/// its name as shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadingApp {
+    pub app_id: String,
+    pub name: String,
+}
+
+/// The looking dot's list from agentd's `PapReading` (`(app id, name)`
+/// pairs): each app once, with an id the compositor would take, never a
+/// never-show app (it is never read; its name is never shown either), its
+/// name made plain and short (outside text), at most [`MAX_READING`].
+pub fn reading_list<'a>(
+    apps: impl IntoIterator<Item = (&'a str, &'a str)>,
+    never_show: &NeverShow,
+) -> Vec<ReadingApp> {
+    let mut out: Vec<ReadingApp> = Vec::new();
+    for (id, name) in apps {
+        if out.len() >= MAX_READING || out.is_empty() {
+            break; // RED: switched off.
+        }
+        if !valid_app_id(id)
+            || never_show.hides_app(Some(id), name)
+            || out.iter().any(|a| a.app_id == id)
+        {
+            continue;
+        }
+        let mut name = plain_text(name, MAX_READING_NAME);
+        if name.is_empty() {
+            name = plain_text(id.rsplit('.').next().unwrap_or(id), MAX_READING_NAME);
+        }
+        out.push(ReadingApp {
+            app_id: id.to_string(),
+            name,
+        });
+    }
+    out
 }
 
 /// The Settings app's id: only its process may call `SetRights`.

@@ -2861,10 +2861,12 @@ impl Host {
         let background = Event::Background(crate::services::background::view());
         let privacy = self.privacy_event();
         let phone = self.phone_event();
+        let reading = self.menubar.borrow().reading_event();
         for o in self.open.borrow().iter().filter(|o| &o.window == window) {
             if let Some(v) = &o.view {
                 view::emit(v, &privacy);
                 view::emit(v, &phone);
+                view::emit(v, &reading);
                 view::emit(v, &ev);
                 view::emit(v, &app_menu);
                 view::emit(v, &background);
@@ -3076,6 +3078,26 @@ impl Host {
         let rights = self.pap_rights.borrow().clone();
         if let Some(rights) = rights {
             rights.on_agent(s);
+        }
+        // The looking dot: what the screen session reads (Task 25).
+        match s {
+            AgentSignal::Event(Response::PapReading { apps }) => {
+                let never_show = self.menubar.borrow().never_show_now();
+                let list = pikko_shell_core::pap_rights::reading_list(
+                    apps.iter().map(|a| (a.app_id.as_str(), a.name.as_str())),
+                    &never_show,
+                );
+                self.set_reading(list);
+            }
+            AgentSignal::Event(Response::Session(view))
+                if crate::services::pap_rights::ended(view.phase) =>
+            {
+                self.set_reading(Vec::new());
+            }
+            AgentSignal::Up(_) | AgentSignal::Down | AgentSignal::TooOld => {
+                self.set_reading(Vec::new());
+            }
+            AgentSignal::Event(_) => {}
         }
         let device_only = match s {
             AgentSignal::Up(status) => Some(Some(status.device_only)),
@@ -4396,13 +4418,67 @@ impl Host {
         *self.pap_rights.borrow_mut() = Some(rights);
     }
 
+    /// The menu bar's looking dot lists `list` (Task 25).
+    fn set_reading(&self, list: Vec<pikko_shell_core::pap_rights::ReadingApp>) {
+        if !self.menubar.borrow_mut().set_reading(list) {
+            return;
+        }
+        let reading = self.menubar.borrow().reading_event();
+        self.emit_to(Surface::MenuBar, &reading);
+        self.menubar_changed();
+    }
+
+    /// The apps the looking dot lists now, by id (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn reading_now(&self) -> Vec<String> {
+        self.menubar
+            .borrow()
+            .reading()
+            .iter()
+            .map(|a| a.app_id.clone())
+            .collect()
+    }
+
+    /// The looking dot's "Stop reading <App>", for an app it lists: the
+    /// app's `see` goes for the rest of the screen session, in the
+    /// compositor at once (its scenes leave the reader) and in agentd (its
+    /// windows are hidden whole from the next step). Nothing is saved.
+    pub fn stop_reading(self: &Rc<Self>, app_id: &str) -> Result<Value, String> {
+        if !self.menubar.borrow().reads(app_id) {
+            return Err(NOT_READ_NOW.to_owned());
+        }
+        let rights = self.pap_rights.borrow().clone();
+        if let Some(rights) = rights {
+            rights.stop_reading(app_id);
+        }
+        let left: Vec<_> = self
+            .menubar
+            .borrow()
+            .reading()
+            .iter()
+            .filter(|a| a.app_id != app_id)
+            .cloned()
+            .collect();
+        self.set_reading(left);
+        let host = self.clone();
+        let req = Request::PapStopReading {
+            app_id: app_id.to_owned(),
+        };
+        glib::MainContext::default().spawn_local(async move {
+            if host.agent_request(req).await.is_err() {
+                eprintln!("pikko-shell: agentd didn't hear Stop reading");
+            }
+        });
+        Ok(json!(true))
+    }
+
     /// `Shell1.SetRights` from Settings (the caller was checked): saved in
     /// `pap-rights.toml`, and given to the app at once.
     pub fn set_pap_rights(&self, app_id: &str, rights: u8) -> Result<(), String> {
         let service = self.pap_rights.borrow().clone();
         match service {
             Some(s) => s.set_rights(app_id, rights),
-            None => Err("The apps' rights aren't ready yet.".into()),
+            None => Err(pikko_shell_core::pap_rights::NOT_READY.into()),
         }
     }
 
@@ -4711,6 +4787,8 @@ fn set_protected_rects(surface: Surface, window: &gtk4::Window, rects: &[pikko_b
 const NOT_OPEN: &str = "This surface isn't open.";
 /// An app's menu is chosen from in the menu bar only.
 const NOT_FROM_MENU_BAR: &str = "That choice is in the menu bar.";
+/// "Stop reading" for an app the looking dot doesn't list (any more).
+const NOT_READ_NOW: &str = "Plutos isn't reading that app now.";
 /// The screens' calls in a shell that doesn't arrange them (test builds).
 const NOT_ARRANGING: &str = "Plutos isn't arranging the screens here.";
 /// A Displays call from anything but the first-plug card that is open, or
@@ -5141,6 +5219,14 @@ async fn handle(
         Call::ShellStopJobs => {
             let host = host.ok_or(NOT_OPEN)?;
             host.stop_all_jobs().await
+        }
+        // The looking dot's "Stop reading <App>" is the menu bar's too.
+        Call::ShellStopReading { .. } if surface != Surface::MenuBar => {
+            Err(NOT_FROM_MENU_BAR.to_owned())
+        }
+        Call::ShellStopReading { app_id } => {
+            let host = host.ok_or(NOT_OPEN)?;
+            host.stop_reading(&app_id)
         }
         // The background items (now playing, tray icons) are the menu bar's.
         Call::BackgroundMedia { .. }

@@ -70,6 +70,7 @@ pub struct SettingsBackend {
     appearance: Appearance,
     access: backend::access::Access,
     ai: Ai,
+    pap: backend::pap::PapRights,
     phone: Phone,
     notifications: Notifications,
     input: backend::input::Input,
@@ -97,6 +98,7 @@ impl SettingsBackend {
         let appearance = Appearance::production();
         let access = backend::access::Access::production();
         let ai = Ai::production(ports.sound.clone());
+        let pap = backend::pap::PapRights::production();
         let phone = Phone::production();
         let notifications = Notifications::production();
         let input = backend::input::Input::production();
@@ -122,6 +124,7 @@ impl SettingsBackend {
             appearance,
             access,
             ai,
+            pap,
             phone,
             notifications,
             input,
@@ -287,6 +290,11 @@ impl SettingsBackend {
                 Ok(Value::Null)
             }
             AppCall::AccessInfo => self.access.info().await,
+            // The apps' rights: read here, changed only by the shell.
+            AppCall::AiPapRights => self.pap.list(),
+            AppCall::AiPapSet { app_id, rights } => {
+                self.pap.set(self.ports.shell.as_ref(), &app_id, rights)
+            }
             AppCall::NetWifiList => self.net.wifi_list().await,
             AppCall::NetWifiSetEnabled { on } => self.net.wifi_set_enabled(on).await,
             AppCall::NetWifiConnect { token } => self.net.wifi_connect(&token).await,

@@ -29,10 +29,10 @@ pub use event::{
     ClipKind, ClipView, DEFAULT_APPROVE_LABEL, DockApp, Event, FirstPlugView, FirstRunStep,
     FirstRunView, GreeterAuth, GreeterState, IndicatorKind, IndicatorView, KeyboardLayoutView,
     LockAuthState, LockCard, MediaAction, MediaState, MediaView, MenuGroup, MenuItem, MovedItem,
-    NetworkKind, NotificationAction, NotificationView, OpenWithApp, OsdKind, PowerView, Reply,
-    ResultGroup, ResultItem, ResultKind, SleptCardView, SleptKind, SnippetView, SoundOutput,
-    SpaceTile, SpaceWindow, TextScale, TierGroup, TierKind, TimelineEntry, TrayMenuRow, TrayView,
-    UserTile, WallpaperScreen, WhereTs, WifiNet, WifiView, WindowView,
+    NetworkKind, NotificationAction, NotificationView, OpenWithApp, OsdKind, PapReadingView,
+    PowerView, Reply, ResultGroup, ResultItem, ResultKind, SleptCardView, SleptKind, SnippetView,
+    SoundOutput, SpaceTile, SpaceWindow, TextScale, TierGroup, TierKind, TimelineEntry,
+    TrayMenuRow, TrayView, UserTile, WallpaperScreen, WhereTs, WifiNet, WifiView, WindowView,
 };
 pub use home::{
     HomeAssistantMode, HomeChange, HomeConflict, HomeDay, HomeFile, HomeJob, HomeJobAct,

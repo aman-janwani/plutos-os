@@ -14,12 +14,13 @@ use gtk4::{gdk, gio, glib};
 use gtk4_layer_shell::{KeyboardMode, Layer};
 use std::collections::HashMap;
 
-use pikko_bridge::{BatteryView, Event, MenuGroup, NetworkKind, WifiView};
+use pikko_bridge::{BatteryView, Event, MenuGroup, NetworkKind, PapReadingView, WifiView};
 use pikko_shell_core::appmatch::AppEntry;
 use pikko_shell_core::menubar::{
     ClockFormat, FrontApp, FrontTracker, LocalTime, clock_text, front_app,
 };
-use pikko_shell_core::nevershow::{NeverShowFile, never_show_names};
+use pikko_shell_core::nevershow::{NeverShow, NeverShowFile, never_show_names};
+use pikko_shell_core::pap_rights::ReadingApp;
 use pikko_shell_core::toplevel::Toplevel;
 use pikko_web_host::layer::{Edges, LayerSpec};
 
@@ -81,6 +82,9 @@ pub struct MenuBarState {
     recording: bool,
     /// Another program is sharing the screen (reason `Shared`); same dot.
     shared: bool,
+    /// The apps Plutos's screen session reads now (Task 25): the same dot,
+    /// whose card offers "Stop reading" for each.
+    reading: Vec<ReadingApp>,
     /// The never-show list: a front app on it is marked, so the page leaves
     /// its name out of its PAP tree (Task 15).
     never_show: NeverShowFile,
@@ -97,8 +101,44 @@ impl MenuBarState {
             wifi: self.wifi.clone(),
             network: self.network,
             battery: self.battery,
-            looking: self.looking || self.recording || self.shared,
+            looking: self.looking || self.recording || self.shared || !self.reading.is_empty(),
         }
+    }
+
+    /// The `pap_reading` event: the apps the looking dot's card lists.
+    pub fn reading_event(&self) -> Event {
+        Event::PapReading {
+            apps: self
+                .reading
+                .iter()
+                .map(|a| PapReadingView {
+                    app_id: a.app_id.clone(),
+                    name: a.name.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    /// The apps being read now.
+    pub fn reading(&self) -> &[ReadingApp] {
+        &self.reading
+    }
+
+    /// Whether `app_id` is one of them (the only apps "Stop reading" takes).
+    pub fn reads(&self, app_id: &str) -> bool {
+        self.reading.iter().any(|a| a.app_id == app_id)
+    }
+
+    /// What the screen session reads changed; true when the bar's list did.
+    pub fn set_reading(&mut self, reading: Vec<ReadingApp>) -> bool {
+        let changed = reading != self.reading;
+        self.reading = reading;
+        changed
+    }
+
+    /// The never-show list now.
+    pub fn never_show_now(&self) -> NeverShow {
+        self.never_show.current()
     }
 
     /// The `app_menu` event: the front app's menus, or none (an empty list)

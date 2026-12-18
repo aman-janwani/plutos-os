@@ -35,6 +35,7 @@ import { call, on, startShellProvider } from "../../lib/bridge";
 import type { Event } from "../../gen/Event";
 import type { IndicatorView } from "../../gen/IndicatorView";
 import type { KeyboardLayoutView } from "../../gen/KeyboardLayoutView";
+import type { PapReadingView } from "../../gen/PapReadingView";
 import type { Rect } from "../../gen/Rect";
 import type { ShellTarget } from "../../gen/ShellTarget";
 import { INDICATOR_OFF, Indicator } from "../../lib/components/Indicator";
@@ -62,6 +63,8 @@ type Popup =
   | { kind: "layouts" }
   /** Which apps are using the camera or the microphone. */
   | { kind: "privacy"; which: Capture }
+  /** The looking dot's card: the apps Plutos reads, each with "Stop reading". */
+  | { kind: "reading" }
   /** Agent mode: the jobs item's menu ("Stop all jobs"). */
   | { kind: "jobs" }
   /** The host's refusal, in its own plain words. */
@@ -166,6 +169,8 @@ function MenuBar() {
   const [privacyHidden, setPrivacyHidden] = useState<string[]>([]);
   /** The phones connected through the phone link now (names; none, no dot). */
   const [phones, setPhones] = useState<string[]>([]);
+  /** The apps Plutos's screen session reads now (the looking dot's card). */
+  const [reading, setReading] = useState<PapReadingView[]>([]);
   const [layouts, setLayouts] = useState<KeyboardLayoutView>(NO_LAYOUTS);
   /** The host's Switch user item (null: hidden, fewer than two people). */
   const [switchLabel, setSwitchLabel] = useState<string | null>(null);
@@ -192,6 +197,7 @@ function MenuBar() {
       on("present", setPresent),
       on("keyboard_layout", setLayouts),
       on("phone", (d) => setPhones(d.names)),
+      on("pap_reading", (d) => setReading(d.apps)),
       on("privacy", (d) => {
         setPrivacy({ camera: d.camera, microphone: d.microphone });
         setPrivacyHidden(d.never_show ?? []);
@@ -288,6 +294,14 @@ function MenuBar() {
     }
   }, [privacy, popup]);
 
+  // The looking dot's card goes when nothing is read any more.
+  useEffect(() => {
+    if (popup?.kind === "reading" && reading.length === 0) {
+      setPopup(null);
+      if (engagedRef.current) release();
+    }
+  }, [reading, popup]);
+
   // A click anywhere else on the bar, Escape, or the surface losing focus
   // closes it. Set up as soon as it is drawn, so no key slips past.
   useLayoutEffect(() => {
@@ -297,8 +311,9 @@ function MenuBar() {
       // The app's menu names toggle their own menu (a click on the open one
       // closes it).
       const onName = t instanceof Element && t.closest(".appmenus") !== null;
-      // A privacy dot toggles its own card, as the app menus' names do.
-      const onDot = t instanceof Element && t.closest(".privacy") !== null;
+      // A privacy dot (and the looking dot) toggles its own card, as the
+      // app menus' names do.
+      const onDot = t instanceof Element && t.closest(".privacy, .looking-button") !== null;
       if (!popupRef.current?.contains(t) && !markRef.current?.contains(t) && !layoutRef.current?.contains(t) && !jobsRef.current?.contains(t) && !onName && !onDot) {
         setPopup(null);
       }
@@ -474,6 +489,13 @@ function MenuBar() {
   // "Stop all jobs": the menu closes first; the host asks agentd, which
   // pauses every job, stops every run and undoes nothing. What it did is said
   // in words, and a refusal is shown, never swallowed.
+  /** The looking dot's "Stop reading <App>": the host takes the app's
+   * sight away for this job; the card follows the list it sends back. */
+  const stopReading = async (app: PapReadingView) => {
+    const r = await settle(call({ call: "shell_stop_reading", args: { app_id: app.app_id } }));
+    if ("err" in r) notice(r.err);
+  };
+
   const stopJobs = async () => {
     setPopup(null);
     release();
@@ -710,8 +732,23 @@ function MenuBar() {
         </div>
         <div class="side right">
           <BackgroundItems />
-          {bar.looking && (
-            <span class="looking" data-part="looking" role="img" aria-label="Plutos is looking at your screen" title="Plutos is looking at your screen" />
+          {reading.length > 0 && false /* RED: switched off */ ? (
+            // Plutos reads apps' windows: the dot opens the list of them.
+            <MenuButton
+              class="looking-button"
+              data-part="looking"
+              aria-label={`Plutos is reading ${reading.map((a) => a.name).join(", ")}`}
+              title="Plutos is reading your apps"
+              aria-haspopup="dialog"
+              aria-expanded={popup?.kind === "reading" ? "true" : "false"}
+              onClick={() => setPopup(popup?.kind === "reading" ? null : { kind: "reading" })}
+            >
+              <span class="looking" aria-hidden="true" />
+            </MenuButton>
+          ) : (
+            bar.looking && (
+              <span class="looking" data-part="looking" role="img" aria-label="Plutos is looking at your screen" title="Plutos is looking at your screen" />
+            )
           )}
           {phones.length > 0 && (
             <span
@@ -802,7 +839,7 @@ function MenuBar() {
       {shown && (
         <div
           key={presence.opens}
-          class={shown.kind === "notice" || shown.kind === "layouts" || shown.kind === "privacy" || shown.kind === "jobs" ? "popup end" : "popup"}
+          class={shown.kind === "notice" || shown.kind === "layouts" || shown.kind === "privacy" || shown.kind === "reading" || shown.kind === "jobs" ? "popup end" : "popup"}
           ref={popupRef}
           style={shown.kind === "appmenu" ? { left: `${shown.left}px` } : undefined}
         >
@@ -812,6 +849,8 @@ function MenuBar() {
             </p>
           ) : shown.kind === "privacy" ? (
             <PrivacyCard which={shown.which} apps={privacy[shown.which]} hidden={privacyHidden} onClose={close} />
+          ) : shown.kind === "reading" ? (
+            <ReadingCard apps={reading} onStop={(a) => void stopReading(a)} onClose={close} />
           ) : shown.kind === "jobs" ? (
             <Menu
               id={JOBS_MENU_ID}
@@ -961,6 +1000,41 @@ function PrivacyCard({ which, apps, hidden, onClose }: { which: Capture; apps: s
           // A never-show app is shown here, and left out of the assistant's tree.
           <li dir="auto" data-pap-omit={hidden.includes(a) ? "" : undefined}>
             {a}
+          </li>
+        ))}
+      </ul>
+      <button type="button" class="about-done" ref={done} onClick={onClose}>
+        Done
+      </button>
+    </div>
+  );
+}
+
+/** The looking dot's card: the apps Plutos's screen session reads now, as
+ * text nodes, each with "Stop reading <App>" (for the rest of this job;
+ * nothing is saved). It goes by itself when nothing is read any more. */
+function ReadingCard({ apps, onStop, onClose }: { apps: PapReadingView[]; onStop(app: PapReadingView): void; onClose(): void }) {
+  const done = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => done.current?.focus(), []);
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      onClose();
+    }
+  };
+  return (
+    <div class="privacy-card reading-card" role="dialog" aria-label="Plutos is reading" onKeyDown={onKeyDown}>
+      <p class="privacy-title">
+        <span class="looking" aria-hidden="true" />
+        Plutos is reading
+      </p>
+      <p class="privacy-by">{apps.length === 1 ? "This app, for this job" : "These apps, for this job"}</p>
+      <ul class="privacy-apps reading-apps" aria-label="Apps">
+        {apps.map((a) => (
+          <li key={a.app_id}>
+            <button type="button" class="reading-stop" dir="auto" onClick={() => onStop(a)}>
+              {`Stop reading ${a.name}`}
+            </button>
           </li>
         ))}
       </ul>

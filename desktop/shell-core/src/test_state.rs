@@ -65,6 +65,10 @@ pub struct ShellTestState {
     /// The phones connected through the phone link (the phone dot), by name.
     #[serde(default)]
     pub phones: Vec<String>,
+    /// The apps Plutos's screen session reads now, by id: the looking dot
+    /// shows while this isn't empty, with "Stop reading" for each (Task 25).
+    #[serde(default)]
+    pub reading: Vec<String>,
     /// The idle machine: `active` or `screen_off`.
     #[serde(default)]
     pub idle: String,
