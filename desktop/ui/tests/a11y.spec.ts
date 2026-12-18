@@ -800,3 +800,76 @@ for (const [name, show] of Object.entries(FILES_APP)) {
     await expect(page.locator("html")).not.toHaveAttribute("data-hc");
   });
 }
+
+// Notes and the Viewer, white windows (boards PvNotes and PvViewer): a note
+// chosen with its checklist and a summary, a recovery, the delete toast, and
+// the Viewer's page of text with find and Show more open.
+const A11Y_NOTES = [
+  { id: "n-shop", body: "Shopping list\n- [ ] Milk\n- [x] Eggs\n- [ ] Bread", pinned: true, updated: 1_796_380_200 },
+  { id: "n-trip", body: "Trip plan\nBook the train", pinned: false, updated: 1_796_376_600 },
+];
+
+const NOTES_APP = {
+  "a note with its checklist and a summary": async (page: Page) => {
+    await page.getByRole("button", { name: /^Shopping list/ }).click();
+    await expect(page.getByRole("checkbox", { name: "Milk" })).toBeVisible();
+    await page.getByRole("button", { name: "Summarise" }).click();
+    await expect(page.getByRole("region", { name: "Summary" })).toBeVisible();
+  },
+  "a recovery and the earlier version": async (page: Page) => {
+    await expect(page.getByRole("status", { name: "Recovery" })).toBeVisible();
+    await page.getByRole("button", { name: "Trip plan (before recovery)" }).click();
+    await expect(page.getByRole("textbox", { name: "Earlier version, read only" })).toBeVisible();
+  },
+  "a deleted note, with Undo": async (page: Page) => {
+    await page.getByRole("button", { name: /^Trip plan/ }).first().click();
+    await page.getByRole("button", { name: "Delete note" }).click();
+    await expect(page.getByRole("status", { name: "Deleted" })).toBeVisible();
+  },
+} as const;
+
+for (const [name, show] of Object.entries(NOTES_APP)) {
+  test(`Notes, ${name}: axe, high contrast, no motion`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const recovery = name.startsWith("a recovery");
+    await mountApp(page, "notes", {
+      notes: recovery ? [{ ...A11Y_NOTES[1]!, backup: "Trip plan\nBook the bus" }, A11Y_NOTES[0]!] : A11Y_NOTES,
+      recovered: recovery ? [{ id: "n-trip", earlier_title: "Trip plan", has_backup: true }] : [],
+    });
+    await show(page);
+    await page.mouse.move(0, 0);
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 4.5)).toEqual([]);
+    expect(await moving(page)).toEqual([]);
+    await page.emulateMedia({ contrast: "more" });
+    await expect(page.locator("html")).toHaveAttribute("data-hc", "");
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 7)).toEqual([]);
+    await page.emulateMedia({ contrast: "no-preference" });
+    await expect(page.locator("html")).not.toHaveAttribute("data-hc");
+  });
+}
+
+test("Viewer, a page of text with find and Show more: axe, high contrast, no motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const text = "Oven guide\n\nHeat the oven for 40 minutes before the first tray.\n\nLet the oven cool before you clean it.";
+  await mountApp(page, "viewer", {
+    replies: {
+      viewer_info: { name: "Oven guide.txt", encoding: "UTF-8", binary: false, size: text.length },
+      viewer_text: { text, next: 2 * 1024 * 1024, lossy: true },
+    },
+  });
+  await expect(page.getByRole("region", { name: "File text" })).toContainText("Let the oven cool");
+  await page.keyboard.press("Control+f");
+  await page.getByLabel("Find in this page").fill("oven");
+  await expect(page.getByRole("status").filter({ hasText: /^1 of 3$/ })).toBeVisible();
+  expect(await serious(page)).toEqual([]);
+  expect(await faintText(page, 4.5)).toEqual([]);
+  expect(await moving(page)).toEqual([]);
+  await page.emulateMedia({ contrast: "more" });
+  await expect(page.locator("html")).toHaveAttribute("data-hc", "");
+  expect(await serious(page)).toEqual([]);
+  expect(await faintText(page, 7)).toEqual([]);
+  await page.emulateMedia({ contrast: "no-preference" });
+  await expect(page.locator("html")).not.toHaveAttribute("data-hc");
+});

@@ -215,7 +215,7 @@ export interface MountAppOptions {
 
 /**
  * Opens a built app page (dist/apps/<app>/) at its window size (380x600 for
- * the Calculator) with src/lib/mock-appbridge.ts in place of the app host,
+ * the Calculator, 960x640 for Notes and the Viewer) with src/lib/mock-appbridge.ts in place of the app host,
  * under the same CSP as the surfaces, and waits until the page has drawn its
  * first frame and the host has answered `app_ready`.
  */
@@ -229,7 +229,7 @@ export async function mountApp(page: Page, app: string, opts: MountAppOptions = 
     target: "es2023",
   }).outputFiles[0]!.text;
   await page.setViewportSize(
-    app === "notes"
+    app === "notes" || app === "viewer"
       ? { width: 960, height: 640 }
       : app === "office" || app === "files"
         ? { width: 1200, height: 720 }

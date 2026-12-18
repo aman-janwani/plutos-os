@@ -1,6 +1,6 @@
-// The Notes app (board: AppNotes): a list of notes with the pinned ones first,
-// an editor, checklist items drawn with check boxes, and Summarise. No
-// folders, sharing or "Ask Notes" (ruling 6).
+// The Notes app (board: AppNotes; white, as drawn in PvNotes): a list of
+// notes with the pinned ones first, an editor, checklist items drawn with
+// check boxes, and Summarise. No folders, sharing or "Ask Notes" (ruling 6).
 //
 // The page keeps nothing. Typing sends a draft to the host (at most one every
 // 300 ms); the host writes the note file after 2 s without another, says so
@@ -23,6 +23,7 @@ import type { NoteRow } from "../../gen/apps/NoteRow";
 import type { NotesSummary } from "../../gen/apps/NotesSummary";
 import type { NoteView } from "../../gen/apps/NoteView";
 import type { Recovered } from "../../gen/apps/Recovered";
+import { followContrast } from "../../lib/a11y";
 import { appCall, onAppMenu, onHostEvent } from "../../lib/appbridge";
 import { WHERE_TAG } from "../../lib/components/Card";
 import { registerUndoVerb, registerVerb, type VerbResult } from "../../lib/pap/verbs";
@@ -897,4 +898,12 @@ function Start({ app }: { app: AppApi }) {
   return boot ? <Notes boot={boot} app={app} /> : null;
 }
 
-startApp((app) => <Start app={app} />);
+// High contrast (hc.css) when the system asks for it, or when the host says
+// {"event":"contrast","data":{"high":true}}, as Clock does: the white
+// page's lines turn ink and its quiet words deepen.
+const contrast = followContrast();
+onHostEvent((e) => {
+  const event = e as { event?: unknown; data?: { high?: unknown } } | null;
+  if (event?.event === "contrast") contrast(event.data?.high === true);
+});
+startApp((app) => <Start app={app} />, { look: "light" });

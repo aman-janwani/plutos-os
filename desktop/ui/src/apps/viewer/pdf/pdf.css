@@ -1,14 +1,18 @@
-/* The Viewer's PDF page, in a 960 x 640 window. Dark ground behind, white pages on
-   it (a page is paper, so it keeps its own colours), blue for the one
-   thing to do. All type is in rem so the text scale applies. */
+/* The Viewer's PDF page, a white window (board: PvViewer; startApp's look
+   "light"): white tool bars with a hairline edge, the pages on a --soft-fill
+   desk (a page is paper, so it keeps its own colours), ink words, --quiet for
+   second text. All type is in rem so the text scale applies.
+
+   High contrast sets --soft and --line on the page for the dark surfaces, so
+   none of those names is used here; --hairline turns ink there (hc.css). */
 
 .pdfv {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  --soft: var(--quiet-on-dark);
-  --line: rgba(255, 255, 255, 0.16);
+  --press: color-mix(in srgb, var(--ink) 8%, var(--soft-fill));
+  --lift: 0 18px 40px rgba(9, 20, 55, 0.18);
   position: relative;
 }
 
@@ -27,14 +31,18 @@ button {
   font-weight: var(--fw-medium);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  color: var(--on-dark);
+  color: var(--ink);
   cursor: pointer;
 }
 button:focus-visible,
-input:focus-visible,
-.scroll:focus-visible {
+input:focus-visible {
   outline: var(--focus-ring);
   outline-offset: 2px;
+}
+/* The desk fills the window, so its ring sits just inside it. */
+.scroll:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
 }
 
 .tools,
@@ -43,9 +51,9 @@ input:focus-visible,
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
-  background: rgba(255, 255, 255, 0.06);
-  border-bottom: 1px solid var(--line);
-  color: var(--soft);
+  background: var(--page);
+  border-bottom: 1px solid var(--hairline);
+  color: var(--quiet);
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   font-weight: var(--fw-regular);
@@ -57,22 +65,26 @@ input:focus-visible,
   min-height: 36px;
   min-width: 36px;
   padding: 6px 12px;
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.09);
+  background: var(--soft-fill);
 }
 .tools button:hover,
 .find button:hover {
-  background: rgba(255, 255, 255, 0.16);
+  background: var(--press);
+}
+[data-hc] .tools button,
+[data-hc] .find button {
+  border-color: var(--ink);
 }
 .tools input,
 .find input {
   min-height: 36px;
   padding: 6px 10px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--hairline);
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--on-dark);
+  background: var(--soft-fill);
+  color: var(--ink);
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   font-weight: var(--fw-regular);
@@ -84,7 +96,7 @@ input:focus-visible,
   min-width: 0;
 }
 .find input::placeholder {
-  color: var(--quiet-on-dark);
+  color: var(--quiet);
 }
 .pagebox {
   width: 4.5rem;
@@ -96,7 +108,7 @@ input:focus-visible,
 .zoom,
 .count {
   min-width: 5rem;
-  color: var(--soft);
+  color: var(--quiet);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-regular);
@@ -112,19 +124,24 @@ input:focus-visible,
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 16px 0;
+  padding: 24px 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 16px;
+  gap: 20px;
+  background: var(--soft-fill);
 }
 
-/* One page: paper, with the text layer and the link boxes laid over the canvas. */
+/* One page: paper, with the text layer and the link boxes laid over the
+   canvas. Paper is white whatever the look, so it is not --page; on the desk
+   it has a hairline edge and a soft shadow. */
 .page {
   position: relative;
   flex: none;
   background: #fff;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.5);
+  box-shadow:
+    0 0 0 1px var(--hairline),
+    0 2px 8px rgba(9, 20, 55, 0.08);
 }
 .page canvas {
   position: absolute;
@@ -167,15 +184,16 @@ input:focus-visible,
   display: contents;
 }
 .textLayer ::selection {
-  background: color-mix(in srgb, var(--brand-on-dark) 45%, transparent);
+  background: color-mix(in srgb, var(--brand) 30%, transparent);
 }
-/* Found text: the run is tinted, the current one is stronger. */
+/* Found text: the run is tinted blue over the paper, the current one is
+   stronger. */
 .textLayer .hit {
-  background: color-mix(in srgb, var(--on-dark) 55%, transparent);
+  background: color-mix(in srgb, var(--brand) 18%, transparent);
   border-radius: 2px;
 }
 .textLayer .current {
-  background: color-mix(in srgb, var(--brand-on-dark) 60%, transparent);
+  background: color-mix(in srgb, var(--brand) 40%, transparent);
 }
 
 /* A link is drawn where the document puts it, and a click does nothing. */
@@ -188,7 +206,7 @@ input:focus-visible,
 .notice {
   margin: 0;
   padding: 24px 20px;
-  color: var(--soft);
+  color: var(--quiet);
   font-family: var(--font-ui);
   font-size: var(--fs-headline);
   font-weight: var(--fw-regular);
@@ -204,7 +222,9 @@ input:focus-visible,
   margin: 0;
   padding: 8px 14px;
   border-radius: 10px;
-  background: var(--on-dark);
+  border: 1px solid var(--hairline);
+  background: var(--page);
+  box-shadow: var(--lift);
   color: var(--ink);
   font-family: var(--font-ui);
   font-size: var(--fs-body);

@@ -17,7 +17,8 @@ import * as pdfjs from "pdfjs-dist";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ViewerPdfInfoReply } from "../../../gen/apps/ViewerPdfInfoReply";
-import { appCall, onAppMenu } from "../../../lib/appbridge";
+import { followContrast } from "../../../lib/a11y";
+import { appCall, onAppMenu, onHostEvent } from "../../../lib/appbridge";
 import { type AppApi, startApp } from "../../_shell";
 import "./pdf.css";
 
@@ -595,4 +596,12 @@ function Pdf({ app }: { app: AppApi }) {
   );
 }
 
-startApp((app) => <Pdf app={app} />);
+// High contrast (hc.css) when the system asks for it, or when the host says
+// {"event":"contrast","data":{"high":true}}, as Clock does: the white page's
+// lines turn ink and its quiet words deepen.
+const contrast = followContrast();
+onHostEvent((e) => {
+  const event = e as { event?: unknown; data?: { high?: unknown } } | null;
+  if (event?.event === "contrast") contrast(event.data?.high === true);
+});
+startApp((app) => <Pdf app={app} />, { look: "light" });

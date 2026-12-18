@@ -243,6 +243,40 @@ test("a new note opens empty and focused", async ({ page }) => {
   await expect(page.getByRole("button", { name: /^Fresh/ })).toBeVisible();
 });
 
+test("Notes is a white window: the chosen note on the chosen fill, dates quiet, ticks blue", async ({ page }) => {
+  await mountApp(page, "notes", { notes: NOTES });
+  await open(page, "Shopping list");
+  await expect(page.getByRole("checkbox", { name: "Milk" })).toBeVisible();
+  const look = await page.evaluate(() => {
+    const css = (sel: string) => getComputedStyle(document.querySelector(sel)!);
+    return {
+      frame: css(".app-frame").backgroundColor,
+      rail: css(".rail").width,
+      chosen: css('.row[aria-current="true"]').backgroundColor,
+      // On the chosen fill the date is ink (--quiet there is 4.46:1).
+      chosenDate: css('.row[aria-current="true"] .row-meta').color,
+      date: css('.row:not([aria-current="true"]) .row-meta').color,
+      note: css(".body").backgroundColor,
+      noteText: css(".body").color,
+      tick: css(".checks input").accentColor,
+      done: css(".checks .done").color,
+      newNote: [css(".primary").backgroundColor, css(".primary").color],
+    };
+  });
+  expect(look).toEqual({
+    frame: "rgb(255, 255, 255)",
+    rail: "220px",
+    chosen: "rgb(231, 238, 252)",
+    chosenDate: "rgb(18, 21, 28)",
+    date: "rgb(102, 109, 124)",
+    note: "rgb(255, 255, 255)",
+    noteText: "rgb(18, 21, 28)",
+    tick: "rgb(31, 79, 196)",
+    done: "rgb(102, 109, 124)",
+    newNote: ["rgb(31, 79, 196)", "rgb(255, 255, 255)"],
+  });
+});
+
 test("notes golden", async ({ page }) => {
   await mountApp(page, "notes", { notes: NOTES });
   await open(page, "Shopping list");
@@ -253,6 +287,8 @@ test("notes golden", async ({ page }) => {
   await page.evaluate(() => {
     for (const el of document.querySelectorAll("[data-time]")) el.textContent = "10:30";
   });
+  // Off every button, so none is drawn hovered.
+  await page.mouse.move(0, 0);
   await expect(page).toHaveScreenshot("notes.png");
   expect(await serious(page)).toEqual([]);
 });
