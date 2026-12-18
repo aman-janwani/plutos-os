@@ -231,15 +231,15 @@ rig_spawn env XDG_CONFIG_HOME="$SETTINGS_CONFIG" PIKKO_APP_TEST_PAGE=testapp "$A
 rig_wait 'app_bus_up' 30 || fail "Settings did not start"
 unknown_row='next(a for a in j["ok"]["apps"] if a["id"] == "org.example.Unknown")'
 reply="$(app_call_as settings '{"id":1,"body":{"call":"ai_pap_rights"}}')"
-rig_assert_eq "$(json_get "$reply" "${unknown_row}[\"rights\"]")" \
-  "{'see': True, 'see_text': True, 'act': True, 'pixels': False, 'teach': True}" "Settings shows the saved answer"
+rig_assert_eq "$(json_get "$reply" "json.dumps(${unknown_row}[\"rights\"], sort_keys=True)")" \
+  '{"act": true, "pixels": false, "see": true, "see_text": true, "teach": true}' "Settings shows the saved answer"
 # "Read text" off.
 reply="$(app_call_as settings '{"id":2,"body":{"call":"ai_pap_set","args":{"app_id":"org.example.Unknown","rights":{"see":true,"see_text":false,"act":true,"pixels":false,"teach":true}}}}')"
 rig_assert_eq "$(json_get "$reply" 'j["err"]')" None "Settings' change is taken: $reply"
 saved() { # the shell's file, Unknown's entry
-  python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["apps"][sys.argv[2]])' "$RIGHTS" "$UNKNOWN"
+  python3 -I -c 'import json, sys, tomllib; print(json.dumps(tomllib.load(open(sys.argv[1], "rb"))["apps"][sys.argv[2]], sort_keys=True))' "$RIGHTS" "$UNKNOWN"
 }
-WANT="{'see': True, 'see_text': False, 'act': True, 'pixels': False, 'teach': True}"
+WANT='{"act": true, "pixels": false, "see": true, "see_text": false, "teach": true}'
 rig_wait '[ "$(saved)" = "$WANT" ]' 10 || fail "the shell didn't save Settings' change: $(saved)"
 grep -qF '[apps."org.pikkoos.CcPractice"]' "$RIGHTS" || fail "the shell lost the practice app's entry"
 # Settings wrote nothing: its copy is as it was, and nothing is beside it.
