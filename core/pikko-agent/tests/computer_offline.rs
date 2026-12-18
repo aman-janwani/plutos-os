@@ -212,6 +212,13 @@ fn rig() -> Rig {
 /// The practice window (2) on the desktop (1), with an "Apply" button (5)
 /// and four named fields, as the helper's snapshot at seq 10.
 fn pap_frames() -> Vec<Vec<u8>> {
+    pap_frames_with(false)
+}
+
+/// As [`pap_frames`]; with `unnamed`, the window also has a button with no
+/// name, so its page is thin however few nodes `thin_min_nodes` asks for
+/// (`is_thin`: a control the model can't tell apart).
+fn pap_frames_with(unnamed: bool) -> Vec<Vec<u8>> {
     use pap_tree::{Mirror, Node, RectI, Role, States};
     let named = |id: u64, role: Role, name: &str, actions: Vec<u32>| Node {
         name: name.into(),
@@ -247,6 +254,10 @@ fn pap_frames() -> Vec<Vec<u8>> {
     ];
     for (id, name) in [(6, "To"), (7, "Subject"), (8, "Cc"), (9, "Body")] {
         nodes.push(named(id, Role::TextInput, name, vec![2]));
+    }
+    if unnamed {
+        nodes[1].children.push(10);
+        nodes.push(named(10, Role::Button, "", vec![1]));
     }
     let m = Mirror::from_tree(10, 1, nodes, Some(6));
     let mut strings = pap_schema::StringTable::default();
@@ -341,10 +352,10 @@ async fn device_only_with_local_model_runs_text_loop() {
 
 #[tokio::test]
 async fn device_only_never_captures() {
-    // Every window is thin with fewer than 50 named nodes: on the cloud a
-    // picture would go with each step.
+    // Every window is thin (fewer than 50 named nodes, and a button with no
+    // name): on the cloud a picture would go with each step.
     let r = rig_with("[pap]\ntext_loop = true\nsettle_ms = 0\nthin_min_nodes = 50\n");
-    r.helper.push_pap(pap_frames());
+    r.helper.push_pap(pap_frames_with(true));
     r.local.push(LOOK, json!({}));
     r.local.push(DONE, json!({ "summary": "ok" }));
     run_session(&r, "Press Apply").await;
