@@ -1,0 +1,26 @@
+[package]
+name = "pap-accesskit"
+description = "Plutos Agent Protocol for AccessKit toolkits: AccessKit tree updates to PAP frames, and PAP invokes to AccessKit action requests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# PAP's roles are 0.25's (docs/design/pap/pap-v1.proto). src/roles.rs matches
+# on every role, so an update that adds one doesn't build until it is mapped.
+accesskit = "~0.25.2"
+pap-schema = { path = "../pap-schema" }
+pap-tree = { path = "../pap-tree" }
+
+# The Wayland half (PapAdapter): plutos_agent_v1 and a ring, on Linux only;
+# elsewhere the conversion builds alone.
+[target.'cfg(target_os = "linux")'.dependencies]
+pikko-wl-protocols = { path = "../pikko-wl-protocols" }
+wayland-client = "~0.31"
+prost = "~0.14"
+libc = "~0.2"
+
+# The conformance example opens a window of its own.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-protocols = { version = "~0.32", features = ["client"] }
