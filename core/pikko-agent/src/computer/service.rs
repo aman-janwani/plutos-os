@@ -21,7 +21,7 @@ use super::helper::{BarState, Capture, HelperError, HelperEvent, InputHelper, Pe
 use super::pap::rights::{ALWAYS, NO, THIS_TIME, app_name, question_details, question_summary};
 use super::pap::undo::{AppUndo, ScreenChanges, ScreenToken};
 use super::pap::{
-    APP_REFUSED, CANT_READ_TREES, CHANGED, PapConfig, PapFiles, PapFilesQuery, PapInvoke,
+    APP_REFUSED, CANT_READ_TREES, CHANGED, Mark, PapConfig, PapFiles, PapFilesQuery, PapInvoke,
     PapInvokeOutcome, PapRead, PapRights, PapScope, PapSettings, PapUpdate,
 };
 use super::redact::{redact, redact_image, to_snapshot_jpeg};
@@ -1893,5 +1893,9 @@ impl InputHelper for Tee {
     ) -> Result<pap_tree::WaitOutcome, HelperError> {
         let _call = self.call();
         self.note(self.inner.pap_wait(cond, timeout).await)
+    }
+    async fn pap_teach(&self, marks: Vec<Mark>) -> Result<(), HelperError> {
+        let _call = self.call();
+        self.note(self.inner.pap_teach(marks).await)
     }
 }

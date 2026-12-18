@@ -19,6 +19,13 @@
 //! a click on its ref, with the seq of the tree it was found in). The node's
 //! states and bounds go to stderr.
 //!
+//! `{"PapTeach": {"app_id": ID, "key": KEY, "in": KEY2, "kind": KIND}}`
+//! finds the node the same way and pins one teaching mark of KIND
+//! (`arrow`, the default, `highlight` or `steps`) to it (PAP Task 32). Before
+//! the answer it prints `{"teach_node":{"id":ID,"bounds":[X,Y,W,H]}}`, the
+//! node's id and screen bounds in the tree it was found in. With `wait:FILE`
+//! after it, the helper keeps following the mark meanwhile.
+//!
 //! `{"PapUndo": {"app_id": ID, "namespace": NS, "tab": TAB,
 //! "token": TOKEN}}` (`tab`, the key of the tab it was made in, may be left
 //! out) takes back a change as agentd does when the student presses Undo:
@@ -49,7 +56,7 @@ use std::sync::Arc;
 use pikko_agent::computer::consent::ScreenAccess;
 use pikko_agent::computer::helper_protocol::handle;
 use pikko_agent::computer::pap::undo::{AppUndo, ScreenToken};
-use pikko_agent::computer::pap::{PapInvoke, PapRead, PapScope, PapUpdate};
+use pikko_agent::computer::pap::{Mark, PapInvoke, PapRead, PapScope, PapUpdate};
 use pikko_agent::computer::service::{ComputerService, HelperFactory, VisionSource};
 use pikko_agent::computer::{
     Button, ChildLauncher, ComputerAction, ElementId, InputHelper, RemoteHelper, Request,
@@ -383,6 +390,8 @@ struct Named {
     key: Option<String>,
     /// The key of a node around the one keyed `key`.
     within: Option<String>,
+    /// Pins a teaching mark of this kind to the node instead.
+    teach: Option<String>,
 }
 
 /// `{"PapInvoke": {...}}` or `{"PapClick": {...}}`, if `text` is one (see the
@@ -392,7 +401,14 @@ fn named_action(text: &str) -> Option<Result<Named, String>> {
     let v: Value = serde_json::from_str(text).ok()?;
     let v = v.as_object()?;
     let click = v.contains_key("PapClick");
-    let o = v.get(if click { "PapClick" } else { "PapInvoke" })?;
+    let teach = v.contains_key("PapTeach");
+    let o = v.get(if click {
+        "PapClick"
+    } else if teach {
+        "PapTeach"
+    } else {
+        "PapInvoke"
+    })?;
     let str_of = |k: &str| o.get(k).and_then(Value::as_str).map(str::to_string);
     Some((|| {
         Ok(Named {
@@ -401,6 +417,7 @@ fn named_action(text: &str) -> Option<Result<Named, String>> {
             verb: match str_of("verb") {
                 Some(v) => v,
                 None if click => "click".into(),
+                None if teach => "teach".into(),
                 None => return Err("it needs a verb".into()),
             },
             params: o.get("params").cloned().unwrap_or(Value::Null),
@@ -413,6 +430,7 @@ fn named_action(text: &str) -> Option<Result<Named, String>> {
             },
             key: str_of("key"),
             within: str_of("in"),
+            teach: teach.then(|| str_of("kind").unwrap_or_else(|| "arrow".into())),
         })
     })())
 }
@@ -440,6 +458,20 @@ impl Named {
                 .map_err(|e| format!("The helper couldn't read the trees: {e}"))?;
             let m = mirror_of(&update)?;
             let node = self.node_in(&m);
+            if let (Some(kind), Some(n)) = (&self.teach, node.and_then(|id| m.node(id))) {
+                let b = n.bounds.unwrap_or_default();
+                println!(
+                    "{}",
+                    serde_json::json!({"teach_node": {"id": n.id, "bounds": [b.x, b.y, b.w, b.h]}})
+                );
+                let mark = match kind.as_str() {
+                    "arrow" => Mark::Arrow { node: n.id },
+                    "highlight" => Mark::Highlight { node: n.id },
+                    "steps" => Mark::Steps { nodes: vec![n.id] },
+                    other => return Err(format!("No teaching mark of kind {other}")),
+                };
+                return Ok(Request::PapTeach { marks: vec![mark] });
+            }
             if let Some(n) = node.filter(|_| self.click).and_then(|id| m.node(id)) {
                 eprintln!("{} is {:?} at {:?}", n.name, n.states, n.bounds);
                 return Ok(Request::Perform {

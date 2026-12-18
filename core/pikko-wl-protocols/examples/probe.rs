@@ -71,7 +71,9 @@
 //!                            named `ready` and 40 rows. It writes a snapshot
 //!                            when it is observed, then diffs; after a
 //!                            dropped frame, a snapshot again. Stdin commands:
-//!                            `rename NAME` (the status), `rename-held NAME`
+//!                            `scroll DY` (every node but the root moves up
+//!                            DY points, down for a negative DY, as content
+//!                            scrolls), `rename NAME` (the status), `rename-held NAME`
 //!                            (the same without the surface commit that shows
 //!                            it), `show` (that commit), `flood BYTES` (that
 //!                            many bytes of diffs as fast as they go;
@@ -2174,6 +2176,24 @@ mod linux {
                 Mirror::from_tree(0, 1, nodes, None)
             }
 
+            /// The tree with every node but the root `dy` points higher.
+            fn scrolled(&self, dy: i32) -> Mirror {
+                let nodes = self
+                    .tree
+                    .iter()
+                    .map(|n| {
+                        let mut n = n.clone();
+                        if n.id != 1
+                            && let Some(b) = &mut n.bounds
+                        {
+                            b.y = b.y.saturating_sub(dy);
+                        }
+                        n
+                    })
+                    .collect();
+                Mirror::from_tree(0, 1, nodes, None)
+            }
+
             fn status(&mut self, name: &str) {
                 let next = self.renamed(|n| (n.id == STATUS).then(|| name.to_string()));
                 self.change(next);
@@ -2313,6 +2333,12 @@ mod linux {
                         "rename-held" => {
                             t.status(rest);
                             commit(&t);
+                        }
+                        "scroll" => {
+                            let dy: i32 = rest.trim().parse().map_err(|_| "scroll DY")?;
+                            let next = t.scrolled(dy);
+                            t.change(next);
+                            show = true;
                         }
                         "show" => show = true,
                         "mute" => mute = true,

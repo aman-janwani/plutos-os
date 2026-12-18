@@ -157,6 +157,7 @@ fn state(host: &Host) -> ShellTestState {
         dot: host.menubar_dot(),
         idle: idle::state(),
         first_run: host.first_run_info(),
+        teach_marks: host.teach_marks_now(),
     }
 }
 

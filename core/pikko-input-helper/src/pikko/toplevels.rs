@@ -241,6 +241,8 @@ pub fn start_toplevels(display: &Path) -> Result<ToplevelFeed, HelperError> {
             let _hold = (conn, manager);
             while queue.blocking_dispatch(&mut state).is_ok() {
                 *thread_shared.lock().unwrap_or_else(|e| e.into_inner()) = published(&state);
+                // Teaching marks follow their windows (PAP Task 32).
+                crate::pap::teach::moved();
             }
             thread_alive.store(false, Ordering::SeqCst);
         })

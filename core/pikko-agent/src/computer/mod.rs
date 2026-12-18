@@ -33,6 +33,6 @@ pub use session::{
 };
 pub use vision::{
     OpenAiVisionModel, SpendBudget, computer_tool_schemas, device_system_prompt,
-    device_tool_schemas, pap_tool_schemas, platform_note, system_prompt, text_loop_system_prompt,
-    text_loop_tool_schemas,
+    device_tool_schemas, pap_tool_schemas, platform_note, system_prompt, teach_tool_schemas,
+    text_loop_system_prompt, text_loop_tool_schemas,
 };

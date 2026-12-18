@@ -103,6 +103,12 @@ fn screen_of(monitor: &gdk::Monitor) -> TeachRect {
 }
 
 impl Host {
+    /// The marks held now, in screen points (test hooks, PAP Task 32).
+    #[cfg(feature = "test-hooks")]
+    pub fn teach_marks_now(&self) -> Vec<TeachMark> {
+        self.teach.borrow().marks.clone()
+    }
+
     /// `TeachMarks`: these marks replace the ones drawn; none clears them.
     /// Marks with no session or look on are refused.
     pub fn teach_marks(self: &Rc<Self>, marks: Vec<TeachMark>) -> Result<(), TeachError> {

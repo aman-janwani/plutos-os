@@ -4,8 +4,8 @@ use std::time::Instant;
 use async_trait::async_trait;
 use pap_schema::StringTable;
 use pikko_agent::computer::pap::{
-    MAX_INVOKE_TIMEOUT_MS, PapConfig, PapFiles, PapFilesQuery, PapInvoke, PapInvokeOutcome,
-    PapRead, PapScope, PapUpdate,
+    MAX_INVOKE_TIMEOUT_MS, Mark, PapConfig, PapFiles, PapFilesQuery, PapInvoke, PapInvokeOutcome,
+    PapRead, PapScope, PapUpdate, marks_problem,
 };
 use pikko_agent::computer::{
     BarState, Capture, ComputerAction, Element, HelperError, HelperEvent, InputHelper, Point, Rect,
@@ -31,6 +31,7 @@ use crate::pap::desktop::{Desktop, SourceRef, View};
 use crate::pap::invoke::{self, InvokeEnv, RequestIds};
 use crate::pap::serve::{serve, serve_into};
 use crate::pap::sources::{self, SharedSources};
+use crate::pap::teach::{Drawn, Pinned, Scene, marks_json, resolve};
 
 /// Says how many windows and shell surfaces have their app's own tree
 /// (counts only); `Desktop::build` reads those from it (Task 16). Only
@@ -105,7 +106,12 @@ pub struct PikkoHelper {
     pap_config: std::sync::Mutex<PapConfig>,
     /// The apps' rights the text-loop session decided (Task 24), until
     /// `pap_end`; None: today's loop, input goes by the other rules only.
-    pub(super) pap_rights: std::sync::Mutex<Option<invoke::Decided>>,
+    pub(super) pap_rights: Arc<std::sync::Mutex<Option<invoke::Decided>>>,
+    /// Teaching marks pinned to nodes (PAP Task 32), the task that follows
+    /// them while there are any, and the lock that sends one push at a time.
+    teach: Arc<std::sync::Mutex<Pinned>>,
+    teach_task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    teach_one: Arc<tokio::sync::Mutex<()>>,
     /// The shell's Stop, Pause and Resume a wait heard (Task 28), until
     /// `events` gives them to agentd.
     held_events: std::sync::Mutex<Vec<HelperEvent>>,
@@ -155,7 +161,10 @@ impl PikkoHelper {
             listening: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             desktop: Arc::new(std::sync::Mutex::new(Desktop::new())),
             pap_config: std::sync::Mutex::new(PapConfig::default()),
-            pap_rights: std::sync::Mutex::new(None),
+            pap_rights: Arc::new(std::sync::Mutex::new(None)),
+            teach: Arc::default(),
+            teach_task: std::sync::Mutex::new(None),
+            teach_one: Arc::default(),
             held_events: std::sync::Mutex::default(),
             request_ids: RequestIds::new(),
             native: SharedSources::default(),
@@ -399,6 +408,137 @@ impl PikkoHelper {
     pub fn display_reachable(&self) -> bool {
         std::os::unix::net::UnixStream::connect(&self.config.display).is_ok()
     }
+
+    /// What follows the teaching marks (PAP Task 32).
+    fn teacher(&self) -> Teacher {
+        Teacher {
+            pinned: self.teach.clone(),
+            desktop: self.desktop.clone(),
+            native: self.native.clone(),
+            windows: self.windows.clone(),
+            guard: self.guard.clone(),
+            decided: self.pap_rights.clone(),
+            one: self.teach_one.clone(),
+        }
+    }
+
+    /// Stops following the teaching marks.
+    fn stop_teaching(&self) {
+        let task = self
+            .teach_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(t) = task {
+            t.abort();
+        }
+    }
+}
+
+/// Teaching marks pinned to nodes, as the live helper follows them (PAP
+/// Task 32): on every frame an app's ring brings, every change of the
+/// window list and every tree the helper sends, the marks are placed again
+/// (`pap::teach`), and the shell is sent them only when that changed.
+#[derive(Clone)]
+struct Teacher {
+    pinned: Arc<std::sync::Mutex<Pinned>>,
+    desktop: Arc<std::sync::Mutex<Desktop>>,
+    native: SharedSources,
+    windows: Arc<dyn WindowSource>,
+    guard: Arc<dyn ShellGuard>,
+    decided: Arc<std::sync::Mutex<Option<invoke::Decided>>>,
+    one: Arc<tokio::sync::Mutex<()>>,
+}
+
+fn pinned(m: &std::sync::Mutex<Pinned>) -> std::sync::MutexGuard<'_, Pinned> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What a list of marks none of which can be shown is refused with.
+const NOTHING_TO_MARK: &str = "I can't show those marks: what they point at isn't on screen, \
+                               or its app doesn't allow teaching marks.";
+
+impl Teacher {
+    /// The marks as they are to be drawn now, kept off `protected`.
+    fn place(&self, windows: &[CompWindow], protected: &[Rect]) -> Vec<Drawn> {
+        let decided = self
+            .decided
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        // The desktop first, then the sources (the order every reader takes).
+        let d = self.desktop.lock().unwrap_or_else(|e| e.into_inner());
+        let s = self.native.lock().unwrap_or_else(|e| e.into_inner());
+        let p = pinned(&self.pinned);
+        let scene = Scene {
+            desktop: &d,
+            sources: &s,
+            windows,
+            decided: decided.as_ref(),
+            scope_of: &proc_scope_app_id,
+            protected,
+        };
+        resolve(p.marks(), &scene)
+    }
+
+    /// Places the marks again and sends the shell what changed, if anything
+    /// did. Answers how many are drawn. Marks are drawn only after the
+    /// shell's guard (R5): a locked or shared screen, or a system prompt,
+    /// sends nothing and says why; a clear is always sent.
+    async fn push(&self) -> Result<usize, HelperError> {
+        let _one = self.one.lock().await;
+        let windows = windows_now(self.windows.clone()).await?;
+        let first = self.place(&windows, &[]);
+        let now = if first.is_empty() {
+            first
+        } else {
+            if !pinned(&self.pinned).differs(&first) {
+                return Ok(first.len());
+            }
+            let state = elements::check(&*self.guard).await?;
+            if state.system_prompt {
+                return Err(HelperError::Failed(SYSTEM_PROMPT_OPEN.into()));
+            }
+            let protected: Vec<Rect> = state.protected.iter().map(|p| p.rect).collect();
+            self.place(&windows, &protected)
+        };
+        let shown = now.len();
+        let send = pinned(&self.pinned).next(now);
+        if let Some(drawn) = send
+            && let Err(e) = self.guard.teach_marks(&marks_json(&drawn)).await
+        {
+            pinned(&self.pinned).unsent();
+            return Err(e);
+        }
+        Ok(shown)
+    }
+
+    /// Follows the marks until there are none (`wake`: the apps' frames,
+    /// and moves).
+    async fn follow(
+        self,
+        mut wake: (
+            tokio::sync::watch::Receiver<u64>,
+            tokio::sync::watch::Receiver<u64>,
+        ),
+    ) {
+        let mut said = false;
+        loop {
+            tokio::select! {
+                r = wake.0.changed() => if r.is_err() { return; },
+                r = wake.1.changed() => if r.is_err() { return; },
+            }
+            if pinned(&self.pinned).idle() {
+                return;
+            }
+            // Said once: words only, never a node or a place.
+            if let Err(e) = self.push().await
+                && !std::mem::replace(&mut said, true)
+            {
+                eprintln!("pap teach: the marks weren't placed again: {e}");
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -495,6 +635,12 @@ impl InputHelper for PikkoHelper {
         Ok(self.latch.since(t).unwrap_or(true))
     }
     async fn bar(&self, state: BarState) -> Result<(), HelperError> {
+        // The shell takes the teaching marks away with the bar (PAP Task
+        // 31): nothing follows them after.
+        if state == BarState::Hidden {
+            pinned(&self.teach).forget();
+            self.stop_teaching();
+        }
         // The watcher is on before any bar is up, and the latch knows the new
         // state before the shell does, so a key pressed while the call is in
         // flight is judged by the state the person is about to see.
@@ -541,7 +687,14 @@ impl InputHelper for PikkoHelper {
         Ok(())
     }
     async fn pap_end(&self) -> Result<(), HelperError> {
-        // The session is over: input goes by the other rules again.
+        // The session is over: its teaching marks go (best effort).
+        self.stop_teaching();
+        let teacher = self.teacher();
+        if !pinned(&teacher.pinned).idle() {
+            pinned(&teacher.pinned).set(Vec::new());
+            let _ = teacher.push().await;
+        }
+        // Input goes by the other rules again.
         *self.pap_rights.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.desktop
             .lock()
@@ -622,6 +775,44 @@ impl InputHelper for PikkoHelper {
             &self.config.waits,
         )
         .await
+    }
+    async fn pap_teach(&self, marks: Vec<Mark>) -> Result<(), HelperError> {
+        if let Some(why) = marks_problem(&marks) {
+            return Err(HelperError::Failed(why));
+        }
+        let clearing = marks.is_empty();
+        if !clearing && !self.display_reachable() {
+            return Err(HelperError::Unreachable);
+        }
+        self.stop_teaching();
+        let teacher = self.teacher();
+        // Woken from now on: nothing that moves after this push is missed.
+        let wake = (
+            crate::pap::wait::watch_applied(),
+            crate::pap::teach::watch_moved(),
+        );
+        pinned(&teacher.pinned).set(marks);
+        match teacher.push().await {
+            Ok(_) if clearing => Ok(()),
+            Ok(0) => {
+                pinned(&teacher.pinned).forget();
+                Err(HelperError::Failed(NOTHING_TO_MARK.into()))
+            }
+            Ok(_) => {
+                let Ok(rt) = tokio::runtime::Handle::try_current() else {
+                    return Ok(());
+                };
+                let task = rt.spawn(teacher.follow(wake));
+                *self.teach_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
+                Ok(())
+            }
+            Err(e) => {
+                // Nothing of these is left drawn, or followed.
+                pinned(&teacher.pinned).set(Vec::new());
+                let _ = teacher.push().await;
+                Err(e)
+            }
+        }
     }
     async fn pap_files(&self, q: PapFilesQuery) -> Result<PapFiles, HelperError> {
         if !self.display_reachable() {
