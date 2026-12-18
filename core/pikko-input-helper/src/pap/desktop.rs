@@ -491,14 +491,14 @@ impl Desktop {
             // names, as the compositor names it, else the app id the window
             // gives itself. A window giving another id than its unit's is
             // keyed by its unit's and marked unproven.
-            let ident: HashMap<u32, (String, bool)> = on_screen
+            let ident: HashMap<u32, Identity> = on_screen
                 .iter()
-                .map(|w| (w.id, identity(w, view.scope_of)))
+                .map(|w| (w.id, identify(w, view.scope_of)))
                 .collect();
             let id_of = |w: &CompWindow| -> String {
                 ident
                     .get(&w.id)
-                    .map_or_else(|| w.app_id.clone(), |(a, _)| a.clone())
+                    .map_or_else(|| w.app_id.clone(), |i| i.app.clone())
             };
             let chosen = choose(&on_screen, scope);
             // A never-show window is hidden whole whatever its source.
@@ -512,13 +512,16 @@ impl Desktop {
                 })
                 .map(|(id, c)| (*id, c.clone()))
                 .collect();
-            // An unproven window is never read (by its ring or the bridge):
-            // hidden whole, below. A never-show one still goes to the bridge,
-            // which hides it whole without reading it, as never-show.
-            let unproven = |w: &CompWindow| ident.get(&w.id).is_some_and(|(_, u)| *u);
+            // A window whose process is in no unit is never read (by its
+            // ring or the bridge): hidden whole, below (the founder's ruling,
+            // Task 41). One in a unit that calls itself another app id is
+            // read, and only marked unproven. A never-show one still goes to
+            // the bridge, which hides it whole without reading it, as
+            // never-show.
+            let no_unit = |w: &CompWindow| ident.get(&w.id).is_some_and(|i| !i.in_unit);
             let native: HashMap<u32, Claim> = native
                 .into_iter()
-                .filter(|(id, _)| !on_screen.iter().any(|w| w.id == *id && unproven(w)))
+                .filter(|(id, _)| !on_screen.iter().any(|w| w.id == *id && no_unit(w)))
                 .collect();
             // Window ids first, front to back, so they are small and stay put.
             for w in &chosen {
@@ -527,7 +530,7 @@ impl Desktop {
             let to_read: Vec<CompWindow> =
                 without_native(to_read(&on_screen, &chosen, scope), &native)
                     .into_iter()
-                    .filter(|w| !unproven(w) || private(w, view.never_show))
+                    .filter(|w| !no_unit(w) || private(w, view.never_show))
                     .collect();
             let mut cx = BridgeCtx::new(view.never_show, view.screens).with_caps(self.caps.clone());
             let mut answers: HashMap<u32, BridgeRead> = if to_read.is_empty() {
@@ -650,7 +653,7 @@ impl Desktop {
                     }
                 };
                 let window = theirs[0].id;
-                if ident.get(&w.id).is_some_and(|(_, unproven)| *unproven) {
+                if ident.get(&w.id).is_some_and(|i| i.unproven) {
                     theirs[0].states.insert(States::UNPROVEN);
                 }
                 if w.focused() && focus.is_none() {
@@ -745,18 +748,46 @@ fn boot_seq() -> u64 {
 /// Who a window's app is (Task 24): the app its unit (cgroup) names, as the
 /// compositor names it, and true when that isn't proven: the window gives
 /// itself another app id, or its process is in no app unit at all (Task 41
-/// ruling: the window's own id is never proof). An unproven window is
-/// never read and never acted on, and never takes another id's rights. An
-/// app started from a terminal runs in the terminal's unit, so it counts as
-/// the terminal's app, and its windows are unproven.
+/// ruling: the window's own id is never proof). An unproven window is never
+/// acted on and never takes another id's rights; one in no unit is also
+/// never read ([`Identity::in_unit`]). An app started from a terminal runs
+/// in the terminal's unit, so it counts as the terminal's app, and its
+/// windows are unproven.
 pub fn identity(w: &CompWindow, scope_of: &dyn Fn(i32) -> Option<String>) -> (String, bool) {
+    let i = identify(w, scope_of);
+    (i.app, i.unproven)
+}
+
+/// What [`identity`] says, and whether the window's process is in an app
+/// unit at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    /// The app its unit names (in no unit: the window's own app id).
+    pub app: String,
+    /// Not proven: another app id than its unit's, or in no unit.
+    pub unproven: bool,
+    /// Its process is in an app unit. A window in none is never read
+    /// (hidden whole): the founder's ruling on Task 41.
+    pub in_unit: bool,
+}
+
+/// [`identity`], with whether the window is in a unit; asks `scope_of` once.
+pub fn identify(w: &CompWindow, scope_of: &dyn Fn(i32) -> Option<String>) -> Identity {
     match scope_of(w.pid).filter(|s| !s.is_empty()) {
         Some(s) => {
             // A Snap's window may say `<name>_<app>`.
             let same = s == w.app_id || w.app_id.split('_').next() == Some(s.as_str());
-            (s, !same)
+            Identity {
+                app: s,
+                unproven: !same,
+                in_unit: true,
+            }
         }
-        None => (w.app_id.clone(), true),
+        None => Identity {
+            app: w.app_id.clone(),
+            unproven: true,
+            in_unit: false,
+        },
     }
 }
 
