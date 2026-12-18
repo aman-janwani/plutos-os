@@ -54,8 +54,12 @@ pub fn handle(tabs: &Rc<PageTabs>, call: AppCall) -> Result<Value, String> {
         }
         AppCall::BrowserFirstRun { engine } => tabs.choose_engine(&engine).map(|()| Value::Null),
         AppCall::BrowserRestart => {
-            restore::restart(tabs);
-            Err("Plutos Browser couldn't restart. Close it and open it again.".into())
+            restore::restart_when_pages_allow(tabs);
+            Ok(Value::Null)
+        }
+        AppCall::BrowserResend { send } => {
+            tabs.resend(send);
+            Ok(Value::Null)
         }
         _ => Err("This app can't do that.".into()),
     }

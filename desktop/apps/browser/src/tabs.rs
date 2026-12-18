@@ -5,15 +5,23 @@
 //!   (shortly after, once for a burst), so a crash loses at most a moment.
 //! - A link with a target (WebKit's `create` signal) opens a tab after its
 //!   opener's tab, never a new window.
-//! - History records each page a tab finishes loading; suggestions read it
-//!   and the bookmarks, and nothing else.
+//! - History records each page a tab finishes loading (not one that
+//!   failed); suggestions read it and the bookmarks, and nothing else.
+//! - The session file keeps each tab's address, title and scroll, never
+//!   WebKit's saved state; a restored tab loads its address with a GET.
+//! - A load that would send a form again (back to a page a form made, or a
+//!   reopened tab) waits for the person's answer (`browser_resend`).
+//! - A load that failed after a newer one began never shows its error page
+//!   over the newer page.
+//! - A page that asks before it is closed (`beforeunload`) is noted, and the
+//!   restart after an update first asks every page ([`PageTabs::close_check`]).
 //!
 //! Where the front tab's view is shown is the window's business
 //! ([`PageHost`]): Task 45b's page area, or the plain stack of the stand-in
 //! window until then.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -26,14 +34,24 @@ use pikko_browser_core::omnibox::{self, Input, Omnibox};
 use pikko_browser_core::search::{self, ENGINES, read_choice, search_url, write_choice};
 use pikko_browser_core::session::{SavedSession, SessionFile};
 use pikko_browser_core::tabs::{TabId, TabState, Tabs};
+use serde_json::{Value, json};
 use webkit6::prelude::*;
-use webkit6::{LoadEvent, WebView};
+use webkit6::{
+    LoadEvent, NavigationPolicyDecision, NavigationType, PolicyDecision, PolicyDecisionType,
+    ScriptDialogType, WebView, WebViewSessionState,
+};
 
-use crate::restore::{restore_view, session_bytes, show_restored};
+use crate::restore::session_bytes;
 use crate::views::{PageViews, Profile};
 
 /// How long after a change the session file is written.
 const SAVE_DELAY: Duration = Duration::from_millis(250);
+/// The script world our own small scripts (scroll) run in: never the page's.
+const SESSION_WORLD: &str = "plutos-session";
+/// How long the restart after an update waits for every page to answer.
+const AUTO_CLOSE_CHECK: Duration = Duration::from_secs(3);
+/// How long a restart the person asked for waits (a page may ask them).
+const ASKED_CLOSE_CHECK: Duration = Duration::from_secs(120);
 
 /// Where the window shows the tabs' views, and how it hears of changes.
 pub trait PageHost {
@@ -45,6 +63,19 @@ pub trait PageHost {
     fn show(&self, view: &WebView);
     /// Something the chrome shows changed (`browser_state`).
     fn changed(&self);
+    /// Another event for the chrome (`browser_resend`).
+    fn event(&self, name: &str, data: Value);
+}
+
+/// Asking every page whether it may close, before a restart.
+struct CloseCheck {
+    waiting: HashSet<TabId>,
+    /// The browser asks by itself (after an update): a page that asks is
+    /// answered "stay" and the restart waits. Otherwise the person asked,
+    /// and WebKit asks them about such a page.
+    auto: bool,
+    blocked: bool,
+    done: Option<Box<dyn FnOnce(bool)>>,
 }
 
 pub struct PageTabs {
@@ -59,6 +90,16 @@ pub struct PageTabs {
     started: Instant,
     last_input: Cell<Instant>,
     save_queued: Cell<bool>,
+    /// The address each tab was last asked to load (by us or by the page).
+    requested: RefCell<HashMap<TabId, String>>,
+    /// Tabs whose last load failed (kept out of history).
+    failed: RefCell<HashSet<TabId>>,
+    /// Scroll to put back once a restored page has loaded.
+    pending_scroll: RefCell<HashMap<TabId, u32>>,
+    /// A load that would send a form again, waiting for the person.
+    resend: RefCell<Option<(TabId, PolicyDecision)>>,
+    close_check: RefCell<Option<CloseCheck>>,
+    close_check_round: Cell<u32>,
 }
 
 fn unix_ms() -> i64 {
@@ -88,6 +129,12 @@ impl PageTabs {
             started: Instant::now(),
             last_input: Cell::new(Instant::now()),
             save_queued: Cell::new(false),
+            requested: RefCell::new(HashMap::new()),
+            failed: RefCell::new(HashSet::new()),
+            pending_scroll: RefCell::new(HashMap::new()),
+            resend: RefCell::new(None),
+            close_check: RefCell::new(None),
+            close_check_round: Cell::new(0),
         })
     }
 
@@ -116,8 +163,8 @@ impl PageTabs {
         for (s, page) in list.iter().zip(pages) {
             let view = self.views.create();
             self.attach(s.id, &view);
-            restore_view(&view, &page.state, &page.url, s.front);
             if s.front {
+                self.load_restored(s.id, &view, &page.url, page.scroll);
                 self.host.show(&view);
             }
         }
@@ -131,7 +178,7 @@ impl PageTabs {
         let view = self.views.create();
         self.attach(id, &view);
         if !url.is_empty() {
-            view.load_uri(url);
+            self.load(id, &view, url);
         }
         if front || self.tabs.borrow().front() == id {
             self.switch(id);
@@ -152,13 +199,8 @@ impl PageTabs {
         };
         let Some(view) = self.view(id) else { return };
         if was_asleep {
-            let url = self
-                .tabs
-                .borrow()
-                .page(id)
-                .map(|p| p.url.clone())
-                .unwrap_or_default();
-            show_restored(&view, &url);
+            let page = self.tabs.borrow().page(id).cloned().unwrap_or_default();
+            self.load_restored(id, &view, &page.url, page.scroll);
         }
         self.host.show(&view);
         self.changed();
@@ -195,10 +237,126 @@ impl PageTabs {
         let page = self.tabs.borrow().page(id).cloned().unwrap_or_default();
         let view = self.views.create();
         self.attach(id, &view);
-        restore_view(&view, &page.state, &page.url, true);
+        // Its back list comes back (from memory, never from disk). Going to
+        // its page again goes through the same question as any load that
+        // would send a form again.
+        if !page.state.is_empty() {
+            view.restore_session_state(&WebViewSessionState::new(&glib::Bytes::from(
+                page.state.as_slice(),
+            )));
+        }
+        let item = view.back_forward_list().and_then(|l| l.current_item());
+        match item {
+            Some(item) if item.uri().is_some_and(|u| is_web(&u)) => {
+                let uri = item.uri().map(|u| u.to_string()).unwrap_or_default();
+                self.requested.borrow_mut().insert(id, uri);
+                view.go_to_back_forward_list_item(&item);
+            }
+            _ => self.load_restored(id, &view, &page.url, page.scroll),
+        }
         self.host.show(&view);
         self.changed();
         Some(id)
+    }
+
+    /// Loads an address in a tab (a GET).
+    fn load(&self, id: TabId, view: &WebView, url: &str) {
+        self.requested.borrow_mut().insert(id, url.to_string());
+        self.failed.borrow_mut().remove(&id);
+        view.load_uri(url);
+    }
+
+    /// Loads a restored tab's address (a GET, web pages only) and puts its
+    /// scroll back once it has loaded.
+    fn load_restored(&self, id: TabId, view: &WebView, url: &str, scroll: u32) {
+        if !is_web(url) {
+            return;
+        }
+        if scroll > 0 {
+            self.pending_scroll.borrow_mut().insert(id, scroll);
+        }
+        self.load(id, view, url);
+    }
+
+    /// The person's answer to "Send the form again?".
+    pub fn resend(&self, send: bool) {
+        let waiting = self.resend.borrow_mut().take();
+        if let Some((_, decision)) = waiting {
+            if send {
+                decision.use_();
+            } else {
+                decision.ignore();
+            }
+        }
+        self.host.changed();
+    }
+
+    /// The tab whose load waits for "Send the form again?" (0 for none).
+    pub fn pending_resend(&self) -> u32 {
+        self.resend.borrow().as_ref().map_or(0, |(id, _)| id.0)
+    }
+
+    /// Asks every awake page whether it may close (`try_close`), then calls
+    /// `done(true)` if all may. With `auto` (the restart after an update)
+    /// a page that asks before closing is answered "stay" and `done(false)`
+    /// follows; otherwise WebKit asks the person about it. Nothing is
+    /// closed either way.
+    pub fn close_check(self: &Rc<Self>, auto: bool, done: impl FnOnce(bool) + 'static) {
+        if self.close_check.borrow().is_some() {
+            return;
+        }
+        let ids: Vec<TabId> = self
+            .tabs
+            .borrow()
+            .list()
+            .iter()
+            .filter(|s| s.awake)
+            .map(|s| s.id)
+            .filter(|id| self.view(*id).and_then(|v| v.uri()).is_some_and(|u| !u.is_empty()))
+            .collect();
+        let round = self.close_check_round.get().wrapping_add(1);
+        self.close_check_round.set(round);
+        *self.close_check.borrow_mut() = Some(CloseCheck {
+            waiting: ids.iter().copied().collect(),
+            auto,
+            blocked: false,
+            done: Some(Box::new(done)),
+        });
+        for id in ids {
+            if let Some(v) = self.view(id) {
+                v.try_close();
+            }
+        }
+        self.close_check_step();
+        let weak = Rc::downgrade(self);
+        let wait = if auto { AUTO_CLOSE_CHECK } else { ASKED_CLOSE_CHECK };
+        glib::timeout_add_local_once(wait, move || {
+            if let Some(t) = weak.upgrade()
+                && t.close_check_round.get() == round
+            {
+                t.close_check_finish(false);
+            }
+        });
+    }
+
+    fn close_check_step(&self) {
+        let all_answered = self
+            .close_check
+            .borrow()
+            .as_ref()
+            .is_some_and(|c| c.waiting.is_empty());
+        if all_answered {
+            self.close_check_finish(true);
+        }
+    }
+
+    fn close_check_finish(&self, answered: bool) {
+        let check = self.close_check.borrow_mut().take();
+        if let Some(mut c) = check
+            && let Some(done) = c.done.take()
+        {
+            done(answered && !c.blocked);
+        }
     }
 
     pub fn move_to(self: &Rc<Self>, id: TabId, to: usize) {
@@ -216,7 +374,7 @@ impl PageTabs {
         };
         let front = self.tabs.borrow().front();
         let view = self.view(front).ok_or("There's no tab to open it in.")?;
-        view.load_uri(&url);
+        self.load(front, &view, &url);
         Ok(())
     }
 
@@ -286,9 +444,12 @@ impl PageTabs {
             }
             let view = self.views.create();
             self.attach(id, &view);
-            if id == front && !url.is_empty() {
-                view.load_uri(&url);
+            if id == front {
+                self.load_restored(id, &view, &url, 0);
                 self.host.show(&view);
+            } else if let Some(s) = self.tabs.borrow_mut().state_mut(id) {
+                // Loads when it is next shown.
+                s.awake = false;
             }
         }
         self.save_now();
@@ -368,8 +529,10 @@ impl PageTabs {
             .min(u64::MAX as u128) as u64
     }
 
-    /// Writes the session file now.
-    pub fn save_now(&self) {
+    /// Writes the session file now: addresses, titles and scroll. The scroll
+    /// of each awake page is read for the next save (in our own script
+    /// world, never the page's).
+    pub fn save_now(self: &Rc<Self>) {
         self.save_queued.set(false);
         let ids: Vec<TabId> = self
             .tabs
@@ -380,7 +543,20 @@ impl PageTabs {
             .map(|s| s.id)
             .collect();
         for id in ids {
-            self.capture(id);
+            let Some(view) = self.view(id) else { continue };
+            let weak = Rc::downgrade(self);
+            view.evaluate_javascript(
+                "Math.max(0, Math.round(window.scrollY))",
+                Some(SESSION_WORLD),
+                None,
+                None::<&gtk4::gio::Cancellable>,
+                move |r| {
+                    if let (Some(t), Ok(v)) = (weak.upgrade(), r) {
+                        let y = v.to_int32().clamp(0, i32::MAX) as u32;
+                        t.tabs.borrow_mut().set_scroll(id, y);
+                    }
+                },
+            );
         }
         let saved = SavedSession {
             windows: vec![self.tabs.borrow().saved()],
@@ -454,17 +630,128 @@ impl PageTabs {
         let w = weak.clone();
         view.connect_load_changed(move |v, event| {
             let Some(t) = w.upgrade() else { return };
-            if event == LoadEvent::Finished
-                && let (Some(h), Some(url)) = (&t.history, v.uri())
-            {
-                let title = v.title().map(|s| s.to_string()).unwrap_or_default();
-                if let Err(e) = h.visit(&url, &title, unix_ms()) {
-                    eprintln!("pikko-browser: history: {e}");
+            match event {
+                LoadEvent::Started => {
+                    // A load the page began (a link, a form) is the newest too.
+                    if let Some(uri) = v.uri() {
+                        t.requested.borrow_mut().insert(id, uri.to_string());
+                    }
+                    t.failed.borrow_mut().remove(&id);
                 }
+                LoadEvent::Committed => {
+                    // A new page: whether it asks before closing is not known yet.
+                    if let Some(s) = t.tabs.borrow_mut().state_mut(id) {
+                        s.asks_before_close = false;
+                    }
+                }
+                LoadEvent::Finished => {
+                    let failed = t.failed.borrow().contains(&id);
+                    if !failed
+                        && let (Some(h), Some(url)) = (&t.history, v.uri())
+                    {
+                        let title = v.title().map(|s| s.to_string()).unwrap_or_default();
+                        if let Err(e) = h.visit(&url, &title, unix_ms()) {
+                            eprintln!("pikko-browser: history: {e}");
+                        }
+                    }
+                    let scroll = t.pending_scroll.borrow_mut().remove(&id);
+                    if let Some(y) = scroll
+                        && !failed
+                    {
+                        v.evaluate_javascript(
+                            &format!("window.scrollTo(0, {y})"),
+                            Some(SESSION_WORLD),
+                            None,
+                            None::<&gtk4::gio::Cancellable>,
+                            |_| {},
+                        );
+                    }
+                }
+                _ => {}
             }
             if matches!(event, LoadEvent::Committed | LoadEvent::Finished) {
                 t.changed();
             }
+        });
+
+        // A load that failed after a newer one began (the person typed an
+        // address while a restored page was still failing) never puts
+        // WebKit's error page over the newer page.
+        let w = weak.clone();
+        view.connect_load_failed(move |_, _, failing_uri, _| {
+            let Some(t) = w.upgrade() else { return false };
+            t.failed.borrow_mut().insert(id);
+            // True: handled, no error page for a load that was replaced.
+            t.requested
+                .borrow()
+                .get(&id)
+                .is_some_and(|wanted| wanted != failing_uri)
+        });
+
+        // Sending a form again (back to a page a form made, or a reopened
+        // tab) waits for the person: "Send the form again?".
+        let w = weak.clone();
+        view.connect_decide_policy(move |_, decision, kind| {
+            if kind != PolicyDecisionType::NavigationAction {
+                return false;
+            }
+            let Some(action) = decision
+                .downcast_ref::<NavigationPolicyDecision>()
+                .and_then(|d| d.navigation_action())
+            else {
+                return false;
+            };
+            if action.navigation_type() != NavigationType::FormResubmitted {
+                return false;
+            }
+            let Some(t) = w.upgrade() else {
+                decision.ignore();
+                return true;
+            };
+            let site = action
+                .request()
+                .and_then(|r| r.uri())
+                .map(|u| host_of(&u))
+                .unwrap_or_default();
+            let older = t.resend.borrow_mut().replace((id, decision.clone()));
+            if let Some((_, older)) = older {
+                older.ignore();
+            }
+            t.host.event("browser_resend", json!({ "tab": id.0, "site": site }));
+            t.host.changed();
+            true
+        });
+
+        // A page that asks before it is closed.
+        let w = weak.clone();
+        view.connect_script_dialog(move |_, dialog| {
+            if dialog.dialog_type() != ScriptDialogType::BeforeUnloadConfirm {
+                return false;
+            }
+            let Some(t) = w.upgrade() else { return false };
+            if let Some(s) = t.tabs.borrow_mut().state_mut(id) {
+                s.asks_before_close = true;
+            }
+            t.host.changed();
+            let auto = {
+                let mut check = t.close_check.borrow_mut();
+                match check.as_mut() {
+                    Some(c) if c.auto => {
+                        c.blocked = true;
+                        c.waiting.remove(&id);
+                        true
+                    }
+                    _ => false,
+                }
+            };
+            if auto {
+                // The browser asked by itself: the page stays, and so does
+                // what the person typed.
+                dialog.confirm_set_confirmed(false);
+                t.close_check_step();
+                return true;
+            }
+            false
         });
 
         let w = weak.clone();
@@ -493,25 +780,42 @@ impl PageTabs {
             Some(child.upcast())
         });
 
-        // The page closed itself (window.close()).
+        // The page may close: during a close check that is its answer;
+        // otherwise the page closed itself (window.close()).
         let w = weak;
         view.connect_close(move |_| {
-            if let Some(t) = w.upgrade() {
+            let Some(t) = w.upgrade() else { return };
+            let checking = {
+                let mut check = t.close_check.borrow_mut();
+                check.as_mut().map(|c| c.waiting.remove(&id)).is_some()
+            };
+            if checking {
+                t.close_check_step();
+            } else {
                 t.close(id);
             }
         });
     }
 }
 
+/// Secure only for https with a good certificate; anything else is not.
 fn security(url: &str, view: Option<&WebView>) -> Security {
-    if url.starts_with("http://") {
+    if !url.starts_with("https://") {
         return Security::NotSecure;
     }
-    if url.starts_with("https://")
-        && let Some((_, flags)) = view.and_then(|v| v.tls_info())
-        && !flags.is_empty()
-    {
-        return Security::Error;
+    match view.and_then(|v| v.tls_info()) {
+        Some((_, flags)) if !flags.is_empty() => Security::Error,
+        _ => Security::Secure,
     }
-    Security::Secure
+}
+
+/// An address's host, for a question to the person.
+fn host_of(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    host.rsplit_once('@').map_or(host, |(_, h)| h).to_string()
+}
+
+fn is_web(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
 }

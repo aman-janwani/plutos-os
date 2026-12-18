@@ -41,6 +41,10 @@ impl PageHost for StackHost {
         self.stack.set_visible_child(view);
     }
 
+    fn event(&self, name: &str, data: serde_json::Value) {
+        self.chrome.emit(name, data);
+    }
+
     fn changed(&self) {
         if let Some(tabs) = self.tabs.borrow().upgrade() {
             match serde_json::to_value(tabs.state()) {

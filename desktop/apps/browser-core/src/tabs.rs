@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use serde::{Deserialize, Serialize};
 
 use crate::session::{SavedTab, SavedWindow};
+use crate::text::is_web;
 
 /// How many closed tabs [`Tabs::reopen`] can bring back.
 pub const CLOSED_KEPT: usize = 10;
@@ -62,8 +63,12 @@ pub struct TabPage {
     /// The address, or empty for a new tab that shows nothing yet.
     pub url: String,
     pub title: String,
-    /// The back and forward list: `WebView::session_state`, serialized.
+    /// The back and forward list: `WebView::session_state`, serialized. Kept
+    /// in memory only (a closed tab, a sleeping one), never in the session
+    /// file: it can hold what a form sent.
     pub state: Vec<u8>,
+    /// How far down the page was scrolled, in CSS pixels.
+    pub scroll: u32,
     /// Pinned to the start of the strip (the tab menu arrives later).
     pub pinned: bool,
     /// Its sound is off.
@@ -123,7 +128,7 @@ impl Tabs {
             let id = tabs.open(&t.url, None);
             let page = tabs.pages.get_mut(&id).expect("just opened");
             page.title = t.title.clone();
-            page.state = t.state.clone();
+            page.scroll = t.scroll;
             page.pinned = t.pinned;
             page.muted = t.muted;
             page.group = t.group;
@@ -236,7 +241,14 @@ impl Tabs {
         } else {
             self.open(&c.page.url, after)
         };
-        self.pages.insert(id, c.page);
+        // A fresh view: it shares no process with the tab that opened it.
+        self.pages.insert(
+            id,
+            TabPage {
+                shares_process_with: None,
+                ..c.page
+            },
+        );
         self.switch(id);
         Some(id)
     }
@@ -309,6 +321,13 @@ impl Tabs {
         self.pages.get_mut(&id)
     }
 
+    /// How far down a tab's page is scrolled.
+    pub fn set_scroll(&mut self, id: TabId, scroll: u32) {
+        if let Some(p) = self.pages.get_mut(&id) {
+            p.scroll = scroll;
+        }
+    }
+
     /// A tab's back and forward list (`WebView::session_state`, serialized).
     pub fn set_back_list(&mut self, id: TabId, state: Vec<u8>) {
         if let Some(p) = self.pages.get_mut(&id) {
@@ -335,9 +354,10 @@ impl Tabs {
                 .map(|s| {
                     let p = self.pages.get(&s.id).cloned().unwrap_or_default();
                     SavedTab {
-                        url: p.url,
+                        // Only web pages are kept; anything else comes back blank.
+                        url: if is_web(&p.url) { p.url } else { String::new() },
                         title: p.title,
-                        state: p.state,
+                        scroll: p.scroll,
                         pinned: p.pinned,
                         muted: p.muted,
                         group: p.group,

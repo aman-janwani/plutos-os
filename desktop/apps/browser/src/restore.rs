@@ -1,10 +1,16 @@
 //! Restoring tabs (after a crash, a restart or a closed tab) and the restart
 //! that finishes an update (design 3.2).
 //!
-//! A tab's back list is WebKit's `session_state`, serialized; it goes into
-//! the session file on every tab change ([`crate::tabs::PageTabs`]) and back
-//! into a fresh view with `restore_session_state`. A restored tab that is not
-//! in front keeps its back list but loads only when it is first shown.
+//! The session file keeps each tab's address, title and scroll
+//! ([`crate::tabs::PageTabs`]); a restored tab loads its address with a GET,
+//! the front one at once and the others when first shown. WebKit's
+//! `session_state` (which can hold what a form sent) stays in memory only,
+//! for a closed tab that is reopened.
+//!
+//! The restart after an update waits until nobody has used the browser for
+//! ten minutes and no awake page plays sound or asks before closing, then
+//! asks every page ([`PageTabs::close_check`]): a page that asks before it
+//! is closed keeps the browser from restarting, and the bar stays.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -13,8 +19,9 @@ use std::time::Duration;
 
 use gtk4::glib;
 use pikko_browser_core::update::{UpdateWatch, library_from_maps, may_restart};
+use pikko_browser_core::update::IDLE_BEFORE_RESTART_MS;
+use webkit6::WebView;
 use webkit6::prelude::*;
-use webkit6::{WebView, WebViewSessionState};
 
 use crate::tabs::PageTabs;
 
@@ -27,27 +34,6 @@ pub fn session_bytes(view: &WebView) -> Vec<u8> {
         .and_then(|s| s.serialize())
         .map(|b| b.to_vec())
         .unwrap_or_default()
-}
-
-/// Gives a fresh view a tab's back list, and with `load` shows the page the
-/// list was on (or `url`, for a tab that had none).
-pub fn restore_view(view: &WebView, state: &[u8], url: &str, load: bool) {
-    if !state.is_empty() {
-        let s = WebViewSessionState::new(&glib::Bytes::from(state));
-        view.restore_session_state(&s);
-    }
-    if load {
-        show_restored(view, url);
-    }
-}
-
-/// Loads a restored view's current page.
-pub fn show_restored(view: &WebView, url: &str) {
-    match view.back_forward_list().and_then(|l| l.current_item()) {
-        Some(item) => view.go_to_back_forward_list_item(&item),
-        None if !url.is_empty() => view.load_uri(url),
-        None => {}
-    }
 }
 
 /// The WebKitGTK library this process loaded, from `/proc/self/maps`. With
@@ -103,8 +89,13 @@ impl Updates {
                     u.pending.set(true);
                     on_update();
                 }
-            } else if may_restart(tabs.idle_ms(), &tabs.states()) {
-                restart(&tabs);
+            } else if may_restart(idle_for_rule(tabs.idle_ms()), &tabs.states()) {
+                let weak = Rc::downgrade(&tabs);
+                tabs.close_check(true, move |all_may_close| {
+                    if all_may_close && let Some(t) = weak.upgrade() {
+                        restart(&t);
+                    }
+                });
             }
             glib::ControlFlow::Continue
         });
@@ -117,9 +108,35 @@ impl Updates {
     }
 }
 
+/// The idle time the restart rule sees. With test hooks,
+/// `PIKKO_BROWSER_TEST_IDLE_MS` makes that many milliseconds count as the
+/// full ten minutes.
+fn idle_for_rule(idle_ms: u64) -> u64 {
+    #[cfg(feature = "test-hooks")]
+    if let Some(test) = std::env::var("PIKKO_BROWSER_TEST_IDLE_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        return if idle_ms >= test { IDLE_BEFORE_RESTART_MS } else { 0 };
+    }
+    idle_ms
+}
+
+/// The restart the person asked for (the bar's "Restart"): every page is
+/// asked first, and WebKit asks the person about a page that asks before
+/// closing.
+pub fn restart_when_pages_allow(tabs: &Rc<PageTabs>) {
+    let weak = Rc::downgrade(tabs);
+    tabs.close_check(false, move |all_may_close| {
+        if all_may_close && let Some(t) = weak.upgrade() {
+            restart(&t);
+        }
+    });
+}
+
 /// Saves the session and starts this program again in this process: the new
 /// one loads the new library and brings the tabs back.
-pub fn restart(tabs: &PageTabs) {
+pub fn restart(tabs: &Rc<PageTabs>) {
     tabs.save_now();
     let exe = std::env::current_exe().map(|p| {
         // The program itself may have been replaced, too.

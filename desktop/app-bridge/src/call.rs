@@ -939,6 +939,11 @@ pub enum AppCall {
     },
     /// Browser: restart now to finish an update; the tabs come back.
     BrowserRestart,
+    /// Browser: the answer to `browser_resend` ("Send the form again?") for
+    /// the tab that asked.
+    BrowserResend {
+        send: bool,
+    },
     /// Made app: the value kept under `key` (`{"value": <json or null>}`).
     /// `key` is `^[a-z0-9_-]{1,40}$`; the host checks it.
     MadeDataGet {
@@ -2203,7 +2208,8 @@ impl AppCall {
             | AppCall::BrowserTab { .. }
             | AppCall::BrowserSuggest { .. }
             | AppCall::BrowserFirstRun { .. }
-            | AppCall::BrowserRestart => AppNs::Browser,
+            | AppCall::BrowserRestart
+            | AppCall::BrowserResend { .. } => AppNs::Browser,
             AppCall::MadeDataGet { .. }
             | AppCall::MadeDataSet { .. }
             | AppCall::MadeDataList

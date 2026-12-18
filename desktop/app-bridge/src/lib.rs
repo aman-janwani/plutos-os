@@ -51,7 +51,7 @@ pub use apps::{
 };
 pub use bluetooth::{BtDeviceView, BtKind, BtListReply, BtPromptKind, BtPromptView};
 pub use browser::{
-    BrowserFirstRun, BrowserState, BrowserUpdate, EngineView, MAX_BROWSER_INPUT_CHARS,
+    BrowserFirstRun, BrowserResendAsk, BrowserState, BrowserUpdate, EngineView, MAX_BROWSER_INPUT_CHARS,
     MAX_ENGINE_ID_CHARS, Security, Suggestion, TabOp, TabView,
 };
 pub use call::{

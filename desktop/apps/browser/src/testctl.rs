@@ -38,6 +38,8 @@ struct Ctl {
     app: glib::WeakRef<gtk4::Application>,
     tabs: Weak<PageTabs>,
     restart: Cell<bool>,
+    /// When this process started (changes when the browser restarts itself).
+    started: u128,
 }
 
 impl Ctl {
@@ -50,12 +52,21 @@ impl Ctl {
             .tabs
             .iter()
             .map(|t| {
-                let back = tabs.back_urls(pikko_browser_core::tabs::TabId(t.id));
-                json!({"id": t.id, "url": t.url, "title": t.title, "loading": t.loading, "back": back})
+                let id = pikko_browser_core::tabs::TabId(t.id);
+                let back = tabs.back_urls(id);
+                let asks = tabs.states().iter().any(|s| s.id == id && s.asks_before_close);
+                json!({"id": t.id, "url": t.url, "title": t.title, "loading": t.loading, "back": back, "asks": asks})
             })
             .collect();
         let windows = self.app.upgrade().map_or(0, |a| a.windows().len());
-        let v = json!({"tabs": list, "front": state.front, "restart": self.restart.get(), "windows": windows});
+        let v = json!({
+            "tabs": list,
+            "front": state.front,
+            "restart": self.restart.get(),
+            "windows": windows,
+            "resend": tabs.pending_resend(),
+            "started": self.started.to_string(),
+        });
         write(&self.dir.join("state.json"), &v.to_string());
     }
 
@@ -124,6 +135,9 @@ pub fn start(dir: PathBuf, app: &gtk4::Application, tabs: &Rc<PageTabs>, chrome:
         app: app.downgrade(),
         tabs: Rc::downgrade(tabs),
         restart: Cell::new(false),
+        started: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
     });
     let c = ctl.clone();
     chrome.listen(move |event, data| {
@@ -134,7 +148,7 @@ pub fn start(dir: PathBuf, app: &gtk4::Application, tabs: &Rc<PageTabs>, chrome:
                     .unwrap_or(false),
             );
         }
-        if matches!(event, "browser_state" | "browser_update") {
+        if matches!(event, "browser_state" | "browser_update" | "browser_resend") {
             c.write_state();
         }
     });

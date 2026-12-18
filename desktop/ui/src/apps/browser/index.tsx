@@ -9,6 +9,7 @@
 // small address bar below is only what 45c needs until then.
 import { useEffect, useState } from "preact/hooks";
 import type { BrowserFirstRun } from "../../gen/apps/BrowserFirstRun";
+import type { BrowserResendAsk } from "../../gen/apps/BrowserResendAsk";
 import type { BrowserState } from "../../gen/apps/BrowserState";
 import type { BrowserUpdate } from "../../gen/apps/BrowserUpdate";
 import type { Suggestion } from "../../gen/apps/Suggestion";
@@ -16,6 +17,7 @@ import { appCall, onHostEvent } from "../../lib/appbridge";
 import { type AppApi, startApp } from "../_shell";
 import "./browser.css";
 import { FirstRun } from "./FirstRun";
+import { ResendBar } from "./ResendBar";
 import { RestartBar } from "./RestartBar";
 import { SUGGESTIONS_ID, Suggestions, inputOf, optionId, useSuggestions } from "./Suggestions";
 import { Tabs, tabLabel } from "./Tabs";
@@ -94,6 +96,7 @@ function Browser({ app }: { app: AppApi }) {
   const [state, setState] = useState<BrowserState>(EMPTY);
   const [firstRun, setFirstRun] = useState<BrowserFirstRun | null>(null);
   const [restart, setRestart] = useState(false);
+  const [resend, setResend] = useState<BrowserResendAsk | null>(null);
 
   useEffect(
     () =>
@@ -102,6 +105,7 @@ function Browser({ app }: { app: AppApi }) {
         if (ev.event === "browser_state" && ev.data) setState(ev.data as BrowserState);
         else if (ev.event === "browser_first_run" && ev.data) setFirstRun(ev.data as BrowserFirstRun);
         else if (ev.event === "browser_update" && ev.data) setRestart((ev.data as BrowserUpdate).restart);
+        else if (ev.event === "browser_resend" && ev.data) setResend(ev.data as BrowserResendAsk);
       }),
     [],
   );
@@ -126,6 +130,7 @@ function Browser({ app }: { app: AppApi }) {
       {restart && <RestartBar />}
       <Tabs tabs={state.tabs} front={state.front} />
       <AddressBar url={front?.url ?? ""} />
+      {resend && <ResendBar ask={resend} onDone={() => setResend(null)} />}
       {firstRun && <FirstRun engines={firstRun.engines} onDone={() => setFirstRun(null)} />}
     </div>
   );

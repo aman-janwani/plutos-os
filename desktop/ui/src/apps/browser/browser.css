@@ -220,3 +220,20 @@
   justify-content: flex-end;
   margin-top: 16px;
 }
+
+/* ---- "Send the form again?" ---- */
+.browser-resend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  background: var(--heart-ice);
+  color: var(--ink);
+  font-size: var(--fs-footnote);
+}
+.browser-resend-actions {
+  display: flex;
+  gap: 8px;
+  flex: none;
+}
