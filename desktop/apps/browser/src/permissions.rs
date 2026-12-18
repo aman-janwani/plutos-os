@@ -152,15 +152,18 @@ fn permission_named(name: &str) -> Option<Permission> {
     }
 }
 
-pub fn attach(b: &Rc<Browser>) {
+/// Answers one tab's requests. A tab in the back is never asked about: its
+/// request is answered from what was remembered, or refused (the bar only
+/// ever asks for the page the person sees).
+pub fn attach(b: &Rc<Browser>, view: &webkit6::WebView) {
     let weak = Rc::downgrade(b);
-    b.page().connect_permission_request(move |_, request| {
+    view.connect_permission_request(move |view, request| {
         let Some(b) = weak.upgrade() else {
             request.deny();
             return true;
         };
-        // The committed page, never the address the tab is going to.
-        let origin = b.committed_origin();
+        // That tab's committed page, never the address it is going to.
+        let origin = b.committed_origin_of(view);
         let (Some(origin), Some(asked)) = (origin, asked_for(request)) else {
             request.deny();
             return true;
@@ -168,6 +171,7 @@ pub fn attach(b: &Rc<Browser>) {
         match b.permissions.remembered(&origin, &asked) {
             Some(true) => request.allow(),
             Some(false) => request.deny(),
+            None if !b.is_front(view) => request.deny(),
             None => {
                 let mut waiting = b.permissions.waiting.borrow_mut();
                 let same = waiting.iter().position(|w| {
@@ -197,13 +201,12 @@ pub fn attach(b: &Rc<Browser>) {
     // `navigator.permissions.query()`: what was remembered for the
     // committed page, else "prompt".
     let weak = Rc::downgrade(b);
-    b.page()
-        .connect_query_permission_state(move |_, query: &PermissionStateQuery| {
+    view.connect_query_permission_state(move |view, query: &PermissionStateQuery| {
             let name = query.name().map(|n| n.to_string()).unwrap_or_default();
             let (Some(b), Some(p)) = (weak.upgrade(), permission_named(&name)) else {
                 return false;
             };
-            let origin = b.committed_origin();
+            let origin = b.committed_origin_of(view);
             let state = match &origin {
                 None => PermissionState::Denied,
                 Some(o) => match b.permissions.remembered(o, &[p]) {

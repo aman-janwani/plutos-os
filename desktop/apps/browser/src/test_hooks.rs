@@ -75,7 +75,10 @@ pub fn register(
                     invocation.return_dbus_error("org.freedesktop.DBus.Error.InvalidArgs", "ss");
                     return;
                 };
-                let view = b.page().clone();
+                let Some(view) = b.page() else {
+                    invocation.return_value(Some(&("null".to_owned(),).to_variant()));
+                    return;
+                };
                 glib::MainContext::default().spawn_local(async move {
                     let wrapped = format!("JSON.stringify((() => {{ return ({script}); }})())");
                     let world = (!world.is_empty()).then_some(world);
@@ -95,7 +98,10 @@ pub fn register(
                 invocation.return_value(Some(&(json,).to_variant()));
             }
             "ReaderParse" => {
-                let view = b.page().clone();
+                let Some(view) = b.page() else {
+                    invocation.return_value(Some(&("{\"error\":\"no tab\"}".to_owned(),).to_variant()));
+                    return;
+                };
                 glib::MainContext::default().spawn_local(async move {
                     let json = match reader::parse(&view).await {
                         Ok(a) => serde_json::json!({ "title": a.title }),
@@ -125,7 +131,7 @@ pub fn mock_position(b: &Rc<Browser>) {
     else {
         return;
     };
-    let Some(manager) = b.pages.context().geolocation_manager() else {
+    let Some(manager) = b.pages_context().and_then(|c| c.geolocation_manager()) else {
         return;
     };
     manager.connect_start(move |m| {
@@ -140,9 +146,11 @@ pub fn mock_position(b: &Rc<Browser>) {
 
 fn views(b: &Rc<Browser>) -> serde_json::Value {
     let chrome_ctx = b.chrome_views.borrow().context().clone();
-    let page_ctx = b.pages.context().clone();
-    let mut out: Vec<(&str, WebView)> =
-        vec![("chrome", b.chrome.clone()), ("page", b.page().clone())];
+    let page_ctx = b.pages_context();
+    let mut out: Vec<(&str, WebView)> = vec![("chrome", b.chrome.clone())];
+    if let Some(page) = b.page() {
+        out.push(("page", page));
+    }
     if let Some(p) = b.popover.view() {
         out.push(("popover", p));
     }
@@ -153,7 +161,7 @@ fn views(b: &Rc<Browser>) -> serde_json::Value {
             let ctx = v.web_context();
             let context = match ctx {
                 Some(c) if c == chrome_ctx => "chrome",
-                Some(c) if c == page_ctx => "page",
+                Some(c) if Some(&c) == page_ctx.as_ref() => "page",
                 _ => "other",
             };
             let bounds = v.compute_bounds(&root);

@@ -2,11 +2,11 @@
 //! the assistant can never see them."
 //!
 //! - Their pages have a web context and a throwaway network session of
-//!   their own ([`PageViews::private`]), one per window: nothing reaches
+//!   their own ([`crate::views::PageViews::private`]), one per window: nothing reaches
 //!   the disk, and nothing is shared with any other window, private or not.
 //!   Closing the window ends its session, cookies and all.
 //! - History, the session file, the downloads list, bookmark suggestions and
-//!   saved passwords stay off ([`PageViews::is_private`]).
+//!   saved passwords stay off ([`crate::views::PageViews::is_private`]).
 //! - The toplevel's Wayland app id is [`PRIVATE_APP_ID`], set before the
 //!   window is mapped. That id is on the built-in never-show list, so the
 //!   helper hides the window whole, in any language, and a click into it is
@@ -30,10 +30,8 @@
 
 use gtk4::gdk;
 use gtk4::prelude::*;
-use webkit6::prelude::*;
 
-use crate::filters;
-use crate::views::PageViews;
+
 
 /// The private window's toplevel app id (on `NeverShow::default`).
 pub const PRIVATE_APP_ID: &str = "org.pikkoos.Browser.Private";
@@ -56,25 +54,24 @@ window.pikko-private .pikko-private-bar {
 ";
 
 /// Opens a new private window in `app`, showing `url` (an http or https
-/// address; `about:blank` when `None`) once the tracker list is on.
+/// address; an empty tab when `None`) once the tracker list is on. It is a
+/// whole browser window (Task 45b's chrome, 45c's tabs, 45d's tools) on
+/// [`crate::views::PageViews::private`], marked private ([`mark`]).
 pub fn open_private_window_at(
     app: &gtk4::Application,
     url: Option<&str>,
 ) -> gtk4::ApplicationWindow {
-    // A browser whose first window is private never opens the profile,
-    // not even for the tracker list.
-    filters::start_private();
-    let views = PageViews::private();
-    let window = gtk4::ApplicationWindow::builder()
-        .application(app)
-        .title(PRIVATE_TITLE)
-        .default_width(1200)
-        .default_height(800)
-        .build();
-    window.add_css_class("pikko-private");
-    style_once(&window);
-    lock_title(&window);
+    let url = url.filter(|u| is_web_address(u));
+    crate::window::open_window(app, true, url)
+}
 
+/// Makes `window` a private window before it is shown: the dark style, the
+/// locked title, and the app id [`PRIVATE_APP_ID`] on its Wayland toplevel.
+pub fn mark(window: &gtk4::ApplicationWindow) {
+    window.set_title(Some(PRIVATE_TITLE));
+    window.add_css_class("pikko-private");
+    style_once(window);
+    lock_title(window);
     // The app id goes on the toplevel before the compositor maps it. GDK
     // makes the Wayland toplevel when the window is presented, with the
     // application's id, and keeps no id given earlier (realize is too
@@ -90,62 +87,16 @@ pub fn open_private_window_at(
         match toplevel {
             Some(t) => t.set_application_id(PRIVATE_APP_ID),
             // Plutos is Wayland only; elsewhere the window can't be hidden
-            // by its id, so it shows no page (see below).
+            // by its id, so it shows no page (see `on_wayland`).
             None => eprintln!("pikko-browser: a private window needs a Wayland session"),
         }
     });
+}
 
-    let column = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    let bar = gtk4::Label::new(Some(PRIVATE_LABEL));
-    bar.set_xalign(0.0);
-    bar.add_css_class("pikko-private-bar");
-    column.append(&bar);
-    column.append(&filters::notice());
-
-    let wayland = gdk::Display::default().is_some_and(|d| d.is::<gdk4_wayland::WaylandDisplay>());
-    if wayland {
-        let view = views.create();
-        view.set_hexpand(true);
-        view.set_vexpand(true);
-        view.set_background_color(&gdk::RGBA::new(0.106, 0.106, 0.122, 1.0));
-        // Test rig only: plays a chrome that copies the page's title into
-        // the window's (which Task 45b's chrome must never do), so
-        // t_browser_private.sh can check the title stays locked.
-        #[cfg(feature = "test-hooks")]
-        if std::env::var_os("PIKKO_BROWSER_TEST_COPY_TITLE").is_some() {
-            let w = window.downgrade();
-            view.connect_title_notify(move |v| {
-                if let (Some(w), Some(t)) = (w.upgrade(), v.title()) {
-                    eprintln!("pikko-browser: test hook copied the page title into the window's");
-                    w.set_title(Some(t.as_str()));
-                }
-            });
-        }
-        column.append(&view);
-        let url = url
-            .filter(|u| is_web_address(u))
-            .unwrap_or("about:blank")
-            .to_owned();
-        let weak = view.downgrade();
-        filters::when_ready(move || {
-            if let Some(v) = weak.upgrade() {
-                v.load_uri(&url);
-            }
-        });
-    }
-    window.set_child(Some(&column));
-
-    // The window holds its pages' context and session until it closes;
-    // then the last reference goes, and the session with it.
-    let held = std::cell::RefCell::new(Some(views));
-    window.connect_destroy(move |_| {
-        held.borrow_mut().take();
-    });
-    window.present();
-    if cfg!(feature = "test-hooks") {
-        eprintln!("pikko-browser: private window up");
-    }
-    window
+/// Whether the display is Wayland: a private window shows pages only there,
+/// where the helper can hide it by its app id.
+pub fn on_wayland() -> bool {
+    gdk::Display::default().is_some_and(|d| d.is::<gdk4_wayland::WaylandDisplay>())
 }
 
 /// Keeps `window`'s title [`PRIVATE_TITLE`]: a change is undone in the same

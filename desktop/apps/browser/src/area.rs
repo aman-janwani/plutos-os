@@ -16,6 +16,23 @@ struct Inner {
     view: Option<gtk4::Widget>,
     /// What the chrome asked for (before clamping); `None` until it says.
     want: Option<Rect>,
+    /// The chrome-context view for menus (Task 45d): at the page area's top
+    /// end, always above the page.
+    popover: Option<gtk4::Widget>,
+}
+
+/// The popover's place inside the page area (its own size, at most the
+/// area's, at the top end with a small margin).
+fn popover_rect(area: Rect, w: i32, h: i32) -> Rect {
+    let margin = 8;
+    let width = w.clamp(1, (area.width as i32 - 2 * margin).max(1));
+    let height = h.clamp(1, (area.height as i32 - margin).max(1));
+    Rect {
+        x: area.x + area.width as i32 - width - margin,
+        y: area.y + margin / 2,
+        width: width as u32,
+        height: height as u32,
+    }
 }
 
 /// The one page shown over one overlay. Cheap to clone.
@@ -33,6 +50,19 @@ impl PageArea {
         let i = inner.clone();
         overlay.connect_get_child_position(move |overlay, child| {
             let inner = i.borrow();
+            if inner.popover.as_ref() == Some(child) {
+                let area = clamp(inner.want?, overlay.width(), overlay.height());
+                let (_, natural, _, _) = child.measure(gtk4::Orientation::Horizontal, -1);
+                let (_, tall, _, _) = child.measure(gtk4::Orientation::Vertical, -1);
+                let (w, h) = child.size_request();
+                let r = popover_rect(area, w.max(natural), h.max(tall));
+                return Some(gdk::Rectangle::new(
+                    r.x,
+                    r.y,
+                    r.width.try_into().unwrap_or(1),
+                    r.height.try_into().unwrap_or(1),
+                ));
+            }
             if inner.view.as_ref() != Some(child) {
                 return None;
             }
@@ -66,8 +96,43 @@ impl PageArea {
         view.set_visible(inner.want.is_some());
         self.overlay.add_overlay(&view);
         inner.view = Some(view);
+        // The menus stay above whichever page is in front.
+        if let Some(p) = inner.popover.clone() {
+            self.overlay.remove_overlay(&p);
+            self.overlay.add_overlay(&p);
+        }
         drop(inner);
         self.overlay.queue_resize();
+    }
+
+    /// The popover view (made once, by `popover::show`): placed at the page
+    /// area's top end, above the page.
+    pub fn set_popover(&self, view: &impl IsA<gtk4::Widget>) {
+        let view = view.as_ref().clone();
+        let mut inner = self.inner.borrow_mut();
+        if let Some(old) = inner.popover.take() {
+            self.overlay.remove_overlay(&old);
+        }
+        self.overlay.add_overlay(&view);
+        inner.popover = Some(view);
+        drop(inner);
+        self.overlay.queue_resize();
+    }
+
+    /// The view in the page area now.
+    pub fn shown(&self) -> Option<gtk4::Widget> {
+        self.inner.borrow().view.clone()
+    }
+
+    /// `view` is gone (its tab closed or went to sleep): taken away if it
+    /// was the one shown.
+    pub fn forget(&self, view: &impl IsA<gtk4::Widget>) {
+        let view = view.as_ref();
+        let mut inner = self.inner.borrow_mut();
+        if inner.view.as_ref() == Some(view) {
+            inner.view = None;
+            self.overlay.remove_overlay(view);
+        }
     }
 
     /// Takes the page away (it stays alive in the caller).

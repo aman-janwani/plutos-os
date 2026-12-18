@@ -10,14 +10,24 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use pikko_app_bridge::{AppCall, AppEnvelope, AppId, Reply, TabOp, decode};
+use futures_util::FutureExt;
+use gtk4::glib;
+use pikko_app_bridge::{AppCall, AppEnvelope, AppId, BookmarkOp, MenuItem, Popover, Reply, TabOp, decode};
 use pikko_bridge::Rect;
+use pikko_browser_core::bookmarks::BookmarkId;
 use pikko_browser_core::tabs::TabId;
-use pikko_web_host::view::{id_of, refused_with};
+use pikko_browser_core::{Origin, zoom};
+use pikko_web_host::view::{bridge_attach_raw, id_of, refused_with};
 use serde_json::Value;
+use webkit6::WebView;
+use webkit6::prelude::*;
 
-use crate::restore;
 use crate::tabs::PageTabs;
+use crate::window::Browser;
+use crate::{find, popover, print, reader, restore};
+
+/// Said when the window has gone while a call was on its way.
+const GONE: &str = "This window is closing.";
 
 /// What the chrome asked the window to do.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,7 +61,7 @@ pub const OPEN_FIREFOX: &str = "Open Firefox";
 /// Said to a page call while the start-up sandbox check runs.
 pub const CHECKING: &str = "Plutos Browser is still checking that it can open pages safely.";
 /// The refusal screen's button, when there is no Firefox (Task 45j's words).
-pub const NO_FIREFOX: &str = "Firefox isn't installed.";
+pub const NO_FIREFOX: &str = crate::compat::MISSING;
 
 /// Decodes one raw message from the chrome: `Ok((id, command))`, or the
 /// reply that refuses it (counted as a bridge error).
@@ -140,6 +150,132 @@ fn tab_op(tabs: &Rc<PageTabs>, op: TabOp) {
             tabs.reopen();
         }
     }
+}
+
+/// Attaches the bridge to a chrome-context view (the chrome or the popover):
+/// its calls go to the window. Page views never get one.
+pub fn attach(b: &Rc<Browser>, web: &WebView) {
+    let weak = Rc::downgrade(b);
+    bridge_attach_raw(
+        web,
+        Rc::new(move |raw| {
+            let weak = weak.clone();
+            async move {
+                match (raw, weak.upgrade()) {
+                    (Some(raw), Some(b)) => message(&b, &raw).await,
+                    (None, _) => refused_with(0, NOT_UNDERSTOOD.into()),
+                    _ => Reply::err(0, GONE.to_owned()),
+                }
+            }
+            .boxed_local()
+        }),
+    );
+}
+
+/// One message from a chrome page, answered.
+pub async fn message(b: &Rc<Browser>, raw: &str) -> Reply {
+    let (id, cmd) = match command(Some(raw)) {
+        Ok(c) => c,
+        Err(refused) => return refused,
+    };
+    match b.run(cmd).await {
+        Ok(v) => Reply::ok(id, v),
+        Err(message) => Reply::err(id, message),
+    }
+}
+
+/// Task 45d's menu items (the menu itself, downloads and bookmarks open in
+/// the popover over the page).
+pub fn menu(b: &Rc<Browser>, item: MenuItem) -> Result<Value, String> {
+    match item {
+        MenuItem::Show => popover::show(b, Popover::Menu),
+        MenuItem::Downloads => popover::show(b, Popover::Downloads),
+        MenuItem::Bookmarks => popover::show(b, Popover::Bookmarks),
+        MenuItem::Close => popover::close(b),
+        MenuItem::Find => {
+            popover::close(b);
+            find::open(b);
+        }
+        MenuItem::Print => {
+            popover::close(b);
+            print::print(b);
+        }
+        MenuItem::Reader => {
+            popover::close(b);
+            reader::toggle(b);
+        }
+        MenuItem::ZoomIn => set_zoom(b, zoom::step(front_zoom(b), 1)),
+        MenuItem::ZoomOut => set_zoom(b, zoom::step(front_zoom(b), -1)),
+        MenuItem::ZoomReset => set_zoom(b, 1.0),
+        // The window's own (they need the application or a thread).
+        MenuItem::NewPrivateWindow | MenuItem::OpenInFirefox => {
+            return Err(NOT_UNDERSTOOD.to_owned());
+        }
+    }
+    b.emit_state();
+    Ok(Value::Null)
+}
+
+fn front_zoom(b: &Rc<Browser>) -> f64 {
+    b.page().map_or(1.0, |p| p.zoom_level())
+}
+
+/// The front tab's zoom, kept for its site (never in a private window).
+pub fn set_zoom(b: &Rc<Browser>, level: f64) {
+    let level = zoom::clamp(level);
+    let Some(page) = b.page() else { return };
+    page.set_zoom_level(level);
+    if let (Some(z), Some(o)) = (&b.zoom, b.committed_origin_of(&page))
+        && let Err(e) = z.set(&o, level)
+    {
+        glib::g_warning!("pikko-browser", "zoom not kept: {e}");
+    }
+    b.emit_state();
+}
+
+/// Task 45d's bookmarks: the star, and the list's remove and open.
+pub fn bookmark(b: &Rc<Browser>, op: BookmarkOp) -> Result<Value, String> {
+    let Some(tabs) = b.tabs() else {
+        return Err(CHECKING.into());
+    };
+    let Some(store) = tabs.bookmarks() else {
+        return Err("Bookmarks can't be kept here.".into());
+    };
+    match op {
+        BookmarkOp::Toggle => {
+            let url = tabs.front_committed();
+            if Origin::from_url(&url).is_none() {
+                return Err("Only web pages can be bookmarked.".into());
+            }
+            match store.list().into_iter().find(|m| m.url == url) {
+                Some(m) => store.remove(m.id).map_err(|e| e.to_string())?,
+                None => {
+                    let title = b
+                        .page()
+                        .and_then(|p| p.title())
+                        .map(|t| t.to_string())
+                        .unwrap_or_default();
+                    let title = if title.trim().is_empty() {
+                        url.clone()
+                    } else {
+                        title
+                    };
+                    store.add(&url, &title).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        BookmarkOp::Remove { id } => store.remove(BookmarkId(id)).map_err(|e| e.to_string())?,
+        BookmarkOp::Open { id } => {
+            let Some(m) = store.list().into_iter().find(|m| m.id.0 == id) else {
+                return Err("That bookmark is gone.".into());
+            };
+            popover::close(b);
+            b.downloads.approve(&m.url);
+            tabs.open_in_front(&m.url)?;
+        }
+    }
+    b.emit_state();
+    Ok(Value::Null)
 }
 
 #[cfg(test)]

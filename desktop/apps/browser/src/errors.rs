@@ -10,6 +10,10 @@ pub enum LoadError {
     Tls,
     /// The sandbox check failed: no web page may run on this computer.
     Refused,
+    /// The site couldn't be reached (no answer, no such site, a broken
+    /// connection). The browser shows its own page, not WebKit's, so a
+    /// failure can never put a page over a newer load (Task 45c's finding).
+    Network,
 }
 
 /// The tab's title for the page.
@@ -17,6 +21,7 @@ pub fn error_title(kind: LoadError) -> &'static str {
     match kind {
         LoadError::Tls => "Can't open this site safely",
         LoadError::Refused => "Web pages are off",
+        LoadError::Network => "Can't reach this site",
     }
 }
 
@@ -27,6 +32,7 @@ pub fn error_words(kind: LoadError) -> &'static str {
             "This site's security certificate isn't valid, so Plutos Browser won't open it."
         }
         LoadError::Refused => "This computer can't run web pages safely.",
+        LoadError::Network => "Plutos Browser couldn't reach this site. Check the address, or try again later.",
     }
 }
 

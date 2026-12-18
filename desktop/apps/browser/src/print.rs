@@ -10,7 +10,8 @@ use webkit6::PrintOperation;
 use crate::window::Browser;
 
 pub fn print(b: &Rc<Browser>) {
-    let op = PrintOperation::new(b.page());
+    let Some(page) = b.page() else { return };
+    let op = PrintOperation::new(&page);
     op.connect_failed(|_, e| glib::g_warning!("pikko-browser", "printing failed: {e}"));
     op.run_dialog(Some(&b.window));
 }

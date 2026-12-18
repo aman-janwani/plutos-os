@@ -57,6 +57,14 @@ pub struct TabView {
     pub pinned: bool,
     pub muted: bool,
     pub group: Option<u32>,
+    /// A note on the tab (Task 45f): "Reloaded to save memory", "This page
+    /// used too much memory, so it was stopped.", "This page is using a lot
+    /// of memory" or "Reload to send the form again?".
+    pub note: Option<String>,
+    /// The site is on the known-sites list (Task 45j), and what it needs
+    /// that Plutos Browser doesn't have yet ("drm" or "calls"): the bar
+    /// offers Open in Firefox.
+    pub needs_firefox: Option<String>,
 }
 
 /// The `browser_state` event, and the reply to `BrowserReady`.
@@ -65,6 +73,8 @@ pub struct TabView {
 pub struct BrowserState {
     /// The window these tabs are in (each window's chrome is sent its own).
     pub window: u32,
+    /// A private window (Task 45e): dark, with "Private" in the chrome.
+    pub private: bool,
     pub tabs: Vec<TabView>,
     /// The id of the tab in front.
     pub front: u32,
@@ -148,7 +158,7 @@ pub struct BrowserUpdate {
 }
 
 /// Task 45d's part of the state.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../ui/src/gen/apps/")]
 pub struct BrowserTools {
     /// The front tab's zoom (0.3 to 3.0; 1 is 100%).
@@ -252,6 +262,10 @@ pub enum MenuItem {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    /// Task 45e: a new private window.
+    NewPrivateWindow,
+    /// Task 45j: the front tab's address, alone, to Firefox.
+    OpenInFirefox,
 }
 
 /// `AppCall::BrowserBookmark`.

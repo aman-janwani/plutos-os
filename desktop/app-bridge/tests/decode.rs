@@ -522,8 +522,8 @@ fn no_call_takes_a_path_or_command() {
     let call_inline = &types[0].1;
     assert_eq!(
         call_inline.matches("{ \"call\": ").count(),
-        // main's 286, and Plutos Browser's: 45b 8, 45c 5, 45d 6.
-        305,
+        // main's 286, and Plutos Browser's: 45b 8, 45c 5, 45d 6, 45i 2.
+        307,
         "{call_inline}"
     );
 
@@ -979,9 +979,26 @@ fn browser_state_is_the_event_the_chrome_reads() {
             security: Security::Secure,
             can_back: true,
             can_forward: false,
+            pinned: false,
+            muted: false,
+            group: None,
+            note: None,
+            needs_firefox: None,
         }],
+        window: 1,
+        private: false,
         front: 1,
         refused: false,
+        tools: pikko_app_bridge::BrowserTools {
+            zoom: 1.0,
+            find: None,
+            ask: None,
+            popover: None,
+            downloads: Vec::new(),
+            bookmarks: Vec::new(),
+            bookmarked: false,
+            reader: false,
+        },
     };
     let v = serde_json::to_value(&state).unwrap();
     assert_eq!(v["tabs"][0]["security"], "secure");

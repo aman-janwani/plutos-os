@@ -62,16 +62,21 @@ enum Mode {
     Showing,
 }
 
+/// Reader view's state, for the one tab it was asked in (with tabs, each
+/// tab's load events come here, and only that tab's count).
 #[derive(Default)]
 pub struct Reader {
     mode: Cell<Mode>,
     /// The address the article came from (the way back).
     from: std::cell::RefCell<Option<String>>,
+    /// The tab's view the article is in.
+    view: std::cell::RefCell<Option<webkit6::WebView>>,
 }
 
 impl Reader {
-    pub fn showing(&self) -> bool {
-        self.mode.get() == Mode::Showing
+    /// The article shows in `front` (the front tab's view).
+    pub fn showing_in(&self, front: Option<&webkit6::WebView>) -> bool {
+        self.mode.get() == Mode::Showing && front.is_some() && self.view.borrow().as_ref() == front
     }
 }
 
@@ -146,32 +151,40 @@ img,video,figure{{max-width:100%;height:auto}}pre{{overflow:auto}}\
 
 /// The menu's "Reader view": shows the article, or goes back to the page.
 pub fn toggle(b: &Rc<Browser>) {
-    if b.reader.mode.get() == Mode::Showing {
+    let Some(front) = b.page() else { return };
+    if b.reader.showing_in(Some(&front)) {
         let back = b.reader.from.borrow().clone();
         if let Some(uri) = back {
-            b.page().load_uri(&uri);
+            front.load_uri(&uri);
         }
         return;
     }
     let b = b.clone();
     glib::MainContext::default().spawn_local(async move {
-        let view = b.page().clone();
+        let view = front;
         let Some(uri) = view.uri().map(|u| u.to_string()) else {
             return;
         };
         match parse(&view).await {
-            Ok(article) => show(&b, &uri, &article),
+            Ok(article) => show(&b, &view, &uri, &article),
             Err(e) => glib::g_debug!("pikko-browser", "no reader view: {e}"),
         }
     });
 }
 
 /// Loads `article` into the tab, with scripts off for that load.
-pub fn show(b: &Rc<Browser>, uri: &str, article: &Article) {
-    let view = b.page();
-    // The page may have moved on while Readability read it.
-    if view.uri().as_deref() != Some(uri) {
+pub fn show(b: &Rc<Browser>, view: &webkit6::WebView, uri: &str, article: &Article) {
+    // The page may have moved on while Readability read it, or another tab
+    // come to the front.
+    if view.uri().as_deref() != Some(uri) || b.page().as_ref() != Some(view) {
         return;
+    }
+    // Another tab's article goes back to its page first.
+    let other = b.reader.view.borrow_mut().replace(view.clone());
+    if let Some(other) = other.filter(|o| o != view)
+        && let Some(s) = WebViewExt::settings(&other)
+    {
+        s.set_enable_javascript_markup(true);
     }
     if let Some(s) = WebViewExt::settings(view) {
         s.set_enable_javascript_markup(false);
@@ -184,16 +197,20 @@ pub fn show(b: &Rc<Browser>, uri: &str, article: &Article) {
 
 /// Called for each of the tab's load events: the reader load becomes
 /// "showing"; the next navigation after it turns scripts back on.
-pub fn load_changed(b: &Rc<Browser>, event: LoadEvent) {
+pub fn load_changed(b: &Rc<Browser>, view: &webkit6::WebView, event: LoadEvent) {
+    if b.reader.view.borrow().as_ref() != Some(view) {
+        return;
+    }
     match (b.reader.mode.get(), event) {
         (Mode::Requested, LoadEvent::Started) => b.reader.mode.set(Mode::Loading),
         (Mode::Requested | Mode::Loading, LoadEvent::Committed) => b.reader.mode.set(Mode::Showing),
         // Any other navigation (or one that cut the article's load short).
         (Mode::Loading | Mode::Showing, LoadEvent::Started) => {
-            if let Some(s) = WebViewExt::settings(b.page()) {
+            if let Some(s) = WebViewExt::settings(view) {
                 s.set_enable_javascript_markup(true);
             }
             b.reader.mode.set(Mode::Off);
+            b.reader.view.borrow_mut().take();
         }
         _ => {}
     }

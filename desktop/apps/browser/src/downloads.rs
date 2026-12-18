@@ -113,10 +113,11 @@ pub fn folder() -> PathBuf {
         .unwrap_or_else(|| glib::home_dir().join("Downloads"))
 }
 
-pub fn attach(b: &Rc<Browser>) {
-    // A PDF the person opened is downloaded, then shown in the Viewer.
+/// One tab's view: a PDF the person opened is downloaded, then shown in
+/// the Viewer; a type WebKit can't show is downloaded.
+pub fn attach_view(b: &Rc<Browser>, view: &webkit6::WebView) {
     let weak = Rc::downgrade(b);
-    b.page().connect_decide_policy(move |_, decision, kind| {
+    view.connect_decide_policy(move |_, decision, kind| {
         if kind != PolicyDecisionType::Response {
             return false;
         }
@@ -148,11 +149,12 @@ pub fn attach(b: &Rc<Browser>) {
         }
         false
     });
+}
 
+/// The window's pages' session: every download starts here.
+pub fn attach_session(b: &Rc<Browser>, session: &webkit6::NetworkSession) {
     let weak = Rc::downgrade(b);
-    b.pages
-        .session()
-        .connect_download_started(move |_, download| {
+    session.connect_download_started(move |_, download| {
             let weak = weak.clone();
             download.connect_decide_destination(move |d, suggested| {
                 let Some(b) = weak.upgrade() else {

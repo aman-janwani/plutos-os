@@ -17,7 +17,7 @@ use webkit6::{
     TLSErrorsPolicy, UserContentManager, WebContext, WebView,
 };
 
-use crate::filters;
+use crate::{filters, sleep};
 
 /// Schemes a page view may navigate to. Anything else (`pikko:`, a program's
 /// own scheme) is refused before it loads.
@@ -35,9 +35,7 @@ impl PageViews {
     /// and a lasting session in `profile`'s folders that fails every load
     /// with a certificate error.
     pub fn new(profile: &Profile) -> PageViews {
-        let context = WebContext::new();
-        context.set_automation_allowed(false);
-        context.set_cache_model(CacheModel::WebBrowser);
+        let context = page_context();
         let session = match (private_dir(&profile.data), private_dir(&profile.cache)) {
             (Some(data), Some(cache)) => NetworkSession::new(Some(data), Some(cache)),
             _ => {
@@ -63,8 +61,7 @@ impl PageViews {
             let settings = webkit6::NetworkProxySettings::new(Some(&proxy), &[]);
             session.set_proxy_settings(webkit6::NetworkProxyMode::Custom, Some(&settings));
         }
-        // Downloads arrive with Task 45d; until then nothing is saved.
-        session.connect_download_started(|_, download| download.cancel());
+        // Downloads: each window follows its session's (downloads.rs).
         filters::enable_itp(&session, "lasting");
         PageViews {
             context,
@@ -78,9 +75,7 @@ impl PageViews {
     /// shared with any other window, private or not. Tracking prevention is
     /// on here too; it keeps what it learns in memory only.
     pub fn private() -> PageViews {
-        let context = WebContext::new();
-        context.set_automation_allowed(false);
-        context.set_cache_model(CacheModel::WebBrowser);
+        let context = page_context();
         let session = NetworkSession::new_ephemeral();
         session.set_tls_errors_policy(TLSErrorsPolicy::Fail);
         if let Some((host, cert)) = test_trust() {
@@ -89,7 +84,6 @@ impl PageViews {
                 Err(e) => glib::g_warning!("pikko-browser", "test certificate not read: {e}"),
             }
         }
-        session.connect_download_started(|_, download| download.cancel());
         filters::enable_itp(&session, "private");
         PageViews {
             context,
@@ -144,6 +138,21 @@ impl PageViews {
         page_rules(&view);
         view
     }
+}
+
+/// The pages' context: Task 45f's memory limit for each web process and our
+/// web process extension (`pikko-browser-pages`, which reports each page's
+/// memory), both of which WebKit takes only when the context is made; then
+/// automation off and a browser's cache model. Test hooks may name another
+/// extensions folder (`PIKKO_BROWSER_TEST_EXTENSIONS`).
+fn page_context() -> WebContext {
+    let dir = std::env::var_os("PIKKO_BROWSER_TEST_EXTENSIONS")
+        .filter(|_| cfg!(feature = "test-hooks"))
+        .map_or_else(|| std::path::PathBuf::from(sleep::EXTENSIONS_DIR), Into::into);
+    let context = sleep::page_context(&dir);
+    context.set_automation_allowed(false);
+    context.set_cache_model(CacheModel::WebBrowser);
+    context
 }
 
 /// `dir` made (only the person may read it) and as a string, or `None` when
@@ -236,10 +245,8 @@ pub fn trusted_by_test_hook(url: &str) -> bool {
 /// `data:` or `blob:` page at the top would have no site to name.
 const FRAME_ONLY_SCHEMES: [&str; 2] = ["data", "blob"];
 
-/// What a page may not do in 45b: open windows (tabs arrive with 45c),
-/// navigate to a scheme outside [`PAGE_SCHEMES`], put a `data:` or `blob:`
-/// page at the top of the tab, or be granted a permission (site permissions
-/// arrive with 45d).
+/// What a page may not do: navigate to a scheme outside [`PAGE_SCHEMES`], or
+/// put a `data:` or `blob:` page at the top of a tab (its own or a new one).
 fn page_rules(view: &WebView) {
     view.connect_decide_policy(|_, decision, kind| match kind {
         PolicyDecisionType::NavigationAction | PolicyDecisionType::NewWindowAction => {
@@ -250,7 +257,14 @@ fn page_rules(view: &WebView) {
                 .and_then(|r| r.uri())
                 .map(|u| u.to_string())
                 .unwrap_or_default();
-            if kind == PolicyDecisionType::NewWindowAction || !page_may_open(&uri) {
+            // A new window becomes a tab (Task 45c's `create` handler), on
+            // the same rules as any page the tab shows.
+            let allowed = if kind == PolicyDecisionType::NewWindowAction {
+                top_may_show(&uri)
+            } else {
+                page_may_open(&uri)
+            };
+            if !allowed {
                 decision.ignore();
                 true
             } else {
@@ -272,11 +286,9 @@ fn page_rules(view: &WebView) {
         }
         _ => false,
     });
-    view.connect_create(|_, _| None);
-    view.connect_permission_request(|_, request| {
-        request.deny();
-        true
-    });
+    // `create` (a link with a target) is the tab list's: it opens a tab,
+    // never a window (tabs.rs). Permission requests are site permissions'
+    // (Task 45d, permissions.rs); one no handler takes is refused by WebKit.
 }
 
 /// Whether a page view may navigate to `uri`.

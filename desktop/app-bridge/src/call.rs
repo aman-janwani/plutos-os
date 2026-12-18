@@ -998,6 +998,15 @@ pub enum AppCall {
         allow: bool,
         remember: bool,
     },
+    /// Browser (Task 45i): the answer to the save bar ("Save sign-in for
+    /// <site>?"): "Save" or "Not now". It names nothing: the browser knows
+    /// which page offered.
+    BrowserSaveSignIn {
+        save: bool,
+    },
+    /// Browser (Task 45i): the key icon in the address bar was clicked; the
+    /// fill window opens for the front tab's site.
+    BrowserKey,
     /// Made app: the value kept under `key` (`{"value": <json or null>}`).
     /// `key` is `^[a-z0-9_-]{1,40}$`; the host checks it.
     MadeDataGet {
@@ -2277,7 +2286,9 @@ impl AppCall {
             | AppCall::BrowserDownloads { .. }
             | AppCall::BrowserFind { .. }
             | AppCall::BrowserZoom { .. }
-            | AppCall::BrowserPermission { .. } => AppNs::Browser,
+            | AppCall::BrowserPermission { .. }
+            | AppCall::BrowserSaveSignIn { .. }
+            | AppCall::BrowserKey => AppNs::Browser,
             AppCall::MadeDataGet { .. }
             | AppCall::MadeDataSet { .. }
             | AppCall::MadeDataList

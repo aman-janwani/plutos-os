@@ -33,8 +33,10 @@ fn options(backwards: bool) -> u32 {
     o.bits()
 }
 
-pub fn attach(b: &Rc<Browser>) {
-    let Some(fc) = b.page().find_controller() else {
+/// Watches one tab's find controller (every tab's view gets one; only the
+/// front tab is ever searched).
+pub fn attach(b: &Rc<Browser>, view: &webkit6::WebView) {
+    let Some(fc) = view.find_controller() else {
         return;
     };
     let weak = Rc::downgrade(b);
@@ -83,7 +85,7 @@ pub fn open(b: &Rc<Browser>) {
 /// before); new text starts a new search and counts the matches. Empty text
 /// closes the bar and takes the highlights away.
 pub fn search(b: &Rc<Browser>, text: &str, backwards: bool) {
-    let Some(fc) = b.page().find_controller() else {
+    let Some(fc) = b.page().and_then(|p| p.find_controller()) else {
         return;
     };
     if text.is_empty() {
@@ -113,7 +115,7 @@ pub fn search(b: &Rc<Browser>, text: &str, backwards: bool) {
 /// Closes the find bar (a new page, or the person closed it).
 pub fn close(b: &Rc<Browser>) {
     if b.find.bar.borrow_mut().take().is_some()
-        && let Some(fc) = b.page().find_controller()
+        && let Some(fc) = b.page().and_then(|p| p.find_controller())
     {
         fc.search_finish();
     }

@@ -49,7 +49,9 @@ pub fn show(b: &Rc<Browser>, kind: Popover) {
             v.set_margin_end(8);
             v.set_margin_top(4);
             bridge::attach(b, &v);
-            b.overlay.add_overlay(&v);
+            // Kept over the page area's top end by the page area itself,
+            // and above the page view whichever tab is in front.
+            b.area.set_popover(&v);
             v.load_uri(&format!("{}index.html", prefix()));
             *b.popover.view.borrow_mut() = Some(v.clone());
             v
@@ -67,7 +69,9 @@ pub fn close(b: &Rc<Browser>) {
         if let Some(v) = b.popover.view() {
             v.set_visible(false);
         }
-        b.page().grab_focus();
+        if let Some(page) = b.page() {
+            page.grab_focus();
+        }
         b.emit_state();
     }
 }
