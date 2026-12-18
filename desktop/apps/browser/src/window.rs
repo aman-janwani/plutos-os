@@ -125,7 +125,8 @@ fn build(app: &gtk4::Application) {
             serde_json::to_value(BrowserUpdate {
                 restart: true,
                 note: None,
-            }).unwrap_or_default(),
+            })
+            .unwrap_or_default(),
         );
     });
 
