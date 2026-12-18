@@ -9,4 +9,21 @@ export type TabView = { id: number, title: string,
 /**
  * The address of what the tab shows ("" before anything is opened).
  */
-url: string, loading: boolean, security: Security, can_back: boolean, can_forward: boolean, };
+url: string, loading: boolean, security: Security, can_back: boolean, can_forward: boolean, 
+/**
+ * Room for the tab menu and tab groups (Task 45n): pinned to the start
+ * of the strip, its sound off, the group it is in.
+ */
+pinned: boolean, muted: boolean, group: number | null, 
+/**
+ * A note on the tab (Task 45f): "Reloaded to save memory", "This page
+ * used too much memory, so it was stopped.", "This page is using a lot
+ * of memory" or "Reload to send the form again?".
+ */
+note: string | null, 
+/**
+ * The site is on the known-sites list (Task 45j), and what it needs
+ * that Plutos Browser doesn't have yet ("drm" or "calls"): the bar
+ * offers Open in Firefox.
+ */
+needs_firefox: string | null, };

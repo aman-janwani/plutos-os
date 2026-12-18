@@ -12,7 +12,9 @@ use std::rc::Rc;
 
 use futures_util::FutureExt;
 use gtk4::glib;
-use pikko_app_bridge::{AppCall, AppEnvelope, AppId, BookmarkOp, MenuItem, Popover, Reply, TabOp, decode};
+use pikko_app_bridge::{
+    AppCall, AppEnvelope, AppId, BookmarkOp, MenuItem, Popover, Reply, TabOp, decode,
+};
 use pikko_bridge::Rect;
 use pikko_browser_core::bookmarks::BookmarkId;
 use pikko_browser_core::tabs::TabId;

@@ -4,4 +4,4 @@
  * The browser menu's items (`AppCall::BrowserMenu`). `Show` opens the menu
  * over the page; `Close` closes whatever is open there.
  */
-export type MenuItem = "show" | "close" | "downloads" | "bookmarks" | "find" | "print" | "reader" | "zoom_in" | "zoom_out" | "zoom_reset";
+export type MenuItem = "show" | "close" | "downloads" | "bookmarks" | "find" | "print" | "reader" | "zoom_in" | "zoom_out" | "zoom_reset" | "new_private_window" | "open_in_firefox";

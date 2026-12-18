@@ -31,8 +31,6 @@
 use gtk4::gdk;
 use gtk4::prelude::*;
 
-
-
 /// The private window's toplevel app id (on `NeverShow::default`).
 pub const PRIVATE_APP_ID: &str = "org.pikkoos.Browser.Private";
 /// A private window's title, whatever page it shows. It must keep the

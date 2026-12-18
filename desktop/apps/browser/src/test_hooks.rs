@@ -99,7 +99,8 @@ pub fn register(
             }
             "ReaderParse" => {
                 let Some(view) = b.page() else {
-                    invocation.return_value(Some(&("{\"error\":\"no tab\"}".to_owned(),).to_variant()));
+                    invocation
+                        .return_value(Some(&("{\"error\":\"no tab\"}".to_owned(),).to_variant()));
                     return;
                 };
                 glib::MainContext::default().spawn_local(async move {

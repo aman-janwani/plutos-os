@@ -60,7 +60,7 @@ use crate::restore::Updates;
 use crate::tabs::{PageHost, PageTabs};
 use crate::views::PageViews;
 use crate::{
-    PageGate, Opening, assets, doctor, downloads, filters, find, permissions, popover, private,
+    Opening, PageGate, assets, doctor, downloads, filters, find, permissions, popover, private,
     reader,
 };
 
@@ -829,7 +829,10 @@ impl Browser {
                 item: MenuItem::NewPrivateWindow,
             } => {
                 popover::close(self);
-                let app = self.app.upgrade().ok_or_else(|| NOT_UNDERSTOOD.to_owned())?;
+                let app = self
+                    .app
+                    .upgrade()
+                    .ok_or_else(|| NOT_UNDERSTOOD.to_owned())?;
                 private::open_private_window(&app);
                 Ok(Value::Null)
             }
@@ -838,10 +841,13 @@ impl Browser {
             } => {
                 popover::close(self);
                 // The front page's own address, never a page's word.
-                let url = self.tabs.get().map(|t| t.front_committed()).unwrap_or_default();
+                let url = self
+                    .tabs
+                    .get()
+                    .map(|t| t.front_committed())
+                    .unwrap_or_default();
                 let private = self.private;
-                firefox(move |token| compat::open_in_firefox(&url, private, token.as_deref()))
-                    .await
+                firefox(move |token| compat::open_in_firefox(&url, private, token.as_deref())).await
             }
             AppCall::BrowserMenu { item } => bridge::menu(self, item),
             AppCall::BrowserBookmark { op } => bridge::bookmark(self, op),
@@ -963,7 +969,11 @@ impl Browser {
     /// Task 45d's part of the state, for the front tab.
     fn tools(&self) -> BrowserTools {
         let page = self.page();
-        let url = self.tabs.get().map(|t| t.front_committed()).unwrap_or_default();
+        let url = self
+            .tabs
+            .get()
+            .map(|t| t.front_committed())
+            .unwrap_or_default();
         let bookmarks: Vec<BookmarkItem> = self
             .tabs
             .get()

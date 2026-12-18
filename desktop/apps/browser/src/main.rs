@@ -29,7 +29,10 @@ fn main() -> ExitCode {
         [doctor::PROBE_ARG] => return doctor::probe_child_main(),
         ["--doctor"] => false,
         ["--doctor", "--json"] | ["--json", "--doctor"] => true,
-        _ if words.iter().any(|w| w.starts_with("--") && *w != "--private-window") => {
+        _ if words
+            .iter()
+            .any(|w| w.starts_with("--") && *w != "--private-window") =>
+        {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
         }

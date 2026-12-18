@@ -148,7 +148,10 @@ impl PageViews {
 fn page_context() -> WebContext {
     let dir = std::env::var_os("PIKKO_BROWSER_TEST_EXTENSIONS")
         .filter(|_| cfg!(feature = "test-hooks"))
-        .map_or_else(|| std::path::PathBuf::from(sleep::EXTENSIONS_DIR), Into::into);
+        .map_or_else(
+            || std::path::PathBuf::from(sleep::EXTENSIONS_DIR),
+            Into::into,
+        );
     let context = sleep::page_context(&dir);
     context.set_automation_allowed(false);
     context.set_cache_model(CacheModel::WebBrowser);

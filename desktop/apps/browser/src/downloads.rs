@@ -155,39 +155,39 @@ pub fn attach_view(b: &Rc<Browser>, view: &webkit6::WebView) {
 pub fn attach_session(b: &Rc<Browser>, session: &webkit6::NetworkSession) {
     let weak = Rc::downgrade(b);
     session.connect_download_started(move |_, download| {
-            let weak = weak.clone();
-            download.connect_decide_destination(move |d, suggested| {
-                let Some(b) = weak.upgrade() else {
-                    d.cancel();
-                    return true;
-                };
-                let request = d.request().and_then(|r| r.uri()).map(|u| u.to_string());
-                let response = d.response().and_then(|r| r.uri()).map(|u| u.to_string());
-                let uris: Vec<&str> = [&request, &response]
-                    .into_iter()
-                    .flatten()
-                    .map(String::as_str)
-                    .collect();
-                let pdf = {
-                    let mut pdfs = b.downloads.pdfs.borrow_mut();
-                    uris.iter().fold(false, |found, u| pdfs.remove(*u) || found)
-                };
-                let name = if pdf {
-                    pdf_name(suggested)
-                } else {
-                    safe_name(suggested)
-                };
-                if !b.downloads.led_to(&uris) {
-                    // Nobody clicked: ask first. The download waits, paused
-                    // with no destination, for the answer; "Allow" goes on
-                    // with this same download (a PDF is then kept, not opened).
-                    crate::permissions::ask_download(&b, d, name);
-                    return true;
-                }
-                begin(&b, d, &name, pdf);
-                true
-            });
+        let weak = weak.clone();
+        download.connect_decide_destination(move |d, suggested| {
+            let Some(b) = weak.upgrade() else {
+                d.cancel();
+                return true;
+            };
+            let request = d.request().and_then(|r| r.uri()).map(|u| u.to_string());
+            let response = d.response().and_then(|r| r.uri()).map(|u| u.to_string());
+            let uris: Vec<&str> = [&request, &response]
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .collect();
+            let pdf = {
+                let mut pdfs = b.downloads.pdfs.borrow_mut();
+                uris.iter().fold(false, |found, u| pdfs.remove(*u) || found)
+            };
+            let name = if pdf {
+                pdf_name(suggested)
+            } else {
+                safe_name(suggested)
+            };
+            if !b.downloads.led_to(&uris) {
+                // Nobody clicked: ask first. The download waits, paused
+                // with no destination, for the answer; "Allow" goes on
+                // with this same download (a PDF is then kept, not opened).
+                crate::permissions::ask_download(&b, d, name);
+                return true;
+            }
+            begin(&b, d, &name, pdf);
+            true
         });
+    });
 }
 
 /// The download has a name: give it a free one in the folder and follow it.

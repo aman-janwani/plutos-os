@@ -32,7 +32,9 @@ pub fn error_words(kind: LoadError) -> &'static str {
             "This site's security certificate isn't valid, so Plutos Browser won't open it."
         }
         LoadError::Refused => "This computer can't run web pages safely.",
-        LoadError::Network => "Plutos Browser couldn't reach this site. Check the address, or try again later.",
+        LoadError::Network => {
+            "Plutos Browser couldn't reach this site. Check the address, or try again later."
+        }
     }
 }
 

@@ -676,12 +676,13 @@ impl PageTabs {
                         },
                         None => (record.url.clone(), Security::NotSecure),
                     };
-                    let needs_firefox = Origin::from_url(&url)
-                        .and_then(|o| known_site(&o))
-                        .map(|n| match n {
-                            Needs::Drm => "drm".to_string(),
-                            Needs::Calls => "calls".to_string(),
-                        });
+                    let needs_firefox =
+                        Origin::from_url(&url)
+                            .and_then(|o| known_site(&o))
+                            .map(|n| match n {
+                                Needs::Drm => "drm".to_string(),
+                                Needs::Calls => "calls".to_string(),
+                            });
                     TabView {
                         id: s.id.0,
                         pinned: record.pinned,

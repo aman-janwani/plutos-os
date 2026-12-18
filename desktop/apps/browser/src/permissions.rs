@@ -202,28 +202,28 @@ pub fn attach(b: &Rc<Browser>, view: &webkit6::WebView) {
     // committed page, else "prompt".
     let weak = Rc::downgrade(b);
     view.connect_query_permission_state(move |view, query: &PermissionStateQuery| {
-            let name = query.name().map(|n| n.to_string()).unwrap_or_default();
-            let (Some(b), Some(p)) = (weak.upgrade(), permission_named(&name)) else {
-                return false;
-            };
-            let origin = b.committed_origin_of(view);
-            let state = match &origin {
-                None => PermissionState::Denied,
-                Some(o) => match b.permissions.remembered(o, &[p]) {
-                    Some(true) => PermissionState::Granted,
-                    Some(false) => PermissionState::Denied,
-                    None => PermissionState::Prompt,
-                },
-            };
-            if cfg!(feature = "test-hooks") {
-                eprintln!(
-                    "pikko-browser: permission query {name} for {} -> {state:?}",
-                    origin.map(|o| o.to_string()).unwrap_or_default()
-                );
-            }
-            query.finish(state);
-            true
-        });
+        let name = query.name().map(|n| n.to_string()).unwrap_or_default();
+        let (Some(b), Some(p)) = (weak.upgrade(), permission_named(&name)) else {
+            return false;
+        };
+        let origin = b.committed_origin_of(view);
+        let state = match &origin {
+            None => PermissionState::Denied,
+            Some(o) => match b.permissions.remembered(o, &[p]) {
+                Some(true) => PermissionState::Granted,
+                Some(false) => PermissionState::Denied,
+                None => PermissionState::Prompt,
+            },
+        };
+        if cfg!(feature = "test-hooks") {
+            eprintln!(
+                "pikko-browser: permission query {name} for {} -> {state:?}",
+                origin.map(|o| o.to_string()).unwrap_or_default()
+            );
+        }
+        query.finish(state);
+        true
+    });
 }
 
 /// A download nobody clicked waits, paused (no destination yet), for the
