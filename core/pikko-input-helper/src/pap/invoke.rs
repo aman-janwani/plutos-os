@@ -31,6 +31,12 @@
 //!   pressed ([`CHANGED`]); a tree the helper no longer keeps is `Gone`.
 //! - No input starts later than [`INVOKE_INPUT_BY`] after the request came,
 //!   well inside agentd's wait, so nothing is pressed after agentd gave up.
+//! - `wait_for` (Task 28) is read first: one the helper can't watch is
+//!   refused before anything is sent or pressed. Once the action is done
+//!   (by the app, or by input in its place) the answer waits until the
+//!   condition holds, for at most `timeout_ms` and never past
+//!   [`INVOKE_INPUT_BY`] after the request came; agentd's next read shows
+//!   what came of it.
 //!
 //! The risk is the higher of the app's and Plutos's own reading of the
 //! verb's words (`plutos_risk`, the same function agentd judged with, on
@@ -55,7 +61,9 @@ use pikko_agent::computer::rules::{
     CANT_DO_THAT, SETTINGS_APP, only_scrolls, path_to, plutos_risk, risk_name, standard_verb,
     window_app,
 };
-pub use pikko_agent::computer::rules::{SEE_ONLY_WORDS, SETTINGS_WORDS};
+pub use pikko_agent::computer::rules::{
+    NO_ACT_WORDS, SEE_ONLY_WORDS, SETTINGS_WORDS, UNPROVEN_WORDS,
+};
 use pikko_agent::computer::{HelperError, Point};
 use serde_json::Value;
 
@@ -63,7 +71,8 @@ use super::bridge::label;
 use super::bridge_act::{self, BridgeBus, BridgeJob};
 use super::desktop::{Desktop, NodeOrigin, SourceRef};
 use super::ids::{FIRST_ID_HIGH, FIRST_ID_LOW, MAX_ID, boot_random};
-use super::sources::{InvokeError, Refusal, SharedSources, Sources, window_sources};
+use super::sources::{ACT, InvokeError, Refusal, SharedSources, Sources, window_sources};
+use super::wait::{NoWatch, WaitLimits, WaitWatch, prepare, wait};
 use crate::pikko::windows::CompWindow;
 
 /// What a change that wasn't answered in time says.
@@ -105,6 +114,14 @@ pub trait InvokeEnv: Send + Sync {
     /// (a stand-in without one): a bridge node falls back as before.
     fn bridge(&self) -> Option<&dyn BridgeBus> {
         None
+    }
+    /// What ends a `wait_for` early (Task 28); nothing by default.
+    fn watch(&self) -> &dyn WaitWatch {
+        &NoWatch
+    }
+    /// How a `wait_for` watches.
+    fn wait_limits(&self) -> WaitLimits {
+        WaitLimits::default()
     }
 }
 
@@ -492,12 +509,51 @@ fn one_of_tabs(m: &Mirror, own: u64) -> bool {
     tabs > 1 && path_to(m, own).get(1).is_some_and(|n| is_tab(n))
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(super) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Does `inv` (see the module docs).
+/// Does `inv` (see the module docs), then waits for its `wait_for`.
 pub async fn invoke(
+    desktop: &Mutex<Desktop>,
+    native: &SharedSources,
+    ids: &RequestIds,
+    env: &dyn InvokeEnv,
+    inv: PapInvoke,
+) -> Result<PapInvokeOutcome, HelperError> {
+    let wait_by = tokio::time::Instant::now() + INVOKE_INPUT_BY;
+    let cond = match inv.wait_for.as_deref().map(|c| prepare(&lock(desktop), c)) {
+        None => None,
+        Some(Ok(c)) => Some(c),
+        Some(Err(HelperError::Failed(w))) => return Ok(PapInvokeOutcome::Refused(w)),
+        Some(Err(e)) => return Err(e),
+    };
+    let wait_ms = Duration::from_millis(u64::from(inv.timeout_ms));
+    let out = invoke_once(desktop, native, ids, env, inv).await?;
+    if let Some(cond) = cond
+        && matches!(
+            out,
+            PapInvokeOutcome::Done { .. } | PapInvokeOutcome::FellBack(_)
+        )
+    {
+        let left = wait_by.saturating_duration_since(tokio::time::Instant::now());
+        // The action is done whatever ends the wait (a lock, a Stop): the
+        // answer is the action's, and agentd's next read shows the rest.
+        let _ = wait(
+            desktop,
+            native,
+            cond,
+            wait_ms.min(left),
+            env.watch(),
+            &env.wait_limits(),
+        )
+        .await;
+    }
+    Ok(out)
+}
+
+/// Does `inv`, its `wait_for` aside.
+async fn invoke_once(
     desktop: &Mutex<Desktop>,
     native: &SharedSources,
     ids: &RequestIds,
@@ -738,19 +794,77 @@ fn window_at(windows: &[CompWindow], at: Option<Point>) -> Option<&CompWindow> {
 
 /// Why no click or keystroke may land at `at` (screen points; None for
 /// keys, which go to the focused window): a Settings window, whatever reads
-/// it, or a see-only part of a window's own tree (its node, or anything
-/// under it, holds the point, or has focus). None when it may.
+/// it, a window whose app the compositor gives no `act` right (Task 24), or
+/// a see-only part of a window's own tree (its node, or anything under it,
+/// holds the point, or has focus). None when it may.
 pub fn input_refusal(
     windows: &[CompWindow],
     sources: &Sources,
     at: Option<Point>,
 ) -> Option<&'static str> {
+    input_refusal_with(windows, sources, at, None, &|_| None)
+}
+
+/// Whether a text-loop session may see what is at `at` (Task 24): the front
+/// window there is proven and its app decided with `see` and `see text`,
+/// and the focused window is too (its popups may lie anywhere). Nothing
+/// outside a window is (the desktop, a popup or menu outside its window).
+pub fn seen_at(
+    windows: &[CompWindow],
+    at: Point,
+    decided: &Decided,
+    scope_of: &dyn Fn(i32) -> Option<String>,
+) -> bool {
+    let seen = |w: &CompWindow| {
+        let (app, unproven) = super::desktop::identity(w, scope_of);
+        !unproven && decided.get(&app).is_some_and(|r| r & 3 == 3)
+    };
+    if front_to_back(windows)
+        .into_iter()
+        .any(|w| w.focused() && !seen(w))
+    {
+        return false;
+    }
+    window_at(windows, Some(at)).is_some_and(seen)
+}
+
+/// The apps' rights agentd decided for a text-loop session (Task 24), by
+/// app (its unit's id): an app not in it has no answer yet.
+pub type Decided = std::collections::HashMap<String, u8>;
+
+/// As [`input_refusal`], in a text-loop session that sent its decided
+/// rights (`decided`): no input lands in a window whose app is unproven
+/// (it gives itself another app id than its unit's), has no answer yet, or
+/// may not be used (no `act`). Fail closed: a window the session never read
+/// has no answer. Without `decided` (today's loop) only the rules above.
+pub fn input_refusal_with(
+    windows: &[CompWindow],
+    sources: &Sources,
+    at: Option<Point>,
+    decided: Option<&Decided>,
+    scope_of: &dyn Fn(i32) -> Option<String>,
+) -> Option<&'static str> {
     let w = window_at(windows, at)?;
     if w.app_id == SETTINGS_APP {
         return Some(SETTINGS_WORDS);
     }
+    if let Some(decided) = decided {
+        let (app, unproven) = super::desktop::identity(w, scope_of);
+        if unproven {
+            return Some(UNPROVEN_WORDS);
+        }
+        if decided.get(&app).is_none_or(|r| u32::from(*r) & ACT == 0) {
+            return Some(NO_ACT_WORDS);
+        }
+    }
     let tag = *window_sources(sources, windows).get(&w.id)?;
-    let m = &sources.get(tag)?.mirror;
+    let source = sources.get(tag)?;
+    // Its app may be read but not used (`act` off): nothing lands there,
+    // a bridge press or a fallback click no more than an invoke.
+    if source.rights & ACT == 0 {
+        return Some(NO_ACT_WORDS);
+    }
+    let m = &source.mirror;
     let covered = see_only_nodes(m);
     if covered.is_empty() {
         return None;

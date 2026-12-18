@@ -181,7 +181,9 @@ pub fn is_phone_request(r: &Request) -> bool {
         | Request::History
         | Request::Subscribe
         | Request::Snapshot => true,
-        Request::Undo { .. }
+        // A kept yes (an app's rights, saved) is given at the computer.
+        Request::ApproveAlways { .. }
+        | Request::Undo { .. }
         | Request::Tiers
         | Request::SetTier { .. }
         | Request::ClearSafeMode

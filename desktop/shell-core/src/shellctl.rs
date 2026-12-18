@@ -50,6 +50,10 @@ pub const XML: &str = r#"<node>
       <arg name="heads" type="s" direction="out"/>
     </method>
     <method name="ReapplyDisplays"/>
+    <method name="SetRights">
+      <arg name="app_id" type="s" direction="in"/>
+      <arg name="rights" type="y" direction="in"/>
+    </method>
     <property name="SystemPromptOpen" type="b" access="read"/>
   </interface>
 </node>"#;
@@ -64,6 +68,12 @@ pub const SHOW_APPROVAL: &str = "ShowApproval";
 /// while it is on, and drops the hold if the caller's bus name disappears.
 /// Not a [`Shell1`] value (it takes a boolean and needs the caller's name).
 pub const SET_PRESENTING: &str = "SetPresenting";
+
+/// Settings sets one app's rights for the assistant (Task 24): an app id
+/// and a bitmask of `plutos_agent_v1`'s rights. Only the installed
+/// `pikko-app` may call it; the shell saves it in `pap-rights.toml`, the
+/// file's one writer (F39). Not a [`Shell1`] value (it takes text).
+pub const SET_RIGHTS: &str = "SetRights";
 
 /// The most a `ShowApproval` payload may be, in bytes.
 pub const MAX_APPROVAL_JSON: usize = 16 * 1024;

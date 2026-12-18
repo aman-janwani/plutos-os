@@ -167,6 +167,11 @@ rig_up() {
   export GSETTINGS_BACKEND=keyfile
   export XDG_CONFIG_HOME="$RIG_RUNTIME/config"
   mkdir -p "$XDG_CONFIG_HOME"
+  # The apps' rights (Task 24, F21): the practice app is granted see, see
+  # text and act, so no session asks about it. A test that wants the
+  # first-use question uses another app id, or writes its own file.
+  mkdir -p "$XDG_CONFIG_HOME/pikko"
+  cp "$RIG_DIR/pap-rights.toml" "$XDG_CONFIG_HOME/pikko/pap-rights.toml"
   local schemas="$RIG_DIR/../../session/data/schemas"
   if [ -d "$schemas" ]; then
     mkdir -p "$RIG_RUNTIME/schemas"

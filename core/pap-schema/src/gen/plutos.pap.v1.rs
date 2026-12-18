@@ -47,7 +47,9 @@ pub struct Node {
     /// the helper clears it in anything a provider sends. See only is set by
     /// the provider on a node the agent may read but never act on, and covers
     /// everything under it: no verb but scrolling is invoked there, and no
-    /// input fallback, click or typing lands inside it. Bits 12-31 are
+    /// input fallback, click or typing lands inside it. Bit 12 unproven is set
+    /// only by the helper, on a window whose own app id differs from the one
+    /// its unit names; that window counts as unanswered. Bits 13-31 are
     /// unassigned and ignored by consumers.
     #[prost(uint32, optional, tag = "8")]
     pub states: ::core::option::Option<u32>,

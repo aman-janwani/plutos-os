@@ -11,6 +11,8 @@
 //!   them, and when a picture goes too (Task 5).
 //! - [`read`]: `computer.node.read_text`, answered from agentd's own copy
 //!   of the tree.
+//! - [`rights`]: what each app lets the text loop see and do, and its
+//!   first-use question (Task 24).
 //! - [`stream`]: the frames' way on fd 4 (Task 22).
 //! - [`undo`]: undo for named actions (Task 17a): the app's own undo
 //!   (`AppUndo`) and the session's record of its changes (`ScreenChanges`).
@@ -18,6 +20,7 @@
 pub mod config;
 pub mod context;
 pub mod read;
+pub mod rights;
 pub mod stream;
 pub mod undo;
 pub mod wire;
@@ -28,6 +31,7 @@ pub use context::{
     tree_elements, turns_text,
 };
 pub use read::{CANT_READ_FIELD, MAX_READ_CHARS, read_text};
+pub use rights::{Decision, Gated, PapRights};
 pub use stream::PapOut;
 pub use wire::{
     APP_REFUSED, CANT_INVOKE, CANT_NAME_FILES, CANT_READ_TREES, CHANGED, INVOKE_ANSWER_WITHIN,

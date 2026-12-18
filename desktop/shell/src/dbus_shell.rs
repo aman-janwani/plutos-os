@@ -11,8 +11,8 @@ use gtk4::glib::prelude::ToVariant;
 use gtk4::{gio, glib};
 use pikko_bridge::CannedAsk;
 use pikko_shell_core::shellctl::{
-    CANNED_ASK, HEADS, INTERFACE, PATH, REAPPLY_DISPLAYS, SET_PRESENTING, SHOW_APPROVAL, Shell1,
-    XML, parse_show_approval,
+    CANNED_ASK, HEADS, INTERFACE, PATH, REAPPLY_DISPLAYS, SET_PRESENTING, SET_RIGHTS,
+    SHOW_APPROVAL, Shell1, XML, parse_show_approval,
 };
 
 use crate::host::Host;
@@ -137,6 +137,36 @@ pub fn register(
                 invocation.return_value(Some(&(host.heads_json(),).to_variant()));
                 return;
             }
+            // Settings' rights for an app (Task 24): only the installed
+            // pikko-app may change them; the shell saves them.
+            if method == SET_RIGHTS {
+                let app = params.try_child_value(0).and_then(|v| v.get::<String>());
+                let bits = params.try_child_value(1).and_then(|v| v.get::<u8>());
+                let (Some(app), Some(bits), Some(sender)) = (app, bits, sender) else {
+                    invocation.return_dbus_error(
+                        "org.freedesktop.DBus.Error.InvalidArgs",
+                        "SetRights takes an app id and a byte",
+                    );
+                    return;
+                };
+                let sender = sender.to_string();
+                glib::MainContext::default().spawn_local(async move {
+                    if !settings_app(&conn, &sender).await {
+                        invocation.return_dbus_error(
+                            "org.freedesktop.DBus.Error.AccessDenied",
+                            "Only Settings can change this.",
+                        );
+                        return;
+                    }
+                    match host.set_pap_rights(&app, bits) {
+                        Ok(()) => invocation.return_value(None),
+                        Err(why) => {
+                            invocation.return_dbus_error("org.freedesktop.DBus.Error.Failed", &why)
+                        }
+                    }
+                });
+                return;
+            }
             if method == REAPPLY_DISPLAYS {
                 host.reapply_displays();
                 invocation.return_value(None);
@@ -251,4 +281,52 @@ pub fn register(
             }
         })
         .build()
+}
+
+/// The programs that may call `SetRights`: the installed `pikko-app`
+/// (Settings is one of its apps), and in the rig's test builds the one in
+/// `$PIKKO_TEST_APPS_DIR`, on the same check.
+fn settings_programs() -> Vec<std::path::PathBuf> {
+    #[allow(unused_mut)]
+    let mut out = vec![std::path::PathBuf::from("/usr/bin/pikko-app")];
+    #[cfg(feature = "test-hooks")]
+    if let Some(dir) = std::env::var_os("PIKKO_TEST_APPS_DIR").filter(|d| !d.is_empty()) {
+        out.push(std::path::PathBuf::from(dir).join("pikko-app"));
+    }
+    out
+}
+
+/// True when the bus name `sender` is a process of one of
+/// [`settings_programs`] (its `/proc/<pid>/exe`, resolved, against theirs)
+/// running as the Settings app (its unit, `settings_scope`).
+async fn settings_app(conn: &gio::DBusConnection, sender: &str) -> bool {
+    let reply = conn
+        .call_future(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "GetConnectionUnixProcessID",
+            Some(&(sender,).to_variant()),
+            Some(glib::VariantTy::new("(u)").expect("a type")),
+            gio::DBusCallFlags::NONE,
+            2000,
+        )
+        .await;
+    let Some(pid) = reply.ok().and_then(|v| v.get::<(u32,)>()).map(|(p,)| p) else {
+        return false;
+    };
+    let Ok(exe) = std::fs::canonicalize(format!("/proc/{pid}/exe")) else {
+        return false;
+    };
+    let program = settings_programs()
+        .iter()
+        .filter_map(|p| std::fs::canonicalize(p).ok())
+        .any(|p| p == exe);
+    // pikko-app hosts every built-in app: only the one in Settings' own
+    // unit may. The rig starts its apps in no unit, so its test builds skip
+    // this part.
+    let unit = cfg!(feature = "test-hooks")
+        || std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
+            .is_ok_and(|c| pikko_shell_core::pap_rights::settings_scope(&c));
+    program && unit
 }

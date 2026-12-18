@@ -21,10 +21,12 @@
 //! id), else the AT-SPI bridge, else it is hidden whole. A never-show window
 //! is hidden whole whatever its source, and so is a window whose ring the
 //! compositor says is a never-show app's, whatever app id the window gives
-//! itself. The shell's surfaces sit under the root itself, after the
-//! protected panes, with key `shell.<surface>`, the screen bounds the
-//! compositor gives and no actions (F15); only a read of the whole desktop
-//! has them. A native tree is the helper's to trust in nothing:
+//! itself. The shell's surfaces sit under the root itself, with key
+//! `shell.<surface>`, the screen bounds the compositor gives and no actions
+//! (F15); only a read of the whole desktop has them. The root's children
+//! stay front to back as the compositor stacks them: the dock, the menu bar
+//! and the app grid after the protected panes and before the windows, the
+//! home (on the bottom layer) after the windows. A native tree is the helper's to trust in nothing:
 //! - its window node is the compositor's window (title, key, rectangle);
 //! - its ids are the helper's (`SourceKey::Native`, one serial per
 //!   connection), so a provider can't name or reuse another node, and when
@@ -60,7 +62,7 @@ use super::bridge::{
 use super::ids::{FIRST_APP_VERB, IdAlloc, KEEP_READS, SourceKey, VerbAlloc};
 pub use super::sources::SourceRef;
 use super::sources::{
-    NativeSource, SEE_TEXT, SharedSources, Sources, shell_sources, window_sources,
+    NativeSource, SEE_TEXT, SHELL_KEY, SharedSources, Sources, shell_sources, window_sources,
 };
 use crate::pikko::atspi::{AtspiRead, AtspiTree};
 use crate::pikko::read_plan::private;
@@ -78,7 +80,7 @@ pub const KEPT_BYTES: usize = 96 * 1024 * 1024;
 pub const DESKTOP_KEY: &str = "desktop";
 pub const SYSTEM_PROMPT_NAME: &str = "A system prompt is open";
 pub const PROTECTED_NAME: &str = "Plutos";
-const WINDOW_KEY: &str = "window.";
+pub(super) const WINDOW_KEY: &str = "window.";
 
 /// What a mirror node costs in memory: about `pap_tree`'s own estimate.
 const NODE_COST: usize = 320 + 8;
@@ -293,6 +295,11 @@ impl Desktop {
         }
     }
 
+    /// Whether `app_id`'s values may be read (see [`Desktop::set_see_text`]).
+    pub fn sees_text(&self, app_id: &str) -> bool {
+        !self.no_text.contains(app_id)
+    }
+
     /// Node `id` as the newest tree sent that has it.
     pub fn sent_node(&self, id: u64) -> Option<&Node> {
         self.kept.iter().rev().find_map(|k| k.mirror.node(id))
@@ -470,6 +477,19 @@ impl Desktop {
                 }
             }
             let on_screen = on_screen;
+            // Who each window's app is (Task 24): the one its unit (cgroup)
+            // names, as the compositor names it, else the app id the window
+            // gives itself. A window giving another id than its unit's is
+            // keyed by its unit's and marked unproven.
+            let ident: HashMap<u32, (String, bool)> = on_screen
+                .iter()
+                .map(|w| (w.id, identity(w, view.scope_of)))
+                .collect();
+            let id_of = |w: &CompWindow| -> String {
+                ident
+                    .get(&w.id)
+                    .map_or_else(|| w.app_id.clone(), |(a, _)| a.clone())
+            };
             let chosen = choose(&on_screen, scope);
             // A never-show window is hidden whole whatever its source.
             let native: HashMap<u32, Claim> = claims
@@ -504,6 +524,10 @@ impl Desktop {
             let scenes = sources.as_deref().map(Scenes::of).unwrap_or_default();
             let text_of = |w: &CompWindow| claims.scenes.see_text(w.id, &scenes);
             let source = |c: &Claim| sources.as_deref().and_then(|s| s.by_ref(&c.src));
+            // The surfaces under the windows (the home, on the bottom
+            // layer): after them, so the root's children stay front to
+            // back and a point a window covers is the window's.
+            let mut behind: Vec<Node> = Vec::new();
             if matches!(scope, PapScope::All) {
                 let screen_rect = screen;
                 for (key, c) in &claims.shell {
@@ -519,8 +543,12 @@ impl Desktop {
                         see_text: true,
                     };
                     if let Some(read) = nat.read(s, place, shape) {
-                        top.children.push(read.nodes[0].id);
-                        nodes.extend(read.nodes);
+                        if key.strip_prefix(SHELL_KEY).is_some_and(below_windows) {
+                            behind.extend(read.nodes);
+                        } else {
+                            top.children.push(read.nodes[0].id);
+                            nodes.extend(read.nodes);
+                        }
                     }
                 }
             }
@@ -538,7 +566,7 @@ impl Desktop {
                 let mut theirs = if let Some(c) = native.get(&w.id) {
                     let place = Place::Window {
                         w,
-                        key: keys.window_key(&w.app_id),
+                        key: keys.window_key(&id_of(w)),
                     };
                     let mut nat = Native {
                         ids: &mut self.ids,
@@ -557,7 +585,7 @@ impl Desktop {
                         None => {
                             out.hidden_unread += 1;
                             vec![Node {
-                                key: keys.window_key(&w.app_id),
+                                key: keys.window_key(&id_of(w)),
                                 name: Hidden::Unread.name().into(),
                                 states: States::HIDDEN,
                                 bounds: rect_i(w.rect),
@@ -574,7 +602,7 @@ impl Desktop {
                             read,
                             w,
                             shape,
-                            keys.window_key(&w.app_id),
+                            keys.window_key(&id_of(w)),
                             !self.no_text.contains(&w.app_id) && text_of(w),
                         ),
                         BridgeRead::HiddenWhole { reason } => {
@@ -583,7 +611,7 @@ impl Desktop {
                             }
                             let key = match reason {
                                 Hidden::NeverShow => None,
-                                Hidden::Unmatched | Hidden::Unread => keys.window_key(&w.app_id),
+                                Hidden::Unmatched | Hidden::Unread => keys.window_key(&id_of(w)),
                             };
                             vec![Node {
                                 key,
@@ -599,6 +627,9 @@ impl Desktop {
                     }
                 };
                 let window = theirs[0].id;
+                if ident.get(&w.id).is_some_and(|(_, unproven)| *unproven) {
+                    theirs[0].states.insert(States::UNPROVEN);
+                }
                 if w.focused() && focus.is_none() {
                     let inside = inside_focus.or_else(|| {
                         theirs
@@ -611,6 +642,10 @@ impl Desktop {
                 }
                 top.children.push(window);
                 nodes.append(&mut theirs);
+            }
+            if let Some(first) = behind.first() {
+                top.children.push(first.id);
+                nodes.append(&mut behind);
             }
         }
         self.ids.end_read();
@@ -682,6 +717,29 @@ impl Desktop {
 fn boot_seq() -> u64 {
     // Room to count up for ever; never 0.
     (super::ids::boot_random() >> 16) + 1
+}
+
+/// Who a window's app is (Task 24): the app its unit (cgroup) names, as the
+/// compositor names it, and true when the window gives itself another app id
+/// (unproven: it counts as unanswered, and never takes another id's rights).
+/// A process in no app unit is named by the window's own app id: such an
+/// app runs unsandboxed, so no name of its is proof (the spec's "What
+/// identity is worth").
+pub fn identity(w: &CompWindow, scope_of: &dyn Fn(i32) -> Option<String>) -> (String, bool) {
+    match scope_of(w.pid).filter(|s| !s.is_empty()) {
+        Some(s) => {
+            // A Snap's window may say `<name>_<app>`.
+            let same = s == w.app_id || w.app_id.split('_').next() == Some(s.as_str());
+            (s, !same)
+        }
+        None => (w.app_id.clone(), false),
+    }
+}
+
+/// A shell surface the windows cover: the home sits on the bottom layer;
+/// the dock, the menu bar and the app grid sit above every window.
+pub fn below_windows(surface: &str) -> bool {
+    surface == "home"
 }
 
 /// The windows on screen, front to back.
@@ -946,8 +1004,8 @@ impl Native<'_, '_> {
         verb_map: &HashMap<u32, u32>,
     ) -> Node {
         let mut states = src.states;
-        // Only the helper says hidden (F9).
-        states.remove(States::HIDDEN);
+        // Only the helper says hidden (F9), or unproven (Task 24).
+        states.remove(States::HIDDEN | States::UNPROVEN);
         let bounds = match src.bounds {
             Some(b) => {
                 let placed = place_rect(b, origin, clip);
@@ -1025,7 +1083,7 @@ fn node_extra(n: &Node) -> usize {
 /// `window.<app>`, `shell.<surface>`) or an empty one: a source's node
 /// never carries one, so a key ref can't take it for a window or a shell
 /// surface.
-fn helpers_key(k: &str) -> bool {
+pub(super) fn helpers_key(k: &str) -> bool {
     k.is_empty()
         || k == DESKTOP_KEY
         || k.starts_with(WINDOW_KEY)
@@ -1033,7 +1091,7 @@ fn helpers_key(k: &str) -> bool {
 }
 
 /// True when a node down to `depth` levels under `n` is secure.
-fn wraps_secure(m: &Mirror, n: &Node, depth: usize) -> bool {
+pub(super) fn wraps_secure(m: &Mirror, n: &Node, depth: usize) -> bool {
     depth > 0
         && n.children.iter().any(|c| {
             m.node(*c)
@@ -1082,7 +1140,7 @@ fn window_nodes(
 ) -> Vec<Node> {
     let (ox, oy) = origin(&w.rect);
     for n in &mut read {
-        n.states.remove(States::HIDDEN);
+        n.states.remove(States::HIDDEN | States::UNPROVEN);
         if n.key.as_deref().is_some_and(helpers_key) {
             n.key = None;
         }

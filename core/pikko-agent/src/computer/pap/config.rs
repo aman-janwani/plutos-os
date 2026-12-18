@@ -1,11 +1,12 @@
 //! agentd's `[pap]` table in `~/.config/pikko/config.toml` (the file that
 //! has `[models]`). Each key is read on its own: a value that is missing,
 //! of the wrong kind or out of range leaves that key at its default, and a
-//! file that can't be read or parsed gives the defaults.
+//! file that can't be read or parsed gives the defaults. `text_loop` is the
+//! one switch: a value that isn't true or false turns it off.
 //!
 //! ```toml
 //! [pap]
-//! text_loop = true          # the text-first loop (off by default)
+//! text_loop = false         # the text-first loop (on by default)
 //! fresh_outline_every = 5   # a whole outline every 5th step
 //! thin_min_nodes = 5        # fewer named nodes than this: add a picture
 //! settle_ms = 150           # quiet this long after an action
@@ -24,14 +25,17 @@ use std::path::{Path, PathBuf};
 
 use pap_tree::{DEFAULT_MAX_CHILDREN, DEFAULT_MAX_LINES, Shape};
 
-use super::wire::{MAX_INVOKE_TIMEOUT_MS, PapConfig};
+use super::wire::{MAX_INVOKE_TIMEOUT_MS, MAX_WAIT_MS, PapConfig};
 
 /// The `[pap]` values. Tune values are config, never constants in logic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PapSettings {
     /// `[pap] text_loop`: the model reads the desktop's outline instead of
-    /// a screenshot, when the helper can read app trees. Off by default
-    /// (founder question 7); on in the rig and the benchmark runs.
+    /// a screenshot, when the helper can read app trees. On by default on
+    /// the PAP branch (the founder, 2026-12-17; it reaches releases with
+    /// stage 3 and the apps' rights); `text_loop = false` in a person's
+    /// config turns it off. A helper that can't read trees (the Mac's)
+    /// keeps today's loop either way.
     pub text_loop: bool,
     /// A whole outline (not a diff) every this many steps. 1 to 40.
     pub fresh_outline_every: u32,
@@ -41,7 +45,7 @@ pub struct PapSettings {
     /// After an action, the screen is settled once two reads this far apart
     /// are the same. 0 to 5000.
     pub settle_ms: u32,
-    /// The longest a settle waits. 0 to 10000.
+    /// The longest a settle waits. 0 to `MAX_WAIT_MS` (10000).
     pub settle_max_ms: u32,
     /// `[pap] invoke_timeout_ms`: how long an app has to answer a named
     /// action (Task 17). 2000 by default; 100 to 10000 (the helper answers
@@ -69,7 +73,7 @@ pub struct PapSettings {
 impl Default for PapSettings {
     fn default() -> Self {
         PapSettings {
-            text_loop: false,
+            text_loop: true,
             fresh_outline_every: 5,
             thin_min_nodes: 5,
             settle_ms: 150,
@@ -126,8 +130,16 @@ impl PapSettings {
             return s;
         };
         let flag = |key: &str| pap.get(key).and_then(toml::Value::as_bool);
-        if let Some(v) = flag("text_loop") {
-            s.text_loop = v;
+        match (pap.get("text_loop"), flag("text_loop")) {
+            (_, Some(v)) => s.text_loop = v,
+            // An unclear switch fails closed: off, and said in the log.
+            (Some(_), None) => {
+                s.text_loop = false;
+                eprintln!(
+                    "The [pap] text_loop setting isn't true or false, so the text loop is off."
+                );
+            }
+            (None, None) => {}
         }
         if let Some(v) = int(pap, "fresh_outline_every", 1..=40) {
             s.fresh_outline_every = v;
@@ -138,7 +150,7 @@ impl PapSettings {
         if let Some(v) = int(pap, "settle_ms", 0..=5000) {
             s.settle_ms = v;
         }
-        if let Some(v) = int(pap, "settle_max_ms", 0..=10_000) {
+        if let Some(v) = int(pap, "settle_max_ms", 0..=i64::from(MAX_WAIT_MS)) {
             s.settle_max_ms = v;
         }
         if let Some(v) = int(

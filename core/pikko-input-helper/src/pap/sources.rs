@@ -100,11 +100,18 @@ pub struct NativeSource {
     pub queued: usize,
     /// Invokes the compositor refused, until the asker takes the reason.
     refusals: HashMap<u64, Refusal>,
+    /// What the student pressed lately, for `pressed` waits (Task 28).
+    pub presses: super::wait::Presses,
 }
 
 /// `plutos_agent_v1` rights: the tree may be read, and the text in it.
 pub const SEE: u32 = 1;
 pub const SEE_TEXT: u32 = 2;
+/// Actions may be run and input sent (the helper keeps input out of a
+/// window whose app hasn't it, whatever reads the window).
+pub const ACT: u32 = 4;
+/// Teaching marks may be drawn over the app's windows.
+pub const TEACH: u32 = 16;
 /// The longest invoke the compositor passes on.
 pub const MAX_RING_INVOKE: usize = 4000;
 
@@ -168,7 +175,15 @@ impl NativeSource {
             unread: false,
             queued: 0,
             refusals: HashMap::new(),
+            presses: super::wait::Presses::default(),
         }
+    }
+
+    /// Whether teaching marks may be drawn over this surface: its app's
+    /// `teach` right, as the compositor last said (`scene_added`,
+    /// `scene_rights`). The shell's own surfaces never get marks.
+    pub fn may_teach(&self) -> bool {
+        self.shell_surface.is_none() && self.rights & TEACH != 0
     }
 
     /// The source of one of the shell's surfaces (`shell_scene_added`).
@@ -193,10 +208,15 @@ impl NativeSource {
         if let Body::InvokeResult(r) = &f.body {
             self.answered(r);
         }
-        match self.mirror.apply(f) {
-            Ok(a) => Taken::Applied(a),
+        let taken = match self.mirror.apply(f) {
+            Ok(a) => {
+                self.presses.heard(&a);
+                Taken::Applied(a)
+            }
             Err(e) => Taken::OutOfStep(e),
-        }
+        };
+        super::wait::applied();
+        taken
     }
 
     /// Completes the pending invoke `r` names, once.
@@ -221,6 +241,7 @@ impl NativeSource {
         self.queued = 0;
         self.pending.clear();
         self.invoke = mpsc::channel(1).0;
+        super::wait::applied();
     }
 
     /// About how much memory it takes.
@@ -372,7 +393,9 @@ impl Sources {
     }
 
     pub fn remove(&mut self, tag: u32) -> Option<NativeSource> {
-        self.map.remove(&tag)
+        let gone = self.map.remove(&tag);
+        super::wait::applied();
+        gone
     }
 
     pub fn get(&self, tag: u32) -> Option<&NativeSource> {

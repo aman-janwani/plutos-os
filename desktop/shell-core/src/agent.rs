@@ -97,6 +97,8 @@ impl AgentSignal {
                 .clone()
                 .unwrap_or_else(|| DEFAULT_APPROVE_LABEL.to_owned()),
             place: *place,
+            always_label: None,
+            decline_label: None,
         })
     }
 }

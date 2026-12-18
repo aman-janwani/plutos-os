@@ -448,6 +448,11 @@ pub const SETTINGS_APP: &str = "org.pikkoos.Settings";
 pub const SETTINGS_WORDS: &str = "Settings is yours to change, so I didn't touch it.";
 /// What a refusal says for anything but scrolling in a see-only part.
 pub const SEE_ONLY_WORDS: &str = "I can only look at that, so I didn't touch it.";
+/// An app the person lets Plutos read but not use (its `act` right is off).
+pub const NO_ACT_WORDS: &str = "You haven't let me use that app, so I didn't touch it.";
+/// A window whose app gives itself another app id than its unit's (Task 24).
+pub const UNPROVEN_WORDS: &str =
+    "I can't tell which app that window belongs to, so I didn't touch it.";
 /// What a named action no node or window offers says.
 pub const CANT_DO_THAT: &str = "I can't do that on screen.";
 const NOT_ON_SCREEN: &str = "I can't find that on screen.";
@@ -617,15 +622,26 @@ fn window_title<'a>(path: &[&'a Node]) -> &'a str {
         .map_or("", |n| n.name.as_str())
 }
 
-/// Why no input may land at the end of `path`: a Settings window, or a
-/// see-only part.
+/// Why no input may land at the end of `path`: one of the shell's own
+/// surfaces (they are see-only, and the home under the windows may be
+/// covered), a Settings window, or a see-only part.
 pub fn input_refused(path: &[&Node]) -> Option<&'static str> {
+    if shell_surface(path) {
+        return Some(PIKKO_OWN_WORDS);
+    }
     if window_app(path) == Some(SETTINGS_APP) {
         return Some(SETTINGS_WORDS);
     }
     path.iter()
         .any(|n| n.states.contains(States::SEE_ONLY))
         .then_some(SEE_ONLY_WORDS)
+}
+
+/// One of the shell's surfaces (the dock, the menu bar, the app grid, the
+/// home): a node right under the root keyed `shell.<name>`.
+fn shell_surface(path: &[&Node]) -> bool {
+    path.get(1)
+        .is_some_and(|n| n.key.as_deref().is_some_and(|k| k.starts_with("shell.")))
 }
 
 /// A Plutos surface the shell protects: a pane right under the root that

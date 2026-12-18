@@ -31,6 +31,7 @@ pub mod orca;
 pub mod osk;
 pub mod overview;
 pub mod packagekit;
+pub mod pap_rights;
 pub mod polkit_ui;
 pub mod recorder;
 pub mod scheme;

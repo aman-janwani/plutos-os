@@ -92,6 +92,10 @@ pub enum Request {
     },
     /// Nobody needs the apps' trees for now (`InputHelper::pap_end`).
     PapEnd,
+    /// The apps' rights the text loop decided (`InputHelper::pap_rights`).
+    PapRights {
+        rights: std::collections::BTreeMap<String, u8>,
+    },
     /// One named action (Task 17).
     PapInvoke {
         invoke: PapInvoke,
@@ -99,6 +103,12 @@ pub enum Request {
     /// The files a named action may change (Task 17a).
     PapFiles {
         query: PapFilesQuery,
+    },
+    /// Waits for a condition on the apps' trees, at most `timeout_ms`
+    /// (Task 28): `pap_tree::parse`'s grammar.
+    PapWait {
+        cond: String,
+        timeout_ms: u32,
     },
 }
 
@@ -264,6 +274,10 @@ pub enum Response {
     PapInvoked(PapInvokeOutcome),
     /// The answer to `PapFiles`.
     PapFiles(PapFiles),
+    /// The answer to `PapWait`, once its condition held or its time was up.
+    PapWaited {
+        outcome: pap_tree::WaitOutcome,
+    },
     Done,
     Error(HelperError),
 }
@@ -322,8 +336,13 @@ pub async fn handle(helper: &dyn InputHelper, req: Request) -> Response {
             }),
         Request::PapConfig { config } => helper.pap_config(config).await.map(|()| Response::Done),
         Request::PapEnd => helper.pap_end().await.map(|()| Response::Done),
+        Request::PapRights { rights } => helper.pap_rights(rights).await.map(|()| Response::Done),
         Request::PapInvoke { invoke } => helper.pap_invoke(invoke).await.map(Response::PapInvoked),
         Request::PapFiles { query } => helper.pap_files(query).await.map(Response::PapFiles),
+        Request::PapWait { cond, timeout_ms } => helper
+            .pap_wait(&cond, Duration::from_millis(u64::from(timeout_ms)))
+            .await
+            .map(|outcome| Response::PapWaited { outcome }),
     };
     answer.unwrap_or_else(Response::Error)
 }

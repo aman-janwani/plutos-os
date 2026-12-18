@@ -1,0 +1,57 @@
+//! `plutos_agent_admin_v1`: the shell sets each app's rights in the
+//! compositor's table (Task 24). Only pikko-labwc offers it, and only to
+//! the shell on the trusted socket; elsewhere the worker says so once and
+//! drops what it is asked to send. The table stays in the compositor when
+//! the admin goes; the shell sends the whole table each time it starts.
+
+use pikko_shell_core::pap_rights::AdminOp;
+use pikko_wl_protocols::plutos_agent::client::plutos_agent_admin_v1::PlutosAgentAdminV1;
+use wayland_client::globals::GlobalList;
+use wayland_client::{Connection, Dispatch, QueueHandle};
+
+use super::State;
+
+/// The admin, when the compositor gave it.
+#[derive(Default)]
+pub struct Admin {
+    admin: Option<PlutosAgentAdminV1>,
+    /// "Not offered" was said.
+    said: bool,
+}
+
+pub fn bind(state: &mut State, globals: &GlobalList, qh: &QueueHandle<State>) {
+    state.pap.admin = globals.bind::<PlutosAgentAdminV1, _, _>(qh, 1..=1, ()).ok();
+}
+
+/// One change to the compositor's table.
+pub fn send(state: &mut State, op: AdminOp) {
+    let Some(admin) = &state.pap.admin else {
+        if !std::mem::replace(&mut state.pap.said, true) {
+            eprintln!(
+                "pikko-shell: this compositor takes no app rights (plutos_agent_admin_v1); \
+                 Plutos's apps are read the old way"
+            );
+        }
+        return;
+    };
+    match op {
+        AdminOp::Set {
+            app_id,
+            rights,
+            flags,
+        } => admin.set_rights(app_id, u32::from(rights), flags),
+        AdminOp::Clear { app_id } => admin.clear(app_id),
+    }
+}
+
+impl Dispatch<PlutosAgentAdminV1, ()> for State {
+    fn event(
+        _: &mut Self,
+        _: &PlutosAgentAdminV1,
+        _: <PlutosAgentAdminV1 as wayland_client::Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}

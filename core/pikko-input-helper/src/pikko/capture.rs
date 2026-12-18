@@ -29,14 +29,20 @@ use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::{
 
 use super::helper::PikkoHelper;
 use super::layout::{
-    OutputInfo, Px, RgbaFrame, crop_window, frame_from_shm, frame_to_png, origin_most,
-    window_pixels,
+    OutputInfo, Px, RgbaFrame, Shown, crop_window, frame_from_shm, frame_to_png, keep_only,
+    origin_most, window_pixels,
 };
 use super::toplevels;
 use super::windows::CompWindow;
 use super::wl::{State, WlHandle};
 
 const NO_CAPTURE: &str = "This computer can't share its screen with me.";
+
+/// The windows kept changing while the picture was taken (Task 24): it
+/// can't be told what it shows, so it isn't sent.
+fn cant_hide() -> HelperError {
+    HelperError::Failed(pikko_agent::computer::session::CANT_HIDE.into())
+}
 /// No screen-capture global at all: the helper is on the apps' restricted
 /// socket, not the trusted one, so it never gets a frame.
 const NOT_HERE: &str = "I can't see the screen from here.";
@@ -584,14 +590,59 @@ impl PikkoHelper {
                 (out.clone(), Some(w.rect))
             }
         };
-        #[cfg(feature = "test-hooks")]
-        if let Some(d) = self.delay_before_copy {
-            tokio::time::sleep(d).await;
-        }
-        let frame = self.capture_output(&out.name).await?;
+        let decided = self
+            .pap_rights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        // A text-loop session (Task 24): the picture shows only what its
+        // decided rights let it see, by the windows as they are when it is
+        // taken. Two reads of the list around the copy must agree, or it is
+        // taken again; a list that keeps changing stops the step.
+        let mut tries = 0;
+        let (mut frame, after) = loop {
+            let before = match &decided {
+                Some(_) => Some(self.window_list().await.map_err(|_| cant_hide())?),
+                None => None,
+            };
+            #[cfg(feature = "test-hooks")]
+            if let Some(d) = self.delay_before_copy {
+                tokio::time::sleep(d).await;
+            }
+            let frame = self.capture_output(&out.name).await?;
+            let Some(before) = before else {
+                break (frame, None);
+            };
+            let after = self.window_list().await.map_err(|_| cant_hide())?;
+            if super::windows::same_windows(&before, &after) {
+                break (frame, Some(after));
+            }
+            tries += 1;
+            if tries >= 3 {
+                return Err(cant_hide());
+            }
+        };
         // Pixels per point, from the picture itself.
         let scale = f64::from(frame.width) / f64::from(out.logical_w.max(1));
         let out = OutputInfo { scale, ..out };
+        if let (Some(decided), Some(list)) = (&decided, &after) {
+            let allowed = |w: &CompWindow| {
+                let (app, unproven) =
+                    crate::pap::desktop::identity(w, &super::windows::proc_scope_app_id);
+                !unproven && decided.get(&app).is_some_and(|r| r & 3 == 3)
+            };
+            let shown: Vec<Shown> = list
+                .iter()
+                .filter(|w| !w.minimised())
+                .map(|w| Shown {
+                    rect: w.rect,
+                    stacking: w.stacking,
+                    allowed: allowed(w),
+                })
+                .collect();
+            let all_black = list.iter().any(|w| w.focused() && !allowed(w));
+            keep_only(&mut frame, &out, &shown, all_black);
+        }
         let (picture, origin) = match crop {
             None => (
                 frame,

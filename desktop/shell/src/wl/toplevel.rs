@@ -94,7 +94,8 @@ impl Windows {
             | WlCommand::ApplyLayout(_)
             | WlCommand::IdleTimeout(_)
             | WlCommand::IdleWatch { .. }
-            | WlCommand::ScreenPower(_) => return,
+            | WlCommand::ScreenPower(_)
+            | WlCommand::PapRights(_) => return,
         };
         let Some(handle) = self.handles.get(&id) else {
             return;
@@ -123,7 +124,8 @@ impl Windows {
             | WlCommand::ApplyLayout(_)
             | WlCommand::IdleTimeout(_)
             | WlCommand::IdleWatch { .. }
-            | WlCommand::ScreenPower(_) => {}
+            | WlCommand::ScreenPower(_)
+            | WlCommand::PapRights(_) => {}
         }
     }
 }

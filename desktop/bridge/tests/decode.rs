@@ -1787,6 +1787,11 @@ fn every_call_decodes_and_names_its_namespace() {
             Namespace::Agent,
         ),
         (
+            serde_json::json!({"call":"agent_approve_always","args":{"id":id}}),
+            Call::AgentApproveAlways { id },
+            Namespace::Agent,
+        ),
+        (
             serde_json::json!({"call":"agent_decline","args":{"id":id}}),
             Call::AgentDecline { id },
             Namespace::Agent,
@@ -2306,7 +2311,7 @@ fn no_call_takes_a_path_or_command() {
     // tag (a field may be a union too: `id: number | null`).
     let call_inline = &types[0].1;
     let variants = call_inline.matches("{ \"call\": ").count();
-    assert_eq!(variants, 112, "{call_inline}");
+    assert_eq!(variants, 113, "{call_inline}");
 
     let mut seen_fields = Vec::new();
     for (ty, inline) in &types {
@@ -3087,6 +3092,8 @@ fn a_queued_chat_card_has_its_own_event() {
         not_run: vec![],
         approve_label: "Move them".into(),
         place: Some(pikko_ipc::Where::Device),
+        always_label: None,
+        decline_label: None,
     };
     let v = serde_json::to_value(Event::AgentCardQueued(card.clone())).unwrap();
     assert_eq!(v["event"], "agent_card_queued");

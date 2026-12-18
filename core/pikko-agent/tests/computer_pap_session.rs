@@ -404,7 +404,8 @@ async fn risky_click_on_node_still_asks_first() {
 
 #[tokio::test(start_paused = true)]
 async fn switch_off_keeps_todays_loop() {
-    let r = rig(PapSettings::default());
+    // `text_loop = false` (the loop is on by default).
+    let r = rig(load_pap_settings("[pap]\ntext_loop = false\n"));
     r.helper.push_pap(snap(&desk(), 10));
     let mut s = session();
     step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
@@ -624,6 +625,23 @@ async fn limits_unchanged() {
 }
 
 #[test]
+fn text_loop_is_on_by_default_and_false_turns_it_off() {
+    // No [pap], no file, no key: on.
+    assert!(PapSettings::default().text_loop);
+    assert!(load_pap_settings("").text_loop);
+    assert!(load_pap_settings("[models]\nchat = \"m\"\n").text_loop);
+    assert!(load_pap_settings("[pap]\nsettle_ms = 90\n").text_loop);
+    assert!(PapSettings::load(std::path::Path::new("/nonexistent/pikko/config.toml")).text_loop);
+    // A person's explicit false: off.
+    assert!(!load_pap_settings("[pap]\ntext_loop = false\n").text_loop);
+    // A value that isn't true or false: an unclear switch is off.
+    for unclear in ["\"off\"", "\"yes\"", "0", "1"] {
+        let s = load_pap_settings(&format!("[pap]\ntext_loop = {unclear}\n"));
+        assert!(!s.text_loop, "{unclear}");
+    }
+}
+
+#[test]
 fn bad_pap_value_falls_back_per_key() {
     let d = PapSettings::default();
     assert_eq!(
@@ -638,7 +656,7 @@ fn bad_pap_value_falls_back_per_key() {
             d.tile_px,
             d.bench_log.clone(),
         ),
-        (false, 5, 5, 150, 1000, 2000, 5, 64, None)
+        (true, 5, 5, 150, 1000, 2000, 5, 64, None)
     );
     let s = load_pap_settings("[pap]\nfresh_outline_every = \"x\"\nsettle_ms = 90\n");
     assert_eq!(s.fresh_outline_every, 5);
@@ -652,6 +670,8 @@ fn bad_pap_value_falls_back_per_key() {
     assert_eq!(
         PapSettings {
             invoke_timeout_ms: 2500,
+            // An unclear switch is off.
+            text_loop: false,
             ..PapSettings::default()
         },
         s

@@ -30,6 +30,7 @@ pub mod nevershow;
 pub mod notify;
 pub mod osd;
 pub mod outputs;
+pub mod pap_rights;
 pub mod phonelink;
 pub mod power;
 pub mod privacy;

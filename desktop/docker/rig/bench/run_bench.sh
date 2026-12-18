@@ -25,9 +25,11 @@
 # bench_task, bench_run) and keeps its other `[pap]` keys. The cloud run
 # puts the person's config back when it ends.
 #
-# Plutos's own windows reach the helper over plutos_agent_v1. Nothing gives
-# apps their rights there yet (Task 24), so a cloud run would measure the
-# accessibility tree under PAP's name: --model cloud stops until then.
+# Plutos's own windows reach the helper over plutos_agent_v1, with the
+# rights the shell gives them (Task 24). The practice app is not one of
+# Plutos's apps: the rig allows it from the start (rig/pap-rights.toml); on
+# a laptop its first-use question ("Let Plutos see and use CcPractice?") is
+# answered Always the first time it comes, and that run says so.
 # shellcheck disable=SC2016
 # shellcheck source-path=SCRIPTDIR
 set -euo pipefail
@@ -73,9 +75,6 @@ case "$model" in
       echo "run_bench: --model cloud never runs in CI or in a container; it spends real money. Use --model script here." >&2
       exit 2
     fi
-    # Task 24: take this stop out once the shell sends the apps' rights.
-    echo "run_bench: --model cloud can't measure PAP yet: Plutos doesn't give its apps their rights on a laptop until Task 24 of the PAP plan, so their windows would be read the old way. Nothing was run or spent." >&2
-    exit 2
     ;;
   *) echo "run_bench: --model is cloud or script" >&2; exit 2 ;;
 esac
@@ -345,6 +344,16 @@ start_agentd() { # SCRIPT DUMP: a fresh scripted agentd (the script mode)
 
 secs_now() { python3 -c 'import time; print(time.monotonic())'; }
 
+# The practice app's first-use question (Task 24), as `pikko pending` shows
+# it: the app has no desktop entry, so it is named by its id's last part.
+PRACTICE_QUESTION="Let Plutos see and use CcPractice?"
+practice_first_use() { # PENDING_TEXT: 0 when the first question is it
+  local first
+  first="$(printf '%s\n' "$1" | head -n 1)"
+  # `pikko pending` prints `<id>  <summary>`.
+  [ "${first#*  }" = "$PRACTICE_QUESTION" ]
+}
+
 run_one() { # TASK PAGE GOAL PATH RUN
   local task="$1" page="$2" goal="$3" path="$4" run="$5"
   local events="$TMP/events.jsonl" phase="" asked=0 rc=0 t0 id question
@@ -383,6 +392,15 @@ run_one() { # TASK PAGE GOAL PATH RUN
       id="$("$PIKKO" pending --ids 2>/dev/null | head -n 1 || true)"
       if [ -n "$id" ]; then
         question="$("$PIKKO" pending 2>/dev/null || true)"
+        if practice_first_use "$question"; then
+          # The practice app's first-use question (a laptop's first bench):
+          # allowed for good, so later runs read it as text. Not one of the
+          # task's questions.
+          echo "run_bench: $path $task run $run: answered Always to \"$PRACTICE_QUESTION\"; this run's first steps used pictures" >&2
+          "$PIKKO" approve --always "$id" >/dev/null 2>&1 || true
+          sleep 1
+          continue
+        fi
         asked=$((asked + 1))
         if wants_yes "$task" "$question"; then
           "$PIKKO" approve "$id" >/dev/null 2>&1 || true

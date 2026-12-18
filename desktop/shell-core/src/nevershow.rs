@@ -98,6 +98,16 @@ impl NeverShow {
         }
     }
 
+    /// The ids on the list (the built-in ones first).
+    pub fn ids(&self) -> &[String] {
+        &self.ids
+    }
+
+    /// The list couldn't be read: every app counts as on it.
+    pub fn hides_everything(&self) -> bool {
+        self.all
+    }
+
     /// Whether the app with id `id` (a `.desktop` id or an app id) is on
     /// the list.
     pub fn hides_id(&self, id: &str) -> bool {

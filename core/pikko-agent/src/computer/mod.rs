@@ -32,6 +32,7 @@ pub use session::{
     SessionDeps, SessionState, StepHold, StepLog, SystemClock, VisionModel,
 };
 pub use vision::{
-    OpenAiVisionModel, SpendBudget, computer_tool_schemas, pap_tool_schemas, platform_note,
-    system_prompt, text_loop_system_prompt, text_loop_tool_schemas,
+    OpenAiVisionModel, SpendBudget, computer_tool_schemas, device_system_prompt,
+    device_tool_schemas, pap_tool_schemas, platform_note, system_prompt, text_loop_system_prompt,
+    text_loop_tool_schemas,
 };

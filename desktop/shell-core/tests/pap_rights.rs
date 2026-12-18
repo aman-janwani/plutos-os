@@ -1,0 +1,258 @@
+//! The apps' rights as the shell keeps and pushes them (Task 24).
+
+use std::path::PathBuf;
+
+use pikko_shell_core::nevershow::NeverShow;
+use pikko_shell_core::pap_rights::{
+    AdminOp, BUILTIN_APPS, DAMAGED, GrantUntil, NEVER_READABLE, NEVER_SHOWN, Rights, RightsFile,
+    RightsTable, defaults_for, load, parse, save, to_toml,
+};
+
+const MAIL: &str = "org.example.Mail";
+const KEEPASS: &str = "org.keepassxc.KeePassXC";
+
+/// A fresh folder of this test's own.
+fn folder(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "pikko-pap-rights-{}-{name}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn table(saved: RightsFile) -> RightsTable {
+    RightsTable::new(saved, NeverShow::default())
+}
+
+fn set(app: &str, rights: u8, flags: u32) -> AdminOp {
+    AdminOp::Set {
+        app_id: app.into(),
+        rights,
+        flags,
+    }
+}
+
+#[test]
+fn builtin_defaults_match_spec_table() {
+    // see on, see text on, act on (asks first by tier), pixels off, teach on.
+    let want = Rights::SEE | Rights::SEE_TEXT | Rights::ACT | Rights::TEACH;
+    for id in BUILTIN_APPS {
+        let d = defaults_for(id, true);
+        assert_eq!(d, want, "{id}");
+        assert!(!d.contains(Rights::PIXELS), "{id}");
+    }
+    let mut t = table(RightsFile::default());
+    let ops = t.sync();
+    for id in BUILTIN_APPS {
+        assert!(ops.contains(&set(id, want.bits(), 0)), "{id}: {ops:?}");
+    }
+}
+
+#[test]
+fn builtin_list_matches_the_desktop_entries() {
+    let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../apps/data");
+    let mut found: Vec<String> = std::fs::read_dir(data)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let id = name.strip_suffix(".desktop")?.to_string();
+            let text = std::fs::read_to_string(e.path()).ok()?;
+            text.lines()
+                .any(|l| l.trim() == "X-Pikko-Builtin=true")
+                .then_some(id)
+        })
+        .collect();
+    found.sort();
+    let mut list: Vec<String> = BUILTIN_APPS.iter().map(|s| s.to_string()).collect();
+    list.sort();
+    assert_eq!(list, found);
+}
+
+#[test]
+fn other_app_defaults_are_teach_only_until_asked() {
+    assert_eq!(defaults_for(MAIL, false), Rights::TEACH);
+    let mut t = table(RightsFile::default());
+    let ops = t.sync();
+    assert!(
+        !ops.iter()
+            .any(|op| matches!(op, AdminOp::Set { app_id, .. } if app_id == MAIL)),
+        "nothing for it until the person answers: {ops:?}"
+    );
+}
+
+#[test]
+fn damaged_file_fails_closed() {
+    for text in [
+        "[apps.\"org.example.Mail\"]\nsee = \"yes\"\n",
+        "[apps.\"org.example.Mail\"]\nsea = true\n",
+        "[other]\nx = 1\n",
+        "not toml [",
+        "[apps.\"two words\"]\nsee = true\n",
+    ] {
+        let f = parse(text);
+        assert!(f.damaged, "{text}");
+        assert!(f.apps.is_empty(), "{text}");
+    }
+    let dir = folder("damaged");
+    let path = dir.join("pap-rights.toml");
+    std::fs::write(&path, "[apps.\"org.example.Mail\"]\nsee = maybe\n").unwrap();
+    let f = load(&path);
+    assert!(f.damaged);
+    let mut t = table(f.clone());
+    let wanted = t.wanted();
+    // Only the built-in apps' defaults, and the never-show apps.
+    assert!(!wanted.contains_key(MAIL));
+    assert_eq!(wanted.get(KEEPASS), Some(&(0, NEVER_READABLE)));
+    // Always counts for this session only: the file isn't written over.
+    assert_eq!(
+        t.grant(MAIL, Rights::SEE | Rights::SEE_TEXT, GrantUntil::Always),
+        None
+    );
+    assert_eq!(t.set_rights(MAIL, Rights::SEE), Err(DAMAGED));
+    assert!(save(&path, &f).is_err());
+    assert!(
+        std::fs::read_to_string(&path).unwrap().contains("maybe"),
+        "untouched"
+    );
+    // A missing file is no choices, not damaged; a folder in its place is.
+    assert_eq!(load(&dir.join("none.toml")), RightsFile::default());
+    assert!(load(&dir).damaged);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn never_show_app_cannot_be_granted() {
+    let mut saved = RightsFile::default();
+    saved.apps.insert(KEEPASS.into(), Rights::ALL);
+    let mut t = table(saved);
+    assert_eq!(t.wanted().get(KEEPASS), Some(&(0, NEVER_READABLE)));
+    assert_eq!(t.grant(KEEPASS, Rights::ALL, GrantUntil::Always), None);
+    assert_eq!(t.set_rights(KEEPASS, Rights::ALL), Err(NEVER_SHOWN));
+    let ops = t.sync();
+    assert!(ops.contains(&set(KEEPASS, 0, NEVER_READABLE)), "{ops:?}");
+    assert!(
+        !ops.iter()
+            .any(|op| matches!(op, AdminOp::Set { app_id, rights, .. } if app_id == KEEPASS && *rights != 0)),
+        "{ops:?}"
+    );
+    // One the person added to never-show.toml, any capitals.
+    let list = NeverShow::from_read(Ok("bundle_ids = [\"org.example.mail\"]\n".into()));
+    let mut t = RightsTable::new(RightsFile::default(), list);
+    assert_eq!(t.grant(MAIL, Rights::ALL, GrantUntil::Session), None);
+    // Sent as the list writes it; the app itself never gets an entry.
+    assert_eq!(
+        t.wanted().get("org.example.mail"),
+        Some(&(0, NEVER_READABLE))
+    );
+    assert!(!t.wanted().contains_key(MAIL));
+    // A never-show list that can't be read: no app but a built-in one.
+    let mut t = RightsTable::new(RightsFile::default(), NeverShow::everything());
+    t.grant(MAIL, Rights::ALL, GrantUntil::Session);
+    assert!(!t.wanted().contains_key(MAIL));
+}
+
+#[test]
+fn session_grant_ends_with_session() {
+    let mut t = table(RightsFile::default());
+    t.sync();
+    let yes = Rights::SEE | Rights::SEE_TEXT | Rights::ACT | Rights::TEACH;
+    assert_eq!(
+        t.grant(MAIL, yes, GrantUntil::Session),
+        None,
+        "nothing saved"
+    );
+    assert_eq!(t.sync(), vec![set(MAIL, yes.bits(), 0)]);
+    assert_eq!(t.sync(), vec![], "told once");
+    t.end_session();
+    assert_eq!(
+        t.sync(),
+        vec![AdminOp::Clear {
+            app_id: MAIL.into()
+        }]
+    );
+    // A built-in app goes back to its defaults, not to nothing.
+    t.grant("org.pikkoos.Notes", Rights::TEACH, GrantUntil::Session);
+    assert_eq!(t.sync(), vec![set("org.pikkoos.Notes", 16, 0)]);
+    t.end_session();
+    assert_eq!(t.sync(), vec![set("org.pikkoos.Notes", yes.bits(), 0)]);
+}
+
+#[test]
+fn always_grant_is_saved() {
+    let dir = folder("always");
+    let path = dir.join("pikko").join("pap-rights.toml");
+    let mut kept = RightsFile::default();
+    kept.apps
+        .insert("org.example.Other".into(), Rights::SEE | Rights::TEACH);
+    save(&path, &kept).unwrap();
+    let mut t = table(load(&path));
+    let yes = Rights::SEE | Rights::SEE_TEXT | Rights::ACT | Rights::TEACH;
+    let file = t
+        .grant(MAIL, yes, GrantUntil::Always)
+        .expect("a file to save");
+    save(&path, &file).unwrap();
+    t.set_saved(load(&path));
+    // It holds this app and keeps the other.
+    let back = load(&path);
+    assert!(!back.damaged);
+    assert_eq!(back.apps.get(MAIL), Some(&yes));
+    assert_eq!(
+        back.apps.get("org.example.Other"),
+        Some(&(Rights::SEE | Rights::TEACH))
+    );
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("[apps.\"org.example.Mail\"]"), "{text}");
+    assert!(text.contains("see_text = true"), "{text}");
+    assert_eq!(text, to_toml(&back));
+    // It outlives the session.
+    t.sync();
+    t.end_session();
+    assert_eq!(t.sync(), vec![], "still granted");
+    assert_eq!(t.wanted().get(MAIL), Some(&(yes.bits(), 0)));
+    // Written whole: nothing else is left in the folder.
+    let names: Vec<String> = std::fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .collect();
+    assert_eq!(names, vec!["pap-rights.toml".to_string()]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn settings_changes_go_to_the_file() {
+    let mut t = table(RightsFile::default());
+    t.grant(MAIL, Rights::ALL, GrantUntil::Session);
+    let file = t.set_rights(MAIL, Rights::SEE).expect("a file");
+    assert_eq!(file.apps.get(MAIL), Some(&Rights::SEE));
+    t.set_saved(file);
+    // The setting wins over the session's grant.
+    assert_eq!(t.wanted().get(MAIL), Some(&(Rights::SEE.bits(), 0)));
+    assert!(t.set_rights("", Rights::SEE).is_err());
+}
+
+#[test]
+fn only_settings_own_unit_may_set_rights() {
+    use pikko_shell_core::pap_rights::settings_scope;
+    let at =
+        |unit: &str| format!("0::/user.slice/user-1000.slice/user@1000.service/app.slice/{unit}\n");
+    assert!(settings_scope(&at(
+        "app-pikko-org.pikkoos.Settings@1a2b3c4d.service"
+    )));
+    assert!(settings_scope(&at("app-org.pikkoos.Settings@9f.service")));
+    for other in [
+        "app-pikko-org.pikkoos.Notes@1a2b3c4d.service",
+        "app-pikko-org.pikkoos.Settings.service",
+        "app-pikko-org.pikkoos.SettingsX@1a.service",
+        "app-pikko-evil.org.pikkoos.Settings@1a.service",
+        "app-pikko-org.pikkoos.Settings@1a.scope",
+        "session-3.scope",
+    ] {
+        assert!(!settings_scope(&at(other)), "{other}");
+    }
+}

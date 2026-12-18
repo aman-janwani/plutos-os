@@ -203,6 +203,14 @@ pub enum AgentCard {
         approve_label: String,
         #[ts(as = "Option<WhereTs>")]
         place: Option<Where>,
+        /// A third answer that is kept (an app's first-use question).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        always_label: Option<String>,
+        /// The decline button's words, when not "Not now".
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        decline_label: Option<String>,
     },
     Refused {
         message: String,

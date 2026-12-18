@@ -8,8 +8,8 @@ use pikko_shell_core::agent::{AgentDown, AgentSignal, UNREADABLE_REPLY};
 use pikko_shell_core::appmatch::AppEntry;
 use pikko_shell_core::dock::{
     ALREADY_ANSWERED, ALREADY_UNDONE, ChatAnswer, DEFAULT_PINNED, DOCK_HEIGHT, DOCK_HOT_STRIP,
-    DockAgent, MAX_UNANSWERED, NOT_OFFERED, app_scope_name, canonical_pin, card_for, card_text,
-    dock_apps,
+    DockAgent, MAX_UNANSWERED, NO_ALWAYS, NOT_OFFERED, app_scope_name, canonical_pin, card_for,
+    card_text, dock_apps,
 };
 use pikko_shell_core::shellctl::{self, Shell1, Verb};
 use pikko_shell_core::toplevel::Toplevel;
@@ -281,6 +281,8 @@ fn answers_become_cards() {
             not_run: vec!["Empty the bin".into()],
             approve_label: "Free up 22 GB".into(),
             place: Some(Where::Device),
+            always_label: None,
+            decline_label: None,
         }
     );
     assert_eq!(
@@ -648,13 +650,15 @@ fn shellctl_verbs_are_fixed_shell1_calls() {
             "ScreenshotBar",
             "CannedAsk",
             "Heads",
-            "ReapplyDisplays"
+            "ReapplyDisplays",
+            "SetRights"
         ]
     );
     // The two step methods take one i32 each; ShowApproval a strict, size-capped JSON
-    // payload, SetPresenting a bool, CannedAsk a kind from a closed set, and Heads returns
-    // one string. The rest take nothing.
-    assert_eq!(shellctl::XML.matches("<arg ").count(), 6);
+    // payload, SetPresenting a bool, CannedAsk a kind from a closed set, Heads returns
+    // one string, and SetRights (pikko-app only) an app id and a byte. The rest take
+    // nothing.
+    assert_eq!(shellctl::XML.matches("<arg ").count(), 8);
     assert_eq!(
         shellctl::XML
             .matches(r#"<arg name="step" type="i" direction="in"/>"#)
@@ -732,13 +736,14 @@ fn shellctl_verbs_are_fixed_shell1_calls() {
         assert_eq!(Shell1::from_call(call.method(), call.step()), Some(call));
     }
     // Called by other Pikko programs (agentd's approvals, presenting mode, canned asks, the
-    // display tools), never by a `pikko-shellctl` verb.
+    // display tools, Settings' rights for apps), never by a `pikko-shellctl` verb.
     let not_verbs = [
         "ShowApproval",
         "SetPresenting",
         "CannedAsk",
         "Heads",
         "ReapplyDisplays",
+        "SetRights",
     ];
     for m in methods.iter().filter(|m| !not_verbs.contains(m)) {
         assert!(
@@ -1000,4 +1005,52 @@ fn the_default_pins_agree_everywhere_and_name_the_one_office_app() {
         canonical_pin("org.pikkoos.Docs.desktop"),
         "org.pikkoos.Office.desktop"
     );
+}
+
+/// Task 24: an app's first-use question takes a kept "Always" and says
+/// "No"; agentd says which questions do with `PapAsk`, just before. No
+/// other question can be answered Always from the dock.
+#[test]
+fn first_use_question_takes_always_only_when_offered() {
+    let mut agent = DockAgent::default();
+    let ask = |n: u128| Response::NeedsApproval {
+        id: id(n),
+        summary: "Let Plutos see and use Mail?".into(),
+        details: vec![],
+        not_run: vec![],
+        approve_label: Some("This time".into()),
+        place: None,
+    };
+    let offer = AgentSignal::Event(Response::PapAsk {
+        id: id(7),
+        always_label: "Always".into(),
+        decline_label: "No".into(),
+    });
+    assert_eq!(agent.on_signal(&offer), None);
+    match agent.on_signal(&AgentSignal::Event(ask(7))) {
+        Some(AgentCard::NeedsApproval {
+            approve_label,
+            always_label,
+            decline_label,
+            ..
+        }) => {
+            assert_eq!(approve_label, "This time");
+            assert_eq!(always_label.as_deref(), Some("Always"));
+            assert_eq!(decline_label.as_deref(), Some("No"));
+        }
+        other => panic!("{other:?}"),
+    }
+    // A question agentd didn't offer it for.
+    match agent.on_signal(&AgentSignal::Event(ask(8))) {
+        Some(AgentCard::NeedsApproval {
+            always_label: None,
+            decline_label: None,
+            ..
+        }) => {}
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(agent.approve_always(id(8)), Err(NO_ALWAYS));
+    assert_eq!(agent.approve_always(id(7)), Ok(()));
+    assert_eq!(agent.approve_always(id(7)), Err(ALREADY_ANSWERED));
+    assert_eq!(agent.approve(id(7)), Err(ALREADY_ANSWERED));
 }

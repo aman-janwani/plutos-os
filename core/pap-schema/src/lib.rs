@@ -65,4 +65,8 @@ pub mod states {
     /// it covers everything under the node. No verb but scrolling is
     /// invoked there, and no input fallback, click or typing lands inside.
     pub const SEE_ONLY: u32 = 1 << 11;
+    /// Set by the helper only, on a window whose app is not who it says:
+    /// the app id the window gives itself differs from the one its unit
+    /// (cgroup) names. Its window counts as unanswered (Task 24).
+    pub const UNPROVEN: u32 = 1 << 12;
 }

@@ -127,6 +127,8 @@ pub struct Host {
     hidden: RefCell<pikko_shell_core::hidden::HiddenTracker>,
     hidden_ticking: Cell<bool>,
     wl: RefCell<Option<WorkerHandle>>,
+    /// The apps' rights in the compositor and in `pap-rights.toml` (Task 24).
+    pap_rights: RefCell<Option<Rc<crate::services::pap_rights::PapRights>>>,
     /// Which kinds of per-screen surface [`Host::watch_outputs`] keeps.
     wallpapers_on: Cell<bool>,
     menubars_on: Cell<bool>,
@@ -369,6 +371,7 @@ impl Host {
             hidden: RefCell::new(hidden::tracker()),
             hidden_ticking: Cell::new(false),
             wl: RefCell::new(None),
+            pap_rights: RefCell::new(None),
             wallpapers_on: Cell::new(false),
             menubars_on: Cell::new(false),
             docks_on: Cell::new(false),
@@ -3069,6 +3072,11 @@ impl Host {
     /// approvals, safe mode, an agentd too old), which the dock queues
     /// behind the answer to the user's ask, and the latest change.
     fn on_agent_signal(&self, s: &AgentSignal) {
+        // Grants, a session's end, agentd gone: the apps' rights first.
+        let rights = self.pap_rights.borrow().clone();
+        if let Some(rights) = rights {
+            rights.on_agent(s);
+        }
         let device_only = match s {
             AgentSignal::Up(status) => Some(Some(status.device_only)),
             AgentSignal::Down | AgentSignal::TooOld => Some(None),
@@ -3220,6 +3228,18 @@ impl Host {
             .approve(id)
             .map_err(str::to_owned)?;
         let r = self.agent_request(Request::Approve { id }).await;
+        Ok(self.dock_agent.borrow_mut().settle_answer(id, r))
+    }
+
+    /// "Always" on a card that offers it (an app's first-use question), as
+    /// for [`dock_approve`](Self::dock_approve). agentd refuses it while the
+    /// screen is locked, and a phone can't send it.
+    async fn dock_approve_always(self: Rc<Self>, id: uuid::Uuid) -> Result<AgentCard, String> {
+        self.dock_agent
+            .borrow_mut()
+            .approve_always(id)
+            .map_err(str::to_owned)?;
+        let r = self.agent_request(Request::ApproveAlways { id }).await;
         Ok(self.dock_agent.borrow_mut().settle_answer(id, r))
     }
 
@@ -4363,6 +4383,29 @@ impl Host {
         });
     }
 
+    /// Starts the apps' rights (Task 24), after the Wayland worker: the
+    /// saved rights, the built-in apps' defaults and the never-show apps go
+    /// to the compositor through it, and again whenever they change.
+    pub fn start_pap_rights(self: &Rc<Self>) {
+        let host = Rc::downgrade(self);
+        let rights = crate::services::pap_rights::PapRights::start(move |op| {
+            if let Some(host) = host.upgrade() {
+                host.window_command(WlCommand::PapRights(op));
+            }
+        });
+        *self.pap_rights.borrow_mut() = Some(rights);
+    }
+
+    /// `Shell1.SetRights` from Settings (the caller was checked): saved in
+    /// `pap-rights.toml`, and given to the app at once.
+    pub fn set_pap_rights(&self, app_id: &str, rights: u8) -> Result<(), String> {
+        let service = self.pap_rights.borrow().clone();
+        match service {
+            Some(s) => s.set_rights(app_id, rights),
+            None => Err("The apps' rights aren't ready yet.".into()),
+        }
+    }
+
     /// The worker ended: its windows can no longer be seen or acted on, so
     /// they are forgotten (no ghost windows) and commands go nowhere. The
     /// worker does not come back; the session restarts the shell with the
@@ -4779,6 +4822,8 @@ fn agent_card_refusal(surface: Surface, call: &Call) -> Option<&'static str> {
         Call::AgentApprove { .. } | Call::AgentDecline { .. } => {
             (!matches!(surface, Surface::Dock | Surface::Home)).then_some(NOT_ON_DOCK)
         }
+        // A kept yes (an app's first-use question): the dock's card only.
+        Call::AgentApproveAlways { .. } => (surface != Surface::Dock).then_some(NOT_ON_DOCK),
         Call::AgentUndo { .. } => (!matches!(
             surface,
             Surface::Dock | Surface::Home | Surface::CommandBar | Surface::Overview
@@ -4917,6 +4962,7 @@ async fn handle(
         }
         Call::AgentAsk { .. }
         | Call::AgentApprove { .. }
+        | Call::AgentApproveAlways { .. }
         | Call::AgentDecline { .. }
         | Call::AgentStartAssistant
         | Call::AgentSetDeviceOnly { .. }
@@ -4955,6 +5001,7 @@ async fn handle(
         // Approval cards are the dock's: only the dock answers them; Undo
         // and Start it come only from where a card shows those buttons.
         ref c @ (Call::AgentApprove { .. }
+        | Call::AgentApproveAlways { .. }
         | Call::AgentDecline { .. }
         | Call::AgentUndo { .. }
         | Call::AgentStartAssistant)
@@ -4967,6 +5014,11 @@ async fn handle(
         Call::AgentApprove { id } => {
             let host = host.ok_or(NOT_OPEN)?;
             let card = host.dock_approve(id).await?;
+            serde_json::to_value(card).map_err(|e| e.to_string())
+        }
+        Call::AgentApproveAlways { id } => {
+            let host = host.ok_or(NOT_OPEN)?;
+            let card = host.dock_approve_always(id).await?;
             serde_json::to_value(card).map_err(|e| e.to_string())
         }
         Call::AgentDecline { id } => {

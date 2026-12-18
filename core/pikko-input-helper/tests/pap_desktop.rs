@@ -1885,6 +1885,65 @@ fn shell_source_is_a_child_of_the_desktop_root() {
 }
 
 #[test]
+fn home_sits_behind_the_windows() {
+    // The home is on the bottom layer: the windows cover it. The root's
+    // children are front to back, so it comes after them, and the dock
+    // (above every window) before them.
+    let mut d = Desktop::new();
+    let shell = |name: &str, at: Option<RectI>, label: &str| {
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        let mut s = NativeSource::shell(name.into(), at.unwrap(), SEE | SEE_TEXT, tx);
+        feed(
+            &mut s,
+            &Provider::new().snapshot(
+                vec![
+                    Node {
+                        name: label.into(),
+                        bounds: rect(0, 0, at.unwrap().w, at.unwrap().h),
+                        children: vec![2],
+                        ..Node::new(1, Role::Pane)
+                    },
+                    Node {
+                        name: format!("{label} button"),
+                        bounds: rect(10, 10, 40, 40),
+                        ..Node::new(2, Role::Button)
+                    },
+                ],
+                vec![],
+            ),
+        );
+        s
+    };
+    let home = shell("home", rect(0, 0, 1440, 900), "Home");
+    let dock = shell("dock", rect(0, 850, 1440, 50), "Dock");
+    let native = shared(vec![home, mail_source(), dock]);
+    let (u, _) = read_native(&mut d, &[mail_window()], &native, &req(None, PapScope::All));
+    let m = mirror_of(&u);
+    let order: Vec<String> = root_children(&m)
+        .iter()
+        .map(|n| n.key.clone().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        order,
+        vec![
+            "shell.dock".to_string(),
+            format!("window.{APP}"),
+            "shell.home".to_string()
+        ],
+        "front to back"
+    );
+    // Its nodes are never a click target by ref.
+    let home_button = m
+        .iter()
+        .find(|n| n.name == "Home button")
+        .expect("the home is read");
+    assert!(
+        ref_element(&m, &format!("#{}", home_button.id)).is_none_or(|e| e.secure),
+        "a shell node can't be clicked by ref"
+    );
+}
+
+#[test]
 fn provider_nodes_stay_inside_their_window() {
     let mut d = Desktop::new();
     let nodes = vec![
@@ -2305,4 +2364,68 @@ fn a_shell_ring_is_where_the_compositor_says() {
     let files = m.node(shell.children[0]).unwrap();
     assert_eq!(files.bounds, rect(10, 855, 40, 40));
     assert!(files.actions.is_empty(), "see only");
+}
+
+#[test]
+fn a_window_is_keyed_by_its_unit_and_unproven_when_it_says_otherwise() {
+    // Task 24: who a window's app is comes from its unit (cgroup), as the
+    // compositor names it; a window giving itself another app id (a built-in
+    // app's, or one the person said Always to) is keyed by its unit's and
+    // marked unproven.
+    let cases: [(&str, Option<&str>, String, bool); 5] = [
+        (
+            "org.pikkoos.Docs",
+            Some("com.example.Evil"),
+            "window.com.example.Evil".into(),
+            true,
+        ),
+        (
+            "org.example.Mail",
+            Some("com.example.Evil"),
+            "window.com.example.Evil".into(),
+            true,
+        ),
+        (APP, Some(APP), format!("window.{APP}"), false),
+        (
+            "firefox_firefox",
+            Some("firefox"),
+            "window.firefox".into(),
+            false,
+        ),
+        (APP, None, format!("window.{APP}"), false),
+    ];
+    for (xdg, unit, key, unproven) in cases {
+        let mut d = Desktop::new();
+        let w = win(1, 46, xdg, "Practice Mail", 0);
+        let reader = FixtureAtspi::from_json(&fixture("practice-mail.json")).expect("fixture");
+        let mut tree = AtspiTree::new(reader, vec![w.clone()]);
+        let never_show = NeverShow::default();
+        let scope_of = move |_: i32| unit.map(String::from);
+        let windows = [w];
+        let view = View {
+            windows: &windows,
+            screens: SCREENS,
+            never_show: &never_show,
+            scope_of: &scope_of,
+            system_prompt: false,
+            protected: &[],
+            native: None,
+        };
+        let u = serve(&mut d, Some(&mut tree), &view, &req(None, PapScope::All)).expect("a read");
+        let m = mirror_of(&u);
+        let top = root_children(&m)[0];
+        assert_eq!(top.key.as_deref(), Some(key.as_str()), "{xdg} in {unit:?}");
+        assert_eq!(
+            top.states.contains(States::UNPROVEN),
+            unproven,
+            "{xdg} in {unit:?}"
+        );
+        // Nothing a provider or the bridge sends says unproven.
+        assert!(
+            m.iter()
+                .skip(2)
+                .all(|n| !n.states.contains(States::UNPROVEN)),
+            "{xdg}"
+        );
+    }
 }

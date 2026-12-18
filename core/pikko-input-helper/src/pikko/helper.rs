@@ -101,6 +101,12 @@ pub struct PikkoHelper {
     /// agentd's `[pap]` values, from its last `PapConfig`.
     // Kept now, read from Task 29 (the settle stage).
     pap_config: std::sync::Mutex<PapConfig>,
+    /// The apps' rights the text-loop session decided (Task 24), until
+    /// `pap_end`; None: today's loop, input goes by the other rules only.
+    pub(super) pap_rights: std::sync::Mutex<Option<invoke::Decided>>,
+    /// The shell's Stop, Pause and Resume a wait heard (Task 28), until
+    /// `events` gives them to agentd.
+    held_events: std::sync::Mutex<Vec<HelperEvent>>,
     /// Invoke request ids (Task 17): each sent once, never again.
     request_ids: RequestIds,
     /// Trees from the apps themselves, from their rings (`rings`).
@@ -155,6 +161,8 @@ impl PikkoHelper {
             atspi: Arc::new(std::sync::Mutex::new(None)),
             desktop: Arc::new(std::sync::Mutex::new(Desktop::new())),
             pap_config: std::sync::Mutex::new(PapConfig::default()),
+            pap_rights: std::sync::Mutex::new(None),
+            held_events: std::sync::Mutex::default(),
             request_ids: RequestIds::new(),
             native: SharedSources::default(),
             rings: tokio::sync::Mutex::default(),
@@ -479,13 +487,28 @@ impl InputHelper for PikkoHelper {
         // The shell is asked first (R5), before anything is read.
         let state = elements::check(&*self.guard).await?;
         let screens = self.screens_now().await?;
-        elements::elements_after_guard(
+        let all = elements::elements_after_guard(
             &state,
             &screens,
             &self.config.never_show,
             self.read_seen(screens.clone(), false),
         )
-        .await
+        .await?;
+        // A text-loop session (Task 24): only elements of windows it may see
+        // and read, as the windows are now (the picture keeps the same).
+        let decided = self
+            .pap_rights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(decided) = decided else {
+            return Ok(all);
+        };
+        let list = windows_now(self.windows.clone()).await?;
+        Ok(all
+            .into_iter()
+            .filter(|e| invoke::seen_at(&list, centre(&e.frame), &decided, &proc_scope_app_id))
+            .collect())
     }
     async fn element_at(&self, p: Point) -> Result<Option<Element>, HelperError> {
         if !self.display_reachable() {
@@ -568,7 +591,17 @@ impl InputHelper for PikkoHelper {
         })
         .await
     }
+    async fn pap_rights(
+        &self,
+        rights: std::collections::BTreeMap<String, u8>,
+    ) -> Result<(), HelperError> {
+        *self.pap_rights.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(rights.into_iter().collect());
+        Ok(())
+    }
     async fn pap_end(&self) -> Result<(), HelperError> {
+        // The session is over: input goes by the other rules again.
+        *self.pap_rights.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let live = self.rings.lock().await.live.take();
         if let Some(c) = live {
             c.stop().await;
@@ -603,6 +636,34 @@ impl InputHelper for PikkoHelper {
         )
         .await
     }
+    async fn pap_wait(
+        &self,
+        cond: &str,
+        timeout: std::time::Duration,
+    ) -> Result<pap_tree::WaitOutcome, HelperError> {
+        if !self.display_reachable() {
+            return Err(HelperError::Unreachable);
+        }
+        // A locked or shared screen is refused, as for any read, and while
+        // a system prompt is open nothing is read.
+        let state = elements::check(&*self.guard).await?;
+        if state.system_prompt {
+            return Err(HelperError::Failed(SYSTEM_PROMPT_OPEN.into()));
+        }
+        // A wait before any read still watches the apps' own trees, and
+        // the student's own input.
+        self.follow_rings().await;
+        self.ensure_activity();
+        crate::pap::serve::serve_wait(
+            &self.desktop,
+            &self.native,
+            cond,
+            timeout,
+            self,
+            &self.config.waits,
+        )
+        .await
+    }
     async fn pap_files(&self, q: PapFilesQuery) -> Result<PapFiles, HelperError> {
         if !self.display_reachable() {
             return Err(HelperError::Unreachable);
@@ -615,18 +676,68 @@ impl InputHelper for PikkoHelper {
         Ok(invoke::files(&d, &s, &q))
     }
     async fn events(&self) -> Result<Vec<HelperEvent>, HelperError> {
-        // The shell's own events (its buttons) and the latch's Pause, in order.
+        // What a wait heard from the shell first (it came first), then the
+        // shell's own events (its buttons) and the latch's Pause, in order.
         let shell = self.guard.events().await;
+        let mut out = std::mem::take(&mut *held(&self.held_events));
         let own = self.latch.take_events();
         match shell {
-            Ok(mut all) => {
-                all.extend(own);
-                Ok(all)
+            Ok(all) => {
+                out.extend(all);
+                out.extend(own);
+                Ok(out)
             }
-            // The shell not answering must not lose a Pause the helper noticed itself.
-            Err(_) if !own.is_empty() => Ok(own),
+            // The shell not answering must not lose a Pause the helper noticed
+            // itself, nor what a wait heard.
+            Err(_) if !out.is_empty() || !own.is_empty() => {
+                out.extend(own);
+                Ok(out)
+            }
             Err(e) => Err(e),
         }
+    }
+}
+
+fn held(m: &std::sync::Mutex<Vec<HelperEvent>>) -> std::sync::MutexGuard<'_, Vec<HelperEvent>> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What ends a wait early, as the live helper knows it (Task 28).
+#[async_trait]
+impl crate::pap::wait::WaitWatch for PikkoHelper {
+    async fn ended(
+        &self,
+        since: Instant,
+        input_expected: bool,
+    ) -> Result<Option<pap_tree::WaitOutcome>, HelperError> {
+        use pap_tree::WaitOutcome;
+        // Nothing about the trees under a lock, a shared screen or a
+        // system prompt.
+        let state = elements::check(&*self.guard).await?;
+        if state.system_prompt {
+            return Err(HelperError::Failed(SYSTEM_PROMPT_OPEN.into()));
+        }
+        // The bar's buttons: heard here, kept for agentd's next `events`.
+        if let Ok(heard) = self.guard.events().await
+            && !heard.is_empty()
+        {
+            let stop = heard.contains(&HelperEvent::Stop);
+            let pause = heard.contains(&HelperEvent::Pause);
+            held(&self.held_events).extend(heard);
+            if stop {
+                return Ok(Some(WaitOutcome::Stopped));
+            }
+            if pause {
+                return Ok(Some(WaitOutcome::Interrupted));
+            }
+        }
+        if !input_expected && self.latch.since(since) == Some(true) {
+            return Ok(Some(WaitOutcome::Interrupted));
+        }
+        Ok(None)
+    }
+    fn input_since(&self, t: Instant) -> Option<bool> {
+        self.latch.since(t)
     }
 }
 
@@ -662,6 +773,12 @@ impl InvokeEnv for LiveEnv<'_> {
             return Err(HelperError::Unreachable);
         }
         perform::perform_press(&*self.0.guard, &Live(self.0), id, seq, name).await
+    }
+    fn watch(&self) -> &dyn crate::pap::wait::WaitWatch {
+        self.0
+    }
+    fn wait_limits(&self) -> crate::pap::wait::WaitLimits {
+        self.0.config.waits.clone()
     }
     async fn shortcut(&self, src: &SourceRef, combo: &str) -> Result<bool, HelperError> {
         let list = windows_now(self.0.windows.clone()).await?;
@@ -783,8 +900,20 @@ impl perform::Surface for Live<'_> {
         // The windows now: a Settings window anywhere it lands, and the
         // see-only parts of the apps' own trees.
         let list = windows_now(self.0.windows.clone()).await?;
+        let decided = self
+            .0
+            .pap_rights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let sources = self.0.native.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(invoke::input_refusal(&list, &sources, at))
+        Ok(invoke::input_refusal_with(
+            &list,
+            &sources,
+            at,
+            decided.as_ref(),
+            &proc_scope_app_id,
+        ))
     }
 }
 
@@ -902,6 +1031,14 @@ fn insert_into_focused(
         .as_mut()
         .ok_or("the accessibility bus is not reachable")?;
     tree.reader_mut().insert_text(&node, text)
+}
+
+/// The middle of a rectangle.
+fn centre(r: &Rect) -> Point {
+    Point {
+        x: r.x + r.width / 2.0,
+        y: r.y + r.height / 2.0,
+    }
 }
 
 #[cfg(test)]

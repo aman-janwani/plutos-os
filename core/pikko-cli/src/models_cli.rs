@@ -1,4 +1,4 @@
-//! `pikko models`: the screen-reading model and the image-capable list.
+//! `pikko models`: the screen-reading models and the image-capable list.
 
 use pikko_agent::model::OPENROUTER_KEY;
 use pikko_agent::models_cmd::{
@@ -33,6 +33,12 @@ pub fn show() -> u8 {
         Some(m) => println!("cloud_vision_model  {}", strip_control(m, false)),
         None => println!(
             "cloud_vision_model  not chosen yet (choose with: pikko models set cloud_vision_model <id>)"
+        ),
+    }
+    match &models.local_agent_model {
+        Some(m) => println!("local_agent_model   {}", strip_control(m, false)),
+        None => println!(
+            "local_agent_model   not chosen yet (choose with: pikko models set local_agent_model <id>)"
         ),
     }
     if !key_present() {

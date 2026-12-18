@@ -606,6 +606,13 @@ impl Service {
                     },
                 }
             }
+            // Only a question that offers Always takes it (an app's first use).
+            Request::ApproveAlways { id } => match &self.computer {
+                Some(computer) => computer.approve_always(id).await,
+                None => Response::Error {
+                    message: crate::computer::service::NO_ALWAYS.into(),
+                },
+            },
             Request::Decline { id } => {
                 if let Some(computer) = &self.computer
                     && let Some(answer) = computer.decline(id)

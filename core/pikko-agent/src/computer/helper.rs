@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -197,6 +197,17 @@ pub trait InputHelper: Send + Sync {
         let _ = c;
         Err(HelperError::Failed(CANT_READ_TREES.into()))
     }
+    /// The apps' rights the text loop decided (Task 24), by app (its
+    /// unit's id), sent whenever they change: from then until `pap_end`
+    /// no input lands in a window whose app isn't in it with `act`, or is
+    /// unproven. A helper that can't tell does nothing with it.
+    async fn pap_rights(
+        &self,
+        rights: std::collections::BTreeMap<String, u8>,
+    ) -> Result<(), HelperError> {
+        let _ = rights;
+        Ok(())
+    }
     /// One named action (Task 17): sent to the app that owns the node, with
     /// input only as the risk rules allow when it doesn't answer. A helper
     /// without named actions says it can't.
@@ -210,6 +221,18 @@ pub trait InputHelper: Send + Sync {
     async fn pap_files(&self, q: PapFilesQuery) -> Result<PapFiles, HelperError> {
         let _ = q;
         Err(HelperError::Failed(CANT_NAME_FILES.into()))
+    }
+    /// Waits for `cond` (`pap_tree::parse`'s grammar, such as `node save
+    /// enabled` or `settled 150`) on the apps' trees, for at most
+    /// `timeout`, and answers once (Task 28). A condition it can't watch is
+    /// refused in words. A helper that can't wait says so.
+    async fn pap_wait(
+        &self,
+        cond: &str,
+        timeout: Duration,
+    ) -> Result<pap_tree::WaitOutcome, HelperError> {
+        let _ = (cond, timeout);
+        Err(HelperError::Failed(super::pap::wire::CANT_WAIT_HERE.into()))
     }
 }
 
@@ -248,6 +271,8 @@ struct State {
     no_looks: bool,
     pap_reads: Vec<PapRead>,
     pap_configs: Vec<PapConfig>,
+    /// What `pap_rights` was told, in order.
+    pap_rights: Vec<std::collections::BTreeMap<String, u8>>,
     pap_ends: usize,
     /// "config" and "read", in the order they came.
     pap_calls: Vec<&'static str>,
@@ -259,6 +284,9 @@ struct State {
     shared_documents: std::collections::HashSet<u64>,
     file_tokens: std::collections::HashMap<String, String>,
     files_asked: Vec<PapFilesQuery>,
+    /// `pap_wait`: each condition and timeout asked, and what to answer.
+    waits: Vec<(String, Duration)>,
+    wait_answers: VecDeque<Result<pap_tree::WaitOutcome, HelperError>>,
 }
 
 /// Scripted helper: nothing real is touched.
@@ -370,6 +398,10 @@ impl FakeHelper {
     pub fn pap_configs(&self) -> Vec<PapConfig> {
         self.st().pap_configs.clone()
     }
+    /// What `pap_rights` was told, in order.
+    pub fn pap_rights_sent(&self) -> Vec<std::collections::BTreeMap<String, u8>> {
+        self.st().pap_rights.clone()
+    }
     /// How many times it was told nobody needs the trees (`pap_end`).
     pub fn pap_ends(&self) -> usize {
         self.st().pap_ends
@@ -391,6 +423,15 @@ impl FakeHelper {
             .push_back((answer, Some(Box::new(effect))));
     }
     /// What `pap_invoke` was asked, in order.
+    /// Queues what one `pap_wait` answers. With none queued it answers
+    /// true at once.
+    pub fn push_wait(&self, answer: Result<pap_tree::WaitOutcome, HelperError>) {
+        self.st().wait_answers.push_back(answer);
+    }
+    /// Every `pap_wait` asked: its condition and timeout, in order.
+    pub fn pap_waits(&self) -> Vec<(String, Duration)> {
+        self.st().waits.clone()
+    }
     pub fn invokes(&self) -> Vec<PapInvoke> {
         self.st().invokes.clone()
     }
@@ -577,6 +618,14 @@ impl InputHelper for FakeHelper {
         self.st().pap_ends += 1;
         Ok(())
     }
+    async fn pap_rights(
+        &self,
+        rights: std::collections::BTreeMap<String, u8>,
+    ) -> Result<(), HelperError> {
+        self.check()?;
+        self.st().pap_rights.push(rights);
+        Ok(())
+    }
     async fn pap_config(&self, c: PapConfig) -> Result<(), HelperError> {
         self.check()?;
         let mut s = self.st();
@@ -616,5 +665,17 @@ impl InputHelper for FakeHelper {
         };
         s.files_asked.push(q);
         Ok(answer)
+    }
+    async fn pap_wait(
+        &self,
+        cond: &str,
+        timeout: Duration,
+    ) -> Result<pap_tree::WaitOutcome, HelperError> {
+        self.check()?;
+        let mut s = self.st();
+        s.waits.push((cond.to_string(), timeout));
+        s.wait_answers
+            .pop_front()
+            .unwrap_or(Ok(pap_tree::WaitOutcome::True { after_ms: 0 }))
     }
 }

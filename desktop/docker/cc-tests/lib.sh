@@ -8,6 +8,9 @@
 #                                 every event line to FILE (sets CC_WATCH_PID)
 #   cc_phase FILE                 the last SessionView phase in FILE (Done, HandedOver, ...)
 #   cc_text FILE                  the last SessionView text in FILE
+#   cc_screenshot_loop            after rig_up: agentd's sessions use today's screenshot loop
+#                                 ([pap] text_loop = false; the text loop is on by default),
+#                                 for the tests of that loop
 
 cc_wait_pending() {
   local timeout="${1:-10}" tries id
@@ -83,4 +86,10 @@ cc_phase() {
 
 cc_text() {
   jq -r 'select(.type == "session") | .data.text' "$1" 2>/dev/null | tail -n 1
+}
+
+cc_screenshot_loop() {
+  # agentd --fake-system reads its config beside its socket.
+  mkdir -p "$XDG_RUNTIME_DIR/pikko"
+  printf '[pap]\ntext_loop = false\n' >"$XDG_RUNTIME_DIR/pikko/config.toml"
 }

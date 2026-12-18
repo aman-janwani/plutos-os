@@ -21,8 +21,8 @@ use std::time::Instant;
 use async_trait::async_trait;
 use pap::desktop::{Desktop, SourceRef, View};
 use pap::invoke::{
-    InvokeEnv, RequestIds, SETTINGS_WORDS, TIMED_OUT, files, input_refusal, invoke,
-    source_window_focused,
+    Decided, InvokeEnv, NO_ACT_WORDS, RequestIds, SETTINGS_WORDS, TIMED_OUT, UNPROVEN_WORDS, files,
+    input_refusal, input_refusal_with, invoke, seen_at, source_window_focused,
 };
 use pap::serve::serve;
 use pap::sources::{NativeSource, Refusal, SharedSources, Taken};
@@ -986,6 +986,55 @@ fn input_never_lands_in_see_only_or_settings() {
 }
 
 #[test]
+fn input_never_lands_in_an_app_without_act() {
+    // Task 24: the compositor says the app may be read, not used. No
+    // click or key lands in its window, however the window is read (a
+    // bridge press, a fallback click after an invoke that wasn't answered).
+    let native = SharedSources::default();
+    let (mut s, _rx, _p) = mail_source();
+    s.rights = 1 | 2;
+    add(&native, 1, s);
+    let sources = native.lock().unwrap();
+    let windows = [mail_window(), settings_window()];
+    let at = |x, y| Some(Point { x, y });
+    // "New note", fine with act, is refused without it.
+    assert_eq!(
+        input_refusal(&windows, &sources, at(150.0, 80.0)),
+        Some(NO_ACT_WORDS)
+    );
+    // Keys go to the focused window: the same.
+    assert_eq!(input_refusal(&windows, &sources, None), Some(NO_ACT_WORDS));
+    // Off its window nothing changes.
+    assert_eq!(input_refusal(&windows, &sources, at(50.0, 800.0)), None);
+    drop(sources);
+    // act given again (scene_rights): it may.
+    native.lock().unwrap().get_mut(1).unwrap().rights = 1 | 2 | 4;
+    let sources = native.lock().unwrap();
+    assert_eq!(input_refusal(&windows, &sources, at(150.0, 80.0)), None);
+}
+
+#[test]
+fn teach_follows_the_scene_rights() {
+    let (mut s, _rx, _p) = mail_source();
+    assert!(!s.may_teach(), "teach wasn't given");
+    s.rights |= 16;
+    assert!(s.may_teach());
+    let (tx, _rx) = mpsc::channel(1);
+    let shell = NativeSource::shell(
+        "dock".into(),
+        RectI {
+            x: 0,
+            y: 0,
+            w: 10,
+            h: 10,
+        },
+        1 | 2 | 16,
+        tx,
+    );
+    assert!(!shell.may_teach(), "never over the shell's own surfaces");
+}
+
+#[test]
 fn request_ids_start_somewhere_new_and_never_repeat() {
     let firsts: Vec<u64> = (0..4).map(|_| RequestIds::new().take()).collect();
     for f in &firsts {
@@ -1700,4 +1749,168 @@ fn a_bridge_window_names_no_files() {
     };
     let got = files(&d.lock().unwrap(), &native.lock().unwrap(), &q);
     assert!(got.documents.is_empty());
+}
+
+#[test]
+fn input_needs_a_decided_right_in_a_text_loop_session() {
+    // Task 24: a text-loop session tells the helper the rights it decided;
+    // from then input lands only in a window whose app (its unit's) has
+    // `act`, and never in one whose own app id isn't its unit's.
+    let native = SharedSources::default();
+    let sources = native.lock().unwrap();
+    let windows = [mail_window(), settings_window()];
+    let at = Some(Point { x: 150.0, y: 80.0 });
+    let no_unit = |_: i32| None;
+    // Today's loop: the other rules only.
+    assert_eq!(
+        input_refusal_with(&windows, &sources, at, None, &no_unit),
+        None
+    );
+    let mut decided = Decided::new();
+    // No answer yet: fail closed.
+    assert_eq!(
+        input_refusal_with(&windows, &sources, at, Some(&decided), &no_unit),
+        Some(NO_ACT_WORDS)
+    );
+    decided.insert(APP.into(), 1 | 2 | 16);
+    assert_eq!(
+        input_refusal_with(&windows, &sources, at, Some(&decided), &no_unit),
+        Some(NO_ACT_WORDS),
+        "read but not used"
+    );
+    decided.insert(APP.into(), 1 | 2 | 4 | 16);
+    assert_eq!(
+        input_refusal_with(&windows, &sources, at, Some(&decided), &no_unit),
+        None
+    );
+    assert_eq!(
+        input_refusal_with(&windows, &sources, None, Some(&decided), &no_unit),
+        None,
+        "keys to the focused window"
+    );
+    // Its unit names it the same: still by its unit's id.
+    let same = |_: i32| Some(APP.to_string());
+    assert_eq!(
+        input_refusal_with(&windows, &sources, at, Some(&decided), &same),
+        None
+    );
+    // Its unit names another app (it claims APP's id): never, whatever
+    // APP was told, and not under the other id either.
+    let other = |_: i32| Some("com.example.Evil".to_string());
+    assert_eq!(
+        input_refusal_with(&windows, &sources, at, Some(&decided), &other),
+        Some(UNPROVEN_WORDS)
+    );
+    decided.insert("com.example.Evil".into(), 1 | 2 | 4 | 16);
+    assert_eq!(
+        input_refusal_with(&windows, &sources, at, Some(&decided), &other),
+        Some(UNPROVEN_WORDS)
+    );
+    // Settings stays Settings.
+    assert_eq!(
+        input_refusal_with(
+            &windows,
+            &sources,
+            Some(Point { x: 900.0, y: 200.0 }),
+            Some(&decided),
+            &no_unit
+        ),
+        Some(SETTINGS_WORDS)
+    );
+}
+
+#[test]
+fn a_session_sees_only_the_windows_it_may() {
+    // Task 24: what the helper lists for a text-loop session (and keeps in
+    // its pictures) is in a proven window decided with see and see text,
+    // and only while the focused window is one (its popups lie anywhere).
+    let windows = [mail_window(), settings_window()];
+    let no_unit = |_: i32| None;
+    let mut decided = Decided::new();
+    decided.insert(APP.into(), 1 | 2 | 4 | 16);
+    decided.insert(SETTINGS.into(), 1 | 2 | 4 | 16);
+    let at = |x, y| Point { x, y };
+    assert!(seen_at(&windows, at(150.0, 80.0), &decided, &no_unit));
+    assert!(seen_at(&windows, at(900.0, 200.0), &decided, &no_unit));
+    assert!(
+        !seen_at(&windows, at(50.0, 800.0), &decided, &no_unit),
+        "outside every window: a popup, the desktop"
+    );
+    let other = |_: i32| Some("com.example.Evil".to_string());
+    assert!(
+        !seen_at(&windows, at(150.0, 80.0), &decided, &other),
+        "unproven"
+    );
+    // Mail (focused) without see text: nothing is seen, Settings neither.
+    decided.insert(APP.into(), 1 | 16);
+    assert!(!seen_at(&windows, at(150.0, 80.0), &decided, &no_unit));
+    assert!(!seen_at(&windows, at(900.0, 200.0), &decided, &no_unit));
+    // An app not decided at all (a window that appeared since): unseen.
+    decided.remove(APP);
+    assert!(!seen_at(&windows, at(150.0, 80.0), &decided, &no_unit));
+}
+
+// ---- wait_for (Task 28) -----------------------------------------------------
+
+#[tokio::test(start_paused = true)]
+async fn wait_for_is_read_first_and_waited_for_after_the_action() {
+    let mut w = world();
+    let env = Env::default();
+    let ids = RequestIds::new();
+    let new_note = keyed(&w.seen, "notes.new");
+    let ms = std::time::Duration::from_millis;
+
+    // A condition it can't wait for: refused, and nothing sent or pressed.
+    let mut i = inv(&w.seen, Some(new_note), "press");
+    i.wait_for = Some("wait a bit".into());
+    assert_eq!(
+        run(&w, &env, &ids, i).await,
+        PapInvokeOutcome::Refused("I can't wait for that.".into())
+    );
+    assert!(sent(&mut w.rx).is_empty());
+    env.no_input();
+
+    // Done, then the answer waits until the app's tree shows the condition.
+    let mut i = inv(&w.seen, Some(new_note), "press");
+    i.wait_for = Some("node notes.new focused".into());
+    let start = tokio::time::Instant::now();
+    let (rx, provider, native) = (&mut w.rx, &mut w.provider, &w.native);
+    let (out, ()) = tokio::join!(invoke(&w.desktop, native, &ids, &env, i), async move {
+        answer_next(rx, provider, native, pb::InvokeStatus::Done, None).await;
+        tokio::time::sleep(ms(40)).await;
+        let (mut nodes, actions) = mail_nodes();
+        nodes[1].states |= States::FOCUSED;
+        let mut new = Mirror::from_tree(0, 1, nodes, None);
+        new.set_actions(actions);
+        let d = diff(&provider.tree, &new, &mut provider.strings);
+        provider.tree = new;
+        let f = provider.frame(Body::Diff(d));
+        let mut sources = native.lock().unwrap();
+        assert!(matches!(
+            sources.get_mut(1).unwrap().take(&f),
+            Taken::Applied(_)
+        ));
+    });
+    assert!(matches!(out.unwrap(), PapInvokeOutcome::Done { .. }));
+    assert_eq!(start.elapsed(), ms(40), "answered once it held");
+
+    // One that never holds: the answer is the same, after the invoke's
+    // own timeout.
+    let mut i = inv(&w.seen, Some(new_note), "press");
+    i.wait_for = Some("node notes.new busy".into());
+    i.timeout_ms = 1500;
+    let start = tokio::time::Instant::now();
+    let (out, ()) = tokio::join!(
+        invoke(&w.desktop, &w.native, &ids, &env, i),
+        answer_next(
+            &mut w.rx,
+            &mut w.provider,
+            &w.native,
+            pb::InvokeStatus::Done,
+            None
+        )
+    );
+    assert!(matches!(out.unwrap(), PapInvokeOutcome::Done { .. }));
+    assert_eq!(start.elapsed(), ms(1500));
+    env.no_input();
 }

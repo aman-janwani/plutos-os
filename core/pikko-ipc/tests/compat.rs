@@ -766,10 +766,10 @@ fn features_list_left_out_when_empty() {
 }
 
 /// The version is bumped when the protocol gains something a client may want
-/// to detect (5: `pap_dump`). A stray bump shows up here.
+/// to detect (6: `approve_always` and `pap_grant`). A stray bump shows up here.
 #[test]
 fn protocol_version_is_the_one_this_branch_set() {
-    assert_eq!(PROTOCOL_VERSION, 5);
+    assert_eq!(PROTOCOL_VERSION, 6);
 }
 
 // ------------------------------------------------------------ protocol 3
@@ -1301,7 +1301,6 @@ fn stop_all_round_trips_and_an_old_agentd_rejects_it() {
 
 #[test]
 fn protocol_is_5_and_old_lines_are_byte_identical() {
-    assert_eq!(PROTOCOL_VERSION, 5);
     // Every request and reply from before protocol 5 serialises as it did.
     for (value, line) in [
         (json(&Request::Status), r#"{"type":"status"}"#),
@@ -1361,4 +1360,63 @@ fn pap_dump_round_trips() {
     assert!(
         serde_json::from_str::<v030::Request>(&json(&Request::PapDump { window: None })).is_err()
     );
+}
+
+// ------------------------------------------------------------ protocol 6
+
+#[test]
+fn approve_always_and_pap_grant_round_trip_and_old_lines_stay() {
+    assert_eq!(PROTOCOL_VERSION, 6);
+    let id = Uuid::nil();
+    // The old answers are byte-identical.
+    assert_eq!(
+        json(&Request::Approve { id }),
+        r#"{"type":"approve","id":"00000000-0000-0000-0000-000000000000"}"#
+    );
+    let always = Request::ApproveAlways { id };
+    assert_eq!(
+        json(&always),
+        r#"{"type":"approve_always","id":"00000000-0000-0000-0000-000000000000"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<Request>(&json(&always)).unwrap(),
+        always
+    );
+    // An older agentd doesn't know it, so it answers Error and nothing is kept.
+    assert!(serde_json::from_str::<v030::Request>(&json(&always)).is_err());
+    let grant = Response::PapGrant {
+        app_id: "org.example.Mail".into(),
+        rights: 23,
+        until: GrantUntil::Always,
+    };
+    assert_eq!(
+        json(&grant),
+        r#"{"type":"pap_grant","data":{"app_id":"org.example.Mail","rights":23,"until":"always"}}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<Response>(&json(&grant)).unwrap(),
+        grant
+    );
+    let session = Response::PapGrant {
+        app_id: "org.example.Mail".into(),
+        rights: 23,
+        until: GrantUntil::Session,
+    };
+    assert!(json(&session).contains(r#""until":"session""#));
+}
+
+#[test]
+fn pap_ask_round_trips() {
+    let ask = Response::PapAsk {
+        id: Uuid::nil(),
+        always_label: "Always".into(),
+        decline_label: "No".into(),
+    };
+    assert_eq!(
+        json(&ask),
+        r#"{"type":"pap_ask","data":{"id":"00000000-0000-0000-0000-000000000000","always_label":"Always","decline_label":"No"}}"#
+    );
+    assert_eq!(serde_json::from_str::<Response>(&json(&ask)).unwrap(), ask);
+    // An older client doesn't know it, and shows the question as before.
+    assert!(serde_json::from_str::<v030::Response>(&json(&ask)).is_err());
 }

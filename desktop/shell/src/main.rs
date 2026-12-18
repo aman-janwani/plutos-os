@@ -139,6 +139,8 @@ fn main() -> glib::ExitCode {
         // was updated" (this binary replaced on disk).
         shell.start_power_watch();
         shell.start_wayland_worker();
+        // The apps' rights go to the compositor through the worker.
+        shell.start_pap_rights();
         shell.start_night_light_schedule();
         // Settings, Appearance: the colour scheme follows `scheme-mode`.
         if let Some(driver) = services::scheme::Driver::new(services::clock::system_clock()) {
