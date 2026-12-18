@@ -64,7 +64,7 @@ RUN --mount=type=cache,id=pikko-sccache-apps,target=/sccache,sharing=locked \
     if [ -n "$PIKKO_SCCACHE" ]; then export RUSTC_WRAPPER=sccache SCCACHE_DIR=/sccache SCCACHE_CACHE_SIZE=10G; fi \
  && if [ -n "$PIKKO_CARGO_JOBS" ]; then export CARGO_BUILD_JOBS="$PIKKO_CARGO_JOBS"; fi \
  && cargo build --release --locked --manifest-path desktop/Cargo.toml \
-      -p pikko-shell -p pikko-session -p pikko-app-host -p pikko-terminal -p pikko-camera -p pikko-camera-core -p pikko-browser \
+      -p pikko-shell -p pikko-session -p pikko-app-host -p pikko-terminal -p pikko-camera -p pikko-camera-core -p pikko-browser -p pikko-browser-pages \
  && cargo deb --manifest-path desktop/Cargo.toml -p pikko-shell --no-build --output /out/ \
  && cargo deb --manifest-path desktop/Cargo.toml -p pikko-app-host --no-build --output /out/ \
  && if [ -n "$PIKKO_SCCACHE" ]; then sccache --show-stats | grep -E "^(Compile requests|Cache hits|Cache misses) " || true; sccache --stop-server >/dev/null 2>&1 || true; echo "memory peak: $(( $(cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo 0) / 1048576 )) MB"; fi

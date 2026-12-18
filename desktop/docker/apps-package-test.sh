@@ -163,6 +163,17 @@ rules="$(sed -n '/^profile /,/^}/p' "$P" | grep -vE '^[[:space:]]*(#|$)|^profile
 [ "$rules" = "$(printf '  userns,\n  include if exists <local/pikko-browser>')" ] || fail "$P grants more than userns: $rules"
 ! grep -v '^[[:space:]]*#' "$P" | grep -q bwrap || fail "$P names bwrap outside its comments"
 apparmor_parser -Q -K "$P" || fail "apparmor_parser does not accept $P"
+# Its web process extension (Task 45f): WebKit loads every library in the
+# folder into each page's web process, so the folder is root's, no one else
+# may write it, and it holds pikko-browser-pages' library alone.
+X=/usr/lib/pikko-browser/web-process-extensions
+[ -d "$X" ] || fail "$X is missing"
+[ "$(stat -c '%U:%G %a' "$X")" = "root:root 755" ] || fail "$X is not root's, or others may write it: $(stat -c '%U:%G %a' "$X")"
+[ "$(ls -A "$X")" = libpikko_browser_pages.so ] || fail "$X holds more than the browser's extension: $(ls -A "$X")"
+[ "$(stat -c '%U:%G %a' "$X/libpikko_browser_pages.so")" = "root:root 644" ] || fail "the extension is not root's 644"
+dpkg-query -L pikko-apps | grep -qx "$X/libpikko_browser_pages.so" || fail "pikko-apps does not own the extension"
+nm -D --defined-only "$X/libpikko_browser_pages.so" | grep -qw webkit_web_process_extension_initialize ||
+  fail "the extension has no WebKit entry point"
 echo "browser: binary and AppArmor profile OK"
 
 for b in /usr/bin/pikko-app /usr/bin/pikko-terminal /usr/bin/pikko-drafts /usr/bin/pikko-camera /usr/libexec/pikko/pikko-scan /usr/bin/pikko-browser; do

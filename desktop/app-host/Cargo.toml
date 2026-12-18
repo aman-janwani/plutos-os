@@ -102,6 +102,10 @@ assets = [
   # sandbox works under Ubuntu's user-namespace limit. A conffile (cargo-deb
   # marks everything under /etc); debian/postinst loads it.
   ["../apps/data/apparmor/pikko-browser", "etc/apparmor.d/", "644"],
+  # Its web process extension (Task 45f, pikko-browser-pages): WebKit loads
+  # every library in this folder into each page's web process, so the folder
+  # is root's and holds this one library only.
+  ["target/release/libpikko_browser_pages.so", "usr/lib/pikko-browser/web-process-extensions/", "644"],
   # pikko-scan is a desktop-workspace binary (pikko-camera-core), so it ships
   # here: the core package cannot carry a binary from the other workspace.
   ["target/release/pikko-scan", "usr/libexec/pikko/", "755"],
