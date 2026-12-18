@@ -11,10 +11,13 @@ use std::time::Duration;
 use async_trait::async_trait;
 use image::{ImageFormat, Rgba, RgbaImage};
 use pikko_agent::computer::consent::{FileAccess, ScreenAccess};
+use pikko_agent::computer::pap::rights::{app_name, question_summary};
 use pikko_agent::computer::service::{
     CLOUD_LOOK_SENTENCE, ComputerService, DEVICE_ONLY_WORDS, HelperFactory, VisionSource,
 };
-use pikko_agent::computer::session::{CANT_READ_ON_DEVICE, PICTURE_NEEDS_CLOUD};
+use pikko_agent::computer::session::{
+    CANT_READ_ON_DEVICE, PICTURE_NEEDS_CLOUD, waiting_hidden_words,
+};
 use pikko_agent::computer::*;
 use pikko_agent::ipc::{Response, SessionPhase, SessionView, Where};
 use pikko_agent::lock::LockWatch;
@@ -429,6 +432,51 @@ async fn device_only_without_local_model_keeps_todays_words() {
     assert_eq!(r.factory.starts.load(SeqCst), 0);
     assert!(r.computer.pending().is_empty());
     assert_eq!(r.source.cloud_asks.load(SeqCst), 0);
+}
+
+#[tokio::test]
+async fn device_only_hides_an_unanswered_app_asks_and_goes_on() {
+    // The founder's ruling on Tasks 24 and 38: with "This device only" on,
+    // an app whose first-use question has no answer is hidden (left out of
+    // the tree), its question is asked, and the session goes on on the
+    // device: no picture, no cloud, no giving up.
+    let r = rig();
+    // A rights gate with nothing saved: the practice app isn't built in,
+    // so it is unanswered.
+    r.computer
+        .set_pap_rights(r._dir.path().join("pap-rights.toml"));
+    let mut rx = r.events.subscribe();
+    r.helper.push_pap(pap_frames());
+    r.local.push(LOOK, json!({}));
+    r.local
+        .push(DONE, json!({ "summary": "Nothing I may use." }));
+    run_session(&r, "Press Apply").await;
+    let calls = r.local.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls.iter().all(|c| c.by_turns && c.picture.is_none()));
+    let text = turns_text(&calls[1]);
+    assert!(!text.contains("Apply"), "the app's tree is hidden: {text}");
+    let name = app_name("org.pikkoos.CcPractice");
+    assert!(text.contains(&waiting_hidden_words(&name)), "{text}");
+    assert!(!text.contains("blacked out"), "{text}");
+    assert_eq!(r.helper.captures(), 0);
+    assert_eq!(r.source.cloud_asks.load(SeqCst), 0);
+    // Its question was asked.
+    let seen = events(&mut rx);
+    assert!(
+        seen.iter().any(|e| matches!(
+            e,
+            Response::NeedsApproval { summary, .. } if *summary == question_summary(&name)
+        )),
+        "{seen:?}"
+    );
+    // The session went on to the model's own end, not CANT_READ_ON_DEVICE.
+    let log = r.computer.last_session_log();
+    assert!(
+        log.iter().any(|s| s.text.starts_with("Finished")),
+        "{log:?}"
+    );
+    assert!(!log.iter().any(|s| s.text.contains(CANT_READ_ON_DEVICE)));
 }
 
 #[tokio::test]
