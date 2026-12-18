@@ -802,16 +802,20 @@ impl AtspiRead for ZbusAtspi {
             drop(l);
             let conn = self.conn.clone();
             let args = ("object:",);
-            let _ = self.rt.block_on(tokio::time::timeout(
-                Duration::from_secs(1),
-                conn.call_method(
-                    Some(REGISTRY_BUS),
-                    REGISTRY_PATH,
-                    Some(IFACE_REGISTRY),
-                    "DeregisterEvent",
-                    &args,
-                ),
-            ));
+            // The timer is made inside the reader's own runtime.
+            let _ = self.rt.block_on(async {
+                tokio::time::timeout(
+                    Duration::from_secs(1),
+                    conn.call_method(
+                        Some(REGISTRY_BUS),
+                        REGISTRY_PATH,
+                        Some(IFACE_REGISTRY),
+                        "DeregisterEvent",
+                        &args,
+                    ),
+                )
+                .await
+            });
         }
     }
 
