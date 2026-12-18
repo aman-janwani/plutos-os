@@ -855,7 +855,9 @@ impl ComputerService {
             Question::Look { route, .. } | Question::Start { route, .. } => {
                 route.used == Used::Cloud
             }
-            Question::Click { .. } => false,
+            // A first-use question (Task 24) is answered above; neither
+            // it nor a click asks a model anything.
+            Question::Click { .. } | Question::Rights { .. } => false,
         };
         if cloud && self.vision.device_only() {
             return Some(Self::refused(DEVICE_ONLY_WORDS));
