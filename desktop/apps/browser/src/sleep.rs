@@ -430,7 +430,7 @@ pub fn put_to_sleep(
 }
 
 /// Brings a sleeping tab's history into a new view and loads its page again.
-/// A page that came from a form (WebKit asks to send it again,
+/// A page that came from a form (its request is a POST, or WebKit calls it
 /// `FormResubmitted`) is not loaded: `on_resubmit` runs, and the chrome shows
 /// [`Note::Resubmit`] with Reload, which sends it.
 pub fn restore(view: &WebView, slept: &SleptTab, on_resubmit: impl FnOnce() + 'static) {
@@ -446,10 +446,18 @@ pub fn restore(view: &WebView, slept: &SleptTab, on_resubmit: impl FnOnce() + 's
             if let Some(id) = handler_in.borrow_mut().take() {
                 view.disconnect(id);
             }
+            // WebKit calls this navigation BackForward and sends the POST again
+            // (Task 45f saw it): the request's method tells.
             let resubmit = decision
                 .downcast_ref::<NavigationPolicyDecision>()
                 .and_then(|d| d.navigation_action())
-                .is_some_and(|a| a.navigation_type() == NavigationType::FormResubmitted);
+                .is_some_and(|a| {
+                    let post = a
+                        .request()
+                        .and_then(|r| r.http_method())
+                        .is_some_and(|m| !m.eq_ignore_ascii_case("GET"));
+                    post || a.navigation_type() == NavigationType::FormResubmitted
+                });
             if !resubmit {
                 return false;
             }
