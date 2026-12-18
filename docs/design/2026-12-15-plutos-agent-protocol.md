@@ -196,7 +196,7 @@ sleeping and looking again.
 
 | Field | Type | Notes |
 |---|---|---|
-| id | u64 | Unique per surface for the node's lifetime. Never reused within a session. |
+| id | u64 | Unique per surface for the node's lifetime. Never reused for the life of the surface: a node keeps its id while it is observed, unobserved and observed again, and an id that named one node never names another. (The helper still takes every node as new after a snapshot, as a guard: its own ids change then.) |
 | key | string, optional | Stable meaning set by the app, such as `save` or `export.pdf`. Same in Tamil and English and across layout changes. |
 | role | enum | Button, text field, list item, canvas and so on, with a raw string for unknown roles. |
 | name, description | string | The visible label, in the student's language. |

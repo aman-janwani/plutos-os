@@ -629,8 +629,11 @@ async fn invoke_once(
                 undo_token: r.undo_token,
             },
             Ok(pb::InvokeStatus::Refused) => {
+                // By its place, not its serial: a refusal for a tree the
+                // source no longer has ("gone") is kept there too. Request
+                // ids are never reused, so it is this invoke's.
                 let why = lock(native)
-                    .by_ref_mut(&src)
+                    .get_mut(src.tag)
                     .and_then(|s| s.take_refusal(request_id));
                 refusal(why)
             }

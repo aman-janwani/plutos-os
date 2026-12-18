@@ -1652,6 +1652,12 @@ fn files_are_the_windows_own_documents_and_tokens_stay_unknown() {
             assert!(matches!(s.take(f), Taken::Applied(_)));
         }
     }
+    // A new snapshot is a new tree (Task 26): the nodes are read again.
+    w.seen = read(
+        &mut w.desktop.lock().unwrap(),
+        &[mail_window()],
+        Some(&w.native),
+    );
     let window = w
         .seen
         .iter()

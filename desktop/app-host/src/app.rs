@@ -31,16 +31,28 @@ mod assets {
 }
 
 /// The folder of the page `app` shows. Test builds may name another with
-/// `PIKKO_APP_TEST_PAGE` (the test app, in place of a page that has no UI yet).
+/// `PIKKO_APP_TEST_PAGE` (the test app, in place of a page that has no UI yet,
+/// or one of its pages, such as `testapp/pap-conformance`).
 fn page_of(app: AppId) -> String {
     #[cfg(feature = "test-hooks")]
     if let Some(p) = std::env::var("PIKKO_APP_TEST_PAGE")
         .ok()
-        .filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+        .filter(|p| test_page_ok(p))
     {
         return p;
     }
     cli::app_name(app).to_owned()
+}
+
+/// A test page's folder: words of lower-case letters, `_` and `-`, joined by
+/// `/`.
+#[cfg(feature = "test-hooks")]
+fn test_page_ok(p: &str) -> bool {
+    p.split('/').all(|w| {
+        !w.is_empty()
+            && w.bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'-')
+    })
 }
 
 /// Files and addresses as the OS gave them, as tokens' targets.
@@ -258,4 +270,27 @@ pub fn build(app_id: AppId, made: Option<&str>) -> gtk4::Application {
         0.into()
     });
     app
+}
+
+#[cfg(all(test, feature = "test-hooks"))]
+mod test_page_tests {
+    use super::test_page_ok;
+
+    #[test]
+    fn test_pages_are_plain_folders() {
+        assert!(test_page_ok("testapp"));
+        assert!(test_page_ok("testapp/pap-conformance"));
+        for bad in [
+            "",
+            "/testapp",
+            "testapp/",
+            "testapp//x",
+            "../notes",
+            "test.app",
+            "Testapp",
+            "a b",
+        ] {
+            assert!(!test_page_ok(bad), "{bad}");
+        }
+    }
 }

@@ -90,7 +90,9 @@ package plutos.pap.v1;
 // (a present `children` with an empty list means "no children now").
 message Node {
   // Set by the producer. Unique per surface for the node's lifetime and never
-  // reused within a session. Ids start at 1; 0 means "no node".
+  // reused for the life of the surface: a node keeps its id while it is
+  // observed, unobserved and observed again, and an id that named one node
+  // never names another. Ids start at 1; 0 means "no node".
   uint64 id = 1;
 
   // Stable meaning set by the app, such as "save" or "export.pdf"; the same

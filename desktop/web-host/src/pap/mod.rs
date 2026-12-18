@@ -413,12 +413,14 @@ impl PapSurface {
         self.source_open(0).unwrap_or(false)
     }
 
-    /// Source `source` (re)starts its tree, under ids it never had. What the
-    /// surface had from it stays until its next snapshot replaces it.
+    /// Source `source` (re)starts its tree. What the surface had from it
+    /// stays until its next snapshot replaces it. That snapshot says whether
+    /// it is the same page (it goes on counting its seqs: observed again, or
+    /// after a refusal; its ids stay) or a new one (a reload, another page:
+    /// it counts from the start again, and gets ids the surface never had).
     pub fn source_open(&mut self, source: u16) -> Result<bool, AppError> {
         self.run(|i| {
             i.check_source(source)?;
-            i.renumber(source);
             if let Err(why) = i.number(source) {
                 i.break_source(source, &why);
                 return Err(AppError::Malformed(why));
@@ -429,6 +431,8 @@ impl PapSurface {
                 Source {
                     root: old.root,
                     documents: old.documents,
+                    last: old.last,
+                    used: old.used,
                     ..Source::default()
                 },
             );
@@ -542,6 +546,17 @@ impl Inner {
             .ok_or_else(|| "no ids left".to_owned())
     }
 
+    /// A new page took `source`'s place without closing it (a reload): its
+    /// tree gets a new number, so no id or verb index of the page before
+    /// names one of its nodes, and nothing the page before said is waited
+    /// for. Its seqs count from the start again.
+    fn new_page(&mut self, source: u16) -> Result<(), String> {
+        self.renumber(source);
+        self.fail_waiting(source);
+        self.source_mut(source).seqs.clear();
+        self.number(source).map(|_| ())
+    }
+
     /// The page of `source` starts over, or is gone: if a tree of it went out,
     /// what comes next there gets a new number.
     fn renumber(&mut self, source: u16) {
@@ -562,7 +577,7 @@ impl Inner {
     fn set_observed(&mut self, on: bool) {
         self.observed = on;
         if on {
-            // Every page now sends its tree again, under new ids, and says
+            // Every page now sends its tree again, under the same ids, and says
             // again if it is busy. Until a source's comes, what the surface
             // kept of it names nothing in the page: it must not go out with
             // another source's snapshot.
@@ -588,12 +603,17 @@ impl Inner {
         let seq = f.seq();
         let next = seq == src.last.wrapping_add(1);
         let held = !src.held.is_empty();
+        // A page counts its seqs up for as long as it lives; one that counts
+        // from the start again is a new page (a reload), which numbers its
+        // nodes from 1 again.
+        let mut new_page = false;
         let order = match (src.phase, &f) {
             (Phase::Broken, _) => return Ok(()),
             // A snapshot may start at any seq: the page reloaded, or starts
             // over.
             (Phase::Fresh, PapPageFrame::Snapshot(_))
             | (Phase::Live, PapPageFrame::Snapshot(_)) => {
+                new_page = seq <= src.last;
                 src.held.clear();
                 src.held_cost = 0;
                 src.held_since = None;
@@ -613,6 +633,10 @@ impl Inner {
         if order.is_ok() {
             src.last = seq;
         }
+        let order = match order {
+            Ok(()) if new_page => self.new_page(source),
+            other => other,
+        };
         let result = order.and_then(|()| match f {
             PapPageFrame::Snapshot(s) => self.snapshot_part(source, s),
             PapPageFrame::TextDelta(d) if self.in_snapshot(source) => self.scratch_delta(source, d),
@@ -1155,6 +1179,12 @@ impl Inner {
         let refused = pb::InvokeStatus::Refused;
         if inv.request_id == 0 || inv.request_id > MAX_PAP_REQUEST_ID {
             return self.answer(inv.request_id, refused, "Bad invoke.");
+        }
+        // Past its deadline already: never run (F10). It is answered here,
+        // not left to the page, whose own refusal would come after the
+        // expiry below had answered it failed.
+        if inv.deadline_unix_ms != 0 && (self.clock)() > inv.deadline_unix_ms {
+            return self.answer(inv.request_id, refused, "late");
         }
         let Some(route) = self.layout.route(inv.node, inv.action) else {
             return self.answer(inv.request_id, refused, "I can't find that on screen.");

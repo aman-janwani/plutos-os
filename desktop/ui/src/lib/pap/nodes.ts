@@ -168,12 +168,6 @@ export class TreeBuilder {
     this.ids.delete(el);
   }
 
-  /** The consumer lost the tree (not observed): every element gets a new id
-   * when next seen. */
-  forgetAll() {
-    this.ids = new WeakMap();
-  }
-
   build(root: Element, limits: Limits): Tree {
     return new Walk(this, root, limits).run();
   }
