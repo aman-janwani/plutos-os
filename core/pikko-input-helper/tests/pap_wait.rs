@@ -1233,6 +1233,7 @@ async fn a_session_waits_only_on_the_apps_it_may_see() {
     );
     assert_eq!(out, Ok(WaitOutcome::True { after_ms: 100 }));
     w.frame(Body::Settle(pb::Settle { busy: false }));
+    w.change(States::empty(), "Saving");
     // A press in it isn't heard: a pressed wait on it can't be waited for.
     assert_eq!(
         wait_watched(&w, "pressed save", ms(100), &watch, every).await,
@@ -1268,6 +1269,8 @@ fn a_sessions_bridge_look_leaves_out_the_apps_it_may_not_see() {
     let d = Mutex::new(Desktop::new());
     let native = SharedSources::default();
     let windows = [mail_window()];
+    // The session's own read first, as before any settle's look.
+    read(&d, &windows, &native);
     let reader = FixtureAtspi::from_json(&fixture("practice-mail.json")).expect("fixture");
     let mut tree = AtspiTree::new(reader, windows.to_vec());
     let never_show = NeverShow::default();
