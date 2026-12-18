@@ -696,7 +696,7 @@ mod tests {
         assert!(!rights_hit(&list, Some(pt(1100.0, 600.0))));
         assert!(rights_hit(&list, None), "keys while it is on screen");
         assert!(
-            !rights_hit(&[wifi.clone()], None),
+            !rights_hit(std::slice::from_ref(&wifi), None),
             "keys elsewhere in Settings"
         );
         // A Settings window read only in part: its switches may be unlisted.
