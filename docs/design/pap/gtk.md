@@ -230,3 +230,35 @@ point 4; the spec first, in its own commit.
 `missed_signal_is_caught_by_a_fresh_walk`,
 `gtk_window_is_matched_by_its_own_tree_not_its_title`, and the practice
 `mail` task end to end with the pointer never moving.
+
+## What Task 41 measured (18 December 2026)
+
+Built on branch `pap-t41`; every number is from the rig on the home PC
+(`tools/remote-test.sh --runner pikko-box`), the scripted model (no tokens),
+5 runs of the practice `mail-send` task on the PAP path.
+
+| | Clicks and typing, as the stage 1 script | Named actions (`set_value` To and Subject, `press` Send) |
+|---|---|---|
+| Success | 5 of 5 | 5 of 5 |
+| Input that stood in for a named action | 2 point clicks a run (the script clicks the fields) | none |
+| Send | `DoAction`, the pointer still | `DoAction`, the pointer still |
+| Steps a minute | 267 | 357 |
+| Per step: read, action, settle | 13, 47, 157 ms | 17, 12, 138 ms |
+| Bytes a step | 156 | 113 |
+| Helper while working | 7.6% of one core, 15.2 MB | 5.5% of one core, 14.5 MB |
+
+- **The pointer never moved** in the live test (`t_pap_bridge_actions.sh`):
+  To, Subject and Body set by `EditableText`, Send pressed by `DoAction`, the
+  app saw every change and the click, and the pointer stayed at 100,100.
+- **Read once, then follow:** on the practice mail window the first read
+  asked the bus about 8 objects, the second about none.
+- **The right window:** GTK 4.22 in the rig tells pikko-labwc which object
+  each window is (`/org/pikkoos/CcPractice/a11y/<uuid>`); the helper matches
+  the window to that tree.
+- **Before:** the same task on the base code (Task 17's bridge, every press
+  by input) did not run on this rig: each run gave up at its first step on a
+  picture step, so there is no before row. The stage 1 numbers (Task 8)
+  stay the baseline.
+- **Found on the way:** a GTK entry's only action is `activate`, its Enter
+  key. Taken as a press, a click on a field became Enter and the caret never
+  moved. A text field's `activate` is no longer a press.
