@@ -320,4 +320,4 @@ function SettingsApp({ launch }: { launch: unknown }) {
   );
 }
 
-startApp((api) => <SettingsApp launch={api.launch} />);
+startApp((api) => <SettingsApp launch={api.launch} />, { look: "light" });

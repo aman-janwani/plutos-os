@@ -3,8 +3,8 @@
 .bt-prompt {
   padding: 1rem 1.25rem;
   border-radius: 0.75rem;
-  background: color-mix(in srgb, var(--on-dark) 12%, transparent);
-  border: 1px solid var(--quiet-on-dark);
+  background: var(--soft-fill);
+  border: 1px solid var(--hairline);
 }
 .bt-prompt h2 {
   margin: 0 0 0.5rem;

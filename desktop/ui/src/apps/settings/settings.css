@@ -1,13 +1,22 @@
-/* Settings' frame: a grouped sidebar and one page at a time. Colours come from
-   the tokens (tokens.css) and the page's own custom properties, so a restyle
-   changes those; sizes are on the type scale. Logical properties throughout,
-   so right-to-left mirrors the whole frame. */
+/* Settings' frame: a grouped sidebar and one page at a time, white (the
+   light frame, startApp's look "light"; drawing PvSettings). Colours come
+   from the tokens (tokens.css) and the page's own custom properties, so a
+   restyle changes those; sizes are on the type scale. Logical properties
+   throughout, so right-to-left mirrors the whole frame. In high contrast
+   (hc.css) quiet text deepens and --hairline turns ink by itself. */
 .settings {
   --side-w: 16.25rem; /* 260px at the default text size */
-  --row-h: 2rem;
-  --row-hover: color-mix(in srgb, var(--on-dark) 8%, transparent);
-  --row-on: color-mix(in srgb, var(--on-dark) 16%, transparent);
-  --edge: color-mix(in srgb, var(--on-dark) 12%, transparent);
+  --row-h: 2.25rem;
+  --row-hover: var(--soft-fill);
+  --row-on: var(--chosen-fill);
+  --edge: var(--hairline);
+  /* The switches (below): --brand when on, the drawing's grey when off. The
+     grey has no token (it is only the off switch); it is 3.2:1 on white. */
+  --switch-on: var(--brand);
+  --switch-off: #8a91a0;
+  --switch-knob-on: var(--page);
+  --switch-knob-off: var(--page);
+  --switch-edge: transparent;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -15,7 +24,10 @@
 [data-hc] .settings {
   --row-hover: transparent;
   --row-on: transparent;
-  --edge: var(--on-dark);
+  /* An off switch is an ink outline with an ink knob; on stays --brand. */
+  --switch-off: var(--page);
+  --switch-knob-off: var(--ink);
+  --switch-edge: var(--ink);
 }
 
 /* ---- the sidebar ---- */
@@ -25,7 +37,7 @@
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 0.25rem;
   padding: 0.75rem 0.625rem;
   border-inline-end: 1px solid var(--edge);
   overflow-y: auto;
@@ -35,17 +47,16 @@
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  block-size: 2rem;
+  block-size: 2.125rem;
   box-sizing: border-box;
-  padding-inline: 0.625rem;
+  padding-inline: 0.75rem;
   border-radius: 999px;
-  border: 1px solid var(--edge);
-  background: rgba(0, 0, 0, 0.22);
-  color: var(--quiet-on-dark);
+  background: var(--soft-fill);
+  color: var(--quiet);
 }
 [data-hc] .settings-search {
-  background: var(--ground);
-  color: var(--on-dark);
+  background: var(--page);
+  box-shadow: inset 0 0 0 1px var(--ink);
 }
 .settings-search:focus-within {
   outline: var(--focus-ring);
@@ -61,14 +72,14 @@
   min-inline-size: 0;
   border: 0;
   background: transparent;
-  color: var(--on-dark);
+  color: var(--ink);
   outline: none;
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
 }
 .settings-search input::placeholder {
-  color: var(--quiet-on-dark);
+  color: var(--quiet);
   opacity: 1;
 }
 .settings-search input::-webkit-search-cancel-button {
@@ -77,22 +88,18 @@
 .settings-list {
   display: flex;
   flex-direction: column;
-  gap: 0.375rem;
 }
 .settings-group {
   display: flex;
   flex-direction: column;
 }
+/* A group's name: a quiet label over its rows, as drawn. */
 .settings-group-h {
-  padding: 0.5rem 0.625rem 0.25rem;
-  color: var(--quiet-on-dark);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
-  letter-spacing: var(--ls-caption);
-  font-weight: var(--fw-semibold);
-}
-[data-hc] .settings-group-h {
-  color: var(--on-dark);
+  padding: 0.875rem 0.75rem 0.25rem;
+  color: var(--quiet);
+  font-size: var(--fs-footnote);
+  line-height: var(--lh-footnote);
+  letter-spacing: var(--ls-footnote);
 }
 .settings-row {
   display: flex;
@@ -100,13 +107,12 @@
   gap: 0.625rem;
   min-block-size: var(--row-h);
   box-sizing: border-box;
-  padding: 0.1875rem 0.625rem;
+  padding: 0.25rem 0.75rem;
   border-radius: 0.5rem;
-  color: var(--on-dark);
+  color: var(--ink);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
-  font-weight: var(--fw-medium);
   cursor: pointer;
 }
 .settings-row:hover {
@@ -117,7 +123,7 @@
   font-weight: var(--fw-semibold);
 }
 [data-hc] .settings-row[aria-selected="true"] {
-  outline: 2px solid var(--on-dark);
+  outline: 2px solid var(--ink);
   outline-offset: -2px;
 }
 .settings-row:focus-visible {
@@ -134,28 +140,25 @@
   justify-content: center;
   background: var(--tile);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3);
-  color: #fff;
+  color: var(--page); /* the glyph is white on every tile colour */
 }
 [data-hc] .settings-tile {
-  background: var(--ground);
-  border: 1px solid var(--on-dark);
+  background: var(--page);
+  border: 1px solid var(--ink);
   box-shadow: none;
-  color: var(--on-dark);
+  color: var(--ink);
 }
 .settings-tile svg {
   inline-size: 0.8125rem;
   block-size: 0.8125rem;
 }
 .settings-none {
-  margin: 0.5rem 0.625rem;
-  color: var(--quiet-on-dark);
+  margin: 0.5rem 0.75rem;
+  color: var(--quiet);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
   overflow-wrap: anywhere;
-}
-[data-hc] .settings-none {
-  color: var(--on-dark);
 }
 
 /* ---- the page ---- */
@@ -163,7 +166,7 @@
   flex: 1;
   min-inline-size: 0;
   overflow-y: auto;
-  padding: 1.5rem 2rem 2rem;
+  padding: 1.75rem 1.75rem 2rem;
 }
 .settings-column {
   max-inline-size: 45rem; /* 720px at the default text size */
@@ -193,14 +196,14 @@
   border: 0;
   border-radius: 0.5rem;
   background: transparent;
-  color: var(--brand-on-dark);
+  color: var(--brand);
   font-size: var(--fs-body);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
   cursor: pointer;
 }
 [data-hc] .settings-back {
-  color: var(--on-dark);
+  color: var(--ink);
 }
 .settings-back svg {
   inline-size: 1rem;
@@ -230,12 +233,120 @@
   display: none;
 }
 
-/* Every choice box in Settings: light text, so the box and its list are dark.
-   Without this the engine draws a white box under it. */
+/* Every choice box in Settings opens a light list, like the page. */
 .settings select {
-  color-scheme: dark;
+  color-scheme: light;
 }
-.settings select option {
-  background: var(--ground);
-  color: var(--on-dark);
+
+/* A button on a page that has no look of its own: a quiet one, soft fill and
+   ink, never the engine's grey box. Zero specificity, so every page's own
+   button rules win. */
+:where(.settings-page) :where(button) {
+  min-block-size: 2rem;
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--hairline);
+  border-radius: 0.5rem;
+  background: var(--soft-fill);
+  color: var(--ink);
+  cursor: pointer;
+}
+:where(.settings-page) :where(button:disabled) {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Meters (sound, battery, storage): a soft track and a --brand bar. In high
+   contrast the track is white with an ink edge, so the bar stays clear. */
+[data-hc] :is(.sound-meter, .power-meter, .storage-bar) {
+  background: var(--page);
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+
+/* ---- the switches, as drawn: 40 by 24, a white knob, --brand when on ----
+   Two kinds share the look: a checkbox with role="switch" (the knob is drawn
+   in its background, since a field takes no ::after), and a button with
+   role="switch" (Wi-Fi, Bluetooth, Displays), whose knob slides. */
+.settings input[type="checkbox"][role="switch"] {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: none;
+  inline-size: 2.5rem;
+  block-size: 1.5rem;
+  margin: 0;
+  border: 0;
+  border-radius: 0.75rem;
+  background-color: var(--switch-off);
+  background-image: radial-gradient(circle closest-side, var(--switch-knob-off) 92%, transparent);
+  background-repeat: no-repeat;
+  background-size: 1.125rem 1.125rem;
+  background-position: left 0.1875rem center;
+  box-shadow: inset 0 0 0 1px var(--switch-edge);
+  cursor: pointer;
+}
+.settings input[type="checkbox"][role="switch"]:checked {
+  background-color: var(--switch-on);
+  background-image: radial-gradient(circle closest-side, var(--switch-knob-on) 92%, transparent);
+  background-position: right 0.1875rem center;
+}
+.settings input[type="checkbox"][role="switch"]:dir(rtl) {
+  background-position: right 0.1875rem center;
+}
+.settings input[type="checkbox"][role="switch"]:checked:dir(rtl) {
+  background-position: left 0.1875rem center;
+}
+.settings input[type="checkbox"][role="switch"]:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.settings :is(.wifi-switch, .displays-switch) {
+  position: relative;
+  flex: none;
+  inline-size: 2.5rem;
+  block-size: 1.5rem;
+  min-block-size: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0.75rem;
+  background: var(--switch-off);
+  box-shadow: inset 0 0 0 1px var(--switch-edge);
+  cursor: pointer;
+}
+.settings :is(.wifi-switch, .displays-switch)::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 0.1875rem;
+  inset-inline-start: 0.1875rem;
+  inline-size: 1.125rem;
+  block-size: 1.125rem;
+  border-radius: 50%;
+  background: var(--switch-knob-off);
+  transition: transform var(--dur-fast) var(--ease-standard);
+}
+.settings :is(.wifi-switch, .displays-switch)[aria-checked="true"] {
+  background: var(--switch-on);
+}
+.settings :is(.wifi-switch, .displays-switch)[aria-checked="true"]::after {
+  background: var(--switch-knob-on);
+  transform: translateX(1rem);
+}
+.settings :is(.wifi-switch, .displays-switch)[aria-checked="true"]:dir(rtl)::after {
+  transform: translateX(-1rem);
+}
+.settings :is(.wifi-switch, .displays-switch):disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Forced colours: the switches in the system's colours, the track an edge,
+   the knob text-coloured, and on the highlight when on. */
+@media (forced-colors: active) {
+  .settings input[type="checkbox"][role="switch"],
+  .settings :is(.wifi-switch, .displays-switch) {
+    forced-color-adjust: none;
+    --switch-off: Canvas;
+    --switch-on: Highlight;
+    --switch-knob-off: CanvasText;
+    --switch-knob-on: HighlightText;
+    --switch-edge: CanvasText;
+  }
 }

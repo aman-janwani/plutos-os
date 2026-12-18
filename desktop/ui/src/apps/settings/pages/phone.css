@@ -22,14 +22,14 @@
   gap: 0.5rem;
   padding: 0.75rem;
   border-radius: 0.5rem;
-  background: color-mix(in srgb, var(--on-dark) 6%, transparent);
+  background: var(--soft-fill);
   margin-bottom: 0.25rem;
 }
 .phone-qr {
   width: 14rem;
   height: 14rem;
   border-radius: 0.5rem;
-  background: #fff;
+  background: var(--page); /* a code reads dark on white, whatever the look */
 }
 .phone-left {
   font-variant-numeric: tabular-nums;
@@ -39,9 +39,9 @@
   flex-direction: column;
   gap: 0.25rem;
   padding: 0.75rem 1rem;
-  border: 1px solid var(--needs-you-on-dark);
+  border: 1px solid var(--needs-you);
   border-radius: 0.5rem;
-  background: color-mix(in srgb, var(--on-dark) 6%, transparent);
+  background: var(--soft-fill);
   margin-bottom: 0.5rem;
 }
 .phone-allow-h,

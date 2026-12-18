@@ -17,14 +17,14 @@
   margin: 0 0 0.5rem;
 }
 .appearance-note {
-  color: var(--quiet-on-dark);
+  color: var(--quiet);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
-  margin: 0.25rem 0.75rem 0.5rem;
+  margin: 0.25rem 0 0.5rem;
 }
 .appearance-error {
-  color: var(--on-dark);
+  color: var(--ink);
   font-size: var(--fs-body);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
@@ -35,10 +35,8 @@
   align-items: center;
   gap: 0.75rem;
   min-height: 2.75rem;
-  padding: 0.25rem 0.75rem;
-  border-radius: 0.5rem;
-  background: color-mix(in srgb, var(--on-dark) 6%, transparent);
-  margin-bottom: 0.25rem;
+  padding: 0.375rem 0;
+  border-block-start: 1px solid var(--hairline);
 }
 .appearance-name {
   flex: 1;
@@ -48,13 +46,13 @@
 .appearance-value {
   width: 3rem;
   text-align: right;
-  color: var(--quiet-on-dark);
+  color: var(--quiet);
   font-size: var(--fs-body);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
 }
 .appearance-sample {
-  margin: 0.25rem 0.75rem;
+  margin: 0.25rem 0;
 }
 .appearance-choices,
 .appearance-swatches,
@@ -70,31 +68,68 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 0.125rem;
-  background: color-mix(in srgb, var(--on-dark) 6%, transparent);
-  border: 1px solid transparent;
+  background: var(--soft-fill);
+  border: 2px solid transparent;
   border-radius: 0.5rem;
-  color: var(--on-dark);
+  color: var(--ink);
   font: inherit;
-  padding: 0.5rem 0.75rem;
+  padding: 0.4375rem 0.6875rem;
   min-height: 2.75rem;
   text-align: start;
 }
 .appearance .appearance-choice[aria-checked="true"] {
-  border-color: var(--brand-on-dark);
+  border-color: var(--brand);
 }
 .appearance-swatches .appearance-choice {
   flex-direction: row;
   align-items: center;
   gap: 0.5rem;
 }
+/* The wallpaper pictures, as drawn: each picture in a frame that turns
+   --brand when it is the one in use, its name under it, quiet until it is
+   chosen. */
+.appearance-pictures {
+  gap: 1rem;
+}
+.appearance .appearance-pictures .appearance-choice {
+  align-items: center;
+  gap: 0.3125rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  min-height: 0;
+  color: var(--quiet);
+  font-size: var(--fs-footnote);
+  line-height: var(--lh-footnote);
+  letter-spacing: var(--ls-footnote);
+  text-align: center;
+}
+/* The frame is an outline 3px off the picture, so the picture keeps its own
+   round corners inside it. */
+.appearance-pictures .appearance-thumb {
+  margin: 0.3125rem;
+  border-radius: 0.5rem;
+  outline: 2px solid transparent;
+  outline-offset: 0.1875rem;
+}
+.appearance .appearance-pictures .appearance-choice[aria-checked="true"] {
+  color: var(--ink);
+  font-weight: var(--fw-semibold);
+}
+.appearance-pictures .appearance-choice[aria-checked="true"] .appearance-thumb {
+  outline-color: var(--brand);
+}
+[data-hc] .appearance-pictures .appearance-choice[aria-checked="true"] .appearance-thumb {
+  outline-color: var(--ink);
+}
 .appearance-dot {
   width: 1.25rem;
   height: 1.25rem;
   border-radius: 50%;
-  border: 1px solid color-mix(in srgb, var(--on-dark) 40%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ink) 25%, transparent);
 }
 .appearance-choice-note {
-  color: var(--quiet-on-dark);
+  color: var(--quiet);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
@@ -104,7 +139,7 @@
   height: 5.625rem;
   object-fit: cover;
   border-radius: 0.375rem;
-  background: color-mix(in srgb, var(--on-dark) 10%, transparent);
+  background: var(--soft-fill);
 }
 .appearance-photo {
   display: flex;
@@ -119,29 +154,24 @@
   padding: 0.125rem;
 }
 .appearance .appearance-photo-pick[aria-checked="true"] {
-  border-color: var(--brand-on-dark);
+  border-color: var(--brand);
 }
 .appearance select {
   max-width: 16rem;
-  background: color-mix(in srgb, var(--on-dark) 10%, transparent);
-  border: 1px solid var(--quiet-on-dark);
+  background: var(--soft-fill);
+  border: 1px solid var(--hairline);
   border-radius: 0.375rem;
-  color: var(--on-dark);
+  color: var(--ink);
   font: inherit;
   padding: 0.375rem 0.5rem;
 }
-.appearance input[type="checkbox"],
 .appearance input[type="range"] {
-  accent-color: var(--brand-on-dark);
-}
-.appearance input[type="checkbox"] {
-  width: 1.25rem;
-  height: 1.25rem;
+  accent-color: var(--brand);
 }
 .appearance .appearance-small {
-  background: none;
-  border: 1px solid var(--quiet-on-dark);
-  color: var(--on-dark);
+  background: var(--soft-fill);
+  border: 1px solid var(--hairline);
+  color: var(--ink);
   border-radius: 0.375rem;
   padding: 0.25rem 0.625rem;
   font: inherit;

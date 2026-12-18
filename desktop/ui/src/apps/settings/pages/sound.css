@@ -17,23 +17,21 @@
   margin: 0 0 0.5rem;
 }
 .sound-note {
-  color: var(--quiet-on-dark);
+  color: var(--quiet);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
 }
 .sound-error {
-  color: var(--on-dark);
+  color: var(--ink);
 }
 .sound-row {
   display: flex;
   align-items: center;
   gap: 0.75rem;
   min-height: 2.75rem;
-  padding: 0.25rem 0.75rem;
-  border-radius: 0.5rem;
-  background: color-mix(in srgb, var(--on-dark) 6%, transparent);
-  margin-bottom: 0.25rem;
+  padding: 0.375rem 0;
+  border-block-start: 1px solid var(--hairline);
 }
 .sound-name {
   flex: 1;
@@ -46,7 +44,7 @@
 .sound-value {
   width: 3rem;
   text-align: right;
-  color: var(--quiet-on-dark);
+  color: var(--quiet);
   font-size: var(--fs-body);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
@@ -54,32 +52,32 @@
 .sound-slider {
   flex: 2;
   min-width: 6rem;
-  accent-color: var(--brand-on-dark);
+  accent-color: var(--brand);
 }
 .sound-meter {
   flex: 2;
   height: 0.75rem;
   border-radius: 0.375rem;
-  background: color-mix(in srgb, var(--on-dark) 14%, transparent);
+  background: var(--hairline);
   overflow: hidden;
 }
 .sound-meter-bar {
   height: 100%;
-  background: var(--brand-on-dark);
+  background: var(--brand);
 }
 .sound select {
   max-width: 16rem;
-  background: color-mix(in srgb, var(--on-dark) 10%, transparent);
-  border: 1px solid var(--quiet-on-dark);
+  background: var(--soft-fill);
+  border: 1px solid var(--hairline);
   border-radius: 0.375rem;
-  color: var(--on-dark);
+  color: var(--ink);
   font: inherit;
   padding: 0.375rem 0.5rem;
 }
 .sound .sound-small {
-  background: none;
-  border: 1px solid var(--quiet-on-dark);
-  color: var(--on-dark);
+  background: var(--soft-fill);
+  border: 1px solid var(--hairline);
+  color: var(--ink);
   border-radius: 0.375rem;
   padding: 0.25rem 0.625rem;
   font: inherit;
