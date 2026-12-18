@@ -10,7 +10,8 @@
 #   library_change_shows_restart_bar
 #   crash_never_resends_a_form (the session file keeps addresses, never what
 #     a page was sent, and a restored tab loads its address with a GET)
-#   reopen_asks_before_resending_a_form
+#   reopen_never_resends_a_form (a reopened tab loads its address with a GET)
+#   reload_asks_before_resending_a_form
 #   navigation_right_after_restore_wins
 #   restart_after_update_waits_for_a_page_that_asks
 # shellcheck disable=SC2016
@@ -236,7 +237,7 @@ sleep 2
 rig_assert_eq "$(posts)" 1 "restoring the tab did not send the form again"
 stop_browser
 
-# ---- reopen_asks_before_resending_a_form
+# ---- reopen_never_resends_a_form
 fresh_profile
 start_browser
 navigate "$BASE/form.html"
@@ -248,13 +249,28 @@ new_tab
 FORM_TAB="$(state '.tabs[0].id')"
 ok "{\"call\":\"browser_tab\",\"args\":{\"op\":{\"op\":\"close\",\"id\":$FORM_TAB}}}" >/dev/null
 ok '{"call":"browser_tab","args":{"op":{"op":"reopen"}}}' >/dev/null
-rig_wait '[ "$(state ".resend")" = "$(state ".front")" ]' 20 || { echo "reopening never asked before sending the form again (resend: $(state '.resend'))" >&2; exit 1; }
+wait_front_title "Submit page"
+sleep 1
+rig_assert_eq "$(posts)" "$sent" "reopening the tab did not send the form again"
+
+# ---- reload_asks_before_resending_a_form
+navigate "$BASE/form.html"
+wait_front_title "Form"
+ok '{"test":"click","id":"go"}' >/dev/null
+wait_front_title "Posted"
+sent="$(posts)"
+ok '{"test":"reload"}' >/dev/null
+rig_wait '[ "$(state ".resend")" = "$(state ".front")" ]' 20 || { echo "reloading never asked before sending the form again (resend: $(state '.resend'))" >&2; exit 1; }
 sleep 1
 rig_assert_eq "$(posts)" "$sent" "nothing was sent before the person answered"
 ok '{"call":"browser_resend","args":{"send":false}}' >/dev/null
 sleep 1
 rig_assert_eq "$(posts)" "$sent" "Don't send sends nothing"
 rig_assert_eq "$(state '.resend')" 0 "the question is gone"
+ok '{"test":"reload"}' >/dev/null
+rig_wait '[ "$(state ".resend")" = "$(state ".front")" ]' 20 || { echo "the second reload never asked" >&2; exit 1; }
+ok '{"call":"browser_resend","args":{"send":true}}' >/dev/null
+rig_wait '[ "$(posts)" = "$((sent + 1))" ]' 10 || { echo "Send again did not send the form" >&2; exit 1; }
 stop_browser
 
 # ---- navigation_right_after_restore_wins
