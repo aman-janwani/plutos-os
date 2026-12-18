@@ -118,7 +118,7 @@ fn notes_nodes(scroll: i32, with_save: bool) -> Vec<Node> {
             key: Some("save".into()),
             name: "Save".into(),
             states: States::ENABLED,
-            bounds: Some(rect(10, 20 + scroll, 80, 24)),
+            bounds: Some(rect(10, 20 - scroll, 80, 24)),
             actions: vec![1],
             ..Node::new(2, Role::Button)
         });
