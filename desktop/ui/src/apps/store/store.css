@@ -1,6 +1,16 @@
-/* The App store, in a 1000 x 680 window. Dark ground behind, light text, blue for the
-   one thing to do, green for the source. Inter for headings, Inter for the
-   interface. All type is in rem so the text scale applies. */
+/* The App store, a white window of 1000 x 680 (board: PvAppStore; startApp's
+   look "light"). Ink text on the page, --quiet for second text, --soft-fill
+   for fields, keys and chips, --hairline between rows, --chosen-fill behind
+   a chosen tab or source (its second text turns ink: --quiet on it is
+   4.46:1), and --brand with white text for the one main action (Install,
+   Search, Add website). "Installed" and "Verified publisher" carry a
+   --working dot, a question waiting on the dock and an error a --needs-you
+   dot: on light these are dots beside words, never coloured text. Inter for
+   everything; all type is in rem so the text scale applies.
+
+   High contrast sets --soft, --line and --box on the page for the dark
+   surfaces, so none of those names is used here; --quiet deepens and
+   --hairline turns ink by themselves (hc.css). */
 
 .store {
   flex: 1;
@@ -9,10 +19,9 @@
   flex-direction: column;
   gap: 10px;
   padding: 16px 20px 0;
-  --soft: var(--quiet-on-dark);
-  --key: rgba(255, 255, 255, 0.09);
-  --key-hover: rgba(255, 255, 255, 0.16);
-  --line: rgba(255, 255, 255, 0.16);
+  --hover: color-mix(in srgb, var(--ink) 4%, var(--page));
+  --fill-hover: color-mix(in srgb, var(--ink) 6%, var(--soft-fill));
+  --brand-hover: color-mix(in srgb, var(--ink) 14%, var(--brand));
 }
 
 .store h1,
@@ -20,10 +29,7 @@
 .store h3 {
   margin: 0;
   font-family: var(--font-heading);
-  color: var(--on-dark);
-}
-.store h3 {
-  font-family: var(--font-ui); /* 14px: below the display cut's floor */
+  color: var(--ink);
 }
 .store h1 {
   font-size: var(--fs-title);
@@ -37,11 +43,19 @@
   letter-spacing: var(--ls-title);
   font-weight: var(--fw-semibold);
 }
+/* An app's name on its page: the large title (drawn at 26 px, 600). */
+.detail h2 {
+  font-size: var(--fs-large-title);
+  line-height: var(--lh-large-title);
+  letter-spacing: var(--ls-large-title);
+}
+/* Section headings ("What it can do", "Where to get it"): 17 px at 600, as
+   drawn; below the display cut's floor, so the text cut. */
 .store h3 {
-  margin-top: 14px;
-  font-size: var(--fs-body);
-  line-height: var(--lh-body);
-  letter-spacing: var(--ls-body);
+  font-family: var(--font-ui);
+  font-size: var(--fs-headline);
+  line-height: var(--lh-headline);
+  letter-spacing: var(--ls-headline);
   font-weight: var(--fw-semibold);
 }
 
@@ -78,7 +92,7 @@ button {
   font-weight: var(--fw-medium);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  color: var(--on-dark);
+  color: var(--ink);
   cursor: pointer;
   user-select: none;
 }
@@ -88,31 +102,46 @@ input:focus-visible {
   outline-offset: 2px;
 }
 
-/* Buttons: plain, or `go` (blue, the one thing to do). */
+/* Buttons: plain keys on the soft fill, or `go` (--brand, white text, the
+   one thing to do), 9 px corners as drawn. */
 .store .btn,
 .store .back,
 .store .searchbar button,
 .store .webform button {
-  background: var(--key);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 8px 14px;
+  background: var(--soft-fill);
+  border: 1px solid transparent;
+  border-radius: 9px;
+  padding: 8px 16px;
 }
 .store .btn:hover,
-.store .back:hover {
-  background: var(--key-hover);
+.store .back:hover,
+.store .searchbar button:hover {
+  background: var(--fill-hover);
 }
 .store .btn.go,
 .store .searchbar button.go,
 .store .webform button.go {
-  background: var(--brand-on-dark);
-  border-color: transparent;
-  color: var(--ink);
+  background: var(--brand);
+  color: var(--page);
   font-weight: var(--fw-semibold);
+}
+.store .btn.go:hover,
+.store .searchbar button.go:hover,
+.store .webform button.go:hover {
+  background: var(--brand-hover);
+}
+/* Install, beside the app's name: 44 px tall, as drawn. */
+.detail-head .btn {
+  min-height: 44px;
+  padding: 0 18px;
 }
 .store [aria-disabled="true"] {
   opacity: 0.55;
   cursor: default;
+}
+.store .back {
+  align-self: flex-start;
+  padding: 5px 12px;
 }
 
 input[type="search"],
@@ -124,11 +153,15 @@ input[type="text"] {
   font-weight: var(--fw-regular);
   line-height: var(--lh-headline);
   letter-spacing: var(--ls-headline);
-  color: var(--on-dark);
-  background: rgba(255, 255, 255, 0.07);
-  border: 1px solid var(--line);
+  color: var(--ink);
+  background: var(--soft-fill);
+  border: 1px solid transparent;
   border-radius: 10px;
   padding: 9px 12px;
+}
+input::placeholder {
+  color: var(--quiet);
+  opacity: 1;
 }
 
 .searchbar {
@@ -137,12 +170,12 @@ input[type="text"] {
   margin-bottom: 10px;
 }
 
-/* Segmented sections. */
+/* The sections: a soft track, the chosen one on the chosen fill. */
 .store .segmented {
   display: flex;
   gap: 4px;
   padding: 3px;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--soft-fill);
   border-radius: 12px;
 }
 .store .seg {
@@ -151,14 +184,17 @@ input[type="text"] {
   border-radius: 9px;
   padding: 6px 12px;
 }
+.store .seg:hover {
+  background: var(--fill-hover);
+}
 .store .seg[aria-checked="true"] {
-  background: var(--key-hover);
+  background: var(--chosen-fill);
   font-weight: var(--fw-semibold);
 }
 
 .chip {
-  background: var(--key);
-  border: 1px solid var(--line);
+  background: var(--soft-fill);
+  border: 1px solid transparent;
   border-radius: 999px;
   padding: 4px 12px;
   font-size: var(--fs-footnote);
@@ -166,7 +202,7 @@ input[type="text"] {
   letter-spacing: var(--ls-footnote);
 }
 .chip:hover {
-  background: var(--key-hover);
+  background: var(--fill-hover);
 }
 .suggest {
   display: flex;
@@ -179,43 +215,74 @@ input[type="text"] {
 }
 
 .hint,
-.empty,
-.note {
+.empty {
   margin: 8px 0;
-  color: var(--soft);
+  color: var(--quiet);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  letter-spacing: var(--ls-body);
+}
+/* What the store says about itself (a source it couldn't reach, how an
+   install ended) and errors: ink words on the soft fill; an error has a
+   --needs-you dot before its words. */
+.note,
+.notice,
+.error,
+.snapd {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--soft-fill);
+  color: var(--ink);
   font-size: var(--fs-body);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
 }
 .note {
-  padding: 8px 12px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--brand-on-dark) 12%, transparent);
-  color: var(--brand-on-dark);
-}
-.notice {
-  margin: 0;
-  padding: 8px 12px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.08);
+  margin: 8px 0;
 }
 .error,
 .notice.error {
-  color: var(--on-dark);
-  background: color-mix(in srgb, var(--needs-you-on-dark) 16%, transparent);
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
 }
 .error {
   margin: 8px 0;
 }
 
-/* Result rows. */
+/* The dots: 8 px, beside the words they belong to (the words always say it
+   too). --working: installed, a verified publisher, asking; --needs-you: a
+   question waiting on the dock, an error. */
+.error::before,
+.verified::before,
+.installed-mark::before,
+.waiting::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--working);
+}
+.error::before,
+.waiting.needs::before {
+  background: var(--needs-you);
+}
+/* On a line of text, the dot sits on the first line's middle. */
+.error::before,
+.waiting::before {
+  margin-block-start: calc((var(--lh-body) * 1em - 8px) / 2);
+}
+
+/* Lists of apps (results, installed, made for you, websites): rows with a
+   hairline between them. */
 .rows {
   list-style: none;
   margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
 }
 .row {
   display: flex;
@@ -223,9 +290,14 @@ input[type="text"] {
   align-items: center;
   gap: 8px 12px;
   padding: 10px 12px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: 10px;
+}
+.row + .row {
+  border-top: 1px solid var(--hairline);
+  border-radius: 0;
+}
+.row:has(> .row-main:hover) {
+  background: var(--hover);
 }
 .row-main {
   flex: 1;
@@ -233,13 +305,16 @@ input[type="text"] {
   display: flex;
   align-items: center;
   gap: 12px;
-  text-align: left;
+  text-align: start;
   background: transparent;
   border: 0;
   padding: 0;
 }
 .row-main.static {
   cursor: default;
+}
+.row:has(> .row-main.static:hover) {
+  background: transparent;
 }
 .row-text {
   min-width: 0;
@@ -258,7 +333,8 @@ input[type="text"] {
   white-space: nowrap;
 }
 .row-sum {
-  color: var(--soft);
+  color: var(--quiet);
+  font-weight: var(--fw-regular);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
@@ -276,20 +352,18 @@ input[type="text"] {
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
   font-variant-numeric: tabular-nums;
-  color: var(--quiet-on-dark);
+  color: var(--quiet);
 }
-.source {
-  color: var(--brand-on-dark);
-  font-family: var(--font-ui);
-  font-size: var(--fs-caption);
+/* Where a listed app comes from: ink at 500, so it reads before the size. */
+.row-meta .source {
+  color: var(--ink);
   font-weight: var(--fw-medium);
-  line-height: var(--lh-caption);
-  letter-spacing: var(--ls-caption);
-  font-variant-numeric: tabular-nums;
-  margin: 0;
 }
-.verified {
-  color: var(--on-dark);
+.verified,
+.installed-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .also {
   flex-basis: 100%;
@@ -297,10 +371,10 @@ input[type="text"] {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  padding-left: 60px;
+  padding-inline-start: 60px;
 }
 .also-label {
-  color: var(--quiet-on-dark);
+  color: var(--quiet);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
@@ -311,94 +385,151 @@ input[type="text"] {
   height: 48px;
   border-radius: 12px;
   object-fit: cover;
-  background: var(--key);
+  background: var(--soft-fill);
 }
 .app-icon.big {
-  width: 72px;
-  height: 72px;
-  border-radius: 16px;
+  width: 88px;
+  height: 88px;
+  border-radius: 22px;
 }
 
-/* One app's page. */
+/* One app's page: the icon, name and one line, with Install at the end;
+   then "What it can do" and "Where to get it" as rows. */
 .detail {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  align-items: flex-start;
+  gap: 12px;
+  max-width: 760px;
+  padding: 4px 24px 0;
 }
 .detail-head {
   display: flex;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 22px;
   align-items: center;
 }
-.detail-head p {
-  margin: 4px 0 0;
+.detail-title {
+  flex: 1;
+  min-width: 12em;
 }
 .detail-sum {
-  margin: 0;
-  color: var(--soft);
+  margin: 2px 0 0;
+  color: var(--quiet);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  letter-spacing: var(--ls-body);
   max-width: 70ch;
+}
+.actions {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.installed-mark {
+  font-weight: var(--fw-semibold);
+}
+.waiting {
+  margin: 0;
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  color: var(--ink);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  letter-spacing: var(--ls-body);
+}
+.installed .waiting {
+  display: inline-flex;
+}
+.part {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+/* A row of the app's page: words at the start, the answer quiet at the end,
+   44 px tall, a hairline between rows. */
+.lines {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 44px;
+  padding: 0 12px;
+  color: var(--ink);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-regular);
+  line-height: var(--lh-body);
+  letter-spacing: var(--ls-body);
+}
+.line + .line {
+  border-top: 1px solid var(--hairline);
+}
+.line-answer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 12px;
+  color: var(--quiet);
+  font-variant-numeric: tabular-nums;
+}
+/* What it can do: the strong ones (outside the sandbox, all your files)
+   at 600. */
+.perm[data-level="strong"] {
+  font-weight: var(--fw-semibold);
+}
+.quiet-line {
+  color: var(--quiet);
+}
+/* Where to get it: each source a row to choose; the chosen one on the chosen
+   fill, its answer ink. */
+.source-line {
+  width: 100%;
+  text-align: start;
+  background: transparent;
+  border: 0;
+  border-radius: 10px;
+}
+.source-line + .source-line {
+  border-radius: 0;
+}
+.source-line:hover {
+  background: var(--hover);
+}
+.source-line[aria-checked="true"] {
+  background: var(--chosen-fill);
+  border-radius: 10px;
+  border-top-color: transparent;
+  font-weight: var(--fw-semibold);
+}
+.source-line[aria-checked="true"] .line-answer {
+  color: var(--ink);
+  font-weight: var(--fw-regular);
+}
+/* The row under the chosen one keeps no line against the fill. */
+.source-line[aria-checked="true"] + .source-line {
+  border-top-color: transparent;
 }
 .sizes {
   display: flex;
   gap: 16px;
   margin: 0;
+  padding: 0 12px;
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-regular);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
   font-variant-numeric: tabular-nums;
-  color: var(--soft);
-}
-.perms {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-width: 70ch;
-}
-.perm {
-  padding: 7px 12px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.06);
-  font-size: var(--fs-body);
-  line-height: var(--lh-body);
-  letter-spacing: var(--ls-body);
-}
-.perm.strong {
-  background: color-mix(in srgb, var(--needs-you-on-dark) 20%, transparent);
-  color: var(--on-dark);
-  font-weight: var(--fw-semibold);
-}
-.perm.notice {
-  background: color-mix(in srgb, var(--on-dark) 12%, transparent);
-}
-.snapd {
-  margin: 0;
-  padding: 8px 12px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--brand-on-dark) 14%, transparent);
-  color: var(--brand-on-dark);
-}
-.actions {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  margin-top: 8px;
-}
-.installed-mark {
-  color: var(--working-on-dark);
-  font-weight: var(--fw-semibold);
-}
-.waiting {
-  margin: 0;
-  color: var(--on-dark);
-  font-size: var(--fs-body);
-  line-height: var(--lh-body);
-  letter-spacing: var(--ls-body);
+  color: var(--quiet);
 }
 
 /* Websites. */
@@ -417,4 +548,42 @@ input[type="text"] {
 .webform button {
   grid-column: 2;
   justify-self: start;
+}
+
+/* High contrast (hc.css): keys, chips and fields get an ink edge, and a
+   chosen tab or source an ink ring, as the fills alone are too close to the
+   page. */
+[data-hc] .store .btn,
+[data-hc] .store .back,
+[data-hc] .store .searchbar button,
+[data-hc] .chip,
+[data-hc] input[type="search"],
+[data-hc] input[type="text"] {
+  border-color: var(--ink);
+}
+[data-hc] .store .btn.go,
+[data-hc] .store .searchbar button.go,
+[data-hc] .store .webform button.go {
+  border-color: var(--brand);
+}
+[data-hc] .store .seg[aria-checked="true"],
+[data-hc] .source-line[aria-checked="true"] {
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+
+/* Forced colours: the dots keep a system colour, the chosen source and tab
+   an outline. */
+@media (forced-colors: active) {
+  .error::before,
+  .verified::before,
+  .installed-mark::before,
+  .waiting::before {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  .store .seg[aria-checked="true"],
+  .source-line[aria-checked="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }

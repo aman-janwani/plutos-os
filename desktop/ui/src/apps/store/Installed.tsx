@@ -5,7 +5,7 @@ import { type Ask, type InstalledApp, type MadeAppView, type Pending, sourceKey,
 
 function Waiting({ pending, id }: { pending: Pending | null; id: string }) {
   return pending?.key === id ? (
-    <span class="waiting" role="status">
+    <span class={pending.waiting ? "waiting needs" : "waiting"} role="status">
       {pending.waiting ? WAITING_WORDS : "Asking…"}
     </span>
   ) : null;

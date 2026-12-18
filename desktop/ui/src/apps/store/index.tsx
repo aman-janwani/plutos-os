@@ -1,5 +1,5 @@
-// The App store (Apps.dc.html styling). Tabs: Discover, Installed, Made for
-// you, Websites.
+// The App store, a white window (board: PvAppStore; startApp's look
+// "light"). Tabs: Discover, Installed, Made for you, Websites.
 //
 // The page holds no secrets and starts nothing itself. Installing and
 // removing are typed calls; agentd's question is shown on the shell's dock,
@@ -290,4 +290,4 @@ function Store({ app }: { app: AppApi }) {
   );
 }
 
-startApp((app) => <Store app={app} />);
+startApp((app) => <Store app={app} />, { look: "light" });
