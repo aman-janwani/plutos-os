@@ -1008,7 +1008,8 @@ test("high contrast comes from the host, as the system's setting doesn't reach t
   await expect(quiet).toHaveCSS("color", tokenRgb("quiet"));
   await emitApp(page, { event: "contrast", data: { high: true } });
   await expect(html).toHaveAttribute("data-hc", "");
-  await expect(quiet).toHaveCSS("color", tokenRgb("ink"));
+  // Quiet words deepen on white (hc.css).
+  await expect(quiet).toHaveCSS("color", tokenRgb("quiet", "hc.css"));
   await emitApp(page, { event: "contrast", data: { high: false } });
   await expect(html).not.toHaveAttribute("data-hc");
 });
