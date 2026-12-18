@@ -1,0 +1,28 @@
+/* Plutos Browser's chrome. Stub of Task 45b's styles: one row for the address. */
+.bc {
+  display: flex;
+  flex-direction: column;
+}
+.bc-row {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  height: 52px;
+  padding: 0 0.625rem;
+  box-sizing: border-box;
+}
+.bc-address {
+  flex: 1;
+  min-width: 0;
+  height: 2.125rem;
+  padding: 0 0.75rem;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 0.5rem;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--mist);
+  font: inherit;
+}
+.bc-address:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 1px;
+}

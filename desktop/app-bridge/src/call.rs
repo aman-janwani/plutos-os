@@ -59,6 +59,9 @@ pub enum AppId {
     /// spreadsheet or presentation (`pikko-app office`). `pikko-app docs`,
     /// `sheets` and `slides` are aliases that run this app.
     Office,
+    /// Plutos Browser's chrome. Decoded only by the separate `pikko-browser`
+    /// binary, never by `pikko-app`.
+    Browser,
 }
 
 impl AppId {
@@ -81,6 +84,7 @@ impl AppId {
             AppId::Camera => "org.pikkoos.Camera",
             AppId::Settings => "org.pikkoos.Settings",
             AppId::Office => "org.pikkoos.Office",
+            AppId::Browser => "org.pikkoos.Browser",
         }
     }
 }
@@ -880,6 +884,41 @@ pub enum AppCall {
     },
     /// Camera: throw the pages grabbed so far away.
     CameraScanDiscard,
+    /// Browser: the chrome page has drawn its first frame (Task 45b).
+    BrowserReady,
+    /// Browser: open what was typed in the address bar (Task 45b).
+    BrowserNavigate {
+        input: String,
+    },
+    /// Browser: a menu item (Task 45d). The menu itself opens in a small
+    /// chrome view over the page, never in the page.
+    BrowserMenu {
+        item: crate::browser::MenuItem,
+    },
+    /// Browser: the star, and the bookmarks list.
+    BrowserBookmark {
+        op: crate::browser::BookmarkOp,
+    },
+    /// Browser: the downloads list.
+    BrowserDownloads {
+        op: crate::browser::DownloadOp,
+    },
+    /// Browser: find `text` in the front tab (the next match, or the one
+    /// before with `backwards`); empty text closes the find bar.
+    BrowserFind {
+        text: String,
+        backwards: bool,
+    },
+    /// Browser: the front tab's zoom, kept for its site (0.3 to 3.0).
+    BrowserZoom {
+        level: f64,
+    },
+    /// Browser: the person's answer to the site's question in the
+    /// permission bar; `remember` keeps it for that exact site.
+    BrowserPermission {
+        allow: bool,
+        remember: bool,
+    },
     /// Made app: the value kept under `key` (`{"value": <json or null>}`).
     /// `key` is `^[a-z0-9_-]{1,40}$`; the host checks it.
     MadeDataGet {
@@ -1913,6 +1952,8 @@ pub enum AppNs {
     Music,
     MadeApp,
     Camera,
+    /// Plutos Browser's chrome (`pikko-browser`) only.
+    Browser,
     /// Settings' own calls, and the namespaces each of its pages uses (every
     /// later Settings task adds its calls inside one of these).
     Settings,
@@ -2125,6 +2166,14 @@ impl AppCall {
             | AppCall::CameraScanAdd
             | AppCall::CameraScanFinish { .. }
             | AppCall::CameraScanDiscard => AppNs::Camera,
+            AppCall::BrowserReady
+            | AppCall::BrowserNavigate { .. }
+            | AppCall::BrowserMenu { .. }
+            | AppCall::BrowserBookmark { .. }
+            | AppCall::BrowserDownloads { .. }
+            | AppCall::BrowserFind { .. }
+            | AppCall::BrowserZoom { .. }
+            | AppCall::BrowserPermission { .. } => AppNs::Browser,
             AppCall::MadeDataGet { .. }
             | AppCall::MadeDataSet { .. }
             | AppCall::MadeDataList
@@ -2287,6 +2336,8 @@ pub fn allowed(a: AppId, ns: AppNs) -> bool {
         AppId::Music => matches!(ns, AppNs::App | AppNs::Music),
         AppId::MadeApp => matches!(ns, AppNs::App | AppNs::MadeApp),
         AppId::Camera => matches!(ns, AppNs::App | AppNs::Camera),
+        // The browser's chrome: `App` and its own calls. Never `Agent`.
+        AppId::Browser => matches!(ns, AppNs::App | AppNs::Browser),
         AppId::Settings => matches!(
             ns,
             AppNs::App

@@ -1,0 +1,33 @@
+[package]
+name = "pikko-browser"
+description = "Plutos Browser: Plutos's own web browser on Ubuntu's WebKitGTK. Linux only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+build = "build.rs"
+
+[features]
+default = []
+# Test rig only, never packaged: the org.pikkoos.BrowserTest1 bus object
+# (src/test_hooks.rs) that the cc tests drive the browser with.
+test-hooks = ["pikko-web-host/test-hooks"]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "pikko-browser"
+path = "src/main.rs"
+
+[dependencies]
+pikko-app-bridge = { path = "../../app-bridge" }
+pikko-browser-core = { path = "../browser-core" }
+pikko-web-host = { path = "../../web-host" }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+gtk4.workspace = true
+serde = { workspace = true }
+serde_json = "1"
+# v2_42: the feature list (views.rs turns on WebRTC's mDNS candidates by name).
+webkit6 = { workspace = true, features = ["v2_42"] }

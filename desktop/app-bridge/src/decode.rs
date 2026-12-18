@@ -137,6 +137,7 @@ pub fn decode(a: AppId, raw: &str) -> Result<AppEnvelope, AppError> {
     check_lang(&env.body)?;
     check_time(&env.body)?;
     check_print(&env.body)?;
+    check_browser(&env.body)?;
     Ok(env)
 }
 
@@ -431,6 +432,25 @@ fn check_print(call: &AppCall) -> Result<(), AppError> {
 }
 
 /// Size limit for the Notifications page's app id (a desktop id).
+/// Plutos Browser: the find text is bounded, an address is one line, and a
+/// zoom level is a number (the host clamps it to 0.3-3.0).
+fn check_browser(call: &AppCall) -> Result<(), AppError> {
+    match call {
+        AppCall::BrowserFind { text, .. }
+            if text.chars().count() > crate::browser::MAX_FIND_CHARS =>
+        {
+            Err(AppError::Malformed("find text too long".into()))
+        }
+        AppCall::BrowserNavigate { input } if input.contains(['\n', '\r', '\0']) => {
+            Err(AppError::Malformed("an address is one line".into()))
+        }
+        AppCall::BrowserZoom { level } if !level.is_finite() => {
+            Err(AppError::Malformed("no such zoom level".into()))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn check_notify(call: &AppCall) -> Result<(), AppError> {
     match call {
         AppCall::NotifyRuleSet { desktop_id, .. } if desktop_id.len() > 255 => {

@@ -2203,6 +2203,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "pikko-browser"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "gtk4",
+ "pikko-app-bridge",
+ "pikko-browser-core",
+ "pikko-web-host",
+ "serde",
+ "serde_json",
+ "webkit6",
+]
+
+[[package]]
+name = "pikko-browser-core"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "pikko-calc"
 version = "0.4.1"
 dependencies = [

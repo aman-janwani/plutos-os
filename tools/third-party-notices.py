@@ -6,7 +6,9 @@ every copy). Every package installs the file in /usr/share/doc/<package>/.
 Only what ships counts: the crates the workspaces' programs link (normal
 dependencies of workspace members, for Linux; not dev-dependencies, not
 build scripts or proc-macros) and the npm packages the UI bundles (the
-production dependencies in package-lock.json, not optional native add-ons).
+production dependencies in package-lock.json, not optional native add-ons),
+and the few files vendored into the tree ([`VENDORED`], with the licence file
+beside them).
 Libraries the programs load from Ubuntu (GTK, WebKitGTK, ...) carry their own
 copyright files in their own packages.
 
@@ -37,6 +39,28 @@ APACHE_REF = (
     "Apache License, Version 2.0. The full text is in /usr/share/common-licenses/Apache-2.0 "
     "on Ubuntu, and at https://www.apache.org/licenses/LICENSE-2.0."
 )
+
+
+# Code copied into the tree, pinned to a release, that no lock file lists:
+# (folder with its licence file, name, version, licence, upstream).
+VENDORED = [
+    ("desktop/apps/browser/data/readability", "@mozilla/readability", "0.6.0", "Apache-2.0",
+     "https://github.com/mozilla/readability"),
+]
+
+
+def vendored():
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    out = {}
+    for folder, name, version, licence, url in VENDORED:
+        out[f"{name} {version}"] = {
+            "name": name,
+            "version": version,
+            "license": licence,
+            "url": url,
+            "texts": license_texts(os.path.join(root, folder)),
+        }
+    return out
 
 
 def shorten(text):
@@ -143,7 +167,7 @@ def npm(ui):
 
 
 def write(fragments, out_path):
-    entries = {}
+    entries = vendored()
     for frag in fragments:
         with open(frag) as f:
             entries.update(json.load(f))

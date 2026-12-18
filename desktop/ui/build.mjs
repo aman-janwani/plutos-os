@@ -55,6 +55,8 @@ const TITLES = {
   convert: "Make Plutos your desktop",
   hwcheck: "Hardware check",
   "viewer/pdf": "PDF viewer",
+  browser: "Plutos Browser",
+  "browser/popover": "Browser menu",
 };
 
 const withTestPage = process.env.PIKKO_UI_TESTPAGE === "1";
@@ -90,8 +92,9 @@ const extraEntries = (name) =>
   name === "madeapp" ? { capability: "src/apps/madeapp/capability.ts" } : {};
 
 // A page of an app that has more than one (the Viewer's PDF page, dist/apps/viewer/pdf,
-// served with its own policy: Task 23).
-const subpages = ["viewer/pdf"].filter((p) => existsSync(`src/apps/${p}/index.tsx`));
+// served with its own policy: Task 23; the browser's popover, dist/apps/browser/popover, the
+// small chrome view its menus open in: Task 45d).
+const subpages = ["viewer/pdf", "browser/popover"].filter((p) => existsSync(`src/apps/${p}/index.tsx`));
 
 const pages = [
   ...surfaces.map((name) => ({ name, entry: `src/surfaces/${name}/index.tsx`, outdir: `dist/${name}`, extra: {} })),

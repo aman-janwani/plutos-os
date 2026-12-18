@@ -71,6 +71,7 @@ pub fn app_name(app: AppId) -> &'static str {
         AppId::Camera => "camera",
         AppId::Settings => "settings",
         AppId::Office => "office",
+        AppId::Browser => "browser",
     }
 }
 

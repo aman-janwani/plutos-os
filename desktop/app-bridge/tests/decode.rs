@@ -447,7 +447,8 @@ fn no_call_takes_a_path_or_command() {
     let call_inline = &types[0].1;
     assert_eq!(
         call_inline.matches("{ \"call\": ").count(),
-        278,
+        // 278, and Plutos Browser's 8 (Task 45d, with 45b's ready and navigate).
+        286,
         "{call_inline}"
     );
 
