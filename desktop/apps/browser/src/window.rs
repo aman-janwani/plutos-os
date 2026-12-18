@@ -27,7 +27,6 @@
 //! `pikko-browser [--private-window] [ADDRESS]`.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::Path;
 use std::rc::{Rc, Weak};
@@ -162,7 +161,8 @@ pub struct Browser {
     departed: RefCell<Option<Origin>>,
     // Task 45i (ordinary windows only).
     keyring: Option<SharedKeyring>,
-    fills: RefCell<HashMap<TabId, Rc<PageFill>>>,
+    /// Each tab view's saved-password helper.
+    fills: RefCell<Vec<(WebView, Rc<PageFill>)>>,
     // Task 45c.
     updates: RefCell<Option<Rc<Updates>>>,
 }
@@ -287,10 +287,8 @@ impl PageHost for Host {
     fn remove(&self, view: &WebView) {
         if let Some(b) = self.0.upgrade() {
             b.area.forget(view);
-            let id = b.tabs().and_then(|t| t.id_of(view));
-            if let Some(id) = id {
-                b.fills.borrow_mut().remove(&id);
-            }
+            // Its saved-password helper goes with the view.
+            b.fills.borrow_mut().retain(|(v, _)| v != view);
         }
     }
 
@@ -389,7 +387,7 @@ impl Browser {
             last_state: RefCell::new(String::new()),
             departed: RefCell::new(None),
             keyring,
-            fills: RefCell::new(HashMap::new()),
+            fills: RefCell::new(Vec::new()),
             updates: RefCell::new(None),
             profile,
         });
@@ -627,7 +625,7 @@ impl Browser {
 
     /// What the window keeps per tab's view: Task 45d's downloads, find,
     /// site permissions, reader view and zoom; Task 45i's saved passwords.
-    fn page_added(self: &Rc<Self>, id: TabId, view: &WebView) {
+    fn page_added(self: &Rc<Self>, _id: TabId, view: &WebView) {
         downloads::attach_view(self, view);
         find::attach(self, view);
         permissions::attach(self, view);
@@ -712,14 +710,18 @@ impl Browser {
                 on_offer,
                 on_note,
             );
-            self.fills.borrow_mut().insert(id, fill);
+            self.fills.borrow_mut().push((view.clone(), fill));
         }
     }
 
     /// The front tab's saved-password helper.
     fn front_fill(&self) -> Option<Rc<PageFill>> {
-        let front = self.tabs.get()?.front();
-        self.fills.borrow().get(&front).cloned()
+        let front = self.page()?;
+        self.fills
+            .borrow()
+            .iter()
+            .find(|(v, _)| *v == front)
+            .map(|(_, f)| f.clone())
     }
 
     // ----- the chrome -----
