@@ -248,9 +248,16 @@ cat >"$TMP/good/move.html" <<HTML
 <!doctype html><html><head><meta charset="utf-8"><title>Moving page</title></head><body>
 <script>setTimeout(() => { location = "http://127.0.0.1:$HANG_PORT/elsewhere"; }, 500);</script></body></html>
 HTML
+# Mixed content needs a host that is not this computer's loopback (http to
+# 127.0.0.1 counts as trustworthy): the container's own address.
+MIXED_PORT=18455
+OWN_IP="$(python3 -I -c 'import socket; print(socket.gethostbyname(socket.gethostname()))')"
+mkdir -p "$TMP/plain"
+python3 -I -m http.server --bind 0.0.0.0 --directory "$TMP/plain" "$MIXED_PORT" >"$RIG_OUT/mixed-server.log" 2>&1 &
+SERVER_PIDS+=($!)
 cat >"$TMP/good/mixed.html" <<HTML
 <!doctype html><html><head><meta charset="utf-8"><title>Mixed page</title></head><body>
-<img src="http://127.0.0.1:$PORT/pixel.png" alt=""></body></html>
+<img src="http://$OWN_IP:$MIXED_PORT/pixel.png" alt=""></body></html>
 HTML
 python3 -I - "$GOOD_PORT" "$TMP/good" "$TMP/cert.pem" "$TMP/key.pem" >"$RIG_OUT/good-server.log" 2>&1 <<'PY' &
 import functools, http.server, ssl, sys
@@ -326,7 +333,8 @@ rig_key Return
 rig_wait 'ever "s[\"state\"][\"tabs\"][0][\"title\"] == \"Mixed page\" and not s[\"state\"][\"tabs\"][0][\"loading\"]"' 30 ||
   rig_assert_eq "$(tail -n 2 "$STATE")" "the mixed page" "the mixed page loads"
 sleep 2
-if grep -q 'GET /pixel.png' "$RIG_OUT/http-server.log"; then
+echo "mixed content from $OWN_IP"
+if grep -q 'GET /pixel.png' "$RIG_OUT/mixed-server.log"; then
   rig_assert_eq "$(last 's["state"]["tabs"][0]["security"]')" not_secure "mixed_content_clears_the_lock: http content shown on an https page"
 else
   rig_assert_eq "$(last 's["state"]["tabs"][0]["security"]')" secure "mixed_content_clears_the_lock: nothing insecure was loaded"

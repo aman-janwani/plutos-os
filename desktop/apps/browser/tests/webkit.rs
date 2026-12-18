@@ -252,7 +252,10 @@ fn main() {
         js(&page, "return window.__framed === 1;") == Value::Bool(true)
     });
     for (what, script) in [
-        ("data", "location.href = 'data:text/html,<title>phish</title>'; return 1;"),
+        (
+            "data",
+            "location.href = 'data:text/html,<title>phish</title>'; return 1;",
+        ),
         (
             "blob",
             "const b = new Blob(['<title>phish</title>'], { type: 'text/html' });
@@ -262,7 +265,10 @@ fn main() {
         js(&page, script);
         settle(2_000);
         let uri = page.uri().map(|u| u.to_string()).unwrap_or_default();
-        assert_eq!(uri, nav_uri, "a page can't open a {what}: address at the top");
+        assert_eq!(
+            uri, nav_uri,
+            "a page can't open a {what}: address at the top"
+        );
         assert_eq!(
             js(&page, "return document.title;"),
             Value::from("nav"),

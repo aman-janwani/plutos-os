@@ -278,13 +278,18 @@ pub fn probe_in_child() -> SandboxReport {
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return off(format!("the check took longer than {}s", CHILD_WAIT.as_secs()));
+                return off(format!(
+                    "the check took longer than {}s",
+                    CHILD_WAIT.as_secs()
+                ));
             }
             Err(e) => return off(format!("can't wait for the check ({e})")),
         }
     };
     if !status.success() {
-        return off(format!("the check's web process could not start ({status})"));
+        return off(format!(
+            "the check's web process could not start ({status})"
+        ));
     }
     // The child is gone: what it printed is in the pipe, or follows at once.
     let mut lines = Vec::new();

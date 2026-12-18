@@ -217,7 +217,11 @@ mod tests {
 
     #[test]
     fn data_and_blob_only_in_frames() {
-        for uri in ["data:text/html,<p>x</p>", "DATA:text/html,x", "blob:https://example.com/1"] {
+        for uri in [
+            "data:text/html,<p>x</p>",
+            "DATA:text/html,x",
+            "blob:https://example.com/1",
+        ] {
             assert!(page_may_open(uri), "a frame may show {uri}");
             assert!(!top_may_show(uri), "the tab never shows {uri}");
         }
