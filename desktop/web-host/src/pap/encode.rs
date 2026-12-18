@@ -1467,7 +1467,9 @@ mod tests {
         // And the page's next good snapshot brings it back.
         s.page_open();
         s.page_frame(page(save_snapshot(30))).unwrap();
-        assert_eq!(name_of(&consumer(&rec.frames()), 2), "Save");
+        let m = consumer(&rec.frames());
+        let save = m.iter().find(|n| n.key.as_deref() == Some("save"));
+        assert_eq!(save.map(|n| n.name.as_str()), Some("Save"));
     }
 
     fn buttons(m: &Mirror) -> usize {
@@ -1563,8 +1565,10 @@ mod tests {
         let (mut s, rec, _) = surface(Layout::Tabs { tabs });
         s.source_frame(2, page(tab_snapshot("Marks", 100))).unwrap();
         let mut opened = 0;
-        while s.source_open(1).is_ok() {
-            s.source_frame(1, page(tab_snapshot("Essay", 100))).unwrap();
+        // Each a new page there (its seqs from 1 again).
+        while s.source_open(1).is_ok()
+            && s.source_frame(1, page(tab_snapshot("Essay", 100))).is_ok()
+        {
             opened += 1;
             assert!(opened < 1_000);
         }
@@ -2062,6 +2066,8 @@ mod tests {
     fn invokes_wait_for_the_snapshot_after_open() {
         let (mut s, rec, events) = surface(Layout::Single);
         s.page_frame(page(save_snapshot(1))).unwrap();
+        // The same page opens again (it was refused, or observed again): its
+        // seqs go on, and so do its ids.
         s.page_open();
         rec.take();
         let inv = |id: u64| pb::Invoke {
@@ -2079,19 +2085,110 @@ mod tests {
         assert_eq!(r.status, pb::InvokeStatus::Refused as i32);
         // Parts arriving: still not.
         s.page_frame(page(
-            json!({"kind": "snapshot", "seq": 1, "root": 1, "more": true,
+            json!({"kind": "snapshot", "seq": 2, "root": 1, "more": true,
             "nodes": [{"id": 1, "role": "Window", "children": [2]}]}),
         ))
         .unwrap();
         rec.invoke(inv(2));
         assert!(events.borrow().is_empty());
         s.page_frame(page(
-            json!({"kind": "snapshot", "seq": 2, "root": 1, "more": false,
+            json!({"kind": "snapshot", "seq": 3, "root": 1, "more": false,
             "nodes": [{"id": 2, "role": "Button", "name": "Save"}]}),
         ))
         .unwrap();
         rec.invoke(inv(3));
         assert_eq!(events.borrow().len(), 1);
+    }
+
+    /// A lone page that loads again (or its web process dies and it comes
+    /// back) counts its seqs, nodes and verbs from the start again. Nothing
+    /// it had before is named by an id or verb index of the new one: an
+    /// invoke from before it reloaded reaches nothing, even once the new
+    /// tree is out. The same page observed again keeps its ids.
+    #[test]
+    fn a_reloaded_page_never_reuses_an_id() {
+        let (mut s, rec, events) = surface(Layout::Single);
+        let snapshot = |seq: u64| {
+            page(
+                json!({"kind": "snapshot", "seq": seq, "root": 1, "more": false, "nodes": [
+                {"id": 1, "role": "Window", "name": "Notes", "children": [2], "actions": [100]},
+                {"id": 2, "key": "save", "role": "Button", "name": "Save", "actions": [1]},
+            ], "actions": [{"index": 100, "id": "notes.append", "label": "Append",
+                "params": [], "risk": "change", "undo": "app"}]}),
+            )
+        };
+        let ask = |id: u64, node: Option<u64>, action: u32| {
+            let before = events.borrow().len();
+            rec.invoke(pb::Invoke {
+                request_id: id,
+                node,
+                action,
+                deadline_unix_ms: 9,
+                ..pb::Invoke::default()
+            });
+            events.borrow().len() > before
+        };
+        let save = |m: &Mirror| {
+            m.iter()
+                .find(|n| n.key.as_deref() == Some("save"))
+                .map(|n| n.id)
+                .unwrap()
+        };
+        let verb = |m: &Mirror| m.actions()[0].index;
+        s.page_open();
+        s.page_frame(page(save_snapshot(1))).unwrap();
+        s.page_frame(snapshot(2)).unwrap();
+        let m = consumer(&rec.frames());
+        let mut ids: BTreeSet<u64> = m.iter().map(|n| n.id).collect();
+        let mut verbs = BTreeSet::from([verb(&m)]);
+        let (mut old_save, mut old_verb) = (save(&m), verb(&m));
+
+        // Observed again: the page opens again and goes on counting. Its ids
+        // stay, and an invoke from before still reaches its node.
+        s.page_open();
+        s.page_frame(snapshot(3)).unwrap();
+        let m = consumer(&rec.frames());
+        assert_eq!(save(&m), old_save);
+        assert_eq!(verb(&m), old_verb);
+        assert!(ask(1, Some(old_save), 1));
+
+        // Reloads: with pap_open, and once without (a snapshot from seq 1).
+        let mut request = 10;
+        for open in [true, true, false] {
+            if open {
+                s.page_open();
+            }
+            s.page_frame(snapshot(1)).unwrap();
+            let m = consumer(&rec.frames());
+            for n in m.iter() {
+                assert!(ids.insert(n.id), "id {} came back after a reload", n.id);
+            }
+            assert!(verbs.insert(verb(&m)), "verb {} came back", verb(&m));
+            // What the page before had names nothing in this one.
+            request += 1;
+            assert!(
+                !ask(request, Some(old_save), 1),
+                "an old id reached the page"
+            );
+            request += 1;
+            assert!(
+                !ask(request, None, old_verb),
+                "an old verb reached the page"
+            );
+            request += 1;
+            assert!(!ask(request, Some(old_save), old_verb));
+            // Its own do.
+            request += 1;
+            assert!(ask(request, Some(save(&m)), 1));
+            request += 1;
+            assert!(ask(request, None, verb(&m)));
+            (old_save, old_verb) = (save(&m), verb(&m));
+            // The new page's own seqs: its next frame follows its snapshot.
+            s.page_frame(page(json!({"kind": "settle", "seq": 2, "busy": false})))
+                .unwrap();
+            s.page_frame(snapshot(3)).unwrap();
+            assert_eq!(save(&consumer(&rec.frames())), old_save);
+        }
     }
 
     #[test]
