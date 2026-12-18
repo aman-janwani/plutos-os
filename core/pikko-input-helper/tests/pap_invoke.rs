@@ -1818,6 +1818,13 @@ fn input_needs_a_decided_right_in_a_text_loop_session() {
         input_refusal_with(&windows, &sources, at, Some(&decided), &other),
         Some(UNPROVEN_WORDS)
     );
+    // Without decided rights (today's loop), only a window in no unit is
+    // refused as unproven; one in a unit that calls itself another app id
+    // gets the other rules, as in Task 24 (the founder's ruling on Task 41).
+    assert_eq!(
+        input_refusal_with(&windows, &sources, at, None, &other),
+        None
+    );
     decided.insert("com.example.Evil".into(), 1 | 2 | 4 | 16);
     assert_eq!(
         input_refusal_with(&windows, &sources, at, Some(&decided), &other),
