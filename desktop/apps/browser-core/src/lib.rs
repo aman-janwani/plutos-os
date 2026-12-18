@@ -1,17 +1,39 @@
 //! Plutos Browser's core: what needs no display. GTK-free, so it builds and
 //! tests on every platform (a Mac port later is mostly a new view layer).
 //!
-//! Task 45b brings [`Origin`] (what keys a site's zoom, permissions and saved
-//! passwords) and [`Profile`] (where the lasting session keeps its files).
-//! Tabs, history, bookmarks, sleep, sites and the Firefox hand-off join it in
-//! later tasks.
+//! - [`Origin`] (Task 45b): what keys a site's zoom, permissions and saved
+//!   passwords; [`Profile`]: where the lasting session keeps its files.
+//! - [`tabs`] (Task 45c): the tab list, the front tab, closing and reopening.
+//! - [`history`] and [`bookmarks`]: SQLite files in the profile, on this
+//!   computer only.
+//! - [`omnibox`]: what was typed is an address or words, and suggestions
+//!   from history and bookmarks only (nothing is sent while typing).
+//! - [`search`]: the fixed list of search engines (D4).
+//! - [`session`]: the session file that brings tabs back after a crash.
+//! - [`update`]: seeing that WebKitGTK was replaced, and when a restart may
+//!   happen by itself.
 
+pub mod bookmarks;
+pub mod history;
+pub mod omnibox;
 mod origin;
+pub mod search;
+pub mod session;
+pub mod tabs;
+mod text;
+pub mod update;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+pub use bookmarks::{Bookmark, BookmarkId, Bookmarks};
+pub use history::{History, Visit};
+pub use omnibox::{Input, Omnibox, Suggestion, classify};
 pub use origin::{Origin, full_web_address};
+pub use search::{DEFAULT_ENGINE, ENGINES, SearchEngine, search_url};
+pub use session::{SavedSession, SavedTab, SavedWindow, SessionFile};
+pub use tabs::{ClosedTab, TabId, TabPage, TabState, Tabs, WindowId};
+pub use update::{UpdateWatch, may_restart};
 
 /// Where the browser's lasting session keeps cookies, storage and its cache.
 /// Private windows (Task 45e) keep nothing here.

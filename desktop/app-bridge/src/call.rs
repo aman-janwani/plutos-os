@@ -15,6 +15,7 @@ use pikko_syscore::prefs::PrefValue as SysValue;
 use crate::ai::{AiEvent, AiPrefChoice, AiTierChoice};
 use crate::apps::{DefaultKind, PermTable};
 use crate::bluetooth::BtPromptView;
+use crate::browser::TabOp;
 use crate::displays::DisplayHeadView;
 use crate::files::SmartFolder;
 use crate::language::LangSource;
@@ -923,10 +924,11 @@ pub enum AppCall {
     /// Browser: the chrome has drawn; the reply is the `BrowserState`, and a
     /// `browser_state` event follows every change.
     BrowserReady,
-    /// Browser: open what the person typed in the address bar. The one call
-    /// that carries an address, because the person typed it: the browser
-    /// decides what it is (until Task 45c only a full http or https address
-    /// opens). At most `MAX_BROWSER_INPUT_BYTES`.
+    /// Browser: open what the person typed in the address bar: an address,
+    /// or a search with the chosen engine (`? words` always searches). The
+    /// one call that carries an address, because the person typed it: the
+    /// browser opens only `http` and `https`, and searches for anything else.
+    /// At most `MAX_BROWSER_INPUT_BYTES`.
     BrowserNavigate {
         input: String,
     },
@@ -946,6 +948,27 @@ pub enum AppCall {
     /// Browser: start Firefox (the refusal screen's button). Nothing of the
     /// browser's goes with it.
     BrowserOpenFirefox,
+    /// Browser: a change to the tab strip.
+    BrowserTab {
+        op: TabOp,
+    },
+    /// Browser: what to suggest under the address bar for `text`
+    /// (`Vec<Suggestion>`, from this computer's history and bookmarks only).
+    BrowserSuggest {
+        text: String,
+    },
+    /// Browser: the search engine chosen at first run (an id of the list the
+    /// `browser_first_run` event gave).
+    BrowserFirstRun {
+        engine: String,
+    },
+    /// Browser: restart now to finish an update; the tabs come back.
+    BrowserRestart,
+    /// Browser: the answer to `browser_resend` ("Send the form again?") for
+    /// the tab that asked.
+    BrowserResend {
+        send: bool,
+    },
     /// Made app: the value kept under `key` (`{"value": <json or null>}`).
     /// `key` is `^[a-z0-9_-]{1,40}$`; the host checks it.
     MadeDataGet {
@@ -2214,7 +2237,12 @@ impl AppCall {
             | AppCall::BrowserReload
             | AppCall::BrowserStop
             | AppCall::BrowserPageArea { .. }
-            | AppCall::BrowserOpenFirefox => AppNs::Browser,
+            | AppCall::BrowserOpenFirefox
+            | AppCall::BrowserTab { .. }
+            | AppCall::BrowserSuggest { .. }
+            | AppCall::BrowserFirstRun { .. }
+            | AppCall::BrowserRestart
+            | AppCall::BrowserResend { .. } => AppNs::Browser,
             AppCall::MadeDataGet { .. }
             | AppCall::MadeDataSet { .. }
             | AppCall::MadeDataList

@@ -13,7 +13,10 @@ default = []
 # Test rig only, never packaged: keeps the inspector variables (as web-host's
 # test hooks do) and turns on the page views' inspector,
 # PIKKO_BROWSER_TEST_SANDBOX=off (the refusal screen without breaking the
-# sandbox) and PIKKO_BROWSER_TEST_STATE (every browser_state, as JSON lines).
+# sandbox) and PIKKO_BROWSER_TEST_STATE (every browser_state, as JSON lines);
+# Task 45c's control folder (PIKKO_BROWSER_TEST_CONTROL), a proxy on the page
+# session (PIKKO_BROWSER_TEST_PROXY), and a watched library and poll time of
+# the test's choosing.
 test-hooks = ["pikko-web-host/test-hooks"]
 
 [lib]

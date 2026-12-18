@@ -49,6 +49,13 @@ impl PageViews {
                 Err(e) => glib::g_warning!("pikko-browser", "test certificate not read: {e}"),
             }
         }
+        // Test hooks only: the rig counts what the page session sends
+        // (t_browser_tabs.sh, suggestions_never_leave_the_computer).
+        #[cfg(feature = "test-hooks")]
+        if let Ok(proxy) = std::env::var("PIKKO_BROWSER_TEST_PROXY") {
+            let settings = webkit6::NetworkProxySettings::new(Some(&proxy), &[]);
+            session.set_proxy_settings(webkit6::NetworkProxyMode::Custom, Some(&settings));
+        }
         // Downloads arrive with Task 45d; until then nothing is saved.
         session.connect_download_started(|_, download| download.cancel());
         PageViews { context, session }
@@ -60,6 +67,19 @@ impl PageViews {
 
     pub fn network_session(&self) -> &NetworkSession {
         &self.session
+    }
+
+    /// The view for a page a tab's page opened (a link with a target): it
+    /// shares the opener's web process, context and session, as WebKit
+    /// requires for `window.opener`, and gets the same page rules.
+    pub fn create_related(&self, opener: &WebView) -> WebView {
+        let view = WebView::builder()
+            .related_view(opener)
+            .user_content_manager(&UserContentManager::new())
+            .settings(&web_settings())
+            .build();
+        page_rules(&view);
+        view
     }
 
     /// A new tab's view: the pages' context and session, [`web_settings`],

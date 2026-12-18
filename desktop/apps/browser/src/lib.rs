@@ -12,6 +12,11 @@
 //! each page is a native WebKit view placed over the chrome's page area, in
 //! a context and a lasting network session of its own ([`views::PageViews`]).
 //! The two never share a context, a session or a script.
+//!
+//! Task 45c, tabs: [`tabs::PageTabs`] keeps one WebKit view per tab in step
+//! with `pikko_browser_core::tabs::Tabs`, saves the session, records history
+//! and asks before a form is sent again; [`restore`] brings tabs back after a
+//! crash or an update.
 #![allow(clippy::collapsible_if, clippy::type_complexity)]
 
 pub mod area;
@@ -19,6 +24,10 @@ pub mod bridge;
 pub mod doctor;
 pub mod env;
 pub mod errors;
+pub mod restore;
+pub mod tabs;
+#[cfg(feature = "test-hooks")]
+pub mod testctl;
 pub mod views;
 pub mod window;
 
