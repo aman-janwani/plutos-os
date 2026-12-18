@@ -803,7 +803,10 @@ impl Session {
         // window, and whether an app on screen waits for its first answer.
         let (gated, open) = {
             let mut rights = deps.rights.lock().unwrap_or_else(|e| e.into_inner());
-            (rights.gate(&self.text.mirror), rights.is_open())
+            (
+                rights.gate_for(&self.text.mirror, deps.pictures),
+                rights.is_open(),
+            )
         };
         self.text.hidden_apps = gated.hidden;
         self.text.blackout = gated.blackout;
@@ -829,7 +832,10 @@ impl Session {
             h.pap_rights(gated.decided.clone()).await?;
             self.text.rights_sent = Some(gated.decided);
         }
-        if !gated.undecided.is_empty() {
+        // An app waits for its answer: a screenshot step with it blacked
+        // out; on the device (no pictures) the tree hides it and the step
+        // goes on.
+        if !gated.undecided.is_empty() && deps.pictures {
             return Ok(TextStep::Screenshot);
         }
         let t = Instant::now();
@@ -870,12 +876,21 @@ impl Session {
             did
         };
         // A read the model asked for reaches it with this turn, once, and
-        // so does why it gets no picture.
-        let read = match (self.read_out.take(), no_picture) {
-            (Some(r), true) => Some(format!("{r}\n{PICTURE_NEEDS_CLOUD}")),
-            (None, true) => Some(PICTURE_NEEDS_CLOUD.to_string()),
-            (read, false) => read,
-        };
+        // so does why it gets no picture; on the device, so do the apps
+        // hidden until the person answers.
+        let mut notes: Vec<String> = self.read_out.take().into_iter().collect();
+        if no_picture {
+            notes.push(PICTURE_NEEDS_CLOUD.to_string());
+        }
+        if !deps.pictures {
+            notes.extend(
+                self.text
+                    .waiting
+                    .iter()
+                    .map(|app| waiting_hidden_words(&app_name(app))),
+            );
+        }
+        let read = (!notes.is_empty()).then(|| notes.join("\n"));
         let with_read = |text: String| match &read {
             Some(r) if text.is_empty() => r.clone(),
             Some(r) => format!("{text}\n{r}"),
@@ -2547,4 +2562,10 @@ impl FakeVisionModel {
 /// (Task 24, option A).
 pub fn waiting_words(app: &str) -> String {
     format!("Waiting for you to allow {app}: its windows are blacked out until you answer.")
+}
+
+/// The same on the device ("This device only"), where no picture is taken:
+/// the app's windows are left out of the tree until the person answers.
+pub fn waiting_hidden_words(app: &str) -> String {
+    format!("Waiting for you to allow {app}: its windows are hidden until you answer.")
 }

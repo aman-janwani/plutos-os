@@ -241,6 +241,14 @@ impl PapRights {
     /// The tree `m` as the model may see it (see the module docs); apps on
     /// screen with no answer are noted to be asked about.
     pub fn gate(&mut self, m: &Mirror) -> Gated {
+        self.gate_for(m, true)
+    }
+
+    /// [`PapRights::gate`] for a session that may take pictures or not.
+    /// Without pictures ("This device only") there is no screenshot step to
+    /// go by: an unanswered (or unproven) app's windows are hidden whole in
+    /// the tree, as a no, until the person answers; the step goes on.
+    pub fn gate_for(&mut self, m: &Mirror, pictures: bool) -> Gated {
         if self.open {
             return Gated {
                 tree: m.clone(),
@@ -301,8 +309,10 @@ impl PapRights {
                             // Nowhere to black out: the step can't hide it.
                             None => cant_hide = true,
                         }
-                        // As it is: the step goes by the picture.
-                        windows.insert(w.id, Rights::ALL);
+                        // With pictures, as it is: the step goes by the
+                        // picture. Without, hidden whole in the tree.
+                        let r = if pictures { Rights::ALL } else { Rights::NONE };
+                        windows.insert(w.id, r);
                     }
                     (Decision::Decided(r), false) => {
                         if !app.is_empty() {
