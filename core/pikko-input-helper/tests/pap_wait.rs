@@ -82,8 +82,13 @@ fn mail_window() -> CompWindow {
     }
 }
 
-fn no_scope(_: i32) -> Option<String> {
-    None
+/// The unit each test process runs in (none: unproven, never read).
+fn no_scope(pid: i32) -> Option<String> {
+    match pid {
+        41 => Some(NOTES.into()),
+        46 => Some(MAIL.into()),
+        _ => None,
+    }
 }
 
 fn fixture(name: &str) -> String {

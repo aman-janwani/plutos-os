@@ -49,6 +49,7 @@ const APP: &str = "org.example.Mail";
 const LOCKED: &str = "Your screen is locked, so I stopped.";
 const NO_ACT: &str = "You haven't let me use that app, so I didn't touch it.";
 const UNANSWERED: &str = "The app didn't answer, so I didn't do it.";
+const UNPROVEN: &str = pikko_agent::computer::rules::UNPROVEN_WORDS;
 const PASSWORD: &str = "This needs you: This is a password box.";
 const BRIDGE_HAND_OVER: &str =
     "This needs you: this app can't do it for me, and I never send, delete or pay by clicking.";
@@ -153,8 +154,14 @@ const BOLD: &str = "/0/0/0/6";
 const SEARCH: &str = "/0/0/0/7";
 const APP_ROOT: &str = "/0";
 
-fn no_scope(_: i32) -> Option<String> {
-    None
+/// The unit each test process runs in (a window whose process is in none
+/// is unproven: never read, never acted on).
+fn no_scope(pid: i32) -> Option<String> {
+    match pid {
+        46 => Some(APP.into()),
+        47 => Some("org.example.Bank".into()),
+        _ => None,
+    }
 }
 
 /// One desktop, one accessibility bus, the compositor's windows and its
@@ -248,6 +255,8 @@ struct Bus {
     locked: Mutex<Option<String>>,
     /// The rights the session decided (Task 24), by app.
     decided: Mutex<Option<Decided>>,
+    /// The person types during the look, after the first check.
+    typing: Mutex<bool>,
     rate: BridgeRate,
 }
 
@@ -270,9 +279,10 @@ impl BridgeBus for Bus {
     fn rate(&self) -> &BridgeRate {
         &self.rate
     }
-    async fn run(&self, job: BridgeJob) -> Result<BusDone, HelperError> {
+    async fn run(&self, job: BridgeJob, _began: Instant) -> Result<BusDone, HelperError> {
+        let typing = *self.typing.lock().unwrap();
         let mut tree = self.tree.lock().unwrap();
-        Ok(act(tree.reader_mut(), &job))
+        Ok(act(tree.reader_mut(), &job, &|| typing))
     }
 }
 
@@ -298,6 +308,7 @@ impl Env {
                 locked: Mutex::new(None),
                 // The student let the app be used.
                 decided: Mutex::new(Some(Decided::from([(APP.to_string(), 1 | 2 | 4)]))),
+                typing: Mutex::new(false),
                 rate: BridgeRate::default(),
             }),
         }
@@ -912,7 +923,7 @@ async fn password_shown_as_text_stays_secure() {
         call: pap::bridge_act::Call::SetText("x".into()),
         wait: Duration::from_secs(2),
     };
-    assert_eq!(act(w.bus().reader_mut(), &job), BusDone::Secure);
+    assert_eq!(act(w.bus().reader_mut(), &job, &|| false), BusDone::Secure);
     assert!(w.acted().is_empty());
 }
 
@@ -1061,4 +1072,89 @@ async fn a_field_that_takes_text_now_is_not_pressed_with_its_enter_key() {
     let out = run(&w, &env, inv(&seen, search, "press", json!({}), Risk::Read)).await;
     assert_eq!(out, PapInvokeOutcome::Refused(CHANGED.into()));
     assert!(w.acted().is_empty());
+}
+
+// ---- review round 2 -----------------------------------------------------------
+
+#[tokio::test]
+async fn the_write_waits_for_the_person_at_the_last_moment() {
+    // The person was still at the start, and typed during the look.
+    let w = World::mail();
+    let env = Env::with_bus(&w);
+    let seen = w.read();
+    let to = named(&seen, "To");
+    *env.bus.as_ref().unwrap().typing.lock().unwrap() = true;
+    let value = json!({"value": "teacher@example.org"});
+    let out = run(&w, &env, inv(&seen, to, "set_value", value, Risk::Read)).await;
+    assert_eq!(out, PapInvokeOutcome::Paused);
+    assert!(w.acted().is_empty(), "nothing written");
+    env.pointer_never_moved();
+}
+
+#[test]
+fn a_window_whose_process_has_no_unit_is_never_read_nor_acted_on() {
+    // Task 41 ruling: the window's own app id is no proof.
+    let w = World::mail();
+    let never_show = NeverShow::default();
+    let no_unit = |_: i32| None;
+    let view = View {
+        windows: &w.windows,
+        screens: SCREENS,
+        never_show: &never_show,
+        scope_of: &no_unit,
+        system_prompt: false,
+        protected: &[],
+        native: Some(&w.native),
+    };
+    let req = PapRead {
+        keep: true,
+        since: None,
+        scope: PapScope::All,
+        shape: Shape::default(),
+    };
+    let u = {
+        let mut d = w.desktop.lock().unwrap();
+        let mut tree = w.tree.lock().unwrap();
+        serve(&mut d, Some(&mut *tree), &view, &req).expect("a read")
+    };
+    let mut m = Mirror::new();
+    for f in &u.frames {
+        m.apply(&decode_frame(f, usize::MAX).unwrap()).unwrap();
+    }
+    let window = m
+        .iter()
+        .find(|n| n.role == Role::Window)
+        .expect("the window node");
+    assert!(window.states.contains(States::UNPROVEN | States::HIDDEN));
+    assert!(window.children.is_empty(), "nothing of it read");
+    assert!(m.iter().all(|n| n.name != "Save draft"));
+    assert!(w.raw_calls().is_empty(), "nothing asked of its app");
+
+    // Not acted on, by name or by any input.
+    let sources = w.native.lock().unwrap();
+    let decided = Decided::from([(APP.to_string(), 7)]);
+    assert_eq!(
+        window_gate(&w.windows, &sources, 1, Some(&decided), &no_unit),
+        Gate::No(UNPROVEN.into())
+    );
+    let centre = Some(pikko_agent::computer::Point { x: 340.0, y: 230.0 });
+    assert_eq!(
+        pap::invoke::input_refusal_with(&w.windows, &sources, centre, None, &no_unit),
+        Some(UNPROVEN)
+    );
+}
+
+#[test]
+fn the_gate_checks_the_app_without_a_hit_test() {
+    // A window with no size: a hit test finds nothing there, the gate
+    // still checks its app.
+    let sources = pap::sources::Sources::default();
+    let mut tiny = win(1, 46, "Mail");
+    tiny.rect = r(100.0, 50.0, 0.0, 0.0);
+    let windows = vec![tiny];
+    let read_only = Decided::from([(APP.to_string(), 1 | 2)]);
+    assert_eq!(
+        window_gate(&windows, &sources, 1, Some(&read_only), &no_scope),
+        Gate::No(NO_ACT.into())
+    );
 }
