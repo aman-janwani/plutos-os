@@ -2381,7 +2381,8 @@ fn a_window_is_keyed_by_its_unit_and_unproven_when_it_says_otherwise() {
     // Task 24: who a window's app is comes from its unit (cgroup), as the
     // compositor names it; a window giving itself another app id (a built-in
     // app's, or one the person said Always to) is keyed by its unit's and
-    // marked unproven.
+    // marked unproven, and still read (the founder's ruling on Task 41:
+    // only a window in no unit is hidden).
     let cases: [(&str, Option<&str>, String, bool); 5] = [
         (
             "org.pikkoos.Docs",
@@ -2438,13 +2439,21 @@ fn a_window_is_keyed_by_its_unit_and_unproven_when_it_says_otherwise() {
                 .all(|n| !n.states.contains(States::UNPROVEN)),
             "{xdg}"
         );
-        // An unproven window is never read (Task 41 ruling): hidden whole.
-        if unproven {
+        // A window whose process is in no unit is never read (Task 41
+        // ruling): hidden whole. One in a unit is read, even when it calls
+        // itself something else (it is only marked unproven).
+        if unit.is_none() {
             assert!(top.states.contains(States::HIDDEN), "{xdg} in {unit:?}");
             assert!(top.children.is_empty(), "{xdg} in {unit:?}");
             assert!(
                 tree.reader_mut().raw_calls.is_empty(),
                 "nothing asked of {xdg} in {unit:?}"
+            );
+        } else {
+            assert!(!top.states.contains(States::HIDDEN), "{xdg} in {unit:?}");
+            assert!(
+                m.iter().any(|n| n.name == "Subject"),
+                "{xdg} in {unit:?} is read"
             );
         }
     }
