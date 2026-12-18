@@ -933,4 +933,13 @@ pub enum Response {
         rights: u8,
         until: GrantUntil,
     },
+    /// Event, just before the `NeedsApproval` of question `id`: it takes
+    /// a third answer, "Always" (`ApproveAlways`), and its decline is
+    /// called `decline_label` (an app's first-use question: "This time",
+    /// "Always", "No"). A client that doesn't know it shows two answers.
+    PapAsk {
+        id: Uuid,
+        always_label: String,
+        decline_label: String,
+    },
 }

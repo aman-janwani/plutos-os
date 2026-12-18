@@ -2365,3 +2365,67 @@ fn a_shell_ring_is_where_the_compositor_says() {
     assert_eq!(files.bounds, rect(10, 855, 40, 40));
     assert!(files.actions.is_empty(), "see only");
 }
+
+#[test]
+fn a_window_is_keyed_by_its_unit_and_unproven_when_it_says_otherwise() {
+    // Task 24: who a window's app is comes from its unit (cgroup), as the
+    // compositor names it; a window giving itself another app id (a built-in
+    // app's, or one the person said Always to) is keyed by its unit's and
+    // marked unproven.
+    let cases: [(&str, Option<&str>, String, bool); 5] = [
+        (
+            "org.pikkoos.Docs",
+            Some("com.example.Evil"),
+            "window.com.example.Evil".into(),
+            true,
+        ),
+        (
+            "org.example.Mail",
+            Some("com.example.Evil"),
+            "window.com.example.Evil".into(),
+            true,
+        ),
+        (APP, Some(APP), format!("window.{APP}"), false),
+        (
+            "firefox_firefox",
+            Some("firefox"),
+            "window.firefox".into(),
+            false,
+        ),
+        (APP, None, format!("window.{APP}"), false),
+    ];
+    for (xdg, unit, key, unproven) in cases {
+        let mut d = Desktop::new();
+        let w = win(1, 46, xdg, "Practice Mail", 0);
+        let reader = FixtureAtspi::from_json(&fixture("practice-mail.json")).expect("fixture");
+        let mut tree = AtspiTree::new(reader, vec![w.clone()]);
+        let never_show = NeverShow::default();
+        let scope_of = move |_: i32| unit.map(String::from);
+        let windows = [w];
+        let view = View {
+            windows: &windows,
+            screens: SCREENS,
+            never_show: &never_show,
+            scope_of: &scope_of,
+            system_prompt: false,
+            protected: &[],
+            native: None,
+        };
+        let u = serve(&mut d, Some(&mut tree), &view, &req(None, PapScope::All)).expect("a read");
+        let m = mirror_of(&u);
+        let top = root_children(&m)[0];
+        assert_eq!(top.key.as_deref(), Some(key.as_str()), "{xdg} in {unit:?}");
+        assert_eq!(
+            top.states.contains(States::UNPROVEN),
+            unproven,
+            "{xdg} in {unit:?}"
+        );
+        // Nothing a provider or the bridge sends says unproven.
+        assert!(
+            m.iter()
+                .skip(2)
+                .all(|n| !n.states.contains(States::UNPROVEN)),
+            "{xdg}"
+        );
+    }
+}

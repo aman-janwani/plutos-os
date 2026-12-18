@@ -1404,3 +1404,19 @@ fn approve_always_and_pap_grant_round_trip_and_old_lines_stay() {
     };
     assert!(json(&session).contains(r#""until":"session""#));
 }
+
+#[test]
+fn pap_ask_round_trips() {
+    let ask = Response::PapAsk {
+        id: Uuid::nil(),
+        always_label: "Always".into(),
+        decline_label: "No".into(),
+    };
+    assert_eq!(
+        json(&ask),
+        r#"{"type":"pap_ask","data":{"id":"00000000-0000-0000-0000-000000000000","always_label":"Always","decline_label":"No"}}"#
+    );
+    assert_eq!(serde_json::from_str::<Response>(&json(&ask)).unwrap(), ask);
+    // An older client doesn't know it, and shows the question as before.
+    assert!(serde_json::from_str::<v030::Response>(&json(&ask)).is_err());
+}

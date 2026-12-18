@@ -197,6 +197,17 @@ pub trait InputHelper: Send + Sync {
         let _ = c;
         Err(HelperError::Failed(CANT_READ_TREES.into()))
     }
+    /// The apps' rights the text loop decided (Task 24), by app (its
+    /// unit's id), sent whenever they change: from then until `pap_end`
+    /// no input lands in a window whose app isn't in it with `act`, or is
+    /// unproven. A helper that can't tell does nothing with it.
+    async fn pap_rights(
+        &self,
+        rights: std::collections::BTreeMap<String, u8>,
+    ) -> Result<(), HelperError> {
+        let _ = rights;
+        Ok(())
+    }
     /// One named action (Task 17): sent to the app that owns the node, with
     /// input only as the risk rules allow when it doesn't answer. A helper
     /// without named actions says it can't.
@@ -248,6 +259,8 @@ struct State {
     no_looks: bool,
     pap_reads: Vec<PapRead>,
     pap_configs: Vec<PapConfig>,
+    /// What `pap_rights` was told, in order.
+    pap_rights: Vec<std::collections::BTreeMap<String, u8>>,
     pap_ends: usize,
     /// "config" and "read", in the order they came.
     pap_calls: Vec<&'static str>,
@@ -369,6 +382,10 @@ impl FakeHelper {
     /// What `pap_config` was told, in order.
     pub fn pap_configs(&self) -> Vec<PapConfig> {
         self.st().pap_configs.clone()
+    }
+    /// What `pap_rights` was told, in order.
+    pub fn pap_rights_sent(&self) -> Vec<std::collections::BTreeMap<String, u8>> {
+        self.st().pap_rights.clone()
     }
     /// How many times it was told nobody needs the trees (`pap_end`).
     pub fn pap_ends(&self) -> usize {
@@ -575,6 +592,14 @@ impl InputHelper for FakeHelper {
     async fn pap_end(&self) -> Result<(), HelperError> {
         self.check()?;
         self.st().pap_ends += 1;
+        Ok(())
+    }
+    async fn pap_rights(
+        &self,
+        rights: std::collections::BTreeMap<String, u8>,
+    ) -> Result<(), HelperError> {
+        self.check()?;
+        self.st().pap_rights.push(rights);
         Ok(())
     }
     async fn pap_config(&self, c: PapConfig) -> Result<(), HelperError> {

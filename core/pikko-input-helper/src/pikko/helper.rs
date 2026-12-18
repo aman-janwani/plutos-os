@@ -100,6 +100,9 @@ pub struct PikkoHelper {
     /// agentd's `[pap]` values, from its last `PapConfig`.
     // Kept now, read from Task 29 (the settle stage).
     pap_config: std::sync::Mutex<PapConfig>,
+    /// The apps' rights the text-loop session decided (Task 24), until
+    /// `pap_end`; None: today's loop, input goes by the other rules only.
+    pub(super) pap_rights: std::sync::Mutex<Option<invoke::Decided>>,
     /// Invoke request ids (Task 17): each sent once, never again.
     request_ids: RequestIds,
     /// Trees from the apps themselves, from their rings (`rings`).
@@ -141,6 +144,7 @@ impl PikkoHelper {
             atspi: Arc::new(std::sync::Mutex::new(None)),
             desktop: Arc::new(std::sync::Mutex::new(Desktop::new())),
             pap_config: std::sync::Mutex::new(PapConfig::default()),
+            pap_rights: std::sync::Mutex::new(None),
             request_ids: RequestIds::new(),
             native: SharedSources::default(),
             rings: tokio::sync::Mutex::default(),
@@ -393,13 +397,28 @@ impl InputHelper for PikkoHelper {
         // The shell is asked first (R5), before anything is read.
         let state = elements::check(&*self.guard).await?;
         let screens = self.screens_now().await?;
-        elements::elements_after_guard(
+        let all = elements::elements_after_guard(
             &state,
             &screens,
             &self.config.never_show,
             self.read_seen(screens.clone(), false),
         )
-        .await
+        .await?;
+        // A text-loop session (Task 24): only elements of windows it may see
+        // and read, as the windows are now (the picture keeps the same).
+        let decided = self
+            .pap_rights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(decided) = decided else {
+            return Ok(all);
+        };
+        let list = windows_now(self.windows.clone()).await?;
+        Ok(all
+            .into_iter()
+            .filter(|e| invoke::seen_at(&list, centre(&e.frame), &decided, &proc_scope_app_id))
+            .collect())
     }
     async fn element_at(&self, p: Point) -> Result<Option<Element>, HelperError> {
         if !self.display_reachable() {
@@ -482,7 +501,17 @@ impl InputHelper for PikkoHelper {
         })
         .await
     }
+    async fn pap_rights(
+        &self,
+        rights: std::collections::BTreeMap<String, u8>,
+    ) -> Result<(), HelperError> {
+        *self.pap_rights.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(rights.into_iter().collect());
+        Ok(())
+    }
     async fn pap_end(&self) -> Result<(), HelperError> {
+        // The session is over: input goes by the other rules again.
+        *self.pap_rights.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let live = self.rings.lock().await.live.take();
         if let Some(c) = live {
             c.stop().await;
@@ -644,8 +673,20 @@ impl perform::Surface for Live<'_> {
         // The windows now: a Settings window anywhere it lands, and the
         // see-only parts of the apps' own trees.
         let list = windows_now(self.0.windows.clone()).await?;
+        let decided = self
+            .0
+            .pap_rights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let sources = self.0.native.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(invoke::input_refusal(&list, &sources, at))
+        Ok(invoke::input_refusal_with(
+            &list,
+            &sources,
+            at,
+            decided.as_ref(),
+            &proc_scope_app_id,
+        ))
     }
 }
 
@@ -763,6 +804,14 @@ fn insert_into_focused(
         .as_mut()
         .ok_or("the accessibility bus is not reachable")?;
     tree.reader_mut().insert_text(&node, text)
+}
+
+/// The middle of a rectangle.
+fn centre(r: &Rect) -> Point {
+    Point {
+        x: r.x + r.width / 2.0,
+        y: r.y + r.height / 2.0,
+    }
 }
 
 #[cfg(test)]

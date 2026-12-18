@@ -11,12 +11,13 @@
 //!   for a window the helper hid whole because it couldn't read it (an app
 //!   with a tree of its own gets no scene before its yes). Today's
 //!   screenshot loop is unchanged (F21).
-//! - While an app on screen has no answer yet, the step is today's
-//!   screenshot step (a redacted picture and the element list, as 0.4.0):
-//!   the app isn't hidden, it just isn't read as text. A yes moves it to the
-//!   text loop; a no hides its windows whole (F21, controller ruling). An
-//!   unanswered question that runs out of time leaves the app on the
-//!   screenshot step for the rest of the session; it isn't asked again.
+//! - While an app on screen has no answer yet, the step is a screenshot
+//!   step, and that app is blacked out in it, picture and element list,
+//!   exactly as a no (the founder's option A, replacing F21's "as 0.4.0");
+//!   the model is told it waits for the person. A yes ("This time" or
+//!   "Always") shows it from the next step, in the text loop; a no hides
+//!   its windows whole. An unanswered question that runs out of time leaves
+//!   the app blacked out for the rest of the session; it isn't asked again.
 //! - In the tree the model is shown, an app without `see` is one hidden
 //!   window node with no name, key or children; without `see text` its
 //!   nodes carry no values; without `act` its window is see-only and offers
@@ -28,7 +29,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use pap_tree::{Mirror, Node, Role, States};
+use pap_tree::{Mirror, Node, RectI, Role, States};
 use pikko_ipc::pap_rights::{Rights, RightsDoc, defaults_for, is_builtin};
 
 use crate::computer::rules::NeverShow;
@@ -71,7 +72,15 @@ pub struct PapRights {
     asked: HashSet<String>,
     /// Apps to ask about, in the order they were seen.
     to_ask: Vec<String>,
+    /// The saved file is there but counts for nothing (unreadable, too
+    /// big, not written correctly): an Always can't be kept.
+    damaged: bool,
+    /// The session has ended: answers that come now change nothing.
+    closed: bool,
 }
+
+/// A bigger `pap-rights.toml` counts as damaged (the shell's cap too).
+pub const MAX_FILE: u64 = 256 * 1024;
 
 impl Default for PapRights {
     fn default() -> Self {
@@ -86,8 +95,22 @@ pub struct Gated {
     pub tree: Mirror,
     /// Apps on screen with no answer yet: this step is a screenshot step.
     pub undecided: Vec<String>,
-    /// Apps on screen hidden whole (no `see`): a picture blacks them out.
+    /// Apps on screen a screenshot step must not show (no `see` or no
+    /// `see text`): left out of its element list and checks.
     pub hidden: Vec<String>,
+    /// Their windows, blacked out in a screenshot step's picture.
+    pub blackout: Vec<RectI>,
+    /// Apps on screen that may be read but not used (no `act`): a
+    /// screenshot step's input never lands in them.
+    pub no_act: Vec<String>,
+    /// The rights decided for each app on screen whose window is proven
+    /// (for the helper, which keeps input out of every other window).
+    pub decided: BTreeMap<String, u8>,
+    /// Apps on screen whose first-use question has no answer yet.
+    pub waiting: Vec<String>,
+    /// A window that must be blacked out has no place: the step can't hide
+    /// it, so the session stops in plain words.
+    pub cant_hide: bool,
 }
 
 impl PapRights {
@@ -100,6 +123,8 @@ impl PapRights {
             never_show: NeverShow::default(),
             asked: HashSet::new(),
             to_ask: Vec::new(),
+            damaged: false,
+            closed: false,
         }
     }
 
@@ -107,13 +132,25 @@ impl PapRights {
     /// isn't written correctly counts for nothing: built-in apps keep their
     /// defaults and every other app is asked.
     pub fn from_text(text: Option<&str>, never_show: NeverShow) -> PapRights {
-        let saved = text
-            .and_then(|t| toml::from_str::<RightsDoc>(t).ok())
-            .and_then(|doc| doc.saved())
-            .unwrap_or_default();
+        let saved = text.map(|t| {
+            toml::from_str::<RightsDoc>(t)
+                .ok()
+                .and_then(|doc| doc.saved())
+        });
         PapRights {
             open: false,
-            saved,
+            damaged: matches!(saved, Some(None)),
+            saved: saved.flatten().unwrap_or_default(),
+            never_show,
+            ..PapRights::open()
+        }
+    }
+
+    /// The gate with a saved file that counts for nothing.
+    fn damaged(never_show: NeverShow) -> PapRights {
+        PapRights {
+            open: false,
+            damaged: true,
             never_show,
             ..PapRights::open()
         }
@@ -122,22 +159,41 @@ impl PapRights {
     /// The gate with `pap-rights.toml` at `path`. A file that can't be read
     /// (other than missing) counts for nothing, as a damaged one.
     pub fn load(path: &Path, never_show: NeverShow) -> PapRights {
+        match std::fs::metadata(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return PapRights::from_text(None, never_show);
+            }
+            // Unreadable, not a file, or bigger than the shell reads: as
+            // damaged, nothing saved counts.
+            Err(_) => return PapRights::damaged(never_show),
+            Ok(m) if !m.is_file() || m.len() > MAX_FILE => {
+                return PapRights::damaged(never_show);
+            }
+            Ok(_) => {}
+        }
         match std::fs::read_to_string(path) {
             Ok(text) => PapRights::from_text(Some(&text), never_show),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                PapRights::from_text(None, never_show)
-            }
-            // Unreadable: as damaged, nothing saved counts.
-            Err(_) => PapRights {
-                open: false,
-                never_show,
-                ..PapRights::open()
-            },
+            Err(_) => PapRights::damaged(never_show),
         }
     }
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// The saved file can't be read or isn't written correctly, so an
+    /// Always can't be kept (the shell never writes over it).
+    pub fn is_damaged(&self) -> bool {
+        self.damaged
+    }
+
+    /// The session ended: answers from now change nothing.
+    pub fn close(&mut self) {
+        self.closed = true;
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed
     }
 
     /// Where `app_id` stands now.
@@ -166,10 +222,15 @@ impl PapRights {
         Decision::Undecided
     }
 
-    /// The person's answer for this session (a never-show app stays as it is).
-    pub fn grant(&mut self, app_id: &str, rights: Rights) {
+    /// The person's answer for this session (a never-show app stays as it
+    /// is). False, and nothing changes, once the session has ended.
+    pub fn grant(&mut self, app_id: &str, rights: Rights) -> bool {
+        if self.closed {
+            return false;
+        }
         self.session
             .insert(app_id.to_string(), Rights::from_bits(rights.bits()));
+        true
     }
 
     /// The apps that need asking, each once a session.
@@ -185,10 +246,25 @@ impl PapRights {
                 tree: m.clone(),
                 undecided: Vec::new(),
                 hidden: Vec::new(),
+                blackout: Vec::new(),
+                no_act: Vec::new(),
+                decided: BTreeMap::new(),
+                waiting: Vec::new(),
+                cant_hide: false,
             };
         }
         let mut undecided: Vec<String> = Vec::new();
         let mut hidden: Vec<String> = Vec::new();
+        let mut blackout: Vec<RectI> = Vec::new();
+        let mut no_act: Vec<String> = Vec::new();
+        let mut decided: BTreeMap<String, u8> = BTreeMap::new();
+        let mut waiting: Vec<String> = Vec::new();
+        let mut cant_hide = false;
+        let push = |list: &mut Vec<String>, app: &str| {
+            if !app.is_empty() && !list.iter().any(|a| a == app) {
+                list.push(app.to_string());
+            }
+        };
         // Each window's rights, by the window node's id.
         let mut windows: HashMap<u64, Rights> = HashMap::new();
         if let Some(root) = m.root() {
@@ -204,27 +280,49 @@ impl PapRights {
                     None if hidden_whole => continue,
                     None => "",
                 };
-                match self.decision(app) {
-                    Decision::Undecided => {
-                        if !undecided.iter().any(|a| a == app) {
-                            undecided.push(app.to_string());
+                // Its app id isn't the one its unit names: unanswered,
+                // whatever that id was told (Task 24, fail closed).
+                let unproven = w.states.contains(States::UNPROVEN);
+                match (self.decision(app), unproven) {
+                    (Decision::Undecided, _) | (Decision::Decided(_), true) => {
+                        push(&mut undecided, app);
+                        let ask = matches!(self.decision(app), Decision::Undecided);
+                        if ask {
+                            push(&mut waiting, app);
                         }
-                        if self.asked.insert(app.to_string()) {
+                        if ask && !app.is_empty() && self.asked.insert(app.to_string()) {
                             self.to_ask.push(app.to_string());
+                        }
+                        // Not shown until the person answers (the founder,
+                        // option A): blacked out like a no.
+                        push(&mut hidden, app);
+                        match w.bounds {
+                            Some(b) => blackout.push(b),
+                            // Nowhere to black out: the step can't hide it.
+                            None => cant_hide = true,
                         }
                         // As it is: the step goes by the picture.
                         windows.insert(w.id, Rights::ALL);
                     }
-                    // Already hidden whole by the helper (unread): as it is.
-                    Decision::Decided(_) if hidden_whole => {}
-                    Decision::Decided(r) => {
-                        if !r.contains(Rights::SEE)
-                            && !app.is_empty()
-                            && !hidden.iter().any(|a| a == app)
-                        {
-                            hidden.push(app.to_string());
+                    (Decision::Decided(r), false) => {
+                        if !app.is_empty() {
+                            decided.insert(app.to_string(), r.bits());
                         }
-                        windows.insert(w.id, r);
+                        let unseen = !r.contains(Rights::SEE | Rights::SEE_TEXT);
+                        if unseen {
+                            push(&mut hidden, app);
+                            match w.bounds {
+                                Some(b) => blackout.push(b),
+                                // Nowhere to black out: the step can't hide it.
+                                None => cant_hide = true,
+                            }
+                        } else if !r.contains(Rights::ACT) {
+                            push(&mut no_act, app);
+                        }
+                        // Hidden whole by the helper (unread): as it is.
+                        if !hidden_whole {
+                            windows.insert(w.id, r);
+                        }
                     }
                 }
             }
@@ -233,6 +331,11 @@ impl PapRights {
             tree: shown(m, &windows),
             undecided,
             hidden,
+            blackout,
+            no_act,
+            decided,
+            waiting,
+            cant_hide,
         }
     }
 

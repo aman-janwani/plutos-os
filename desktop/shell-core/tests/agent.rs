@@ -732,6 +732,8 @@ async fn pushed_needs_approval_is_an_approval_signal() {
             not_run: vec![],
             approve_label: "Go ahead".into(),
             place: Some(Where::Cloud),
+            always_label: None,
+            decline_label: None,
         })
     );
     let other = AgentSignal::Event(Response::CloudUse { active: true });

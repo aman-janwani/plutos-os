@@ -121,6 +121,11 @@ pub enum Call {
     AgentApprove {
         id: Uuid,
     },
+    /// The third button of a card that offers it ("Always", an app's
+    /// first-use question): a yes that is kept. The dock's alone.
+    AgentApproveAlways {
+        id: Uuid,
+    },
     AgentDecline {
         id: Uuid,
     },
@@ -802,6 +807,7 @@ impl Call {
             Call::PapOpen | Call::PapFrame { .. } => Namespace::Pap,
             Call::AgentAsk { .. }
             | Call::AgentApprove { .. }
+            | Call::AgentApproveAlways { .. }
             | Call::AgentDecline { .. }
             | Call::AgentUndo { .. }
             | Call::AgentStartAssistant

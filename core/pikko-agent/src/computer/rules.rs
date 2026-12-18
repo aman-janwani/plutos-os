@@ -450,6 +450,9 @@ pub const SETTINGS_WORDS: &str = "Settings is yours to change, so I didn't touch
 pub const SEE_ONLY_WORDS: &str = "I can only look at that, so I didn't touch it.";
 /// An app the person lets Plutos read but not use (its `act` right is off).
 pub const NO_ACT_WORDS: &str = "You haven't let me use that app, so I didn't touch it.";
+/// A window whose app gives itself another app id than its unit's (Task 24).
+pub const UNPROVEN_WORDS: &str =
+    "I can't tell which app that window belongs to, so I didn't touch it.";
 /// What a named action no node or window offers says.
 pub const CANT_DO_THAT: &str = "I can't do that on screen.";
 const NOT_ON_SCREEN: &str = "I can't find that on screen.";

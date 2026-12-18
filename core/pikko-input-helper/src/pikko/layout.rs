@@ -167,6 +167,45 @@ pub fn frame_from_shm(
     })
 }
 
+/// One window as [`keep_only`] sees it: where it is, its place in the stack
+/// (0 is the front), and whether the session may see and read it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shown {
+    pub rect: Rect,
+    pub stacking: u32,
+    pub allowed: bool,
+}
+
+/// Blacks out every pixel of `frame` (a picture of `out`) but the parts of
+/// allowed windows that no other window covers (Task 24). Fail closed:
+/// what isn't an allowed window is black, so a window that appeared since
+/// the list was read, a popup or menu outside its window, and the desktop
+/// behind are too. With `all_black` (the focused window, whose popups may
+/// lie anywhere, isn't allowed) the whole picture is black.
+pub fn keep_only(frame: &mut RgbaFrame, out: &OutputInfo, windows: &[Shown], all_black: bool) {
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    let mut keep = vec![false; w * h];
+    if !all_black {
+        // Back to front: what is in front decides.
+        let mut order: Vec<&Shown> = windows.iter().collect();
+        order.sort_by_key(|s| std::cmp::Reverse(s.stacking));
+        for s in order {
+            let Some((left, top, bw, bh)) = window_pixels(frame.width, frame.height, out, s.rect)
+            else {
+                continue;
+            };
+            for row in top as usize..(top + bh) as usize {
+                keep[row * w + left as usize..row * w + (left + bw) as usize].fill(s.allowed);
+            }
+        }
+    }
+    for (i, px) in frame.rgba.chunks_exact_mut(4).enumerate() {
+        if !keep.get(i).copied().unwrap_or(false) {
+            px.copy_from_slice(&[0, 0, 0, 255]);
+        }
+    }
+}
+
 /// The output at the layout's origin-most position: leftmost, then topmost.
 pub fn origin_most(outputs: &[OutputInfo]) -> Option<&OutputInfo> {
     outputs
@@ -324,5 +363,99 @@ mod tests {
             vec![7, 8, 9, 255, 10, 11, 12, 255, 1, 2, 3, 255, 4, 5, 6, 255]
         );
         assert!(frame_from_shm(&data[..10], 2, 2, 12, Px::Bgra, false).is_none());
+    }
+
+    fn black_at(f: &RgbaFrame, x: u32, y: u32) -> bool {
+        let i = ((y * f.width + x) * 4) as usize;
+        f.rgba[i..i + 3] == [0, 0, 0]
+    }
+
+    /// Task 24: only an allowed window's own uncovered pixels stay; a window
+    /// that appeared since the list was read, a popup or menu outside its
+    /// window, and the desktop are black.
+    #[test]
+    fn keep_only_shows_allowed_windows_alone() {
+        let o = out("A", 0, 200, 150, 1.0);
+        let mut f = solid(200, 150, [200, 100, 50, 255]);
+        let windows = [
+            // An allowed window behind...
+            Shown {
+                rect: rect(0.0, 0.0, 100.0, 75.0),
+                stacking: 1,
+                allowed: true,
+            },
+            // ...partly under a refused one in front.
+            Shown {
+                rect: rect(80.0, 0.0, 60.0, 40.0),
+                stacking: 0,
+                allowed: false,
+            },
+        ];
+        keep_only(&mut f, &o, &windows, false);
+        assert!(!black_at(&f, 10, 10), "the allowed window");
+        assert!(black_at(&f, 90, 10), "where the refused one covers it");
+        assert!(black_at(&f, 120, 20), "the refused window");
+        assert!(black_at(&f, 150, 100), "the desktop, a popup, a new window");
+        assert!(black_at(&f, 50, 100), "below the allowed window");
+    }
+
+    #[test]
+    fn a_new_window_of_an_unanswered_app_has_no_pixels() {
+        // It mapped after the list the session decided by: not in the list,
+        // so nothing of it is shown, even over an allowed window.
+        let o = out("A", 0, 200, 150, 1.0);
+        let mut f = solid(200, 150, [9, 200, 9, 255]);
+        let listed = [Shown {
+            rect: rect(0.0, 0.0, 100.0, 75.0),
+            stacking: 0,
+            allowed: true,
+        }];
+        keep_only(&mut f, &o, &listed, false);
+        for (x, y) in [(150, 20), (120, 100), (199, 149)] {
+            assert!(black_at(&f, x, y), "{x},{y}");
+        }
+    }
+
+    #[test]
+    fn a_popup_of_a_blacked_out_app_has_no_pixels() {
+        // Its popup menu isn't a window: outside an allowed window it is
+        // black; and while the app has the keyboard (where its popups come
+        // from) the whole picture is.
+        let o = out("A", 0, 200, 150, 1.0);
+        let windows = [
+            Shown {
+                rect: rect(0.0, 0.0, 100.0, 75.0),
+                stacking: 1,
+                allowed: true,
+            },
+            Shown {
+                rect: rect(100.0, 0.0, 100.0, 75.0),
+                stacking: 0,
+                allowed: false,
+            },
+        ];
+        let mut f = solid(200, 150, [1, 2, 250, 255]);
+        keep_only(&mut f, &o, &windows, false);
+        assert!(black_at(&f, 130, 110), "a menu below its window");
+        let mut f = solid(200, 150, [1, 2, 250, 255]);
+        keep_only(&mut f, &o, &windows, true);
+        assert!(
+            f.rgba.chunks_exact(4).all(|p| p[..3] == [0, 0, 0]),
+            "a popup over the allowed window too"
+        );
+    }
+
+    #[test]
+    fn keep_only_follows_the_scale() {
+        let o = out("A", 100, 100, 75, 2.0);
+        let mut f = solid(200, 150, [200, 100, 50, 255]);
+        let windows = [Shown {
+            rect: rect(100.0, 0.0, 50.0, 75.0),
+            stacking: 0,
+            allowed: true,
+        }];
+        keep_only(&mut f, &o, &windows, false);
+        assert!(!black_at(&f, 99, 140), "the window's 100 pixels at scale 2");
+        assert!(black_at(&f, 100, 0));
     }
 }

@@ -235,3 +235,24 @@ fn settings_changes_go_to_the_file() {
     assert_eq!(t.wanted().get(MAIL), Some(&(Rights::SEE.bits(), 0)));
     assert!(t.set_rights("", Rights::SEE).is_err());
 }
+
+#[test]
+fn only_settings_own_unit_may_set_rights() {
+    use pikko_shell_core::pap_rights::settings_scope;
+    let at =
+        |unit: &str| format!("0::/user.slice/user-1000.slice/user@1000.service/app.slice/{unit}\n");
+    assert!(settings_scope(&at(
+        "app-pikko-org.pikkoos.Settings@1a2b3c4d.service"
+    )));
+    assert!(settings_scope(&at("app-org.pikkoos.Settings@9f.service")));
+    for other in [
+        "app-pikko-org.pikkoos.Notes@1a2b3c4d.service",
+        "app-pikko-org.pikkoos.Settings.service",
+        "app-pikko-org.pikkoos.SettingsX@1a.service",
+        "app-pikko-evil.org.pikkoos.Settings@1a.service",
+        "app-pikko-org.pikkoos.Settings@1a.scope",
+        "session-3.scope",
+    ] {
+        assert!(!settings_scope(&at(other)), "{other}");
+    }
+}

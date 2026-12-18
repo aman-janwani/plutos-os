@@ -634,8 +634,11 @@ fn text_loop_is_on_by_default_and_false_turns_it_off() {
     assert!(PapSettings::load(std::path::Path::new("/nonexistent/pikko/config.toml")).text_loop);
     // A person's explicit false: off.
     assert!(!load_pap_settings("[pap]\ntext_loop = false\n").text_loop);
-    // A value that isn't true or false: the default.
-    assert!(load_pap_settings("[pap]\ntext_loop = \"off\"\n").text_loop);
+    // A value that isn't true or false: an unclear switch is off.
+    for unclear in ["\"off\"", "\"yes\"", "0", "1"] {
+        let s = load_pap_settings(&format!("[pap]\ntext_loop = {unclear}\n"));
+        assert!(!s.text_loop, "{unclear}");
+    }
 }
 
 #[test]
@@ -667,6 +670,8 @@ fn bad_pap_value_falls_back_per_key() {
     assert_eq!(
         PapSettings {
             invoke_timeout_ms: 2500,
+            // An unclear switch is off.
+            text_loop: false,
             ..PapSettings::default()
         },
         s

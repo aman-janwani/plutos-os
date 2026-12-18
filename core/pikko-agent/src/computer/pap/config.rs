@@ -1,7 +1,8 @@
 //! agentd's `[pap]` table in `~/.config/pikko/config.toml` (the file that
 //! has `[models]`). Each key is read on its own: a value that is missing,
 //! of the wrong kind or out of range leaves that key at its default, and a
-//! file that can't be read or parsed gives the defaults.
+//! file that can't be read or parsed gives the defaults. `text_loop` is the
+//! one switch: a value that isn't true or false turns it off.
 //!
 //! ```toml
 //! [pap]
@@ -130,8 +131,16 @@ impl PapSettings {
             return s;
         };
         let flag = |key: &str| pap.get(key).and_then(toml::Value::as_bool);
-        if let Some(v) = flag("text_loop") {
-            s.text_loop = v;
+        match (pap.get("text_loop"), flag("text_loop")) {
+            (_, Some(v)) => s.text_loop = v,
+            // An unclear switch fails closed: off, and said in the log.
+            (Some(_), None) => {
+                s.text_loop = false;
+                eprintln!(
+                    "The [pap] text_loop setting isn't true or false, so the text loop is off."
+                );
+            }
+            (None, None) => {}
         }
         if let Some(v) = int(pap, "fresh_outline_every", 1..=40) {
             s.fresh_outline_every = v;

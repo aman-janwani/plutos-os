@@ -54,7 +54,9 @@ use pikko_agent::computer::rules::{
     CANT_DO_THAT, SETTINGS_APP, only_scrolls, path_to, plutos_risk, risk_name, standard_verb,
     window_app,
 };
-pub use pikko_agent::computer::rules::{NO_ACT_WORDS, SEE_ONLY_WORDS, SETTINGS_WORDS};
+pub use pikko_agent::computer::rules::{
+    NO_ACT_WORDS, SEE_ONLY_WORDS, SETTINGS_WORDS, UNPROVEN_WORDS,
+};
 use pikko_agent::computer::{HelperError, Point};
 use serde_json::Value;
 
@@ -735,9 +737,60 @@ pub fn input_refusal(
     sources: &Sources,
     at: Option<Point>,
 ) -> Option<&'static str> {
+    input_refusal_with(windows, sources, at, None, &|_| None)
+}
+
+/// Whether a text-loop session may see what is at `at` (Task 24): the front
+/// window there is proven and its app decided with `see` and `see text`,
+/// and the focused window is too (its popups may lie anywhere). Nothing
+/// outside a window is (the desktop, a popup or menu outside its window).
+pub fn seen_at(
+    windows: &[CompWindow],
+    at: Point,
+    decided: &Decided,
+    scope_of: &dyn Fn(i32) -> Option<String>,
+) -> bool {
+    let seen = |w: &CompWindow| {
+        let (app, unproven) = super::desktop::identity(w, scope_of);
+        !unproven && decided.get(&app).is_some_and(|r| r & 3 == 3)
+    };
+    if front_to_back(windows)
+        .into_iter()
+        .any(|w| w.focused() && !seen(w))
+    {
+        return false;
+    }
+    window_at(windows, Some(at)).is_some_and(seen)
+}
+
+/// The apps' rights agentd decided for a text-loop session (Task 24), by
+/// app (its unit's id): an app not in it has no answer yet.
+pub type Decided = std::collections::HashMap<String, u8>;
+
+/// As [`input_refusal`], in a text-loop session that sent its decided
+/// rights (`decided`): no input lands in a window whose app is unproven
+/// (it gives itself another app id than its unit's), has no answer yet, or
+/// may not be used (no `act`). Fail closed: a window the session never read
+/// has no answer. Without `decided` (today's loop) only the rules above.
+pub fn input_refusal_with(
+    windows: &[CompWindow],
+    sources: &Sources,
+    at: Option<Point>,
+    decided: Option<&Decided>,
+    scope_of: &dyn Fn(i32) -> Option<String>,
+) -> Option<&'static str> {
     let w = window_at(windows, at)?;
     if w.app_id == SETTINGS_APP {
         return Some(SETTINGS_WORDS);
+    }
+    if let Some(decided) = decided {
+        let (app, unproven) = super::desktop::identity(w, scope_of);
+        if unproven {
+            return Some(UNPROVEN_WORDS);
+        }
+        if decided.get(&app).is_none_or(|r| u32::from(*r) & ACT == 0) {
+            return Some(NO_ACT_WORDS);
+        }
     }
     let tag = *window_sources(sources, windows).get(&w.id)?;
     let source = sources.get(tag)?;

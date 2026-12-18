@@ -92,6 +92,10 @@ pub enum Request {
     },
     /// Nobody needs the apps' trees for now (`InputHelper::pap_end`).
     PapEnd,
+    /// The apps' rights the text loop decided (`InputHelper::pap_rights`).
+    PapRights {
+        rights: std::collections::BTreeMap<String, u8>,
+    },
     /// One named action (Task 17).
     PapInvoke {
         invoke: PapInvoke,
@@ -322,6 +326,7 @@ pub async fn handle(helper: &dyn InputHelper, req: Request) -> Response {
             }),
         Request::PapConfig { config } => helper.pap_config(config).await.map(|()| Response::Done),
         Request::PapEnd => helper.pap_end().await.map(|()| Response::Done),
+        Request::PapRights { rights } => helper.pap_rights(rights).await.map(|()| Response::Done),
         Request::PapInvoke { invoke } => helper.pap_invoke(invoke).await.map(Response::PapInvoked),
         Request::PapFiles { query } => helper.pap_files(query).await.map(Response::PapFiles),
     };
