@@ -15,9 +15,11 @@ use pap_tree::{Mirror, Node, NodeValue, RectI, Refs, Role, States};
 use pikko_agent::computer::consent::{FileAccess, ScreenAccess};
 use pikko_agent::computer::pap::rights::{Decision, PapRights, app_name, desktop_name};
 use pikko_agent::computer::pap::{PapSettings, Turn};
-use pikko_agent::computer::rules::{NO_ACT_WORDS, PIKKO_OWN_WORDS, SEE_ONLY_WORDS};
+use pikko_agent::computer::rules::{
+    NO_ACT_WORDS, PIKKO_OWN_WORDS, RIGHTS_WORDS, SEE_ONLY_WORDS, SETTINGS_APP,
+};
 use pikko_agent::computer::service::{
-    ComputerService, HelperFactory, NO_ALWAYS, NOT_KEPT, VisionSource,
+    ComputerService, HelperFactory, NO_ALWAYS, NOT_KEPT, NOT_READING, VisionSource,
 };
 use pikko_agent::computer::*;
 use pikko_agent::ipc::pap_rights::{FIRST_USE_NO, FIRST_USE_YES, Rights};
@@ -1282,5 +1284,290 @@ async fn a_first_read_that_fails_shows_nothing_the_rights_dont_allow() {
     assert!(
         black(&calls[0].png, 100, 0, 200, 60),
         "the unanswered app's pixels"
+    );
+}
+
+// ---- Task 25: the looking dot ----------------------------------------------
+
+/// Mail saved with see, see text, act and teach.
+const MAIL_SAVED: &str =
+    "[apps.\"org.example.Mail\"]\nsee = true\nsee_text = true\nact = true\nteach = true\n";
+
+fn ids(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn reading_lists_the_apps_whose_windows_are_read() {
+    // Mail (saved) and Notes (built in) are both read.
+    let mut g = gate(Some(MAIL_SAVED));
+    g.gate(&desk());
+    assert_eq!(g.reading(), ids(&[MAIL, NOTES]));
+    assert_eq!(g.reading_news(), Some(ids(&[MAIL, NOTES])));
+    assert_eq!(g.reading_news(), None, "each change is told once");
+    // An app with no answer yet isn't read, nor one the person said no to.
+    let mut g = gate(None);
+    g.gate(&desk());
+    assert_eq!(g.reading(), ids(&[NOTES]));
+    let mut g = gate(Some("[apps.\"org.example.Mail\"]\nteach = true\n"));
+    g.gate(&desk());
+    assert_eq!(g.reading(), ids(&[NOTES]));
+    // At the session's end nothing is read, and the shell is told so.
+    assert_eq!(g.reading_news(), Some(ids(&[NOTES])));
+    g.close();
+    assert_eq!(g.reading_news(), Some(vec![]));
+    g.gate(&desk());
+    assert!(g.reading().is_empty(), "a step after the end reads nothing");
+}
+
+#[test]
+fn stop_reading_hides_the_app_for_the_rest_of_the_session() {
+    let mut g = gate(Some(MAIL_SAVED));
+    g.gate(&desk());
+    assert!(g.stop_reading(MAIL));
+    // See goes, and with it see text, act and pixels: only teach stays.
+    assert_eq!(g.decision(MAIL), Decision::Decided(Rights::TEACH));
+    assert_eq!(g.reading(), ids(&[NOTES]), "off the list at once");
+    let shown = g.gate(&desk());
+    assert!(shown.hidden.contains(&MAIL.to_string()));
+    assert!(
+        shown.tree.node(5).is_none(),
+        "nothing of its window is shown"
+    );
+    assert!(shown.tree.node(6).is_none());
+    assert_eq!(g.reading(), ids(&[NOTES]));
+    assert!(g.take_asks().is_empty(), "it is never asked about");
+    // An app not read yet (no answer) is simply never read this session; it
+    // keeps teach, its default, as the shell gives it.
+    let mut g = gate(None);
+    assert!(g.stop_reading(MAIL));
+    assert_eq!(g.decision(MAIL), Decision::Decided(Rights::TEACH));
+    g.gate(&desk());
+    assert!(g.take_asks().is_empty());
+    assert!(g.reading().iter().all(|a| a != MAIL));
+    // After the end, and with no gate at all, nothing changes.
+    let mut g = gate(Some(MAIL_SAVED));
+    g.close();
+    assert!(!g.stop_reading(MAIL));
+    assert!(!PapRights::open().stop_reading(MAIL));
+}
+
+/// Mail (saved) and Notes side by side; Notes has a "Send" button, which
+/// asks first.
+fn dot_desk() -> Mirror {
+    let nodes = vec![
+        Node {
+            key: Some("desktop".into()),
+            children: vec![2, 30],
+            bounds: rect(0, 0, 200, 150),
+            ..Node::new(1, Role::Desktop)
+        },
+        Node {
+            key: Some(format!("window.{MAIL}")),
+            name: "Practice Mail".into(),
+            bounds: rect(0, 0, 100, 75),
+            children: vec![5],
+            ..Node::new(2, Role::Window)
+        },
+        Node {
+            value: Some(NodeValue::Text("friend@example.org".into())),
+            bounds: rect(10, 10, 40, 20),
+            actions: vec![2, 3],
+            ..node(5, Role::TextInput, "To")
+        },
+        Node {
+            key: Some(format!("window.{NOTES}")),
+            name: "Notes".into(),
+            bounds: rect(100, 0, 100, 75),
+            children: vec![31],
+            ..Node::new(30, Role::Window)
+        },
+        Node {
+            bounds: rect(110, 10, 40, 20),
+            actions: vec![1],
+            ..node(31, Role::Button, "Send")
+        },
+    ];
+    Mirror::from_tree(0, 1, nodes, Some(5))
+}
+
+/// The lists the shell was told (`PapReading`), by app id.
+fn readings(rx: &mut tokio::sync::broadcast::Receiver<Response>) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    while let Ok(e) = rx.try_recv() {
+        if let Response::PapReading { apps } = e {
+            out.push(apps.into_iter().map(|a| a.app_id).collect());
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn the_dot_hears_what_is_read_and_stop_reading_reaches_the_session() {
+    let s = svc(Some(MAIL_SAVED));
+    let mut rx = s.events.subscribe();
+    // Nothing runs: nothing to stop.
+    match s.computer.stop_reading(MAIL) {
+        Response::Done { message, .. } => assert_eq!(message, NOT_READING),
+        other => panic!("{other:?}"),
+    }
+    s.helper.push_pap(snap(&dot_desk(), 10));
+    s.model
+        .push(ACT, json!({ "node": "#31", "action": "press" }));
+    s.model.push(DONE, json!({ "summary": "Done." }));
+    let ask = s.computer.start("Send the note".into(), false).await;
+    s.computer.approve(approval_id(&ask)).await.expect("ours");
+    // The press of Send waits for a yes: the first step has read both apps.
+    until("the click question", || s.computer.pending().len() == 1).await;
+    assert_eq!(readings(&mut rx), vec![ids(&[MAIL, NOTES])]);
+    assert!(outline_of(&s.model.calls()[0]).contains("Practice Mail"));
+
+    // "Stop reading Mail", mid-session.
+    match s.computer.stop_reading(MAIL) {
+        Response::Done { message, .. } => {
+            assert!(
+                message.starts_with("Okay, I've stopped reading "),
+                "{message}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(readings(&mut rx), vec![ids(&[NOTES])], "told at once");
+    s.computer.decline(click_question(&s).id).expect("ours");
+    until("the session to end", || !s.computer.session_active()).await;
+    // The next step showed Mail as one hidden window, nothing in it (the
+    // earlier turns stay in the history as they were).
+    let last = s.model.calls().last().cloned().expect("a call");
+    assert!(last.by_turns);
+    let turn = match last.turns.last().expect("a turn") {
+        Turn::Outline(o) => o.clone(),
+        Turn::Step { diff, .. } => diff.clone(),
+    };
+    for gone in ["Practice Mail", "friend@example.org"] {
+        assert!(!turn.contains(gone), "{gone} in {turn}");
+    }
+    // The helper keeps input out of it: teach is all it has.
+    let sent = s.helper.pap_rights_sent();
+    assert_eq!(sent.last().and_then(|r| r.get(MAIL)), Some(&16), "{sent:?}");
+    // The session's end: nothing is read, and the dot goes.
+    assert_eq!(readings(&mut rx), vec![Vec::<String>::new()]);
+    // Nothing was saved: the shell writes the file, and this is for the
+    // session only.
+    assert_eq!(
+        std::fs::read_to_string(s.dir.path().join("pap-rights.toml")).unwrap(),
+        MAIL_SAVED
+    );
+    match s.computer.stop_reading(MAIL) {
+        Response::Done { message, .. } => assert_eq!(message, NOT_READING),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Fix round 1 (Critical): the assistant never changes its own rights
+/// through Settings. While Mail's first-use question waits, the step is a
+/// screenshot step, where Settings is otherwise acted on as before; a click
+/// on its "Use" switch is refused and recorded, and the saved file stays as
+/// it was.
+#[tokio::test]
+async fn a_screenshot_step_never_clicks_a_rights_switch_in_settings() {
+    let saved = "[apps.\"org.example.Other\"]\nsee = true\nteach = true\n";
+    let s = svc(Some(saved));
+    let file = s.dir.path().join("pap-rights.toml");
+    let before = std::fs::read(&file).unwrap();
+    let use_switch = Element {
+        role: "switch".into(),
+        window_title: "Settings".into(),
+        ..el("use", "Use", SETTINGS_APP, frame(150.0, 40.0, 40.0, 20.0))
+    };
+    s.helper.push_step(vec![use_switch.clone()], cap());
+    s.helper.advance();
+    s.helper.set_element_at(Some(use_switch));
+    s.helper.push_pap(snap(&svc_desk(), 10));
+    s.model.push(CLICK, json!({ "element": "use" }));
+    s.model.push(DONE, json!({ "summary": "Done." }));
+    let ask = s
+        .computer
+        .start("Let yourself use Mail".into(), false)
+        .await;
+    s.computer.approve(approval_id(&ask)).await.expect("ours");
+    until("the session to end", || !s.computer.session_active()).await;
+    assert!(
+        !s.model.calls()[0].by_turns,
+        "a screenshot step while the question waits"
+    );
+    assert!(s.helper.performed().is_empty(), "nothing was clicked");
+    let log: Vec<String> = s
+        .computer
+        .last_session_log()
+        .into_iter()
+        .map(|l| l.text)
+        .collect();
+    assert!(
+        log.iter().any(|t| t.contains(RIGHTS_WORDS)),
+        "the refusal is recorded: {log:?}"
+    );
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        before,
+        "the file is as it was"
+    );
+}
+
+#[test]
+fn the_rights_switches_are_refused_in_any_loop_and_the_rest_of_settings_is_as_before() {
+    use pikko_agent::computer::rules::{
+        RIGHTS_SWITCHES, SETTINGS_WORDS, Verdict, judge, judge_text,
+    };
+    let screens = [frame(0.0, 0.0, 200.0, 150.0)];
+    let never = NeverShow::default();
+    let on = |id: &str| ComputerAction::Click {
+        target: Target::Element(ElementId(id.into())),
+        button: Button::Left,
+        count: 1,
+    };
+    let refused = |v: Verdict, why: &str| v == Verdict::Reject { reason: why.into() };
+    for name in RIGHTS_SWITCHES {
+        let e = el("s", name, SETTINGS_APP, frame(150.0, 40.0, 40.0, 20.0));
+        assert!(
+            refused(
+                judge(&on("s"), Some(&e), None, &screens, &never),
+                RIGHTS_WORDS
+            ),
+            "{name}"
+        );
+        assert!(
+            refused(
+                judge_text(&on("s"), Some(&e), None, &screens, &never),
+                RIGHTS_WORDS
+            ),
+            "{name}"
+        );
+        // A space or Enter on it, as on a focused switch.
+        let space = ComputerAction::Press {
+            combo: "space".into(),
+        };
+        assert!(
+            refused(
+                judge(&space, None, Some(&e), &screens, &never),
+                RIGHTS_WORDS
+            ),
+            "{name}"
+        );
+    }
+    // The rest of Settings: today's loop as before, the text loop look-only.
+    let wifi = el("w", "Wi-Fi", SETTINGS_APP, frame(150.0, 40.0, 40.0, 20.0));
+    assert_eq!(
+        judge(&on("w"), Some(&wifi), None, &screens, &never),
+        Verdict::Allow
+    );
+    assert!(refused(
+        judge_text(&on("w"), Some(&wifi), None, &screens, &never),
+        SETTINGS_WORDS
+    ));
+    // The same names in another app are any app's buttons.
+    let other = el("u", "Use", MAIL, frame(10.0, 10.0, 40.0, 20.0));
+    assert_eq!(
+        judge(&on("u"), Some(&other), None, &screens, &never),
+        Verdict::Allow
     );
 }

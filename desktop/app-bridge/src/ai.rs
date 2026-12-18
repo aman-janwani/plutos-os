@@ -176,6 +176,46 @@ pub struct AiNeverShowReply {
     pub installed: Vec<AiAppChoice>,
 }
 
+/// One app's five switches in "Apps Plutos can see and use" (the rights of
+/// the Plutos Agent Protocol): see its windows, read their text, use it
+/// (each risky step still asks first), capture its pixels, draw teaching
+/// marks over it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct AiPapSwitches {
+    pub see: bool,
+    pub see_text: bool,
+    pub act: bool,
+    pub pixels: bool,
+    pub teach: bool,
+}
+
+/// One app's row in "Apps Plutos can see and use".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct AiPapApp {
+    /// Its id (the desktop id), as the rights name it.
+    pub id: String,
+    pub name: String,
+    pub rights: AiPapSwitches,
+    /// On the never-show list: every switch is off and can't be turned on.
+    pub never_shown: bool,
+    /// Nothing saved for it, and not one of Plutos's own apps: Plutos asks
+    /// the first time it meets the app.
+    pub asks_first: bool,
+}
+
+/// The reply to `AiPapRights` and `AiPapSet`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct AiPapReply {
+    pub apps: Vec<AiPapApp>,
+    /// The saved list can't be read: these words say so, and nothing can
+    /// be changed until it is mended (the rows show the defaults).
+    pub damaged: Option<String>,
+}
+
 /// What agentd told the page. One event per agentd event; the page lists the
 /// overview again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

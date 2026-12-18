@@ -509,6 +509,39 @@
   flex: none;
 }
 
+/* The looking dot while Plutos reads apps (Task 25): the same dot, a button
+ * that opens the list of them, each with "Stop reading". */
+.mb.looking-button {
+  padding: 0 7px;
+}
+.reading-apps {
+  gap: 6px;
+}
+.reading-stop {
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--mist);
+  font-family: var(--font-ui);
+  font-size: var(--fs-footnote);
+  font-weight: var(--fw-medium);
+  line-height: var(--lh-footnote);
+  letter-spacing: var(--ls-footnote);
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: default;
+}
+.reading-stop:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+.reading-stop:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
 /* While the bar holds the keyboard (Super+M): a clear layer over the
    screen takes the click that gives it back. */
 .catcher {

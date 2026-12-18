@@ -282,6 +282,7 @@ fn status_round_trips() {
         cloud_in_use: true,
         features: vec!["suggest".into(), "file_results".into()],
         cap_usd_per_month: None,
+        screen_session: false,
     });
     let back: Response = serde_json::from_str(&json(&s)).unwrap();
     assert_eq!(back, s);
@@ -754,6 +755,7 @@ fn features_list_left_out_when_empty() {
         cloud_in_use: false,
         features: vec![],
         cap_usd_per_month: None,
+        screen_session: false,
     };
     assert!(!json(&s).contains("features"), "{}", json(&s));
     let with = StatusInfo {
@@ -1419,4 +1421,52 @@ fn pap_ask_round_trips() {
     assert_eq!(serde_json::from_str::<Response>(&json(&ask)).unwrap(), ask);
     // An older client doesn't know it, and shows the question as before.
     assert!(serde_json::from_str::<v030::Response>(&json(&ask)).is_err());
+}
+
+/// The looking dot (Task 25): what a session reads, and "Stop reading".
+#[test]
+fn pap_reading_and_stop_reading_round_trip() {
+    let reading = Response::PapReading {
+        apps: vec![PapReadingApp {
+            app_id: "org.example.Mail".into(),
+            name: "Mail".into(),
+        }],
+    };
+    assert_eq!(
+        json(&reading),
+        r#"{"type":"pap_reading","data":{"apps":[{"app_id":"org.example.Mail","name":"Mail"}]}}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<Response>(&json(&reading)).unwrap(),
+        reading
+    );
+    let none = Response::PapReading { apps: vec![] };
+    assert_eq!(json(&none), r#"{"type":"pap_reading","data":{"apps":[]}}"#);
+    // An older client doesn't know it, and shows nothing.
+    assert!(serde_json::from_str::<v030::Response>(&json(&reading)).is_err());
+
+    let stop = Request::PapStopReading {
+        app_id: "org.example.Mail".into(),
+    };
+    assert_eq!(
+        json(&stop),
+        r#"{"type":"pap_stop_reading","app_id":"org.example.Mail"}"#
+    );
+    assert_eq!(serde_json::from_str::<Request>(&json(&stop)).unwrap(), stop);
+    // An older agentd answers Error: nothing is read differently.
+    assert!(serde_json::from_str::<v030::Request>(&json(&stop)).is_err());
+}
+
+/// A client that connects mid-session learns it from the status (Task 25);
+/// left out when false, so an old status line stays as it was.
+#[test]
+fn status_says_a_screen_session_runs() {
+    let mut s: StatusInfo = serde_json::from_str(
+        r#"{"protocol":6,"version":"0.4.1","device_only":false,"cloud_configured":false,"safe_mode":null,"locked":false}"#,
+    )
+    .unwrap();
+    assert!(!s.screen_session);
+    assert!(!json(&s).contains("screen_session"));
+    s.screen_session = true;
+    assert!(json(&s).contains(r#""screen_session":true"#));
 }

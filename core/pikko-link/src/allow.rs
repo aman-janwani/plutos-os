@@ -183,6 +183,7 @@ pub fn is_phone_request(r: &Request) -> bool {
         | Request::Snapshot => true,
         // A kept yes (an app's rights, saved) is given at the computer.
         Request::ApproveAlways { .. }
+        | Request::PapStopReading { .. }
         | Request::Undo { .. }
         | Request::Tiers
         | Request::SetTier { .. }

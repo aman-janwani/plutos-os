@@ -122,6 +122,7 @@ fn status(protocol: u32, cloud_in_use: bool) -> StatusInfo {
         cloud_in_use,
         features: vec![],
         cap_usd_per_month: None,
+        screen_session: false,
     }
 }
 
