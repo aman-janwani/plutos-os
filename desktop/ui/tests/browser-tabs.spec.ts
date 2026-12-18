@@ -177,6 +177,12 @@ test("the restart bar finishes an update", async ({ page }) => {
   const status = page.getByRole("status").filter({ hasText: "Restart to finish an update" });
   await expect(status).toBeVisible();
   await status.getByRole("button", { name: "Restart" }).click();
+  // A restart that a page held back says so.
+  await emitApp(page, {
+    event: "browser_update",
+    data: { restart: true, note: "Plutos Browser didn't restart: a page asked to stay open." },
+  });
+  await expect(status).toContainText("Plutos Browser didn't restart: a page asked to stay open.");
   expect((await appCalls(page)).filter((c) => c.call === "browser_restart")).toEqual([{ call: "browser_restart" }]);
   expect(await serious(page)).toEqual([]);
 });

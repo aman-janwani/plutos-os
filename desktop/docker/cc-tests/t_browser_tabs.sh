@@ -12,6 +12,7 @@
 #     a page was sent, and a restored tab loads its address with a GET)
 #   reopen_never_resends_a_form (a reopened tab loads its address with a GET)
 #   reload_asks_before_resending_a_form
+#   back_to_a_form_page_asks_before_resending
 #   navigation_right_after_restore_wins
 #   restart_after_update_waits_for_a_page_that_asks
 # shellcheck disable=SC2016
@@ -271,6 +272,22 @@ ok '{"test":"reload"}' >/dev/null
 rig_wait '[ "$(state ".resend")" = "$(state ".front")" ]' 20 || { echo "the second reload never asked" >&2; exit 1; }
 ok '{"call":"browser_resend","args":{"send":true}}' >/dev/null
 rig_wait '[ "$(posts)" = "$((sent + 1))" ]' 10 || { echo "Send again did not send the form" >&2; exit 1; }
+
+# ---- back_to_a_form_page_asks_before_resending
+navigate "$BASE/form.html"
+wait_front_title "Form"
+ok '{"test":"click","id":"go"}' >/dev/null
+wait_front_title "Posted"
+navigate "$BASE/one.html"
+wait_front_title "Page one"
+sent="$(posts)"
+ok '{"test":"back"}' >/dev/null
+rig_wait '[ "$(state ".resend")" = "$(state ".front")" ]' 20 || { echo "going back to a page a form made never asked (resend: $(state '.resend'))" >&2; exit 1; }
+sleep 1
+rig_assert_eq "$(posts)" "$sent" "going back sent nothing before the person answered"
+ok '{"call":"browser_resend","args":{"send":false}}' >/dev/null
+sleep 1
+rig_assert_eq "$(posts)" "$sent" "Don't send sends nothing"
 stop_browser
 
 # ---- navigation_right_after_restore_wins

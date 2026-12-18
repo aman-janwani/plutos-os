@@ -120,6 +120,11 @@ impl Ctl {
                     );
                     Ok(Value::Null)
                 }
+                "back" => {
+                    let view = tabs.view(tabs.front()).ok_or("no front tab")?;
+                    view.go_back();
+                    Ok(Value::Null)
+                }
                 "reload" => {
                     let view = tabs.view(tabs.front()).ok_or("no front tab")?;
                     view.reload();
