@@ -262,3 +262,17 @@ fn bad_probe_child_output_is_not_safe() {
         assert!(!r.safe());
     }
 }
+
+#[test]
+fn probe_output_reads_the_last_json_line() {
+    // GLib may print to stdout before the report; only the last JSON line counts.
+    let on = probe_output(&report(Some(202), true, Some(2)));
+    let off = probe_output(&report(Some(101), false, Some(0)));
+    let noisy = format!("(process:1): GLib-DEBUG: hello\n{off}{on}\n");
+    assert_eq!(parse_probe_output(&noisy), report(Some(202), true, Some(2)));
+    // A report followed by a line that isn't JSON still reads the report.
+    assert_eq!(
+        parse_probe_output(&format!("{on}GLib-DEBUG: bye\n")),
+        report(Some(202), true, Some(2))
+    );
+}
