@@ -764,9 +764,9 @@ impl AtspiRead for ZbusAtspi {
             return Changes::Unknown;
         };
         rt.block_on(l.drain());
-        let objects = std::mem::take(&mut l.objects);
-        let lost = std::mem::take(&mut l.lost);
-        if l.closed {
+        let objects = std::mem::take(&mut l.seen.objects);
+        let lost = std::mem::take(&mut l.seen.lost);
+        if l.seen.closed {
             *events = None;
             return Changes::Unknown;
         }
@@ -775,7 +775,7 @@ impl AtspiRead for ZbusAtspi {
         }
         let steady = steady
             .iter()
-            .filter(|(bus, gtk4)| **gtk4 && l.heard.contains(*bus))
+            .filter(|(bus, gtk4)| **gtk4 && l.seen.heard.contains(*bus))
             .map(|(bus, _)| bus.clone())
             .collect();
         Changes::Known { objects, steady }
@@ -790,11 +790,13 @@ impl AtspiRead for ZbusAtspi {
                 .block_on(subscribe(&conn, queue))
                 .map(|stream| Listener {
                     stream,
-                    heard: HashSet::new(),
-                    objects: HashSet::new(),
-                    // Nothing is known of what changed before now.
-                    lost: true,
-                    closed: false,
+                    seen: Seen {
+                        heard: HashSet::new(),
+                        objects: HashSet::new(),
+                        // Nothing is known of what changed before now.
+                        lost: true,
+                        closed: false,
+                    },
                 });
         } else if !on && let Some(l) = self.events.take() {
             drop(l);
@@ -842,14 +844,15 @@ impl AtspiRead for ZbusAtspi {
             };
             tokio::pin!(work);
             loop {
-                if l.closed {
+                if l.seen.closed {
                     break (&mut work).await;
                 }
+                let (stream, seen) = (&mut l.stream, &mut l.seen);
                 tokio::select! {
                     biased;
                     r = &mut work => break r,
-                    m = next_event(&mut l.stream) => {
-                        l.note(m);
+                    m = next_event(stream) => {
+                        seen.note(m);
                     }
                 }
             }
@@ -928,6 +931,11 @@ impl AtspiRead for ZbusAtspi {
 /// The apps' object events since we started listening.
 struct Listener {
     stream: MessageStream,
+    seen: Seen,
+}
+
+/// What the events said.
+struct Seen {
     /// The apps (bus names) that sent an event since we listen.
     heard: HashSet<String>,
     /// The objects that said they changed since the last `changes`.
@@ -939,7 +947,7 @@ struct Listener {
     closed: bool,
 }
 
-impl Listener {
+impl Seen {
     /// Notes one event; false when the stream has ended.
     fn note(&mut self, m: Option<zbus::Result<Message>>) -> bool {
         match m {
@@ -965,16 +973,18 @@ impl Listener {
             }
         }
     }
+}
 
+impl Listener {
     /// Notes every event already queued, without waiting for more.
     async fn drain(&mut self) {
-        while !self.closed {
+        while !self.seen.closed {
+            let stream = &mut self.stream;
             let next =
-                std::future::poll_fn(|cx| Poll::Ready(Pin::new(&mut self.stream).poll_next(cx)))
-                    .await;
+                std::future::poll_fn(|cx| Poll::Ready(Pin::new(&mut *stream).poll_next(cx))).await;
             match next {
                 Poll::Ready(m) => {
-                    self.note(m);
+                    self.seen.note(m);
                 }
                 Poll::Pending => break,
             }
