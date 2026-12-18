@@ -107,6 +107,7 @@ fn saved_and_restored() {
     let b = t.open("https://b.example/", Some(a));
     t.set_page(a, "https://a.example/x", "X");
     t.set_back_list(a, vec![9, 9]);
+    t.set_scroll(a, 480);
     t.switch(b);
     t.page_mut(b).unwrap().pinned = true;
     t.page_mut(b).unwrap().group = Some(4);
@@ -117,14 +118,16 @@ fn saved_and_restored() {
     assert_eq!(saved.tabs[1].group, Some(4));
     assert_eq!(saved.tabs[0].url, "https://a.example/x");
     assert_eq!(saved.tabs[0].title, "X");
-    assert_eq!(saved.tabs[0].state, vec![9, 9]);
+    assert_eq!(saved.tabs[0].scroll, 480);
 
     let r = Tabs::restore(&saved);
     assert_eq!(r.window(), WindowId(1));
     assert_eq!(r.list().len(), 2);
     assert!(r.page(r.list()[1].id).unwrap().pinned);
     assert_eq!(r.list()[1].id, r.front());
-    assert_eq!(r.page(r.list()[0].id).unwrap().state, vec![9, 9]);
+    // A restored tab has its address and scroll, never a back list.
+    assert!(r.page(r.list()[0].id).unwrap().state.is_empty());
+    assert_eq!(r.page(r.list()[0].id).unwrap().scroll, 480);
     // Restored background tabs wait to be shown before they load.
     assert!(r.list()[1].awake);
     assert!(!r.list()[0].awake);
@@ -168,4 +171,27 @@ fn a_tab_opened_with_a_target_shares_its_openers_process() {
     t.close(a).unwrap();
     assert!(!t.shares_process(child));
     assert!(!t.shares_process(TabId(999)));
+}
+
+#[test]
+fn a_reopened_tab_shares_no_process() {
+    let mut t = Tabs::new();
+    let a = t.open("https://a.example/", None);
+    let child = t.open_related("https://a.example/child", a);
+    t.close(child).unwrap();
+    let again = t.reopen().unwrap();
+    assert_eq!(t.page(again).unwrap().shares_process_with, None);
+    assert!(!t.shares_process(again));
+    assert!(!t.shares_process(a));
+}
+
+#[test]
+fn only_web_pages_are_saved() {
+    let mut t = Tabs::new();
+    let a = t.open("https://a.example/", None);
+    let b = t.open("about:blank", Some(a));
+    let _c = t.open("blob:https://a.example/123", Some(b));
+    let saved = t.saved();
+    let urls: Vec<&str> = saved.tabs.iter().map(|t| t.url.as_str()).collect();
+    assert_eq!(urls, ["https://a.example/", "", ""]);
 }

@@ -180,3 +180,22 @@ test("the restart bar finishes an update", async ({ page }) => {
   expect((await appCalls(page)).filter((c) => c.call === "browser_restart")).toEqual([{ call: "browser_restart" }]);
   expect(await serious(page)).toEqual([]);
 });
+
+test("a form is never sent again without a yes", async ({ page }) => {
+  await mountBrowser(page);
+  await emitApp(page, THREE);
+  await emitApp(page, { event: "browser_resend", data: { tab: 2, site: "weather.example" } });
+  const bar = page.getByRole("alertdialog", { name: "Send the form on weather.example again?" });
+  await expect(bar).toBeVisible();
+  await expect(bar).toContainText("This page was made by sending a form.");
+  expect(await serious(page)).toEqual([]);
+  await bar.getByRole("button", { name: "Don't send" }).click();
+  await expect(bar).toBeHidden();
+  await emitApp(page, { event: "browser_resend", data: { tab: 2, site: "weather.example" } });
+  await page.getByRole("button", { name: "Send again" }).click();
+  const answers = (await appCalls(page)).filter((c) => c.call === "browser_resend");
+  expect(answers).toEqual([
+    { call: "browser_resend", args: { send: false } },
+    { call: "browser_resend", args: { send: true } },
+  ]);
+});

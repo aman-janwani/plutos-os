@@ -87,7 +87,6 @@ fn clear_history_clears_all() {
     assert_eq!(saved.id, 1);
     assert_eq!(saved.tabs.len(), 1);
     assert_eq!(saved.tabs[0].url, "https://secret.example/one");
-    assert!(saved.tabs[0].state.is_empty());
     assert!(tabs.page(a).unwrap().state.is_empty());
     // Nothing of it is left in the file's free pages either.
     drop(history);

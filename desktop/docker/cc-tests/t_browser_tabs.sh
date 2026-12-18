@@ -8,6 +8,11 @@
 #   suggestions_never_leave_the_computer
 #   link_with_target_opens_a_tab_not_a_window
 #   library_change_shows_restart_bar
+#   crash_never_resends_a_form (the session file keeps addresses, never what
+#     a page was sent, and a restored tab loads its address with a GET)
+#   reopen_asks_before_resending_a_form
+#   navigation_right_after_restore_wins
+#   restart_after_update_waits_for_a_page_that_asks
 # shellcheck disable=SC2016
 # shellcheck source-path=SCRIPTDIR
 set -euo pipefail
@@ -32,6 +37,9 @@ SESSION="$XDG_DATA_HOME/pikko/browser/session.json"
 for n in one two three child; do
   printf '<!doctype html><title>Page %s</title><p>%s</p>\n' "$n" "$n" >"$TMP/pages/$n.html"
 done
+MARKER="form-marker-45c-7731"
+printf '<!doctype html><title>Form</title><form method="post" action="/submit"><input name="note" value="%s"><button id="go">Send</button></form>\n' "$MARKER" >"$TMP/pages/form.html"
+printf '<!doctype html><title>Ask</title><input id="t"><script>addEventListener("beforeunload", (e) => { e.preventDefault(); e.returnValue = ""; });</script>\n' >"$TMP/pages/ask.html"
 printf '<!doctype html><title>Opener</title><a id="a" href="/child.html" target="_blank">Open the child</a>\n' >"$TMP/pages/opener.html"
 
 # One small server: pages from a folder, or (--proxy) a proxy that answers
@@ -43,6 +51,24 @@ lock = threading.Lock()
 class Pages(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *a, **k):
         super().__init__(*a, directory=root, **k)
+    def page(self, title):
+        body = ("<!doctype html><title>%s</title><p>%s</p>" % (title, title)).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        with lock:
+            n = int(open(os.environ["POSTS"]).read() or 0) + 1
+            open(os.environ["POSTS"], "w").write(str(n))
+        self.page("Posted")
+    def do_GET(self):
+        if self.path.startswith("/submit"):
+            self.page("Submit page")
+        else:
+            super().do_GET()
     def log_message(self, *a):
         pass
 class Proxy(http.server.BaseHTTPRequestHandler):
@@ -59,6 +85,8 @@ open(portfile, "w").write(str(s.server_address[1]))
 s.serve_forever()
 PY
 echo 0 >"$TMP/proxy.count"
+echo 0 >"$TMP/posts.count"
+export POSTS="$TMP/posts.count"
 
 rig_up
 rig_spawn python3 "$TMP/serve.py" pages "$TMP/pages" "$TMP/pages.port"
@@ -72,10 +100,12 @@ BROWSER_PID=""
 # Each test after the first starts from an empty profile, so it never waits
 # on the tabs an earlier test left behind.
 fresh_profile() { rm -rf "$XDG_DATA_HOME/pikko/browser" "$XDG_CACHE_HOME/pikko/browser"; }
+IDLE_MS=""
 start_browser() { # [proxy]
   rm -f "$CTL/state.json"
   rig_spawn env PIKKO_BROWSER_TEST_CONTROL="$CTL" PIKKO_BROWSER_TEST_LIBRARY="$LIB" \
     PIKKO_BROWSER_TEST_POLL_MS=200 ${1:+PIKKO_BROWSER_TEST_PROXY="$1"} \
+    ${IDLE_MS:+PIKKO_BROWSER_TEST_IDLE_MS="$IDLE_MS"} \
     "$BROWSER" >>"$TMP/browser.log" 2>&1
   BROWSER_PID=$RIG_LAST_PID
   rig_wait '[ -f "$CTL/state.json" ]' 60 || { echo "the browser did not start" >&2; exit 1; }
@@ -124,7 +154,9 @@ SECOND="$(state '.tabs[1].id')"
 ok "{\"call\":\"browser_tab\",\"args\":{\"op\":{\"op\":\"switch\",\"id\":$SECOND}}}" >/dev/null
 rig_assert_eq "$(state '.tabs | length')" 3 "three tabs"
 rig_assert_eq "$(state '[.tabs[0].back[]] | join(" ")')" "$BASE/one.html" "the first tab's back list"
-shape() { jq -c '.front as $f | {urls: [.tabs[].url], back: [.tabs[].back], front: ([.tabs[].id] | index($f))}' "$CTL/state.json"; }
+# Back lists stay in the running browser only: after a crash each tab comes
+# back on its address, never with WebKit's saved state (which can hold form data).
+shape() { jq -c '.front as $f | {urls: [.tabs[].url], front: ([.tabs[].id] | index($f))}' "$CTL/state.json"; }
 rig_assert_eq "$(state '.front')" "$SECOND" "the second tab is in front"
 want="$(shape)"
 # The session file is written on every tab change; wait for the last one.
@@ -134,7 +166,7 @@ kill -9 "$BROWSER_PID"
 wait "$BROWSER_PID" 2>/dev/null || true
 start_browser
 rig_wait '[ "$(state ".tabs | length")" = 3 ]' 20 || { echo "the tabs did not come back" >&2; exit 1; }
-rig_assert_eq "$(shape)" "$want" "same tabs, front tab and back lists after kill -9"
+rig_assert_eq "$(shape)" "$want" "same tabs and front tab after kill -9"
 wait_front_title "Page three"
 stop_browser
 
@@ -179,5 +211,89 @@ printf 'new' >"$LIB.dpkg-new"
 mv "$LIB.dpkg-new" "$LIB"
 rig_wait '[ "$(state ".restart")" = true ]' 10 || { echo "the restart bar never showed" >&2; exit 1; }
 stop_browser
+
+posts() { cat "$TMP/posts.count"; }
+
+# ---- crash_never_resends_a_form
+fresh_profile
+start_browser
+navigate "$BASE/form.html"
+wait_front_title "Form"
+ok '{"test":"click","id":"go"}' >/dev/null
+wait_front_title "Posted"
+rig_assert_eq "$(posts)" 1 "the form was sent once"
+rig_wait '[ "$(jq -r ".windows[0].tabs[0].url" "$SESSION")" = "$BASE/submit" ]' 10 || { echo "session.json never caught up: $(cat "$SESSION")" >&2; exit 1; }
+kill -9 "$BROWSER_PID"
+wait "$BROWSER_PID" 2>/dev/null || true
+# Nothing the page was sent is in the file, not even inside an encoded field.
+if grep -q "$MARKER" "$SESSION" || jq -r '.. | .state? // empty | strings' "$SESSION" | while read -r b; do printf '%s' "$b" | base64 -d 2>/dev/null; done | grep -aq "$MARKER"; then
+  echo "session.json holds what the form sent" >&2
+  exit 1
+fi
+start_browser
+wait_front_title "Submit page"
+sleep 2
+rig_assert_eq "$(posts)" 1 "restoring the tab did not send the form again"
+stop_browser
+
+# ---- reopen_asks_before_resending_a_form
+fresh_profile
+start_browser
+navigate "$BASE/form.html"
+wait_front_title "Form"
+ok '{"test":"click","id":"go"}' >/dev/null
+wait_front_title "Posted"
+sent="$(posts)"
+new_tab
+FORM_TAB="$(state '.tabs[0].id')"
+ok "{\"call\":\"browser_tab\",\"args\":{\"op\":{\"op\":\"close\",\"id\":$FORM_TAB}}}" >/dev/null
+ok '{"call":"browser_tab","args":{"op":{"op":"reopen"}}}' >/dev/null
+rig_wait '[ "$(state ".resend")" = "$(state ".front")" ]' 20 || { echo "reopening never asked before sending the form again (resend: $(state '.resend'))" >&2; exit 1; }
+sleep 1
+rig_assert_eq "$(posts)" "$sent" "nothing was sent before the person answered"
+ok '{"call":"browser_resend","args":{"send":false}}' >/dev/null
+sleep 1
+rig_assert_eq "$(posts)" "$sent" "Don't send sends nothing"
+rig_assert_eq "$(state '.resend')" 0 "the question is gone"
+stop_browser
+
+# ---- navigation_right_after_restore_wins
+fresh_profile
+mkdir -p "$(dirname "$SESSION")"
+printf '{"version":1,"windows":[{"id":1,"front":0,"tabs":[{"url":"http://lost.invalid/","title":"Lost"}]}]}' >"$SESSION"
+start_browser
+navigate "$BASE/opener.html"
+wait_front_title "Opener"
+sleep 2
+rig_assert_eq "$(front_title)" "Opener" "the error page of the restored address did not replace the new page"
+stop_browser
+
+# ---- restart_after_update_waits_for_a_page_that_asks
+# With the idle time cut to a second: a quiet browser restarts by itself
+# (state.json's "started" changes), one with a page that asks before
+# closing does not, and says so.
+fresh_profile
+IDLE_MS=1000
+start_browser
+navigate "$BASE/one.html"
+wait_front_title "Page one"
+first="$(state '.started')"
+printf 'new1' >"$LIB.dpkg-new"
+mv "$LIB.dpkg-new" "$LIB"
+rig_wait '[ "$(state ".started")" != "$first" ] && [ "$(state ".tabs | length")" = 1 ]' 20 || { echo "a quiet browser did not restart after the update" >&2; exit 1; }
+wait_front_title "Page one"
+navigate "$BASE/ask.html"
+wait_front_title "Ask"
+ok '{"test":"click","id":"t"}' >/dev/null
+first="$(state '.started')"
+printf 'new2' >"$LIB.dpkg-new"
+mv "$LIB.dpkg-new" "$LIB"
+rig_wait '[ "$(state ".restart")" = true ]' 10 || { echo "the restart bar never showed" >&2; exit 1; }
+rig_wait '[ "$(state ".tabs[0].asks")" = true ]' 15 || { echo "the page that asks before closing was never seen" >&2; exit 1; }
+sleep 3
+rig_assert_eq "$(state '.started')" "$first" "the browser did not restart over a page that asks"
+rig_assert_eq "$(front_title)" "Ask" "the page is still there"
+stop_browser
+IDLE_MS=""
 
 echo "t_browser_tabs ok"

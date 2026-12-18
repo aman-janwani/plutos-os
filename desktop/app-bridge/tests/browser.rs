@@ -39,6 +39,12 @@ fn tab_calls_decode_for_the_browser() {
     )
     .unwrap();
     assert_eq!(env.body, AppCall::BrowserSuggest { text: "plu".into() });
+    let env = decode(
+        AppId::Browser,
+        &envelope("browser_resend", Some(json!({"send": false}))),
+    )
+    .unwrap();
+    assert_eq!(env.body, AppCall::BrowserResend { send: false });
     let env = decode(AppId::Browser, &envelope("browser_restart", None)).unwrap();
     assert_eq!(env.body, AppCall::BrowserRestart);
     let env = decode(

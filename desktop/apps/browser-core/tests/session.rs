@@ -11,7 +11,7 @@ fn window(id: u32, n: usize) -> SavedWindow {
             .map(|i| SavedTab {
                 url: format!("https://w{id}t{i}.example/"),
                 title: format!("Tab {i}"),
-                state: (0..=255u8).cycle().take(1000 + i).collect(),
+                scroll: 100 * i as u32,
                 pinned: i == 0,
                 muted: i == 1,
                 group: (i == 2).then_some(7),
@@ -109,16 +109,16 @@ fn session_file_is_written_atomically() {
         None,
         "a newer format is not guessed at"
     );
+    // One tab that isn't a web page is brought back blank; the others stay.
     std::fs::write(
         &path,
-        br#"{"version":1,"windows":[{"id":1,"front":0,"tabs":[{"url":"javascript:alert(1)","title":"A","state":""}]}]}"#,
+        br#"{"version":1,"windows":[{"id":1,"front":1,"tabs":[{"url":"https://a.example/"},{"url":"javascript:alert(1)","title":"A"},{"url":"file:///etc/passwd"}]}]}"#,
     )
     .unwrap();
-    assert_eq!(
-        SessionFile::load(&path),
-        None,
-        "only web addresses are restored"
-    );
+    let w = &SessionFile::load(&path).unwrap().windows[0];
+    let urls: Vec<&str> = w.tabs.iter().map(|t| t.url.as_str()).collect();
+    assert_eq!(urls, ["https://a.example/", "", ""]);
+    assert_eq!(w.front, 1);
 }
 
 #[test]
@@ -142,4 +142,62 @@ fn windows_and_tab_flags_round_trip_and_unknown_fields_wait() {
     )
     .unwrap();
     assert_eq!(SessionFile::load(&path).unwrap().windows[0].tabs.len(), 1);
+}
+
+#[test]
+fn only_addresses_are_kept_never_what_a_page_was_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.json");
+    // A tab is saved as its address, title and scroll: no back list, no form
+    // data, no WebKit state of any kind.
+    let s = SavedSession {
+        windows: vec![SavedWindow {
+            id: 1,
+            front: 0,
+            tabs: vec![
+                SavedTab {
+                    url: "https://bank.example/pay".into(),
+                    title: "Pay".into(),
+                    scroll: 640,
+                    ..SavedTab::default()
+                },
+                SavedTab {
+                    url: "about:blank".into(),
+                    ..SavedTab::default()
+                },
+                SavedTab {
+                    url: "data:text/html,secret-marker".into(),
+                    ..SavedTab::default()
+                },
+            ],
+        }],
+    };
+    SessionFile::save(&path, &s).unwrap();
+    let raw: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let tab = raw["windows"][0]["tabs"][0].as_object().unwrap();
+    let mut keys: Vec<&str> = tab.keys().map(String::as_str).collect();
+    keys.sort();
+    assert_eq!(keys, ["group", "muted", "pinned", "scroll", "title", "url"]);
+    assert_eq!(tab["scroll"], 640);
+    // Pages that aren't web addresses are saved as blank tabs.
+    assert_eq!(raw["windows"][0]["tabs"][1]["url"], "");
+    assert_eq!(raw["windows"][0]["tabs"][2]["url"], "");
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("secret-marker"));
+    let back = SessionFile::load(&path).unwrap();
+    assert_eq!(back.windows[0].tabs.len(), 3);
+    assert_eq!(back.windows[0].tabs[0].scroll, 640);
+}
+
+#[test]
+fn a_huge_session_file_is_not_read() {
+    use pikko_browser_core::session::MAX_SESSION_BYTES;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.json");
+    SessionFile::save(&path, &session(1)).unwrap();
+    assert!(SessionFile::load(&path).is_some());
+    assert_eq!(MAX_SESSION_BYTES, 16 * 1024 * 1024);
+    let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    f.set_len(MAX_SESSION_BYTES + 1).unwrap();
+    assert_eq!(SessionFile::load(&path), None);
 }
