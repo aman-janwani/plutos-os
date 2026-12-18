@@ -130,8 +130,12 @@ fn build(app: &gtk4::Application) {
     }
 
     // The window owns its parts.
+    // A closure captures only the fields it uses, so the whole tuple is
+    // named here: the update watch and the chrome's events live as long as
+    // the window.
     let keep = (tabs.clone(), updates, chrome);
     window.connect_close_request(move |_| {
+        let keep = &keep;
         keep.0.save_now();
         glib::Propagation::Proceed
     });
