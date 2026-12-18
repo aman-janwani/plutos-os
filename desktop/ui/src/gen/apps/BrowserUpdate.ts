@@ -4,4 +4,8 @@
  * The `browser_update` event: WebKitGTK was updated, and a restart finishes
  * it ("Restart to finish an update").
  */
-export type BrowserUpdate = { restart: boolean, };
+export type BrowserUpdate = { restart: boolean, 
+/**
+ * Why a restart the person asked for did not happen, in plain words.
+ */
+note?: string, };
