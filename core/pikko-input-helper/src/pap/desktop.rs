@@ -131,6 +131,9 @@ pub struct Desktop {
     kept: VecDeque<Kept>,
     next_seq: u64,
     caps: Caps,
+    /// The AT-SPI window object each window was last read from by the
+    /// bridge (Task 41).
+    bridge_roots: HashMap<u32, crate::pikko::atspi::NodeRef>,
 }
 
 /// Where a desktop app-verb index goes: the source, its own index, and the
@@ -234,6 +237,7 @@ impl Desktop {
             kept: VecDeque::new(),
             next_seq: seq.max(1),
             caps: Caps::desktop(),
+            bridge_roots: HashMap::new(),
         }
     }
 
@@ -285,6 +289,12 @@ impl Desktop {
             }),
             _ => None,
         }
+    }
+
+    /// The AT-SPI window object compositor window `window` was last read
+    /// from by the bridge.
+    pub fn bridge_root(&self, window: u32) -> Option<&crate::pikko::atspi::NodeRef> {
+        self.bridge_roots.get(&window)
     }
 
     /// The compositor window node `id` stands for, if it is a window node.
@@ -515,6 +525,7 @@ impl Desktop {
                     .into_iter()
                     .collect()
             };
+            self.bridge_roots.extend(cx.roots.drain());
             out.budget_spent = cx.budget.nodes_left == 0
                 || cx.budget.deadline.is_some_and(|d| Instant::now() >= d);
             let mut keys = OwnStrings::default();

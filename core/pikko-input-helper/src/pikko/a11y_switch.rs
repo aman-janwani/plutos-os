@@ -38,13 +38,6 @@ impl<'a> A11ySwitch<'a> {
     }
 }
 
-impl A11ySwitch<'_> {
-    /// This switch turned the setting on (it was off before).
-    pub fn changed(&self) -> bool {
-        self.restore.is_some()
-    }
-}
-
 impl Drop for A11ySwitch<'_> {
     fn drop(&mut self) {
         if let Some(old) = self.restore.take() {

@@ -680,11 +680,23 @@ fn second_read_follows_signals_and_walks_nothing() {
     assert!(!w.raw_calls().is_empty(), "the first read walks");
     assert!(!w.bus().followed_last());
 
+    // Fields that take text are always read afresh (typed text isn't
+    // followed); nothing else is asked again.
+    let fields = [at(TO), at(PASSWORD_FIELD)];
+    let asked = |w: &World| {
+        let mut a: Vec<NodeRef> = w
+            .raw_calls()
+            .into_iter()
+            .filter(|n| !fields.contains(n))
+            .collect();
+        a.sort_by(|x, y| x.path.cmp(&y.path));
+        a
+    };
     let second = w.read();
     assert_eq!(
-        w.raw_calls(),
+        asked(&w),
         Vec::<NodeRef>::new(),
-        "nothing asked of the bus"
+        "nothing else asked of the bus"
     );
     assert!(w.bus().followed_last());
     let names = |m: &Mirror| m.iter().map(|n| n.name.clone()).collect::<Vec<_>>();
@@ -693,7 +705,7 @@ fn second_read_follows_signals_and_walks_nothing() {
     // A change the app signals: that object only is asked again.
     w.edit(SAVE, true, |raw| raw.name = "Save as draft".into());
     let third = w.read();
-    assert_eq!(w.raw_calls(), vec![at(SAVE)]);
+    assert_eq!(asked(&w), vec![at(SAVE)]);
     named(&third, "Save as draft");
 
     // A child added: its parent signals, and the new child is read.
@@ -707,9 +719,7 @@ fn second_read_follows_signals_and_walks_nothing() {
         reader.edit(&at(PANEL), true, |p| p.children.push(added.clone()));
     }
     let fourth = w.read();
-    let mut asked = w.raw_calls();
-    asked.sort_by(|a, b| a.path.cmp(&b.path));
-    assert_eq!(asked, vec![at(PANEL), added]);
+    assert_eq!(asked(&w), vec![at(PANEL), added]);
     named(&fourth, "Discard");
 }
 
@@ -897,6 +907,8 @@ async fn password_shown_as_text_stays_secure() {
         window: 1,
         role: Role::TextInput,
         name: "Password".into(),
+        checked: false,
+        window_root: at("/0/0"),
         call: pap::bridge_act::Call::SetText("x".into()),
         wait: Duration::from_secs(2),
     };
@@ -949,9 +961,17 @@ fn window_gate_refuses_settings_and_gone_windows() {
     let mut settings = win(3, 47, "Settings");
     settings.app_id = "org.pikkoos.Settings".into();
     let windows = vec![win(1, 46, "Mail"), settings];
-    assert_eq!(window_gate(&windows, &sources, 1), Gate::Go);
-    assert!(matches!(window_gate(&windows, &sources, 3), Gate::No(_)));
-    assert_eq!(window_gate(&windows, &sources, 7), Gate::Gone);
+    let decided = Decided::from([(APP.to_string(), 7)]);
+    let gate = |id| window_gate(&windows, &sources, id, Some(&decided), &no_scope);
+    assert_eq!(gate(1), Gate::Go(APP.into()));
+    assert!(matches!(gate(3), Gate::No(_)));
+    assert_eq!(gate(7), Gate::Gone);
+    // A process whose unit names another app than its window says: unproven.
+    let other = |_: i32| Some("org.example.Other".to_string());
+    assert!(matches!(
+        window_gate(&windows, &sources, 1, Some(&decided), &other),
+        Gate::No(_)
+    ));
 }
 
 // ---- review round 1 -----------------------------------------------------------

@@ -16,8 +16,9 @@
 //! `SetTextContents`, `Value.CurrentValue`, `GrabFocus`), each within the
 //! invoke's own timeout, and change signals. From the first detailed read
 //! the reader follows every `org.a11y.atspi.Event.*` signal on the bus
-//! (registering for `object:` and `window:` events, as toolkits that ask
-//! the registry who listens need) and keeps only which object each named;
+//! (registering only for state, children and property changes and window
+//! events, as toolkits that ask the registry who listens need) and keeps
+//! only which object each named;
 //! a signal's own data (inserted text, say) is never read. A full queue,
 //! or a follower that stopped, makes the next `changes` say `Unknown`.
 //!
@@ -48,8 +49,17 @@ const IFACE_ACTION: &str = "org.a11y.atspi.Action";
 const IFACE_VALUE: &str = "org.a11y.atspi.Value";
 const REGISTRY_PATH: &str = "/org/a11y/atspi/registry";
 const IFACE_REGISTRY: &str = "org.a11y.atspi.Registry";
-/// The events the reader registers for while it follows signals.
-const FOLLOWED_EVENTS: [&str; 2] = ["object:", "window:"];
+/// The events the reader registers for while it follows signals: only what
+/// changes the tree it keeps (states, children, names and other
+/// properties) and windows. Never typed text: a toolkit that asks the
+/// registry who listens then sends nobody's typing to the bus for us, and
+/// text fields are read afresh every time instead (`AtspiTree`).
+const FOLLOWED_EVENTS: [&str; 4] = [
+    "object:state-changed",
+    "object:children-changed",
+    "object:property-change",
+    "window:",
+];
 /// Signal interfaces are `org.a11y.atspi.Event.<kind>`.
 const EVENT_PREFIX: &str = "org.a11y.atspi.Event.";
 /// At most this many changed objects are remembered between reads; past
@@ -782,6 +792,29 @@ async fn read_now(
     Ok(raw)
 }
 
+/// The parents of `n`, nearest first (`Accessible.Parent`), up to its app's
+/// root: at most 64, and none on another bus.
+async fn parents_of(conn: &Connection, n: &NodeRef) -> Result<Vec<NodeRef>, CallMiss> {
+    let mut out = Vec::new();
+    let mut at = n.clone();
+    while out.len() < 64 {
+        let v = property(conn, &at, IFACE_ACCESSIBLE, "Parent").await?;
+        let (bus, path) = <(String, OwnedObjectPath)>::try_from(v).map_err(|_| CallMiss::Error)?;
+        let path = path.to_string();
+        // The registry's null object ends the chain.
+        if bus != n.bus || path == "/org/a11y/atspi/null" {
+            break;
+        }
+        let parent = NodeRef { bus, path };
+        if parent == at || out.contains(&parent) {
+            break;
+        }
+        out.push(parent.clone());
+        at = parent;
+    }
+    Ok(out)
+}
+
 /// Reads every change signal on the bus until it ends, noting which object
 /// each names (see the module docs).
 async fn follow(
@@ -993,9 +1026,20 @@ impl AtspiRead for ZbusAtspi {
         }
     }
 
-    fn now(&mut self, n: &NodeRef) -> Result<Raw, CallMiss> {
+    fn now(&mut self, n: &NodeRef, wait: Duration) -> Result<Raw, CallMiss> {
         let conn = self.conn.clone();
-        self.rt.block_on(read_now(&conn, n, &mut self.secure))
+        let read = read_now(&conn, n, &mut self.secure);
+        // The whole look within the invoke's own time.
+        self.rt
+            .block_on(tokio::time::timeout(wait, read))
+            .unwrap_or(Err(CallMiss::Timeout))
+    }
+
+    fn ancestors(&mut self, n: &NodeRef, wait: Duration) -> Result<Vec<NodeRef>, CallMiss> {
+        let conn = self.conn.clone();
+        self.rt
+            .block_on(tokio::time::timeout(wait, parents_of(&conn, n)))
+            .unwrap_or(Err(CallMiss::Timeout))
     }
 
     fn do_action(&mut self, n: &NodeRef, index: i32, wait: Duration) -> Result<bool, CallMiss> {

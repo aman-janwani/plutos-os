@@ -59,12 +59,16 @@ start_page() { # PAGE TITLE
   sleep 1
 }
 
+# The rights a text-loop session decided (Task 24): the practice app may be used.
+GRANT="{\"PapRights\":{\"rights\":{\"$PRACTICE\":7}}}"
+NO_GRANT='{"PapRights":{"rights":{}}}'
+RIGHTS="$GRANT"
 act() { # NAME VERB [PARAMS]: one named action on the node called NAME; prints its outcome
   local req
   req="$(jq -cn --arg app "$PRACTICE" --arg name "$1" --arg verb "$2" --argjson params "${3:-null}" \
     '{PapInvoke: ({app_id: $app, name: $name, verb: $verb, timeout_ms: 3000}
                   + (if $params == null then {} else {params: $params} end))}')"
-  "$DRIVE" --fake-guard "$TMP/guard.json" "$req" >"$TMP/act.out" 2>"$TMP/act.err" || {
+  "$DRIVE" --fake-guard "$TMP/guard.json" "$RIGHTS" "$req" >"$TMP/act.out" 2>"$TMP/act.err" || {
     echo "the driver failed for $1 $2" >&2; cat "$TMP/act.err" >&2; return 1
   }
   jq -c 'select(.kind == "pap_invoked") | .value' "$TMP/act.out"
@@ -85,6 +89,15 @@ rig_assert_eq "${A11Y:0:1}" "/" "it is an object path"
 # ---- mail_task_end_to_end_with_the_pointer_never_moving
 BEFORE="$(cursor)"
 echo "the pointer before: $BEFORE"
+# The helper is the only gate for these actions: no decided act right, nothing.
+RIGHTS="$NO_GRANT"
+rig_assert_eq "$(act To set_value '{"value":"not allowed"}')" \
+  '{"refused":"You haven'"'"'t let me use that app, so I didn'"'"'t touch it."}' "no act right: refused"
+if grep -q '^field:To' "$TMP/mail.log" 2>/dev/null; then
+  echo "To changed without the act right" >&2
+  exit 1
+fi
+RIGHTS="$GRANT"
 rig_assert_eq "$(act To set_value '{"value":"teacher@example.org"}')" '{"done":{"result_seq":0,"undo_token":null}}' "To is set by EditableText"
 rig_assert_eq "$(act Subject set_value '{"value":"Homework"}')" '{"done":{"result_seq":0,"undo_token":null}}' "Subject too"
 rig_assert_eq "$(act Body set_value '{"value":"Done, see you tomorrow."}')" '{"done":{"result_seq":0,"undo_token":null}}' "Body too"

@@ -255,10 +255,19 @@ Built on branch `pap-t41`; every number is from the rig on the home PC
 - **The right window:** GTK 4.22 in the rig tells pikko-labwc which object
   each window is (`/org/pikkoos/CcPractice/a11y/<uuid>`); the helper matches
   the window to that tree.
-- **Before:** the same task on the base code (Task 17's bridge, every press
-  by input) did not run on this rig: each run gave up at its first step on a
-  picture step, so there is no before row. The stage 1 numbers (Task 8)
-  stay the baseline.
+- **Before:** there is no before row. The same task on the base code (Task
+  17's bridge, every press by input) can't run on this rig: each run gave up
+  at its first step on a picture step. The stage 1 numbers (Task 8) stay the
+  baseline.
+- **Title bars:** with `gtk_shell1`, GTK hands its title-bar gestures to
+  pikko-labwc. A double click still toggles maximize. A right click now opens
+  labwc's window menu, not GTK's, and only for a real press, never over the
+  lock screen or a system prompt. A middle click does nothing (GTK's own
+  default).
+- **The accessibility switch (R16):** a PAP read or action turns it on, and it
+  goes off again 8 seconds after the last one, with the follower and its
+  event registration (state, children, property and window events; never
+  typed text, so text fields are read afresh each time).
 - **Found on the way:** a GTK entry's only action is `activate`, its Enter
   key. Taken as a press, a click on a field became Enter and the caret never
   moved. A text field's `activate` is no longer a press.

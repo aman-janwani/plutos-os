@@ -185,8 +185,14 @@ pub trait AtspiRead {
     /// The object as it is now, for the check just before an action: role,
     /// name, states (with `secure` added as a detailed read adds it, and
     /// for a field that ever was a password), action names and
-    /// `editable_text`. No text, value or children are read.
-    fn now(&mut self, _n: &NodeRef) -> Result<Raw, CallMiss> {
+    /// `editable_text`. No text, value or children are read. All of it
+    /// within `wait`, or `Timeout`.
+    fn now(&mut self, _n: &NodeRef, _wait: Duration) -> Result<Raw, CallMiss> {
+        Err(CallMiss::Error)
+    }
+    /// The object's parents, nearest first, up to its app's root (at most
+    /// 64), within `wait`.
+    fn ancestors(&mut self, _n: &NodeRef, _wait: Duration) -> Result<Vec<NodeRef>, CallMiss> {
         Err(CallMiss::Error)
     }
     /// `Action.DoAction(index)`, waiting at most `wait`.
@@ -577,7 +583,7 @@ impl AtspiRead for FixtureAtspi {
         Ok(())
     }
 
-    fn now(&mut self, n: &NodeRef) -> Result<Raw, CallMiss> {
+    fn now(&mut self, n: &NodeRef, _wait: Duration) -> Result<Raw, CallMiss> {
         let f = self.nodes.get(n).ok_or(CallMiss::Error)?;
         if f.unanswered {
             return Err(CallMiss::Timeout);
@@ -592,6 +598,29 @@ impl AtspiRead for FixtureAtspi {
         }
         self.detail_calls.push(("now", n.clone()));
         Ok(raw)
+    }
+
+    fn ancestors(&mut self, n: &NodeRef, _wait: Duration) -> Result<Vec<NodeRef>, CallMiss> {
+        if !self.nodes.contains_key(n) {
+            return Err(CallMiss::Error);
+        }
+        let mut out = Vec::new();
+        let mut at = n.clone();
+        while out.len() < 64 {
+            let Some(parent) = self.order.iter().find(|p| {
+                self.nodes
+                    .get(*p)
+                    .is_some_and(|f| f.raw.children.contains(&at))
+            }) else {
+                break;
+            };
+            if self.nodes.get(parent).is_some_and(|f| f.unanswered) {
+                return Err(CallMiss::Timeout);
+            }
+            out.push(parent.clone());
+            at = parent.clone();
+        }
+        Ok(out)
     }
 
     fn do_action(&mut self, n: &NodeRef, index: i32, _wait: Duration) -> Result<bool, CallMiss> {

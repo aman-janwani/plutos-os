@@ -9,7 +9,8 @@
 //!
 //! Following (Task 41). A detailed read (the PAP bridge) keeps what it got,
 //! and the next detailed read asks the bus only for the objects a change
-//! signal named since (`AtspiRead::changes`) and for objects it hasn't seen.
+//! signal named since (`AtspiRead::changes`), for objects it hasn't seen,
+//! and for fields that take text (typed text isn't followed).
 //! It walks afresh, asking for everything again, when the reader may have
 //! missed a signal (or doesn't follow them), when a window changed size
 //! (its objects' extents move without a signal from some toolkits), when
@@ -194,6 +195,10 @@ impl<R: AtspiRead> AtspiTree<R> {
                 false
             }
         };
+        // Typed text isn't followed (nobody's typing is asked of the bus):
+        // a field that takes text is read afresh every time.
+        self.kept
+            .retain(|_, raw| !raw.states.iter().any(|s| s == "editable"));
         // Every reason is taken, so a gap isn't left for the next read.
         let gap = std::mem::take(&mut self.gap);
         let full = self.kept.len() > KEPT_MAX;
@@ -328,7 +333,8 @@ impl<R: AtspiRead> AtspiTree<R> {
             (r == n)
                 .then(|| self.windows.iter().find(|w| w.id == *id))
                 .flatten()
-                .filter(|w| pid.is_none_or(|p| w.pid == p))
+                // Believed only for an app whose process is known.
+                .filter(|w| pid.is_some_and(|p| w.pid == p))
         });
         if let Some(w) = claimed {
             return window_origin_ok(w.rect, (rel.width, rel.height)).then_some(Point {

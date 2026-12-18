@@ -126,17 +126,74 @@ pub struct PikkoHelper {
     pub(super) windows: Arc<dyn WindowSource>,
     /// The apps' accessibility actions in the last second (Task 41).
     bridge_rate: BridgeRate,
-    /// The accessibility switch, held on from a session's first PAP read
-    /// to its end, so the apps' change signals are followed between reads
-    /// (Task 41). Each read still turns it on for itself (R16).
-    held_switch: Arc<std::sync::Mutex<Option<HeldSwitch>>>,
+    /// The accessibility switch while PAP reads and actions come (R16, Task
+    /// 41): see [`Linger`].
+    linger: Arc<std::sync::Mutex<Option<Linger>>>,
+    /// The task that lets the switch go once nothing has read for
+    /// [`A11Y_IDLE`] is running.
+    releaser: std::sync::atomic::AtomicBool,
 }
 
-/// The accessibility switch while a session holds it on.
-struct HeldSwitch {
+/// How long the accessibility switch stays on after the last PAP read or
+/// accessibility action: a few seconds, longer than a read may take
+/// (`read_plan::READ_TIME`).
+const A11Y_IDLE: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// The accessibility switch, turned on by a PAP read or an accessibility
+/// action (R16) and put back once none has come for [`A11Y_IDLE`]: so
+/// reads close together follow the apps' change signals, and if agentd
+/// stops asking (it ended, or died) everything is let go within seconds.
+/// Letting go also stops following and takes back the event registration.
+struct Linger {
     status: ZbusA11yStatus,
     /// It was off: put it back off at the end.
     restore: bool,
+    last: Instant,
+}
+
+/// Turns the switch on for a read or an action (blocking), or notes that it
+/// is still in use. True when it wasn't on for us just before: the apps that
+/// need it said nothing meanwhile, so the next read walks afresh.
+fn a11y_touch(slot: &std::sync::Mutex<Option<Linger>>) -> bool {
+    use super::a11y_switch::A11yStatus;
+    let mut held = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(l) = held.as_mut() {
+        l.last = Instant::now();
+        return false;
+    }
+    let Ok(status) = ZbusA11yStatus::connect() else {
+        return true;
+    };
+    let restore = !status.get().unwrap_or(false) && status.set(true);
+    *held = Some(Linger {
+        status,
+        restore,
+        last: Instant::now(),
+    });
+    true
+}
+
+/// Lets the switch go (blocking) when it has been idle for [`A11Y_IDLE`],
+/// or now with `force`, and stops following the apps' signals.
+fn a11y_release(
+    slot: &std::sync::Mutex<Option<Linger>>,
+    atspi: &std::sync::Mutex<Option<AtspiTree<ZbusAtspi>>>,
+    force: bool,
+) {
+    use super::a11y_switch::A11yStatus;
+    let gone = {
+        let mut held = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let idle = held.as_ref().is_some_and(|l| l.last.elapsed() >= A11Y_IDLE);
+        if force || idle { held.take() } else { None }
+    };
+    let Some(l) = gone else { return };
+    if l.restore {
+        l.status.set(false);
+    }
+    let mut tree = atspi.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(t) = tree.as_mut() {
+        t.stop_following();
+    }
 }
 
 impl PikkoHelper {
@@ -167,7 +224,8 @@ impl PikkoHelper {
             native: SharedSources::default(),
             rings: tokio::sync::Mutex::default(),
             bridge_rate: BridgeRate::default(),
-            held_switch: Arc::new(std::sync::Mutex::new(None)),
+            linger: Arc::new(std::sync::Mutex::new(None)),
+            releaser: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "test-hooks")]
             delay_before_copy: std::env::var("PIKKO_HELPER_DELAY_BEFORE_COPY_MS")
                 .ok()
@@ -246,12 +304,13 @@ impl PikkoHelper {
         let never_show = self.config.never_show.clone();
         let system_prompt = state.system_prompt;
         let protected: Vec<Rect> = state.protected.iter().map(|p| p.rect).collect();
+        self.ensure_releaser();
+        let linger = self.linger.clone();
         tokio::task::spawn_blocking(move || {
             let list = windows
                 .windows()
                 .map_err(|_| HelperError::Failed("I can't list the windows right now.".into()))?;
-            let status = ZbusA11yStatus::connect();
-            let switch = status.as_ref().ok().map(|s| A11ySwitch::on(s));
+            let gap = a11y_touch(&linger);
             let mut slot = atspi.lock().unwrap_or_else(|e| e.into_inner());
             if slot.is_none() {
                 // A bus that can't be reached reads nothing: every window is hidden whole.
@@ -263,7 +322,7 @@ impl PikkoHelper {
                 tree.set_window_refs(windows.a11y_refs());
                 // Apps that go quiet while the switch is off said nothing
                 // of what changed meanwhile (Task 41).
-                if switch.as_ref().is_some_and(A11ySwitch::changed) {
+                if gap {
                     tree.note_gap();
                 }
             }
@@ -290,10 +349,33 @@ impl PikkoHelper {
                     }
                 );
             }
+            a11y_touch(&linger);
             Ok(out)
         })
         .await
         .map_err(|_| HelperError::Failed("I couldn't read the screen.".into()))?
+    }
+
+    /// Starts the task that lets the accessibility switch go once PAP reads
+    /// and actions stop (see [`Linger`]), if it isn't running.
+    fn ensure_releaser(&self) {
+        use std::sync::atomic::Ordering;
+        if self.releaser.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            self.releaser.store(false, Ordering::SeqCst);
+            return;
+        };
+        let (linger, atspi) = (self.linger.clone(), self.atspi.clone());
+        rt.spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                let (linger, atspi) = (linger.clone(), atspi.clone());
+                let _ =
+                    tokio::task::spawn_blocking(move || a11y_release(&linger, &atspi, false)).await;
+            }
+        });
     }
 
     /// Opens the virtual devices if needed and does one action whose points
@@ -404,7 +486,6 @@ impl PikkoHelper {
         // Nothing is read while a system prompt is open.
         if !state.system_prompt {
             self.follow_rings().await;
-            self.hold_switch().await;
         }
         let screens = self.screens_now().await?;
         let native = self.native.clone();
@@ -415,49 +496,10 @@ impl PikkoHelper {
         .await?
     }
 
-    /// Holds the accessibility switch on for the rest of the session, if
-    /// nothing holds it yet (see `held_switch`).
-    async fn hold_switch(&self) {
-        let (held, atspi) = (self.held_switch.clone(), self.atspi.clone());
-        let _ = tokio::task::spawn_blocking(move || {
-            let mut held = held.lock().unwrap_or_else(|e| e.into_inner());
-            if held.is_some() {
-                return;
-            }
-            let Ok(status) = ZbusA11yStatus::connect() else {
-                return;
-            };
-            use super::a11y_switch::A11yStatus;
-            let restore = !status.get().unwrap_or(false) && status.set(true);
-            if restore {
-                let mut slot = atspi.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(tree) = slot.as_mut() {
-                    tree.note_gap();
-                }
-            }
-            *held = Some(HeldSwitch { status, restore });
-        })
-        .await;
-    }
-
-    /// Lets the switch go and stops following the apps' change signals
-    /// (the session ended).
+    /// Lets the accessibility switch go now (the session ended).
     async fn release_switch(&self) {
-        let (held, atspi) = (self.held_switch.clone(), self.atspi.clone());
-        let _ = tokio::task::spawn_blocking(move || {
-            let gone = held.lock().unwrap_or_else(|e| e.into_inner()).take();
-            if let Some(h) = gone
-                && h.restore
-            {
-                use super::a11y_switch::A11yStatus;
-                h.status.set(false);
-            }
-            let mut slot = atspi.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(tree) = slot.as_mut() {
-                tree.stop_following();
-            }
-        })
-        .await;
+        let (linger, atspi) = (self.linger.clone(), self.atspi.clone());
+        let _ = tokio::task::spawn_blocking(move || a11y_release(&linger, &atspi, true)).await;
     }
 
     /// Whether the trusted display accepts a connection. Nothing is sent.
@@ -811,17 +853,30 @@ impl BridgeBus for LiveEnv<'_> {
     }
     async fn gate(&self, window: u32) -> Result<Gate, HelperError> {
         let list = windows_now(self.0.windows.clone()).await?;
+        // The rights the session decided (Task 24); none decided is no.
+        let decided = self
+            .0
+            .pap_rights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let sources = self.0.native.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(bridge_act::window_gate(&list, &sources, window))
+        Ok(bridge_act::window_gate(
+            &list,
+            &sources,
+            window,
+            decided.as_ref(),
+            &proc_scope_app_id,
+        ))
     }
     fn rate(&self) -> &BridgeRate {
         &self.0.bridge_rate
     }
     async fn run(&self, job: BridgeJob) -> Result<BusDone, HelperError> {
-        let atspi = self.0.atspi.clone();
+        let (atspi, linger) = (self.0.atspi.clone(), self.0.linger.clone());
+        self.0.ensure_releaser();
         tokio::task::spawn_blocking(move || {
-            let status = ZbusA11yStatus::connect();
-            let _switch = status.as_ref().ok().map(|s| A11ySwitch::on(s));
+            let gap = a11y_touch(&linger);
             let mut slot = atspi.lock().unwrap_or_else(|e| e.into_inner());
             if slot.is_none() {
                 *slot = ZbusAtspi::connect()
@@ -829,10 +884,18 @@ impl BridgeBus for LiveEnv<'_> {
                     .map(|r| AtspiTree::new(r, Vec::new()));
             }
             // No bus: nothing was asked, and a press falls back as before.
-            Ok(match slot.as_mut() {
-                Some(tree) => bridge_act::act(tree.reader_mut(), &job),
+            let done = match slot.as_mut() {
+                Some(tree) => {
+                    if gap {
+                        tree.note_gap();
+                    }
+                    bridge_act::act(tree.reader_mut(), &job)
+                }
                 None => BusDone::NoAction,
-            })
+            };
+            drop(slot);
+            a11y_touch(&linger);
+            Ok(done)
         })
         .await
         .map_err(|_| HelperError::Failed("I couldn't do that.".into()))?

@@ -576,6 +576,10 @@ async fn invoke_once(
             let risk = risk.max(inv.risk);
             let mut tried = false;
             if let (Some(job), Some(bus)) = (job, env.bridge()) {
+                // Nothing lands over what the person is typing.
+                if env.user_active_since(began).await? {
+                    return Ok(PapInvokeOutcome::Paused);
+                }
                 if let Some(done) = bridge_act::run(bus, *job, risk).await? {
                     return Ok(done);
                 }

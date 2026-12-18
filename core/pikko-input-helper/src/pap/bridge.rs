@@ -193,6 +193,9 @@ pub struct BridgeCtx<'a> {
     pub budget: Budget,
     pub caps: Caps,
     used: Used,
+    /// The AT-SPI window object each read window was read from (Task 41:
+    /// an action checks its node is still inside it).
+    pub roots: HashMap<u32, NodeRef>,
 }
 
 impl<'a> BridgeCtx<'a> {
@@ -206,6 +209,7 @@ impl<'a> BridgeCtx<'a> {
             },
             caps: Caps::desktop(),
             used: Used::default(),
+            roots: HashMap::new(),
         }
     }
 
@@ -396,7 +400,13 @@ pub fn bridge_app<R: AtspiRead>(
                 .as_ref()
                 .is_some_and(|r| found.iter().filter(|o| o.as_ref() == Some(r)).count() > 1);
             let answer = match root {
-                Some(r) if !shared => build(tree, r, w, ids, cx),
+                Some(r) if !shared => {
+                    let read = build(tree, r, w, ids, cx);
+                    if matches!(read, BridgeRead::Read(..)) {
+                        cx.roots.insert(w.id, r.clone());
+                    }
+                    read
+                }
                 _ => hidden(Hidden::Unread),
             };
             (w.id, answer)
@@ -581,10 +591,7 @@ fn to_node(raw: &Raw, window: (f64, f64)) -> Node {
         (has("sensitive") || has("enabled"), States::ENABLED),
         (has("focused"), States::FOCUSED),
         (has("selected"), States::SELECTED),
-        (
-            has("checked") || (raw.role == "toggle button" && has("pressed")),
-            States::CHECKED,
-        ),
+        (is_checked(raw), States::CHECKED),
         (has("expanded"), States::EXPANDED),
         (has("busy"), States::BUSY),
         (secure, States::SECURE),
@@ -688,16 +695,8 @@ pub fn verbs(actions: &[String], expanded: bool) -> Vec<u32> {
 /// or dial with a value. A secure field never offers `set_value`, and a
 /// text field's `activate` (its Enter key) is not a press.
 pub fn node_verbs(raw: &Raw, expanded: bool) -> Vec<u32> {
-    let has = |s: &str| raw.states.iter().any(|x| x == s);
-    let text = raw.editable_text && has("editable");
-    // A text field's "activate" is its Enter key, not a press: a click on
-    // the field must stay a click (it puts the caret there).
-    let actions: Vec<String> = raw
-        .actions
-        .iter()
-        .filter(|a| !(text && a.eq_ignore_ascii_case("activate")))
-        .cloned()
-        .collect();
+    let text = takes_text(raw);
+    let actions: Vec<String> = offered(raw).map(|(_, a)| a.clone()).collect();
     let mut out = verbs(&actions, expanded);
     let secure = is_secure(&raw.role, &raw.states);
     let number = raw.current_value.is_some() && settable_value_role(&raw.role);
@@ -707,6 +706,38 @@ pub fn node_verbs(raw: &Raw, expanded: bool) -> Vec<u32> {
     out.sort_unstable();
     out.dedup();
     out
+}
+
+/// The object takes typed text (`EditableText` and `editable`).
+fn takes_text(raw: &Raw) -> bool {
+    raw.editable_text && raw.states.iter().any(|s| s == "editable")
+}
+
+/// The object's AT-SPI actions a verb may use, with their indices: all but
+/// a text field's "activate", which is its Enter key, not a press (a click
+/// on the field must stay a click; it puts the caret there).
+fn offered(raw: &Raw) -> impl Iterator<Item = (usize, &String)> {
+    let text = takes_text(raw);
+    raw.actions
+        .iter()
+        .enumerate()
+        .filter(move |(_, a)| !(text && a.eq_ignore_ascii_case("activate")))
+}
+
+/// The index of the AT-SPI action that does standard verb `verb` on the
+/// object as it is now (by [`node_verbs`]'s rules), if it offers one.
+pub fn action_index(raw: &Raw, verb: u32) -> Option<usize> {
+    let expanded = raw.states.iter().any(|s| s == "expanded");
+    offered(raw)
+        .find(|(_, a)| verbs(std::slice::from_ref(*a), expanded).contains(&verb))
+        .map(|(i, _)| i)
+}
+
+/// Whether the object is checked (or a pressed toggle button), as the
+/// bridge reads it.
+pub fn is_checked(raw: &Raw) -> bool {
+    let has = |s: &str| raw.states.iter().any(|x| x == s);
+    has("checked") || (raw.role == "toggle button" && has("pressed"))
 }
 
 /// Roles whose `Value.CurrentValue` is a setting, not a reading.

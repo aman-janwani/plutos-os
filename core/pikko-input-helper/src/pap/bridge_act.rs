@@ -8,14 +8,18 @@
 //!   on a slider, spin button or dial) and `focus` is the `focus` action or
 //!   `Component.GrabFocus`.
 //! - These calls don't pass through the compositor, so the helper is their
-//!   only gate. Before each one it asks again whether the screen is locked
-//!   (the shell's guard), checks the app's window with the helper's own
-//!   input gate (`invoke::input_refusal`: Settings, and an app without the
-//!   `act` right, Task 24), keeps to the same rate as the compositor (64 a
-//!   second for each app), and looks at the object as it is now: the same
-//!   role, the same name and an action of that kind, or nothing is done
-//!   ([`CHANGED`]). A field that is, or ever was, a password is never
-//!   written.
+//!   only gate. Before each one it waits for nobody: if the person used the
+//!   mouse or keyboard since the action began it pauses (`invoke`); it asks
+//!   again whether the screen is locked (the shell's guard); it needs the
+//!   `act` right the session decided for the window's app, by the app its
+//!   unit names, never what it calls itself ([`window_gate`], fail closed:
+//!   no decision is no); it keeps to the compositor's rate (64 a second for
+//!   each app); and it looks at the object as it is now, within the
+//!   invoke's time: the same role and name, still enabled and showing, a
+//!   toggle checked as it was judged, still inside the window it was read
+//!   in, and an action of that kind, or nothing is done ([`CHANGED`]). A
+//!   look that isn't answered in time does nothing and is never clicked.
+//!   A field that is, or ever was, a password is never written.
 //! - An AT-SPI "yes" means the app took the request, not that it worked:
 //!   the answer is `Done` with no seq known to show it.
 //! - A call that wasn't answered in time may still happen: it is never
@@ -40,14 +44,15 @@ use pikko_agent::computer::rules::{
 use serde_json::Value;
 
 use super::bridge::{
-    VERB_COLLAPSE, VERB_EXPAND, VERB_FOCUS, VERB_PRESS, VERB_SET_VALUE, label, pap_role,
-    settable_value_role, verbs,
+    VERB_COLLAPSE, VERB_EXPAND, VERB_FOCUS, VERB_PRESS, VERB_SET_VALUE, action_index, is_checked,
+    label, pap_role, settable_value_role,
 };
-use super::desktop::Desktop;
+use super::desktop::{Desktop, identity};
 use super::invoke::{
-    BAD_PARAMS, BUSY, LATE_HAND_OVER, NOT_ALLOWED, PASSWORD, TIMED_OUT, input_refusal,
+    BAD_PARAMS, BUSY, Decided, LATE_HAND_OVER, NO_ACT_WORDS, PASSWORD, TIMED_OUT,
+    input_refusal_with,
 };
-use super::sources::Sources;
+use super::sources::{ACT, Sources};
 use crate::pikko::atspi::{AtspiRead, CallMiss, NodeRef, is_secure};
 use crate::pikko::windows::CompWindow;
 
@@ -83,6 +88,10 @@ pub struct BridgeJob {
     /// The node's role and name in the tree that was judged.
     pub role: Role,
     pub name: String,
+    /// It was checked (a toggle that was on) when judged.
+    pub checked: bool,
+    /// The AT-SPI window object the node was read inside.
+    pub window_root: NodeRef,
     pub call: Call,
     /// How long the app has to answer.
     pub wait: Duration,
@@ -107,28 +116,48 @@ pub enum BusDone {
     BadValue,
     /// It didn't answer in time: it may still happen.
     Late,
+    /// The look before the call wasn't answered in time: nothing was asked.
+    Unanswered,
 }
 
+/// What a look that wasn't answered in time answers.
+pub const UNANSWERED: &str = "The app didn't answer, so I didn't do it.";
+
 /// Does `job` with `r`: looks at the object as it is now, then makes the
-/// one call (see the module docs). Blocking: run it off the async threads.
+/// one call (see the module docs), all within `job.wait`. Blocking: run it
+/// off the async threads.
 pub fn act<R: AtspiRead>(r: &mut R, job: &BridgeJob) -> BusDone {
-    let now = match r.now(&job.node) {
+    let began = Instant::now();
+    let left = || job.wait.saturating_sub(began.elapsed());
+    let now = match r.now(&job.node, job.wait) {
         Ok(n) => n,
         Err(CallMiss::Error) => return BusDone::Gone,
-        // Nothing was asked of it yet.
-        Err(CallMiss::Timeout) => return BusDone::NotDone,
+        Err(CallMiss::Timeout) => return BusDone::Unanswered,
     };
     let has = |s: &str| now.states.iter().any(|x| x == s);
     if pap_role(&now.role, has("multi line")) != job.role || label(&now.name) != job.name {
         return BusDone::Changed;
     }
-    let expanded = has("expanded");
-    let action_for = |verb: u32| {
-        now.actions
-            .iter()
-            .position(|a| verbs(std::slice::from_ref(a), expanded).contains(&verb))
-            .and_then(|i| i32::try_from(i).ok())
-    };
+    // Still usable, on screen, and a toggle still the way it was judged.
+    if !(has("sensitive") || has("enabled")) || !has("showing") {
+        return BusDone::Changed;
+    }
+    if job.call == Call::Press && is_checked(&now) != job.checked {
+        return BusDone::Changed;
+    }
+    // Still inside the window it was judged in.
+    if job.node != job.window_root {
+        match r.ancestors(&job.node, left()) {
+            Ok(up) if up.contains(&job.window_root) => {}
+            Ok(_) => return BusDone::Changed,
+            Err(CallMiss::Error) => return BusDone::Gone,
+            Err(CallMiss::Timeout) => return BusDone::Unanswered,
+        }
+    }
+    if left().is_zero() {
+        return BusDone::Unanswered;
+    }
+    let index = |verb: u32| action_index(&now, verb).and_then(|i| i32::try_from(i).ok());
     let answer = match &job.call {
         Call::Press | Call::Expand | Call::Collapse => {
             let verb = match job.call {
@@ -136,19 +165,20 @@ pub fn act<R: AtspiRead>(r: &mut R, job: &BridgeJob) -> BusDone {
                 Call::Expand => VERB_EXPAND,
                 _ => VERB_COLLAPSE,
             };
-            match action_for(verb) {
-                Some(i) => r.do_action(&job.node, i, job.wait),
+            match index(verb) {
+                Some(i) => r.do_action(&job.node, i, left()),
                 None if now.actions.is_empty() && job.call == Call::Press => {
                     return BusDone::NoAction;
                 }
-                // The action it had is called something else now.
+                // The action it had is something else now (or a field's
+                // Enter key).
                 None => return BusDone::Changed,
             }
         }
-        Call::Focus => match action_for(VERB_FOCUS) {
-            Some(i) => r.do_action(&job.node, i, job.wait),
+        Call::Focus => match index(VERB_FOCUS) {
+            Some(i) => r.do_action(&job.node, i, left()),
             None if now.editable_text || now.current_value.is_some() => {
-                r.grab_focus(&job.node, job.wait)
+                r.grab_focus(&job.node, left())
             }
             None => return BusDone::Changed,
         },
@@ -157,10 +187,10 @@ pub fn act<R: AtspiRead>(r: &mut R, job: &BridgeJob) -> BusDone {
                 return BusDone::Secure;
             }
             if now.editable_text && has("editable") {
-                r.set_text(&job.node, text, job.wait)
+                r.set_text(&job.node, text, left())
             } else if settable_value_role(&now.role) && now.current_value.is_some() {
                 match text.trim().parse::<f64>() {
-                    Ok(v) if v.is_finite() => r.set_number(&job.node, v, job.wait),
+                    Ok(v) if v.is_finite() => r.set_number(&job.node, v, left()),
                     _ => return BusDone::BadValue,
                 }
             } else {
@@ -262,17 +292,21 @@ pub fn plan(
         _ => return Err(no(CANT_DO_THAT)),
     };
     let window = path.get(1).and_then(|w| desktop.window_of_node(w.id));
-    let job = desktop
-        .atspi_object(id)
-        .zip(window)
-        .map(|(node, window)| BridgeJob {
-            node,
-            window,
-            role: was.role,
-            name: was.name.clone(),
-            call,
-            wait: Duration::from_millis(u64::from(inv.timeout_ms)),
-        });
+    let root = window.and_then(|w| desktop.bridge_root(w)).cloned();
+    let job =
+        desktop
+            .atspi_object(id)
+            .zip(window.zip(root))
+            .map(|(node, (window, window_root))| BridgeJob {
+                node,
+                window,
+                role: was.role,
+                name: was.name.clone(),
+                checked: was.states.contains(pap_tree::States::CHECKED),
+                window_root,
+                call,
+                wait: Duration::from_millis(u64::from(inv.timeout_ms)),
+            });
     Ok(BridgePlan {
         risk: plutos_risk(verb, "", risk_name(&path)),
         press: index == VERB_PRESS,
@@ -281,48 +315,69 @@ pub fn plan(
     })
 }
 
-/// Whether the helper's input gate lets anything be done in a window.
+/// Whether the helper's gate lets anything be done in a window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Gate {
-    Go,
+    /// Yes, for this app (its identity, for the rate).
+    Go(String),
     /// No, in these words.
     No(String),
     /// The window has gone.
     Gone,
 }
 
-/// `plutos_agent_v1`'s `act` right (`sources::ACT` from Task 24 on).
-const ACT_RIGHT: u32 = 4;
-
 /// The helper's own gate for an accessibility action in `window` (one of
-/// `windows`, as the compositor lists them now):
+/// `windows`, as the compositor lists them now), the only one these
+/// actions pass:
 /// - the window must still be there;
-/// - where the compositor sent the rights of the window's app (a scene of
-///   it, with a tree or not), they must include `act`;
-/// - and the gate every click and key of the text loop goes through
-///   ([`input_refusal`]: Settings, a see-only part, and from Task 24 an app
-///   whose scene has no `act`), for this window alone: a window in front
-///   of it doesn't matter to an action.
-///
-/// An app that never had a scene is one the compositor sent no rights
-/// for; agentd keeps it see-only until the student says yes (Task 24).
-pub fn window_gate(windows: &[CompWindow], sources: &Sources, window: u32) -> Gate {
+/// - the session must have decided rights (`decided`, Task 24), and they
+///   must give the window's app `act`. The app is the one its unit (cgroup,
+///   from the window's process) names, never what the window calls itself;
+///   one that calls itself something else is unproven. No decision is no;
+/// - any scene the compositor sent for the window (read or not) must have
+///   `act` too;
+/// - then the gate every click and key of the text loop goes through
+///   ([`input_refusal_with`]: Settings, unproven, no `act`, see-only), for
+///   this window alone: a window in front of it doesn't matter to an
+///   action.
+pub fn window_gate(
+    windows: &[CompWindow],
+    sources: &Sources,
+    window: u32,
+    decided: Option<&Decided>,
+    scope_of: &dyn Fn(i32) -> Option<String>,
+) -> Gate {
     let Some(w) = windows.iter().find(|w| w.id == window) else {
         return Gate::Gone;
     };
+    let Some(decided) = decided else {
+        return Gate::No(NO_ACT_WORDS.into());
+    };
+    let (app, _) = identity(w, scope_of);
     let no_act = sources
         .iter()
-        .any(|(_, s)| s.window_id == Some(u64::from(window)) && s.rights & ACT_RIGHT == 0);
+        .any(|(_, s)| s.window_id == Some(u64::from(window)) && s.rights & ACT == 0);
     if no_act {
-        return Gate::No(NOT_ALLOWED.into());
+        return Gate::No(NO_ACT_WORDS.into());
     }
     let centre = pikko_agent::computer::Point {
         x: w.rect.x + w.rect.width / 2.0,
         y: w.rect.y + w.rect.height / 2.0,
     };
-    match input_refusal(std::slice::from_ref(w), sources, Some(centre)) {
+    // A minimised window lands no input; it gets no action either.
+    let on_screen = CompWindow {
+        state: w.state & !crate::pikko::windows::STATE_MINIMISED,
+        ..w.clone()
+    };
+    match input_refusal_with(
+        std::slice::from_ref(&on_screen),
+        sources,
+        Some(centre),
+        Some(decided),
+        scope_of,
+    ) {
         Some(words) => Gate::No(words.into()),
-        None => Gate::Go,
+        None => Gate::Go(app),
     }
 }
 
@@ -333,8 +388,8 @@ pub trait BridgeBus: Send + Sync {
     /// system prompt is open (the shell is asked again, now). None when it
     /// may.
     async fn locked(&self) -> Result<Option<String>, HelperError>;
-    /// The helper's gate for `window` ([`window_gate`] on the windows and
-    /// sources now).
+    /// The helper's gate for `window` ([`window_gate`] on the windows,
+    /// sources and decided rights now).
     async fn gate(&self, window: u32) -> Result<Gate, HelperError>;
     /// The helper's rate limit for the apps' accessibility actions.
     fn rate(&self) -> &BridgeRate;
@@ -342,8 +397,8 @@ pub trait BridgeBus: Send + Sync {
     async fn run(&self, job: BridgeJob) -> Result<BusDone, HelperError>;
 }
 
-/// At most this many accessibility actions a second for one app (its bus
-/// name), the compositor's limit for invokes.
+/// At most this many accessibility actions a second for one app (its
+/// identity), the compositor's limit for invokes.
 pub const BRIDGE_RATE: usize = 64;
 const RATE_WINDOW: Duration = Duration::from_secs(1);
 
@@ -385,12 +440,12 @@ pub async fn run(
     if let Some(w) = bus.locked().await? {
         return Ok(Some(PapInvokeOutcome::Refused(w)));
     }
-    match bus.gate(job.window).await? {
-        Gate::Go => {}
+    let app = match bus.gate(job.window).await? {
+        Gate::Go(app) => app,
         Gate::No(w) => return Ok(Some(PapInvokeOutcome::Refused(w))),
         Gate::Gone => return Ok(Some(PapInvokeOutcome::Gone)),
-    }
-    if !bus.rate().take(&job.node.bus, Instant::now()) {
+    };
+    if !bus.rate().take(&app, Instant::now()) {
         return Ok(Some(refused(BUSY)));
     }
     Ok(match bus.run(job).await? {
@@ -402,6 +457,8 @@ pub async fn run(
         BusDone::Gone => Some(PapInvokeOutcome::Gone),
         BusDone::Secure => Some(PapInvokeOutcome::HandOver(PASSWORD.into())),
         BusDone::BadValue => Some(refused(BAD_PARAMS)),
+        // Nothing was asked, and an app that doesn't answer isn't clicked.
+        BusDone::Unanswered => Some(refused(UNANSWERED)),
         BusDone::Late if risk >= Risk::Send => {
             Some(PapInvokeOutcome::HandOver(LATE_HAND_OVER.into()))
         }

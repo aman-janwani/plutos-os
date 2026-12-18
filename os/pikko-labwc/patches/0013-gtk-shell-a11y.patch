@@ -148,10 +148,10 @@ index f26f52e..db587bf 100644
    'pikko-toplevel-info.c',
 diff --git a/src/protocols/pikko-gtk-shell.c b/src/protocols/pikko-gtk-shell.c
 new file mode 100644
-index 0000000..03f5d58
+index 0000000..2c579c8
 --- /dev/null
 +++ b/src/protocols/pikko-gtk-shell.c
-@@ -0,0 +1,288 @@
+@@ -0,0 +1,306 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * gtk_shell1, GTK's own protocol (version 7), as far as Plutos needs it.
@@ -164,9 +164,12 @@ index 0000000..03f5d58
 + *
 + * Offering gtk_shell1 at version 5 or later makes GTK hand its title-bar
 + * gestures to the compositor: a double click toggles maximize and a right
-+ * click opens the window menu, as GTK does itself without gtk_shell1, and
++ * click opens labwc's window menu (GTK draws its own without gtk_shell1),
 + * as labwc does for xdg_toplevel.show_window_menu. A middle click does
-+ * nothing. Everything else (app menus, modal hints, startup ids, the bell)
++ * nothing (GTK's own default). A gesture counts only with the serial of the
++ * pointer press it came from, on the compositor's seat, and never while the
++ * session is locked or a layer surface (a system prompt) has the keyboard:
++ * labwc's menu draws above every layer but the lock screen. Everything else (app menus, modal hints, startup ids, the bell)
 + * is taken and does nothing; GTK presents windows with xdg-activation,
 + * which labwc offers.
 + */
@@ -176,12 +179,14 @@ index 0000000..03f5d58
 +#include <wayland-server-core.h>
 +#include <wlr/types/wlr_compositor.h>
 +#include <wlr/types/wlr_cursor.h>
++#include <wlr/types/wlr_seat.h>
 +#include <wlr/util/log.h>
 +#include "common/mem.h"
 +#include "gtk-shell-protocol.h"
 +#include "labwc.h"
 +#include "menu/menu.h"
 +#include "protocols/pikko-toplevel-info.h"
++#include "session-lock.h"
 +#include "view.h"
 +
 +#define GTK_SHELL_VERSION 7
@@ -290,6 +295,19 @@ index 0000000..03f5d58
 +	}
 +	struct view *view = s->surface ? view_from_wlr_surface(s->surface) : NULL;
 +	if (!view) {
++		return;
++	}
++	/* Only a person's own press on this surface, on our seat. */
++	struct wlr_seat_client *seat_client = wlr_seat_client_from_resource(seat);
++	if (!seat_client || seat_client->seat != g_server->seat.seat
++			|| !wlr_seat_validate_pointer_grab_serial(g_server->seat.seat,
++				s->surface, serial)) {
++		return;
++	}
++	/* Nothing over the lock screen or a system prompt. */
++	if ((g_server->session_lock_manager
++			&& g_server->session_lock_manager->locked)
++			|| g_server->seat.focused_layer) {
 +		return;
 +	}
 +	switch (gesture) {
