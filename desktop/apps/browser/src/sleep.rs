@@ -432,7 +432,7 @@ pub fn put_to_sleep(
 /// Brings a sleeping tab's history into a new view and loads its page again.
 /// A page that came from a form (its request is a POST, or WebKit calls it
 /// `FormResubmitted`) is not loaded: `on_resubmit` runs, and the chrome shows
-/// [`Note::Resubmit`] with Reload, which sends it.
+/// [`Note::Resubmit`] with Reload, which sends it ([`send_again`]).
 pub fn restore(view: &WebView, slept: &SleptTab, on_resubmit: impl FnOnce() + 'static) {
     let handler: Rc<RefCell<Option<SignalHandlerId>>> = Rc::default();
     let on_resubmit = RefCell::new(Some(on_resubmit));
@@ -479,6 +479,14 @@ pub fn restore(view: &WebView, slept: &SleptTab, on_resubmit: impl FnOnce() + 's
     }
     if !slept.url.is_empty() {
         view.load_uri(&slept.url);
+    }
+}
+
+/// Reload on a [`Note::Resubmit`] tab: the person chose to send the form
+/// again. (The view has loaded nothing yet, so its own reload does nothing.)
+pub fn send_again(view: &WebView) {
+    if let Some(item) = view.back_forward_list().and_then(|l| l.current_item()) {
+        view.go_to_back_forward_list_item(&item);
     }
 }
 

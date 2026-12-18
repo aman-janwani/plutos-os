@@ -502,10 +502,12 @@ fn run(rig: &Shared, app: &gtk4::Application, line: &str) {
         }
         "reload" => {
             if let Some(v) = view_of(id) {
-                if let Some(t) = rig.borrow_mut().tab(id) {
-                    t.note = None;
+                let note = rig.borrow_mut().tab(id).and_then(|t| t.note.take());
+                if note == Some(Note::Resubmit) {
+                    sleep::send_again(&v);
+                } else {
+                    v.reload();
                 }
-                v.reload();
             }
         }
         "front" => {
