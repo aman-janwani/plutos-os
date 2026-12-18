@@ -320,6 +320,9 @@ rig_assert_eq "$(jq -r 'select(.type == "question") | .data.where' "$EVENTS")" d
 rig_assert_eq "$(jq -r 'select(.type == "session") | .data.where // empty' "$EVENTS" | sort -u)" device "every view of the session says this device"
 if grep -qi '"where":"cloud"' "$EVENTS"; then fail "something went to the cloud: $(grep -i '"where":"cloud"' "$EVENTS" | head -n 2)"; fi
 [ -s "$DUMP/outline.txt" ] || fail "the on-device model was never asked"
+echo "--- what the on-device model was shown last (the practice rig's Notes)"
+head -c 3000 "$DUMP/outline.txt"
+echo
 grep -q 'notes.new\|New note' "$DUMP/outline.txt" || fail "the model never read Notes's tree: $(head -c 2000 "$DUMP/outline.txt")"
 [ ! -e "$DUMP/last.png" ] || fail "the on-device model was given a picture"
 n="$(jq -c 'select(.step > 0)' "$STEPS" | wc -l | tr -d ' ')"
@@ -343,15 +346,18 @@ TOOLSETS="${PAP_OFFLINE_TOOLSETS:-device all}"
 THREADS="$(nproc)"
 [ "$THREADS" -le 8 ] || THREADS=8
 mkdir -p "$OUT"
-rm -f "$OUT"/runs.jsonl "$OUT"/steps.jsonl
+rm -f "$OUT"/runs.jsonl "$OUT"/steps.jsonl "$OUT"/calls*.jsonl "$OUT"/steps-*.txt
 STEPS="$OUT/steps.jsonl"
 RUN_LIMIT="${PAP_OFFLINE_RUN_S:-660}"
 
 net_watch_start
 before="$(no_routes)"
-# The model's server, on this computer's loopback only (DEFAULT_LOCAL_URL).
+# The model's server, on this computer's loopback only. agentd reaches it
+# at DEFAULT_LOCAL_URL (port 11434) through record_proxy.py, also on the
+# loopback, which writes down each call (calls-<tools>-<run>.jsonl).
+rig_spawn python3 -I desktop/docker/rig/offline/record_proxy.py 11434 11435 "$OUT/calls.jsonl"
 rig_spawn env LD_LIBRARY_PATH="$LLAMA" "$LLAMA/llama-server" -m "$MODEL" --alias "$MODEL_ID" \
-  --host 127.0.0.1 --port 11434 --jinja --reasoning off -c "${PAP_OFFLINE_CTX:-12288}" -np 1 \
+  --host 127.0.0.1 --port 11435 --jinja --reasoning off -c "${PAP_OFFLINE_CTX:-12288}" -np 1 \
   -t "$THREADS" --no-ui --offline >"$TMP/llama-server.log" 2>&1
 rig_wait 'python3 -I -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen(\"http://127.0.0.1:11434/health\", timeout=2).status == 200 else 1)" 2>/dev/null' 300 ||
   fail "the model's server did not come up: $(tail -n 20 "$TMP/llama-server.log")"
@@ -389,6 +395,13 @@ for tools in $TOOLSETS; do
     asked=0
     deadline=$(($(date +%s) + RUN_LIMIT))
     until ended; do
+      # The model asked the person something (computer__session__ask_user):
+      # nobody answers here, so the run ends there.
+      if [ "$(phase)" = Paused ]; then
+        "$PIKKO" stop >/dev/null 2>&1 || true
+        rig_wait ended 20 || true
+        break
+      fi
       if [ "$(date +%s)" -ge "$deadline" ]; then
         "$PIKKO" stop >/dev/null 2>&1 || true
         rig_wait ended 20 || true
@@ -403,12 +416,18 @@ for tools in $TOOLSETS; do
       sleep 1
     done
     secs=$(($(rig_uptime) - t0))
+    # What each step said, and what the model was shown and answered.
+    jq -r 'select(.type == "session") | "\(.data.step) \(.data.phase): \(.data.text)"' "$EVENTS" | uniq >"$OUT/steps-$tools-$run.txt"
+    mv "$OUT/calls.jsonl" "$OUT/calls-$tools-$run.jsonl" 2>/dev/null || true
+    asked_user=false
+    grep -q ' paused: Asked you' "$OUT/steps-$tools-$run.txt" && asked_user=true
     ok=false
     rig_wait note_ok 5 && ok=true
     jq -nc --arg set "$tools" --argjson run "$run" --arg phase "$(phase)" --argjson ok "$ok" \
-      --argjson secs "$secs" --argjson asked "$asked" --arg said "$(cc_text "$EVENTS")" \
-      '{tools: $set, run: $run, phase: $phase, success: $ok, secs: $secs, questions: $asked, said: $said}' >>"$OUT/runs.jsonl"
+      --argjson secs "$secs" --argjson asked "$asked" --argjson asked_user "$asked_user" --arg said "$(cc_text "$EVENTS")" \
+      '{tools: $set, run: $run, phase: $phase, success: $ok, secs: $secs, questions: $asked, asked_user: $asked_user, said: $said}' >>"$OUT/runs.jsonl"
     echo "real model, $tools tools, run $run: $(tail -n 1 "$OUT/runs.jsonl")"
+    sed 's/^/    /' "$OUT/steps-$tools-$run.txt" | cut -c1-300
   done
 done
 after="$(no_routes)"
@@ -424,8 +443,8 @@ steps = [json.loads(l) for l in open(sys.argv[2])]
 model, threads = sys.argv[3], sys.argv[4]
 cpu = next((l.split(":", 1)[1].strip() for l in open("/proc/cpuinfo") if l.startswith("model name")), "?")
 print(f"Model {model}, llama.cpp on {threads} threads of {cpu}; no network.\n")
-print("| Tools | Finished | Ended | Steps per run | Steps per minute | Model ms per step | Prompt tokens per step | Fixed part (calibration) | Questions |")
-print("|---|---|---|---|---|---|---|---|---|")
+print("| Tools | Finished | Ended | Asked the person | Steps per run | Steps per minute | Model ms per step | Prompt tokens per step | Fixed part (calibration) | Questions |")
+print("|---|---|---|---|---|---|---|---|---|---|")
 for s in dict.fromkeys(r["tools"] for r in runs):
     rs = [r for r in runs if r["tools"] == s]
     st_ = [x for x in steps if x["task"] == f"notes-groceries-{s}" and x["step"] > 0]
@@ -435,9 +454,10 @@ for s in dict.fromkeys(r["tools"] for r in runs):
     ends = {}
     for r in rs:
         ends[r["phase"]] = ends.get(r["phase"], 0) + 1
-    print("| {} | {}/{} | {} | {:.1f} | {} | {} | {} | {} | {} |".format(
+    print("| {} | {}/{} | {} | {} | {:.1f} | {} | {} | {} | {} | {} |".format(
         s, sum(r["success"] for r in rs), len(rs),
         ", ".join(f"{k} {v}" for k, v in sorted(ends.items())),
+        sum(r.get("asked_user", False) for r in rs),
         len(st_) / max(len(rs), 1),
         f"{60000 / st.mean(ms):.1f}" if ms else "no data",
         f"{st.mean(x['model_ms'] for x in st_):.0f}" if st_ else "no data",
