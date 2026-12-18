@@ -25,7 +25,7 @@ use pap::bridge::{BridgeCtx, BridgeRead, bridge_windows};
 use pap::bridge_act::{BridgeBus, BridgeJob, BridgeRate, BusDone, Gate, act, window_gate};
 use pap::desktop::{Desktop, SourceRef, View};
 use pap::ids::IdAlloc;
-use pap::invoke::{InvokeEnv, LATE_HAND_OVER, RequestIds, TIMED_OUT, invoke};
+use pap::invoke::{Decided, InvokeEnv, LATE_HAND_OVER, RequestIds, TIMED_OUT, invoke};
 use pap::serve::serve;
 use pap::sources::{NativeSource, SharedSources};
 use pap_schema::decode_frame;
@@ -47,7 +47,8 @@ const SCREENS: &[Rect] = &[Rect {
 }];
 const APP: &str = "org.example.Mail";
 const LOCKED: &str = "Your screen is locked, so I stopped.";
-const NOT_ALLOWED: &str = "I'm not allowed to do things in that app.";
+const NO_ACT: &str = "You haven't let me use that app, so I didn't touch it.";
+const UNANSWERED: &str = "The app didn't answer, so I didn't do it.";
 const PASSWORD: &str = "This needs you: This is a password box.";
 const BRIDGE_HAND_OVER: &str =
     "This needs you: this app can't do it for me, and I never send, delete or pay by clicking.";
@@ -110,6 +111,16 @@ fn mail_json() -> String {
         210,
     );
     more["actions"] = json!(["expand or contract"]);
+    let mut bold = node("toggle button", "Bold", BUTTON, 250);
+    bold["actions"] = json!(["click"]);
+    // Not editable: its activate is a press, until it takes text.
+    let mut search = node(
+        "text",
+        "Search",
+        &["focusable", "sensitive", "showing"],
+        290,
+    );
+    search["actions"] = json!(["activate"]);
     json!({"apps": [{"name": "mail", "pid": 46, "root": {
         "role": "application", "name": "mail", "states": [], "extents": null,
         "children": [{
@@ -118,7 +129,7 @@ fn mail_json() -> String {
             "children": [{
                 "role": "panel", "name": "", "states": ["sensitive", "showing"],
                 "extents": {"x": 0, "y": 0, "width": 480, "height": 360},
-                "children": [to, save, send, volume, password, more]
+                "children": [to, save, send, volume, password, more, bold, search]
             }]
         }]
     }}]})
@@ -138,6 +149,9 @@ const SEND: &str = "/0/0/0/2";
 const VOLUME: &str = "/0/0/0/3";
 const PASSWORD_FIELD: &str = "/0/0/0/4";
 const PANEL: &str = "/0/0/0";
+const BOLD: &str = "/0/0/0/6";
+const SEARCH: &str = "/0/0/0/7";
+const APP_ROOT: &str = "/0";
 
 fn no_scope(_: i32) -> Option<String> {
     None
@@ -232,6 +246,8 @@ struct Bus {
     native: SharedSources,
     windows: Vec<CompWindow>,
     locked: Mutex<Option<String>>,
+    /// The rights the session decided (Task 24), by app.
+    decided: Mutex<Option<Decided>>,
     rate: BridgeRate,
 }
 
@@ -242,7 +258,14 @@ impl BridgeBus for Bus {
     }
     async fn gate(&self, window: u32) -> Result<Gate, HelperError> {
         let sources = self.native.lock().unwrap();
-        Ok(window_gate(&self.windows, &sources, window))
+        let decided = self.decided.lock().unwrap().clone();
+        Ok(window_gate(
+            &self.windows,
+            &sources,
+            window,
+            decided.as_ref(),
+            &no_scope,
+        ))
     }
     fn rate(&self) -> &BridgeRate {
         &self.rate
@@ -255,6 +278,8 @@ impl BridgeBus for Bus {
 
 /// The pointer and keyboard (recorded), and the bus, if any.
 struct Env {
+    /// The person used the mouse or keyboard.
+    active: Mutex<bool>,
     presses: Mutex<Vec<(u64, String)>>,
     keys: Mutex<Vec<String>>,
     bus: Option<Bus>,
@@ -263,6 +288,7 @@ struct Env {
 impl Env {
     fn with_bus(w: &World) -> Env {
         Env {
+            active: Mutex::new(false),
             presses: Mutex::new(Vec::new()),
             keys: Mutex::new(Vec::new()),
             bus: Some(Bus {
@@ -270,6 +296,8 @@ impl Env {
                 native: w.native.clone(),
                 windows: w.windows.clone(),
                 locked: Mutex::new(None),
+                // The student let the app be used.
+                decided: Mutex::new(Some(Decided::from([(APP.to_string(), 1 | 2 | 4)]))),
                 rate: BridgeRate::default(),
             }),
         }
@@ -277,6 +305,7 @@ impl Env {
 
     fn without_bus() -> Env {
         Env {
+            active: Mutex::new(false),
             presses: Mutex::new(Vec::new()),
             keys: Mutex::new(Vec::new()),
             bus: None,
@@ -303,7 +332,7 @@ impl InvokeEnv for Env {
         1_765_000_000_123
     }
     async fn user_active_since(&self, _t: Instant) -> Result<bool, HelperError> {
-        Ok(false)
+        Ok(*self.active.lock().unwrap())
     }
     async fn press_node(&self, id: u64, _seq: u64, name: &str) -> Result<(), HelperError> {
         self.presses.lock().unwrap().push((id, name.to_string()));
@@ -478,6 +507,27 @@ async fn bridge_invoke_needs_act_and_an_unlocked_session() {
     assert_eq!(out, PapInvokeOutcome::Refused(LOCKED.into()));
     *env.bus.as_ref().unwrap().locked.lock().unwrap() = None;
 
+    // No scene, and the session decided nothing for the app, or no `act`:
+    // the helper is the only gate, so nothing.
+    let bus = env.bus.as_ref().unwrap();
+    *bus.decided.lock().unwrap() = None;
+    assert_eq!(
+        run(&w, &env, press()).await,
+        PapInvokeOutcome::Refused(NO_ACT.into())
+    );
+    *bus.decided.lock().unwrap() = Some(Decided::from([(APP.to_string(), 1 | 2)]));
+    assert_eq!(
+        run(&w, &env, press()).await,
+        PapInvokeOutcome::Refused(NO_ACT.into())
+    );
+    *bus.decided.lock().unwrap() = Some(Decided::from([("org.example.Other".to_string(), 7)]));
+    assert_eq!(
+        run(&w, &env, press()).await,
+        PapInvokeOutcome::Refused(NO_ACT.into())
+    );
+    assert!(w.acted().is_empty());
+    *bus.decided.lock().unwrap() = Some(Decided::from([(APP.to_string(), 7)]));
+
     // The compositor's rights for the app (a scene it sent, read or not)
     // without `act`: nothing, by name or by input.
     let (tx, _rx) = mpsc::channel(4);
@@ -486,7 +536,7 @@ async fn bridge_invoke_needs_act_and_an_unlocked_session() {
         .unwrap()
         .add_unread(9, NativeSource::window(1, APP.into(), 1 | 2, tx.clone()));
     let out = run(&w, &env, press()).await;
-    assert_eq!(out, PapInvokeOutcome::Refused(NOT_ALLOWED.into()));
+    assert_eq!(out, PapInvokeOutcome::Refused(NO_ACT.into()));
     assert!(w.acted().is_empty());
     env.pointer_never_moved();
 
@@ -902,4 +952,93 @@ fn window_gate_refuses_settings_and_gone_windows() {
     assert_eq!(window_gate(&windows, &sources, 1), Gate::Go);
     assert!(matches!(window_gate(&windows, &sources, 3), Gate::No(_)));
     assert_eq!(window_gate(&windows, &sources, 7), Gate::Gone);
+}
+
+// ---- review round 1 -----------------------------------------------------------
+
+#[tokio::test]
+async fn bridge_node_must_still_be_enabled_showing_checked_as_judged_and_in_its_window() {
+    let w = World::mail();
+    let env = Env::with_bus(&w);
+    let seen = w.read();
+    let save = named(&seen, "Save draft");
+    let press = || inv(&seen, save, "press", json!({}), Risk::Read);
+    let changed = PapInvokeOutcome::Refused(CHANGED.into());
+
+    // Insensitive now.
+    w.edit(SAVE, true, |raw| raw.states.retain(|s| s != "sensitive"));
+    assert_eq!(run(&w, &env, press()).await, changed);
+    w.edit(SAVE, true, |raw| raw.states.push("sensitive".into()));
+    // Not showing now.
+    w.edit(SAVE, true, |raw| raw.states.retain(|s| s != "showing"));
+    assert_eq!(run(&w, &env, press()).await, changed);
+    w.edit(SAVE, true, |raw| raw.states.push("showing".into()));
+    // A toggle judged off that is on now would be turned off.
+    let bold = named(&seen, "Bold");
+    w.edit(BOLD, true, |raw| raw.states.push("pressed".into()));
+    let out = run(&w, &env, inv(&seen, bold, "press", json!({}), Risk::Read)).await;
+    assert_eq!(out, changed);
+    // Moved out of the window it was judged in (here: under the app root).
+    let save_ref = at(SAVE);
+    w.edit(PANEL, true, |p| p.children.retain(|c| *c != save_ref));
+    w.edit(APP_ROOT, true, |p| p.children.push(save_ref.clone()));
+    assert_eq!(run(&w, &env, press()).await, changed);
+    assert!(w.acted().is_empty(), "nothing asked of the app");
+    env.pointer_never_moved();
+
+    // Back where it was: done.
+    w.edit(APP_ROOT, true, |p| p.children.retain(|c| *c != save_ref));
+    w.edit(PANEL, true, |p| p.children.push(save_ref.clone()));
+    assert_eq!(run(&w, &env, press()).await, done());
+}
+
+#[tokio::test]
+async fn bridge_action_waits_for_the_person() {
+    let w = World::mail();
+    let env = Env::with_bus(&w);
+    let seen = w.read();
+    let to = named(&seen, "To");
+    *env.active.lock().unwrap() = true;
+    let value = json!({"value": "teacher@example.org"});
+    let out = run(&w, &env, inv(&seen, to, "set_value", value, Risk::Read)).await;
+    assert_eq!(out, PapInvokeOutcome::Paused);
+    assert!(
+        w.acted().is_empty(),
+        "nothing written over what the person types"
+    );
+    env.pointer_never_moved();
+}
+
+#[tokio::test]
+async fn bridge_reread_that_isnt_answered_is_refused_not_clicked() {
+    let w = World::mail();
+    let env = Env::with_bus(&w);
+    let seen = w.read();
+    let save = named(&seen, "Save draft");
+    w.bus().reader_mut().hang(&at(SAVE));
+    let out = run(&w, &env, inv(&seen, save, "press", json!({}), Risk::Read)).await;
+    assert_eq!(out, PapInvokeOutcome::Refused(UNANSWERED.into()));
+    assert!(w.acted().is_empty());
+    env.pointer_never_moved();
+}
+
+#[tokio::test]
+async fn a_field_that_takes_text_now_is_not_pressed_with_its_enter_key() {
+    let w = World::mail();
+    let env = Env::with_bus(&w);
+    let seen = w.read();
+    let search = named(&seen, "Search");
+    assert_eq!(
+        search.actions,
+        vec![1],
+        "not editable: activate is its press"
+    );
+    // It takes text now: its activate is its Enter key.
+    w.edit(SEARCH, true, |raw| {
+        raw.states.push("editable".into());
+        raw.editable_text = true;
+    });
+    let out = run(&w, &env, inv(&seen, search, "press", json!({}), Risk::Read)).await;
+    assert_eq!(out, PapInvokeOutcome::Refused(CHANGED.into()));
+    assert!(w.acted().is_empty());
 }
