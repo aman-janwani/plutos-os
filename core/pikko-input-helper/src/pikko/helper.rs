@@ -95,6 +95,9 @@ pub struct PikkoHelper {
     activity: std::sync::Mutex<Option<Activity>>,
     /// The AT-SPI reader, connected on first use.
     atspi: Arc<std::sync::Mutex<Option<AtspiTree<ZbusAtspi>>>>,
+    /// A text-loop session reads (from `pap_config` to `pap_end`): the
+    /// AT-SPI reader listens to the apps' events meanwhile, and only then.
+    listening: Arc<std::sync::atomic::AtomicBool>,
     /// The PAP desktop tree's ids and the trees sent lately (Task 4).
     desktop: Arc<std::sync::Mutex<Desktop>>,
     /// agentd's `[pap]` values, from its last `PapConfig`.
@@ -142,6 +145,7 @@ impl PikkoHelper {
             break_flag,
             input: Arc::new(std::sync::Mutex::new(None)),
             atspi: Arc::new(std::sync::Mutex::new(None)),
+            listening: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             desktop: Arc::new(std::sync::Mutex::new(Desktop::new())),
             pap_config: std::sync::Mutex::new(PapConfig::default()),
             pap_rights: std::sync::Mutex::new(None),
@@ -178,6 +182,7 @@ impl PikkoHelper {
         let windows = self.windows.clone();
         let atspi = self.atspi.clone();
         let never_show = self.config.never_show.clone();
+        let listen = self.listening.load(std::sync::atomic::Ordering::SeqCst);
         tokio::task::spawn_blocking(move || {
             let list = windows
                 .windows()
@@ -190,6 +195,9 @@ impl PikkoHelper {
                 *slot = ZbusAtspi::connect()
                     .ok()
                     .map(|r| AtspiTree::new(r, Vec::new()));
+            }
+            if let Some(t) = slot.as_mut() {
+                t.set_listening(listen);
             }
             Ok(elements::collect(
                 slot.as_mut(),
@@ -221,6 +229,7 @@ impl PikkoHelper {
             self.native.clone(),
         );
         let never_show = self.config.never_show.clone();
+        let listen = self.listening.load(std::sync::atomic::Ordering::SeqCst);
         let system_prompt = state.system_prompt;
         let protected: Vec<Rect> = state.protected.iter().map(|p| p.rect).collect();
         tokio::task::spawn_blocking(move || {
@@ -235,6 +244,9 @@ impl PikkoHelper {
                 *slot = ZbusAtspi::connect()
                     .ok()
                     .map(|r| AtspiTree::new(r, Vec::new()));
+            }
+            if let Some(t) = slot.as_mut() {
+                t.set_listening(listen);
             }
             let mut desktop = desktop.lock().unwrap_or_else(|e| e.into_inner());
             let view = View {
@@ -516,11 +528,26 @@ impl InputHelper for PikkoHelper {
         if let Some(c) = live {
             c.stop().await;
         }
+        // Nobody reads: the AT-SPI reader stops listening, so no events pile
+        // up while the helper is idle, and apps stop sending them.
+        self.listening
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let atspi = self.atspi.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(t) = atspi.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                t.set_listening(false);
+            }
+        })
+        .await;
         Ok(())
     }
     async fn pap_config(&self, c: PapConfig) -> Result<(), HelperError> {
         // Kept for the stages that use it (settle, canvas).
         *self.pap_config.lock().unwrap_or_else(|e| e.into_inner()) = c;
+        // A session reads from now: the AT-SPI reader listens at its next
+        // read.
+        self.listening
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
     async fn pap_invoke(&self, inv: PapInvoke) -> Result<PapInvokeOutcome, HelperError> {

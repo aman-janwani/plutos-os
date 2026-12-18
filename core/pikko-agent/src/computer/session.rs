@@ -371,6 +371,9 @@ enum TextStep {
     /// An app on screen has no answer yet (Task 24), or the focused window
     /// wasn't read in time: this step is today's, a picture step.
     Screenshot,
+    /// The tree couldn't be read this step (too slow or too big to send):
+    /// a picture step that fails closed, as no gate ran on this read.
+    Unread,
 }
 
 /// The tree the model saw, with the refs it was shown.
@@ -636,6 +639,7 @@ impl Session {
             }
         }
         let mut waiting_answer = false;
+        let mut unread = false;
         if self.text_on(deps) {
             match self.run_text(deps, now).await? {
                 TextStep::Done => return Ok(()),
@@ -646,7 +650,14 @@ impl Session {
                 // the focused window couldn't be read in time: this one
                 // step is today's, as 0.4.0.
                 TextStep::Screenshot => waiting_answer = true,
+                TextStep::Unread => {
+                    waiting_answer = true;
+                    unread = true;
+                }
             }
+        }
+        if unread {
+            self.fail_closed(deps).await?;
         }
         if self.text.off || waiting_answer {
             // Today's loop judges and acts without a tree, and its performs
@@ -669,13 +680,21 @@ impl Session {
         let t = Instant::now();
         let window = self.window.take();
         let capture = deps.helper.capture(window.as_deref()).await?;
-        let all_elements = deps.helper.elements().await?;
+        let mut all_elements = deps.helper.elements().await?;
         // Nothing of a blacked-out window reaches the model, nor can be aimed at.
+        // After a read that failed, no gate ran on this screen: only the
+        // apps whose rights let them be seen show, and the rest are hidden.
+        let seen = |e: &Element| !unread || may_see(deps, &e.app_bundle);
         let elements: Vec<Element> = all_elements
             .iter()
-            .filter(|e| !self.in_blackout(e))
+            .filter(|e| !self.in_blackout(e) && seen(e))
             .cloned()
             .collect();
+        for e in all_elements.iter_mut() {
+            if !seen(e) {
+                e.secure = true;
+            }
+        }
         self.lap.read = tried + t.elapsed();
         let t = Instant::now();
         // Redaction gets every element; only the outline is capped. The
@@ -797,10 +816,11 @@ impl Session {
                 Ok(false) => return Ok(TextStep::NoTrees),
                 // A read that failed (a tree too slow or too big to send)
                 // is a picture step, as today's loop; the next step reads
-                // again (Task 8's 200-row list).
-                Err(HelperError::Failed(_)) => {
+                // again (Task 8's 200-row list). Any other failure ends
+                // the step as before.
+                Err(HelperError::Failed(w)) if w == CANT_READ_SCREEN => {
                     self.lap.read = t.elapsed();
-                    return Ok(TextStep::Screenshot);
+                    return Ok(TextStep::Unread);
                 }
                 Err(e) => return Err(e),
             }
@@ -963,6 +983,25 @@ impl Session {
         deps.pap.text_loop && !self.text.off
     }
 
+    /// Before a picture step whose tree read failed (no gate ran on this
+    /// screen): the helper must black out every app this session's rights
+    /// don't let it see. It has the last rights sent; with none sent yet,
+    /// it is sent none, so every window is blacked out (Task 24 fails
+    /// closed). Open rights (the screenshot loop's) need nothing.
+    async fn fail_closed(&mut self, deps: &SessionDeps) -> Result<(), HelperError> {
+        let open = deps
+            .rights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_open();
+        if !open && self.text.rights_sent.is_none() {
+            let none = std::collections::BTreeMap::new();
+            deps.helper.pap_rights(none.clone()).await?;
+            self.text.rights_sent = Some(none);
+        }
+        Ok(())
+    }
+
     /// True when the element's middle is in a window a picture blacks out.
     fn in_blackout(&self, e: &Element) -> bool {
         let p = centre(&e.frame);
@@ -1081,8 +1120,8 @@ impl Session {
         Ok(())
     }
 
-    /// A settle's read whose failure (a window too slow to read, a tree too
-    /// big) only ends the settle: the next step reads the desktop again,
+    /// A settle's read whose slow-read failure (a window too slow to read,
+    /// a tree too big) only ends the settle: the next step reads the desktop again,
     /// and falls back to a picture if it must. The helper gone, or a
     /// permission off, still ends the session.
     async fn settle_quiet(
@@ -1090,7 +1129,7 @@ impl Session {
         deps: &SessionDeps,
     ) -> Result<Option<SettleView>, HelperError> {
         match self.settle_read(deps).await {
-            Err(HelperError::Failed(_)) => Ok(None),
+            Err(HelperError::Failed(w)) if w == CANT_READ_SCREEN => Ok(None),
             other => other,
         }
     }
@@ -2013,6 +2052,20 @@ fn click_fallback(v: &PapView, action: &ComputerAction) -> Option<Fallback> {
             }
         }
     })
+}
+
+/// True when this session's rights let `app` be seen (and its text read).
+fn may_see(deps: &SessionDeps, app: &str) -> bool {
+    use pikko_ipc::pap_rights::Rights;
+    match deps
+        .rights
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .decision(app)
+    {
+        super::pap::Decision::Decided(r) => r.contains(Rights::SEE | Rights::SEE_TEXT),
+        super::pap::Decision::Undecided => false,
+    }
 }
 
 /// A look's answer (one snapshot, kept nowhere) as a tree of its own.

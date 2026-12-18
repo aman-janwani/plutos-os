@@ -342,15 +342,20 @@ fn named_control(m: &Mirror, n: &Node) -> bool {
             .any(|c| matches!(c.role, Role::Label | Role::TextRun) && !c.name.trim().is_empty())
 }
 
-/// True when a hidden or canvas node among `nodes` covers more than half
-/// of `window`'s area.
+/// True when a node the tree can't show among `nodes` covers more than half
+/// of `window`'s area: a hidden node, a canvas, or a leaf with no name, no
+/// value and no action (a drawing area, an empty web view or document).
 fn covers_half(window: &Node, nodes: &[&Node]) -> bool {
     let Some(w) = window.bounds.filter(|b| b.w > 0 && b.h > 0) else {
         return false;
     };
     let area = i64::from(w.w) * i64::from(w.h);
     nodes.iter().any(|n| {
-        (n.states.contains(States::HIDDEN) || n.role == Role::Canvas)
+        let blank_leaf = n.children.is_empty()
+            && n.name.trim().is_empty()
+            && n.value.is_none()
+            && n.actions.is_empty();
+        (n.states.contains(States::HIDDEN) || n.role == Role::Canvas || blank_leaf)
             && n.bounds.is_some_and(|b| {
                 let x0 = i64::from(b.x.max(w.x));
                 let y0 = i64::from(b.y.max(w.y));

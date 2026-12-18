@@ -109,13 +109,13 @@ pub enum Changes {
     },
 }
 
-/// What may change about an object without a word of its own: where it is
-/// (a scroll moves rows; the event comes from the list or the scroll bar).
-/// `states` is None when the reader didn't ask them (the real reader trusts
-/// the object's own state events).
+/// What may change about an object without a word of its own: what it is,
+/// its states, and where it is (a scroll moves rows; the event comes from
+/// the list or the scroll bar).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fresh {
-    pub states: Option<Vec<String>>,
+    pub role: String,
+    pub states: Vec<String>,
     pub rel_extents: Option<Rect>,
 }
 
@@ -132,18 +132,22 @@ pub trait AtspiRead {
     fn changes(&mut self) -> Changes {
         Changes::Unknown
     }
-    /// Each of `ns`'s extents (and maybe states) now, or None if it didn't
+    /// Each of `ns`'s role, states and extents now, or None if it didn't
     /// answer.
     fn refresh_many(&mut self, ns: &[NodeRef]) -> Vec<Option<Fresh>> {
         ns.iter()
             .map(|n| {
                 self.raw(n).map(|r| Fresh {
-                    states: Some(r.states),
+                    role: r.role,
+                    states: r.states,
                     rel_extents: r.rel_extents,
                 })
             })
             .collect()
     }
+    /// Listen to the apps' events (a session reads), or stop. A reader that
+    /// can't listen ignores it, and `changes` can't tell.
+    fn set_listening(&mut self, _on: bool) {}
     /// Every application on the bus, or None if the registry didn't answer.
     fn app_roots(&mut self) -> Option<Vec<AtspiApp>>;
     /// Types `text` into an editable object at its caret.
@@ -450,9 +454,9 @@ impl AtspiRead for FixtureAtspi {
         ns.iter()
             .map(|n| {
                 let f = self.nodes.get(n).filter(|f| !f.unanswered)?;
-                // As the real reader: extents only.
                 Some(Fresh {
-                    states: None,
+                    role: f.raw.role.clone(),
+                    states: f.raw.states.clone(),
                     rel_extents: f.raw.rel_extents,
                 })
             })

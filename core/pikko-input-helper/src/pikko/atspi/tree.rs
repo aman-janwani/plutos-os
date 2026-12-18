@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use pikko_agent::computer::Point;
 
-use super::{AtspiApp, AtspiRead, Changes, NodeRef, Raw, is_secure};
+use super::{AtspiApp, AtspiRead, Changes, NodeRef, Raw, is_secure, may_read_text};
 use crate::logic::{NameParts, element_name};
 use crate::pikko::atspi_roles::{is_secure_role, translate_role_with_states};
 use crate::pikko::frames::{screen_frame, window_origin_ok};
@@ -28,6 +28,52 @@ pub const PREFETCH_CAP: usize = 512;
 /// read again, whatever the apps said changed (a safety net for an event
 /// that went missing).
 pub const FULL_READ_EVERY: Duration = Duration::from_secs(10);
+
+/// Objects a read never keeps: whatever holds text or is secure (a text,
+/// entry or password field, anything editable or with a value), and
+/// everything up to two levels under it (a password field inside a text
+/// field makes the field secure: `WRAP_DEPTH`). They are read fresh, every
+/// time, so secure state never comes from the cache.
+fn fragile(kept: &HashMap<NodeRef, Option<Raw>>) -> HashSet<NodeRef> {
+    let mut out = HashSet::new();
+    for (n, raw) in kept {
+        let Some(raw) = raw else { continue };
+        let texty = is_secure(&raw.role, &raw.states)
+            || raw.states.iter().any(|s| s == "editable" || s == "secure")
+            || raw.value.is_some()
+            || raw.current_value.is_some()
+            || TEXT_ROLES.contains(&raw.role.as_str());
+        if !texty {
+            continue;
+        }
+        out.insert(n.clone());
+        let mut level: Vec<&NodeRef> = raw.children.iter().collect();
+        for _ in 0..2 {
+            let mut next = Vec::new();
+            for k in level {
+                out.insert(k.clone());
+                if let Some(Some(r)) = kept.get(k) {
+                    next.extend(r.children.iter());
+                }
+            }
+            level = next;
+        }
+    }
+    out
+}
+
+/// Roles that hold text a person types (AT-SPI role names).
+const TEXT_ROLES: &[&str] = &[
+    "text",
+    "entry",
+    "password text",
+    "terminal",
+    "editbar",
+    "spin button",
+    "combo box",
+    "document text",
+    "paragraph",
+];
 
 /// What one read cost, for `PIKKO_ATSPI_STATS` (counts only, never names).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -122,6 +168,13 @@ impl<R: AtspiRead> AtspiTree<R> {
         self.set_detail(false);
     }
 
+    /// Listen to the apps' events while a session reads; stop at its end
+    /// (the helper, `pap_config` and `pap_end`). Not listening, every read
+    /// is whole.
+    pub fn set_listening(&mut self, on: bool) {
+        self.reader.set_listening(on);
+    }
+
     /// How long a read may keep what earlier reads saw (`FULL_READ_EVERY`;
     /// tests set it).
     pub fn set_full_read_every(&mut self, every: Duration) {
@@ -163,6 +216,7 @@ impl<R: AtspiRead> AtspiTree<R> {
         }
         let roots: HashSet<&NodeRef> = apps.iter().map(|a| &a.root).collect();
         let loud: HashSet<&String> = objects.iter().map(|n| &n.bus).collect();
+        let fragile = fragile(&kept);
         let keep: Vec<(NodeRef, Raw)> = kept
             .into_iter()
             .filter_map(|(n, raw)| Some((n, raw?)))
@@ -171,6 +225,7 @@ impl<R: AtspiRead> AtspiTree<R> {
                     && last_used.contains(n)
                     && !objects.contains(n)
                     && !roots.contains(n)
+                    && !fragile.contains(n)
                     && (!self.detail || kept_detailed.contains(n))
             })
             .collect();
@@ -192,18 +247,21 @@ impl<R: AtspiRead> AtspiTree<R> {
         for ((n, mut raw), now) in keep.into_iter().zip(fresh) {
             // One that doesn't answer now is read again in full.
             let Some(now) = now else { continue };
-            if let Some(states) = now.states {
-                // A text field found around a password field stays secure.
-                let wrapped = raw.states.iter().any(|s| s == "secure");
-                raw.states = states;
-                if wrapped && !raw.states.iter().any(|s| s == "secure") {
-                    raw.states.push("secure".into());
-                }
-                if is_secure(&raw.role, &raw.states) {
-                    raw.value = None;
-                }
-                raw.is_default = raw.states.iter().any(|s| s == "default");
+            // What it is changed: it is read again in full.
+            if now.role != raw.role {
+                continue;
             }
+            // A text field found around a password field stays secure.
+            let wrapped = raw.states.iter().any(|s| s == "secure");
+            raw.states = now.states;
+            if wrapped && !raw.states.iter().any(|s| s == "secure") {
+                raw.states.push("secure".into());
+            }
+            // Text it may now hold, or secure now: read again in full.
+            if is_secure(&raw.role, &raw.states) || may_read_text(&raw.role, &raw.states) {
+                continue;
+            }
+            raw.is_default = raw.states.iter().any(|s| s == "default");
             raw.rel_extents = now.rel_extents;
             if kept_detailed.contains(&n) {
                 self.detailed.insert(n.clone());

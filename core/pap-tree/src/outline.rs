@@ -355,9 +355,9 @@ pub fn compact_outline(m: &Mirror, shape: &Shape, refs: &Refs) -> String {
 /// matters lies past the first `max_children`, the children shown are, up
 /// to the cap and in this order: those holding the focus or a selected
 /// node; those holding a node whose name one of `find` names (agentd passes
-/// the goal: "Select Item 150" keeps "Item 150") or on screen (with bounds
-/// and not offscreen), in their order; then the neighbours of the focus and
-/// the selection, nearest first; then the first ones. They print in their own
+/// the goal: "Select Item 150" keeps "Item 150"); those on screen (with
+/// bounds and not offscreen), in their order; then the neighbours of the
+/// focus and the selection, nearest first; then the first ones. They print in their own
 /// order, each gap as `… <n> more rows in [#id]`. With nothing that matters
 /// past the cap, the first `max_children` show, as ever.
 ///
@@ -432,11 +432,11 @@ pub fn compact_outline_finding(m: &Mirror, shape: &Shape, refs: &Refs, find: &[S
                 &kids,
                 max_children,
                 |c| near.contains(&c),
+                |c| found.contains(&c),
                 |c| {
-                    found.contains(&c)
-                        || t.nodes.get(&c).is_some_and(|k| {
-                            k.bounds.is_some() && !k.states.contains(States::OFFSCREEN)
-                        })
+                    t.nodes.get(&c).is_some_and(|k| {
+                        k.bounds.is_some() && !k.states.contains(States::OFFSCREEN)
+                    })
                 },
             );
             // In display order: each run of kept children, and a line for
@@ -530,23 +530,25 @@ fn named_in(name: &str, finds: &[String]) -> bool {
 
 /// Which of `kids` a capped parent shows (see [`compact_outline_finding`]):
 /// a flag per child, at most `max` of them set. `near`: holds the focus or a
-/// selection (its neighbours come too); `wanted`: named by the goal, or on
-/// screen.
+/// selection (its neighbours come too); `named`: named by the goal; `seen`:
+/// on screen. They are taken in that order.
 fn pick_children(
     kids: &[u64],
     max: usize,
     near: impl Fn(u64) -> bool,
-    wanted: impl Fn(u64) -> bool,
+    named: impl Fn(u64) -> bool,
+    seen: impl Fn(u64) -> bool,
 ) -> Vec<bool> {
     let n = kids.len();
     let held: Vec<usize> = (0..n).filter(|&i| near(kids[i])).collect();
-    let shown: Vec<usize> = (0..n).filter(|&i| wanted(kids[i])).collect();
-    if held.iter().chain(&shown).all(|&i| i < max) {
+    let found: Vec<usize> = (0..n).filter(|&i| named(kids[i])).collect();
+    let shown: Vec<usize> = (0..n).filter(|&i| seen(kids[i])).collect();
+    if held.iter().chain(&found).chain(&shown).all(|&i| i < max) {
         return (0..n).map(|i| i < max).collect();
     }
     let mut keep = vec![false; n];
     let mut left = max;
-    for &i in held.iter().chain(&shown) {
+    for &i in held.iter().chain(&found).chain(&shown) {
         keep_child(&mut keep, &mut left, i);
     }
     // The rows near the focus and the selection, nearest first.
