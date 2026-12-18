@@ -93,8 +93,11 @@ struct Tab {
     alternate: Cell<bool>,
     /// Test hooks: the links, buttons and fields on the page, counted in a
     /// world of the test's own once it has loaded, with the document's own
-    /// address (a failed load finishes on the old document).
+    /// address (kept for the test's log).
     controls: RefCell<Option<(String, i32)>>,
+    /// Counts the loads started, so a count from an older document (a failed
+    /// load finishes on the old one) is dropped.
+    loads: Cell<u64>,
 }
 
 /// The browser's one window.
@@ -257,6 +260,7 @@ impl Browser {
                     failed: RefCell::new(None),
                     alternate: Cell::new(false),
                     controls: RefCell::new(None),
+                    loads: Cell::new(0),
                 });
                 self.gate.set(Gate::Open);
                 if let Some(tab) = self.tab.get() {
@@ -447,6 +451,7 @@ impl Browser {
                     tab.failed.replace(None);
                 }
                 tab.controls.replace(None);
+                tab.loads.set(tab.loads.get() + 1);
             }
             if event == LoadEvent::Finished {
                 b.count_controls(v);
@@ -490,6 +495,7 @@ impl Browser {
             return;
         }
         let weak = Rc::downgrade(self);
+        let load = self.tab.get().map(|t| t.loads.get());
         page.evaluate_javascript(
             "JSON.stringify([location.href, document.querySelectorAll('a, button, input, select, textarea, form, [onclick], [role=button], [role=link]').length])",
             Some(TEST_WORLD),
@@ -498,6 +504,7 @@ impl Browser {
             move |result| {
                 if let (Ok(v), Some(b)) = (result, weak.upgrade())
                     && let Some(tab) = b.tab.get()
+                    && Some(tab.loads.get()) == load
                     && let Ok((href, n)) = serde_json::from_str::<(String, i32)>(&v.to_str())
                 {
                     tab.controls.replace(Some((href, n)));
@@ -582,9 +589,9 @@ impl Browser {
             // Counted on the document the tab now shows, once it has loaded.
             "controls": self.tab.get().zip(state.tabs.first()).and_then(|(t, v)| {
                 let counted = t.controls.borrow();
-                let (href, n) = counted.as_ref()?;
-                (!v.loading && *href == v.url).then_some(*n)
+                (!v.loading).then(|| counted.as_ref().map(|(_, n)| *n)).flatten()
             }),
+            "controls_href": self.tab.get().and_then(|t| t.controls.borrow().as_ref().map(|(h, _)| h.clone())),
             "state": state,
         });
         let written = std::fs::OpenOptions::new()
