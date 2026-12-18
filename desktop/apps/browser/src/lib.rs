@@ -25,6 +25,10 @@
 //! Task 45e: [`private`] windows (their own throwaway session, the app id
 //! `org.pikkoos.Browser.Private`, a locked title) and the tracker list
 //! ([`filters`]).
+//!
+//! Task 45f: background tabs [`sleep`] to save memory, and each web process
+//! is held to a memory limit (the `pikko-browser-pages` web process
+//! extension reports what each page uses).
 #![allow(clippy::collapsible_if, clippy::type_complexity)]
 
 pub mod area;
@@ -41,6 +45,7 @@ pub mod print;
 pub mod private;
 pub mod reader;
 pub mod restore;
+pub mod sleep;
 pub mod tabs;
 #[cfg(feature = "test-hooks")]
 mod test_hooks;

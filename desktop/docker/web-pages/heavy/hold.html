@@ -1,0 +1,25 @@
+<!doctype html>
+<!-- Test page (Task 45f): holds ?mb=N megabytes (default 150) of touched
+     memory and keeps a small animation running, like a busy web app. Its
+     title says "hold N" once the memory is held. -->
+<meta charset="utf-8">
+<title>hold</title>
+<canvas id="c" width="320" height="200"></canvas>
+<p id="say">Holding memory.</p>
+<script>
+  const mb = Number(new URLSearchParams(location.search).get("mb") || 150);
+  const held = [];
+  for (let i = 0; i < mb; i++) {
+    // Filled, so every page is really in memory (an untouched buffer is not).
+    held.push(new Uint8Array(1024 * 1024).fill((i % 250) + 1));
+  }
+  window.held = held;
+  document.title = "hold " + mb;
+  const g = document.getElementById("c").getContext("2d");
+  let t = 0;
+  setInterval(() => {
+    t++;
+    g.fillStyle = "hsl(" + (t % 360) + ", 60%, 60%)";
+    g.fillRect((t * 7) % 300, (t * 3) % 180, 20, 20);
+  }, 100);
+</script>

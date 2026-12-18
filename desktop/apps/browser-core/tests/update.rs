@@ -75,6 +75,11 @@ fn tab(id: u32) -> TabState {
         playing: false,
         assistant: false,
         asks_before_close: false,
+        capturing: false,
+        uploading: false,
+        typed: false,
+        pinned: false,
+        paired: false,
     }
 }
 

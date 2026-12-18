@@ -17,6 +17,8 @@
 //!   chrome); zoom and site permissions per exact origin, in `sites.sqlite`.
 //! - [`filters`] (Task 45e): the tracker list's shape is checked whole
 //!   before WebKit compiles it.
+//! - [`sleep`] (Task 45f): when a background tab is put to sleep, and how
+//!   much memory the computer has left.
 
 pub mod bookmarks;
 pub mod downloads;
@@ -27,6 +29,7 @@ pub mod origin;
 pub mod permissions;
 pub mod search;
 pub mod session;
+pub mod sleep;
 pub mod tabs;
 mod text;
 pub mod update;
@@ -42,6 +45,7 @@ pub use omnibox::{Input, Omnibox, Suggestion, classify};
 pub use origin::{Origin, full_web_address};
 pub use search::{DEFAULT_ENGINE, ENGINES, SearchEngine, search_url};
 pub use session::{SavedSession, SavedTab, SavedWindow, SessionFile};
+pub use sleep::{Memory, SleepPolicy, read_memory};
 pub use tabs::{ClosedTab, TabId, TabPage, TabState, Tabs, WindowId};
 pub use update::{UpdateWatch, may_restart};
 

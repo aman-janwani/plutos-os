@@ -1,6 +1,6 @@
 [package]
 name = "pikko-browser-core"
-description = "Plutos Browser: what needs no display (origins, the profile's folders, tabs, history, bookmarks, the address bar, sessions, updates, downloads, zoom and site permissions). GTK-free, so it builds on every platform."
+description = "Plutos Browser: what needs no display (origins, the profile's folders, tabs, history, bookmarks, the address bar, sessions, updates, downloads, zoom, site permissions, the tracker list's checks and tab sleep). GTK-free, so it builds on every platform."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

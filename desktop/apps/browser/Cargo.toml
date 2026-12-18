@@ -28,6 +28,12 @@ path = "src/lib.rs"
 name = "pikko-browser"
 path = "src/main.rs"
 
+# Test rig only, never packaged (Task 45f): tabs that sleep, driven by a test
+# script; the cc test browser_mem runs sleep.rs through it.
+[[example]]
+name = "sleep-rig"
+path = "examples/sleep-rig.rs"
+
 [dependencies]
 pikko-app-bridge = { path = "../../app-bridge" }
 pikko-bridge = { path = "../../bridge" }
@@ -44,6 +50,10 @@ serde_json = "1"
 # v2_42: WebKit's feature list (webkit_settings_get_all_features; the doctor,
 # and views.rs turns on WebRTC's mDNS candidates by name).
 webkit6 = { workspace = true, features = ["v2_42"] }
+
+[dev-dependencies]
+libc = "0.2"
+tempfile = "3"
 
 # GTK wants one thread, so the WebKit test runs its checks from its own main
 # (it needs the rig's display: desktop/docker/cc-tests/t_browser_window.sh).

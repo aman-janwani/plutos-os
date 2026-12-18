@@ -44,17 +44,30 @@ fn next_tab_id() -> TabId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TabState {
     pub id: TabId,
-    /// It has a live web view (a restored tab is asleep until it is shown).
+    /// It has a live web view (not asleep).
     pub awake: bool,
     pub front: bool,
     /// When it was last shown (or opened), in the browser's milliseconds.
     pub last_shown_ms: u64,
-    /// It plays sound.
+    /// Its media plays, with sound or muted.
     pub playing: bool,
-    /// The assistant works in it (Task 45g sets this).
+    /// The assistant works in it: invoked within the last 2 minutes (Task 45g
+    /// sets this).
     pub assistant: bool,
     /// Its page asks before it is closed (`try_close` was answered no).
     pub asks_before_close: bool,
+    /// Its camera, microphone or screen is in use (a call, even a silent one).
+    pub capturing: bool,
+    /// It is sending a body (a POST, PUT or PATCH not yet answered).
+    pub uploading: bool,
+    /// Text was entered in it (an input event on a text field or editable
+    /// content), or the assistant set a value, since its page last loaded.
+    pub typed: bool,
+    /// The person pinned it (Task 45c sets this).
+    pub pinned: bool,
+    /// It opened a popup that is still open, or is that popup (a payment or a
+    /// sign-in waits on the other; Task 45c sets this).
+    pub paired: bool,
 }
 
 /// What a tab shows, how it got there, and how the person marked it.
@@ -167,6 +180,11 @@ impl Tabs {
                 playing: false,
                 assistant: false,
                 asks_before_close: false,
+                capturing: false,
+                uploading: false,
+                typed: false,
+                pinned: false,
+                paired: false,
             },
         );
         self.pages.insert(
@@ -191,9 +209,22 @@ impl Tabs {
         id
     }
 
-    /// The person pinned the tab. Tab sleep (Task 45f) skips pinned tabs:
-    /// when 45f's `TabState` gains `pinned` and `paired`, fill them from
-    /// [`Tabs::pinned`] and [`Tabs::shares_process`] (merge hook).
+    /// Every tab's state for tab sleep (Task 45f): `pinned` and `paired`
+    /// filled from the tabs' own records ([`Tabs::pinned`] and
+    /// [`Tabs::shares_process`]), so a pinned tab and a tab paired with its
+    /// popup (a payment or a sign-in) stay awake.
+    pub fn states(&self) -> Vec<TabState> {
+        self.list
+            .iter()
+            .map(|s| TabState {
+                pinned: self.pinned(s.id),
+                paired: self.shares_process(s.id),
+                ..s.clone()
+            })
+            .collect()
+    }
+
+    /// The person pinned the tab. Tab sleep (Task 45f) skips pinned tabs.
     pub fn pinned(&self, id: TabId) -> bool {
         self.pages.get(&id).is_some_and(|p| p.pinned)
     }
