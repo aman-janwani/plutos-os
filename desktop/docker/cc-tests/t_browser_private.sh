@@ -355,8 +355,12 @@ INSIDE="$(printf '%s' "$ANSWER" | jq -c --argjson r "$LAST_PRIVATE" '[.value[] |
   and .frame.x + .frame.width <= $r.x + $r.width + 16 and .frame.y + .frame.height <= $r.y + $r.height + 16)]')"
 rig_assert_eq "$(printf '%s' "$INSIDE" | jq --arg b "$PRIVATE" '[.[] | select(.secure and .role == "AXWindow" and .app_bundle == $b)] | length')" 1 \
   "exactly one must-hide window with the private app id covers the private window"
-rig_assert_eq "$(printf '%s' "$INSIDE" | jq -c '[.[] | select((.secure and .role == "AXWindow" and .name == "") | not)]')" "[]" \
-  "nothing else inside the private window's rectangle is listed"
+# The ordinary window lies under the private one, offset a little, and its
+# chrome (a web view since Task 45b) is on the accessibility bus: its own
+# elements, named by its own title, can fall inside the rectangle. Anything
+# else there is the private window's.
+rig_assert_eq "$(printf '%s' "$INSIDE" | jq -c '[.[] | select((.secure and .role == "AXWindow" and .name == "") or (.window_title | test("(^| – )Plutos Browser$")) | not)]')" "[]" \
+  "nothing of the private window inside its rectangle is listed"
 rig_assert_eq "$(printf '%s' "$ANSWER" | jq -c --arg t "$TAMIL" '[.value[] | select(.name == "Private" or (.window_title | contains($t)))]')" "[]" \
   "neither the private window's bar nor its page title is listed anywhere"
 echo "elements in the private window's rectangle: $(printf '%s' "$INSIDE" | jq -c '[.[] | {app_bundle, role, secure}]')"
