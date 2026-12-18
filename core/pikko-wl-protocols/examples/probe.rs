@@ -2458,7 +2458,7 @@ mod linux {
                             let num = |v: &str| {
                                 v.parse::<i32>().map_err(|_| format!("{v} is not a number"))
                             };
-                            let (x, y, pw, ph) = (num(*x)?, num(*y)?, num(*pw)?, num(*ph)?);
+                            let (x, y, pw, ph) = (num(x)?, num(y)?, num(pw)?, num(ph)?);
                             let pbuf = buffer_coloured(&shm, &qh, pw, ph, colour(c)?)?;
                             let pos = wm.create_positioner(&qh, ());
                             pos.set_size(pw, ph);
