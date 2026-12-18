@@ -90,7 +90,7 @@ assets = [
   ["../session/data/labwc/environment", "usr/share/pikko/labwc/", "644"],
   ["../session/data/labwc/rc.xml", "usr/share/pikko/labwc/", "644"],
   ["../session/data/labwc/menu.xml", "usr/share/pikko/labwc/", "644"],
-  ["../session/data/wallpapers/*.svg", "usr/share/pikko/wallpapers/", "644"],
+  ["../session/data/wallpapers/*.jpg", "usr/share/pikko/wallpapers/", "644"],
   ["../session/data/themes/Pikko/labwc/*", "usr/share/themes/Pikko/labwc/", "644"],
   ["../session/data/units/pikko-session.target", "usr/lib/systemd/user/", "644"],
   ["../session/data/units/pikko-shell.service", "usr/lib/systemd/user/", "644"],

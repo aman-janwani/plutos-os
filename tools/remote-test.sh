@@ -2,6 +2,9 @@
 # Run a command on a GitHub Actions runner (remote-test.yml) and wait for it.
 # Usage: tools/remote-test.sh [--ref REF] [--label TEXT] [--runner LABEL] -- COMMAND...
 # --runner ubuntu-24.04-arm runs on arm64 (needs the workflow on the default branch to have the input).
+# --runner remote (remote-test.yml's default; also hetzner or pikko-box) runs on the
+# first free slot of the project's own computers, the home PC included: only people
+# with write access can start a remote test (tools/README-remote-test.md).
 set -euo pipefail
 
 REPO="plutos-operating-system/plutos-os"

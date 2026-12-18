@@ -3,7 +3,7 @@
    Each card casts a shadow; nothing else is drawn. */
 
 body {
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-regular);

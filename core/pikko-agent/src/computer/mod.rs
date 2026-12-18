@@ -6,6 +6,7 @@ pub mod consent;
 pub mod helper;
 pub mod helper_protocol;
 pub mod pap;
+mod private_titles;
 pub mod redact;
 pub mod remote;
 pub mod rules;

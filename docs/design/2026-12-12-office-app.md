@@ -9,7 +9,7 @@ Status: approved boards (Home, document, spreadsheet, presentation, tabs) · bui
 ## 1. What a person sees
 
 - One window with tabs across the top: **Home**, then one tab per open file. A tab has a colour mark: documents blue, spreadsheets green, presentations orange. A dot shows unsaved changes. "+" shows Home.
-- **Home** has "What are you making?", the Ask field ("Make a …"), "Start something new" (Document, Spreadsheet, Presentation), "Open a file", and **Recent** across all three types with filters (All, Documents, Spreadsheets, Presentations).
+- **Home** has "What are you making?", the Ask field ("Make a …"), "Start something new" (Document, Spreadsheet, Presentation), **From a template** (Letter, CV, Invoice, Budget, Presentation, Essay: made by `desktop/apps/office/data/make_templates.py`), "Open a file", and **Recent** across all three types with filters (All, Documents, Spreadsheets, Presentations).
 - **Opening a file** of any of the three types, from Files (double-click), `xdg-open` or the command line, opens it in the running Office window as a new tab, or shows the tab that already has it. There is never a second Office window.
 - **Inside a tab** is the editor as it was: its own toolbar, its own Ask, its own Save and Export. Nothing in the three editors was rewritten.
 - Keys: Ctrl+Tab and Ctrl+Shift+Tab (also Ctrl+PageDown and Ctrl+PageUp) go round Home and the tabs; Ctrl+W closes the shown tab (Home stays); Delete closes a focused tab; middle-click closes a tab. The keys work while an editor has the keyboard.
@@ -95,7 +95,6 @@ Unchanged: `default-src pikko:; connect-src 'none'`. Frames are covered by `defa
 
 ## 6. Deferred
 
-- **"From a template"** on Home: there are no templates yet.
 - **Ask on Home** makes a document by words (`docs_make_from_prompt`, as Docs' own Ask does). For a spreadsheet or a presentation it opens a blank one and says to ask in its own Ask field (Sheets and Slides have no make-from-a-sentence call yet).
 - Dropping the frames of tabs idle for a long time, to save memory with many files open.
 - Releasing a closed tab's session in the three modules (a few kilobytes each until the process ends).

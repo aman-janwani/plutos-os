@@ -161,7 +161,7 @@ function clock(text: string): string | null {
 }
 
 /** A standing job drafted from what the person typed, when it reads as one
- * ("Every Sunday evening, check my assignments"; "Keep my Downloads tidy").
+ * ("Every Sunday evening, check my bills"; "Keep my Downloads tidy").
  * A local rule, not the model: the person reads and changes the card before
  * anything starts. `null` when the text is an ordinary ask. */
 export function draftFrom(text: string): HomeJobSpec | null {
@@ -192,7 +192,42 @@ export function draftFrom(text: string): HomeJobSpec | null {
   };
 }
 
-export const EXAMPLES = ["Find my physics notes", "Every Sunday evening, check my assignments", "Free up space on this computer"];
+/** Things to try, on an empty Home. The last is word for word what the
+ * assistant cleans up for without asking a model (pikko-agent's router). */
+export const EXAMPLES = ["Find my electricity bill", "Every Sunday evening, check my bills", "Free up space"];
+
+const NUMBERS = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"];
+const count = (n: number) => NUMBERS[n] ?? String(n);
+
+/** The line under the greeting: what is happening now. A job that waits for
+ * an answer is still one of the jobs running. */
+export function statusLine(running: number, waiting: number): string {
+  const all = running + waiting;
+  if (all === 0) return "Nothing is running.";
+  if (running === 0) return waiting === 1 ? "One job needs your OK." : `${count(waiting)} jobs need your OK.`;
+  const first = all === 1 ? "One job is running." : `${count(all)} jobs are running.`;
+  if (waiting === 0) return first;
+  return `${first} ${count(waiting)} ${waiting === 1 ? "needs" : "need"} your OK.`;
+}
+
+/** The side panel's apps: the name, and the desktop ids to try, in order
+ * (the browser is one of two packages). */
+export const APPS: { name: string; ids: string[] }[] = [
+  { name: "Files", ids: ["org.pikkoos.Files.desktop"] },
+  { name: "Office", ids: ["org.pikkoos.Office.desktop"] },
+  { name: "Notes", ids: ["org.pikkoos.Notes.desktop"] },
+  { name: "Photos", ids: ["org.pikkoos.Photos.desktop"] },
+  { name: "Music", ids: ["org.pikkoos.Music.desktop"] },
+  { name: "Browser", ids: ["firefox_firefox.desktop", "firefox.desktop"] },
+  { name: "Calculator", ids: ["org.pikkoos.Calculator.desktop"] },
+  { name: "Settings", ids: ["org.pikkoos.Settings.desktop"] },
+];
+
+/** What the greeting is drawn for: dark text on the pale dawn, white on the
+ * other three, and a shade behind it on a person's own picture. */
+export function backdropOf(wallpaper: string | null): "light" | "dark" | "photo" {
+  return wallpaper === null ? "photo" : wallpaper === "dawn" ? "light" : "dark";
+}
 
 export function greeting(d: Date, name: string): string {
   const h = d.getHours();
@@ -228,7 +263,7 @@ export function changeCount(lines: HomeReviewLine[]): number {
   return lines.length;
 }
 
-/** A home-relative folder as words: "Documents › Physics"; the home itself is "Home". */
+/** A home-relative folder as words: "Documents › Bills"; the home itself is "Home". */
 export function dirWords(d: string | null): string {
   if (!d) return "Home";
   return d.split("/").filter(Boolean).join(" › ") || "Home";

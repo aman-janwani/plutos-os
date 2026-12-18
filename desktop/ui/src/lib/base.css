@@ -33,8 +33,7 @@ body {
      today --font-ui-display, "Inter Display", is the large-size cut);
    - kerning, ligatures and contextual alternates (calt: arrows, and the
      colon between digits) on, and text laid out for legibility;
-   - ss03: round quotes and commas, which sit better with Unbounded's round forms
-     and read softer in notifications and chat;
+   - ss03: round quotes and commas, which read softer in notifications and chat;
    - no synthesised weights: a weight Inter lacks is not faked.
    Not on, deliberately: cv11 (single-storey a) is a taste change that makes
    long prose read as handwriting; ss02/cv05/cv08 (disambiguation) are for
@@ -59,7 +58,7 @@ body {
 }
 
 /* Headings, unless a stylesheet says otherwise (zero specificity): a screen's
-   title and the big headings are Unbounded from 20px up, the rest are Inter
+   title and the big headings are Inter Display from 20px up, the rest are Inter
    semibold. Margins are each page's own. */
 :where(h1) {
   font-family: var(--font-heading);

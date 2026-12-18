@@ -3,4 +3,4 @@
 /**
  * The reply to `FilesOpen`.
  */
-export type OpenReply = { "kind": "opened" } | { "kind": "folder" };
+export type OpenReply = { "kind": "opened" } | { "kind": "folder" } | { "kind": "zip" };

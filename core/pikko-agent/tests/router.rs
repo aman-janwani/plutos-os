@@ -75,6 +75,19 @@ fn free_up_space_is_a_direct_cleanup() {
     }
 }
 
+/// What an empty Home offers to try (EXAMPLES in
+/// desktop/ui/src/surfaces/home/model.ts; the third is a job, which the page
+/// makes itself). More words after "space" would need a model.
+#[test]
+fn the_examples_on_home_are_understood() {
+    assert_eq!(
+        route("Free up space", false),
+        direct("storage.cleanup", json!({}))
+    );
+    // Found by the model, on this computer: nothing about it goes to the cloud.
+    assert_eq!(route("Find my electricity bill", false), Route::Local);
+}
+
 #[test]
 fn only_real_make_something_requests_go_to_the_cloud() {
     for text in [

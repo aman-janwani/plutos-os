@@ -44,8 +44,8 @@ done
 for f in \
   /usr/share/wayland-sessions/pikko-preview.desktop \
   /usr/share/pikko/labwc/rc.xml /usr/share/pikko/labwc/menu.xml /usr/share/pikko/labwc/environment \
-  /usr/share/pikko/wallpapers/sunrise.svg /usr/share/pikko/wallpapers/dawn.svg \
-  /usr/share/pikko/wallpapers/night.svg /usr/share/pikko/wallpapers/monsoon.svg \
+  /usr/share/pikko/wallpapers/sunrise.jpg /usr/share/pikko/wallpapers/dawn.jpg \
+  /usr/share/pikko/wallpapers/night.jpg /usr/share/pikko/wallpapers/monsoon.jpg \
   /usr/share/themes/Pikko/labwc/themerc /usr/share/themes/Pikko/labwc/close.svg \
   /usr/share/themes/Pikko/labwc/iconify.svg /usr/share/themes/Pikko/labwc/max.svg \
   /usr/share/themes/Pikko/labwc/max_toggled.svg \

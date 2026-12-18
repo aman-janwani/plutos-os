@@ -22,9 +22,9 @@ const FILTERS: { id: Filter; label: string }[] = [
 ];
 
 const CARD: Record<Kind, { hint: string; wash: string; ink: string; lines: string; accent: string }> = {
-  doc: { hint: "Letters, plans and reports", wash: "linear-gradient(160deg, #BFE3F3, #8CCBEA)", ink: "#2E2B33", lines: "M54 30h60M54 44h72M54 56h66M54 68h44", accent: "M54 16h40v6H54z" },
-  sheet: { hint: "Lists, prices and sums", wash: "linear-gradient(160deg, #FAF1E3, #F4E6D2)", ink: "#8E3B22", lines: "M50 28h80M50 46h80M50 64h80M76 16v68M104 16v68", accent: "M110 54h12v30h-12zM88 66h12v18H88z" },
-  slides: { hint: "Slides for a meeting", wash: "linear-gradient(160deg, #DDAE89, #C98E62)", ink: "#6B2A17", lines: "M98 38h30M98 52h24M98 66h28", accent: "M72 52V32a20 20 0 0 1 19 26z" },
+  doc: { hint: "Letters, plans and reports", wash: "linear-gradient(160deg, #DCE6FB, #8FB0FF)", ink: "#12151C", lines: "M54 30h60M54 44h72M54 56h66M54 68h44", accent: "M54 16h40v6H54z" },
+  sheet: { hint: "Lists, prices and sums", wash: "linear-gradient(160deg, #F5F6F8, #E8EAEF)", ink: "#1F4FC4", lines: "M50 28h80M50 46h80M50 64h80M76 16v68M104 16v68", accent: "M110 54h12v30h-12zM88 66h12v18H88z" },
+  slides: { hint: "Slides for a meeting", wash: "linear-gradient(160deg, #FFD9D6, #FF8E88)", ink: "#12151C", lines: "M98 38h30M98 52h24M98 66h28", accent: "M72 52V32a20 20 0 0 1 19 26z" },
 };
 
 /** "20 minutes ago", "2 hours ago", "yesterday", or the date. */
@@ -36,6 +36,9 @@ export function ago(modified: number, now: number): string {
   if (s < 172_800) return "yesterday";
   return new Date(modified * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 }
+
+/** A template's name inside a sentence: "letter", but "CV" stays as it is. */
+const inWords = (name: string): string => (name === name.toUpperCase() ? name : name.toLowerCase());
 
 interface Props {
   recent: RecentFile[] | null;
@@ -99,7 +102,7 @@ export function Home(p: Props) {
         <ul class="templates">
           {TEMPLATES.map((t) => (
             <li>
-              <button type="button" class="template" data-kind={t.kind} data-template={t.id} onClick={() => p.onTemplate(t.id)} aria-label={`New ${t.name.toLowerCase()}, from a template`}>
+              <button type="button" class="template" data-kind={t.kind} data-template={t.id} onClick={() => p.onTemplate(t.id)} aria-label={`New ${inWords(t.name)}, from a template`}>
                 <span class="template-art" style={{ background: CARD[t.kind].wash }} aria-hidden="true">
                   <svg width="30" height="26" viewBox="40 8 100 84">
                     <rect x="40" y="8" width="100" height="84" rx="8" fill="#FFFFFF" />

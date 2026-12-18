@@ -10,9 +10,9 @@
 
 use std::path::PathBuf;
 
-use gtk4::gdk::prelude::GdkCairoContextExt;
 use gtk4::gdk_pixbuf::Pixbuf;
-use gtk4::{cairo, glib};
+use gtk4::{gio, glib};
+use pikko_shell_core::wallpaper::cover_offset;
 use pikko_syscore::wallpaper::{MAX_PHOTO_PIXELS, is_photo_name, list_photos};
 
 /// The folder the photos are in.
@@ -38,43 +38,70 @@ pub fn path_of(name: &str) -> Option<PathBuf> {
         .then_some(path)
 }
 
-/// Draws photo `name` into `w`x`h` pixels, scaled to cover and centred (the
-/// edges that don't fit are cut), and returns the premultiplied BGRA pixels
-/// and their row stride. `None` when the photo is missing, is not a plain
-/// kept photo, is over 40 megapixels or can't be read.
+/// Photo `name` as `w`x`h` pixels, scaled to cover and centred (the edges
+/// that don't fit are cut): premultiplied BGRA, and the row stride. `None`
+/// when the photo is missing, is not a plain kept photo, is over 40
+/// megapixels or can't be read. Takes a moment: not for the main thread.
 pub fn render_cover(name: &str, w: u32, h: u32) -> Option<(glib::Bytes, usize)> {
     let path = path_of(name)?;
     let (_, pw, ph) = Pixbuf::file_info(&path)?;
-    let (pw, ph) = (u32::try_from(pw).ok()?, u32::try_from(ph).ok()?);
+    let size = (u32::try_from(pw).ok()?, u32::try_from(ph).ok()?);
+    let (tw, th) = cover_size(size, (w, h))?;
+    // Decoded at the size it is shown, not at the file's.
+    let pixbuf = Pixbuf::from_file_at_scale(&path, tw, th, false).ok()?;
+    cut(&pixbuf, (w, h), (0.5, 0.5))
+}
+
+/// The same for a picture in memory of `size`, keeping the spot `at` in view.
+pub fn render_bytes(
+    data: &'static [u8],
+    size: (u32, u32),
+    at: (f64, f64),
+    w: u32,
+    h: u32,
+) -> Option<(glib::Bytes, usize)> {
+    let (tw, th) = cover_size(size, (w, h))?;
+    let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_static(data));
+    let pixbuf =
+        Pixbuf::from_stream_at_scale(&stream, tw, th, false, gio::Cancellable::NONE).ok()?;
+    cut(&pixbuf, (w, h), at)
+}
+
+/// The size at which a picture of `size` covers `room`.
+fn cover_size(size: (u32, u32), room: (u32, u32)) -> Option<(i32, i32)> {
+    let (pw, ph) = size;
     if pw == 0 || ph == 0 || u64::from(pw) * u64::from(ph) > MAX_PHOTO_PIXELS {
         return None;
     }
-    let scale = (f64::from(w) / f64::from(pw)).max(f64::from(h) / f64::from(ph));
-    let (tw, th) = (
-        (f64::from(pw) * scale).ceil().max(1.0),
-        (f64::from(ph) * scale).ceil().max(1.0),
-    );
-    // Decoded at the size it is shown, not at the file's.
-    let pixbuf = Pixbuf::from_file_at_scale(&path, tw as i32, th as i32, false).ok()?;
+    let scale = (f64::from(room.0) / f64::from(pw)).max(f64::from(room.1) / f64::from(ph));
+    let side = |n: u32| (f64::from(n) * scale).ceil().max(1.0) as i32;
+    Some((side(pw), side(ph)))
+}
 
-    let surface = cairo::ImageSurface::create(
-        cairo::Format::ARgb32,
-        i32::try_from(w).ok()?,
-        i32::try_from(h).ok()?,
-    )
-    .ok()?;
-    {
-        let cr = cairo::Context::new(&surface).ok()?;
-        cr.set_source_pixbuf(
-            &pixbuf,
-            (f64::from(w) - f64::from(pixbuf.width())) / 2.0,
-            (f64::from(h) - f64::from(pixbuf.height())) / 2.0,
-        );
-        cr.paint().ok()?;
+/// The part of `pixbuf` that shows in `room`, as premultiplied BGRA.
+fn cut(pixbuf: &Pixbuf, room: (u32, u32), at: (f64, f64)) -> Option<(glib::Bytes, usize)> {
+    let have = (
+        u32::try_from(pixbuf.width()).ok()?,
+        u32::try_from(pixbuf.height()).ok()?,
+    );
+    if have.0 < room.0 || have.1 < room.1 || pixbuf.bits_per_sample() != 8 {
+        return None;
     }
-    drop(pixbuf);
-    surface.flush();
-    let stride = usize::try_from(surface.stride()).ok()?;
-    let data = surface.take_data().ok()?;
-    Some((glib::Bytes::from_owned(data), stride))
+    let (x, y) = cover_offset(have, room, at);
+    let (w, h) = (usize::try_from(room.0).ok()?, usize::try_from(room.1).ok()?);
+    let (x, y) = (usize::try_from(x).ok()?, usize::try_from(y).ok()?);
+    let channels = usize::try_from(pixbuf.n_channels()).ok()?;
+    let row = usize::try_from(pixbuf.rowstride()).ok()?;
+    let src = pixbuf.read_pixel_bytes();
+    let mut out = vec![0_u8; w * h * 4];
+    for (n, line) in out.chunks_exact_mut(w * 4).enumerate() {
+        let start = (y + n) * row + x * channels;
+        let from = src.get(start..start + w * channels)?;
+        for (d, s) in line.chunks_exact_mut(4).zip(from.chunks_exact(channels)) {
+            let a = s.get(3).copied().unwrap_or(255);
+            let by = |v: u8| ((u16::from(v) * u16::from(a) + 127) / 255) as u8;
+            d.copy_from_slice(&[by(s[2]), by(s[1]), by(s[0]), a]);
+        }
+    }
+    Some((glib::Bytes::from_owned(out), w * 4))
 }

@@ -54,7 +54,7 @@ use flow::{Cmd, Out, Submit};
 const NAMESPACE: &str = "pikko-greeter";
 const SWITCH_FAILED: &str = "Plutos couldn't switch to that person. Try again.";
 const NO_USERS: &str = "No one can sign in on this computer yet.";
-const CSS: &str = "window.pikko-layer.pikko-greeter { background-color: #16141A; border-radius: 0; box-shadow: none; }";
+const CSS: &str = "window.pikko-layer.pikko-greeter { background-color: #0E1116; border-radius: 0; box-shadow: none; }";
 const STATUS_EVERY: u32 = 30;
 
 /// What the greeter knows and shows.

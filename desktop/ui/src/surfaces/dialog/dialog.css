@@ -1,8 +1,8 @@
 /* The dialog surface: one card, centred. A solid ink tint over windows (no
-   blur), Unbounded for the question, IBM Plex Mono for the monitor's name. */
+   blur), Inter Display for the question, IBM Plex Mono for the monitor's name. */
 
 body {
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   font-weight: var(--fw-regular);
@@ -26,12 +26,12 @@ body {
   padding: 20px 22px 22px;
   border-radius: 18px;
   border: 1px solid rgba(255, 255, 255, 0.13);
-  background: rgba(46, 43, 51, var(--tint-opacity));
+  background: rgba(24, 28, 36, var(--tint-opacity));
   box-shadow: 0 20px 48px -16px rgba(0, 0, 0, 0.8);
 }
 [data-hc] .card {
-  background: var(--ink);
-  border-color: var(--mist);
+  background: var(--ground);
+  border-color: var(--on-dark);
 }
 /* A dialog lands: it grows a little and settles with one small overshoot. */
 [data-motion="enter"] .card {
@@ -51,7 +51,7 @@ body {
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
   font-variant-numeric: tabular-nums;
-  color: #d9cdc0;
+  color: var(--quiet-on-glass);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -74,7 +74,7 @@ body {
 .note {
   max-width: var(--measure);
   margin: -6px 0 0;
-  color: #d9cdc0;
+  color: var(--quiet-on-glass);
 }
 
 .actions {
@@ -90,7 +90,7 @@ body {
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgba(255, 255, 255, 0.06);
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   font-weight: var(--fw-medium);
@@ -102,13 +102,13 @@ body {
   background: rgba(255, 255, 255, 0.14);
 }
 .btn.go {
-  background: var(--coral);
-  border-color: var(--coral);
-  color: #16141a;
+  background: var(--brand-on-dark);
+  border-color: var(--brand-on-dark);
+  color: var(--ink);
   font-weight: var(--fw-semibold);
 }
 .btn.go:hover {
-  background: #d2a786;
+  background: color-mix(in srgb, var(--brand-on-dark) 88%, white);
 }
 .btn[aria-disabled="true"] {
   opacity: 0.55;
@@ -129,7 +129,7 @@ body {
   border-radius: 10px;
   padding: 10px 8px;
   background: transparent;
-  color: #d9cdc0;
+  color: var(--quiet-on-glass);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-medium);
@@ -138,7 +138,7 @@ body {
   cursor: pointer;
 }
 .seg[aria-checked="true"] {
-  background: var(--mist);
+  background: var(--on-dark);
   color: var(--ink);
 }
 .seg[aria-disabled="true"] {
@@ -155,12 +155,12 @@ body {
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
   font-variant-numeric: tabular-nums;
-  color: #dbb89d;
+  color: var(--needs-you-on-dark);
 }
 
 .error {
   margin: 0;
-  color: var(--peach);
+  color: var(--on-dark);
 }
 
 /* The unplug toast: one line and Dismiss, at the bottom of the surface
@@ -178,12 +178,12 @@ body {
   padding: 10px 10px 10px 20px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.13);
-  background: rgba(46, 43, 51, var(--tint-opacity));
+  background: rgba(24, 28, 36, var(--tint-opacity));
   box-shadow: 0 16px 36px -14px rgba(0, 0, 0, 0.8);
 }
 [data-hc] .toast {
-  background: var(--ink);
-  border-color: var(--mist);
+  background: var(--ground);
+  border-color: var(--on-dark);
 }
 /* A toast comes in from the edge it sits on. */
 [data-motion="enter"] .toast {
@@ -239,7 +239,7 @@ body {
 .lines.busy li {
   background: transparent;
   padding: 0 2px;
-  color: var(--peach);
+  color: var(--on-dark);
 }
 .btn.arming {
   opacity: 0.45;
@@ -251,5 +251,5 @@ body {
 .lines li.more {
   background: transparent;
   padding: 0 12px;
-  color: #d9cdc0;
+  color: var(--quiet-on-glass);
 }

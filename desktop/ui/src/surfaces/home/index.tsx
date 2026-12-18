@@ -1,7 +1,8 @@
 // The conversation home (docs/design/2026-12-13-conversation-home.md): the
-// session's desktop. Left, the jobs the assistant keeps ("Working for
-// you"); centre, one thread with the assistant, which speaks first, and a
-// composer. Cards in the thread: brief, file, "Needs your OK", progress, a
+// session's desktop. The page is see-through: the wallpaper is its own window
+// behind it, and everything here floats on it as a white panel. Left, the
+// apps and the jobs the assistant keeps ("Working for you"); then one thread
+// with the assistant, which speaks first, and a composer. Cards in the thread: brief, file, "Needs your OK", progress, a
 // new job, a notice. Nothing here names a path or a command: files are
 // tokens the host issued, jobs are ids agentd gave, and every string from
 // agentd or the model is shown as a text node.
@@ -26,9 +27,11 @@ import type { HomeJobSpec } from "../../gen/HomeJobSpec";
 import type { Where } from "../../gen/Where";
 import { ReviewCard } from "./review";
 import { Button } from "../../lib/components/Button";
-import { LogoMark } from "../../lib/components/Logo";
-import { WHERE_TAG } from "../../lib/components/Card";
+import { AppIcon, appIconKey } from "../../lib/components/AppIcon";
+import { Logo, LogoMark } from "../../lib/components/Logo";
 import {
+  APPS,
+  backdropOf,
   EMPTY_THREAD,
   EXAMPLES,
   type Item,
@@ -43,6 +46,7 @@ import {
   scheduleWords,
   scopeWords,
   sizeWords,
+  statusLine,
   THREAD_VERSION,
 } from "./model";
 
@@ -84,6 +88,7 @@ function Home() {
   const [off, setOff] = useState(false);
   const [working, setWorking] = useState<Working>(null);
   const [panel, setPanel] = useState(false);
+  const [backdrop, setBackdrop] = useState<ReturnType<typeof backdropOf>>("dark");
   const [canInstall, setCanInstall] = useState(false);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState<Record<string, string>>({});
@@ -152,6 +157,7 @@ function Home() {
       on("home_job_event", (d) => jobEvent(d)),
       on("home_assistant", (d) => setAssistant({ mode: d.mode, name: d.name, provider: d.provider, person: d.person, cloud: d.cloud_configured, online: d.online })),
       on("home_layout", (d) => setPanel(d.panel)),
+      on("home_wallpaper", (d) => setBackdrop(backdropOf(d.name))),
       on("home_install", (d) => setCanInstall(d.available)),
       on("indicator", (d) => setOff(d.state.kind === "off")),
     ];
@@ -417,6 +423,17 @@ function Home() {
   // The live session only: the same installer the boot menu's entry opens.
   const startInstaller = () =>
     void call({ call: "apps_launch", args: { desktop_id: INSTALLER_APP } }).catch((e) => notice(message(e)));
+  async function openApp(ids: string[]) {
+    for (const [n, desktop_id] of ids.entries()) {
+      try {
+        await call({ call: "apps_launch", args: { desktop_id } });
+        return;
+      } catch (e) {
+        if (n === ids.length - 1) notice(message(e));
+      }
+    }
+  }
+  const openAllApps = () => void call({ call: "shell_open", args: { target: "apps_grid" } }).catch((e) => notice(message(e)));
   const openCommandBar = () => void call({ call: "shell_open", args: { target: "command_bar" } }).catch(() => undefined);
   const startAssistant = async () => {
     try {
@@ -438,22 +455,45 @@ function Home() {
         : assistant.mode === "off"
           ? "Assistant not running"
           : "No assistant connected";
-  const lastBrief = [...items].reverse().find((i) => i.kind === "brief");
-  const briefMade = lastBrief && lastBrief.kind === "brief" ? lastBrief.made : null;
-  const heading = counts.running + counts.waiting;
   const empty = loaded && items.length === 0;
   const noAssistant = assistant.mode === "device" && !assistant.cloud;
 
   return (
-    <div class={`home ${panel ? "panel" : ""}`} data-panel={panel ? "true" : "false"}>
+    <div class={`home ${panel ? "panel" : ""}`} data-panel={panel ? "true" : "false"} data-backdrop={backdrop}>
       {!panel && (
         <aside class="rail" aria-label="Working for you">
-          <h2 class="rail-title">Working for you</h2>
-          <p class="rail-sub" role="status">
-            {heading > 0
-              ? `${counts.running + counts.waiting} ${counts.running + counts.waiting === 1 ? "job" : "jobs"} ${counts.running > 0 ? "running" : "waiting for you"}`
-              : "Nothing running"}
-          </p>
+          <Logo size={25} wordmark class="rail-logo" />
+          <h2 class="rail-title">Apps</h2>
+          <ul class="apps">
+            {APPS.map((a) => (
+              <li key={a.name}>
+                <button type="button" class="app" onClick={() => void openApp(a.ids)}>
+                  {a.name === "Browser" ? (
+                    <span class="app-icon glyph" aria-hidden="true">
+                      <svg viewBox="0 0 24 24">
+                        <circle cx="12" cy="12" r="8.5" />
+                        <path d="M3.5 12h17M12 3.5c5 5 5 12 0 17M12 3.5c-5 5-5 12 0 17" />
+                      </svg>
+                    </span>
+                  ) : (
+                    <AppIcon class="app-icon" name={a.name} icon={appIconKey(a.ids[0], a.name)} />
+                  )}
+                  <span class="app-name">{a.name}</span>
+                </button>
+              </li>
+            ))}
+            <li>
+              <button type="button" class="app" onClick={openAllApps}>
+                <span class="app-icon glyph" aria-hidden="true">
+                  <svg viewBox="0 0 24 24">
+                    <path d="M5 5h5v5H5zM14 5h5v5h-5zM5 14h5v5H5zM14 14h5v5h-5z" />
+                  </svg>
+                </span>
+                <span class="app-name">All apps</span>
+              </button>
+            </li>
+          </ul>
+          <h2 class="sr-only">Working for you</h2>
           <ul class="jobs">
             {railJobs.map((j) => (
               <li key={j.id}>
@@ -507,7 +547,7 @@ function Home() {
               inputRef.current?.focus();
             }}
           >
-            + Ask me to keep doing something
+            New job
           </button>
           <button type="button" class="open-bar" onClick={openCommandBar}>
             <span>Open a file or app</span>
@@ -529,10 +569,7 @@ function Home() {
         <div class="thread" role="log" aria-label="Conversation" aria-live="polite" tabIndex={0} data-pap-omit="">
           <header class="hello">
             <h1>{greeting(new Date(), assistant.person)}</h1>
-            <p>
-              {new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })}
-              {briefMade ? `. Your brief, made at ${briefMade}.` : "."}
-            </p>
+            <p role="status">{statusLine(counts.running, counts.waiting)}</p>
           </header>
           {canInstall && (
             <section class="card notice" aria-label="Install Plutos OS">
@@ -542,7 +579,7 @@ function Home() {
               </div>
             </section>
           )}
-          {damaged && <p class="note-line">The saved conversation couldn't be read, so this one starts fresh.</p>}
+          {damaged && <p class="card note-line">The saved conversation couldn't be read, so this one starts fresh.</p>}
           {off && (
             <section class="card notice" aria-label="Notice">
               <p>Plutos's assistant isn't running. Asks wait until it's back.</p>
@@ -562,7 +599,7 @@ function Home() {
             </section>
           )}
           {empty && (
-            <section class="first" aria-label="Where to start">
+            <section class="card first" aria-label="Where to start">
               <p class="said">Hi. I can find files, tidy things up, and keep watch on jobs for you. What would you like?</p>
               <div class="chips">
                 {EXAMPLES.map((e) => (
@@ -674,9 +711,7 @@ type ItemProps = {
   onStartAssistant(): void;
 };
 
-function WhereTag({ place }: { place: Where | null | undefined }) {
-  return place ? <span class={`where-tag ${place}`}>{WHERE_TAG[place]}</span> : null;
-}
+const NEEDS_OK: Record<Where, string> = { device: "Needs your OK, on this device", cloud: "Needs your OK, in the cloud" };
 
 function ThreadItem(p: ItemProps) {
   const i = p.item;
@@ -689,8 +724,7 @@ function ThreadItem(p: ItemProps) {
       );
     case "assistant":
       return (
-        <div class="row a">
-          <span class="av" aria-hidden="true" />
+        <div class="card row a">
           <div class="body">
             <p class="said" dir="auto">{i.text}</p>
             {i.change_id && !i.undone && (
@@ -706,7 +740,9 @@ function ThreadItem(p: ItemProps) {
       return (
         <section class="card brief" aria-label="Your brief">
           <h2>Here's your day</h2>
-          <p class="quiet">Made at {i.made}</p>
+          <p class="quiet">
+            {new Date(i.at * 1000).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })}. Made at {i.made}.
+          </p>
           <ul>
             {i.lines.map((l, n) => (
               <li key={n} dir="auto">{l}</li>
@@ -807,11 +843,17 @@ function Approval(p: ItemProps & { i: Extract<Item, { kind: "approval" }> }) {
       aria-label={`Needs your OK: ${i.summary}`}
       {...(i.open ? { [PROTECTED_ATTR]: "" } : {})}
     >
-      <p class="top">
-        <span class="chip need">Needs your OK</span>
-        {i.job && <span class="sub" dir="auto">{i.job}</span>}
-        <WhereTag place={i.place} />
-      </p>
+      {(i.open || i.job) && (
+        <p class="top">
+          {i.open && (
+            <>
+              <span class="dot" aria-hidden="true" />
+              <span class="need">{i.place ? NEEDS_OK[i.place] : "Needs your OK"}</span>
+            </>
+          )}
+          {i.job && <span class="sub" dir="auto">{i.job}</span>}
+        </p>
+      )}
       <h2 dir="auto">{i.summary}</h2>
       {i.open && list && (
         <ul class="details" tabIndex={0} aria-label="What changes">

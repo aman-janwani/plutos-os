@@ -48,6 +48,7 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc"]
 gio.workspace = true
 gtk4.workspace = true
 pam-client.workspace = true
+rustix = { version = "1", features = ["fs"] }
 serde = "1"
 serde_json = "1"
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "time", "sync"] }
@@ -56,6 +57,9 @@ webkit6.workspace = true
 zbus.workspace = true
 
 [dev-dependencies]
+# The zips the tests make (apps-core/tests/zipmaker).
+crc32fast = "1"
+flate2 = "1"
 pikko-bridge = { path = "../bridge" }
 tempfile = "3"
 
@@ -110,11 +114,12 @@ assets = [
   ["../apps/data/org.pikkoos.MadeApp.desktop", "usr/share/applications/", "644"],
   ["../apps/data/pikko-mime.xml", "usr/share/mime/packages/", "644"],
   ["../apps/data/pikko-mimeapps.list", "usr/share/applications/", "644"],
-  ["../apps/office/data/templates/revision-timetable.pikkosheet", "usr/share/pikko/templates/", "644"],
-  ["../apps/office/data/templates/lab-report.pikkodoc", "usr/share/pikko/templates/", "644"],
-  ["../apps/office/data/templates/essay.pikkodoc", "usr/share/pikko/templates/", "644"],
+  ["../apps/office/data/templates/letter.pikkodoc", "usr/share/pikko/templates/", "644"],
+  ["../apps/office/data/templates/cv.pikkodoc", "usr/share/pikko/templates/", "644"],
+  ["../apps/office/data/templates/invoice.pikkosheet", "usr/share/pikko/templates/", "644"],
   ["../apps/office/data/templates/budget.pikkosheet", "usr/share/pikko/templates/", "644"],
-  ["../apps/office/data/templates/class-presentation.pikkoslides", "usr/share/pikko/templates/", "644"],
+  ["../apps/office/data/templates/presentation.pikkoslides", "usr/share/pikko/templates/", "644"],
+  ["../apps/office/data/templates/essay.pikkodoc", "usr/share/pikko/templates/", "644"],
   ["../apps/photos-core/data/places.bin", "usr/share/pikko/places/", "644"],
   ["../apps/photos-core/data/NOTICE", "usr/share/pikko/places/", "644"],
   ["../apps/webapps/data/pikko-web-letter.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],

@@ -17,7 +17,7 @@ new_repo() {
   rm -rf "$TMP/r"; mkdir -p "$TMP/r"; cd "$TMP/r" || exit 2
   git init -q -b main . && git config user.email t@example.com && git config user.name T
   git config commit.gpgsign false
-  mkdir -p core docs desktop os .github
+  mkdir -p core docs desktop os mac .github
   echo ok > core/a.txt; echo ok > docs/d.md
   git add -A && git commit -q -m "base"
   git checkout -q -b work
@@ -57,7 +57,7 @@ expect "tracked agent folder fails" 1
 new_repo; mkdir .superpowers; echo x > .superpowers/p.md; commit "add plans"
 expect "tracked .superpowers fails" 1
 
-for d in core desktop os .github; do
+for d in core desktop os mac .github; do
   new_repo; echo "made by $NAME" > "$d/x.txt"; commit "add file"
   expect "vendor name inside $d fails" 1
 done

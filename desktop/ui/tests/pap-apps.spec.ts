@@ -463,6 +463,50 @@ test("files_rename_verb_renames_and_the_row_gets_a_new_token", async ({ page }) 
   expect((await appCalls(page)).filter((c) => c.call === "files_rename")).toHaveLength(before);
 });
 
+test("files_open_shows_a_zip_and_extracts_nothing", async ({ page }) => {
+  const ZIP = "a0000000000000000000000000000006";
+  const fs = tree();
+  fs.items.push({ token: ZIP, name: "trip.zip", parent: HOME, is_dir: false });
+  fs.zips = { [ZIP]: { inside: { files: 2, folders: 0, size: 30, names: ["a.txt", "b.txt"] }, ask: "Extract it anyway?" } };
+  await mountApp(page, "files", { fs, replies: ON });
+  const row = page.getByRole("option", { name: /^trip\.zip/ });
+  const panel = page.getByRole("complementary", { name: "Preview" });
+  await expect(row).toBeVisible();
+  // The side panel is switched off: it comes back for a zip.
+  await emitApp(page, { event: "menu", data: { item: "view.preview" } });
+  await expect(panel).toHaveCount(0);
+  const r = await call(page, "files.open", { file: ZIP });
+  expect(r).toMatchObject({ status: "done", message: "Files shows what is inside trip.zip. Nothing was extracted." });
+  await expect(row).toHaveAttribute("aria-selected", "true");
+  await expect(panel).toContainText("2 files, 30 B");
+  const taken = async () => (await appCalls(page)).filter((c) => /^files_(zip_extract|job_)/.test(c.call)).map((c) => c.call);
+  expect(await taken()).toEqual([]);
+  expect((await fsOf(page)).opened).toEqual([]);
+
+  // A person starts it. The assistant reads the panel, the question, the job
+  // and the result, and presses none of their buttons.
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("alertdialog")).toBeVisible();
+  await page.evaluate(() => {
+    const fs = window.__mockApp!.fs!;
+    fs.jobs = [{ job: 2, state: "running", title: "Extracting big.zip", files: 1, of: 2, percent: 50 }];
+    const made = { token: "a0000000000000000000000000000007", name: "old", kind: "folder", size: 0, modified: 0, is_dir: true, hidden: false, link_outside: false } as const;
+    fs.ended = [{ job: 1, message: "old is ready.", undoable: true, made, place: "a0000000000000000000000000000002" }];
+  });
+  await emitApp(page, { event: "files_jobs", data: null });
+  await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+  const before = await taken();
+  const buttons = async (key: string) => under(treeOf(await frames(page)), key).filter((n) => n.role === "Button");
+  await expect.poll(async () => (await buttons("files.zip")).map((n) => n.name).sort()).toEqual(["Extract", "Extract to…"]);
+  await expect.poll(async () => (await buttons("files.jobs")).map((n) => n.name).sort()).toEqual(["Cancel", "Don't extract", "Extract anyway", "Open", "Undo"]);
+  for (const n of [...(await buttons("files.zip")), ...(await buttons("files.jobs"))]) {
+    expect((n.actions ?? []).filter((a) => !SCROLLING.has(a)), n.name).toEqual([]);
+    expect(await invoke(page, STANDARD_VERBS.press, {}, n.id), n.name).toMatchObject({ status: "refused" });
+  }
+  expect(await taken()).toEqual(before);
+  expect(before).toEqual(["files_zip_extract"]);
+});
+
 test("files_network_server_and_eject_are_see_only", async ({ page }) => {
   const USB = "a00000000000000000000000000000d1";
   await mountApp(page, "files", { fs: { ...tree(), drives: [{ label: "USB stick", token: USB, mounted: true, removable: true, network: false }] }, replies: ON });

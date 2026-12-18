@@ -77,9 +77,18 @@ done
 # The three document types open in Office, whichever entry names them.
 grep -qx 'MimeType=application/x-pikko-doc;application/x-pikko-sheet;application/x-pikko-slides;' \
   /usr/share/applications/org.pikkoos.Office.desktop || fail "the Office entry's MimeType"
+# The templates Office's Home offers (OfficeTemplate in app-bridge names them).
+for t in letter.pikkodoc cv.pikkodoc invoice.pikkosheet budget.pikkosheet presentation.pikkoslides essay.pikkodoc; do
+  [ -s "/usr/share/pikko/templates/$t" ] || fail "the template $t is not installed"
+done
 # The default handlers (ruling 16).
 grep -qx 'inode/directory=org.pikkoos.Files.desktop' /usr/share/applications/pikko-mimeapps.list ||
   fail "pikko-mimeapps.list: inode/directory"
+# Files shows what is in a zip, and takes its files out.
+grep -qx 'application/zip=org.pikkoos.Files.desktop' /usr/share/applications/pikko-mimeapps.list ||
+  fail "pikko-mimeapps.list: application/zip"
+grep -qx 'MimeType=inode/directory;application/zip;' /usr/share/applications/org.pikkoos.Files.desktop ||
+  fail "the Files entry's MimeType"
 grep -qx 'application/pdf=org.pikkoos.Viewer.desktop' /usr/share/applications/pikko-mimeapps.list ||
   fail "pikko-mimeapps.list: application/pdf"
 grep -qx 'text/plain=org.pikkoos.Viewer.desktop' /usr/share/applications/pikko-mimeapps.list ||

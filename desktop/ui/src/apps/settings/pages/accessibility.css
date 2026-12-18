@@ -17,7 +17,7 @@
   margin: 0 0 0.5rem;
 }
 .access-note {
-  color: var(--grey);
+  color: var(--quiet-on-dark);
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
@@ -25,13 +25,13 @@
 }
 .access-note-inline {
   display: block;
-  color: var(--grey);
+  color: var(--quiet-on-dark);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
 }
 .access-error {
-  color: var(--peach);
+  color: var(--on-dark);
   font-size: var(--fs-body);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
@@ -44,7 +44,7 @@
   min-height: 2.75rem;
   padding: 0.25rem 0.75rem;
   border-radius: 0.5rem;
-  background: rgba(244, 230, 210, 0.06);
+  background: color-mix(in srgb, var(--on-dark) 6%, transparent);
   margin-bottom: 0.25rem;
 }
 .access-name {
@@ -55,14 +55,14 @@
 .access-value {
   min-width: 3.5rem;
   text-align: right;
-  color: var(--grey);
+  color: var(--quiet-on-dark);
   font-size: var(--fs-body);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
 }
 .access input[type="checkbox"],
 .access input[type="range"] {
-  accent-color: var(--coral);
+  accent-color: var(--brand-on-dark);
 }
 .access input[type="checkbox"] {
   width: 1.25rem;

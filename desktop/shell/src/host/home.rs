@@ -29,9 +29,11 @@ use pikko_shell_core::agent::{AgentDown, AgentSignal};
 use pikko_shell_core::home::{
     ThreadStore, clean_text, home_file, home_job, home_review, jobs_running,
 };
+use pikko_shell_core::wallpaper::DEFAULT_WALLPAPER;
 use serde_json::{Value, json};
 
 use super::Host;
+use crate::native::wallpaper::Wallpapers;
 use crate::services::apps;
 use crate::surfaces::home;
 
@@ -107,7 +109,8 @@ impl Host {
         };
         let (running, waiting) = jobs_running(&self.home_jobs.borrow());
         let count = self.jobs_count(running, waiting);
-        for ev in [&indicator, &layout, &install, &jobs, &count] {
+        let wallpaper = self.home_wallpaper();
+        for ev in [&indicator, &layout, &wallpaper, &install, &jobs, &count] {
             self.emit_to_window(window, ev);
         }
         *self.dock_page.borrow_mut() = Some(window.clone());
@@ -416,9 +419,26 @@ impl Host {
         self.emit_home(&Event::HomeLayout { panel: on });
     }
 
+    /// What the home is drawn on: the main display's wallpaper.
+    pub(super) fn home_wallpaper(&self) -> Event {
+        let main = self.main_of(&super::current_monitors());
+        let wallpapers = self.wallpapers.borrow();
+        let name = match wallpapers
+            .iter()
+            .find(|w| main.as_ref() == Some(w.monitor()))
+        {
+            Some(w) => w.shown(),
+            None => Some(DEFAULT_WALLPAPER),
+        };
+        Event::HomeWallpaper {
+            name: name.map(str::to_owned),
+        }
+    }
+
     /// The windows changed: a panel that has had an app window and has none
     /// now goes back to full width.
     pub(super) fn home_windows_changed(&self) {
+        Wallpapers::set_covered(self.windows.borrow().all().iter().any(|w| !w.minimised));
         if !self.home_panel.get() {
             return;
         }

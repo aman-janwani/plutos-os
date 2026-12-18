@@ -46,7 +46,7 @@ while IFS= read -r f; do
     echo "vendor name in tracked file: $f"
     fail=1
   fi
-done < <(git ls-files -- core desktop os .github)
+done < <(git ls-files -- core desktop os mac .github)
 
 if [ "$fail" = 0 ]; then echo "no-attribution: ok ($RANGE)"; fi
 exit "$fail"

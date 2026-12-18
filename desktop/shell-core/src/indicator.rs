@@ -63,7 +63,7 @@ impl IndicatorModel {
             AgentSignal::Up(info) => self.on_up(info, now),
             AgentSignal::Down | AgentSignal::TooOld => {
                 // Everything agentd said before is void: the requests died
-                // with it. Hollow, never stuck on coral.
+                // with it. Hollow, never stuck on red.
                 *self = IndicatorModel::new();
             }
             AgentSignal::Event(r) => {

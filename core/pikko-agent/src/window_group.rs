@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use pikko_ipc::{WindowBrief, WindowGroup};
 use serde_json::Value;
 
+use crate::computer::{Element, ElementId, NeverShow, Rect};
 use crate::text::clean_plain;
 
 const MAX_WINDOWS: usize = 60;
@@ -14,6 +15,64 @@ const MAX_FIELD: usize = 120;
 const MAX_NAME: usize = 24;
 const MAX_GROUPS: usize = 6;
 const OTHER: &str = "Other";
+
+/// Splits `windows` into those that may go to the model and the ids of
+/// those the never-show list hides (a private window by its title in any
+/// language, a never-show app by its name), which are never sent. The
+/// title is judged whole, before it is cut for the prompt.
+pub fn leave_out_hidden(
+    windows: &[WindowBrief],
+    never_show: &NeverShow,
+) -> (Vec<WindowBrief>, Vec<u64>) {
+    let mut shown = Vec::new();
+    let mut hidden = Vec::new();
+    for w in windows {
+        let as_window = Element {
+            id: ElementId(String::new()),
+            role: "AXWindow".into(),
+            name: String::new(),
+            frame: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 0.0,
+            },
+            secure: false,
+            enabled: true,
+            app_bundle: w.app.clone(),
+            window_title: w.title.clone(),
+            default_button: false,
+            default_button_unknown: false,
+        };
+        if never_show.hides_app_name(&w.app) || never_show.hides(&as_window) {
+            hidden.push(w.id);
+        } else {
+            shown.push(w.clone());
+        }
+    }
+    (shown, hidden)
+}
+
+/// `groups` with `hidden` added to the end of "Other" (made if needed).
+pub fn with_hidden_in_other(mut groups: Vec<WindowGroup>, hidden: &[u64]) -> Vec<WindowGroup> {
+    if hidden.is_empty() {
+        return groups;
+    }
+    match groups.iter_mut().find(|g| g.name == OTHER) {
+        Some(other) => {
+            for id in hidden {
+                if !other.ids.contains(id) {
+                    other.ids.push(*id);
+                }
+            }
+        }
+        None => groups.push(WindowGroup {
+            name: OTHER.into(),
+            ids: hidden.to_vec(),
+        }),
+    }
+    groups
+}
 
 /// At most 60 windows, each field at most 120 characters, cleaned.
 pub fn capped(windows: &[WindowBrief]) -> Vec<WindowBrief> {

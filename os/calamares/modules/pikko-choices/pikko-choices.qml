@@ -171,7 +171,7 @@ Item {
                         onMoved: root.save()
                         Accessible.name: root.w.slider_label
                     },
-                    Words { visible: slider.visible; color: P.sky; text: root.w.slider_value.replace("{gb}", Math.round(slider.value)) },
+                    Words { visible: slider.visible; color: P.working; text: root.w.slider_value.replace("{gb}", Math.round(slider.value)) },
                     // The steps to make room (not_enough_space) show right here, with Replace offered below.
                     Text { visible: root.shortage !== null; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: P.warn
                         font { family: P.font_body; pixelSize: 16; weight: Font.DemiBold }
@@ -191,7 +191,7 @@ Item {
                         Layout.fillWidth: true
                         placeholderText: root.w.replace_name_hint
                         color: P.mist; font { family: P.font_body; pixelSize: 16 }
-                        background: Rectangle { color: P.night; radius: 6; border.color: P.line }
+                        background: Rectangle { color: P.night; radius: 6; border.color: P.field_line }
                         onTextChanged: { root.replaceArmed = false; if (root.selected === "replace") root.save() }
                         Accessible.name: root.w.replace_name_label
                     },
@@ -203,8 +203,8 @@ Item {
                         Accessible.name: text
                         onClicked: { root.selected = "replace"; root.replaceArmed = true; root.save() }
                         padding: 10
-                        contentItem: Text { text: replaceBtn.text; color: replaceBtn.enabled ? P.on_coral : P.muted; font { family: P.font_body; pixelSize: 16; weight: Font.DemiBold } horizontalAlignment: Text.AlignHCenter }
-                        background: Rectangle { color: replaceBtn.enabled ? P.coral : P.surface; radius: 8; border.color: P.line }
+                        contentItem: Text { text: replaceBtn.text; color: replaceBtn.enabled ? P.on_brand : P.muted; font { family: P.font_body; pixelSize: 16; weight: Font.DemiBold } horizontalAlignment: Text.AlignHCenter }
+                        background: Rectangle { color: replaceBtn.enabled ? P.brand : P.surface; radius: 8; border.color: P.line }
                     },
                     Words { visible: root.replaceArmed; color: P.warn; text: root.w.replace_chosen.replace("{name}", root.disk.name + (root.disk.serial !== "" ? " (" + root.w.drive_serial.replace("{serial}", root.disk.serial) + ")" : "")) }
                 ]
@@ -220,8 +220,8 @@ Item {
                         Accessible.name: text
                         onClicked: { root.selected = "advanced"; root.advancedArmed = true; root.save() }
                         padding: 10
-                        contentItem: Text { text: advancedBtn.text; color: P.on_coral; font { family: P.font_body; pixelSize: 16; weight: Font.DemiBold } horizontalAlignment: Text.AlignHCenter }
-                        background: Rectangle { color: P.coral; radius: 8; border.color: P.line }
+                        contentItem: Text { text: advancedBtn.text; color: P.on_brand; font { family: P.font_body; pixelSize: 16; weight: Font.DemiBold } horizontalAlignment: Text.AlignHCenter }
+                        background: Rectangle { color: P.brand; radius: 8; border.color: P.line }
                     },
                     Words { visible: root.advancedArmed; color: P.warn; text: root.w.advanced_chosen }
                 ]

@@ -8,7 +8,7 @@ body,
   height: 100%;
 }
 body {
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-regular);
@@ -33,12 +33,12 @@ body {
   gap: 8px;
   padding: 10px;
   border-radius: 14px;
-  background: rgba(46, 43, 51, 0.94);
+  background: color-mix(in srgb, var(--surface-dark) 94%, transparent);
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.4);
 }
 [data-hc] .bar {
-  background: var(--ink);
-  outline: 2px solid var(--mist);
+  background: var(--ground);
+  outline: 2px solid var(--on-dark);
 }
 [data-motion="enter"] .bar {
   transform-origin: 50% 100%;
@@ -54,14 +54,14 @@ body {
   border-radius: 10px;
 }
 .bar .btn:focus-visible {
-  outline: 2px solid var(--mist);
+  outline: 2px solid var(--on-dark);
   outline-offset: 2px;
 }
 .note {
   flex-basis: 100%;
   margin: 0;
   text-align: center;
-  color: #d9cdc0;
+  color: var(--quiet-on-glass);
 }
 .note:empty {
   display: none;
@@ -71,7 +71,7 @@ body {
   position: relative;
   height: 100%;
   cursor: crosshair;
-  background: rgba(46, 43, 51, 0.35);
+  background: color-mix(in srgb, var(--surface-dark) 35%, transparent);
   user-select: none;
   touch-action: none;
 }
@@ -83,14 +83,14 @@ body {
   padding: 8px 14px;
   border-radius: 10px;
   transform: translate(-50%, -50%);
-  background: rgba(46, 43, 51, 0.94);
+  background: color-mix(in srgb, var(--surface-dark) 94%, transparent);
   pointer-events: none;
 }
 .pick {
   position: absolute;
-  border: 1px solid var(--mist);
+  border: 1px solid var(--on-dark);
   /* The rectangle stays clear; everything around it dims. */
-  box-shadow: 0 0 0 100vmax rgba(46, 43, 51, 0.45);
+  box-shadow: 0 0 0 100vmax rgba(18, 21, 28, 0.45);
   pointer-events: none;
 }
 .size {
@@ -99,7 +99,7 @@ body {
   bottom: -26px;
   padding: 2px 8px;
   border-radius: 8px;
-  background: rgba(46, 43, 51, 0.94);
+  background: color-mix(in srgb, var(--surface-dark) 94%, transparent);
   font-family: var(--font-ui);
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);

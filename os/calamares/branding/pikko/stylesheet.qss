@@ -1,12 +1,12 @@
 /* Qt widgets part of the installer (welcome, keyboard, time zone, users). Colours are the
    values of palette.toml. */
-QWidget { background-color: #16141A; color: #F4E6D2; font-family: "Inter"; }
+QWidget { background-color: #0E1116; color: #F2F4F8; font-family: "Inter"; }
 QLabel { background: transparent; }
-QPushButton { background-color: #2E2B33; color: #F4E6D2; border: 1px solid #8E3B22; border-radius: 8px; padding: 6px 16px; }
-QPushButton:default, QPushButton:hover { background-color: #C98E62; color: #16141A; border-color: #C98E62; }
-QPushButton:disabled { color: #A8A2AF; background-color: #16141A; border-color: #2E2B33; }
-QLineEdit, QComboBox, QListView, QTreeView { background-color: #2E2B33; color: #F4E6D2; border: 1px solid #8E3B22; border-radius: 6px; selection-background-color: #C98E62; selection-color: #16141A; }
-QAbstractItemView, QAbstractScrollArea { background-color: #2E2B33; color: #F4E6D2; }
-QListView::item:selected { background-color: #C98E62; color: #16141A; }
-#sidebarApp, ProgressTreeView, ProgressTreeView::item { background-color: #2E2B33; color: #F4E6D2; }
-ProgressTreeView::item:selected { background-color: #C98E62; color: #16141A; }
+QPushButton { background-color: #181C24; color: #F2F4F8; border: 1px solid #6B7485; border-radius: 8px; padding: 6px 16px; }
+QPushButton:default, QPushButton:hover { background-color: #1F4FC4; color: #FFFFFF; border-color: #8FB0FF; }
+QPushButton:disabled { color: #9AA3B2; background-color: #0E1116; border-color: #262C37; }
+QLineEdit, QComboBox, QListView, QTreeView { background-color: #181C24; color: #F2F4F8; border: 1px solid #6B7485; border-radius: 6px; selection-background-color: #1F4FC4; selection-color: #FFFFFF; }
+QAbstractItemView, QAbstractScrollArea { background-color: #181C24; color: #F2F4F8; }
+QListView::item:selected { background-color: #1F4FC4; color: #FFFFFF; }
+#sidebarApp, ProgressTreeView, ProgressTreeView::item { background-color: #181C24; color: #F2F4F8; }
+ProgressTreeView::item:selected { background-color: #1F4FC4; color: #FFFFFF; }

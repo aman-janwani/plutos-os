@@ -4,7 +4,7 @@
    scrolls inside when there are many, without a scroll bar. */
 
 body {
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-regular);
@@ -31,15 +31,15 @@ body {
   padding: 16px;
   border-radius: 24px;
   border: 1px solid rgba(255, 255, 255, 0.13);
-  background: rgba(46, 43, 51, var(--tint-opacity));
+  background: rgba(24, 28, 36, var(--tint-opacity));
   box-shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.7);
 }
 .panel:focus {
   outline: none;
 }
 [data-hc] .panel {
-  background: var(--ink);
-  border-color: var(--mist);
+  background: var(--ground);
+  border-color: var(--on-dark);
 }
 /* Grows from its top right corner, under the menu bar's clock. */
 .panel {
@@ -72,7 +72,7 @@ body {
   border: 0;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.1);
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-medium);
@@ -100,7 +100,7 @@ body {
   line-height: var(--lh-caption);
   letter-spacing: 0.02em;
   font-variant-numeric: tabular-nums;
-  color: #d9cdc0;
+  color: var(--quiet-on-glass);
 }
 
 /* In the panel the cards sit on its tint: a lighter box, no second tint. */
@@ -109,7 +109,7 @@ body {
   border-color: transparent;
 }
 [data-hc] .panel .note {
-  border-color: var(--mist);
+  border-color: var(--on-dark);
 }
 
 .muted {
@@ -118,7 +118,7 @@ body {
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
-  color: #d9cdc0;
+  color: var(--quiet-on-glass);
 }
 
 .notice {
@@ -126,7 +126,7 @@ body {
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
-  color: var(--peach);
+  color: var(--on-dark);
 }
 .notice:empty {
   display: none;

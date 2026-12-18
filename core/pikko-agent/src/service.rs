@@ -80,6 +80,9 @@ pub struct Service {
     /// The assistant's saved choices, and where they are kept.
     pub prefs: Mutex<Prefs>,
     pub prefs_path: Option<PathBuf>,
+    /// The person's never-show list (`~/.config/pikko/never-show.toml`),
+    /// read again for each window sort; None is the built-in list.
+    pub never_show_path: Option<PathBuf>,
     /// The recent cloud calls (when, which model, what it cost).
     pub cloud_log: Mutex<CloudLog>,
     /// The on-device model that sorts windows. `None` in this release: there
@@ -318,6 +321,7 @@ impl Service {
             lock,
             prefs: Mutex::new(Prefs::default()),
             prefs_path: None,
+            never_show_path: None,
             cloud_log: Mutex::new(CloudLog::in_memory()),
             group_model: None,
             group_model_ok: AtomicBool::new(false),
@@ -377,6 +381,12 @@ impl Service {
         }
         self.prefs = Mutex::new(loaded);
         self.prefs_path = Some(path);
+        self
+    }
+
+    /// Reads the never-show list from `path` whenever windows are sorted.
+    pub fn with_never_show_file(mut self, path: PathBuf) -> Service {
+        self.never_show_path = Some(path);
         self
     }
 
@@ -1069,6 +1079,15 @@ impl Service {
         let Some(model) = &self.group_model else {
             return no_model();
         };
+        // Never-show windows (private ones, password managers) are never
+        // sent, whatever the shell sent: they go to "Other".
+        let (windows, hidden) = match self.never_show() {
+            Some(list) => window_group::leave_out_hidden(&windows, &list),
+            None => (Vec::new(), windows.iter().map(|w| w.id).collect()),
+        };
+        if windows.is_empty() {
+            return Response::WindowGroups(window_group::with_hidden_in_other(Vec::new(), &hidden));
+        }
         let ids: Vec<u64> = window_group::capped(&windows)
             .iter()
             .map(|w| w.id)
@@ -1077,13 +1096,32 @@ impl Service {
         match model.chat(&msgs, &[]).await {
             Ok(Reply::Text(raw)) => {
                 self.group_model_ok.store(true, Ordering::SeqCst);
-                Response::WindowGroups(window_group::validate(&ids, &raw))
+                Response::WindowGroups(window_group::with_hidden_in_other(
+                    window_group::validate(&ids, &raw),
+                    &hidden,
+                ))
             }
             Ok(Reply::ToolCalls(_)) => no_model(),
             Err(_) => {
                 self.group_model_ok.store(false, Ordering::SeqCst);
                 no_model()
             }
+        }
+    }
+
+    /// The never-show list as it is now: the built-in one when there is no
+    /// file; None when the file can't be read or isn't written correctly
+    /// (then no window is sent: guessing could send a hidden one).
+    fn never_show(&self) -> Option<crate::computer::NeverShow> {
+        let Some(path) = &self.never_show_path else {
+            return Some(crate::computer::NeverShow::default());
+        };
+        match std::fs::read_to_string(path) {
+            Ok(text) => crate::computer::NeverShow::from_toml(&text).ok(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Some(crate::computer::NeverShow::default())
+            }
+            Err(_) => None,
         }
     }
 

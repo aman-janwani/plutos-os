@@ -592,15 +592,15 @@ fn add_css() {
     let css = gtk4::CssProvider::new();
     css.load_from_string(
         "window.pikko-safe-window { background: transparent; }\n\
-         .pikko-safe { background: rgba(46, 43, 51, 0.96); color: #F4E6D2; \
+         .pikko-safe { background: rgba(24, 28, 36, 0.96); color: #F2F4F8; \
            border-radius: 16px; padding: 24px; min-width: 420px; font-family: Inter; }\n\
-         .pikko-safe .words { font-family: Sora; font-size: 13.5pt; font-weight: 600; }\n\
-         .pikko-safe .status, .pikko-safe .question { color: #F4E6D2; }\n\
+         .pikko-safe .words { font-family: \"Inter Display\", Inter; font-size: 13.5pt; font-weight: 600; }\n\
+         .pikko-safe .status, .pikko-safe .question { color: #F2F4F8; }\n\
          .pikko-safe button { border-radius: 10px; padding: 6px 16px; }\n\
-         .pikko-safe button.suggested-action { background: #C98E62; color: #16141A; }\n\
-         .pikko-safe *:focus-visible { outline: 2px solid #8CCBEA; }\n\
-         .pikko-hc .pikko-safe { background: #16141A; color: #FFFFFF; \
-           border: 2px solid #F4E6D2; }\n\
+         .pikko-safe button.suggested-action { background: #8FB0FF; color: #12151C; }\n\
+         .pikko-safe *:focus-visible { outline: 2px solid #8FB0FF; }\n\
+         .pikko-hc .pikko-safe { background: #0E1116; color: #FFFFFF; \
+           border: 2px solid #FFFFFF; }\n\
          .pikko-hc .pikko-safe .status, .pikko-hc .pikko-safe .question { color: #FFFFFF; }",
     );
     gtk4::style_context_add_provider_for_display(

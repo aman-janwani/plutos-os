@@ -65,48 +65,54 @@ def doc(title, blocks):
     return {"format_version": 1, "title": title, "page": "A4", "blocks": blocks}
 
 
-lab = doc("Lab report", [
-    h(1, "Lab report: title of the experiment"),
-    p(run("Name: ", bold=True), "your name   ", run("Class: ", bold=True), "class and section   ",
-      run("Date: ", bold=True), "date of the experiment"),
-    p(run("Lab partner: ", bold=True), "name (if you worked together)   ", run("Teacher: ", bold=True), "teacher's name"),
-    h(2, "Aim"),
-    hint("One sentence: what are you trying to find out or show?"),
-    h(2, "Apparatus and materials"),
-    ul("List everything you used", "Give sizes or ranges where they matter"),
-    h(2, "Theory"),
-    hint("The idea behind the experiment, and the formula you will use. Say what each symbol means."),
-    h(2, "Method"),
-    ol("Set up the apparatus as shown in your diagram.", "Say what you changed, and what you measured.",
-       "Say how many times you repeated it."),
-    hint("Add a labelled diagram here. Use Insert, then Picture."),
-    h(2, "Observations"),
-    table(["Trial", "What you changed", "What you measured", "Units"],
-          ["1", "", "", ""], ["2", "", "", ""], ["3", "", "", ""], ["Mean", "", "", ""]),
-    h(2, "Calculations"),
-    hint("Show one full worked example, then say the rest were done the same way."),
-    h(2, "Results"),
-    hint("Your final answer, with its units, and how sure you are of it (the spread of your trials)."),
-    h(2, "Discussion"),
-    ul("Does the result match what the theory says? If not, by how much?",
-       "What could have caused errors, and which mattered most?",
-       "What would you change to make it better?"),
-    h(2, "Conclusion"),
-    hint("Answer the aim in one or two sentences."),
+letter = doc("Letter", [
+    p("Your name", align="Right"),
+    p("Your address", align="Right"),
+    p("Your phone or email", align="Right"),
+    p("The date", align="Right"),
+    p("Name of the person you are writing to"),
+    p("Their address"),
+    p("Dear (their name),"),
+    p(run("About: ", bold=True), "what this letter is about, in a few words"),
+    hint("Start with why you are writing, in one or two sentences."),
+    hint("Then the details: what happened, when, and any number they need to find it (an order, an account or a booking)."),
+    hint("End with what you would like to happen next, and by when."),
+    p("Thank you for your time."),
+    p("Yours sincerely,"),
+    hint("Sign here if you print it"),
+    p("Your name"),
+])
+
+cv = doc("CV", [
+    h(1, "Your name"),
+    p(run("Phone: ", bold=True), "your number   ", run("Email: ", bold=True), "your address   ",
+      run("Lives in: ", bold=True), "town or city"),
+    h(2, "About me"),
+    hint("Two or three sentences: what you do, what you are good at, and the kind of work you want next."),
+    h(2, "Experience"),
+    p(run("Job title, where you worked", bold=True)),
+    p(run("Start month and year to end month and year", italic=True)),
+    ul("What you did, starting with a verb: ran, built, sold, looked after", "Something you made better, with a number if you have one"),
+    p(run("The job before that, where you worked", bold=True)),
+    p(run("Start month and year to end month and year", italic=True)),
+    ul("What you did", "What you are proud of"),
+    h(2, "Education and training"),
+    table(["Year", "What you finished", "Where"], ["", "", ""], ["", "", ""]),
+    h(2, "Skills"),
+    ul("A skill the job asks for", "A tool or machine you know well", "Languages you speak, and how well"),
     h(2, "References"),
-    hint("Your textbook, notes or website, with the page or the address."),
+    hint("Two people who know your work, with how to reach them. Ask them first. Or write: available if you ask."),
 ])
 
 essay = doc("Essay", [
     h(1, "Essay title"),
-    p(run("Name: ", bold=True), "your name   ", run("Subject: ", bold=True), "subject   ",
-      run("Teacher: ", bold=True), "teacher's name   ", run("Date: ", bold=True), "date"),
+    p(run("By: ", bold=True), "your name   ", run("Date: ", bold=True), "date"),
     h(2, "Introduction"),
     hint("Start with something that makes the reader want to know more. Give a little background. "
-         "End with your thesis: the one sentence your whole essay argues."),
+         "End with your main point: the one sentence your whole essay argues."),
     h(2, "First argument"),
     hint("Point: say what this paragraph is about. Evidence: a fact, a quotation or an example. "
-         "Explain: why it proves your point. Link: how it leads to your thesis."),
+         "Explain: why it proves your point. Link: how it leads to your main point."),
     h(2, "Second argument"),
     hint("Point, evidence, explain, link."),
     h(2, "Third argument"),
@@ -114,13 +120,14 @@ essay = doc("Essay", [
     h(2, "The other side"),
     hint("What would someone who disagrees say? Answer them fairly, then say why you still think you are right."),
     h(2, "Conclusion"),
-    hint("Say your thesis again in new words. Sum up your arguments in a line each. "
+    hint("Say your main point again in new words. Sum up your arguments in a line each. "
          "End with what it means, not with new evidence."),
     h(2, "References"),
-    hint("Every book, article or site you used, in the style your teacher asks for."),
+    hint("Every book, article or site you used, with the page or the web address."),
 ])
 
-write("lab-report.pikkodoc", lab)
+write("letter.pikkodoc", letter)
+write("cv.pikkodoc", cv)
 write("essay.pikkodoc", essay)
 
 
@@ -138,77 +145,65 @@ def book(title, sheets):
     return {"format_version": 1, "title": title, "sheets": sheets}
 
 
-# Revision timetable
-days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-slots = ["6:00 - 7:00", "7:00 - 8:00", "16:00 - 17:00", "17:00 - 18:00", "18:00 - 19:00", "19:00 - 20:00",
-         "20:00 - 21:00", "21:00 - 22:00"]
-plan = {  # (slot, day) -> subject: a start that is meant to be replaced
-    (0, 0): "Maths", (0, 2): "Maths", (0, 4): "Maths", (2, 0): "Physics", (2, 1): "Chemistry", (2, 2): "Physics",
-    (2, 3): "Chemistry", (2, 4): "English", (3, 0): "Physics", (3, 1): "Chemistry", (3, 3): "Biology",
-    (4, 1): "Maths", (4, 3): "Maths", (5, 5): "Past papers", (6, 5): "Past papers", (3, 6): "Rest", (4, 6): "Rest",
-}
-tt = [cell(0, 0, "Revision timetable", bold=True),
-      cell(1, 0, "Week starting"), cell(1, 1, "type the date")]
-tt += [cell(3, 0, "Time", bold=True)] + [cell(3, 1 + i, d, bold=True) for i, d in enumerate(days)]
-for r, s in enumerate(slots):
-    tt.append(cell(4 + r, 0, s))
-for (r, c), v in plan.items():
-    tt.append(cell(4 + r, 1 + c, v))
-last = 4 + len(slots) - 1  # 0-based last slot row
-tt.append(cell(last + 2, 0, "Study blocks", bold=True))
-for i in range(7):
-    col = "BCDEFGH"[i]
-    tt.append(cell(last + 2, 1 + i, f'=COUNTA({col}5:{col}{last + 1})'))
-tt.append(cell(last + 3, 0, "Total this week", bold=True))
-tt.append(cell(last + 3, 1, f"=SUM(B{last + 3}:H{last + 3})", bold=True))
-tt.append(cell(last + 5, 0, "Tip: a block is one hour. Keep Sunday evening light, and put your hardest subject in your best hour."))
+# Every column in the grid is as wide as about 12 letters, so labels are short.
+# Money has no sign (Number2): the same sheet works in any currency.
+MONEY = "Number2"
 
-subjects = [cell(0, 0, "Subject", bold=True), cell(0, 1, "Exam date", bold=True),
-            cell(0, 2, "Hours planned", bold=True), cell(0, 3, "Hours done", bold=True),
-            cell(0, 4, "Done", bold=True)]
-for i, (sub, planned) in enumerate([("Maths", 20), ("Physics", 16), ("Chemistry", 16), ("Biology", 12), ("English", 8)]):
-    r = 1 + i
-    subjects += [cell(r, 0, sub), cell(r, 1, "type the date"), cell(r, 2, str(planned)), cell(r, 3, "0"),
-                 cell(r, 4, f"=IF(C{r + 1}=0,0,D{r + 1}/C{r + 1})", "Percent")]
-subjects += [cell(7, 0, "All subjects", bold=True), cell(7, 2, "=SUM(C2:C6)", bold=True),
-             cell(7, 3, "=SUM(D2:D6)", bold=True), cell(7, 4, "=IF(C8=0,0,D8/C8)", "Percent", True)]
-
-write("revision-timetable.pikkosheet", book("Revision timetable", [
-    sheet("Week", [110, 90, 90, 90, 90, 90, 90, 90], tt),
-    sheet("Subjects", [140, 110, 110, 110, 80], subjects,
-          [{"kind": "Bar", "title": "Hours done by subject",
-            "series": [{"name": "Hours done", "values": "D2:D6", "labels": "A2:A6"}], "anchor": [9, 0]}]),
-]))
+# Invoice
+inv = [cell(0, 0, "Invoice", bold=True),
+       cell(1, 0, "Invoice no."), cell(1, 1, "a number"),
+       cell(2, 0, "Date"), cell(2, 1, "the date"),
+       cell(3, 0, "Pay by"), cell(3, 1, "the date"),
+       cell(5, 0, "From", bold=True), cell(5, 2, "To", bold=True)]
+for i, (ours, theirs) in enumerate([("Your name", "Their name"), ("Address", "Address"), ("Email", "Email")]):
+    inv += [cell(6 + i, 0, ours), cell(6 + i, 2, theirs)]
+inv += [cell(10, i, t, bold=True) for i, t in enumerate(["Description", "Quantity", "Price", "Amount"])]
+lines = [("Item or work", "2", "50"), ("Item or work", "1", "120"), ("Item or work", "3", "15"),
+         ("", "", ""), ("", "", ""), ("", "", "")]
+for i, (what, qty, price) in enumerate(lines):
+    r = 11 + i
+    if what:
+        inv += [cell(r, 0, what), cell(r, 1, qty), cell(r, 2, price, MONEY)]
+    # A line without both a quantity and a price shows nothing, not 0.00.
+    inv.append(cell(r, 3, f'=IF(OR(B{r + 1}="",C{r + 1}=""),"",B{r + 1}*C{r + 1})', MONEY))
+inv += [cell(18, 2, "Subtotal"), cell(18, 3, "=SUM(D12:D17)", MONEY),
+        cell(19, 2, "Tax rate"), cell(19, 3, "0.1", "Percent"),
+        cell(20, 2, "Tax"), cell(20, 3, "=ROUND(D19*D20,2)", MONEY),
+        cell(21, 2, "Total", bold=True), cell(21, 3, "=D19+D21", MONEY, True),
+        cell(23, 0, "How to pay", bold=True), cell(24, 0, "Bank details"), cell(25, 0, "Thank you")]
+write("invoice.pikkosheet", book("Invoice", [sheet("Invoice", [220, 110, 150, 110], inv)]))
 
 # Budget
-bud = [cell(0, 0, "Monthly budget", bold=True), cell(1, 0, "Month"), cell(1, 1, "type the month"),
+bud = [cell(0, 0, "My budget", bold=True), cell(1, 0, "Month"), cell(1, 1, "the month"),
        cell(3, 0, "Money in", bold=True), cell(3, 1, "Planned", bold=True), cell(3, 2, "Actual", bold=True),
        cell(3, 3, "Difference", bold=True)]
-income = [("Pocket money", 3000), ("Part-time work", 2000), ("Scholarship", 0)]
+income = [("Pay", 3000), ("Other income", 200), ("Gifts", 0)]
 for i, (n, v) in enumerate(income):
     r = 4 + i
-    bud += [cell(r, 0, n), cell(r, 1, str(v), "Rupee"), cell(r, 2, str(v), "Rupee"),
-            cell(r, 3, f"=C{r + 1}-B{r + 1}", "Rupee")]
-bud += [cell(7, 0, "Total in", bold=True), cell(7, 1, "=SUM(B5:B7)", "Rupee", True),
-        cell(7, 2, "=SUM(C5:C7)", "Rupee", True), cell(7, 3, "=C8-B8", "Rupee", True)]
+    bud += [cell(r, 0, n), cell(r, 1, str(v), MONEY), cell(r, 2, str(v), MONEY),
+            cell(r, 3, f"=C{r + 1}-B{r + 1}", MONEY)]
+bud += [cell(7, 0, "Total in", bold=True), cell(7, 1, "=SUM(B5:B7)", MONEY, True),
+        cell(7, 2, "=SUM(C5:C7)", MONEY, True), cell(7, 3, "=C8-B8", MONEY, True)]
 bud += [cell(9, 0, "Money out", bold=True), cell(9, 1, "Planned", bold=True), cell(9, 2, "Actual", bold=True),
         cell(9, 3, "Difference", bold=True)]
-spend = [("Food and snacks", 1500), ("Travel", 600), ("Books and printing", 500), ("Phone and data", 300),
-         ("Fun and friends", 600), ("Savings", 1000)]
+spend = [("Home", 1000), ("Food", 450), ("Bills", 250), ("Travel", 200), ("Health", 100), ("Fun", 200),
+         ("Savings", 300)]
 for i, (n, v) in enumerate(spend):
     r = 10 + i
-    bud += [cell(r, 0, n), cell(r, 1, str(v), "Rupee"), cell(r, 2, "0", "Rupee"),
-            cell(r, 3, f"=B{r + 1}-C{r + 1}", "Rupee")]
-bud += [cell(16, 0, "Total out", bold=True), cell(16, 1, "=SUM(B11:B16)", "Rupee", True),
-        cell(16, 2, "=SUM(C11:C16)", "Rupee", True), cell(16, 3, "=B17-C17", "Rupee", True)]
-bud += [cell(18, 0, "Left over", bold=True), cell(18, 1, "=B8-B17", "Rupee", True),
-        cell(18, 2, "=C8-C17", "Rupee", True),
-        cell(19, 0, "Over budget?"), cell(19, 2, '=IF(C19<0,"Yes: spend less","No")')]
-bud += [cell(21, 0, "Tip: fill Actual as you spend. A positive Difference under Money out means you spent less than planned.")]
+    bud += [cell(r, 0, n), cell(r, 1, str(v), MONEY), cell(r, 2, "0", MONEY),
+            cell(r, 3, f"=B{r + 1}-C{r + 1}", MONEY)]
+bud += [cell(17, 0, "Total out", bold=True), cell(17, 1, "=SUM(B11:B17)", MONEY, True),
+        cell(17, 2, "=SUM(C11:C17)", MONEY, True), cell(17, 3, "=B18-C18", MONEY, True)]
+bud += [cell(19, 0, "What is left", bold=True), cell(19, 1, "=B8-B18", MONEY, True),
+        cell(19, 2, "=C8-C18", MONEY, True),
+        cell(20, 0, "Overspent?"), cell(20, 2, '=IF(C20<0,"Yes","No")')]
+# Difference is Actual - Planned for money in and Planned - Actual for money
+# out, so above zero is good in both. One short word a cell, read across.
+bud += [cell(22, i, t) for i, t in enumerate(["Difference:", "above zero", "is good, in", "and out."])]
 write("budget.pikkosheet", book("Budget", [
     sheet("Budget", [190, 110, 110, 110], bud,
           [{"kind": "Pie", "title": "Where the money goes",
-            "series": [{"name": "Planned", "values": "B11:B16", "labels": "A11:A16"}], "anchor": [3, 5]}]),
+            "series": [{"name": "Planned", "values": "B11:B17", "labels": "A11:A17"}], "anchor": [3, 5]}]),
 ]))
 
 
@@ -223,8 +218,8 @@ def slide(layout, title, body=(), right=(), notes=""):
             "right": [runs(r) for r in right], "image": None, "notes": notes}
 
 
-deck = {"format_version": 1, "title": "Class presentation", "theme": "Pikko", "slides": [
-    slide("Title", "Title of your talk", ["Your name, class and date"],
+deck = {"format_version": 1, "title": "Presentation", "theme": "Pikko", "slides": [
+    slide("Title", "Title of your talk", ["Your name and the date"],
           notes="Say hello, say your name, and say what you will talk about in one sentence."),
     slide("TitleBody", "What we will cover",
           ["The question we asked", "What we found out", "Why it matters", "What to remember"],
@@ -247,4 +242,4 @@ deck = {"format_version": 1, "title": "Class presentation", "theme": "Pikko", "s
     slide("Title", "Thank you", ["Any questions?"],
           notes="Smile, stop talking, and wait. Count to five before you answer the first question."),
 ]}
-write("class-presentation.pikkoslides", deck)
+write("presentation.pikkoslides", deck)

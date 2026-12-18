@@ -258,6 +258,8 @@ test("goldens", async ({ page }) => {
   await tab(page, "Convert");
   await page.getByRole("textbox", { name: "From value" }).fill("10");
   await expect(page.getByRole("textbox", { name: "To value" })).toHaveValue("6.21371192237");
+  // Light text on the engine's own white box can't be read.
+  for (const box of await page.locator(".convert select").all()) await expect(box).toHaveCSS("color-scheme", "dark");
   await expect(page).toHaveScreenshot("calc-convert.png");
   expect(await serious(page)).toEqual([]);
 

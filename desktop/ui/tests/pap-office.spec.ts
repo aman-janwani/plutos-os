@@ -52,7 +52,7 @@ async function openBook(page: Page, token = "tok-marks") {
 /** Opens a new file of `kind` from Home; its tab is the next number. */
 async function newTab(page: Page, kind: "document" | "spreadsheet" | "presentation") {
   await page.getByRole("tab", { name: "Home" }).click();
-  await page.getByRole("button", { name: `New ${kind}` }).click();
+  await page.getByRole("button", { name: `New ${kind}`, exact: true }).click();
 }
 
 /** The frames sent for `tab` (OFFICE: the Office page's own), in order. */

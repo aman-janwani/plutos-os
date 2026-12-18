@@ -481,6 +481,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
         ..Service::new(executor, chooser, system_lock()).with_made_apps(made)
     }
     .with_prefs(prefs, Some(prefs_path))
+    .with_never_show_file(config.join("never-show.toml"))
     .with_cloud_log(CloudLog::load(&data.join("cloud-log.json")));
     let service = match journal {
         Some(j) => service.with_journal(j),

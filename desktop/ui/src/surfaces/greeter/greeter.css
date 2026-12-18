@@ -1,11 +1,11 @@
-/* The greeter: the wallpaper behind, the clock, round tiles for the people,
+/* The greeter: plain dark ground, the clock, round tiles for the people,
    the host's password field under the picked one, and a quiet corner for
    status, accessibility and power. Nothing moves when words come and go: every
    line has its room. */
 .greeter {
   position: fixed;
   inset: 0;
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-headline);
   line-height: 1.4;
@@ -63,7 +63,7 @@
   font-weight: var(--fw-medium);
   line-height: 24px;
   letter-spacing: var(--ls-headline);
-  color: var(--peach);
+  color: var(--on-dark);
   min-height: 24px;
 }
 .time {
@@ -82,7 +82,7 @@
   width: min(560px, calc(100vw - 32px));
   min-height: 24px;
   text-align: center;
-  color: var(--peach);
+  color: var(--on-dark);
 }
 
 .people {
@@ -106,7 +106,7 @@
   cursor: default;
 }
 .person[aria-selected="true"] {
-  background: rgba(46, 43, 51, 0.78);
+  background: color-mix(in srgb, var(--surface-dark) 78%, transparent);
 }
 .face {
   position: relative;
@@ -122,7 +122,7 @@
   object-fit: cover;
 }
 .avatar.blank {
-  background: var(--sky);
+  background: var(--brand-on-dark);
   color: var(--ink);
   display: grid;
   place-items: center;
@@ -139,8 +139,8 @@
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: var(--coral);
-  border: 3px solid var(--ink);
+  background: var(--working-on-dark);
+  border: 3px solid var(--ground);
 }
 .name {
   max-width: 100%;
@@ -163,8 +163,8 @@
 }
 .pw-slot {
   flex: none;
-  background: rgba(46, 43, 51, 0.68);
-  border: 1px solid rgba(244, 230, 210, 0.22);
+  background: color-mix(in srgb, var(--surface-dark) 68%, transparent);
+  border: 1px solid color-mix(in srgb, var(--on-dark) 22%, transparent);
   border-radius: 12px;
 }
 .say {
@@ -177,7 +177,7 @@
   font-weight: var(--fw-regular);
   line-height: 22px;
   letter-spacing: var(--ls-body);
-  color: var(--peach);
+  color: var(--on-dark);
 }
 .row {
   display: flex;
@@ -190,7 +190,7 @@
   background: transparent;
   border: 0;
   padding: 6px 8px;
-  color: var(--sky);
+  color: var(--brand-on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   font-weight: var(--fw-regular);
@@ -232,8 +232,8 @@
   z-index: 2;
   width: 280px;
   padding: 6px;
-  background: rgba(46, 43, 51, 0.92);
-  border: 1px solid rgba(244, 230, 210, 0.22);
+  background: color-mix(in srgb, var(--surface-dark) 92%, transparent);
+  border: 1px solid color-mix(in srgb, var(--on-dark) 22%, transparent);
   border-radius: 12px;
   display: flex;
   flex-direction: column;
@@ -251,20 +251,20 @@
   background: transparent;
   border: 0;
   border-radius: 8px;
-  color: var(--mist);
+  color: var(--on-dark);
   font: inherit;
   text-align: left;
 }
 .menu-item:hover {
-  background: rgba(46, 43, 51, 0.78);
+  background: color-mix(in srgb, var(--surface-dark) 78%, transparent);
 }
 .check {
   width: 16px;
-  color: var(--sky);
+  color: var(--brand-on-dark);
 }
 .menu-note {
   margin: 4px 10px;
-  color: var(--peach);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-caption);
   font-weight: var(--fw-regular);
@@ -277,9 +277,9 @@
 .btn {
   padding: 8px 16px;
   border-radius: 10px;
-  border: 1px solid rgba(244, 230, 210, 0.22);
-  background: rgba(46, 43, 51, 0.68);
-  color: var(--mist);
+  border: 1px solid color-mix(in srgb, var(--on-dark) 22%, transparent);
+  background: color-mix(in srgb, var(--surface-dark) 68%, transparent);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   font-weight: var(--fw-regular);
@@ -287,7 +287,7 @@
   letter-spacing: var(--ls-body);
 }
 .btn:hover {
-  background: rgba(244, 230, 210, 0.22);
+  background: color-mix(in srgb, var(--on-dark) 22%, transparent);
 }
 :root[data-contrast="high"] .btn,
 :root[data-contrast="high"] .menu {
@@ -298,8 +298,8 @@
 /* The logo, top centre: it builds itself once when the page opens. */
 .brand {
   position: absolute;
-  top: 10px;
+  top: 16px;
   left: 50%;
   translate: -50% 0;
-  color: var(--mist);
+  color: var(--on-dark);
 }

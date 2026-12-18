@@ -20,6 +20,7 @@ use pikko_apps_core::files::{Kind, display_name, kind_of};
 use pikko_web_host::scheme::Dynamic;
 
 use super::ops::content_type;
+use super::zip::ZIP;
 use super::{Files, Via, resolve};
 use crate::backend::AppCtx;
 
@@ -97,6 +98,9 @@ pub async fn preview(files: &Files, ctx: &AppCtx, token: &str) -> Result<Preview
     }
     let name = p.file_name().map(display_name).unwrap_or_default();
     let ct = content_type(&p).await;
+    if ct.as_deref() == Some(ZIP) {
+        return Ok(Preview::Zip);
+    }
     let kind = kind_of(&name, ct.as_deref());
     let texty = kind == Kind::Text || ct.as_deref().is_some_and(|c| c.starts_with("text/"));
     if kind == Kind::Image {

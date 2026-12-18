@@ -48,7 +48,7 @@ provider: string,
 /**
  * The person's first name, for the greeting (empty when unknown).
  */
-person: string, cloud_configured: boolean, online: boolean, } } | { "event": "home_layout", "data": { panel: boolean, } } | { "event": "home_install", "data": { available: boolean, } } | { "event": "jobs_running", "data": { running: number, waiting: number, 
+person: string, cloud_configured: boolean, online: boolean, } } | { "event": "home_layout", "data": { panel: boolean, } } | { "event": "home_wallpaper", "data": { name: string | null, } } | { "event": "home_install", "data": { available: boolean, } } | { "event": "jobs_running", "data": { running: number, waiting: number, 
 /**
  * Agent mode only: the menu bar's jobs item opens a menu with "Stop
  * all jobs". Left out when agent mode is off, so the event is

@@ -3,6 +3,7 @@
 # Firefox and any other app stay under "Open with".
 [Default Applications]
 inode/directory=org.pikkoos.Files.desktop
+application/zip=org.pikkoos.Files.desktop
 application/pdf=org.pikkoos.Viewer.desktop
 text/plain=org.pikkoos.Viewer.desktop
 application/x-pikko-doc=org.pikkoos.Office.desktop

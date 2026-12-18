@@ -26,5 +26,9 @@ if [ "$WANT" != "$HAVE" ]; then
   docker build --label "org.pikkoos.labwc.dockerfile=$WANT" -t "$IMAGE" - <"$HERE/build.Dockerfile" >&2
 fi
 
-docker run --rm -v "$HERE:/pkg" -w /pkg "$IMAGE" bash build.sh "$@"
+# PIKKO_DOCKER_MEMORY (e.g. 9g): the most memory the container may use, swap
+# included (a shared test computer keeps the rest for others).
+MEM=()
+[ -n "${PIKKO_DOCKER_MEMORY:-}" ] && MEM=(--memory "$PIKKO_DOCKER_MEMORY" --memory-swap "$PIKKO_DOCKER_MEMORY")
+docker run --rm ${MEM[@]+"${MEM[@]}"} -v "$HERE:/pkg" -w /pkg "$IMAGE" bash build.sh "$@"
 if [ "${1:-}" = "--stock" ]; then ls -1 "$HERE/out/stock/usr/bin/labwc"; else ls -1 "$HERE/out"/*.deb; fi

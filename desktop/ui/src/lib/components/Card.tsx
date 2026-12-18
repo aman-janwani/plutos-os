@@ -1,6 +1,6 @@
 // A reply or approval card: one root element (a protected surface's
 // rectangle for computer control), a where-tag ("on this device" in sky,
-// "in the cloud" in coral) when agentd named one, a heading that takes
+// "in the cloud" in red) when agentd named one, a heading that takes
 // focus when the card arrives, then its body and buttons. Every string in
 // it is agentd's or the shell's text, shown as text nodes only.
 //

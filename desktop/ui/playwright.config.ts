@@ -19,6 +19,8 @@ export default defineConfig({
     reducedMotion: "no-preference",
   },
   expect: {
+    // A full-size photo behind glass takes about a second a picture on a busy computer.
+    timeout: 10_000,
     toHaveScreenshot: { animations: "disabled", caret: "hide", maxDiffPixelRatio: 0.002 },
   },
 });

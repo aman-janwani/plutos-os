@@ -1,41 +1,47 @@
-/* Plutos's design tokens: the "Heart" brand, Pluto's own colours as the New
-   Horizons probe saw them. Fonts: Inter and IBM Plex from Ubuntu's packages,
-   Unbounded (OFL, desktop/fonts/unbounded) from our own package, never
-   fetched.
-   The old token names (coral, sky, ink, peach, mist) stay so no stylesheet
-   had to change its var(): coral is now light rust, sky is haze (the
-   assistant's and the focus colour), ink is boot black, peach and mist are
-   heart ice. The brand names carry the real values.
-   Contrast (WCAG, against the surfaces they sit on): heart ice on moon
-   11.3:1, light rust on moon 5.0:1, haze on moon 7.9:1, boot black on light
-   rust 6.6:1 (a button) and on haze 10.3:1. Rust (#8E3B22) on moon is 1.9:1,
-   so rust is never text or a line on a dark surface: it is a fill under ice
-   text (6.1:1) or white (7.5:1), or the accent on light paper. */
-:root {
-  --rust: #8E3B22;
-  --rust-light: #C98E62;
-  --rust-deep: #6B2A17;
-  --heart-ice: #F4E6D2;
-  --haze: #8CCBEA; /* the assistant, the moon, focus */
-  --moon: #2E2B33;
-  --boot-black: #16141A;
+/* Plutos's design tokens: the clean blue look. Colours are named by what they
+   do, never by what they look like, so a change of look is a change here only.
+   Fonts: Inter and IBM Plex from Ubuntu's packages, Unbounded (OFL,
+   desktop/fonts/unbounded) from our own package, never fetched.
 
-  --coral: #C98E62; /* = --rust-light: cloud, primary buttons */
-  --sky: #8CCBEA; /* = --haze: "on this device", the assistant, focus */
-  --ink: #16141A; /* = --boot-black */
-  --peach: #F4E6D2; /* = --heart-ice */
-  --mist: #F4E6D2; /* = --heart-ice */
-  --grey: #A8A2AF; /* neutral: "Thinking…", the hollow "Assistant off" ring */
+   Light surfaces: text is --ink, second text --quiet, a soft fill behind a
+   chosen row --soft-fill, lines --hairline, and the one main button --brand
+   with white text. Dark surfaces (the bars, panels and apps): --ground is the
+   page, --surface-dark a card on it, lines --hairline-dark, text --on-dark and
+   --quiet-on-dark, and the main button --brand-on-dark with --ink text.
+   --working means the assistant is working, or on this device; --needs-you
+   means it waits for a yes, or the cloud. On light they are dots beside words,
+   never text; on dark they may also colour a short label. Colour only helps:
+   the words always say it too.
+   Contrast is checked by tests/colours.spec.ts: 4.5:1 for every text pair. */
+:root {
+  --page: #FFFFFF;
+  --ink: #12151C;
+  --quiet: #666D7C;
+  --soft-fill: #F5F6F8;
+  --hairline: #E8EAEF;
+  --brand: #1F4FC4;
+  --brand-on-dark: #8FB0FF;
+
+  --ground: #0E1116;
+  --surface-dark: #181C24;
+  --hairline-dark: #262C37;
+  --on-dark: #F2F4F8;
+  --quiet-on-dark: #9AA3B2;
+  --quiet-on-glass: #C8CED9; /* quiet text where a window or the wallpaper shows through */
+  --field-line: #6B7485; /* edges of fields and buttons on dark, 3:1 (the installer, the Terminal) */
+
+  --working: #178A6C;
+  --working-on-dark: #7BDCC0;
+  --needs-you: #E5484D;
+  --needs-you-on-dark: #FF8E88;
 
   /* Fonts. Inter carries all the interface text. Ubuntu's fonts-inter ships
      Inter 4.1 as static cuts, not the variable file, so optical sizing is
      done by hand: "Inter" (the text cut) below 20px, "Inter Display" (drawn
-     tighter, finer and with less space) from 20px up where Inter, not
-     Unbounded, is set large (the calculator). Unbounded (a wide, round
-     display face, OFL, one variable file with weights 200 to 900) is for the
-     three largest steps only (title, large title, display: 20px and up) and
-     the logo's wordmark, and only through --font-heading and --font-clock,
-     so a later brand pick is a one-line change here. IBM Plex Mono is for
+     tighter, finer and with less space) from 20px up: headings, clocks and the
+     calculator. Unbounded (a wide, round display face, OFL, one variable
+     file with weights 200 to 900) is for the logo's letters and nothing
+     else, through --font-logo. IBM Plex Mono is for
      code only (the terminal, code and text previews, formulas), never clocks,
      numbers or labels: those use Inter with tabular numbers. Scripts Inter
      does not have fall to Noto Sans for that script. Left to itself,
@@ -45,12 +51,12 @@
      to fontconfig, which picks the variant for the person's locale
      (70-fonts-noto-cjk.conf). */
   --font-script: "Noto Sans Tamil", "Noto Sans Arabic", "Noto Sans Hebrew", "Noto Sans Devanagari", "Noto Sans Bengali";
-  /* Unbounded is the variable file (desktop/fonts/unbounded), so unlike the
-     Unbounded files this replaces, the plain family name takes every weight:
-     600 draws SemiBold, 300 Light, 800 ExtraBold (the wordmark).
+  /* Unbounded is the variable file (desktop/fonts/unbounded), so the plain
+     family name takes every weight; the logo uses 500.
      tests/type.spec.ts checks that on the Linux runner. */
-  --font-heading: "Unbounded", "Inter", var(--font-script), sans-serif;
-  --font-clock: "Unbounded", "Inter", var(--font-script), sans-serif;
+  --font-heading: "Inter Display", "Inter", var(--font-script), sans-serif;
+  --font-clock: "Inter Display", "Inter", var(--font-script), sans-serif;
+  --font-logo: "Unbounded", "Inter", sans-serif;
   --font-ui: "Inter", var(--font-script), sans-serif;
   --font-ui-display: "Inter Display", "Inter", var(--font-script), sans-serif;
   --font-mono: "IBM Plex Mono", var(--font-script), monospace;
@@ -66,7 +72,7 @@
        footnote    13  secondary text, list details, fields in dense tools
        body        14  the default: text, buttons, rows
        headline    17  card and panel headings (600)
-       title       20  section and page titles (Unbounded from here up)
+       title       20  section and page titles (Inter Display from here up)
        large-title 28  a screen's main heading
        display     34  one line a screen is about (a big number or name)
      Deliberate exceptions, annotated "type-exception" where used: the lock
@@ -108,19 +114,19 @@
 
   /* Settings' sidebar tiles: one colour per kind of setting. The glyph on
      each is white. A later brand pick changes these lines only. */
-  --tile-coral: var(--rust);
-  --tile-purple: var(--rust-deep);
-  --tile-blue: #4F7D96;
-  --tile-slate: #5B5663;
-  --tile-indigo: #3E3A46;
-  --tile-orange: #A8532E;
+  --tile-coral: var(--brand);
+  --tile-purple: #6A4FC8;
+  --tile-blue: #2F7FC1;
+  --tile-slate: #5A6478;
+  --tile-indigo: #3A4A8C;
+  --tile-orange: #C6540A;
   --tile-green: #1f9d61;
-  --tile-magenta: #8A2F45;
+  --tile-magenta: #B0336B;
   --tile-amber: #e8920f;
-  --tile-teal: #7A5C48;
-  --tile-navy: #4A4553;
+  --tile-teal: #17808A;
+  --tile-navy: #2B3A67;
 
-  --focus-ring: 2px solid var(--haze);
+  --focus-ring: 2px solid var(--brand-on-dark); /* a light page sets var(--brand) */
   /* Over windows: a solid tint at about 88% opacity instead of blur. */
   --tint-opacity: 0.88;
   --titlebar-height: 40px;
@@ -156,13 +162,13 @@
   --dur-loop: 1400ms;
   --ease-loop: ease-in-out;
   --ease-spring: cubic-bezier(0.34, 1.25, 0.64, 1);
-  /* The logo (logo.css): it builds in 1.5 s (the last letter lands 1530 ms
-     in, a letter every 60 ms), and while the assistant works the moon goes
-     round once every 1.6 s at a steady pace. */
-  --dur-logo-build: 1530ms;
-  --dur-logo-orbit: 1600ms;
+  /* The logo (logo.css): it builds in 1.5 s (one stroke, one heartbeat, a
+     letter every 60 ms), and while the assistant works the p writes itself
+     round its heart, then lets go, once every 2.2 s. */
+  --dur-logo-build: 1500ms;
+  --dur-logo-write: 2200ms;
   --logo-stagger: 60ms;
-  --ease-orbit: linear;
+  --ease-steady: linear; /* a loop whose keyframes carry their own easing */
   /* How far things move: a small pop grows from 96%, a big panel from 98%,
      and a card rises 8px. Reduced motion zeroes all three (below). */
   --m-scale: 0.96;

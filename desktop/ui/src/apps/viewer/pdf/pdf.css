@@ -1,5 +1,5 @@
-/* The Viewer's PDF page, in a 960 x 640 window. Ink behind, white pages on
-   it (a page is paper, so it keeps its own colours), coral for the one
+/* The Viewer's PDF page, in a 960 x 640 window. Dark ground behind, white pages on
+   it (a page is paper, so it keeps its own colours), blue for the one
    thing to do. All type is in rem so the text scale applies. */
 
 .pdfv {
@@ -7,7 +7,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  --soft: #d9cdc0;
+  --soft: var(--quiet-on-dark);
   --line: rgba(255, 255, 255, 0.16);
   position: relative;
 }
@@ -27,7 +27,7 @@ button {
   font-weight: var(--fw-medium);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  color: var(--mist);
+  color: var(--on-dark);
   cursor: pointer;
 }
 button:focus-visible,
@@ -72,7 +72,7 @@ input:focus-visible,
   border: 1px solid var(--line);
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.06);
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   font-weight: var(--fw-regular);
@@ -84,7 +84,7 @@ input:focus-visible,
   min-width: 0;
 }
 .find input::placeholder {
-  color: var(--grey);
+  color: var(--quiet-on-dark);
 }
 .pagebox {
   width: 4.5rem;
@@ -167,15 +167,15 @@ input:focus-visible,
   display: contents;
 }
 .textLayer ::selection {
-  background: rgba(140, 203, 234, 0.45);
+  background: color-mix(in srgb, var(--brand-on-dark) 45%, transparent);
 }
 /* Found text: the run is tinted, the current one is stronger. */
 .textLayer .hit {
-  background: rgba(244, 230, 210, 0.55);
+  background: color-mix(in srgb, var(--on-dark) 55%, transparent);
   border-radius: 2px;
 }
 .textLayer .current {
-  background: rgba(201, 142, 98, 0.6);
+  background: color-mix(in srgb, var(--brand-on-dark) 60%, transparent);
 }
 
 /* A link is drawn where the document puts it, and a click does nothing. */
@@ -204,7 +204,7 @@ input:focus-visible,
   margin: 0;
   padding: 8px 14px;
   border-radius: 10px;
-  background: var(--mist);
+  background: var(--on-dark);
   color: var(--ink);
   font-family: var(--font-ui);
   font-size: var(--fs-body);

@@ -252,7 +252,7 @@ fn fits(entry: &gtk4::PasswordEntry) -> bool {
     password_ok(&entry.text())
 }
 
-/// The card's look (style guide): ink card, mist text, coral Connect, a
+/// The card's look (style guide): dark card, light text, light blue Connect, a
 /// 2 px sky focus ring.
 fn ensure_css() {
     if CSS_ADDED.get() {
@@ -263,16 +263,16 @@ fn ensure_css() {
     };
     let css = gtk4::CssProvider::new();
     css.load_from_string(
-        ".pikko-secret-prompt { background: rgba(46, 43, 51, 0.96); color: #F4E6D2; \
+        ".pikko-secret-prompt { background: rgba(24, 28, 36, 0.96); color: #F2F4F8; \
            border-radius: 16px; padding: 24px; min-width: 360px; font-family: Inter; }\n\
-         .pikko-secret-prompt .heading { font-family: Sora; font-size: 13.5pt; font-weight: 600; }\n\
+         .pikko-secret-prompt .heading { font-family: \"Inter Display\", Inter; font-size: 13.5pt; font-weight: 600; }\n\
          .pikko-secret-prompt .hint { font-size: 10.5pt; opacity: 0.8; }\n\
          .pikko-secret-prompt button { border-radius: 10px; padding: 6px 16px; }\n\
-         .pikko-secret-prompt button.suggested-action { background: #C98E62; color: #16141A; }\n\
+         .pikko-secret-prompt button.suggested-action { background: #8FB0FF; color: #12151C; }\n\
          .pikko-secret-prompt button.suggested-action:disabled { opacity: 0.5; }\n\
-         .pikko-secret-prompt *:focus-visible { outline: 2px solid #8CCBEA; }\n\
-         .pikko-hc .pikko-secret-prompt { background: #16141A; color: #FFFFFF; \
-           border: 2px solid #F4E6D2; }",
+         .pikko-secret-prompt *:focus-visible { outline: 2px solid #8FB0FF; }\n\
+         .pikko-hc .pikko-secret-prompt { background: #0E1116; color: #FFFFFF; \
+           border: 2px solid #FFFFFF; }",
     );
     gtk4::style_context_add_provider_for_display(
         &display,

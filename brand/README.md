@@ -1,48 +1,56 @@
-# Plutos brand (the look is called "Heart")
+# Plutos brand (the look is called "Clean")
 
-## The logo: "Heart p"
+## The logo
 
-A lowercase **p** whose hole is Pluto's heart, with a small haze moon dot beside it for the assistant. It works as a letter, an app icon, and the system menu button.
+A lowercase **p** with a flat shoulder, whose hole is Pluto's heart, upright. One colour, nothing beside it. It works as a letter, an app icon, and the system menu button; in the full logo it is the first letter of the word.
 
 | File | Use |
 |---|---|
-| `plutos-lockup-on-dark.svg` / `png/plutos-lockup-on-dark.png` | Mark + wordmark on dark backgrounds (ice p) |
-| `plutos-lockup-on-light.svg` / `png/plutos-lockup-on-light.png` | Mark + wordmark on light backgrounds (rust p) |
-| `plutos-mark.svg`, `png/plutos-mark-512.png` | Mark alone, rust, transparent |
-| `plutos-mark-on-dark.svg`, `png/plutos-mark-on-dark-512.png` | Mark alone, ice, transparent |
-| `plutos-mark-ink.svg`, `plutos-mark-white.svg` | One-colour versions for print, stamps and embossing (the moon takes the same colour) |
+| `plutos-lockup-on-dark.svg` / `png/plutos-lockup-on-dark.png` | The whole word on dark backgrounds |
+| `plutos-lockup-on-light.svg` / `png/plutos-lockup-on-light.png` | The whole word on light backgrounds |
+| `plutos-mark.svg`, `png/plutos-mark-512.png` | The p alone, blue, transparent |
+| `plutos-mark-on-dark.svg`, `png/plutos-mark-on-dark-512.png` | The p alone, near-white, transparent |
+| `plutos-mark-ink.svg`, `plutos-mark-white.svg` | One-colour versions for print, stamps, embossing and menu bars |
 | `plutos-app-icon.svg`, `png/plutos-app-icon-*.png` | App icon, 1024 down to 16 px |
 
-The lockup SVGs name the Unbounded font; use the PNGs where it can't load. The same drawing is the Preact component `desktop/ui/src/lib/components/Logo.tsx`; keep them together. GRUB and the installer can't run CSS, so they use static PNGs of the finished frame (`os/grub/pikko/logo.png`, `os/calamares/branding/pikko/logo.png`). Plymouth plays the build from PNG frames that `os/plymouth/render-frames.mjs` renders at package build time (not committed).
+`render-png.sh` draws every PNG again from the SVGs, with the boot menu's and the installer's copies (`os/grub/pikko`, `os/calamares/branding/pikko`) and the README's (`docs/images`). The SVGs of the whole word name the Unbounded font; use the PNGs where it can't load. The same drawing is the Preact component `desktop/ui/src/lib/components/Logo.tsx`; keep them together. Plymouth plays the build from PNG frames that `os/plymouth/render-frames.mjs` renders at package build time (not committed).
+
+At 32 px and under the heart is drawn larger (1.8 instead of 1.5), or it closes up.
 
 ### Motion
 
-`desktop/ui/src/lib/logo.css` plays the 1.5 s build once (stem, bowl, moon swing, heart opens, "plutos" rises a letter every 60 ms, one heartbeat) in the greeter, first run and About. A "thinking" state orbits the moon wherever the assistant shows it is working (the dock's working card, the command bar, computer control, Files). Reduced motion shows the finished logo. The Plymouth boot screen plays the same build once, then holds; it has no reduce-motion switch.
+`desktop/ui/src/lib/logo.css` plays the 1.5 s build once in the sign-in screen, first run and About: one stroke goes up the stem and round the bowl, the heart beats once, and "lutos" rises in, a letter every 60 ms. While the assistant works, the p writes itself again every 2.2 s. Reduced motion shows the finished logo, still. The Plymouth boot screen plays the same build once, then holds; it has no reduce-motion switch.
 
 ## Colours
 
+The values and their jobs are in `desktop/ui/src/lib/tokens.css`. `tools/old-colours.mjs` (in CI) keeps the brown ones from coming back.
+
 | Name | Hex | Use |
 |---|---|---|
-| Rust | `#8E3B22` | The logo on light, fills under ice or white text, one-colour icon accents |
-| Light rust | `#C98E62` | The accent on dark: primary buttons, highlights, text on Moon |
-| Deep rust | `#6B2A17` | Shadows, a second rust |
-| Heart ice | `#F4E6D2` | Text on dark, light grounds |
-| Haze | `#8CCBEA` | The assistant, the moon dot, focus rings, "on this device" |
-| Moon | `#2E2B33` | Dark surfaces |
-| Boot black | `#16141A` | The deepest ground: lock screen, boot, text on light rust |
+| Page | `#FFFFFF` | Light surfaces |
+| Ink | `#12151C` | Text on light; text on the light blue button |
+| Quiet | `#666D7C` | Secondary text on light |
+| Brand | `#1F4FC4` | The logo on light, main buttons, links |
+| Brand on dark | `#8FB0FF` | Main buttons, selection and focus on dark |
+| Ground | `#0E1116` | Start-up, lock and sign-in screens, dark apps |
+| Dark surface | `#181C24` | Cards and panels on the ground |
+| On dark | `#F2F4F8` | The logo and text on dark |
+| Quiet on dark | `#9AA3B2` | Secondary text on dark |
+| Working | `#178A6C`, on dark `#7BDCC0` | The assistant at work, "this device" |
+| Needs you | `#E5484D`, on dark `#FF8E88` | Waiting for your OK, the cloud, warnings |
 
-Contrast: ice on Moon 11.3:1, light rust on Moon 5.0:1, haze on Moon 7.9:1, boot black on light rust 6.6:1. Rust on Moon is 1.9:1, so rust is never text or a line on a dark surface.
+Colour never carries the meaning alone: there is always a word beside it.
 
 ## Type
 
-- **Wordmark, headings and clocks:** Unbounded (OFL, `desktop/fonts/unbounded`). The wordmark is ExtraBold (800), letter-spacing −0.03em, always lowercase `plutos`.
-- **Interface and body:** Inter.
+- **The logo:** Unbounded 500 (OFL, `desktop/fonts/unbounded`), tracking −0.035em, always lowercase. Nothing else uses it.
+- **Headings, clocks, interface and body:** Inter (Inter Display from 20 px up).
 - **Code:** IBM Plex Mono.
 
 ## Rules
 
-- Keep clear space around the logo equal to the moon dot's diameter.
-- Minimum size: mark 16 px; lockup 96 px wide.
-- Don't stretch, rotate, outline, add shadows, or recolour the mark outside the colours above.
-- Don't put the rust mark on rust or light-rust backgrounds. Use ice or Moon instead.
+- Keep clear space around the logo equal to the width of the p's stem.
+- Minimum size: the p 16 px; the whole word 96 px wide.
+- Don't stretch, rotate, outline, add shadows, or recolour the logo outside the colours above.
+- On a picture, use the white or the ink version, whichever reads better.
 - Write the name as **Plutos** in sentences, and **plutos** only in the logo.

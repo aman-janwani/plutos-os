@@ -322,9 +322,11 @@ pub async fn connect(files: &Files, ctx: &AppCtx, address: &str) -> Result<Drive
     })
 }
 
-/// Disconnects a network folder (`FilesEject` on its token).
+/// Disconnects a network folder (`FilesEject` on its token): refused while
+/// anything is being copied, as for a drive.
 pub async fn disconnect(files: &Files, ctx: &AppCtx, uri: &str) -> Result<(), String> {
     let hub = files.hub(ctx);
+    hub.check_idle()?;
     let file = gio::File::for_uri(uri);
     // GIO has no async form of this lookup; it asks the in-process mount list.
     let mount = file

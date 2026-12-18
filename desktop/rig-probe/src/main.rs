@@ -1,5 +1,5 @@
 //! Test-rig probe: one 400×100 gtk4-layer-shell surface on the top layer,
-//! anchored top-left, holding a WebKit view whose page is coral and echoes
+//! anchored top-left, holding a WebKit view whose page is blue and echoes
 //! its text field into `document.title`. The field sits clear of the
 //! top-left corner, where the rig samples the page colour. Prints `loaded`
 //! once the page has loaded and `title=<text>` on every title change.
@@ -13,7 +13,7 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use webkit6::prelude::*;
 
 const PAGE: &str = r#"<!doctype html>
-<html><body style="margin:0;background:#C98E62">
+<html><body style="margin:0;background:#8FB0FF">
 <input id="t" autofocus style="position:absolute;left:200px;top:50px"
  oninput="document.title = this.value">
 </body></html>"#;

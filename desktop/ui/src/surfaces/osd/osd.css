@@ -2,7 +2,7 @@
    ink tint over windows (no blur); the level in IBM Plex Mono. */
 
 body {
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-regular);
@@ -25,12 +25,12 @@ body {
   padding: 14px 18px;
   border-radius: 20px;
   border: 1px solid rgba(255, 255, 255, 0.13);
-  background: rgba(46, 43, 51, var(--tint-opacity));
+  background: rgba(24, 28, 36, var(--tint-opacity));
   box-shadow: 0 16px 40px -14px rgba(0, 0, 0, 0.75);
 }
 [data-hc] .osd {
-  background: var(--ink);
-  border-color: var(--mist);
+  background: var(--ground);
+  border-color: var(--on-dark);
 }
 
 .osd-main {
@@ -60,14 +60,14 @@ body {
   position: absolute;
   inset: 0;
   border-radius: 3px;
-  background: var(--mist);
+  background: var(--on-dark);
   transition: translate var(--dur-fast) var(--ease-standard);
 }
 [data-reduce-motion] .osd-fill {
   transition: none;
 }
 .osd[data-kind="muted"] .osd-fill {
-  background: rgba(244, 230, 210, 0.4);
+  background: color-mix(in srgb, var(--on-dark) 40%, transparent);
 }
 .osd-value {
   flex: none;

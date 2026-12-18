@@ -1,6 +1,6 @@
-# Plutos Plymouth theme: solid boot black. The Heart p logo builds once (frame-NN.png,
-# rendered at build time by os/plymouth/render-frames.mjs: stem, bowl, moon, heart,
-# "plutos" a letter at a time, one heartbeat; 1.5 s), then holds on the last frame.
+# Plutos Plymouth theme: one dark colour. The logo writes itself once (frame-NN.png,
+# rendered at build time by os/plymouth/render-frames.mjs: one stroke, one heartbeat,
+# "lutos" a letter at a time; 1.5 s), then holds on the last frame.
 # Text shows only when boot is slow, and only from fixed phrases. Raw Plymouth
 # messages are never printed. Disk passwords are typed into Plymouth itself.
 
@@ -10,9 +10,9 @@ ANIM_FPS = 30;       # frames per second in the rendered sheet
 ANIM_FRAMES = 48;    # frame-00 .. frame-47; the last one is the finished logo
 MAX_BULLETS = 24;
 
-# boot black #16141A
-Window.SetBackgroundTopColor(0.0863, 0.0784, 0.1020);
-Window.SetBackgroundBottomColor(0.0863, 0.0784, 0.1020);
+# the ground, #0E1116
+Window.SetBackgroundTopColor(0.0550, 0.0668, 0.0864);
+Window.SetBackgroundBottomColor(0.0550, 0.0668, 0.0864);
 
 W = Window.GetWidth();
 H = Window.GetHeight();
@@ -26,14 +26,14 @@ fun frame_name(n) {
 }
 for (i = 0; i < ANIM_FRAMES; i++) anim[i] = Image(frame_name(i));
 
-# The lockup sits centred on the screen. Frame 0 is empty, so nothing shows before it plays.
+# The logo sits centred on the screen. Frame 0 is empty, so nothing shows before it plays.
 logo_x = W / 2 - anim[0].GetWidth() / 2;
 logo_y = H / 2 - anim[0].GetHeight() / 2;
 logo = Sprite(anim[0]);
 logo.SetPosition(logo_x, logo_y, 10);
 shown_frame = 0;
 
-label_y = H / 2 + 190;       # fixed row under the lockup
+label_y = H / 2 + 190;       # fixed row under the logo
 box_y = H / 2 + 245;
 
 status = "";
@@ -44,13 +44,13 @@ slow_sprite = Sprite();
 slow_text = "";
 prompt_label = Sprite();
 box = Sprite();
-bullet_img = Image.Text("•", 0.957, 0.902, 0.824, 1, "Inter 24");
+bullet_img = Image.Text("•", 0.949, 0.957, 0.973, 1, "Inter 24");
 bullets[0] = Sprite();
 for (i = 0; i < MAX_BULLETS; i++) bullets[i] = Sprite();
 bullet_count = 0;
 
 fun set_label(sprite, text) {
-  img = Image.Text(text, 0.957, 0.902, 0.824, 1, 0, "Inter 18");
+  img = Image.Text(text, 0.949, 0.957, 0.973, 1, 0, "Inter 18");
   sprite.SetImage(img);
   sprite.SetPosition(W / 2 - img.GetWidth() / 2, label_y, 20);
 }

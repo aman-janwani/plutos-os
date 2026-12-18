@@ -61,7 +61,7 @@ const minutesLabel = (m: number): string =>
   m === 1440 ? "Every day" : m >= 60 && m % 60 === 0 ? `Every ${m / 60} hour${m === 60 ? "" : "s"}` : `Every ${m} minutes`;
 
 const photoUrl = (name: string): string => `pikko://app/settings/wallpaper/photo/${name}`;
-const bundledUrl = (name: string): string => `pikko://app/settings/wallpaper/bundled/${name}.svg`;
+const bundledUrl = (name: string): string => `pikko://app/settings/wallpaper/bundled/${name}.jpg`;
 
 /** The size at step `i` (1, the normal size, for a step that isn't there). */
 const sizeAt = (i: number): number => TEXT_STEPS[i] ?? 1;

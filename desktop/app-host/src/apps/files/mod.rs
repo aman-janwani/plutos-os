@@ -16,6 +16,7 @@ use async_trait::async_trait;
 use gtk4::gio::{self, prelude::*};
 use gtk4::glib;
 use pikko_app_bridge::roots::Roots;
+use pikko_app_bridge::token::TokenTable;
 use pikko_app_bridge::{AppAgentReply, AppCall, AppId, FileResultView, FilesDone};
 use pikko_apps_core::files::UndoStack;
 use pikko_ipc::{Request, Response};
@@ -25,7 +26,7 @@ use serde_json::Value;
 use tokio::runtime::Runtime;
 
 use crate::agentcard::card_from_response;
-use crate::backend::{AppBackend, AppCtx, TokenTarget};
+use crate::backend::{AppBackend, AppCtx, AppShared, TokenTarget};
 
 mod bin;
 pub mod drives;
@@ -35,6 +36,7 @@ mod ops;
 pub mod passwd;
 mod preview;
 pub mod trash;
+mod zip;
 
 use drives::{DriveSource, GioDrives, Hub, MediaDirs};
 use trash::{GioTrash, TrashStore};
@@ -64,7 +66,7 @@ const MAX_ASK_RESULTS: usize = 200;
 
 pub struct Files {
     trash: Rc<dyn TrashStore>,
-    undo: RefCell<UndoStack>,
+    undo: Rc<RefCell<UndoStack>>,
     list: list::Cursor,
     /// The items the last "Empty Bin" question was about.
     empty_ask: RefCell<Option<Vec<String>>>,
@@ -76,6 +78,8 @@ pub struct Files {
     /// Drives and network folders; made at the first call, when the
     /// process's shared state is at hand.
     hub: OnceCell<Rc<Hub>>,
+    /// What runs in the background, for every window.
+    jobs: Rc<zip::Jobs>,
 }
 
 impl Files {
@@ -94,9 +98,11 @@ impl Files {
         drive_source: Rc<dyn DriveSource>,
         media_dirs: MediaDirs,
     ) -> Files {
+        let undo = Rc::<RefCell<UndoStack>>::default();
         Files {
             trash,
-            undo: RefCell::new(UndoStack::default()),
+            jobs: Rc::new(zip::Jobs::new(undo.clone(), zip::Jobs::file())),
+            undo,
             list: list::Cursor::default(),
             empty_ask: RefCell::new(None),
             thumbs: Rc::new(RefCell::new(preview::Thumbs::default())),
@@ -110,15 +116,21 @@ impl Files {
     /// The drive code, started at the first call. Every call also tells it
     /// about its window's tokens, so an unplugged drive's can be dropped.
     pub(crate) fn hub(&self, ctx: &AppCtx) -> &Rc<Hub> {
-        let hub = self.hub.get_or_init(|| {
+        let hub = self.start_hub(&ctx.shared);
+        hub.register(&ctx.tokens);
+        hub
+    }
+
+    fn start_hub(&self, shared: &Rc<AppShared>) -> &Rc<Hub> {
+        self.hub.get_or_init(|| {
+            let jobs = self.jobs.clone();
             Hub::new(
                 self.drive_source.clone(),
                 self.media_dirs.clone(),
-                ctx.shared.clone(),
+                shared.clone(),
+                Box::new(move |drive| jobs.drive_gone(drive)),
             )
-        });
-        hub.register(&ctx.tokens);
-        hub
+        })
     }
 
     fn rt(&self) -> Result<&Runtime, String> {
@@ -291,43 +303,74 @@ pub fn resolve(ctx: &AppCtx, token: &str, via: Via) -> Result<PathBuf, String> {
     check(&ctx.roots, &raw, via)
 }
 
+/// The file a launch argument names.
+fn path_of(target: &TokenTarget) -> Option<PathBuf> {
+    match target {
+        TokenTarget::Path(p) => Some(p.clone()),
+        TokenTarget::Uri(u) => gio::File::for_uri(u).path(),
+        TokenTarget::Place(_) => None,
+    }
+}
+
 /// What the page is told about how its window was asked for (`app_ready`):
 /// the place (`--place`), the folder a launch argument names (as a token) and
 /// a notice when that argument is outside home and drives (ruling 8: Files
 /// then shows Home). Only the first argument is used.
-pub fn launch_view(
+///
+/// A zip is chosen in its folder and its contents shown, and nothing more: a
+/// file from another program is looked at first. One that Files can't show
+/// the folder of comes with the name of the place its files would go
+/// (`into`), and no notice.
+pub async fn launch_view(
     launch: &crate::window::Launch,
     roots: &Roots,
-    tokens: &Rc<RefCell<pikko_app_bridge::token::TokenTable<TokenTarget>>>,
+    tokens: &RefCell<TokenTable<TokenTarget>>,
 ) -> Value {
     let mut folder: Option<String> = None;
     let mut notice: Option<&str> = None;
+    let mut chosen = Value::Null;
     if let Some(first) = launch.targets.first() {
-        let raw = match first {
-            TokenTarget::Path(p) => Some(p.clone()),
-            TokenTarget::Uri(u) => gio::File::for_uri(u).path(),
-            TokenTarget::Place(_) => None,
-        };
-        match raw.map(|p| check(roots, &p, Via::Target)) {
+        let raw = path_of(first);
+        match raw.as_deref().map(|p| check(roots, p, Via::Target)) {
             Some(Ok(canon)) => {
                 // A file opens its folder.
                 let dir = if canon.is_dir() {
-                    Some(canon)
+                    Some(canon.clone())
                 } else {
                     canon.parent().map(Path::to_path_buf)
                 };
                 match dir.filter(|d| roots.contains(d)) {
-                    Some(d) => folder = Some(tokens.borrow_mut().issue(TokenTarget::Path(d))),
+                    Some(d) => {
+                        folder = Some(tokens.borrow_mut().issue(TokenTarget::Path(d)));
+                        if zip::is_zip(&canon).await {
+                            let entry = ops::entry_at(tokens, &canon);
+                            chosen = serde_json::json!({ "entry": entry, "into": null });
+                        }
+                    }
                     None => notice = Some(NOT_A_FOLDER_HERE),
                 }
             }
-            _ => notice = Some(NOT_A_FOLDER_HERE),
+            _ => {
+                let file = raw.as_deref().and_then(zip::outside);
+                if let (Some(raw), Some(file)) = (raw, file)
+                    && zip::is_zip(&file).await
+                {
+                    let mut entry = ops::entry_at(tokens, &raw);
+                    // The launch argument's own token: `Source` takes no other.
+                    entry.token = tokens.borrow_mut().issue(first.clone());
+                    let into = zip::landing(roots).1;
+                    chosen = serde_json::json!({ "entry": entry, "into": into });
+                } else {
+                    notice = Some(NOT_A_FOLDER_HERE);
+                }
+            }
         }
     }
     serde_json::json!({
         "place": launch.place.map(|p| p.name()),
         "folder": folder,
         "notice": notice,
+        "zip": chosen,
     })
 }
 
@@ -397,9 +440,15 @@ impl AppBackend for Files {
         Some(preview::dynamic(self.thumbs.clone()))
     }
 
+    fn starting(&self, shared: &Rc<AppShared>) {
+        // Without the drives, a file on a stick would count as outside.
+        self.start_hub(shared);
+    }
+
     async fn handle(&self, call: AppCall, ctx: &AppCtx) -> Result<Value, String> {
         // Looks at the drives first (the first call starts the watch).
         let hub = self.hub(ctx).clone();
+        self.jobs.tidy();
         match call {
             AppCall::FilesDrives => to_value(&hub.views(ctx)),
             AppCall::FilesMount { token } => to_value(&hub.mount(ctx, &token).await?),
@@ -473,6 +522,23 @@ impl AppBackend for Files {
             AppCall::FilesPreview { token } => {
                 to_value(&preview::preview(self, ctx, &token).await?)
             }
+            AppCall::FilesZipLook { token } => to_value(&zip::look(self, ctx, &token).await?),
+            AppCall::FilesZipLookStop => {
+                self.jobs.stop_look(ctx.win_id);
+                Ok(Value::Null)
+            }
+            AppCall::FilesZipExtract { token, anyway } => {
+                to_value(&zip::extract(self, ctx, &token, zip::To::Beside, anyway).await?)
+            }
+            AppCall::FilesZipExtractTo { token, anyway } => {
+                to_value(&zip::extract(self, ctx, &token, zip::To::Picked, anyway).await?)
+            }
+            AppCall::FilesJobs => to_value(&self.jobs.view(ctx)),
+            AppCall::FilesJobCancel { job } => {
+                self.jobs.cancel(job);
+                Ok(Value::Null)
+            }
+            AppCall::FilesJobUndo { job } => to_value(&zip::undo(self, ctx, job).await?),
             _ => Err("This app can't do that.".to_owned()),
         }
     }

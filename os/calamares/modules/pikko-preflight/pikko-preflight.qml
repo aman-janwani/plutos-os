@@ -60,8 +60,8 @@ Item {
             text: root.current ? root.current.action : ""
             Accessible.name: text
             onClicked: root.closeInstaller()
-            contentItem: Text { text: parent.text; color: P.on_coral; font { family: P.font_body; pixelSize: 18; weight: Font.DemiBold } horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-            background: Rectangle { color: P.coral; radius: 10 }
+            contentItem: Text { text: parent.text; color: P.on_brand; font { family: P.font_body; pixelSize: 18; weight: Font.DemiBold } horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+            background: Rectangle { color: P.brand; radius: 10 }
             padding: 14
         }
         Item { Layout.fillHeight: true }

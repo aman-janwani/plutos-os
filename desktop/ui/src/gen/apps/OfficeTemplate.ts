@@ -5,4 +5,4 @@
  * one and nothing else: the files are Plutos's own, in the package, so no
  * path ever comes from a page.
  */
-export type OfficeTemplate = "revision_timetable" | "lab_report" | "essay" | "budget" | "class_presentation";
+export type OfficeTemplate = "letter" | "cv" | "invoice" | "budget" | "presentation" | "essay";

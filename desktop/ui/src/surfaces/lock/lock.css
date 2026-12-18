@@ -4,8 +4,8 @@
 .lock {
   position: fixed;
   inset: 0;
-  background: var(--ink);
-  color: var(--mist);
+  background: var(--ground);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-headline);
   line-height: 1.4;
@@ -38,7 +38,7 @@
   font-weight: var(--fw-medium);
   line-height: 24px;
   letter-spacing: var(--ls-headline);
-  color: var(--peach);
+  color: var(--on-dark);
   min-height: 24px;
 }
 .time {
@@ -54,8 +54,8 @@
 }
 
 .glass {
-  background: rgba(46, 43, 51, 0.68);
-  border: 1px solid rgba(244, 230, 210, 0.22);
+  background: color-mix(in srgb, var(--surface-dark) 68%, transparent);
+  border: 1px solid color-mix(in srgb, var(--on-dark) 22%, transparent);
   border-radius: 16px;
 }
 
@@ -81,7 +81,7 @@
   letter-spacing: 0.08em;
   font-variant-numeric: tabular-nums;
   text-transform: uppercase;
-  color: var(--sky);
+  color: var(--brand-on-dark);
 }
 .slept-card {
   margin: 0;
@@ -99,7 +99,7 @@
   font-weight: var(--fw-regular);
   line-height: 20px;
   letter-spacing: var(--ls-body);
-  color: var(--peach);
+  color: var(--on-dark);
 }
 
 .pw-slot {
@@ -120,10 +120,10 @@
 }
 .say {
   margin-top: 8px;
-  color: var(--peach);
+  color: var(--on-dark);
 }
 .caps {
-  color: var(--sky);
+  color: var(--brand-on-dark);
 }
 
 .ask-box {
@@ -140,7 +140,7 @@
   min-width: 0;
   background: transparent;
   border: 0;
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   font-weight: var(--fw-regular);
@@ -149,7 +149,7 @@
   padding: 8px 0;
 }
 .ask::placeholder {
-  color: var(--grey);
+  color: var(--quiet-on-dark);
   opacity: 1;
 }
 .ask:focus-visible {
@@ -168,7 +168,7 @@
   background: transparent;
   border: 0;
   border-radius: 18px;
-  color: var(--grey);
+  color: var(--quiet-on-dark);
   cursor: default;
 }
 
@@ -182,7 +182,7 @@
   font-weight: var(--fw-regular);
   line-height: 24px;
   letter-spacing: var(--ls-body);
-  color: var(--mist);
+  color: var(--on-dark);
 }
 
 .status {
@@ -197,7 +197,7 @@
   font-weight: var(--fw-regular);
   line-height: 20px;
   letter-spacing: var(--ls-footnote);
-  color: var(--grey);
+  color: var(--quiet-on-dark);
 }
 
 /* The logo, top centre, resting. */
@@ -206,5 +206,5 @@
   top: 12px;
   left: 50%;
   translate: -50% 0;
-  color: var(--mist);
+  color: var(--on-dark);
 }

@@ -2630,6 +2630,7 @@ impl Host {
                 host.glass_version.set(version);
                 host.emit_to(Surface::MenuBar, &Event::Glass { version });
                 host.emit_to(Surface::Dock, &Event::Glass { version });
+                host.emit_to(Surface::Home, &host.home_wallpaper());
             }
         });
 
@@ -3472,6 +3473,7 @@ impl Host {
         });
         *self.a11y_watch.borrow_mut() = Some(watch);
         self.a11y.set(prefs);
+        Wallpapers::set_motion(!prefs.reduced_motion && prefs.enable_animations);
         set_font_dpi(prefs.text_scaling_factor);
         crate::hc::set(prefs.high_contrast);
         // Whoever changes GTK's font DPI (this, or the session's own
@@ -3491,6 +3493,7 @@ impl Host {
     }
 
     fn a11y_changed(&self, prefs: A11yPrefs) {
+        Wallpapers::set_motion(!prefs.reduced_motion && prefs.enable_animations);
         if prefs == self.a11y.get() {
             return;
         }

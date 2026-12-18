@@ -1077,6 +1077,137 @@ async fn group_windows_never_touches_the_cloud() {
     assert!(svc.cloud_log_items().is_empty());
 }
 
+/// Answers with `reply` and keeps every prompt it was sent.
+struct RecordingText(&'static str, Arc<std::sync::Mutex<Vec<String>>>);
+
+#[async_trait]
+impl ChatClient for RecordingText {
+    async fn chat(&self, msgs: &[Msg], _: &[Value]) -> Result<Reply, ModelError> {
+        let mut seen = self.1.lock().unwrap();
+        seen.extend(msgs.iter().map(|m| m.content.clone()));
+        Ok(Reply::Text(self.0.into()))
+    }
+}
+
+fn brief(id: u64, app: &str, title: &str) -> WindowBrief {
+    WindowBrief {
+        id,
+        app: app.into(),
+        title: title.into(),
+    }
+}
+
+/// The windows the never-show list hides: private windows in English and
+/// in French, a password manager by name, and one the person added by name.
+fn hidden_windows() -> Vec<WindowBrief> {
+    vec![
+        brief(
+            11,
+            "Firefox",
+            "Bank statement — Mozilla Firefox Private Browsing",
+        ),
+        brief(
+            12,
+            "Firefox",
+            "Relevé bancaire — Navigation privée de Mozilla Firefox",
+        ),
+        brief(13, "KeePassXC", "Passwords.kdbx - KeePassXC"),
+        brief(14, "Vault", "Notes"),
+    ]
+}
+
+fn sorting_svc(
+    dir: &std::path::Path,
+    reply: &'static str,
+) -> (Service, Arc<std::sync::Mutex<Vec<String>>>) {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    std::fs::write(dir.join("never-show.toml"), "app_names = [\"Vault\"]\n").unwrap();
+    let svc = settings_svc(
+        dir,
+        Some(Arc::new(RecordingText(reply, seen.clone()))),
+        "http://127.0.0.1:1/v1",
+        Arc::new(MemoryStore::default()),
+    )
+    .with_never_show_file(dir.join("never-show.toml"));
+    (svc, seen)
+}
+
+#[tokio::test]
+async fn group_windows_never_sends_hidden_windows_and_puts_them_in_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, seen) = sorting_svc(dir.path(), GROUPS_REPLY);
+    let mut all = windows();
+    all.extend(hidden_windows());
+    let resp = svc.handle(Request::GroupWindows { windows: all }).await;
+    let Response::WindowGroups(groups) = resp else {
+        panic!("{resp:?}")
+    };
+    let prompts = seen.lock().unwrap().join("\n");
+    assert!(
+        prompts.contains("Downloads") && prompts.contains("News"),
+        "{prompts}"
+    );
+    for secret in [
+        "Bank statement",
+        "Relevé bancaire",
+        "Private Browsing",
+        "Navigation privée",
+        "Passwords.kdbx",
+        "KeePassXC",
+        "Vault",
+        "| 11 |",
+        "11 |",
+        "12 |",
+        "13 |",
+        "14 |",
+    ] {
+        assert!(!prompts.contains(secret), "{secret} was sent: {prompts}");
+    }
+    // Ordinary windows are grouped as before; the hidden ones are in Other.
+    assert_eq!(groups[0].name, "Browsing");
+    assert_eq!(groups[0].ids, vec![2, 3]);
+    let other = groups.last().unwrap();
+    assert_eq!(other.name, "Other");
+    assert_eq!(other.ids, vec![1, 11, 12, 13, 14]);
+}
+
+#[tokio::test]
+async fn group_windows_with_every_window_hidden_never_asks_the_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, seen) = sorting_svc(dir.path(), GROUPS_REPLY);
+    let resp = svc
+        .handle(Request::GroupWindows {
+            windows: hidden_windows(),
+        })
+        .await;
+    assert_eq!(
+        resp,
+        Response::WindowGroups(vec![pikko_ipc::WindowGroup {
+            name: "Other".into(),
+            ids: vec![11, 12, 13, 14],
+        }])
+    );
+    assert!(seen.lock().unwrap().is_empty(), "the model was asked");
+}
+
+#[tokio::test]
+async fn group_windows_with_a_broken_never_show_list_sends_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, seen) = sorting_svc(dir.path(), GROUPS_REPLY);
+    std::fs::write(dir.path().join("never-show.toml"), "app_names = 3").unwrap();
+    let resp = svc
+        .handle(Request::GroupWindows { windows: windows() })
+        .await;
+    assert_eq!(
+        resp,
+        Response::WindowGroups(vec![pikko_ipc::WindowGroup {
+            name: "Other".into(),
+            ids: vec![1, 2, 3],
+        }])
+    );
+    assert!(seen.lock().unwrap().is_empty(), "the model was asked");
+}
+
 #[tokio::test]
 async fn group_windows_without_local_model_is_plain_refusal() {
     let dir = tempfile::tempdir().unwrap();

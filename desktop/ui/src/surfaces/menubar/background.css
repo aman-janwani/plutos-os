@@ -38,7 +38,7 @@
   letter-spacing: var(--ls-caption);
   text-transform: uppercase;
 }
-/* Needs attention: a small coral dot at the corner. */
+/* Needs attention: a small red dot at the corner. */
 .bg-dot {
   position: absolute;
   top: 4px;
@@ -46,8 +46,8 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--coral);
-  box-shadow: 0 0 0 1.5px rgba(22, 20, 26, 0.9);
+  background: var(--needs-you-on-dark);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--ground) 90%, transparent);
 }
 .bg-dot.inline {
   position: static;
@@ -64,10 +64,10 @@
   max-width: 320px;
   padding: 6px;
   border-radius: 14px;
-  background: rgba(46, 43, 51, var(--tint-opacity));
+  background: rgba(24, 28, 36, var(--tint-opacity));
   border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
-  color: var(--mist);
+  color: var(--on-dark);
   font-family: var(--font-ui);
   font-size: var(--fs-footnote);
   font-weight: var(--fw-medium);
@@ -90,7 +90,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  color: var(--grey);
+  color: var(--quiet-on-glass);
   font-family: var(--font-ui);
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
@@ -116,7 +116,7 @@
 }
 .bg-artist {
   margin: 0;
-  color: #D9CDC0;
+  color: var(--quiet-on-glass);
 }
 .bg-controls {
   display: flex;
@@ -177,7 +177,7 @@
 }
 .bg-heading {
   padding: 8px 12px 2px;
-  color: var(--grey);
+  color: var(--quiet-on-glass);
   font-family: var(--font-ui);
   font-size: var(--fs-caption);
   font-weight: var(--fw-semibold);

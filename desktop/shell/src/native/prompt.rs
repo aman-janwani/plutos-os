@@ -440,7 +440,7 @@ fn typed(entry: &gtk4::PasswordEntry) -> bool {
         .is_some_and(|t| t.text_length() > 0)
 }
 
-/// The card's look (style guide): ink card, mist text, coral confirm, a
+/// The card's look (style guide): dark card, light text, light blue confirm, a
 /// 2 px sky focus ring.
 fn ensure_css() {
     if CSS_ADDED.get() {
@@ -451,17 +451,17 @@ fn ensure_css() {
     };
     let css = gtk4::CssProvider::new();
     css.load_from_string(
-        ".pikko-prompt { background: rgba(46, 43, 51, 0.96); color: #F4E6D2; \
+        ".pikko-prompt { background: rgba(24, 28, 36, 0.96); color: #F2F4F8; \
            border-radius: 16px; padding: 24px; min-width: 420px; font-family: Inter; }\n\
-         .pikko-prompt .heading { font-family: Sora; font-size: 13.5pt; font-weight: 600; }\n\
-         .pikko-prompt .app-name { color: #8CCBEA; }\n\
-         .pikko-prompt .note { color: #C98E62; }\n\
+         .pikko-prompt .heading { font-family: \"Inter Display\", Inter; font-size: 13.5pt; font-weight: 600; }\n\
+         .pikko-prompt .app-name { color: #F2F4F8; font-weight: 600; }\n\
+         .pikko-prompt .note { color: #9AA3B2; }\n\
          .pikko-prompt button { border-radius: 10px; padding: 6px 16px; }\n\
-         .pikko-prompt button.suggested-action { background: #C98E62; color: #16141A; }\n\
+         .pikko-prompt button.suggested-action { background: #8FB0FF; color: #12151C; }\n\
          .pikko-prompt button.suggested-action:disabled { opacity: 0.5; }\n\
-         .pikko-prompt *:focus-visible { outline: 2px solid #8CCBEA; }\n\
-         .pikko-hc .pikko-prompt { background: #16141A; color: #FFFFFF; \
-           border: 2px solid #F4E6D2; }",
+         .pikko-prompt *:focus-visible { outline: 2px solid #8FB0FF; }\n\
+         .pikko-hc .pikko-prompt { background: #0E1116; color: #FFFFFF; \
+           border: 2px solid #FFFFFF; }",
     );
     gtk4::style_context_add_provider_for_display(
         &display,

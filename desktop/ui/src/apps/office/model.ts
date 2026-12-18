@@ -15,7 +15,7 @@ export const EDITOR_PAGE: Record<Kind, string> = { doc: "docs", sheet: "sheets",
 export const KIND_NAME: Record<Kind, string> = { doc: "Document", sheet: "Spreadsheet", slides: "Presentation" };
 
 /** A tab's colour: documents blue, sheets green, slides orange. */
-export const KIND_COLOUR: Record<Kind, string> = { doc: "#8CCBEA", sheet: "#A8A2AF", slides: "#C98E62" };
+export const KIND_COLOUR: Record<Kind, string> = { doc: "#8FB0FF", sheet: "#9AA3B2", slides: "#FF8E88" };
 
 /** A template Home offers: its name is the host's (a closed list, never a path),
  * and the editor it opens in follows from what it is. */
@@ -31,11 +31,12 @@ export interface Template {
 /** "From a template", in the order Home shows them. The files are in the
  * package (apps/office/data/templates); the host opens them, not the page. */
 export const TEMPLATES: readonly Template[] = [
-  { id: "revision_timetable", kind: "sheet", name: "Revision timetable", hint: "A week of study blocks" },
-  { id: "lab_report", kind: "doc", name: "Lab report", hint: "Aim, method and results" },
-  { id: "essay", kind: "doc", name: "Essay", hint: "Arguments and conclusion" },
-  { id: "budget", kind: "sheet", name: "Budget", hint: "Money in and money out" },
-  { id: "class_presentation", kind: "slides", name: "Class presentation", hint: "Nine slides for a talk" },
+  { id: "letter", kind: "doc", name: "Letter", hint: "Ask or thank" },
+  { id: "cv", kind: "doc", name: "CV", hint: "Work and skills" },
+  { id: "invoice", kind: "sheet", name: "Invoice", hint: "Lines, tax, total" },
+  { id: "budget", kind: "sheet", name: "Budget", hint: "Money in and out" },
+  { id: "presentation", kind: "slides", name: "Presentation", hint: "Nine slides" },
+  { id: "essay", kind: "doc", name: "Essay", hint: "Make a case" },
 ];
 
 /** The most files open at once. Each editor is a page of its own, and the

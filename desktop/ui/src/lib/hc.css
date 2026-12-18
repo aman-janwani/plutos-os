@@ -1,24 +1,25 @@
 /* The desktop's accessibility settings (Task 31, design 9.2.16), set on
    <html> by a11y.ts from the host's `a11y` event.
 
-   High contrast (`data-hc`): what carries text is solid ink with a mist
+   High contrast (`data-hc`): what carries text is solid, with a bright
    edge, never a tint over the wallpaper, and every piece of text is at
    least 7:1 against it. The page itself stays transparent: only the
-   surface's own cards, bars and panels are filled. On boot black the Heart
-   colours measure ice 14.9:1, haze 10.3:1, grey 7.4:1; light rust is 6.6:1, a
-   shade short, so high contrast lifts --coral to #D3A27B (8.0:1, and boot
-   black on it 8.0:1 for a button). Rust is never text on a dark surface.
+   surface's own cards, bars and panels are filled. Quiet text is
+   5:1 to 7:1 in the plain look, so it deepens on white and brightens on
+   dark here. tests/colours.spec.ts checks both.
 
    Reduced motion (`data-reduce-motion`): nothing moves; every transition
    takes no time, and so does every animation except a surface's fade in
    and out (an animation that takes no time shows its last frame). */
 
 [data-hc] {
-  --coral: #D3A27B;
+  --quiet: #4A5060;
+  --quiet-on-dark: #C8CED9;
+  --hairline: var(--ink);
   --tint-opacity: 1;
-  --soft: var(--mist);
-  --line: var(--mist);
-  --box: var(--ink);
+  --soft: var(--on-dark);
+  --line: var(--on-dark);
+  --box: var(--ground);
 }
 
 [data-reduce-motion] *,

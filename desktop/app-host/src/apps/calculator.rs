@@ -267,7 +267,7 @@ fn read_state(file: &Path) -> Option<CalcState> {
 
 /// Writes `bytes` to `file` through a temporary file in the same folder, so a
 /// cut at any moment leaves the old file or the new one. Folders 0700, file 0600.
-fn write_private(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let dir = file
         .parent()

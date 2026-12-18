@@ -57,6 +57,9 @@ jobs:
 
   # Fidelity is a release blocker: the latest ci.yml run on this commit must have a
   # green core-office job. No run, a run still going, or any other result stops the release.
+  # And the tagged commit must have a green full run: a release is cut by creating
+  # release/X.Y from main, every push there runs every ci.yml job, and only a commit
+  # whose full run passed is tagged (tools/ci-full-run.py; integration-* counts too).
   fidelity-gate:
     needs: version
     runs-on: ubuntu-24.04
@@ -66,6 +69,13 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: This commit has a green full run on a release branch
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 tools/ci-full-run.py green "$GITHUB_SHA"
       - name: Latest core-office run on this commit must be green
         run: |
           set -eu

@@ -13,11 +13,11 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: rgba(244, 230, 210, 0.16);
+  background: color-mix(in srgb, var(--on-dark) 16%, transparent);
   font-weight: var(--fw-semibold);
 }
 .accounts-tag {
-  color: var(--grey);
+  color: var(--quiet-on-dark);
   font-size: var(--fs-body);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
