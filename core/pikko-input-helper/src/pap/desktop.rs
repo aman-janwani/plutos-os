@@ -810,6 +810,28 @@ impl Desktop {
         while self.kept.len() > 1 && self.kept.iter().map(|k| k.bytes).sum::<usize>() > KEPT_BYTES {
             self.kept.pop_front();
         }
+        // Teaching marks on nodes the bridge read move with this tree.
+        super::teach::moved();
+    }
+
+    /// The newest tree sent that has node `id` (Task 32).
+    pub fn sent_tree(&self, id: u64) -> Option<&Mirror> {
+        self.kept
+            .iter()
+            .rev()
+            .map(|k| &k.mirror)
+            .find(|m| m.node(id).is_some())
+    }
+
+    /// The compositor window that node `id` stands for whole (Task 32): a
+    /// window node's (`false`), or a window's canvas's (`true`, Task 34).
+    /// None for any other node, and an id no longer remembered.
+    pub fn window_node(&self, id: u64) -> Option<(u32, bool)> {
+        match self.ids.source_of(id)? {
+            SourceKey::Window { id } => Some((*id, false)),
+            SourceKey::Canvas { window } => Some((*window, true)),
+            _ => None,
+        }
     }
 }
 

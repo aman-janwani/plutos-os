@@ -14,6 +14,8 @@
 //! - [`rights`]: what each app lets the text loop see and do, and its
 //!   first-use question (Task 24).
 //! - [`stream`]: the frames' way on fd 4 (Task 22).
+//! - [`teach`]: teaching marks as the model names their nodes, made into
+//!   the desktop ids `pap_teach` takes (Task 32).
 //! - [`undo`]: undo for named actions (Task 17a): the app's own undo
 //!   (`AppUndo`) and the session's record of its changes (`ScreenChanges`).
 
@@ -22,6 +24,7 @@ pub mod context;
 pub mod read;
 pub mod rights;
 pub mod stream;
+pub mod teach;
 pub mod undo;
 pub mod wire;
 
@@ -33,8 +36,10 @@ pub use context::{
 pub use read::{CANT_READ_FIELD, MAX_READ_CHARS, read_text};
 pub use rights::{Decision, Gated, PapRights};
 pub use stream::PapOut;
+pub use teach::resolve_marks;
 pub use wire::{
-    APP_REFUSED, CANT_INVOKE, CANT_NAME_FILES, CANT_READ_TREES, CHANGED, INVOKE_ANSWER_WITHIN,
-    INVOKE_INPUT_BY, MAX_INVOKE_TIMEOUT_MS, PapConfig, PapFiles, PapFilesQuery, PapInvoke,
-    PapInvokeOutcome, PapRead, PapScope, PapUpdate,
+    APP_REFUSED, CANT_INVOKE, CANT_NAME_FILES, CANT_READ_TREES, CANT_TEACH, CHANGED,
+    INVOKE_ANSWER_WITHIN, INVOKE_INPUT_BY, MAX_INVOKE_TIMEOUT_MS, MAX_MARKS, Mark, PapConfig,
+    PapFiles, PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead, PapScope, PapUpdate,
+    marks_problem,
 };

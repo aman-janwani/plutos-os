@@ -160,10 +160,43 @@ pub fn pap_tool_schemas() -> Vec<Value> {
     ]
 }
 
-/// The text loop's tools: today's actions and the named ones.
+/// Teaching marks (Task 32): drawn by Plutos over the screen, pinned to
+/// nodes of the tree (F30). Offered in the text loop only, which shows the
+/// model the tree they name nodes in.
+pub fn teach_tool_schemas() -> Vec<Value> {
+    let node = json!({"type":"string","description":"A node's ref from the tree, such as [save] or [#45]."});
+    let mark = json!({"type":"object","properties":{
+        "kind":{"type":"string","enum":["arrow","highlight","note","steps","canvas_point"]},
+        "node":node.clone(),
+        "nodes":{"type":"array","items":node,"description":"For steps: the nodes in order, numbered from 1."},
+        "x":{"type":"number","description":"For canvas_point: points from the canvas's left edge."},
+        "y":{"type":"number","description":"For canvas_point: points from the canvas's top edge."},
+        "text":{"type":"string","description":"For a note (and, if you like, a canvas_point): a few words in the student's language."}},
+        "required":["kind"]});
+    vec![
+        tool(
+            "computer.teach.show",
+            "Show the student where to look: marks Plutos draws over the screen, which follow their node when \
+             it moves and go when it goes. They replace the marks shown before. arrow, highlight and note \
+             (with text) take node; steps takes nodes; canvas_point takes node (a canvas), x and y.",
+            json!({"marks":{"type":"array","items":mark,"minItems":1,"maxItems":32}}),
+            &["marks"],
+        ),
+        tool(
+            "computer.teach.clear",
+            "Take every teaching mark away.",
+            json!({}),
+            &[],
+        ),
+    ]
+}
+
+/// The text loop's tools: today's actions, the named ones, and teaching
+/// marks.
 pub fn text_loop_tool_schemas() -> Vec<Value> {
     let mut all = computer_tool_schemas();
     all.extend(pap_tool_schemas());
+    all.extend(teach_tool_schemas());
     all
 }
 

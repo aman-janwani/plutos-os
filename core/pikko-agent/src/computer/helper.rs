@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use super::action::{ComputerAction, Element, Point, Rect};
 use super::pap::{
-    CANT_INVOKE, CANT_NAME_FILES, CANT_READ_TREES, PapConfig, PapFiles, PapFilesQuery, PapInvoke,
-    PapInvokeOutcome, PapRead, PapScope, PapUpdate,
+    CANT_INVOKE, CANT_NAME_FILES, CANT_READ_TREES, CANT_TEACH, Mark, PapConfig, PapFiles,
+    PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead, PapScope, PapUpdate,
 };
 
 /// A screen image. `scale` is pixels per point; a point `p` lands on pixel
@@ -234,6 +234,16 @@ pub trait InputHelper: Send + Sync {
         let _ = (cond, timeout);
         Err(HelperError::Failed(super::pap::wire::CANT_WAIT_HERE.into()))
     }
+    /// Teaching marks pinned to nodes of the desktop tree (Task 32): from
+    /// now until the next call the helper has the shell draw each where its
+    /// node is, frame by frame, and not at all while the node is gone or
+    /// offscreen or its app doesn't allow marks. An empty list takes them
+    /// away. A list it can't show anything of is refused in words. A helper
+    /// without marks says it can't.
+    async fn pap_teach(&self, marks: Vec<Mark>) -> Result<(), HelperError> {
+        let _ = marks;
+        Err(HelperError::Failed(CANT_TEACH.into()))
+    }
 }
 
 /// What a test's app does when it is invoked, before it answers.
@@ -294,6 +304,9 @@ struct State {
     )>,
     /// The bar last shown when each wait was asked.
     wait_bars: Vec<Option<BarState>>,
+    /// Every `pap_teach`, in order, and what the next ones answer.
+    teaches: Vec<Vec<Mark>>,
+    teach_answers: VecDeque<Result<(), HelperError>>,
 }
 
 /// Scripted helper: nothing real is touched.
@@ -461,6 +474,15 @@ impl FakeHelper {
     }
     pub fn invokes(&self) -> Vec<PapInvoke> {
         self.st().invokes.clone()
+    }
+    /// Every `pap_teach` asked, in order (Task 32).
+    pub fn teaches(&self) -> Vec<Vec<Mark>> {
+        self.st().teaches.clone()
+    }
+    /// Queues what one `pap_teach` answers. With none queued it answers
+    /// done.
+    pub fn push_teach(&self, answer: Result<(), HelperError>) {
+        self.st().teach_answers.push_back(answer);
     }
     /// Makes `pap_files` name these documents for an action on `node`.
     pub fn set_documents(&self, node: u64, documents: Vec<String>) {
@@ -712,5 +734,11 @@ impl InputHelper for FakeHelper {
             effect();
         }
         answer
+    }
+    async fn pap_teach(&self, marks: Vec<Mark>) -> Result<(), HelperError> {
+        self.check()?;
+        let mut s = self.st();
+        s.teaches.push(marks);
+        s.teach_answers.pop_front().unwrap_or(Ok(()))
     }
 }

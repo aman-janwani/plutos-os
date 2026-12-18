@@ -73,6 +73,10 @@ pub struct ShellTestState {
     /// empty.
     #[serde(default)]
     pub first_run: Option<FirstRunInfo>,
+    /// The teaching marks the shell holds now, as the input helper last
+    /// sent them (`TeachMarks`, PAP Tasks 31 and 32), in screen points.
+    #[serde(default)]
+    pub teach_marks: Vec<pikko_bridge::TeachMark>,
 }
 
 /// Night light's state (`State().night_light`): `kelvin` is the ramp's

@@ -19,9 +19,10 @@ use super::pap::rights::app_name;
 use super::pap::undo::{CANT_UNDO_THIS, NoChanges, ScreenChanges, ScreenStep, ScreenToken};
 use super::pap::wire::CANT_WAIT_HERE;
 use super::pap::{
-    CANT_INVOKE, CANT_READ_TREES, PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead, PapRights,
-    PapScope, PapSettings, PapUpdate, TextContext, Turn, canvas_elements, focused_window,
-    hidden_elements, is_thin, is_thin_without_canvas, node_to_element, tree_elements,
+    CANT_INVOKE, CANT_READ_TREES, Mark, PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead,
+    PapRights, PapScope, PapSettings, PapUpdate, TextContext, Turn, canvas_elements,
+    focused_window, hidden_elements, is_thin, is_thin_without_canvas, node_to_element,
+    resolve_marks, tree_elements,
 };
 use super::redact::{is_notification_owner, redact};
 use super::rules::{
@@ -1243,6 +1244,10 @@ impl Session {
                 self.log("Looked at the screen again.".into());
                 return Ok(());
             }
+            ComputerAction::TeachShow { marks } => {
+                return self.teach(deps, Some(marks.as_slice())).await;
+            }
+            ComputerAction::TeachClear => return self.teach(deps, None).await,
             _ => {}
         }
 
@@ -1483,6 +1488,43 @@ impl Session {
             text = format!("You said yes, so: {text}");
         }
         self.log(text);
+        Ok(())
+    }
+
+    /// Teaching marks (Task 32): `marks` pinned to the nodes the model named
+    /// in the tree it saw, or (None) none. The helper draws them where the
+    /// nodes are from now on, and says if it can't.
+    async fn teach(
+        &mut self,
+        deps: &SessionDeps,
+        marks: Option<&[Mark<String>]>,
+    ) -> Result<(), HelperError> {
+        let marks = match marks {
+            None => Vec::new(),
+            Some(m) => {
+                let resolved = match &self.pap {
+                    None => Err(NO_TREE.to_string()),
+                    Some(view) => resolve_marks(m, &view.mirror, &view.refs),
+                };
+                match resolved {
+                    Ok(m) => m,
+                    Err(why) => {
+                        self.log(format!("Skipped: {why}"));
+                        return Ok(());
+                    }
+                }
+            }
+        };
+        let shown = marks.iter().map(Mark::drawn).sum::<usize>();
+        match deps.helper.pap_teach(marks).await {
+            Ok(()) if shown == 0 => self.log("Took the teaching marks away.".into()),
+            Ok(()) => {
+                let s = if shown == 1 { "" } else { "s" };
+                self.log(format!("Showed {shown} teaching mark{s}."));
+            }
+            Err(HelperError::Failed(why)) => self.log(format!("Skipped: {why}")),
+            Err(e) => return Err(e),
+        }
         Ok(())
     }
 
@@ -2290,6 +2332,11 @@ fn describe(action: &ComputerAction, target: Option<&Element>) -> String {
         ComputerAction::Act { node, action, .. } => format!("Did {action} on {node}"),
         ComputerAction::Verb { verb, .. } => format!("Did {verb}"),
         ComputerAction::ReadText { node, .. } => format!("Read {node}"),
+        ComputerAction::TeachShow { marks } => {
+            let n = marks.iter().map(Mark::drawn).sum::<usize>();
+            format!("Showed {n} teaching marks")
+        }
+        ComputerAction::TeachClear => "Took the teaching marks away".into(),
     }
 }
 
