@@ -619,6 +619,7 @@ fn bindings_are_current() {
     pikko_app_bridge::ZipView::export_all(&cfg).unwrap();
     pikko_app_bridge::ExtractReply::export_all(&cfg).unwrap();
     pikko_app_bridge::JobsView::export_all(&cfg).unwrap();
+    pikko_app_bridge::BrowserState::export_all(&cfg).unwrap();
 
     let fresh = read_dir_files(&tmp.join("ui/src/gen/apps"));
     let committed = read_dir_files(&committed_gen_dir());
@@ -879,4 +880,118 @@ fn the_phone_calls_are_bounded() {
     for raw in &bad {
         assert!(decode(AppId::Settings, raw).is_err(), "{raw}");
     }
+}
+
+// ---- Plutos Browser: the chrome's own calls, and no one else's ---------------
+
+#[test]
+fn browser_chrome_calls_decode_for_the_browser_only() {
+    use AppNs::*;
+    assert_eq!(AppId::Browser.app_id(), "org.pikkoos.Browser");
+    let bare = |c: &str| format!(r#"{{"id":7,"body":{{"call":"{c}"}}}}"#);
+    let ok = [
+        bare("browser_ready"),
+        call("browser_navigate", r#"{"input":"https://example.com/"}"#),
+        bare("browser_back"),
+        bare("browser_forward"),
+        bare("browser_reload"),
+        bare("browser_stop"),
+        call(
+            "browser_page_area",
+            r#"{"rect":{"x":0,"y":48,"width":1200,"height":672}}"#,
+        ),
+        bare("browser_open_firefox"),
+    ];
+    for raw in &ok {
+        let env = decode(AppId::Browser, raw).unwrap_or_else(|e| panic!("{raw}: {e}"));
+        assert_eq!(env.body.namespace(), Browser, "{raw}");
+        // No other app may drive the browser.
+        for other in [AppId::Notes, AppId::Files, AppId::Camera, AppId::MadeApp] {
+            assert_eq!(
+                decode(other, raw),
+                Err(AppError::NotAllowed(Browser)),
+                "{other:?} {raw}"
+            );
+        }
+    }
+    match decode(AppId::Browser, &ok[1]).unwrap().body {
+        AppCall::BrowserNavigate { input } => assert_eq!(input, "https://example.com/"),
+        other => panic!("{other:?}"),
+    }
+    // The browser's chrome gets its own calls and the app's, never the
+    // assistant's or another app's.
+    for ns in [
+        App, Calc, Notes, Files, Viewer, Agent, Convert, HwCheck, Store, Docs, Sheets, Slides,
+        Office, Photos, Music, MadeApp, Camera, Settings, Prefs, Net, Bt, Sound, Display, Power,
+        Notify, Apps, Lang, Wallpaper, Ai, Print, Storage, Account, Sys, Browser,
+    ] {
+        assert_eq!(
+            allowed(AppId::Browser, ns),
+            matches!(ns, App | Browser),
+            "{ns:?}"
+        );
+    }
+}
+
+#[test]
+fn browser_calls_are_bounded() {
+    let long = "a".repeat(pikko_app_bridge::MAX_BROWSER_INPUT_BYTES + 1);
+    let raw = call("browser_navigate", &format!(r#"{{"input":"{long}"}}"#));
+    assert!(matches!(
+        decode(AppId::Browser, &raw),
+        Err(AppError::Malformed(_))
+    ));
+    let area = |x: i64, y: i64, w: i64, h: i64| {
+        call(
+            "browser_page_area",
+            &format!(r#"{{"rect":{{"x":{x},"y":{y},"width":{w},"height":{h}}}}}"#),
+        )
+    };
+    assert!(decode(AppId::Browser, &area(0, 0, 16_384, 16_384)).is_ok());
+    for bad in [
+        area(0, 0, 16_385, 10),
+        area(0, 0, 10, 16_385),
+        area(-16_385, 0, 10, 10),
+        area(0, 16_385, 10, 10),
+    ] {
+        assert!(
+            matches!(decode(AppId::Browser, &bad), Err(AppError::Malformed(_))),
+            "{bad}"
+        );
+    }
+    // Unknown fields are refused, as everywhere.
+    let extra = call("browser_back_x", "{}");
+    assert!(decode(AppId::Browser, &extra).is_err());
+    let extra = call("browser_navigate", r#"{"input":"x","target":"_blank"}"#);
+    assert!(decode(AppId::Browser, &extra).is_err());
+}
+
+#[test]
+fn browser_state_is_the_event_the_chrome_reads() {
+    use pikko_app_bridge::{BrowserState, Security, TabView};
+    let state = BrowserState {
+        tabs: vec![TabView {
+            id: 1,
+            title: "Example".into(),
+            url: "https://example.com/".into(),
+            loading: false,
+            security: Security::Secure,
+            can_back: true,
+            can_forward: false,
+        }],
+        front: 1,
+        refused: false,
+    };
+    let v = serde_json::to_value(&state).unwrap();
+    assert_eq!(v["tabs"][0]["security"], "secure");
+    assert_eq!(v["front"], 1);
+    assert_eq!(
+        serde_json::to_value(Security::NotSecure).unwrap(),
+        "not_secure"
+    );
+    assert_eq!(serde_json::to_value(Security::Error).unwrap(), "error");
+    let event = pikko_app_bridge::browser_state_event(&state);
+    let e: serde_json::Value = serde_json::from_str(&event).unwrap();
+    assert_eq!(e["event"], "browser_state");
+    assert_eq!(e["data"], v);
 }

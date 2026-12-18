@@ -130,37 +130,54 @@ fn status_of_parent(proc_root: &Path, pid: u32) -> Option<u32> {
 /// against the browser's (or, when a link can't be read, whether its `NSpid:`
 /// is deeper than the browser's), and its `Seccomp:` mode.
 pub fn probe(browser_pid: u32, proc_root: &Path) -> SandboxReport {
-    let none = SandboxReport {
-        web_process: None,
-        own_pid_namespace: false,
-        seccomp: None,
-    };
+    probe_all(browser_pid, proc_root)
+        .into_iter()
+        .next()
+        .unwrap_or(SandboxReport {
+            web_process: None,
+            own_pid_namespace: false,
+            seccomp: None,
+        })
+}
+
+/// Every `WebKitWebProcess` below `browser_pid`, lowest pid first, each
+/// checked as [`probe`] checks the first. The window uses it so that the
+/// page views' own web process is checked, not only the chrome's.
+pub fn probe_all(browser_pid: u32, proc_root: &Path) -> Vec<SandboxReport> {
     let Ok(entries) = fs::read_dir(proc_root) else {
-        return none;
+        return Vec::new();
     };
     let mut pids: Vec<u32> = entries
         .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
         .collect();
     pids.sort_unstable();
-    let found = pids.into_iter().find_map(|pid| {
-        let st = status(proc_root, pid)?;
-        (is_web_process(proc_root, pid, &st) && descends_from(proc_root, &st, browser_pid))
-            .then_some((pid, st))
-    });
-    let Some((pid, web)) = found else {
-        return none;
-    };
-    let own_pid_namespace = match (pid_ns_link(proc_root, browser_pid), pid_ns_link(proc_root, pid)) {
+    pids.into_iter()
+        .filter_map(|pid| {
+            let st = status(proc_root, pid)?;
+            (is_web_process(proc_root, pid, &st) && descends_from(proc_root, &st, browser_pid))
+                .then(|| check(browser_pid, proc_root, pid, &st))
+        })
+        .collect()
+}
+
+/// One web process's sandbox (`web` is its status text).
+fn check(browser_pid: u32, proc_root: &Path, pid: u32, web: &str) -> SandboxReport {
+    let own_pid_namespace = match (
+        pid_ns_link(proc_root, browser_pid),
+        pid_ns_link(proc_root, pid),
+    ) {
         (Some(mine), Some(its)) => mine != its,
         _ => {
-            let mine = status(proc_root, browser_pid).as_deref().and_then(pid_ns_depth);
-            matches!((mine, pid_ns_depth(&web)), (Some(m), Some(w)) if w > m)
+            let mine = status(proc_root, browser_pid)
+                .as_deref()
+                .and_then(pid_ns_depth);
+            matches!((mine, pid_ns_depth(web)), (Some(m), Some(w)) if w > m)
         }
     };
     SandboxReport {
         web_process: Some(pid),
         own_pid_namespace,
-        seccomp: field(&web, "Seccomp").and_then(|v| v.parse().ok()),
+        seccomp: field(web, "Seccomp").and_then(|v| v.parse().ok()),
     }
 }
 
@@ -170,7 +187,7 @@ pub struct Doctor {
     /// WebKitGTK's version (major, minor, micro), as loaded.
     pub webkit: (u32, u32, u32),
     pub sandbox: SandboxReport,
-    /// [`FEATURES`], each with whether it is on in a page view's settings.
+    /// [`FEATURES`], each with whether it is on in the window's page settings.
     pub features: Vec<(String, bool)>,
     /// [`CODECS`], each with whether a decoder for it is installed.
     pub codecs: Vec<(String, bool)>,
@@ -201,8 +218,9 @@ pub fn run_doctor() -> Doctor {
         webkit6::functions::minor_version(),
         webkit6::functions::micro_version(),
     );
-    // A new view's settings are these defaults.
-    let features = features(Some(&webkit6::Settings::new()));
+    // The settings every page view of the window gets, so the features
+    // reported are the browser's own.
+    let features = features(Some(&crate::views::web_settings()));
     Doctor {
         webkit,
         sandbox: probe_in_child(),
@@ -219,8 +237,9 @@ const CHILD_WAIT: Duration = Duration::from_secs(15);
 /// [`CHILD_WAIT`] or prints no report reports the sandbox off, with the
 /// reason on stderr. `G_MESSAGES_DEBUG` is cleared so GLib keeps quiet on
 /// stdout. stdout is read on a thread, so a web process that keeps the pipe
-/// open after the child is gone can't hang the doctor.
-fn probe_in_child() -> SandboxReport {
+/// open after the child is gone can't hang the doctor. The window runs it
+/// too, before it makes any web view.
+pub fn probe_in_child() -> SandboxReport {
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
 
@@ -259,13 +278,18 @@ fn probe_in_child() -> SandboxReport {
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return off(format!("the check took longer than {}s", CHILD_WAIT.as_secs()));
+                return off(format!(
+                    "the check took longer than {}s",
+                    CHILD_WAIT.as_secs()
+                ));
             }
             Err(e) => return off(format!("can't wait for the check ({e})")),
         }
     };
     if !status.success() {
-        return off(format!("the check's web process could not start ({status})"));
+        return off(format!(
+            "the check's web process could not start ({status})"
+        ));
     }
     // The child is gone: what it printed is in the pipe, or follows at once.
     let mut lines = Vec::new();
@@ -345,11 +369,33 @@ pub fn probe_child_main() -> std::process::ExitCode {
     if gtk4::init().is_err() {
         return std::process::ExitCode::from(1);
     }
+    // Test hooks only: `PIKKO_BROWSER_TEST_PROBE=abort` dies as WebKit does
+    // when bwrap is blocked; `=off` reports a web process outside the sandbox.
+    if cfg!(feature = "test-hooks") {
+        match std::env::var("PIKKO_BROWSER_TEST_PROBE").as_deref() {
+            Ok("abort") => std::process::abort(),
+            Ok("off") => {
+                print!(
+                    "{}",
+                    probe_output(&SandboxReport {
+                        web_process: Some(std::process::id()),
+                        own_pid_namespace: false,
+                        seccomp: Some(0),
+                    })
+                );
+                return std::process::ExitCode::SUCCESS;
+            }
+            _ => {}
+        }
+    }
     let context = webkit6::WebContext::new();
     let session = webkit6::NetworkSession::new_ephemeral();
+    // The settings every page view of the window gets, so the features
+    // reported are the browser's own.
     let view = webkit6::WebView::builder()
         .web_context(&context)
         .network_session(&session)
+        .settings(&crate::views::web_settings())
         .build();
     print!("{}", probe_output(&live_probe(&view)));
     std::process::ExitCode::SUCCESS
@@ -382,7 +428,10 @@ fn live_probe(view: &webkit6::WebView) -> SandboxReport {
         }
         if Instant::now() >= deadline {
             if !finished.get() {
-                eprintln!("pikko-browser: the check page didn't load in {}s", WAIT.as_secs());
+                eprintln!(
+                    "pikko-browser: the check page didn't load in {}s",
+                    WAIT.as_secs()
+                );
             }
             break probe(me, proc_root);
         }
@@ -469,7 +518,9 @@ pub fn render(doctor: &Doctor, json: bool) -> String {
                 "the browser's pid namespace"
             };
             let word = if on { "on" } else { "off" };
-            out.push_str(&format!("Sandbox: {word} (web process {pid}: {ns}, {seccomp})\n"));
+            out.push_str(&format!(
+                "Sandbox: {word} (web process {pid}: {ns}, {seccomp})\n"
+            ));
         }
     }
     if !on {
@@ -481,7 +532,10 @@ pub fn render(doctor: &Doctor, json: bool) -> String {
     }
     out.push_str("Codecs:\n");
     for (name, v) in &doctor.codecs {
-        out.push_str(&format!("  {name}: {}\n", if *v { "yes" } else { "missing" }));
+        out.push_str(&format!(
+            "  {name}: {}\n",
+            if *v { "yes" } else { "missing" }
+        ));
     }
     out
 }

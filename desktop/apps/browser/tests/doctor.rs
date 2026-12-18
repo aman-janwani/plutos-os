@@ -6,7 +6,9 @@
 use std::path::PathBuf;
 
 use pikko_browser::PageGate;
-use pikko_browser::doctor::{Doctor, SandboxReport, parse_probe_output, probe, probe_output, render};
+use pikko_browser::doctor::{
+    Doctor, SandboxReport, parse_probe_output, probe, probe_all, probe_output, render,
+};
 use pikko_browser::env::{SANDBOX_VARIABLES, scrub_env};
 use pikko_web_host::view::INSPECTOR_VARIABLES;
 use serde_json::Value;
@@ -89,7 +91,10 @@ fn no_web_process_is_not_safe() {
 
 #[test]
 fn disable_variable_is_removed() {
-    assert_eq!(SANDBOX_VARIABLES, ["WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"]);
+    assert_eq!(
+        SANDBOX_VARIABLES,
+        ["WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"]
+    );
     // SAFETY: see above; std::env serialises its own calls.
     unsafe {
         std::env::set_var("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1");
@@ -111,7 +116,10 @@ fn inspector_variables_are_removed_without_test_hooks() {
     for name in INSPECTOR_VARIABLES {
         let left = std::env::var_os(name).is_some();
         if cfg!(feature = "test-hooks") {
-            assert!(left, "{name}: test-hooks builds keep the inspector variables");
+            assert!(
+                left,
+                "{name}: test-hooks builds keep the inspector variables"
+            );
         } else {
             assert!(!left, "{name} is still set after scrub_env");
         }
@@ -126,7 +134,10 @@ fn inspector_variables_are_removed_without_test_hooks() {
 
 #[test]
 fn no_sandbox_refuses_pages() {
-    assert_eq!(PageGate::from(&report(Some(202), true, Some(2))), PageGate::Allow);
+    assert_eq!(
+        PageGate::from(&report(Some(202), true, Some(2))),
+        PageGate::Allow
+    );
     for r in [
         report(Some(101), false, Some(2)),
         report(Some(202), true, Some(1)),
@@ -135,7 +146,11 @@ fn no_sandbox_refuses_pages() {
         // A web process seen in its own namespace but with no pid is no proof.
         report(None, true, Some(2)),
     ] {
-        assert_eq!(PageGate::from(&r), PageGate::Refuse, "{r:?} let pages through");
+        assert_eq!(
+            PageGate::from(&r),
+            PageGate::Refuse,
+            "{r:?} let pages through"
+        );
     }
 }
 
@@ -189,7 +204,34 @@ fn doctor_json_has_version_sandbox_features_codecs() {
     assert!(text.contains("vp9dec: yes"), "{text}");
     let text = render(&doctor(report(Some(101), false, Some(2))), false);
     assert!(text.contains("Sandbox: off"), "{text}");
-    assert!(text.contains("This computer can't run web pages safely."), "{text}");
+    assert!(
+        text.contains("This computer can't run web pages safely."),
+        "{text}"
+    );
+}
+
+// ---- Task 45b: the window's own gate --------------------------------------
+
+#[test]
+fn window_gate_checks_every_web_process_below_the_browser() {
+    let all = probe_all(BROWSER, &fixture("proc-sandboxed"));
+    // 150 is another app's web process: not ours, not checked.
+    assert_eq!(all, vec![report(Some(202), true, Some(2))]);
+    assert_eq!(PageGate::from_all(&all), PageGate::Allow);
+    // One web process outside the sandbox refuses pages, however many are in it.
+    let mixed = vec![
+        report(Some(202), true, Some(2)),
+        report(Some(203), false, Some(2)),
+    ];
+    assert_eq!(PageGate::from_all(&mixed), PageGate::Refuse);
+    assert_eq!(
+        PageGate::from_all(&[]),
+        PageGate::Refuse,
+        "no web process, no pages"
+    );
+    let same = probe_all(BROWSER, &fixture("proc-same-ns"));
+    assert_eq!(PageGate::from_all(&same), PageGate::Refuse);
+    assert_eq!(probe(BROWSER, &fixture("proc-sandboxed")), all[0]);
 }
 
 // The live probe runs in a child process (`--doctor-probe`): when WebKit's

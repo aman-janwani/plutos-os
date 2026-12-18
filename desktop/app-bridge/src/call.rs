@@ -7,7 +7,7 @@
 //! is a plain number on the wire, never `bigint` (ruling P10).
 
 use pikko_appsrc::Source;
-use pikko_bridge::{AgentCard, WhereTs};
+use pikko_bridge::{AgentCard, Rect, WhereTs};
 use pikko_ipc::Where;
 pub use pikko_syscore::prefs::PrefKey;
 use pikko_syscore::prefs::PrefValue as SysValue;
@@ -59,6 +59,9 @@ pub enum AppId {
     /// spreadsheet or presentation (`pikko-app office`). `pikko-app docs`,
     /// `sheets` and `slides` are aliases that run this app.
     Office,
+    /// Plutos Browser's chrome (its own buttons). Decoded only by the separate
+    /// `pikko-browser` binary, never by `pikko-app`.
+    Browser,
 }
 
 impl AppId {
@@ -81,6 +84,7 @@ impl AppId {
             AppId::Camera => "org.pikkoos.Camera",
             AppId::Settings => "org.pikkoos.Settings",
             AppId::Office => "org.pikkoos.Office",
+            AppId::Browser => "org.pikkoos.Browser",
         }
     }
 }
@@ -916,6 +920,32 @@ pub enum AppCall {
     },
     /// Camera: throw the pages grabbed so far away.
     CameraScanDiscard,
+    /// Browser: the chrome has drawn; the reply is the `BrowserState`, and a
+    /// `browser_state` event follows every change.
+    BrowserReady,
+    /// Browser: open what the person typed in the address bar. The one call
+    /// that carries an address, because the person typed it: the browser
+    /// decides what it is (until Task 45c only a full http or https address
+    /// opens). At most `MAX_BROWSER_INPUT_BYTES`.
+    BrowserNavigate {
+        input: String,
+    },
+    /// Browser: the front tab goes back a page.
+    BrowserBack,
+    /// Browser: the front tab goes forward a page.
+    BrowserForward,
+    /// Browser: load the front tab's page again.
+    BrowserReload,
+    /// Browser: stop loading the front tab's page.
+    BrowserStop,
+    /// Browser: where the page goes, in the window's logical pixels (the
+    /// chrome's page area). The browser keeps the page view there.
+    BrowserPageArea {
+        rect: Rect,
+    },
+    /// Browser: start Firefox (the refusal screen's button). Nothing of the
+    /// browser's goes with it.
+    BrowserOpenFirefox,
     /// Made app: the value kept under `key` (`{"value": <json or null>}`).
     /// `key` is `^[a-z0-9_-]{1,40}$`; the host checks it.
     MadeDataGet {
@@ -1975,6 +2005,8 @@ pub enum AppNs {
     Sys,
     /// PAP's calls: the page's tree and its invoke results.
     Pap,
+    /// Plutos Browser's chrome: its buttons and address bar. Only the browser's.
+    Browser,
 }
 
 /// What the Convert app's page may ask for: a fixed list, mirroring
@@ -2175,6 +2207,14 @@ impl AppCall {
             | AppCall::CameraScanAdd
             | AppCall::CameraScanFinish { .. }
             | AppCall::CameraScanDiscard => AppNs::Camera,
+            AppCall::BrowserReady
+            | AppCall::BrowserNavigate { .. }
+            | AppCall::BrowserBack
+            | AppCall::BrowserForward
+            | AppCall::BrowserReload
+            | AppCall::BrowserStop
+            | AppCall::BrowserPageArea { .. }
+            | AppCall::BrowserOpenFirefox => AppNs::Browser,
             AppCall::MadeDataGet { .. }
             | AppCall::MadeDataSet { .. }
             | AppCall::MadeDataList
@@ -2337,6 +2377,9 @@ pub fn allowed(a: AppId, ns: AppNs) -> bool {
         AppId::Music => matches!(ns, AppNs::App | AppNs::Music),
         AppId::MadeApp => matches!(ns, AppNs::App | AppNs::MadeApp),
         AppId::Camera => matches!(ns, AppNs::App | AppNs::Camera),
+        // The browser's chrome: its own calls and the app's. No `Agent`: the
+        // assistant reaches pages through PAP and the helper, never here.
+        AppId::Browser => matches!(ns, AppNs::App | AppNs::Browser),
         AppId::Settings => matches!(
             ns,
             AppNs::App

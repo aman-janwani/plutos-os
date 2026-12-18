@@ -1,0 +1,11 @@
+[package]
+name = "pikko-browser-core"
+description = "Plutos Browser: what needs no display (origins, the profile's folders; later tabs, history and sites). GTK-free, so it builds on every platform."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+url = "~2.5"

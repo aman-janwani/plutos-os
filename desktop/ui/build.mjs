@@ -37,6 +37,7 @@ const TITLES = {
   testpage: "Plutos test page",
   wallpaper: "Wallpaper",
   // The apps' (dist/apps/<name>).
+  browser: "Plutos Browser",
   calculator: "Calculator",
   camera: "Camera",
   docs: "Docs",

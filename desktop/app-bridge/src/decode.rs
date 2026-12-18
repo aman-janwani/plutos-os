@@ -137,6 +137,7 @@ pub fn decode(a: AppId, raw: &str) -> Result<AppEnvelope, AppError> {
     check_lang(&env.body)?;
     check_time(&env.body)?;
     check_print(&env.body)?;
+    crate::browser::check_browser(&env.body)?;
     Ok(env)
 }
 

@@ -4,8 +4,8 @@
 //! `pikko-app settings [--page <id>]`, and for sub-project 7: `pikko-app store [--detail <source>:<id>]`,
 //! `pikko-app <office|photos|music> [FILE_OR_URI…]` (`docs`, `sheets` and
 //! `slides` are aliases that run Office: see [`app_of`]) and
-//! `pikko-app made <id>`. (`AppId::Camera` has no word here: it is the
-//! separate `pikko-camera` binary's.)
+//! `pikko-app made <id>`. (`AppId::Camera` and `AppId::Browser` have no word
+//! here: they are the separate `pikko-camera` and `pikko-browser` binaries'.)
 //! Anything else is refused, and the process exits 2 before any toolkit starts.
 //! The file and URI arguments are the user's own act (the OS or Files hands
 //! them over); the host turns each into a token before any page sees it.
@@ -71,6 +71,7 @@ pub fn app_name(app: AppId) -> &'static str {
         AppId::Camera => "camera",
         AppId::Settings => "settings",
         AppId::Office => "office",
+        AppId::Browser => "browser",
     }
 }
 
