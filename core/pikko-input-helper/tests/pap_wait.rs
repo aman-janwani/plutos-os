@@ -812,8 +812,13 @@ async fn a_doubted_press_is_held_until_its_input_comes() {
             watch.hear();
         }
     );
-    // Counted at the next look after the input was heard.
-    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 100 }));
+    // Counted at the first check after the input was heard: the next look
+    // (100 ms), or sooner when another test's frame wakes the wait (the
+    // counter is the helper's, one for the process).
+    let Ok(WaitOutcome::True { after_ms }) = out else {
+        panic!("{out:?}");
+    };
+    assert!((60..=100).contains(&after_ms), "{after_ms}");
 }
 
 /// Input counts only near the press: the student's typing a while after a
