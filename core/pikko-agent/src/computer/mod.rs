@@ -11,6 +11,7 @@ pub mod remote;
 pub mod rules;
 pub mod service;
 pub mod session;
+pub mod show_me;
 pub mod vision;
 
 pub use action::{

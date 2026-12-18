@@ -113,6 +113,15 @@ impl ShellViews {
             .memory_pressure_settings(&pressure)
             .build();
         context.set_cache_model(CacheModel::DocumentViewer);
+        // Pages follow the person's languages (Office's Tamil, Task 33),
+        // as the session names them, whether or not a locale is built for
+        // them; WebKit on its own reads only an installed locale.
+        let names = glib::language_names();
+        let langs = preferred_languages(names.iter().map(|n| n.as_str()));
+        if !langs.is_empty() {
+            let langs: Vec<&str> = langs.iter().map(String::as_str).collect();
+            context.set_preferred_languages(&langs);
+        }
         let session = NetworkSession::new_ephemeral();
         // Nothing is ever downloaded.
         session.connect_download_started(|_, download| {
@@ -497,9 +506,62 @@ pub fn emit_json(view: &WebView, json: &str) {
     );
 }
 
+/// The person's languages as WebKit takes them (`ta-IN`, then `ta`), most
+/// wanted first, from GLib's list (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`,
+/// `LANG`, each with its plainer forms). Codesets and modifiers are left
+/// out, and so are `C` and `POSIX`: none at all leaves WebKit's own.
+pub fn preferred_languages<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in names {
+        if n.contains(['.', '@']) || n == "C" || n == "POSIX" || n.is_empty() {
+            continue;
+        }
+        let ok = n.split('_').count() <= 2
+            && n.split('_').all(|p| {
+                (1..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric())
+            });
+        if !ok {
+            continue;
+        }
+        let l = match n.split_once('_') {
+            Some((lang, region)) => format!(
+                "{}-{}",
+                lang.to_ascii_lowercase(),
+                region.to_ascii_uppercase()
+            ),
+            None => n.to_ascii_lowercase(),
+        };
+        if !out.contains(&l) {
+            out.push(l);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn languages_follow_the_session_without_a_locale() {
+        assert_eq!(preferred_languages(["ta", "C"]), ["ta"]);
+        assert_eq!(
+            preferred_languages(["ta_IN.UTF-8", "ta_IN", "ta.UTF-8", "ta", "C"]),
+            ["ta-IN", "ta"]
+        );
+        assert_eq!(
+            preferred_languages(["en_IN", "en", "ta_IN", "ta", "en", "C"]),
+            ["en-IN", "en", "ta-IN", "ta"]
+        );
+        assert!(preferred_languages(["C.UTF-8", "C"]).is_empty());
+        assert!(preferred_languages(["POSIX"]).is_empty());
+        assert_eq!(
+            preferred_languages(["sr_RS@latin", "sr_RS", "sr"]),
+            ["sr-RS", "sr"]
+        );
+        // Nothing odd reaches WebKit.
+        assert!(preferred_languages(["", "x y", "a_b_c", "ta\u{0}", "abcdefghi"]).is_empty());
+    }
 
     #[test]
     fn the_acceleration_policy_is_only_changed_by_name() {

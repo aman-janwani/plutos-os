@@ -516,6 +516,17 @@ impl pikko_agent::computer::VisionModel for ScriptedVision {
         }
     }
 
+    /// A lesson plays the same script (Task 33): the session, not the
+    /// script, keeps it from acting.
+    async fn next_lesson_turns(
+        &self,
+        goal: &str,
+        turns: &[Turn],
+        picture: Option<&[u8]>,
+    ) -> Result<(String, Value), ModelError> {
+        pikko_agent::computer::VisionModel::next_action_turns(self, goal, turns, picture).await
+    }
+
     /// The script never says how many tokens it used.
     fn last_usage(&self) -> Option<pikko_agent::model::Usage> {
         None

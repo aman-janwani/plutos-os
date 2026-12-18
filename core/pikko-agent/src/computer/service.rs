@@ -64,6 +64,9 @@ pub const JOB_ENDED: &str = "That job has ended, so nothing changed.";
 pub const NO_ALWAYS: &str =
     "Only a question about letting Plutos see and use an app can be answered with Always.";
 const STOPPED_WORDS: &str = "Stopped. I won't do anything more.";
+/// What a lesson's start question promises (Task 33).
+pub const SHOW_ME_PROMISE: &str =
+    "I'll point to each step on your screen, and you do it yourself. I won't click or type.";
 const SWITCHED_OFF: &str = "You turned off screen access, so I stopped.";
 /// What a cloud session says when "This device only" goes on while it runs.
 pub const DEVICE_ONLY_STOPPED: &str =
@@ -171,6 +174,8 @@ enum Question {
         route: VisionRoute,
         estimate: Option<String>,
         allow_shared: bool,
+        /// Do-it-yourself mode (Task 33): it points, the person acts.
+        show_me: bool,
     },
     /// A risky click inside the running session `sid`; the driver waits on `answers`.
     Click {
@@ -422,6 +427,17 @@ impl ComputerService {
 
     /// `do`: the refusals in order, then the question that starts the session.
     pub async fn start(&self, goal: String, allow_while_shared: bool) -> Response {
+        self.start_mode(goal, allow_while_shared, false).await
+    }
+
+    /// `do`, or with `show_me` a lesson (Task 33): the session points at
+    /// each step and waits for the person to do it; it never acts.
+    pub async fn start_mode(
+        &self,
+        goal: String,
+        allow_while_shared: bool,
+        show_me: bool,
+    ) -> Response {
         if let Some(refusal) = self.gate() {
             return refusal;
         }
@@ -452,13 +468,21 @@ impl ComputerService {
             .step_estimate(ESTIMATE_IMAGE_BYTES)
             .map(|c| estimate_text(c * ESTIMATE_STEPS.0, c * ESTIMATE_STEPS.1, DEFAULT_SYMBOL));
         let mut details = vec![start_preview(&goal)];
+        if show_me {
+            details.push(SHOW_ME_PROMISE.into());
+        }
         if route.used == Used::Cloud {
             details.push(CLOUD_LOOK_SENTENCE.into());
         }
         details.extend(estimate.clone());
+        let summary = if show_me {
+            format!("Show you how to: {}", goal.trim())
+        } else {
+            format!("Use your computer to: {}", goal.trim())
+        };
         let question = PendingQuestion {
             id: Uuid::new_v4(),
-            summary: format!("Use your computer to: {}", goal.trim()),
+            summary,
             details,
             approve_label: Some("Start".into()),
             place: Some(place_of(&route)),
@@ -470,6 +494,7 @@ impl ComputerService {
                 route,
                 estimate,
                 allow_shared: allow_while_shared,
+                show_me,
             },
             self.clock.now(),
         );
@@ -492,6 +517,7 @@ impl ComputerService {
         route: VisionRoute,
         estimate: Option<String>,
         allow_shared: bool,
+        show_me: bool,
     ) -> Response {
         let Some(me) = self.me.upgrade() else {
             return Self::refused("I can't start that right now.");
@@ -523,8 +549,17 @@ impl ComputerService {
             estimate: estimate.clone(),
         };
         tokio::spawn(async move {
-            me.drive(sid, goal, route, helper, estimate, allow_shared, stop)
-                .await;
+            me.drive(
+                sid,
+                goal,
+                route,
+                helper,
+                estimate,
+                allow_shared,
+                show_me,
+                stop,
+            )
+            .await;
             let _ = done_tx.send(true);
         });
         Response::Session(started)
@@ -584,6 +619,7 @@ impl ComputerService {
         helper: Arc<dyn InputHelper>,
         estimate: Option<String>,
         allow_shared: bool,
+        show_me: bool,
         stop: Arc<Notify>,
     ) {
         let tee = Arc::new(Tee::new(helper.clone()));
@@ -614,6 +650,9 @@ impl ComputerService {
         // picture; on the device's route nothing leaves it.
         let cloud = (place == Where::Cloud).then(|| self.events.cloud_use());
         let mut session = Session::new(&goal);
+        if show_me {
+            session.show_me();
+        }
         session.approve(1);
         let mut last: Option<SessionView> = None;
         self.publish_view(&mut last, &session, &estimate, place);
@@ -869,7 +908,11 @@ impl ComputerService {
                 route,
                 estimate,
                 allow_shared,
-            } => self.begin(goal, route, estimate, allow_shared).await,
+                show_me,
+            } => {
+                self.begin(goal, route, estimate, allow_shared, show_me)
+                    .await
+            }
             Question::Click { .. } | Question::Rights { .. } => unreachable!("answered above"),
         })
     }

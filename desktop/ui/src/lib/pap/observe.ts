@@ -9,6 +9,11 @@
 //
 // It also runs the invokes the host sends (actions.ts has the rules): one at
 // a time, in order, each at most once.
+//
+// The person's own press of a node (a trusted click: their mouse, or Enter
+// or Space on a button) goes as an `activated` frame with `byUser`, so a wait
+// for their press can end (do-it-yourself mode). A click a script makes (an
+// invoke's, or the page's own) isn't trusted and sends nothing.
 import { Invoker } from "./actions";
 import { TreeBuilder, type FullNode, type Tree } from "./nodes";
 import { Settle } from "./settle";
@@ -210,6 +215,7 @@ class WebProvider implements Provider {
     this.mo.observe(this.root, { subtree: true, childList: true, attributes: true, characterData: true });
     const doc = this.root.ownerDocument;
     for (const e of EVENTS) doc.addEventListener(e, this.schedule, { capture: true, passive: true });
+    doc.addEventListener("click", this.pressed, { capture: true, passive: true });
     window.addEventListener("resize", this.schedule, { passive: true });
     this.observeFrame();
     this.newVerbs = [];
@@ -242,6 +248,7 @@ class WebProvider implements Provider {
     this.ro = null;
     const doc = this.root.ownerDocument;
     for (const e of EVENTS) doc.removeEventListener(e, this.schedule, { capture: true });
+    doc.removeEventListener("click", this.pressed, { capture: true });
     window.removeEventListener("resize", this.schedule);
     this.unverbs?.();
     this.unverbs = null;
@@ -282,6 +289,35 @@ class WebProvider implements Provider {
       console.error("pap: could not list the open documents", e);
       return [];
     }
+  }
+
+  /** The person pressed something: the nearest node the host has, by them.
+   * Only a trusted click counts; nothing is said of where it was. */
+  private readonly pressed = (e: Event) => {
+    if (!this.on || this.stopped || !e.isTrusted) return;
+    const node = this.nodeOf(e.target);
+    if (node === undefined) return;
+    try {
+      this.emit({ kind: "activated", node, byUser: true });
+    } catch (err) {
+      // The host's copy is unknown now: the next change goes as a snapshot.
+      this.last = null;
+      console.error("pap: could not send a press", err);
+    }
+  };
+
+  /** The node of `target`, or of the nearest element around it, in what the
+   * host holds (the last frames sent). */
+  private nodeOf(target: EventTarget | null): number | undefined {
+    const t = this.last;
+    if (!t) return undefined;
+    let el: Element | null =
+      target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+    for (; el && this.root.contains(el); el = el.parentElement) {
+      const id = this.builder.peek(el);
+      if (id !== undefined && t.els.get(id) === el) return id;
+    }
+    return undefined;
   }
 
   /** A frame the host's send refused keeps no seq. */

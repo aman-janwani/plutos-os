@@ -12,6 +12,7 @@
 //! settle_ms = 150           # quiet this long after an action
 //! settle_max_ms = 1000      # but wait no longer than this
 //! press_wait_ms = 60000     # a wait for the student's own press, at most
+//! show_me_step_ms = 300000  # show-me: how long a step waits for the student
 //! invoke_timeout_ms = 2000  # how long an app has to answer
 //! canvas_fps = 5            # the pixel cap (helper)
 //! tile_px = 64              # damage tiles (helper)
@@ -52,6 +53,10 @@ pub struct PapSettings {
     /// `pressed …`): it waits for a person. 1000 to `MAX_PRESS_WAIT_MS`
     /// (300000); 60000 by default.
     pub press_wait_ms: u32,
+    /// Do-it-yourself mode (Task 33): how long one step waits for the
+    /// student to do it before the lesson pauses. 1000 to
+    /// `MAX_PRESS_WAIT_MS` (300000); 300000 (5 minutes) by default.
+    pub show_me_step_ms: u32,
     /// `[pap] invoke_timeout_ms`: how long an app has to answer a named
     /// action (Task 17). 2000 by default; 100 to 10000 (the helper answers
     /// within its 15 s).
@@ -84,6 +89,7 @@ impl Default for PapSettings {
             settle_ms: 150,
             settle_max_ms: 1000,
             press_wait_ms: 60_000,
+            show_me_step_ms: 300_000,
             invoke_timeout_ms: 2000,
             canvas_fps: 5,
             tile_px: 64,
@@ -161,6 +167,9 @@ impl PapSettings {
         }
         if let Some(v) = int(pap, "press_wait_ms", 1000..=i64::from(MAX_PRESS_WAIT_MS)) {
             s.press_wait_ms = v;
+        }
+        if let Some(v) = int(pap, "show_me_step_ms", 1000..=i64::from(MAX_PRESS_WAIT_MS)) {
+            s.show_me_step_ms = v;
         }
         if let Some(v) = int(
             pap,

@@ -17,7 +17,7 @@ use super::helper::{
 use super::pap::read::{fence, read_window};
 use super::pap::rights::app_name;
 use super::pap::undo::{CANT_UNDO_THIS, NoChanges, ScreenChanges, ScreenStep, ScreenToken};
-use super::pap::wire::CANT_WAIT_HERE;
+use super::pap::wire::{CANT_WAIT_HERE, MAX_PRESS_WAIT_MS, MAX_WAIT_MS};
 use super::pap::{
     CANT_INVOKE, CANT_READ_TREES, PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead, PapRights,
     PapScope, PapSettings, PapUpdate, TextContext, Turn, canvas_elements, focused_window,
@@ -28,6 +28,7 @@ use super::rules::{
     LIMITED_UNDO, NO_ACT_WORDS, NeverShow, PapPlan, SEE_ONLY_WORDS, SETTINGS_WORDS, UNPROVEN_WORDS,
     Verdict, input_refused, judge, judge_pap_in, judge_text, namespace, path_at, path_to, plan_pap,
 };
+use super::show_me;
 use crate::ipc::pap_rights::Rights;
 use crate::model::{ModelError, Usage};
 use crate::tier::Policy;
@@ -73,6 +74,20 @@ pub trait VisionModel: Send + Sync {
     /// did and changed; see `pap::turns_text`), and a picture only when one
     /// is given. A model without it can't be used there.
     async fn next_action_turns(
+        &self,
+        goal: &str,
+        turns: &[Turn],
+        picture: Option<&[u8]>,
+    ) -> Result<(String, Value), ModelError> {
+        let _ = (goal, turns, picture);
+        Err(ModelError::BadReply)
+    }
+
+    /// Picks the next step of a lesson (do-it-yourself mode, Task 33):
+    /// the text loop's turns, with only the lesson's tools
+    /// (`show_me::tool_schemas`: teach, session and look; nothing that
+    /// acts) and its instructions. A model without it can't teach.
+    async fn next_lesson_turns(
         &self,
         goal: &str,
         turns: &[Turn],
@@ -308,6 +323,9 @@ pub struct Session {
     fallback: Option<Fallback>,
     /// The task's file copy (Task 17a), once its first change took it.
     task: Option<String>,
+    /// Do-it-yourself mode (Task 33): the model only points, and each step
+    /// waits for the person to do it. Nothing is ever done on screen.
+    show_me: bool,
 }
 
 /// One step's timings and what it sent (Task 7).
@@ -432,7 +450,21 @@ impl Session {
             lap: Lap::new(BenchPath::Screenshot),
             fallback: None,
             task: None,
+            show_me: false,
         }
+    }
+
+    /// Makes this a lesson (do-it-yourself mode, Task 33): the model is
+    /// offered only the teach, session and look tools, each step waits for
+    /// the person to do it, and nothing is ever clicked, typed or invoked.
+    /// It needs the apps' trees: without them the lesson gives up.
+    pub fn show_me(&mut self) {
+        self.show_me = true;
+    }
+
+    /// True for a lesson.
+    pub fn is_show_me(&self) -> bool {
+        self.show_me
     }
 
     /// The PAP tree the model is shown for its next action (the text loop,
@@ -644,9 +676,22 @@ impl Session {
             }
         }
         let mut waiting_answer = false;
+        if self.show_me && !self.text_on(deps) {
+            // A lesson points at parts of apps' trees and waits on them.
+            self.end(SessionState::GaveUp {
+                reason: SHOW_ME_NEEDS_TREES.into(),
+            });
+            return Ok(());
+        }
         if self.text_on(deps) {
             match self.run_text(deps, now).await? {
                 TextStep::Done => return Ok(()),
+                TextStep::NoTrees if self.show_me => {
+                    self.end(SessionState::GaveUp {
+                        reason: SHOW_ME_NEEDS_TREES.into(),
+                    });
+                    return Ok(());
+                }
                 // The helper can't read app trees (an old helper, the
                 // Mac's): today's loop, from this step on (F25).
                 TextStep::NoTrees => self.text.off = true,
@@ -835,7 +880,8 @@ impl Session {
         // An app waits for its answer: a screenshot step with it blacked
         // out; on the device (no pictures) the tree hides it and the step
         // goes on.
-        if !gated.undecided.is_empty() && deps.pictures {
+        // A lesson has no screenshot step: the tree hides it, as on the device.
+        if !gated.undecided.is_empty() && deps.pictures && !self.show_me {
             return Ok(TextStep::Screenshot);
         }
         let t = Instant::now();
@@ -966,10 +1012,15 @@ impl Session {
         self.text.logged_upto = self.steps.len();
         let turns = self.text.ctx.as_ref().map_or(&[][..], |c| c.turns());
         let t = Instant::now();
-        let reply = deps
-            .model
-            .next_action_turns(&self.goal, turns, picture.as_deref())
-            .await;
+        let reply = if self.show_me {
+            deps.model
+                .next_lesson_turns(&self.goal, turns, picture.as_deref())
+                .await
+        } else {
+            deps.model
+                .next_action_turns(&self.goal, turns, picture.as_deref())
+                .await
+        };
         self.lap.model = t.elapsed();
         self.lap.tokens = deps.model.last_usage().map(|u| u.prompt_tokens);
         drop(picture);
@@ -1195,11 +1246,142 @@ impl Session {
         if self.state != SessionState::Running {
             return Ok(());
         }
+        if self.show_me {
+            return self.lesson_step(deps, &name, &args, elements, now).await;
+        }
         match parse_action(&name, &args) {
             Ok(action) => self.check_and_act(deps, action, elements, &[], now).await?,
             Err(reason) => self.log(format!("Skipped: {reason}")),
         }
         self.since = Some(deps.clock.now());
+        Ok(())
+    }
+
+    /// One step of a lesson (Task 33): only what the lesson offers is
+    /// done, and nothing of it acts on screen. After a mark is shown, the
+    /// person's turn: [`Session::lesson_wait`].
+    async fn lesson_step(
+        &mut self,
+        deps: &SessionDeps,
+        name: &str,
+        args: &Value,
+        elements: &[Element],
+        now: Instant,
+    ) -> Result<(), HelperError> {
+        if !show_me::offered(name) {
+            self.log(show_me::SHOW_ME_NO_ACT.into());
+            self.since = Some(deps.clock.now());
+            return Ok(());
+        }
+        // What shows the step done, from the tree the model was shown.
+        let cond = (name == show_me::TEACH_SHOW)
+            .then(|| show_me::step_condition(args, self.pap.as_ref().map(|v| &v.refs)));
+        match parse_action(name, args) {
+            Ok(action) => self.check_and_act(deps, action, elements, &[], now).await?,
+            Err(reason) => self.log(format!("Skipped: {reason}")),
+        }
+        // Input from here on is the person's: during the wait the helper
+        // excuses only their press, and any other input pauses the next
+        // step, as in any wait for them (Task 29).
+        self.since = Some(deps.clock.now());
+        if self.state != SessionState::Running {
+            return Ok(());
+        }
+        match cond {
+            None => Ok(()),
+            Some(Err(words)) => {
+                self.log(words.into());
+                Ok(())
+            }
+            Some(Ok(cond)) => self.lesson_wait(deps, &cond).await,
+        }
+    }
+
+    /// The person's turn in a lesson: the helper waits, for at most
+    /// `show_me_step_ms`, for `cond` (their press, or what the model said
+    /// shows the step done). Only then does the lesson go on.
+    ///
+    /// - A press: the helper shows NeedsYou with the part's name, and
+    ///   counts only the person's own press, never an invoke's.
+    /// - Anything else: the bar says it is their turn. The helper waits at
+    ///   most `MAX_WAIT_MS` at a time for it, so it is asked again until
+    ///   the step's time is up.
+    /// - Their own input that isn't the press pauses the lesson (Task 29);
+    ///   Resume goes on from what the screen shows then. Stop ends it.
+    /// - Nothing done in the step's time pauses it too.
+    /// - A step the helper can't watch (an app the accessibility bridge
+    ///   reads, an older helper) is handed over: they press Resume when
+    ///   they have done it.
+    async fn lesson_wait(&mut self, deps: &SessionDeps, cond: &str) -> Result<(), HelperError> {
+        let theirs = pap_tree::parse(cond).is_ok_and(|c| c.waits_for_the_student());
+        if !theirs {
+            let bar = BarState::NeedsYou(SHOW_ME_YOUR_TURN.into());
+            let _ = deps.helper.bar(bar.clone()).await;
+            self.bar = Some(bar);
+        }
+        let step_ms = deps.pap.show_me_step_ms;
+        let step = Duration::from_millis(u64::from(step_ms));
+        // How long the helper waits at most each time it is asked.
+        let each = if theirs {
+            MAX_PRESS_WAIT_MS
+        } else {
+            MAX_WAIT_MS
+        };
+        let rounds = step_ms.div_ceil(each).max(1);
+        let began = deps.clock.now();
+        let mut out = Ok(WaitOutcome::TimedOut);
+        for _ in 0..rounds {
+            let left = step.saturating_sub(deps.clock.now().saturating_duration_since(began));
+            if left.is_zero() {
+                break;
+            }
+            let t = Instant::now();
+            out = deps.helper.pap_wait(cond, left).await;
+            self.lap.settle_reads += 1;
+            self.lap.settle_read += t.elapsed();
+            if !matches!(out, Ok(WaitOutcome::TimedOut)) {
+                break;
+            }
+        }
+        // agentd's own bar goes up again after the wait.
+        self.bar = None;
+        match out {
+            Ok(WaitOutcome::True { .. }) => {
+                self.log(format!("You did this step ({}).", capped(cond)));
+            }
+            Ok(WaitOutcome::TimedOut) => {
+                let mins = step.as_secs().div_ceil(60);
+                let s = if mins == 1 { "" } else { "s" };
+                self.pause(&format!(
+                    "I waited {mins} minute{s} for you to do this step, so I paused."
+                ));
+            }
+            Ok(WaitOutcome::Stopped) => {
+                self.drain_events(deps, false).await?;
+                if !self.is_over() {
+                    self.stop();
+                }
+            }
+            Ok(WaitOutcome::Interrupted) => {
+                self.drain_events(deps, false).await?;
+                if matches!(
+                    self.state,
+                    SessionState::Running | SessionState::Paused { .. }
+                ) {
+                    self.pause(SHOW_ME_PAUSED);
+                }
+            }
+            Err(HelperError::Failed(w)) if w == CANT_WAIT || w == CANT_WAIT_HERE => {
+                self.log(format!(
+                    "I can't tell when you've done this step: {}",
+                    capped(cond)
+                ));
+                self.state = SessionState::HandedOver {
+                    reason: SHOW_ME_CANT_TELL.into(),
+                };
+            }
+            Err(e) => return Err(e),
+        }
         Ok(())
     }
 
@@ -1215,6 +1397,24 @@ impl Session {
         step_start: Instant,
     ) -> Result<(), HelperError> {
         let never_show = self.never_show_now(deps);
+        // A lesson never acts, whatever reaches here (Task 33).
+        if self.show_me
+            && matches!(
+                action,
+                ComputerAction::Click { .. }
+                    | ComputerAction::Drag { .. }
+                    | ComputerAction::Scroll { .. }
+                    | ComputerAction::Type { .. }
+                    | ComputerAction::Press { .. }
+                    | ComputerAction::OpenApp { .. }
+                    | ComputerAction::Act { .. }
+                    | ComputerAction::Verb { .. }
+                    | ComputerAction::ReadText { .. }
+            )
+        {
+            self.log(show_me::SHOW_ME_NO_ACT.into());
+            return Ok(());
+        }
         match &action {
             ComputerAction::Done { summary } => {
                 self.log(format!("Finished: {}", capped(summary)));
@@ -1769,7 +1969,11 @@ impl Session {
     /// The person used the mouse or keyboard: pause, but a Stop that came with
     /// it is honoured in this same step.
     async fn pause_for_activity(&mut self, deps: &SessionDeps) -> Result<(), HelperError> {
-        self.pause(MOUSE_MOVED);
+        self.pause(if self.show_me {
+            SHOW_ME_PAUSED
+        } else {
+            MOUSE_MOVED
+        });
         self.drain_events(deps, true).await
     }
 
@@ -1957,6 +2161,15 @@ const UNKNOWN_FILE: &str = "I can't tell which file that is.";
 const OUTLINE_CAP: usize = 400;
 const LOG_TEXT_CAP: usize = 200;
 const MOUSE_MOVED: &str = "You moved the mouse, so I paused.";
+/// A lesson (Task 33) paused for the person's own input.
+pub const SHOW_ME_PAUSED: &str = "I paused while you do this step yourself.";
+/// The bar during a lesson step that isn't a press.
+pub const SHOW_ME_YOUR_TURN: &str = "Your turn: do this step yourself.";
+/// A lesson step the helper can't watch.
+pub const SHOW_ME_CANT_TELL: &str = "I can't tell when you've done this step.";
+/// A lesson where the apps' trees can't be read.
+pub const SHOW_ME_NEEDS_TREES: &str =
+    "I can't show you the steps here, because I can't read the parts of this screen.";
 const PAUSED_BY_YOU: &str = "You paused me.";
 const MOVED: &str = "What I meant to click moved, so I looked again.";
 pub const CANT_HIDE: &str = "I couldn't hide private parts of the screen, so I stopped.";
@@ -2337,6 +2550,8 @@ pub struct ModelCall {
     pub picture: Option<Vec<u8>>,
     /// True for a `next_action_turns` call.
     pub by_turns: bool,
+    /// True for a `next_lesson_turns` call (do-it-yourself mode).
+    pub lesson: bool,
 }
 
 type Hook = Box<dyn Fn(usize) + Send + Sync>;
@@ -2465,6 +2680,23 @@ impl VisionModel for FakeVisionModel {
             turns: turns.to_vec(),
             picture: picture.map(<[u8]>::to_vec),
             by_turns: true,
+            ..ModelCall::default()
+        })
+    }
+
+    async fn next_lesson_turns(
+        &self,
+        goal: &str,
+        turns: &[Turn],
+        picture: Option<&[u8]>,
+    ) -> Result<(String, Value), ModelError> {
+        self.answer(ModelCall {
+            goal: goal.into(),
+            png: picture.map(<[u8]>::to_vec).unwrap_or_default(),
+            turns: turns.to_vec(),
+            picture: picture.map(<[u8]>::to_vec),
+            by_turns: true,
+            lesson: true,
             ..ModelCall::default()
         })
     }

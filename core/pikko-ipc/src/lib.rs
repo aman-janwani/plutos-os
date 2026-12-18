@@ -15,8 +15,15 @@ use uuid::Uuid;
 ///
 /// 5: `pap_dump` (Plutos Agent Protocol).
 ///
-/// 6: `approve_always` and the `pap_grant` event (the rights of apps, PAP).
+/// 6: `approve_always` and the `pap_grant` event (the rights of apps, PAP),
+/// and `show_me` on `do` (do-it-yourself mode). Protocol 6 isn't in a
+/// release yet, so both are in it.
 pub const PROTOCOL_VERSION: u32 = 6;
+
+/// The `features` word of an agentd that takes `show_me` on `do`. A client
+/// checks for it first: an agentd from before it would read the line as an
+/// ordinary `do`, and act.
+pub const FEATURE_SHOW_ME: &str = "show_me";
 
 pub mod pap_rights;
 pub use pap_rights::GrantUntil;
@@ -223,6 +230,11 @@ pub enum Request {
         /// Allow this session while the screen is shared or a call is on.
         #[serde(default, skip_serializing_if = "is_false")]
         allow_while_shared: bool,
+        /// Do-it-yourself mode: the assistant points at each step and the
+        /// person does it; it never clicks or types. Left out when false, so
+        /// an older line is byte-identical.
+        #[serde(default, skip_serializing_if = "is_false")]
+        show_me: bool,
     },
     /// Stop the running screen session.
     Stop,
