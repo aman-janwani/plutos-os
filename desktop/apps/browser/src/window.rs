@@ -554,17 +554,22 @@ impl Browser {
         // progress. Taken only on the committed page's own site; the lock
         // stays as committed. Read after the signal settles, so a real load's
         // first address is never taken this way.
-        let weak = Rc::downgrade(self);
-        page.connect_notify_local(Some("uri"), move |_, _| {
-            let weak = weak.clone();
-            glib::idle_add_local_once(move || {
-                if let Some(b) = weak.upgrade()
-                    && let Some(tab) = b.tab.get()
-                {
-                    b.same_page(tab);
-                }
+        // Back or forward between such entries marks the view as loading for
+        // a moment with no load started, so the address is read again when
+        // loading stops too.
+        for property in ["uri", "is-loading"] {
+            let weak = Rc::downgrade(self);
+            page.connect_notify_local(Some(property), move |_, _| {
+                let weak = weak.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(b) = weak.upgrade()
+                        && let Some(tab) = b.tab.get()
+                    {
+                        b.same_page(tab);
+                    }
+                });
             });
-        });
+        }
         for property in ["title", "uri", "is-loading"] {
             let weak = Rc::downgrade(self);
             page.connect_notify_local(Some(property), move |_, _| {
