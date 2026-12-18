@@ -25,14 +25,16 @@ pub const MAX_PAGE_AREA_PX: u32 = 16_384;
 /// The longest search engine id.
 pub const MAX_ENGINE_ID_CHARS: usize = 32;
 
-/// How safe the front page's connection is, as the lock shows it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// How safe the front page's connection is, as the lock shows it. Nothing
+/// loaded yet is not secure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export, export_to = "../../ui/src/gen/apps/")]
 pub enum Security {
     /// https with a valid certificate.
     Secure,
     /// http, or nothing loaded yet.
+    #[default]
     NotSecure,
     /// The certificate was not valid: the browser's error page shows instead
     /// of the site.
