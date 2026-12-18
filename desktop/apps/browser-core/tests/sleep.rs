@@ -456,12 +456,24 @@ fn background_runaway_is_stopped_unless_in_use() {
 
 #[test]
 fn same_site_is_the_last_two_labels_or_the_whole_address() {
-    assert!(same_site("https://mail.example.com/a", "https://docs.example.com/b"));
-    assert!(same_site("https://example.com/", "http://www.example.com:8080/"));
+    assert!(same_site(
+        "https://mail.example.com/a",
+        "https://docs.example.com/b"
+    ));
+    assert!(same_site(
+        "https://example.com/",
+        "http://www.example.com:8080/"
+    ));
     assert!(!same_site("https://example.com/", "https://example.org/"));
     // An address by number is its own site.
-    assert!(same_site("http://127.0.0.30:8765/a", "http://127.0.0.30:8765/b"));
-    assert!(!same_site("http://127.0.0.30:8765/a", "http://127.0.0.31:8765/a"));
+    assert!(same_site(
+        "http://127.0.0.30:8765/a",
+        "http://127.0.0.30:8765/b"
+    ));
+    assert!(!same_site(
+        "http://127.0.0.30:8765/a",
+        "http://127.0.0.31:8765/a"
+    ));
     assert!(same_site("http://localhost:1/", "http://localhost:2/"));
     // Pages that are not on the web share with nothing.
     assert!(!same_site("about:blank", "about:blank"));

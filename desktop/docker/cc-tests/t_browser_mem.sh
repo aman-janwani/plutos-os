@@ -86,8 +86,8 @@ cleanup() {
 trap cleanup EXIT
 
 # What the package will ship is a release build; measure that.
-cargo build -q --release --locked --manifest-path desktop/Cargo.toml \
-  -p pikko-browser --example sleep-rig -p pikko-browser-pages
+cargo build -q --release --locked --manifest-path desktop/Cargo.toml -p pikko-browser --example sleep-rig
+cargo build -q --release --locked --manifest-path desktop/Cargo.toml -p pikko-browser-pages --lib
 cargo build -q --release --locked --manifest-path desktop/Cargo.toml -p pikko-session --bin pikko-mem
 APP="$PWD/desktop/target/release/examples/sleep-rig"
 MEM="$PWD/desktop/target/release/pikko-mem"

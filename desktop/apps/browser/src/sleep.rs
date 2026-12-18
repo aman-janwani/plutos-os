@@ -36,8 +36,8 @@ use gtk4::glib::{self, SignalHandlerId, SourceId};
 use pikko_browser_core::{TabId, TabState};
 use webkit6::prelude::*;
 use webkit6::{
-    LoadEvent, MediaCaptureState, MemoryPressureSettings, NavigationPolicyDecision,
-    NavigationType, PolicyDecisionType, ScriptDialogType, UserContentInjectedFrames, UserScript,
+    LoadEvent, MediaCaptureState, MemoryPressureSettings, NavigationPolicyDecision, NavigationType,
+    PolicyDecisionType, ScriptDialogType, UserContentInjectedFrames, UserScript,
     UserScriptInjectionTime, WebContext, WebProcessTerminationReason, WebView, WebViewSessionState,
 };
 
