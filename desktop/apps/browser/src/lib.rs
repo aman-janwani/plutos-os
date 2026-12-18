@@ -29,6 +29,11 @@
 //! Task 45f: background tabs [`sleep`] to save memory, and each web process
 //! is held to a memory limit (the `pikko-browser-pages` web process
 //! extension reports what each page uses).
+//!
+//! Task 45i, saved passwords (D1): [`passwords`] keeps sign-ins in the system
+//! keyring and offers to save one after a person submits a form; [`fill`]
+//! watches the page from its own script world and fills a sign-in only after
+//! a person clicks it in the fill window, which the assistant never sees.
 #![allow(clippy::collapsible_if, clippy::type_complexity)]
 
 pub mod area;
@@ -37,8 +42,10 @@ pub mod doctor;
 pub mod downloads;
 pub mod env;
 pub mod errors;
+pub mod fill;
 pub mod filters;
 pub mod find;
+pub mod passwords;
 pub mod permissions;
 pub mod popover;
 pub mod print;

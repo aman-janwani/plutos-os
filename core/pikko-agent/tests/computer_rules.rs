@@ -115,6 +115,40 @@ fn click_in_never_show_app_rejected() {
     assert!(matches!(judge_click(&p), Verdict::Reject { .. }));
 }
 
+/// Plutos Browser's fill window (Task 45i): a click at a point on it, as the
+/// screenshot loop makes one, and typing while it has focus, are refused
+/// with the never-show reason, whatever its title says.
+#[test]
+fn click_on_browser_fill_window_rejected() {
+    let mut w = el("AXWindow", "");
+    w.secure = true;
+    w.window_title = String::new();
+    w.app_bundle = "org.pikkoos.Browser.Fill".into();
+    let at_centre = ComputerAction::Click {
+        target: Target::Point(Point { x: 50.0, y: 20.0 }),
+        button: Button::Left,
+        count: 1,
+    };
+    let refused = Verdict::Reject {
+        reason: "I'm not allowed to use that app or window.".into(),
+    };
+    assert_eq!(
+        judge(
+            &at_centre,
+            Some(&w),
+            None,
+            &screens(),
+            &NeverShow::default()
+        ),
+        refused
+    );
+    let typing = ComputerAction::Type { text: "x".into() };
+    assert_eq!(
+        judge(&typing, None, Some(&w), &screens(), &NeverShow::default()),
+        refused
+    );
+}
+
 #[test]
 fn never_show_file_is_editable() {
     let ns = NeverShow::from_toml("bundle_ids = [\"com.example.vault\"]").unwrap();

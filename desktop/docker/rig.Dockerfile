@@ -131,5 +131,12 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends wvkbd \
  && rm -rf /var/lib/apt/lists/*
 
+# Saved passwords in Plutos Browser (Task 45i): a keyring of the test's own,
+# started unlocked with a throwaway password under a temporary HOME, and
+# secret-tool to read back what the browser saved. Never a person's keyring.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends gnome-keyring libsecret-tools \
+ && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /src
 CMD ["bash"]

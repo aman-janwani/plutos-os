@@ -165,7 +165,7 @@ impl Default for NeverShow {
                 "org.gnome.World.Secrets",
                 "org.pikkoos.shell.bar",
                 // Plutos Browser's private windows and its saved-password
-                // fill choice: one process, so their own app ids (Task 45e).
+                // fill window: one process, so their own app ids (Tasks 45e and 45i).
                 "org.pikkoos.Browser.Private",
                 "org.pikkoos.Browser.Fill",
             ]
