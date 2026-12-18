@@ -164,7 +164,11 @@ if [ "$model" = script ]; then
   # shellcheck source=../../session-tests/shell.sh
   . "$REPO/desktop/docker/session-tests/shell.sh"
   shell_build
-  cargo build --quiet --manifest-path core/Cargo.toml -p pikko-input-helper -p pikko-cli
+  cargo build --quiet --manifest-path core/Cargo.toml -p pikko-cli
+  # The test-hook helper reads the practice app's unit from the rig's
+  # cgroups folder (the rig has no systemd): a window in no unit is never
+  # read (Task 41 ruling).
+  cargo build --quiet --manifest-path core/Cargo.toml -p pikko-input-helper --features test-hooks --bins
   cargo build --quiet --manifest-path core/Cargo.toml -p agentd --features test-hooks
   PIKKO="$REPO/core/target/debug/pikko"
   AGENTD_BIN="$REPO/core/target/debug/agentd"

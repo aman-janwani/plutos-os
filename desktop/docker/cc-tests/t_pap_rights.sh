@@ -54,7 +54,10 @@ SCRIPTS=desktop/docker/cc-tests/scripts
 shell_build
 app_build
 cargo build --quiet --manifest-path core/Cargo.toml -p pikko-wl-protocols --example probe
-cargo build --quiet --manifest-path core/Cargo.toml -p pikko-input-helper -p pikko-cli
+cargo build --quiet --manifest-path core/Cargo.toml -p pikko-cli
+# The test-hook helper reads the app's unit from $CGROUPS (the rig has no
+# systemd): a window in no unit is never read (Task 41 ruling).
+cargo build --quiet --manifest-path core/Cargo.toml -p pikko-input-helper --features test-hooks --bins
 cargo build --quiet --manifest-path core/Cargo.toml -p agentd --features test-hooks
 PROBE="$PWD/core/target/debug/examples/probe"
 PIKKO="$PWD/core/target/debug/pikko"

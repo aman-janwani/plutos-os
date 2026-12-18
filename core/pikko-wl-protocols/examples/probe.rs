@@ -244,6 +244,8 @@ mod linux {
         pid: u32,
         stacking: u32,
         state: u32,
+        /// The window's accessibility object path (protocol version 2).
+        a11y: Option<String>,
     }
 
     /// A wlr-foreign-toplevel window handle as the shell-action commands see it.
@@ -345,8 +347,9 @@ mod linux {
                 E::Pid { pid } => w.pid = pid,
                 E::Stacking { stacking } => w.stacking = stacking,
                 E::State { state: s } => w.state = s,
+                E::A11y { object_path, .. } => w.a11y = Some(object_path),
                 E::Done => emit(&format!(
-                    "{{\"id\":{},\"app_id\":{},\"title\":{},\"output\":{},\"x\":{},\"y\":{},\"width\":{},\"height\":{},\"pid\":{},\"stacking\":{},\"state\":{}}}",
+                    "{{\"id\":{},\"app_id\":{},\"title\":{},\"output\":{},\"x\":{},\"y\":{},\"width\":{},\"height\":{},\"pid\":{},\"stacking\":{},\"state\":{}{}}}",
                     w.id,
                     esc(&w.app_id),
                     esc(&w.title),
@@ -357,7 +360,11 @@ mod linux {
                     w.height,
                     w.pid,
                     w.stacking,
-                    w.state
+                    w.state,
+                    w.a11y
+                        .as_deref()
+                        .map(|p| format!(",\"a11y_path\":{}", esc(p)))
+                        .unwrap_or_default()
                 )),
                 E::Closed => {
                     emit(&format!("{{\"id\":{},\"closed\":true}}", w.id));
@@ -742,7 +749,7 @@ mod linux {
             .map_err(|e| format!("registry: {e}"))?;
         let qh = queue.handle();
         let manager: PikkoToplevelInfoManagerV1 = globals
-            .bind(&qh, 1..=1, ())
+            .bind(&qh, 1..=2, ())
             .map_err(|_| "this compositor does not offer pikko_toplevel_info_manager_v1 (is the trusted socket in WAYLAND_DISPLAY, and is this pikko-labwc?)".to_string())?;
         manager.subscribe();
         let mut state = State {

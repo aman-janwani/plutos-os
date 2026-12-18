@@ -493,6 +493,11 @@ impl Dispatch<ZwlrScreencopyFrameV1, u64> for State {
 /// one-shot snapshot with its live list.
 pub trait WindowSource: Send + Sync {
     fn windows(&self) -> Result<Vec<CompWindow>, String>;
+    /// The accessibility object each window is, where its app told the
+    /// compositor (GTK's `gtk_surface1.set_a11y_properties`, Task 41).
+    fn a11y_refs(&self) -> std::collections::HashMap<u32, super::atspi::NodeRef> {
+        std::collections::HashMap::new()
+    }
 }
 
 /// A fresh `pikko_toplevel_info_v1` snapshot on every call.

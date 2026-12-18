@@ -38,6 +38,15 @@ def main():
     p.add_argument("--app-id", default=APP_ID)
     a = p.parse_args()
     wanted = PAGES if a.page == "all" else [a.page]
+    # In the rig: the unit the dock would start the app in, so the helper
+    # can prove which app this is (the rig has no systemd).
+    units = os.environ.get("PIKKO_TEST_CGROUP_DIR")
+    if units:
+        with open(os.path.join(units, str(os.getpid())), "w") as f:
+            f.write(
+                "0::/user.slice/user-1000.slice/user@1000.service/app.slice/"
+                f"app-pikko-{a.app_id}@{os.getpid():x}.service\n"
+            )
 
     def log(line):
         if a.log:

@@ -16,6 +16,11 @@
 //! out together, not one after another, and `raw_many` reads up to
 //! `IN_FLIGHT` objects at once, so a 200-row list costs a few dozen round
 //! trips instead of thousands (Task 8's bench: 5.6 s, one call at a time).
+//!
+//! Task 41: the actions the PAP bridge's named actions use (`DoAction`,
+//! `SetTextContents`, `Value.CurrentValue`, `GrabFocus`), each within the
+//! invoke's own timeout. What changed between reads comes from the object
+//! events the reader listens to while a session reads (`set_listening`).
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -26,9 +31,11 @@ use std::time::{Duration, Instant};
 
 use pikko_agent::computer::{HelperError, Rect};
 use zbus::export::futures_core::Stream;
-use zbus::{Connection, Message, MessageStream, OwnedObjectPath, OwnedVariant};
+use zbus::{Connection, Message, MessageStream, OwnedObjectPath, OwnedVariant, Variant};
 
-use super::{AtspiApp, AtspiRead, Changes, Fresh, NodeRef, Raw, may_read_text};
+use super::{
+    AtspiApp, AtspiRead, CallMiss, Changes, Fresh, NodeRef, Raw, SecureMemory, may_read_text,
+};
 
 pub const CALL_TIMEOUT: Duration = Duration::from_millis(300);
 pub const READ_BUDGET: Duration = Duration::from_secs(3);
@@ -243,6 +250,8 @@ pub struct ZbusAtspi {
     /// Per app: GTK 4, whose tree and events don't depend on the
     /// accessibility switch the helper turns on only for a read (R16).
     steady: HashMap<String, bool>,
+    /// Password fields seen so far (Task 41).
+    secure: SecureMemory,
 }
 
 impl ZbusAtspi {
@@ -290,6 +299,7 @@ impl ZbusAtspi {
             events: None,
             event_queue: EVENT_QUEUE,
             steady: HashMap::new(),
+            secure: SecureMemory::default(),
         })
     }
 
@@ -313,11 +323,57 @@ async fn call(
     member: &str,
     body: &impl serde_like::Body,
 ) -> Result<Message, Miss> {
-    match tokio::time::timeout(CALL_TIMEOUT, body.send(conn, bus, path, iface, member)).await {
+    call_within(conn, (bus, path), iface, member, body, CALL_TIMEOUT).await
+}
+
+/// As `call`, waiting at most `wait`.
+async fn call_within(
+    conn: &Connection,
+    (bus, path): (&str, &str),
+    iface: &str,
+    member: &str,
+    body: &impl serde_like::Body,
+    wait: Duration,
+) -> Result<Message, Miss> {
+    match tokio::time::timeout(wait, body.send(conn, bus, path, iface, member)).await {
         Err(_) => Err(Miss::Timeout),
         Ok(Err(_)) => Err(Miss::Error),
         Ok(Ok(m)) => Ok(m),
     }
+}
+
+impl From<Miss> for CallMiss {
+    fn from(m: Miss) -> CallMiss {
+        match m {
+            Miss::Timeout => CallMiss::Timeout,
+            Miss::Error => CallMiss::Error,
+        }
+    }
+}
+
+/// An action call's answer: its boolean, or true for a call that answers
+/// nothing (a property set).
+async fn act_call(
+    conn: &Connection,
+    n: &NodeRef,
+    iface: &str,
+    member: &str,
+    body: &impl serde_like::Body,
+    wait: Duration,
+) -> Result<bool, CallMiss> {
+    let m = call_within(
+        conn,
+        (n.bus.as_str(), n.path.as_str()),
+        iface,
+        member,
+        body,
+        wait,
+    )
+    .await?;
+    if member == "Set" {
+        return Ok(true);
+    }
+    m.body().deserialize::<bool>().map_err(|_| CallMiss::Error)
 }
 
 /// The few body shapes the reader sends, kept here so no other crate's serde
@@ -359,6 +415,8 @@ mod serde_like {
     body!((&str, &str));
     body!((i32, i32));
     body!((i32, &str, i32));
+    body!((i32,));
+    body!((&str, &str, zbus::Variant<'_>));
 }
 
 async fn property(
@@ -401,7 +459,12 @@ fn optional<T>(r: Result<T, Miss>) -> Option<Option<T>> {
 /// The detail fields the PAP bridge needs. Only the interfaces the object
 /// says it has are asked, and its text only when `may_read_text` allows it,
 /// so a password's text is never asked for. None if any call timed out.
-async fn read_detail(conn: &Connection, n: &NodeRef, raw: &mut Raw) -> Option<()> {
+async fn read_detail(
+    conn: &Connection,
+    n: &NodeRef,
+    raw: &mut Raw,
+    known: &SecureMemory,
+) -> Option<()> {
     // Asked together: one round trip, not three.
     let (description, accessible_id, interfaces) = tokio::join!(
         property_string(conn, n, IFACE_ACCESSIBLE, "Description"),
@@ -421,6 +484,9 @@ async fn read_detail(conn: &Connection, n: &NodeRef, raw: &mut Raw) -> Option<()
         .and_then(|m| m.body().deserialize().ok())
         .unwrap_or_default();
     let has = |i: &str| interfaces.iter().any(|x| x == i);
+    raw.editable_text = has(IFACE_EDITABLE);
+    // A field that ever was a password is one still (Task 41).
+    known.mark(n, raw);
     let (actions, value) = tokio::join!(
         async {
             if has(IFACE_ACTION) {
@@ -457,6 +523,7 @@ async fn read_detail(conn: &Connection, n: &NodeRef, raw: &mut Raw) -> Option<()
         if wraps == Wraps::Password {
             raw.states.push("secure".into());
             super::note_wrapped_password();
+            known.mark(n, raw);
         }
     }
     if has(IFACE_TEXT) && wraps == Wraps::Nothing && may_read_text(&raw.role, &raw.states) {
@@ -491,11 +558,12 @@ async fn read_detail(conn: &Connection, n: &NodeRef, raw: &mut Raw) -> Option<()
             };
             match now {
                 Some((role, states)) => {
-                    if !may_read_text(&role, &states) {
-                        raw.value = None;
-                    }
                     raw.role = role;
                     raw.states = states;
+                    known.mark(n, raw);
+                    if !may_read_text(&raw.role, &raw.states) {
+                        raw.value = None;
+                    }
                 }
                 None => raw.value = None,
             }
@@ -602,7 +670,12 @@ fn state_names(bits: &[u32]) -> Vec<String> {
         .collect()
 }
 
-async fn read_raw(conn: &Connection, n: &NodeRef, detail: bool) -> Option<Raw> {
+async fn read_raw(
+    conn: &Connection,
+    n: &NodeRef,
+    detail: bool,
+    known: &SecureMemory,
+) -> Option<Raw> {
     // The five calls go out together: one round trip, not five.
     let window_coords = (COORD_WINDOW,);
     let (name, role, bits, kids, extents) = tokio::join!(
@@ -657,7 +730,9 @@ async fn read_raw(conn: &Connection, n: &NodeRef, detail: bool) -> Option<Raw> {
         ..Raw::default()
     };
     if detail {
-        read_detail(conn, n, &mut raw).await?;
+        read_detail(conn, n, &mut raw, known).await?;
+    } else {
+        known.mark(n, &mut raw);
     }
     Some(raw)
 }
@@ -710,6 +785,101 @@ async fn gtk4(conn: &Connection, root: &NodeRef) -> Option<bool> {
     Some(name.ok()? == "GTK" && version.ok()?.starts_with("4."))
 }
 
+/// The object as it is now, for the check before an action (`AtspiRead::now`).
+async fn read_now(
+    conn: &Connection,
+    n: &NodeRef,
+    secure: &mut SecureMemory,
+) -> Result<Raw, CallMiss> {
+    let name = property_string(conn, n, IFACE_ACCESSIBLE, "Name").await?;
+    let role = read_role(conn, n).await.ok_or(CallMiss::Error)?;
+    let bits = read_state_bits(conn, n).await.ok_or(CallMiss::Error)?;
+    let kids = children_of(conn, n).await.unwrap_or_default();
+    let mut raw = Raw {
+        role,
+        name,
+        states: state_names(&bits),
+        children: kids,
+        ..Raw::default()
+    };
+    raw.accessible_id = property_string(conn, n, IFACE_ACCESSIBLE, "AccessibleId")
+        .await
+        .ok()
+        .filter(|s| !s.is_empty());
+    let interfaces: Vec<String> = call(
+        conn,
+        &n.bus,
+        &n.path,
+        IFACE_ACCESSIBLE,
+        "GetInterfaces",
+        &(),
+    )
+    .await?
+    .body()
+    .deserialize()
+    .unwrap_or_default();
+    let has = |i: &str| interfaces.iter().any(|x| x == i);
+    raw.editable_text = has(IFACE_EDITABLE);
+    if has(IFACE_ACTION) {
+        raw.actions = call(conn, &n.bus, &n.path, IFACE_ACTION, "GetActions", &())
+            .await?
+            .body()
+            .deserialize::<Vec<(String, String, String)>>()
+            .map(|all| all.into_iter().map(|(name, _, _)| name).collect())
+            .unwrap_or_default();
+    }
+    if has(IFACE_VALUE) {
+        raw.current_value = property(conn, n, IFACE_VALUE, "CurrentValue")
+            .await
+            .ok()
+            .and_then(|v| f64::try_from(v).ok())
+            .filter(|x| x.is_finite());
+    }
+    secure.check(n, &mut raw);
+    // A field around a password field is one too; one whose children
+    // can't be looked at counts as one.
+    if may_read_text(&raw.role, &raw.states)
+        && wrapped(conn, n, &raw.children.clone()).await != Wraps::Nothing
+    {
+        raw.states.push("secure".into());
+        secure.check(n, &mut raw);
+    }
+    raw.children.clear();
+    Ok(raw)
+}
+
+/// The parents of `n`, nearest first (`Accessible.Parent`), up to its app's
+/// root: at most 64, and none on another bus.
+async fn parents_of(conn: &Connection, n: &NodeRef) -> Result<Vec<NodeRef>, CallMiss> {
+    let mut out = Vec::new();
+    let mut at = n.clone();
+    while out.len() < 64 {
+        let v = property(conn, &at, IFACE_ACCESSIBLE, "Parent").await?;
+        let (bus, path) = <(String, OwnedObjectPath)>::try_from(v).map_err(|_| CallMiss::Error)?;
+        let path = path.to_string();
+        // The registry's null object ends the chain.
+        if bus != n.bus || path == "/org/a11y/atspi/null" {
+            break;
+        }
+        let parent = NodeRef { bus, path };
+        if parent == at || out.contains(&parent) {
+            break;
+        }
+        out.push(parent.clone());
+        at = parent;
+    }
+    Ok(out)
+}
+
+/// Remembers what a read found secure (`SecureMemory::check`), and drops a
+/// text read alongside a field known as a password in the same batch.
+fn remember_secure(secure: &mut SecureMemory, n: &NodeRef, raw: &mut Raw) {
+    secure.check(n, raw);
+    if !may_read_text(&raw.role, &raw.states) {
+        raw.value = None;
+    }
+}
+
 async fn pid_of(conn: &Connection, bus: &str) -> Option<i32> {
     let m = call(
         conn,
@@ -731,7 +901,13 @@ impl AtspiRead for ZbusAtspi {
             return None;
         }
         let conn = self.conn.clone();
-        self.rt.block_on(read_raw(&conn, n, self.detail))
+        let mut raw = self
+            .rt
+            .block_on(read_raw(&conn, n, self.detail, &self.secure));
+        if let Some(raw) = raw.as_mut() {
+            remember_secure(&mut self.secure, n, raw);
+        }
+        raw
     }
 
     /// Up to `IN_FLIGHT` objects at once, each one's calls together. The
@@ -744,9 +920,18 @@ impl AtspiRead for ZbusAtspi {
                 break;
             }
             let (conn, detail) = (self.conn.clone(), self.detail);
-            let got = self.rt.block_on(join_all(
-                chunk.iter().map(|n| read_raw(&conn, n, detail)).collect(),
+            let known = &self.secure;
+            let mut got = self.rt.block_on(join_all(
+                chunk
+                    .iter()
+                    .map(|n| read_raw(&conn, n, detail, known))
+                    .collect(),
             ));
+            for (n, raw) in chunk.iter().zip(got.iter_mut()) {
+                if let Some(raw) = raw.as_mut() {
+                    remember_secure(&mut self.secure, n, raw);
+                }
+            }
             out.extend(got);
         }
         out
@@ -929,6 +1114,59 @@ impl AtspiRead for ZbusAtspi {
 
     fn set_detail(&mut self, on: bool) {
         self.detail = on;
+    }
+
+    fn now(&mut self, n: &NodeRef, wait: Duration) -> Result<Raw, CallMiss> {
+        let conn = self.conn.clone();
+        let read = read_now(&conn, n, &mut self.secure);
+        // The whole look within the invoke's own time.
+        self.rt
+            .block_on(tokio::time::timeout(wait, read))
+            .unwrap_or(Err(CallMiss::Timeout))
+    }
+
+    fn ancestors(&mut self, n: &NodeRef, wait: Duration) -> Result<Vec<NodeRef>, CallMiss> {
+        let conn = self.conn.clone();
+        self.rt
+            .block_on(tokio::time::timeout(wait, parents_of(&conn, n)))
+            .unwrap_or(Err(CallMiss::Timeout))
+    }
+
+    fn do_action(&mut self, n: &NodeRef, index: i32, wait: Duration) -> Result<bool, CallMiss> {
+        let conn = self.conn.clone();
+        self.rt.block_on(act_call(
+            &conn,
+            n,
+            IFACE_ACTION,
+            "DoAction",
+            &(index,),
+            wait,
+        ))
+    }
+
+    fn set_text(&mut self, n: &NodeRef, text: &str, wait: Duration) -> Result<bool, CallMiss> {
+        let conn = self.conn.clone();
+        self.rt.block_on(act_call(
+            &conn,
+            n,
+            IFACE_EDITABLE,
+            "SetTextContents",
+            &(text,),
+            wait,
+        ))
+    }
+
+    fn set_number(&mut self, n: &NodeRef, v: f64, wait: Duration) -> Result<bool, CallMiss> {
+        let conn = self.conn.clone();
+        let body = (IFACE_VALUE, "CurrentValue", Variant::from(v));
+        self.rt
+            .block_on(act_call(&conn, n, IFACE_PROPERTIES, "Set", &body, wait))
+    }
+
+    fn grab_focus(&mut self, n: &NodeRef, wait: Duration) -> Result<bool, CallMiss> {
+        let conn = self.conn.clone();
+        self.rt
+            .block_on(act_call(&conn, n, IFACE_COMPONENT, "GrabFocus", &(), wait))
     }
 }
 

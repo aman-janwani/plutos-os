@@ -190,8 +190,10 @@ wait "$SESSION_PID" || fail "the session failed"
 echo "ok: apps_learn_only_on_and_off"
 
 # ---- a_press_goes_through_the_ring
+# A window is named by its unit's app (Task 24), which the test-hook helper
+# reads from the rig's cgroups folder (Task 41): the press names $ID.
 press() { # NAME
-  session "$1" "{\"PapInvoke\":{\"app_id\":\"$XDG\",\"verb\":\"press\",\"key\":\"notes.new\",\"timeout_ms\":3000}}"
+  session "$1" "{\"PapInvoke\":{\"app_id\":\"$ID\",\"verb\":\"press\",\"key\":\"notes.new\",\"timeout_ms\":3000}}"
   jq -r 'select(.kind == "pap_invoked") | .value | if type == "object" then keys[0] else . end' "$TMP/$1.out"
 }
 pressed() { echo $(($(count "$A" 'select(.pressed)') + $(count "$B" 'select(.pressed)'))); }
@@ -236,7 +238,7 @@ cmd 9 "$B" mute 'select(.done == "mute")'
 pending_press() { # NAME: a press in the background, until the app has it
   BEFORE="$(pressed)"
   START="$(date +%s%N)"
-  session_bg "$1" "{\"PapInvoke\":{\"app_id\":\"$XDG\",\"verb\":\"press\",\"key\":\"notes.new\",\"timeout_ms\":8000}}"
+  session_bg "$1" "{\"PapInvoke\":{\"app_id\":\"$ID\",\"verb\":\"press\",\"key\":\"notes.new\",\"timeout_ms\":8000}}"
   rig_wait '[ "$(pressed)" -gt "$BEFORE" ]' 15 || fail "the app never got the press"
 }
 ended() { # NAME: how that press ended
@@ -252,7 +254,7 @@ ended() { # NAME: how that press ended
 # The app took it and never says what came of it: the helper may click where
 # the button is, but it never asks the app again, and "done" is the app's word.
 BEFORE="$(pressed)"
-session quiet "{\"PapInvoke\":{\"app_id\":\"$XDG\",\"verb\":\"press\",\"key\":\"notes.new\",\"timeout_ms\":500}}"
+session quiet "{\"PapInvoke\":{\"app_id\":\"$ID\",\"verb\":\"press\",\"key\":\"notes.new\",\"timeout_ms\":500}}"
 HOW="$(jq -r 'select(.kind == "pap_invoked") | .value | if type == "object" then keys[0] else . end' "$TMP/quiet.out")"
 case "$HOW" in fell_back | failed | gone | paused) ;; *) fail "an unanswered press says '$HOW'" ;; esac
 rig_assert_eq "$(pressed)" "$((BEFORE + 1))" "the app was asked once"

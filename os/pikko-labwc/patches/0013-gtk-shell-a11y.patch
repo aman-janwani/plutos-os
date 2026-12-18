@@ -1,0 +1,563 @@
+Subject: gtk_shell1 for each window's accessibility object (Plutos Task 41)
+
+GTK 4.22 tells the compositor which object on the accessibility bus a
+window is (gtk_surface1.set_a11y_properties). pikko-labwc serves gtk_shell1
+(version 7, GTK's own protocol, protocols/gtk-shell.xml copied by build.sh)
+for that alone, and pikko_toplevel_info_v1 version 2 passes it on as the
+window's a11y event, so the input helper matches a window to its own tree
+and not by its title. The rest of gtk_shell1 does nothing, except the
+title-bar gestures GTK hands over from version 5: a double click toggles
+maximize and a right click opens the window menu, as without gtk_shell1.
+gtk_shell1 is in the sandbox allow-list, so Flatpak GTK apps say it too.
+
+The test hooks' state answer also gives the pointer's place, so a test can
+show that a named action left it where it was.
+
+diff --git a/include/protocols/pikko-gtk-shell.h b/include/protocols/pikko-gtk-shell.h
+new file mode 100644
+index 0000000..e9a43f2
+--- /dev/null
++++ b/include/protocols/pikko-gtk-shell.h
+@@ -0,0 +1,25 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef LABWC_PIKKO_GTK_SHELL_H
++#define LABWC_PIKKO_GTK_SHELL_H
++
++#include <stdbool.h>
++
++struct server;
++struct view;
++
++/*
++ * gtk_shell1 (GTK's own protocol), for what Plutos needs of it: a GTK
++ * window's accessibility object, which pikko_toplevel_info_v1 passes on.
++ */
++void pikko_gtk_shell_create(struct server *server);
++
++/*
++ * The accessibility object `view` is, as its app said
++ * (gtk_surface1.set_a11y_properties): its unique bus name and object path.
++ * False if the app hasn't said. The strings stay valid until the next
++ * event loop turn.
++ */
++bool pikko_gtk_a11y(struct view *view, const char **bus_name,
++	const char **object_path);
++
++#endif /* LABWC_PIKKO_GTK_SHELL_H */
+diff --git a/protocols/meson.build b/protocols/meson.build
+index fc3a565..0473af6 100644
+--- a/protocols/meson.build
++++ b/protocols/meson.build
+@@ -26,6 +26,7 @@ server_protocols = [
+ 	wl_protocol_dir / 'staging/ext-image-capture-source/ext-image-capture-source-v1.xml',
+ 	wl_protocol_dir / 'staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml',
+ 	'cosmic-workspace-unstable-v1.xml',
++	'gtk-shell.xml',
+ 	'pikko-input-activity-v1.xml',
+ 	'pikko-shell-control-v1.xml',
+ 	'pikko-toplevel-info-v1.xml',
+diff --git a/protocols/pikko-toplevel-info-v1.xml b/protocols/pikko-toplevel-info-v1.xml
+index 334808e..866851d 100644
+--- a/protocols/pikko-toplevel-info-v1.xml
++++ b/protocols/pikko-toplevel-info-v1.xml
+@@ -12,7 +12,7 @@
+     server-side title bar and borders) in layout points.
+   </description>
+ 
+-  <interface name="pikko_toplevel_info_manager_v1" version="1">
++  <interface name="pikko_toplevel_info_manager_v1" version="2">
+     <description summary="lists every mapped window and keeps the list current">
+       After subscribe the compositor sends one toplevel event for every window
+       that is mapped now and one for each window that maps later.
+@@ -47,12 +47,12 @@
+     </event>
+   </interface>
+ 
+-  <interface name="pikko_toplevel_info_v1" version="1">
++  <interface name="pikko_toplevel_info_v1" version="2">
+     <description summary="one window">
+       Each change to a window is sent as the fields that changed, always in
+       this order: id (first event only), app_id, title, geometry, pid (first
+-      event only), stacking, state, then done. The first batch carries every
+-      field. Geometry events are sent at most once per frame while a window
++      event only), stacking, state, a11y (version 2, once known), then
++      done. The first batch carries every field. Geometry events are sent at most once per frame while a window
+       moves or resizes.
+     </description>
+ 
+@@ -111,6 +111,19 @@
+       <arg name="state" type="uint"/>
+     </event>
+ 
++    <event name="a11y" since="2">
++      <description summary="the window's accessibility object">
++        The window's own object on the accessibility bus, as its app told
++        the compositor (gtk_surface1.set_a11y_properties): the app's
++        unique bus name and the window's object path. Sent after state when
++        the app says it or changes it, never for a window whose app hasn't.
++        It is the app's word: a reader should check that the bus name is
++        the window's own process.
++      </description>
++      <arg name="bus_name" type="string"/>
++      <arg name="object_path" type="string"/>
++    </event>
++
+     <event name="done">
+       <description summary="the batch of changes is complete"/>
+     </event>
+diff --git a/src/pikko-test-hooks.c b/src/pikko-test-hooks.c
+index fa5b16b..bf6ddaf 100644
+--- a/src/pikko-test-hooks.c
++++ b/src/pikko-test-hooks.c
+@@ -15,6 +15,7 @@
+ #include <sys/un.h>
+ #include <unistd.h>
+ #include <wayland-server-core.h>
++#include <wlr/types/wlr_cursor.h>
+ #include <wlr/types/wlr_seat.h>
+ #include <wlr/util/log.h>
+ #include "common/mem.h"
+@@ -74,12 +75,15 @@ run_command(struct hook_client *c, const char *line)
+ 		 * compositor forwarded to clients and has not seen released.
+ 		 */
+ 		key_state_pressed_sent_keycodes();
+-		char out[128];
++		char out[192];
++		/* The pointer's place too (Plutos Task 41: a named action leaves it). */
+ 		snprintf(out, sizeof(out),
+-			"{\"last_hw_ms\":%llu,\"vbuttons_down\":%zu,\"vkeys_down\":%d}\n",
++			"{\"last_hw_ms\":%llu,\"vbuttons_down\":%zu,\"vkeys_down\":%d,"
++			"\"cursor_x\":%.0f,\"cursor_y\":%.0f}\n",
+ 			(unsigned long long)pikko_activity_last_ms(),
+ 			server->seat.seat->pointer_state.button_count,
+-			key_state_nr_pressed_sent_keycodes());
++			key_state_nr_pressed_sent_keycodes(),
++			server->seat.cursor->x, server->seat.cursor->y);
+ 		reply(c->fd, out);
+ 	} else if (!strcmp(line, "anim")) {
+ 		/* Window animations: started, finished, frames drawn, running now. */
+diff --git a/src/protocols/meson.build b/src/protocols/meson.build
+index f26f52e..db587bf 100644
+--- a/src/protocols/meson.build
++++ b/src/protocols/meson.build
+@@ -1,4 +1,5 @@
+ labwc_sources += files(
++  'pikko-gtk-shell.c',
+   'pikko-input-activity.c',
+   'pikko-shell-control.c',
+   'pikko-toplevel-info.c',
+diff --git a/src/protocols/pikko-gtk-shell.c b/src/protocols/pikko-gtk-shell.c
+new file mode 100644
+index 0000000..2c579c8
+--- /dev/null
++++ b/src/protocols/pikko-gtk-shell.c
+@@ -0,0 +1,306 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * gtk_shell1, GTK's own protocol (version 7), as far as Plutos needs it.
++ *
++ * A GTK 4.22 window says which object on the accessibility bus it is
++ * (gtk_surface1.set_a11y_properties); pikko_toplevel_info_v1 passes that
++ * on, so Plutos's input helper matches a window to its own tree and never
++ * by its title. It is the app's word: the helper believes it only for an
++ * object of the window's own process.
++ *
++ * Offering gtk_shell1 at version 5 or later makes GTK hand its title-bar
++ * gestures to the compositor: a double click toggles maximize and a right
++ * click opens labwc's window menu (GTK draws its own without gtk_shell1),
++ * as labwc does for xdg_toplevel.show_window_menu. A middle click does
++ * nothing (GTK's own default). A gesture counts only with the serial of the
++ * pointer press it came from, on the compositor's seat, and never while the
++ * session is locked or a layer surface (a system prompt) has the keyboard:
++ * labwc's menu draws above every layer but the lock screen. Everything else (app menus, modal hints, startup ids, the bell)
++ * is taken and does nothing; GTK presents windows with xdg-activation,
++ * which labwc offers.
++ */
++#include "protocols/pikko-gtk-shell.h"
++#include <stdlib.h>
++#include <string.h>
++#include <wayland-server-core.h>
++#include <wlr/types/wlr_compositor.h>
++#include <wlr/types/wlr_cursor.h>
++#include <wlr/types/wlr_seat.h>
++#include <wlr/util/log.h>
++#include "common/mem.h"
++#include "gtk-shell-protocol.h"
++#include "labwc.h"
++#include "menu/menu.h"
++#include "protocols/pikko-toplevel-info.h"
++#include "session-lock.h"
++#include "view.h"
++
++#define GTK_SHELL_VERSION 7
++/* Longer names than this aren't a bus name or an object path we use. */
++#define A11Y_MAX 255
++
++struct gtk_surface {
++	struct wl_resource *resource;
++	struct wlr_surface *surface; /* NULL once it is destroyed */
++	struct wl_listener surface_destroy;
++	struct wl_list link; /* surfaces */
++	char *bus_name;
++	char *object_path;
++};
++
++/* There is one compositor. */
++static struct server *g_server;
++static struct wl_list surfaces;
++
++static struct gtk_surface *
++gtk_surface_from_resource(struct wl_resource *resource)
++{
++	return wl_resource_get_user_data(resource);
++}
++
++static void
++forget_surface(struct gtk_surface *s)
++{
++	if (s->surface) {
++		wl_list_remove(&s->surface_destroy.link);
++		s->surface = NULL;
++	}
++}
++
++static void
++handle_surface_destroy(struct wl_listener *listener, void *data)
++{
++	struct gtk_surface *s = wl_container_of(listener, s, surface_destroy);
++	forget_surface(s);
++}
++
++static void
++gtk_surface_resource_destroy(struct wl_resource *resource)
++{
++	struct gtk_surface *s = gtk_surface_from_resource(resource);
++	if (!s) {
++		return;
++	}
++	forget_surface(s);
++	wl_list_remove(&s->link);
++	free(s->bus_name);
++	free(s->object_path);
++	free(s);
++	pikko_toplevel_schedule();
++}
++
++static void
++surface_set_dbus_properties(struct wl_client *client,
++		struct wl_resource *resource, const char *application_id,
++		const char *app_menu_path, const char *menubar_path,
++		const char *window_object_path, const char *application_object_path,
++		const char *unique_bus_name)
++{
++	/* App menus aren't shown. */
++}
++
++static void
++surface_set_modal(struct wl_client *client, struct wl_resource *resource)
++{
++}
++
++static void
++surface_unset_modal(struct wl_client *client, struct wl_resource *resource)
++{
++}
++
++static void
++surface_present(struct wl_client *client, struct wl_resource *resource,
++		uint32_t time)
++{
++	/* GTK uses xdg-activation when the compositor offers it. */
++}
++
++static void
++surface_request_focus(struct wl_client *client, struct wl_resource *resource,
++		const char *startup_id)
++{
++}
++
++static void
++surface_release(struct wl_client *client, struct wl_resource *resource)
++{
++	wl_resource_destroy(resource);
++}
++
++static void
++surface_titlebar_gesture(struct wl_client *client, struct wl_resource *resource,
++		uint32_t serial, struct wl_resource *seat, uint32_t gesture)
++{
++	struct gtk_surface *s = gtk_surface_from_resource(resource);
++	if (gesture < GTK_SURFACE1_GESTURE_DOUBLE_CLICK
++			|| gesture > GTK_SURFACE1_GESTURE_MIDDLE_CLICK) {
++		wl_resource_post_error(resource, GTK_SURFACE1_ERROR_INVALID_GESTURE,
++			"unknown gesture %u", gesture);
++		return;
++	}
++	struct view *view = s->surface ? view_from_wlr_surface(s->surface) : NULL;
++	if (!view) {
++		return;
++	}
++	/* Only a person's own press on this surface, on our seat. */
++	struct wlr_seat_client *seat_client = wlr_seat_client_from_resource(seat);
++	if (!seat_client || seat_client->seat != g_server->seat.seat
++			|| !wlr_seat_validate_pointer_grab_serial(g_server->seat.seat,
++				s->surface, serial)) {
++		return;
++	}
++	/* Nothing over the lock screen or a system prompt. */
++	if ((g_server->session_lock_manager
++			&& g_server->session_lock_manager->locked)
++			|| g_server->seat.focused_layer) {
++		return;
++	}
++	switch (gesture) {
++	case GTK_SURFACE1_GESTURE_DOUBLE_CLICK:
++		view_toggle_maximize(view, VIEW_AXIS_BOTH);
++		break;
++	case GTK_SURFACE1_GESTURE_RIGHT_CLICK: {
++		struct menu *menu = menu_get_by_id(g_server, "client-menu");
++		if (menu) {
++			menu->triggered_by_view = view;
++			struct wlr_cursor *cursor = g_server->seat.cursor;
++			menu_open_root(menu, cursor->x, cursor->y);
++		}
++		break;
++	}
++	default:
++		break;
++	}
++}
++
++/* A unique bus name (":1.42") or an object path ("/org/..."), printable. */
++static bool
++plausible(const char *s, char first)
++{
++	size_t n = strlen(s);
++	if (n < 2 || n > A11Y_MAX || s[0] != first) {
++		return false;
++	}
++	for (size_t i = 0; i < n; i++) {
++		if (s[i] <= ' ' || s[i] > '~') {
++			return false;
++		}
++	}
++	return true;
++}
++
++static void
++surface_set_a11y_properties(struct wl_client *client,
++		struct wl_resource *resource, const char *a11y_dbus_name,
++		const char *toplevel_object_path)
++{
++	struct gtk_surface *s = gtk_surface_from_resource(resource);
++	free(s->bus_name);
++	free(s->object_path);
++	s->bus_name = NULL;
++	s->object_path = NULL;
++	if (plausible(a11y_dbus_name, ':') && plausible(toplevel_object_path, '/')) {
++		s->bus_name = xstrdup(a11y_dbus_name);
++		s->object_path = xstrdup(toplevel_object_path);
++	}
++	pikko_toplevel_schedule();
++}
++
++static const struct gtk_surface1_interface gtk_surface_impl = {
++	.set_dbus_properties = surface_set_dbus_properties,
++	.set_modal = surface_set_modal,
++	.unset_modal = surface_unset_modal,
++	.present = surface_present,
++	.request_focus = surface_request_focus,
++	.release = surface_release,
++	.titlebar_gesture = surface_titlebar_gesture,
++	.set_a11y_properties = surface_set_a11y_properties,
++};
++
++static void
++shell_get_gtk_surface(struct wl_client *client, struct wl_resource *resource,
++		uint32_t id, struct wl_resource *surface_resource)
++{
++	struct gtk_surface *s = znew(*s);
++	s->resource = wl_resource_create(client, &gtk_surface1_interface,
++		wl_resource_get_version(resource), id);
++	if (!s->resource) {
++		free(s);
++		wl_client_post_no_memory(client);
++		return;
++	}
++	wl_resource_set_implementation(s->resource, &gtk_surface_impl, s,
++		gtk_surface_resource_destroy);
++	s->surface = wlr_surface_from_resource(surface_resource);
++	s->surface_destroy.notify = handle_surface_destroy;
++	wl_signal_add(&s->surface->events.destroy, &s->surface_destroy);
++	wl_list_insert(&surfaces, &s->link);
++}
++
++static void
++shell_set_startup_id(struct wl_client *client, struct wl_resource *resource,
++		const char *startup_id)
++{
++}
++
++static void
++shell_system_bell(struct wl_client *client, struct wl_resource *resource,
++		struct wl_resource *surface)
++{
++}
++
++static void
++shell_notify_launch(struct wl_client *client, struct wl_resource *resource,
++		const char *startup_id)
++{
++}
++
++static const struct gtk_shell1_interface gtk_shell_impl = {
++	.get_gtk_surface = shell_get_gtk_surface,
++	.set_startup_id = shell_set_startup_id,
++	.system_bell = shell_system_bell,
++	.notify_launch = shell_notify_launch,
++};
++
++static void
++shell_bind(struct wl_client *client, void *data, uint32_t version, uint32_t id)
++{
++	struct wl_resource *resource =
++		wl_resource_create(client, &gtk_shell1_interface, version, id);
++	if (!resource) {
++		wl_client_post_no_memory(client);
++		return;
++	}
++	wl_resource_set_implementation(resource, &gtk_shell_impl, NULL, NULL);
++}
++
++bool
++pikko_gtk_a11y(struct view *view, const char **bus_name,
++		const char **object_path)
++{
++	if (!g_server || !view || !view->surface) {
++		return false;
++	}
++	struct gtk_surface *s;
++	wl_list_for_each(s, &surfaces, link) {
++		if (s->surface == view->surface && s->bus_name && s->object_path) {
++			*bus_name = s->bus_name;
++			*object_path = s->object_path;
++			return true;
++		}
++	}
++	return false;
++}
++
++void
++pikko_gtk_shell_create(struct server *server)
++{
++	wl_list_init(&surfaces);
++	if (!wl_global_create(server->wl_display, &gtk_shell1_interface,
++			GTK_SHELL_VERSION, NULL, shell_bind)) {
++		wlr_log(WLR_ERROR, "unable to create gtk_shell1");
++		return;
++	}
++	g_server = server;
++}
+diff --git a/src/protocols/pikko-toplevel-info.c b/src/protocols/pikko-toplevel-info.c
+index e4703aa..68af8f5 100644
+--- a/src/protocols/pikko-toplevel-info.c
++++ b/src/protocols/pikko-toplevel-info.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #include "protocols/pikko-toplevel-info.h"
++#include "protocols/pikko-gtk-shell.h"
+ #include <assert.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -14,7 +15,7 @@
+ #include "pikko-toplevel-info-v1-protocol.h"
+ #include "view.h"
+ 
+-#define PIKKO_TOPLEVEL_INFO_VERSION 1
++#define PIKKO_TOPLEVEL_INFO_VERSION 2
+ /* One flush per frame at 60 Hz. */
+ #define PIKKO_FLUSH_MS 16
+ 
+@@ -34,6 +35,9 @@ struct pikko_snapshot {
+ 	uint32_t pid;
+ 	uint32_t stacking;
+ 	uint32_t state;
++	/* The window's accessibility object, as its app said (NULL: not said). */
++	char *a11y_bus;
++	char *a11y_path;
+ };
+ 
+ struct pikko_manager {
+@@ -83,6 +87,8 @@ snapshot_clear(struct pikko_snapshot *s)
+ 	free(s->app_id);
+ 	free(s->title);
+ 	free(s->output);
++	free(s->a11y_bus);
++	free(s->a11y_path);
+ 	memset(s, 0, sizeof(*s));
+ }
+ 
+@@ -162,6 +168,11 @@ compute_snapshots(struct pikko_manager *mgr)
+ 		if (view->fullscreen) {
+ 			s->state |= PIKKO_STATE_FULLSCREEN;
+ 		}
++		const char *bus, *path;
++		if (pikko_gtk_a11y(view, &bus, &path)) {
++			s->a11y_bus = xstrdup(bus);
++			s->a11y_path = xstrdup(path);
++		}
+ 	}
+ 	/* Stacking: server->views is ordered front to back. */
+ 	uint32_t index = 0;
+@@ -213,6 +224,12 @@ send_changes(struct pikko_handle *h)
+ 		pikko_toplevel_info_v1_send_state(r, n->state);
+ 		any = true;
+ 	}
++	if (n->a11y_bus && wl_resource_get_version(r) >= 2
++			&& (!o->a11y_bus || strcmp(n->a11y_bus, o->a11y_bus)
++				|| strcmp(n->a11y_path, o->a11y_path))) {
++		pikko_toplevel_info_v1_send_a11y(r, n->a11y_bus, n->a11y_path);
++		any = true;
++	}
+ 	if (any) {
+ 		pikko_toplevel_info_v1_send_done(r);
+ 	}
+@@ -222,6 +239,8 @@ send_changes(struct pikko_handle *h)
+ 	o->app_id = xstrdup(n->app_id);
+ 	o->title = xstrdup(n->title);
+ 	o->output = xstrdup(n->output);
++	o->a11y_bus = n->a11y_bus ? xstrdup(n->a11y_bus) : NULL;
++	o->a11y_path = n->a11y_path ? xstrdup(n->a11y_path) : NULL;
+ 	h->sent_any = true;
+ }
+ 
+diff --git a/src/server.c b/src/server.c
+index 521ccc2..ba67449 100644
+--- a/src/server.c
++++ b/src/server.c
+@@ -63,6 +63,7 @@
+ #include "pikko-test-hooks.h"
+ #include "protocols/pikko-input-activity.h"
+ #include "protocols/pikko-shell-control.h"
++#include "protocols/pikko-gtk-shell.h"
+ #include "protocols/pikko-toplevel-info.h"
+ #include "protocols/plutos-agent.h"
+ #include "layers.h"
+@@ -307,6 +308,8 @@ allow_for_sandbox(const struct wlr_security_context_v1_state *security_state,
+ 		"zxdg_output_manager_v1",
+ 		/* Pikko: apps publish their trees; the consumer side is privileged. */
+ 		"plutos_agent_provider_v1",
++		/* Plutos: GTK says which accessibility object a window is. */
++		"gtk_shell1",
+ 	};
+ 
+ 	for (size_t i = 0; i < ARRAY_SIZE(allowed_protocols); i++) {
+@@ -699,6 +702,8 @@ server_init(struct server *server)
+ 	pikko_keymonitor_create(server);
+ 	/* The provider is for every app, the consumer for the trusted socket only. */
+ 	plutos_agent_create(server);
++	/* GTK's own protocol, for each window's accessibility object. */
++	pikko_gtk_shell_create(server);
+ #ifdef PIKKO_TEST_HOOKS
+ 	/* Test builds only: PIKKO_LABWC_TEST_SOCK opens the rig's command socket. */
+ 	pikko_test_hooks_create(server);

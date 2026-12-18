@@ -84,8 +84,18 @@ fn keepass_window() -> CompWindow {
     w
 }
 
-fn no_scope(_: i32) -> Option<String> {
-    None
+/// The unit each test process runs in (none: unproven, never read).
+fn no_scope(pid: i32) -> Option<String> {
+    let app = match pid {
+        46 => APP,
+        47 => "org.example.Mail2",
+        76 | 77 => "org.example.Other",
+        99 => KEEPASS,
+        10 => NOTES,
+        11 => SHEETS,
+        _ => return None,
+    };
+    Some(app.into())
 }
 
 /// What the shell's guard said, as `serve` takes it.
@@ -2418,7 +2428,7 @@ fn see_text_taken_away_during_a_read_counts() {
         let native = shared(vec![ring_source(APP, SEE | SEE_TEXT)]);
         let asked = std::cell::Cell::new(0);
         // Asked for when the bridge reads the other window.
-        let scope_of = |_: i32| {
+        let scope_of = |pid: i32| {
             asked.set(asked.get() + 1);
             let mut sources = native.lock().unwrap();
             if gone {
@@ -2426,7 +2436,7 @@ fn see_text_taken_away_during_a_read_counts() {
             } else if let Some(s) = sources.get_mut(1) {
                 s.rights = SEE;
             }
-            None
+            no_scope(pid)
         };
         let mut other = win(7, 77, "org.example.Other", "Other", 1);
         other.rect = r(700.0, 100.0, 400.0, 300.0);
@@ -2488,7 +2498,8 @@ fn a_window_is_keyed_by_its_unit_and_unproven_when_it_says_otherwise() {
     // Task 24: who a window's app is comes from its unit (cgroup), as the
     // compositor names it; a window giving itself another app id (a built-in
     // app's, or one the person said Always to) is keyed by its unit's and
-    // marked unproven.
+    // marked unproven, and still read (the founder's ruling on Task 41:
+    // only a window in no unit is hidden).
     let cases: [(&str, Option<&str>, String, bool); 5] = [
         (
             "org.pikkoos.Docs",
@@ -2509,7 +2520,8 @@ fn a_window_is_keyed_by_its_unit_and_unproven_when_it_says_otherwise() {
             "window.firefox".into(),
             false,
         ),
-        (APP, None, format!("window.{APP}"), false),
+        // In no unit: its own id is no proof (Task 41 ruling).
+        (APP, None, format!("window.{APP}"), true),
     ];
     for (xdg, unit, key, unproven) in cases {
         let mut d = Desktop::new();
@@ -2544,6 +2556,23 @@ fn a_window_is_keyed_by_its_unit_and_unproven_when_it_says_otherwise() {
                 .all(|n| !n.states.contains(States::UNPROVEN)),
             "{xdg}"
         );
+        // A window whose process is in no unit is never read (Task 41
+        // ruling): hidden whole. One in a unit is read, even when it calls
+        // itself something else (it is only marked unproven).
+        if unit.is_none() {
+            assert!(top.states.contains(States::HIDDEN), "{xdg} in {unit:?}");
+            assert!(top.children.is_empty(), "{xdg} in {unit:?}");
+            assert!(
+                tree.reader_mut().raw_calls.is_empty(),
+                "nothing asked of {xdg} in {unit:?}"
+            );
+        } else {
+            assert!(!top.states.contains(States::HIDDEN), "{xdg} in {unit:?}");
+            assert!(
+                m.iter().any(|n| n.name == "Subject"),
+                "{xdg} in {unit:?} is read"
+            );
+        }
     }
 }
 
@@ -2701,7 +2730,8 @@ fn unread_window_without_pixels_stays_hidden() {
         // A process in no app has no identity, so no rights.
         let mut d = Desktop::new();
         d.set_pixels(&w.app_id, true);
-        let u = read_scoped(&mut d, &json, std::slice::from_ref(&w), None, &no_scope);
+        let in_no_unit = |_: i32| None;
+        let u = read_scoped(&mut d, &json, std::slice::from_ref(&w), None, &in_no_unit);
         assert_hidden(&u, &w, "no identity");
         // The window calls itself the app with pixels; its process is
         // another app's.

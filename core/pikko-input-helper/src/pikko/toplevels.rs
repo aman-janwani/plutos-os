@@ -23,6 +23,7 @@ use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, event_created_chi
 
 use pikko_agent::computer::HelperError;
 
+use super::atspi::NodeRef;
 use super::capture::WindowSource;
 use super::windows::CompWindow;
 
@@ -32,6 +33,10 @@ struct Pending {
     win: Option<CompWindow>,
     /// The window as of the last `done`: a whole batch, never a half one.
     published: Option<CompWindow>,
+    /// Its accessibility object, as its app told the compositor (version
+    /// 2), mid-batch and as of the last `done`.
+    a11y: Option<NodeRef>,
+    a11y_published: Option<NodeRef>,
 }
 
 #[derive(Default)]
@@ -116,7 +121,19 @@ impl Dispatch<PikkoToplevelInfoV1, ()> for State {
             E::Pid { pid } => w.pid = i32::try_from(pid).unwrap_or(0),
             E::Stacking { stacking } => w.stacking = stacking,
             E::State { state: s } => w.state = s,
-            E::Done => p.published = p.win.clone(),
+            E::A11y {
+                bus_name,
+                object_path,
+            } => {
+                p.a11y = Some(NodeRef {
+                    bus: bus_name,
+                    path: object_path,
+                });
+            }
+            E::Done => {
+                p.published = p.win.clone();
+                p.a11y_published = p.a11y.clone();
+            }
             E::Closed => {
                 state.wins.remove(&key);
                 obj.destroy();
@@ -135,6 +152,15 @@ fn published(state: &State) -> Vec<CompWindow> {
         .collect();
     out.sort_by_key(|w| w.stacking);
     out
+}
+
+/// Each published window's accessibility object, where known.
+fn published_refs(state: &State) -> HashMap<u32, NodeRef> {
+    state
+        .wins
+        .values()
+        .filter_map(|p| Some((p.published.as_ref()?.id, p.a11y_published.clone()?)))
+        .collect()
 }
 
 /// A subscribed connection with the first list read.
@@ -157,7 +183,7 @@ fn connect(display: &Path) -> Result<Link, String> {
     let (globals, mut queue) =
         registry_queue_init::<State>(&conn).map_err(|e| format!("wayland registry: {e}"))?;
     let qh = queue.handle();
-    let manager: PikkoToplevelInfoManagerV1 = globals.bind(&qh, 1..=1, ()).map_err(|_| {
+    let manager: PikkoToplevelInfoManagerV1 = globals.bind(&qh, 1..=2, ()).map_err(|_| {
         "the compositor doesn't offer pikko_toplevel_info_v1 on this socket".to_string()
     })?;
     manager.subscribe();
@@ -190,6 +216,7 @@ pub fn snapshot(display: &Path) -> Result<Vec<CompWindow>, String> {
 /// events. Dropping it closes the connection and ends the thread.
 pub struct ToplevelFeed {
     shared: Arc<Mutex<Vec<CompWindow>>>,
+    refs: Arc<Mutex<HashMap<u32, NodeRef>>>,
     alive: Arc<AtomicBool>,
     stream: UnixStream,
 }
@@ -206,6 +233,11 @@ impl ToplevelFeed {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone())
+    }
+
+    /// Each window's accessibility object, where its app said.
+    pub fn a11y_refs(&self) -> HashMap<u32, NodeRef> {
+        self.refs.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// False once the connection to the compositor has ended.
@@ -233,8 +265,9 @@ pub fn start_toplevels(display: &Path) -> Result<ToplevelFeed, HelperError> {
         mut state,
     } = connect(display).map_err(HelperError::Failed)?;
     let shared = Arc::new(Mutex::new(published(&state)));
+    let refs = Arc::new(Mutex::new(published_refs(&state)));
     let alive = Arc::new(AtomicBool::new(true));
-    let (thread_shared, thread_alive) = (shared.clone(), alive.clone());
+    let (thread_shared, thread_refs, thread_alive) = (shared.clone(), refs.clone(), alive.clone());
     std::thread::Builder::new()
         .name("pikko-toplevels".into())
         .spawn(move || {
@@ -243,12 +276,14 @@ pub fn start_toplevels(display: &Path) -> Result<ToplevelFeed, HelperError> {
                 *thread_shared.lock().unwrap_or_else(|e| e.into_inner()) = published(&state);
                 // Teaching marks follow their windows (PAP Task 32).
                 crate::pap::teach::moved();
+                *thread_refs.lock().unwrap_or_else(|e| e.into_inner()) = published_refs(&state);
             }
             thread_alive.store(false, Ordering::SeqCst);
         })
         .map_err(|e| HelperError::Failed(format!("I couldn't start the window list: {e}")))?;
     Ok(ToplevelFeed {
         shared,
+        refs,
         alive,
         stream,
     })
@@ -277,5 +312,13 @@ impl WindowSource for LiveSource {
         }
         slot.as_ref()
             .map_or_else(|| Err("no window list".into()), ToplevelFeed::windows)
+    }
+
+    fn a11y_refs(&self) -> HashMap<u32, NodeRef> {
+        let slot = self.feed.lock().unwrap_or_else(|e| e.into_inner());
+        slot.as_ref()
+            .filter(|f| f.alive())
+            .map(ToplevelFeed::a11y_refs)
+            .unwrap_or_default()
     }
 }

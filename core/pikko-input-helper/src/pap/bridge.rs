@@ -18,7 +18,9 @@
 //!   `HIDDEN`: the desktop tree (Task 4) sets it on hidden-whole windows;
 //! - actions: `click`, `press` and `activate` are `press` (1), `expand or
 //!   contract` is `expand` (5) or, on an expanded node, `collapse` (6), and
-//!   `focus` is `focus` (2); any other action is dropped.
+//!   `focus` is `focus` (2); any other action is dropped. A field whose text
+//!   can be set, and a slider, spin button or dial, also have `focus` and
+//!   `set_value` (3), unless secure (Task 41).
 //!
 //! The output is capped (`Caps`), so agentd's mirror never refuses it: a
 //! node that would pass a cap is left out with everything under it, and its
@@ -115,6 +117,7 @@ impl SettleGuess {
 /// The standard verbs' fixed indices (`pap-v1.proto`, `Activated.action`).
 pub const VERB_PRESS: u32 = 1;
 pub const VERB_FOCUS: u32 = 2;
+pub const VERB_SET_VALUE: u32 = 3;
 pub const VERB_EXPAND: u32 = 5;
 pub const VERB_COLLAPSE: u32 = 6;
 
@@ -261,6 +264,9 @@ pub struct BridgeCtx<'a> {
     pub budget: Budget,
     pub caps: Caps,
     used: Used,
+    /// The AT-SPI window object each read window was read from (Task 41:
+    /// an action checks its node is still inside it).
+    pub roots: HashMap<u32, NodeRef>,
 }
 
 impl<'a> BridgeCtx<'a> {
@@ -274,6 +280,7 @@ impl<'a> BridgeCtx<'a> {
             },
             caps: Caps::desktop(),
             used: Used::default(),
+            roots: HashMap::new(),
         }
     }
 
@@ -464,7 +471,13 @@ pub fn bridge_app<R: AtspiRead>(
                 .as_ref()
                 .is_some_and(|r| found.iter().filter(|o| o.as_ref() == Some(r)).count() > 1);
             let answer = match root {
-                Some(r) if !shared => build(tree, r, w, ids, cx),
+                Some(r) if !shared => {
+                    let read = build(tree, r, w, ids, cx);
+                    if matches!(read, BridgeRead::Read(..)) {
+                        cx.roots.insert(w.id, r.clone());
+                    }
+                    read
+                }
                 _ => hidden(Hidden::Unread),
             };
             (w.id, answer)
@@ -473,14 +486,24 @@ pub fn bridge_app<R: AtspiRead>(
 }
 
 /// The one root of `roots` that is the accessibility window drawn as `win`:
-/// a window or dialog whose screen frame is `win`'s within `FRAME_SLACK`,
-/// and if several are, the one titled as `win` is. None if there is none or
-/// more than one.
+/// a window or dialog whose screen frame is `win`'s within `FRAME_SLACK`.
+/// When the compositor says which object `win` is (GTK tells it, Task 41),
+/// that root and no other; else, if several fit, the one titled as `win`
+/// is. None if there is none or more than one.
 fn window_root<R: AtspiRead>(
     tree: &mut AtspiTree<R>,
     roots: &[NodeRef],
     win: &CompWindow,
 ) -> Option<NodeRef> {
+    let fits_win = |tree: &mut AtspiTree<R>, r: &NodeRef| {
+        tree.read(r).is_some_and(|(info, _)| {
+            matches!(info.role.as_str(), "AXWindow" | "AXSheet")
+                && info.frame.is_some_and(|f| close(&f, &win.rect))
+        })
+    };
+    if let Some(own) = tree.window_ref(win.id).cloned() {
+        return (roots.contains(&own) && fits_win(tree, &own)).then_some(own);
+    }
     let mut fits: Vec<&NodeRef> = Vec::new();
     for r in roots {
         let Some((info, _)) = tree.read(r) else {
@@ -580,6 +603,7 @@ fn build_nodes<R: AtspiRead>(
                 if holds_secure(tree, &raw.children, &root.bus, WRAP_DEPTH) {
                     node.states.insert(States::SECURE);
                     node.value = None;
+                    node.actions.retain(|a| *a != VERB_SET_VALUE);
                 }
                 if !full && cx.admit(&node, nodes.len()) {
                     Some((raw, node))
@@ -638,10 +662,7 @@ fn to_node(raw: &Raw, window: (f64, f64)) -> Node {
         (has("sensitive") || has("enabled"), States::ENABLED),
         (has("focused"), States::FOCUSED),
         (has("selected"), States::SELECTED),
-        (
-            has("checked") || (raw.role == "toggle button" && has("pressed")),
-            States::CHECKED,
-        ),
+        (is_checked(raw), States::CHECKED),
         (has("expanded"), States::EXPANDED),
         (has("busy"), States::BUSY),
         (secure, States::SECURE),
@@ -675,7 +696,7 @@ fn to_node(raw: &Raw, window: (f64, f64)) -> Node {
         value,
         states,
         bounds: raw.rel_extents.and_then(rect_i),
-        actions: verbs(&raw.actions, states.contains(States::EXPANDED)),
+        actions: node_verbs(raw, states.contains(States::EXPANDED)),
         ..Node::default()
     }
 }
@@ -737,6 +758,62 @@ pub fn verbs(actions: &[String], expanded: bool) -> Vec<u32> {
     out.sort_unstable();
     out.dedup();
     out
+}
+
+/// The standard verbs of one object (Task 41): those its AT-SPI actions
+/// name ([`verbs`]), and `focus` and `set_value` for a field whose text can
+/// be set (`EditableText`, `editable`, not secure) or a slider, spin button
+/// or dial with a value. A secure field never offers `set_value`, and a
+/// text field's `activate` (its Enter key) is not a press.
+pub fn node_verbs(raw: &Raw, expanded: bool) -> Vec<u32> {
+    let text = takes_text(raw);
+    let actions: Vec<String> = offered(raw).map(|(_, a)| a.clone()).collect();
+    let mut out = verbs(&actions, expanded);
+    let secure = is_secure(&raw.role, &raw.states);
+    let number = raw.current_value.is_some() && settable_value_role(&raw.role);
+    if !secure && (text || number) {
+        out.extend([VERB_FOCUS, VERB_SET_VALUE]);
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The object takes typed text (`EditableText` and `editable`).
+fn takes_text(raw: &Raw) -> bool {
+    raw.editable_text && raw.states.iter().any(|s| s == "editable")
+}
+
+/// The object's AT-SPI actions a verb may use, with their indices: all but
+/// a text field's "activate", which is its Enter key, not a press (a click
+/// on the field must stay a click; it puts the caret there).
+fn offered(raw: &Raw) -> impl Iterator<Item = (usize, &String)> {
+    let text = takes_text(raw);
+    raw.actions
+        .iter()
+        .enumerate()
+        .filter(move |(_, a)| !(text && a.eq_ignore_ascii_case("activate")))
+}
+
+/// The index of the AT-SPI action that does standard verb `verb` on the
+/// object as it is now (by [`node_verbs`]'s rules), if it offers one.
+pub fn action_index(raw: &Raw, verb: u32) -> Option<usize> {
+    let expanded = raw.states.iter().any(|s| s == "expanded");
+    offered(raw)
+        .find(|(_, a)| verbs(std::slice::from_ref(*a), expanded).contains(&verb))
+        .map(|(i, _)| i)
+}
+
+/// Whether the object is checked (or a pressed toggle button), as the
+/// bridge reads it.
+pub fn is_checked(raw: &Raw) -> bool {
+    let has = |s: &str| raw.states.iter().any(|x| x == s);
+    has("checked") || (raw.role == "toggle button" && has("pressed"))
+}
+
+/// Roles whose `Value.CurrentValue` is a setting, not a reading.
+pub fn settable_value_role(role: &str) -> bool {
+    matches!(role, "slider" | "spin button" | "dial")
 }
 
 /// An AT-SPI role name (as libatspi names it) as an AccessKit role. A

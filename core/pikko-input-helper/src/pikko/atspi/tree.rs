@@ -6,6 +6,17 @@
 //! window it is drawn in plus its relative extents, and only when the AT-SPI
 //! window and the compositor window agree in size (R15). Otherwise the node
 //! has no frame, which `walk.rs` takes to mean the window is hidden whole.
+//!
+//! Keeping what is still true (the bench fixes) is under
+//! `keep_what_is_still_true`. A read keeps nothing when a window changed
+//! size since the last read (its objects' extents move without a signal
+//! from some toolkits), or when the helper noted a gap (`note_gap`: the
+//! accessibility switch was off, or a click or a key is about to land by
+//! this read, Task 41).
+//!
+//! The compositor may say which accessibility object a window is
+//! (`set_window_refs`, from GTK's `gtk_surface1.set_a11y_properties`):
+//! that window is then matched to its own tree, never by its title.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -121,6 +132,10 @@ pub struct AtspiTree<R: AtspiRead> {
     stats: ReadStats,
     /// `PIKKO_ATSPI_STATS` is set: each read logs its counts.
     log_stats: bool,
+    /// The window sizes the last read saw (a resize keeps nothing).
+    sizes: HashMap<u32, (u64, u64)>,
+    /// The accessibility object each window is, as the compositor says.
+    refs: HashMap<u32, NodeRef>,
 }
 
 impl<R: AtspiRead> AtspiTree<R> {
@@ -142,7 +157,29 @@ impl<R: AtspiRead> AtspiTree<R> {
             full_every: FULL_READ_EVERY,
             stats: ReadStats::default(),
             log_stats: std::env::var_os("PIKKO_ATSPI_STATS").is_some(),
+            sizes: HashMap::new(),
+            refs: HashMap::new(),
         }
+    }
+
+    /// The accessibility object each compositor window is (window id to
+    /// its app's bus name and the window's object path), as the
+    /// compositor last said. Windows it doesn't name are matched as before.
+    pub fn set_window_refs(&mut self, refs: HashMap<u32, NodeRef>) {
+        self.refs = refs;
+    }
+
+    /// The accessibility object window `id` is, if the compositor said.
+    pub fn window_ref(&self, id: u32) -> Option<&NodeRef> {
+        self.refs.get(&id)
+    }
+
+    /// The apps may have said nothing of what changed (the accessibility
+    /// switch was off), or a click or a key will land by the next read (an
+    /// object can move inside its window without a signal): the next read
+    /// keeps nothing.
+    pub fn note_gap(&mut self) {
+        self.full_at = None;
     }
 
     /// Starts a read: lets every app be asked again, and sets aside what the
@@ -194,12 +231,23 @@ impl<R: AtspiRead> AtspiTree<R> {
     /// anything at all since, its extents are asked again (one batch, one
     /// call an object): a scroll moves rows, and only the list or the scroll
     /// bar says so. A quiet app costs nothing. Everything is read again when
-    /// the reader can't tell what changed, and at least every `full_every`.
+    /// the reader can't tell what changed, when a window changed size,
+    /// after `note_gap`, and at least every `full_every`.
     /// An app's root is never kept: it lists the app's windows.
     fn keep_what_is_still_true(&mut self, apps: &[AtspiApp]) {
         let kept = std::mem::take(&mut self.kept);
         let kept_detailed = std::mem::take(&mut self.kept_detailed);
         let last_used = std::mem::take(&mut self.last_used);
+        // A window that changed size moved its objects without a word.
+        let sizes: HashMap<u32, (u64, u64)> = self
+            .windows
+            .iter()
+            .map(|w| (w.id, (w.rect.width.to_bits(), w.rect.height.to_bits())))
+            .collect();
+        let resized = sizes
+            .iter()
+            .any(|(id, s)| self.sizes.get(id).is_some_and(|old| old != s));
+        self.sizes = sizes;
         let (objects, steady) = match self.reader.changes() {
             Changes::Known { objects, steady } => (objects, steady),
             Changes::Unknown => {
@@ -209,7 +257,7 @@ impl<R: AtspiRead> AtspiTree<R> {
             }
         };
         self.stats.changed = objects.len();
-        if self.full_at.is_none_or(|t| t.elapsed() >= self.full_every) {
+        if resized || self.full_at.is_none_or(|t| t.elapsed() >= self.full_every) {
             self.stats.full = true;
             self.full_at = Some(Instant::now());
             return;
@@ -433,11 +481,28 @@ impl<R: AtspiRead> AtspiTree<R> {
     fn window_origin(&self, n: &NodeRef, raw: &Raw, is_sheet: bool) -> Option<Point> {
         let inherited = self.origin.get(n).copied().flatten();
         let rel = raw.rel_extents?;
+        // The window the compositor says this object is (a window of the
+        // same process): that one or none.
         let pid = self.pids.get(&n.bus).copied();
+        let claimed = self.refs.iter().find_map(|(id, r)| {
+            (r == n)
+                .then(|| self.windows.iter().find(|w| w.id == *id))
+                .flatten()
+                // Believed only for an app whose process is known.
+                .filter(|w| pid.is_some_and(|p| w.pid == p))
+        });
+        if let Some(w) = claimed {
+            return window_origin_ok(w.rect, (rel.width, rel.height)).then_some(Point {
+                x: w.rect.x,
+                y: w.rect.y,
+            });
+        }
+        // A window the compositor says is another object isn't this one.
         let ours: Vec<&CompWindow> = self
             .windows
             .iter()
             .filter(|w| pid.is_none_or(|p| w.pid == p))
+            .filter(|w| !self.refs.contains_key(&w.id))
             .collect();
         let titled: Vec<&CompWindow> = ours
             .iter()

@@ -12,7 +12,7 @@
     server-side title bar and borders) in layout points.
   </description>
 
-  <interface name="pikko_toplevel_info_manager_v1" version="1">
+  <interface name="pikko_toplevel_info_manager_v1" version="2">
     <description summary="lists every mapped window and keeps the list current">
       After subscribe the compositor sends one toplevel event for every window
       that is mapped now and one for each window that maps later.
@@ -47,12 +47,12 @@
     </event>
   </interface>
 
-  <interface name="pikko_toplevel_info_v1" version="1">
+  <interface name="pikko_toplevel_info_v1" version="2">
     <description summary="one window">
       Each change to a window is sent as the fields that changed, always in
       this order: id (first event only), app_id, title, geometry, pid (first
-      event only), stacking, state, then done. The first batch carries every
-      field. Geometry events are sent at most once per frame while a window
+      event only), stacking, state, a11y (version 2, once known), then
+      done. The first batch carries every field. Geometry events are sent at most once per frame while a window
       moves or resizes.
     </description>
 
@@ -109,6 +109,19 @@
         Bits: 1 focused, 2 minimised, 4 maximised, 8 fullscreen.
       </description>
       <arg name="state" type="uint"/>
+    </event>
+
+    <event name="a11y" since="2">
+      <description summary="the window's accessibility object">
+        The window's own object on the accessibility bus, as its app told
+        the compositor (gtk_surface1.set_a11y_properties): the app's
+        unique bus name and the window's object path. Sent after state when
+        the app says it or changes it, never for a window whose app hasn't.
+        It is the app's word: a reader should check that the bus name is
+        the window's own process.
+      </description>
+      <arg name="bus_name" type="string"/>
+      <arg name="object_path" type="string"/>
     </event>
 
     <event name="done">
