@@ -186,16 +186,21 @@ fn a11y_release(
     use super::a11y_switch::A11yStatus;
     let stop = {
         let mut held = slot.lock().unwrap_or_else(|e| e.into_inner());
-        match held.as_ref() {
+        let idle = held
+            .as_ref()
+            .map(|l| force || l.last.elapsed() >= A11Y_IDLE);
+        match idle {
             None => true,
-            Some(l) if force || l.last.elapsed() >= A11Y_IDLE => {
-                if l.restore {
+            Some(false) => false,
+            Some(true) => {
+                // Off while the slot is still held.
+                if let Some(l) = held.take()
+                    && l.restore
+                {
                     l.status.set(false);
                 }
-                *held = None;
                 true
             }
-            Some(_) => false,
         }
     };
     if !stop {

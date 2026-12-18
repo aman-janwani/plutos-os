@@ -808,7 +808,7 @@ pub fn input_refusal(
     sources: &Sources,
     at: Option<Point>,
 ) -> Option<&'static str> {
-    refusal(windows, sources, at, None)
+    refusal_at(windows, sources, at, None)
 }
 
 /// Whether a text-loop session may see what is at `at` (Task 24): the front
@@ -851,7 +851,7 @@ pub fn input_refusal_with(
     decided: Option<&Decided>,
     scope_of: &dyn Fn(i32) -> Option<String>,
 ) -> Option<&'static str> {
-    refusal(windows, sources, at, Some((decided, scope_of)))
+    refusal_at(windows, sources, at, Some((decided, scope_of)))
 }
 
 /// The app rules for window `w`: unproven, then (with `decided`) no `act`.
@@ -872,11 +872,11 @@ pub fn app_refusal(
 
 type AppRules<'a> = (Option<&'a Decided>, &'a dyn Fn(i32) -> Option<String>);
 
-fn refusal(
+fn refusal_at(
     windows: &[CompWindow],
     sources: &Sources,
     at: Option<Point>,
-    app: Option<AppRules>,
+    app: Option<AppRules<'_>>,
 ) -> Option<&'static str> {
     let w = window_at(windows, at)?;
     if w.app_id == SETTINGS_APP {
