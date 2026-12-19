@@ -27,13 +27,13 @@ pub use call::{
 pub use decode::{BridgeError, MAX_MESSAGE_BYTES, decode};
 pub use event::{
     AccessView, AgentCard, AppGridItem, AppGroup, AppKind, BackgroundView, BatteryView, BinItem,
-    ClipKind, ClipView, DEFAULT_APPROVE_LABEL, DockApp, Event, FirstPlugView, FirstRunStep,
-    FirstRunView, GreeterAuth, GreeterState, IndicatorKind, IndicatorView, KeyboardLayoutView,
-    LockAuthState, LockCard, MediaAction, MediaState, MediaView, MenuGroup, MenuItem, MissedView,
-    MovedItem, NetworkKind, NotificationAction, NotificationView, OpenWithApp, OsdKind,
-    PapReadingView, PowerView, Reply, ResultGroup, ResultItem, ResultKind, RingKind, RingView,
-    RingingView, SleptCardView, SleptKind, SnippetView, SoundOutput, SpaceTile, SpaceWindow,
-    TextScale, TierGroup, TierKind, TimelineEntry, TrayMenuRow, TrayView, UserTile,
+    BringState, BringView, BundleChoice, ClipKind, ClipView, DEFAULT_APPROVE_LABEL, DockApp, Event,
+    FirstPlugView, FirstRunStep, FirstRunView, GreeterAuth, GreeterState, IndicatorKind,
+    IndicatorView, KeyboardLayoutView, LockAuthState, LockCard, MediaAction, MediaState, MediaView,
+    MenuGroup, MenuItem, MissedView, MovedItem, NetworkKind, NotificationAction, NotificationView,
+    OpenWithApp, OsdKind, PapReadingView, PowerView, Reply, ResultGroup, ResultItem, ResultKind,
+    RingKind, RingView, RingingView, SleptCardView, SleptKind, SnippetView, SoundOutput, SpaceTile,
+    SpaceWindow, TextScale, TierGroup, TierKind, TimelineEntry, TrayMenuRow, TrayView, UserTile,
     WallpaperScreen, WhereTs, WifiNet, WifiView, WindowView,
 };
 pub use home::{

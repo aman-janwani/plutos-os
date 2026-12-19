@@ -85,6 +85,40 @@ button:focus-visible {
   outline-offset: 2px;
 }
 
+/* Bring things over: the bundles found, and the copy's progress. */
+.bundles {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.bundle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.05);
+}
+.bundle-name {
+  font-family: var(--font-ui);
+  font-size: var(--fs-headline);
+  font-weight: var(--fw-semibold);
+  line-height: 1.5rem;
+  letter-spacing: var(--ls-headline);
+  overflow-wrap: anywhere;
+}
+.bring-progress {
+  width: 100%;
+  max-width: var(--measure);
+  height: 8px;
+  accent-color: var(--brand-on-dark);
+}
+
 /* Where may Pikko's AI run? */
 .choices {
   display: flex;

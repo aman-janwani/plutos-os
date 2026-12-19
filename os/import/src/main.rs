@@ -1,9 +1,9 @@
-use pikko_import::{Dirs, ImportCall, ImportReply, handle_call, run_import, wifi};
+use pikko_import::{Dirs, ImportCall, ImportReply, System, handle_call, run_import, wifi};
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const HELP: &str = "pikko-import run --bundle <dir> [--json-progress]\npikko-import call    (reads one JSON call from standard input: \"Find\", {\"Run\":{\"token\":\"..\"}} or \"Status\")";
+const HELP: &str = "pikko-import run --bundle <dir> [--json-progress]\npikko-import call    (reads one JSON call from standard input: \"Find\", \"FindAsking\", {\"Run\":{\"token\":\"..\"}} or \"Status\")";
 
 fn user_name() -> Option<String> {
     let u = std::env::var("USER")
@@ -84,9 +84,8 @@ fn main() -> ExitCode {
             }
             let reply = match serde_json::from_str::<ImportCall>(&text) {
                 Ok(call) => {
-                    let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
                     let exe = std::env::current_exe().unwrap_or_else(|_| "pikko-import".into());
-                    handle_call(call, &dirs, &mounts, &exe)
+                    handle_call(call, &dirs, &System, &exe)
                 }
                 Err(_) => ImportReply::Failed {
                     message: "that request is not one the import understands".into(),

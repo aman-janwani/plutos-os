@@ -5512,6 +5512,8 @@ async fn handle(
         | Call::FirstRunSetCap { .. }
         | Call::FirstRunSaveKey
         | Call::FirstRunLocation { .. }
+        | Call::FirstRunImportFind { .. }
+        | Call::FirstRunImportStart { .. }
         | Call::FirstRunTourDone) => {
             let host = host.ok_or(NOT_OPEN)?;
             host.first_run_call(surface, c).await

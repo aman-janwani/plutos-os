@@ -415,6 +415,18 @@ pub enum Call {
     FirstRunLocation {
         on: bool,
     },
+    /// Bring things over: look for a bundle from the Windows assistant. The
+    /// host opens drives read-only first. Without `ask` no password is asked
+    /// for, so only USB drives open; with `ask` (the person's own press) a
+    /// drive inside the computer may show the system's password prompt.
+    FirstRunImportFind {
+        ask: bool,
+    },
+    /// Bring things over: copy one bundle into the home folder, by a token
+    /// from the latest `bring.bundles`. The copy goes on in the background.
+    FirstRunImportStart {
+        token: String,
+    },
     /// The tour is over (a first reply card, or Skip on the chip). Also the
     /// dock's call; the host takes it from the dock and nothing else of
     /// first-run's.
@@ -912,6 +924,8 @@ impl Call {
             | Call::FirstRunSetCap { .. }
             | Call::FirstRunSaveKey
             | Call::FirstRunLocation { .. }
+            | Call::FirstRunImportFind { .. }
+            | Call::FirstRunImportStart { .. }
             | Call::FirstRunTourDone => Namespace::FirstRun,
             Call::NetWifiList | Call::NetWifiSetEnabled { .. } | Call::NetWifiConnect { .. } => {
                 Namespace::Net

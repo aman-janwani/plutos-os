@@ -8,6 +8,7 @@
 //! - nothing leaves the device.
 
 pub mod copy;
+pub mod drives;
 pub mod programs;
 pub mod wifi;
 
@@ -661,19 +662,31 @@ fn hex8(s: &str) -> String {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum ImportCall {
+    /// Opens USB drives (read-only, never asking for a password) and looks.
     Find,
-    Run { token: String },
+    /// The same, but a drive inside the computer may ask for the password
+    /// (the system's own prompt). Only on the person's press.
+    FindAsking,
+    Run {
+        token: String,
+    },
     Status,
 }
 
 #[derive(Debug, Serialize)]
 pub enum ImportReply {
-    Found { bundles: Vec<Found> },
+    Found {
+        bundles: Vec<Found>,
+        /// Drives that need a password before anyone can look on them.
+        locked: u32,
+    },
     Started,
     Busy,
     NotFound,
     Status(Status),
-    Failed { message: String },
+    Failed {
+        message: String,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -741,27 +754,41 @@ pub fn token_for(path: &Path) -> String {
     hex8(&path.to_string_lossy())
 }
 
-pub fn handle_call(call: ImportCall, dirs: &Dirs, mounts: &str, exe: &Path) -> ImportReply {
+/// The machine side of a call: what is mounted now, and opening drives.
+pub trait Machine {
+    /// `/proc/self/mounts` as it is now.
+    fn mounts(&self) -> String;
+    fn open_drives(&self, ask: bool) -> drives::Opened;
+}
+
+/// The real machine.
+pub struct System;
+
+impl Machine for System {
+    fn mounts(&self) -> String {
+        fs::read_to_string("/proc/self/mounts").unwrap_or_default()
+    }
+    fn open_drives(&self, ask: bool) -> drives::Opened {
+        drives::open_drives(ask)
+    }
+}
+
+pub fn handle_call(
+    call: ImportCall,
+    dirs: &Dirs,
+    machine: &dyn Machine,
+    exe: &Path,
+) -> ImportReply {
     match call {
         ImportCall::Status => ImportReply::Status(read_status(&dirs.state)),
-        ImportCall::Find => ImportReply::Found {
-            bundles: find_bundles(mounts)
-                .into_iter()
-                .map(|(p, m)| Found {
-                    token: token_for(&p),
-                    windows_user: m.windows_user,
-                    created_unix: m.created_unix,
-                    label: p
-                        .ancestors()
-                        .find(|a| mount_points(mounts).iter().any(|m| m == a))
-                        .and_then(|a| a.file_name())
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                })
-                .collect(),
-        },
+        ImportCall::Find | ImportCall::FindAsking => {
+            let opened = machine.open_drives(matches!(call, ImportCall::FindAsking));
+            let mounts = machine.mounts();
+            found(&mounts, opened.locked)
+        }
         ImportCall::Run { token } => {
-            let Some((path, _)) = find_bundles(mounts)
+            let mounts = machine.mounts();
+            let Some((path, _)) = find_bundles(&mounts)
                 .into_iter()
                 .find(|(p, _)| token_for(p) == token)
             else {
@@ -786,5 +813,25 @@ pub fn handle_call(call: ImportCall, dirs: &Dirs, mounts: &str, exe: &Path) -> I
                 },
             }
         }
+    }
+}
+
+fn found(mounts: &str, locked: u32) -> ImportReply {
+    ImportReply::Found {
+        locked,
+        bundles: find_bundles(mounts)
+            .into_iter()
+            .map(|(p, m)| Found {
+                token: token_for(&p),
+                windows_user: m.windows_user,
+                created_unix: m.created_unix,
+                label: p
+                    .ancestors()
+                    .find(|a| mount_points(mounts).iter().any(|m| m == a))
+                    .and_then(|a| a.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            })
+            .collect(),
     }
 }

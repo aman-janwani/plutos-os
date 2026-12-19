@@ -61,6 +61,7 @@ const firstRun = (): Event => {
     location: null,
     time_zone: "Asia/Kolkata",
     importer: false,
+    bring: { state: "idle", bundles: [], locked: 0, done_files: 0, total_files: 0, renamed: 0, left_out: 0, words: null },
     error: null,
   };
   return { event: "first_run", data } as Event;

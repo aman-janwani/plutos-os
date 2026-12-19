@@ -20,8 +20,9 @@ use std::time::Duration;
 
 use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
-use pikko_bridge::{AiPlaces, Call, Event, NativeSlot, Surface};
+use pikko_bridge::{AiPlaces, BringState, BringView, Call, Event, NativeSlot, Surface};
 use pikko_ipc::{Request, Response};
+use pikko_shell_core::bring;
 use pikko_shell_core::test_state::{FirstRunInfo, SurfaceInfo};
 use pikko_signin_core::firstrun::{FirstRunPhase, FirstRunState, FirstRunStep};
 use secrecy::SecretString;
@@ -47,6 +48,15 @@ const KEY_BUSY: &str = "Plutos is already saving a key.";
 const KEY_NOT_SAVED: &str = "Plutos couldn't save the key. Try again.";
 const CAP_NOT_SAVED: &str =
     "The key is saved, but Plutos couldn't set the monthly limit. Choose it again.";
+const NO_IMPORTER: &str = "Bringing things over isn't on this computer.";
+
+/// How long the importer may take to open drives and look (a drive inside
+/// the computer may wait for its password), and to answer anything else.
+const LOOK_TIMEOUT: Duration = Duration::from_secs(30);
+const ASK_TIMEOUT: Duration = Duration::from_secs(180);
+const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often the copy's progress is read while the page is up.
+const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 
 /// What the host keeps for first-run.
 #[derive(Default)]
@@ -70,6 +80,10 @@ pub struct FirstRunHost {
     saving: bool,
     /// The timer that looks at the screens again after the overlay closed.
     retry: Option<glib::SourceId>,
+    /// Bring things over: what was found and how the copy is going.
+    bring: BringView,
+    /// Progress is being read (one reader at a time).
+    bring_watching: bool,
 }
 
 /// The installer's launcher (os/live/pikko-install.desktop), live image only.
@@ -247,6 +261,7 @@ impl Host {
         Some(Event::FirstRun(screens::view(
             state,
             &fr.time_zone,
+            &fr.bring,
             fr.error.clone(),
         )))
     }
@@ -420,8 +435,125 @@ impl Host {
             Call::FirstRunSetCap { usd } => self.first_run_cap(usd).await,
             Call::FirstRunSaveKey => self.first_run_save(None).await,
             Call::FirstRunLocation { on } => self.first_run_location(on),
+            Call::FirstRunImportFind { ask } => self.first_run_import_find(ask).await,
+            Call::FirstRunImportStart { token } => self.first_run_import_start(token).await,
             _ => Err(NOT_NOW.to_owned()),
         }
+    }
+
+    fn first_run_bring(&self, f: impl FnOnce(&mut BringView)) {
+        f(&mut self.first_run.borrow_mut().bring);
+        self.first_run_changed();
+    }
+
+    /// "Look for my Windows files": the importer opens drives read-only and
+    /// looks for bundles. While a copy runs, looking again is not offered.
+    async fn first_run_import_find(self: &Rc<Self>, ask: bool) -> Result<Value, String> {
+        if self.first_run_step() != Some(FirstRunStep::BringOver) {
+            return Err(NOT_THIS_SCREEN.to_owned());
+        }
+        if !screens::availability().importer {
+            return Err(NO_IMPORTER.to_owned());
+        }
+        let busy = matches!(
+            self.first_run.borrow().bring.state,
+            BringState::Looking | BringState::Copying
+        );
+        if busy {
+            return Ok(json!(true));
+        }
+        self.first_run_bring(|b| {
+            b.state = BringState::Looking;
+            b.words = None;
+        });
+        let (call, wait) = if ask {
+            ("\"FindAsking\"", ASK_TIMEOUT)
+        } else {
+            ("\"Find\"", LOOK_TIMEOUT)
+        };
+        let reply = importer_call(call, wait).await;
+        match reply.as_ref().and_then(bring::found) {
+            Some(v) => self.first_run_bring(|b| *b = v),
+            None => self.first_run_bring(|b| {
+                b.state = BringState::Found;
+                b.bundles.clear();
+                b.words = Some(bring::LOOK_FAILED.to_owned());
+            }),
+        }
+        Ok(json!(true))
+    }
+
+    /// "Bring it over": the importer copies the bundle in the background
+    /// (it carries on after first-run), and its progress is shown here.
+    async fn first_run_import_start(self: &Rc<Self>, token: String) -> Result<Value, String> {
+        if self.first_run_step() != Some(FirstRunStep::BringOver) {
+            return Err(NOT_THIS_SCREEN.to_owned());
+        }
+        // Only a token from the latest list: anything else is refused here.
+        let known = self
+            .first_run
+            .borrow()
+            .bring
+            .bundles
+            .iter()
+            .any(|b| b.token == token);
+        if !known {
+            return Err(bring::GONE.to_owned());
+        }
+        let call = json!({ "Run": { "token": token } }).to_string();
+        let reply = importer_call(&call, CALL_TIMEOUT).await;
+        match reply.as_ref().map(bring::started) {
+            Some(Ok(())) => {
+                self.first_run_bring(|b| {
+                    b.state = BringState::Copying;
+                    b.done_files = 0;
+                    b.total_files = 0;
+                    b.words = None;
+                });
+                self.watch_import();
+                Ok(json!(true))
+            }
+            Some(Err(words)) => {
+                self.first_run_bring(|b| b.words = Some(words.to_owned()));
+                Err(words.to_owned())
+            }
+            None => {
+                self.first_run_bring(|b| b.words = Some(bring::NOT_STARTED.to_owned()));
+                Err(bring::NOT_STARTED.to_owned())
+            }
+        }
+    }
+
+    /// Reads the copy's progress every second while the screens are up and
+    /// the copy is not over. The copy itself never depends on this.
+    fn watch_import(self: &Rc<Self>) {
+        if std::mem::replace(&mut self.first_run.borrow_mut().bring_watching, true) {
+            return;
+        }
+        let host = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            loop {
+                glib::timeout_future(PROGRESS_EVERY).await;
+                let Some(h) = host.upgrade() else { return };
+                if h.first_run_phase() != Some(FirstRunPhase::Steps) {
+                    h.first_run.borrow_mut().bring_watching = false;
+                    return;
+                }
+                drop(h);
+                let reply = importer_call("\"Status\"", CALL_TIMEOUT).await;
+                let Some(h) = host.upgrade() else { return };
+                if let Some(r) = reply {
+                    let prev = h.first_run.borrow().bring.clone();
+                    let next = bring::status(&r, &prev);
+                    let over = bring::finished(&next);
+                    h.first_run_bring(|b| *b = next);
+                    if over {
+                        h.first_run.borrow_mut().bring_watching = false;
+                        return;
+                    }
+                }
+            }
+        });
     }
 
     /// "Where may Pikko's AI run?": agentd's `SetDeviceOnly`; the choice is
@@ -591,7 +723,7 @@ impl Host {
                 .and_then(|v| v.as_str().map(str::to_owned))
                 .unwrap_or_default()
         };
-        let view = screens::view(state, &fr.time_zone, None);
+        let view = screens::view(state, &fr.time_zone, &fr.bring, None);
         Some(FirstRunInfo {
             phase: match state.phase {
                 FirstRunPhase::Steps => "steps",
@@ -607,5 +739,32 @@ impl Host {
             tour_chip: fr.chip.clone(),
             covers: u32::try_from(fr.covers.len()).unwrap_or(u32::MAX),
         })
+    }
+}
+
+/// One call to the importer: `pikko-import call` with `request` on its
+/// standard input (a fixed argument list, no shell), and its one-line JSON
+/// answer. `None` when it couldn't run, took longer than `wait` or answered
+/// something that isn't JSON.
+async fn importer_call(request: &str, wait: Duration) -> Option<Value> {
+    let proc = gio::Subprocess::newv(
+        &[
+            std::ffi::OsStr::new(screens::IMPORTER),
+            std::ffi::OsStr::new("call"),
+        ],
+        gio::SubprocessFlags::STDIN_PIPE
+            | gio::SubprocessFlags::STDOUT_PIPE
+            | gio::SubprocessFlags::STDERR_SILENCE,
+    )
+    .ok()?;
+    match glib::future_with_timeout(wait, proc.communicate_utf8_future(Some(request.to_owned())))
+        .await
+    {
+        Ok(Ok((Some(out), _))) if out.len() <= 1 << 20 => serde_json::from_str(out.trim()).ok(),
+        Ok(_) => None,
+        Err(_) => {
+            proc.force_exit();
+            None
+        }
     }
 }

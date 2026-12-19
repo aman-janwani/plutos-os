@@ -13,7 +13,7 @@ use std::path::Path;
 
 use gtk4::gdk;
 use gtk4_layer_shell::{KeyboardMode, Layer};
-use pikko_bridge::{AiPlaces, FirstRunStep, FirstRunView};
+use pikko_bridge::{AiPlaces, BringView, FirstRunStep, FirstRunView};
 use pikko_signin_core::firstrun::{
     self, AiPlaces as CoreAiPlaces, Availability, FirstRunState, FirstRunStep as CoreStep,
 };
@@ -80,8 +80,13 @@ fn places_to_bridge(p: CoreAiPlaces) -> AiPlaces {
 }
 
 /// What the page shows for `state`. `time_zone` is timedated's, read-only;
-/// `error` is the words of the last refusal.
-pub fn view(state: &FirstRunState, time_zone: &str, error: Option<String>) -> FirstRunView {
+/// `bring` is Bring things over's; `error` is the words of the last refusal.
+pub fn view(
+    state: &FirstRunState,
+    time_zone: &str,
+    bring: &BringView,
+    error: Option<String>,
+) -> FirstRunView {
     let availability = availability();
     let steps = firstrun::steps(&availability, state.places);
     let index = steps.iter().position(|s| *s == state.step).unwrap_or(0);
@@ -96,6 +101,7 @@ pub fn view(state: &FirstRunState, time_zone: &str, error: Option<String>) -> Fi
         location: state.location_for_weather,
         time_zone: time_zone.to_owned(),
         importer: availability.importer,
+        bring: bring.clone(),
         error,
     }
 }

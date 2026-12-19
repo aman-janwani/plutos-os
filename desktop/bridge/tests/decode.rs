@@ -2354,7 +2354,7 @@ fn no_call_takes_a_path_or_command() {
     // tag (a field may be a union too: `id: number | null`).
     let call_inline = &types[0].1;
     let variants = call_inline.matches("{ \"call\": ").count();
-    assert_eq!(variants, 117, "{call_inline}");
+    assert_eq!(variants, 119, "{call_inline}");
 
     let mut seen_fields = Vec::new();
     for (ty, inline) in &types {

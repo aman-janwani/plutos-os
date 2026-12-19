@@ -8,6 +8,7 @@ pub mod appstart;
 pub mod autostart;
 pub mod background;
 pub mod bin;
+pub mod bring;
 pub mod calc;
 pub mod callername;
 pub mod cc;

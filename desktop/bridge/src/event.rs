@@ -1155,7 +1155,59 @@ pub struct FirstRunView {
     /// The system's time zone, read-only.
     pub time_zone: String,
     pub importer: bool,
+    /// Bring things over: what was found and how the copy is going.
+    pub bring: BringView,
     pub error: Option<String>,
+}
+
+/// Where Bring things over is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../ui/src/gen/")]
+pub enum BringState {
+    /// Nothing asked yet.
+    #[default]
+    Idle,
+    /// Opening drives and looking.
+    Looking,
+    /// Looked: `bundles` holds what was found (maybe nothing).
+    Found,
+    /// Copying, in the background.
+    Copying,
+    Done,
+    /// The copy stopped; `words` says why.
+    Stopped,
+}
+
+/// One bundle that was found. `token` is the host's for this list only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/")]
+pub struct BundleChoice {
+    pub token: String,
+    /// The drive's name, made plain and short.
+    pub drive: String,
+    /// The Windows account it came from, made plain and short.
+    pub windows_user: String,
+    /// When it was made, as a date ("3 Feb 2027").
+    pub made: String,
+}
+
+/// What the Bring things over screen shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/")]
+pub struct BringView {
+    pub state: BringState,
+    pub bundles: Vec<BundleChoice>,
+    /// Drives that need a password before anyone can look on them.
+    pub locked: u32,
+    pub done_files: u32,
+    pub total_files: u32,
+    /// Files placed beside one of the same name, as "name (from Windows)".
+    pub renamed: u32,
+    /// Things left out (each with its reason in the import's notes).
+    pub left_out: u32,
+    /// One plain sentence about the copy, or none.
+    pub words: Option<String>,
 }
 
 /// The password check on the greeter: the same states as the lock screen.
