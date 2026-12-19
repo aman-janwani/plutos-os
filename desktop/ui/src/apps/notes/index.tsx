@@ -1,6 +1,8 @@
 // The Notes app (board: AppNotes; white, as drawn in PvNotes): a list of
-// notes with the pinned ones first, an editor, checklist items drawn with
-// check boxes, and Summarise. No folders, sharing or "Ask Notes" (ruling 6).
+// notes with the pinned ones first, an editor, and Summarise. A note with
+// checklist lines is shown as drawn: its first line a heading, then its lines
+// in order, each checklist line a row with a blue tick; "Edit text" opens the
+// note's own text to change, and "Done" goes back. No folders, sharing or "Ask Notes" (ruling 6).
 //
 // The page keeps nothing. Typing sends a draft to the host (at most one every
 // 300 ms); the host writes the note file after 2 s without another, says so
@@ -65,6 +67,26 @@ export interface Item {
   text: string;
 }
 
+/** One line of a note as the drawn view shows it. */
+export type Line =
+  | { kind: "title"; line: number; text: string }
+  | { kind: "text"; line: number; text: string }
+  | { kind: "item"; line: number; done: boolean; text: string };
+
+/** A note's lines as drawn (PvNotes): the first line, when it is not a
+ * checklist line, is the heading; empty lines are left out; checklist lines
+ * keep their place among the others. */
+export function linesOf(body: string): Line[] {
+  const out: Line[] = [];
+  body.split("\n").forEach((l, line) => {
+    const m = /^\s*- \[( |x|X)\] (.*)$/.exec(l);
+    if (m) out.push({ kind: "item", line, done: m[1] !== " ", text: (m[2] ?? "").trimEnd() });
+    else if (l.trim() === "") return;
+    else out.push({ kind: line === 0 ? "title" : "text", line, text: l });
+  });
+  return out;
+}
+
 /** The check-box lines of a note ("- [ ] text" and "- [x] text"). */
 export function itemsOf(body: string): Item[] {
   const out: Item[] = [];
@@ -101,6 +123,8 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
   const [bannerShown, setBannerShown] = useState(boot.list.recovered.length > 0);
   const [open, setOpen] = useState<Open>(null);
   const [text, setTextState] = useState("");
+  /** True while a note with checklist lines is open as its own text to change. */
+  const [editing, setEditing] = useState(false);
   const [pinned, setPinned] = useState(false);
   /** Unix seconds of the last commit of the open note; null: typed since. */
   const [savedAt, setSavedAt] = useState<number | null>(null);
@@ -197,6 +221,9 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
   };
 
   const show = (v: NoteView) => {
+    // Another note opens as drawn; the same note (the host's answer to a tick
+    // or a verb) stays as it was.
+    if (cur.current.id !== v.id) setEditing(false);
     cur.current = { id: v.id, text: v.body, pinned: v.pinned, dirty: false };
     setOpen({ kind: "note", id: v.id });
     setTextState(v.body);
@@ -570,7 +597,11 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
   const onMenu = (item: string) => {
     const editor = (command: "undo" | "cut" | "copy" | "paste") => {
       const el = field.current;
-      if (!el) return;
+      if (!el) {
+        // The note is shown as drawn: open its text first, then the command.
+        if (open?.kind === "note") setEditing(true);
+        return;
+      }
       el.focus();
       document.execCommand(command);
     };
@@ -642,7 +673,15 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
   const shown = rows
     .map((r) => (open?.kind === "note" && r.id === open.id ? { ...r, title: titleOf(text), pinned } : r))
     .filter((r) => q === "" || r.title.toLowerCase().includes(q));
+  // "Edit text" puts the person in the note's text at once.
+  useEffect(() => {
+    if (editing) field.current?.focus();
+  }, [editing]);
+
   const items = open?.kind === "note" ? itemsOf(text) : [];
+  // As drawn: a note with checklist lines is shown as a page with ticks, not
+  // as its text, until "Edit text".
+  const drawn = items.length > 0 && !editing;
   const backups = recovered.filter((r) => r.has_backup);
   const kept = backups[0];
 
@@ -760,6 +799,23 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
               <button type="button" class="quiet danger" data-pap-key="notes.delete" onClick={() => void deleteNote()}>
                 Delete note
               </button>
+              {items.length > 0 || editing ? (
+                <button
+                  type="button"
+                  class="quiet"
+                  data-pap-key="notes.edit"
+                  aria-pressed={editing}
+                  onClick={() => {
+                    if (editing) {
+                      flushDraft();
+                      void commit();
+                    }
+                    setEditing(!editing);
+                  }}
+                >
+                  {editing ? "Done" : "Edit text"}
+                </button>
+              ) : null}
             </div>
             {consent ? (
               // Whether a note may go to the cloud is the student's answer
@@ -793,34 +849,46 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
                 </div>
               </section>
             ) : null}
-            <textarea
-              ref={field}
-              class="body"
-              aria-label="Note"
-              data-pap-key="notes.body"
-              spellcheck={false}
-              value={text}
-              dir="auto"
-              onInput={(e) => onType(e.currentTarget.value, e.currentTarget)}
-              onBlur={() => {
-                flushDraft();
-                void commit();
-              }}
-            />
-            {items.length > 0 ? (
-              <ul class="checks" aria-label="Checklist">
-                {items.map((it) => (
-                  <li key={it.line}>
-                    <label>
-                      <input type="checkbox" checked={it.done} data-pap-key={`notes.check.${it.line}`} onChange={() => void toggleItem(it.line)} />
-                      <span class={it.done ? "done" : undefined} dir="auto">
-                        {it.text}
+            {drawn ? (
+              <div class="sheet" role="region" aria-label="Note" data-pap-key="notes.sheet">
+                {linesOf(text).map((l) =>
+                  l.kind === "title" ? (
+                    <h2 key={l.line} class="sheet-title" dir="auto">
+                      {l.text}
+                    </h2>
+                  ) : l.kind === "text" ? (
+                    <p key={l.line} class="sheet-text" dir="auto">
+                      {l.text}
+                    </p>
+                  ) : (
+                    <label key={l.line} class={l.done ? "tick done" : "tick"}>
+                      <input type="checkbox" checked={l.done} data-pap-key={`notes.check.${l.line}`} onChange={() => void toggleItem(l.line)} />
+                      <span class="box" aria-hidden="true">
+                        <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                          <path d="M3.5 8.5l3 3 6-7" />
+                        </svg>
                       </span>
+                      <span dir="auto">{l.text}</span>
                     </label>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
+                  ),
+                )}
+              </div>
+            ) : (
+              <textarea
+                ref={field}
+                class="body"
+                aria-label="Note"
+                data-pap-key="notes.body"
+                spellcheck={false}
+                value={text}
+                dir="auto"
+                onInput={(e) => onType(e.currentTarget.value, e.currentTarget)}
+                onBlur={() => {
+                  flushDraft();
+                  void commit();
+                }}
+              />
+            )}
             {summary !== null && summary.kind !== "needs_consent" ? (
               // Named by its own words (aria-labelledby), so a screen reader and
               // the rig's AT-SPI tree read the summary, not only "Summary".

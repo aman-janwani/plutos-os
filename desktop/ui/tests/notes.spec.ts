@@ -100,9 +100,36 @@ test("checkbox click sends notes_toggle_item", async ({ page }) => {
   // The line is the one in the note (0 is "Shopping list").
   expect(toggles).toEqual([{ call: "notes_toggle_item", args: { id: SHOP, line: 1 } }]);
   await expect(milk).toBeChecked();
-  await expect(note(page)).toHaveValue("Shopping list\n- [x] Milk\n- [x] Eggs\n- [ ] Bread");
   await eggs.click();
   await expect(eggs).not.toBeChecked();
+  // The note's own text has the change.
+  await page.getByRole("button", { name: "Edit text" }).click();
+  await expect(note(page)).toHaveValue("Shopping list\n- [x] Milk\n- [ ] Eggs\n- [ ] Bread");
+});
+
+test("a note with ticks is shown as drawn, and Edit text opens its text", async ({ page }) => {
+  await mountApp(page, "notes", { notes: NOTES });
+  await open(page, "Shopping list");
+  const sheet = page.getByRole("region", { name: "Note" });
+  // The first line is a heading, then the ticks; no "- [ ]" is shown.
+  await expect(sheet.getByRole("heading", { name: "Shopping list" })).toBeVisible();
+  await expect(sheet).not.toContainText("[ ]");
+  await expect(note(page)).toHaveCount(0);
+  // Edit text: the note's own text, with the person in it; Done goes back.
+  await page.getByRole("button", { name: "Edit text" }).click();
+  await expect(note(page)).toBeFocused();
+  await expect(note(page)).toHaveValue("Shopping list\n- [ ] Milk\n- [x] Eggs\n- [ ] Bread");
+  await note(page).press("Control+End");
+  await page.keyboard.type("\n- [ ] Butter");
+  await page.getByRole("button", { name: "Done" }).click();
+  await expect(page.getByRole("checkbox", { name: "Butter" })).not.toBeChecked();
+  const saves = (await appCalls(page)).filter((c) => c.call === "notes_save");
+  expect(saves.at(-1)?.args).toMatchObject({ id: SHOP, body: "Shopping list\n- [ ] Milk\n- [x] Eggs\n- [ ] Bread\n- [ ] Butter" });
+  // A note without ticks is its text, as before, with no Edit text button.
+  await open(page, "Trip plan");
+  await expect(note(page)).toHaveValue(/^Trip plan/);
+  await expect(page.getByRole("button", { name: "Edit text" })).toHaveCount(0);
+  expect(await serious(page)).toEqual([]);
 });
 
 test("summary shows where tag", async ({ page }) => {
@@ -256,10 +283,10 @@ test("Notes is a white window: the chosen note on the chosen fill, dates quiet, 
       // On the chosen fill the date is ink (--quiet there is 4.46:1).
       chosenDate: css('.row[aria-current="true"] .row-meta').color,
       date: css('.row:not([aria-current="true"]) .row-meta').color,
-      note: css(".body").backgroundColor,
-      noteText: css(".body").color,
-      tick: css(".checks input").accentColor,
-      done: css(".checks .done").color,
+      title: [css(".sheet-title").fontSize, css(".sheet-title").fontWeight],
+      noteText: css(".sheet").color,
+      tick: [css(".tick.done .box").backgroundColor, css(".tick.done .box").borderRadius, css(".tick:not(.done) .box").borderTopColor],
+      done: [css(".tick.done").color, css(".tick.done").textDecorationLine],
       newNote: [css(".primary").backgroundColor, css(".primary").color],
     };
   });
@@ -269,10 +296,10 @@ test("Notes is a white window: the chosen note on the chosen fill, dates quiet, 
     chosen: "rgb(231, 238, 252)",
     chosenDate: "rgb(18, 21, 28)",
     date: "rgb(102, 109, 124)",
-    note: "rgb(255, 255, 255)",
+    title: ["17px", "600"],
     noteText: "rgb(18, 21, 28)",
-    tick: "rgb(31, 79, 196)",
-    done: "rgb(102, 109, 124)",
+    tick: ["rgb(31, 79, 196)", "5px", "rgb(102, 109, 124)"],
+    done: ["rgb(102, 109, 124)", "none"],
     newNote: ["rgb(31, 79, 196)", "rgb(255, 255, 255)"],
   });
 });

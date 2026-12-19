@@ -228,11 +228,13 @@ test("notes_set_title_never_overwrites_a_checklist_line", async ({ page }) => {
     notes: [{ id: "n-list", body: "- [ ] milk\n- [x] eggs", pinned: false, updated: 1_700_000_100 }],
     replies: ON,
   });
-  await expect(page.getByRole("textbox", { name: "Note" })).toHaveValue("- [ ] milk\n- [x] eggs");
+  // A note of ticks is shown as drawn (PvNotes), its items as check boxes.
+  await expect(page.getByRole("checkbox", { name: "milk" })).not.toBeChecked();
   const r = await call(page, "notes.set_title", { title: "Shopping" });
   expect(r.status).toBe("done");
   // The item stays; the title goes above it.
   expect((await noteList(page))[0]!.body).toBe("Shopping\n- [ ] milk\n- [x] eggs");
+  await expect(page.getByRole("region", { name: "Note" }).getByRole("heading", { name: "Shopping" })).toBeVisible();
   expect(await call(page, "notes.undo", { token: r.undoToken! })).toMatchObject({ status: "done" });
   expect((await noteList(page))[0]!.body).toBe("- [ ] milk\n- [x] eggs");
 });

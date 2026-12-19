@@ -290,40 +290,90 @@ textarea:focus-visible {
   border-color: var(--ink);
 }
 
-/* The checklist: plain rows on the page, ticks in --brand, a done item quiet
-   and struck through. */
-.checks {
-  flex: none;
-  max-height: 150px;
+/* A note with checklist lines, as drawn (PvNotes): on the white page, its
+   first line a heading (600, the headline size), other lines body text, and
+   each checklist line a row: a 17px box with 5px corners, --brand with a
+   white tick when done (its words then --quiet, not struck), an empty box
+   with a --quiet edge when not. The real check box is under the drawn one,
+   so keys, screen readers and the agent use it as before. */
+.sheet {
+  flex: 1;
+  min-height: 120px;
   overflow-y: auto;
-  margin: 0;
-  padding: 4px 10px;
-  list-style: none;
-  border-top: 1px solid var(--hairline);
-}
-.checks label {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  padding: 5px 0;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--ink);
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   font-weight: var(--fw-regular);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  color: var(--ink);
+}
+[data-hc] .sheet {
+  border-color: var(--ink);
+}
+.sheet-title {
+  margin: 0 0 6px;
+  font-family: var(--font-ui);
+  font-size: var(--fs-headline);
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-headline);
+  letter-spacing: var(--ls-headline);
+}
+.sheet-text {
+  margin: 0;
+  padding: 3px 0;
+  white-space: pre-wrap;
+}
+.tick {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 6px 0;
   cursor: pointer;
 }
-.checks input {
+.tick input {
+  position: absolute;
+  inset-inline-start: 0;
   width: 17px;
   height: 17px;
   margin: 0;
-  accent-color: var(--brand);
-  flex: none;
+  opacity: 0;
+  cursor: pointer;
 }
-.checks .done {
+.tick .box {
+  flex: none;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+  border: 1.5px solid var(--quiet);
+  color: transparent;
+}
+.tick input:checked + .box {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: var(--page);
+}
+.tick input:focus-visible + .box {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+.tick.done {
   color: var(--quiet);
-  text-decoration: line-through;
+}
+@media (forced-colors: active) {
+  .tick .box {
+    border-color: CanvasText;
+  }
+  .tick input:checked + .box {
+    background: Highlight;
+    color: HighlightText;
+  }
 }
 
 .summary {
