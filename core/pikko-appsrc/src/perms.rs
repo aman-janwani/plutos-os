@@ -226,7 +226,7 @@ pub fn answers_in_words(m: &Metadata) -> Vec<Answer> {
         Metadata::Apt | Metadata::Snap { classic: true, .. } => {
             vec![answer(ANYTHING, NOT_SANDBOXED_ANSWER, Level::Strong)]
         }
-        Metadata::Snap { plugs, .. } if plugs.is_empty() => Vec::new(),
+        Metadata::Snap { plugs: [], .. } => Vec::new(),
         Metadata::Snap { plugs, .. } => {
             let has = |p: &str| plugs.iter().any(|x| x == p);
             let yes_no = |b: bool| if b { "Yes" } else { "No" };
