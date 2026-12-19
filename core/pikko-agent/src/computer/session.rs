@@ -683,10 +683,16 @@ impl Session {
         }
         if now.duration_since(self.started) >= deps.limits.max_time {
             let mins = deps.limits.max_time.as_secs() / 60;
-            return self.limit(
-                Limit::Time,
-                format!("I stopped because I'd been at it for {mins} minutes, the longest I take for one job."),
-            );
+            let note = if self.show_me {
+                format!(
+                    "I stopped because this lesson has gone on for {mins} minutes, the longest one can take for now."
+                )
+            } else {
+                format!(
+                    "I stopped because I'd been at it for {mins} minutes, the longest I take for one job."
+                )
+            };
+            return self.limit(Limit::Time, note);
         }
         if !self.calibrated {
             self.calibrated = true;
@@ -921,7 +927,10 @@ impl Session {
         let (gated, open) = {
             let mut rights = deps.rights.lock().unwrap_or_else(|e| e.into_inner());
             (
-                rights.gate_for(&self.text.mirror, deps.pictures),
+                // A lesson has no picture step to black an unanswered app
+                // out (it would offer tools that act), so such an app is
+                // hidden whole in its tree, as on the device, and asked about.
+                rights.gate_for(&self.text.mirror, deps.pictures && !self.show_me),
                 rights.is_open(),
             )
         };
@@ -952,7 +961,8 @@ impl Session {
         // An app waits for its answer: a screenshot step with it blacked
         // out; on the device (no pictures) the tree hides it and the step
         // goes on.
-        // A lesson has no screenshot step: the tree hides it, as on the device.
+        // A lesson has no screenshot step: its gate hid the app whole in the
+        // tree, as on the device.
         if !gated.undecided.is_empty() && deps.pictures && !self.show_me {
             return Ok(TextStep::Screenshot);
         }
@@ -1006,7 +1016,7 @@ impl Session {
         if no_picture {
             notes.push(PICTURE_NEEDS_CLOUD.to_string());
         }
-        if !deps.pictures {
+        if !deps.pictures || self.show_me {
             notes.extend(
                 self.text
                     .waiting
@@ -1375,8 +1385,9 @@ impl Session {
             return Ok(());
         }
         // What shows the step done, from the tree the model was shown.
-        let cond = (name == show_me::TEACH_SHOW)
-            .then(|| show_me::step_condition(args, self.pap.as_ref().map(|v| &v.refs)));
+        let cond = (name == show_me::TEACH_SHOW).then(|| {
+            show_me::step_condition(args, self.pap.as_ref().map(|v| (&v.mirror, &v.refs)))
+        });
         // The step is waited for only once its marks are on screen (Task
         // 32 says so in the log); else the model is told why next turn.
         let logged = self.steps.len();
@@ -1454,6 +1465,11 @@ impl Session {
         // agentd's own bar goes up again after the wait.
         self.bar = None;
         match out {
+            // True as the wait began: so already (it changed since the
+            // model looked), not the student's step. Their press can't be.
+            Ok(WaitOutcome::True { after_ms: 0 }) if !theirs => {
+                self.log(show_me::SHOW_ME_ALREADY.into());
+            }
             Ok(WaitOutcome::True { .. }) => {
                 self.log(format!("You did this step ({}).", capped(cond)));
             }

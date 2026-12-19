@@ -15,9 +15,13 @@
 //!   nothing to watch: a `#<id>` naming one (or a window the helper read
 //!   whole) is refused before anything is done ([`prepare`]). A `settled`
 //!   counts the apps' frames and busy signals only.
-//! - `pressed` counts the student's own presses (`Activated` with
-//!   `by_user`), never an invoke's, from when the wait began, and only
-//!   when:
+//! - `pressed` counts presses by a real input event (`Activated` with
+//!   `by_user`, an app's trusted click), never an invoke's, from when the
+//!   wait began. A real input event isn't proof it was the person: the
+//!   helper's own injected pointer and keys are real events to the app too.
+//!   So a session that can act must never take a `pressed` after its own
+//!   input (a fallback) as the student's. A lesson (Task 33) never acts, so
+//!   there every real event is the person's. It counts only when:
 //!   - the pressed node is the one the ref names: the same app's same node
 //!     (for a key, the one node with it when the press is heard, or, if it
 //!     went with the press, the one node that had it at the last look), so

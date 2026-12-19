@@ -10,15 +10,29 @@
 //!   (`pressed <ref>`), or what the model said shows it done (`wait_for`,
 //!   such as `value [#7] = "Asha"` for a typing step). Only then is the
 //!   model asked for the next step.
-//! - The helper counts only the person's own presses (`Activated` with
+//! - The helper counts only presses by a real input event (`Activated` with
 //!   `by_user`, from a trusted click in the app's page), never an invoke's.
+//!   A real input event isn't proof it was the person: the helper's own
+//!   injected pointer and keys are real events to the page too. In a lesson
+//!   that is safe, because a lesson never acts (nothing is performed or
+//!   invoked), so every real event in it is the person's. A session that can
+//!   act must never take a `pressed` after its own input as the person's.
 //!   The accessibility bridge sends no presses, so on apps it reads a step
 //!   needs a `value` or `exists` condition.
+//! - A step waits only on parts of the tree the model was shown (none
+//!   private), and only for what the student's work makes true: a
+//!   condition already true there, or as the wait begins, never counts.
+//! - An app the person hasn't answered for is hidden whole from a lesson's
+//!   tree, as on the device (a lesson has no picture step to black it out),
+//!   and the person is asked about it.
 
 use serde_json::{Value, json};
 
+use std::time::{Duration, Instant};
+
+use super::rules::path_to;
 use super::vision::{platform_note, text_loop_tool_schemas};
-use pap_tree::{Cond, Refs};
+use pap_tree::{Cond, Mirror, Refs, States, Waiter};
 
 /// The tool that shows a step's marks (Task 32).
 pub const TEACH_SHOW: &str = "computer__teach__show";
@@ -28,14 +42,19 @@ const OFFERED_PREFIXES: [&str; 2] = ["computer__teach__", "computer__session__"]
 const OFFERED_LOOK: &str = "computer__screen__look";
 
 /// Said when the model names anything else; it is never done.
-pub const SHOW_ME_NO_ACT: &str = "Skipped: in show-me mode I only point. You do each step.";
+pub const SHOW_ME_NO_ACT: &str = "Skipped: in a lesson I only point. You do each step.";
 /// A step whose node can't be found in the tree the model was shown.
 pub const SHOW_ME_NO_NODE: &str = "I can't find the part to point at, so I didn't wait.";
 /// A step with nothing to wait for.
 pub const SHOW_ME_NO_STEP: &str = "That mark doesn't name a part to press, so I didn't wait.";
 /// A `wait_for` that the person's own work could never make true.
-pub const SHOW_ME_BAD_WAIT: &str =
-    "I can't wait for that in show-me mode: it doesn't say what you do.";
+pub const SHOW_ME_BAD_WAIT: &str = "I can't wait for that in a lesson: it doesn't say what you do.";
+/// A `wait_for` naming a part not on the screen the model was shown (or a
+/// private one): it would only probe what can't be seen.
+pub const SHOW_ME_BAD_REF: &str = "I can't wait on a part that isn't on the screen I was shown.";
+/// A step that is already so: it can't show the student did anything.
+pub const SHOW_ME_ALREADY: &str =
+    "That's already so on the screen, so it can't show you did this step.";
 
 /// Whether a lesson's model may call `wire` (a wire tool name).
 pub fn offered(wire: &str) -> bool {
@@ -95,16 +114,35 @@ pub fn system_prompt() -> String {
 ///   (`refs`): `pressed export.pdf`, or `pressed #45` for a node with no
 ///   usable key. A key keeps a lesson the same in every language.
 ///
+/// The model's `wait_for` names only parts of `shown` (the tree and refs
+/// the model was shown), none private, and must not be true there already.
+///
 /// The words to log when there is nothing to wait for.
-pub fn step_condition(args: &Value, refs: Option<&Refs>) -> Result<String, &'static str> {
+pub fn step_condition(
+    args: &Value,
+    shown: Option<(&Mirror, &Refs)>,
+) -> Result<String, &'static str> {
+    let refs = shown.map(|(_, r)| r);
     if let Some(w) = args.get("wait_for").and_then(Value::as_str)
         && !w.trim().is_empty()
     {
         let w = w.trim();
-        return match pap_tree::parse(w) {
-            Ok(c) if !has_settled(&c) => Ok(w.to_string()),
-            _ => Err(SHOW_ME_BAD_WAIT),
+        let cond = match pap_tree::parse(w) {
+            Ok(c) if !has_settled(&c) => c,
+            _ => return Err(SHOW_ME_BAD_WAIT),
         };
+        let (m, refs) = shown.ok_or(SHOW_ME_BAD_REF)?;
+        for r in cond.refs() {
+            let id = refs.resolve(r).ok_or(SHOW_ME_BAD_REF)?;
+            let path = path_to(m, id);
+            if path.is_empty() || path.iter().any(|n| n.states.contains(States::SECURE)) {
+                return Err(SHOW_ME_BAD_REF);
+            }
+        }
+        if already_true(&cond, m) {
+            return Err(SHOW_ME_ALREADY);
+        }
+        return Ok(w.to_string());
     }
     let marks = args.get("marks").and_then(Value::as_array);
     let first = marks.into_iter().flatten().find_map(|m| {
@@ -127,6 +165,14 @@ pub fn step_condition(args: &Value, refs: Option<&Refs>) -> Result<String, &'sta
     let name = refs.name(id);
     let r = name.trim_start_matches('[').trim_end_matches(']');
     Ok(format!("pressed {r}"))
+}
+
+/// Whether `c` is true in `m` now, as the helper would find it at once.
+fn already_true(c: &Cond, m: &Mirror) -> bool {
+    let now = Instant::now();
+    Waiter::new(c.clone(), Duration::from_secs(1), now)
+        .check(m, now)
+        .is_some_and(|o| matches!(o, pap_tree::WaitOutcome::True { .. }))
 }
 
 fn has_settled(c: &Cond) -> bool {

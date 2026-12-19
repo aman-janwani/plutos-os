@@ -10,10 +10,14 @@
 // It also runs the invokes the host sends (actions.ts has the rules): one at
 // a time, in order, each at most once.
 //
-// The person's own press of a node (a trusted click: their mouse, or Enter
-// or Space on a button) goes as an `activated` frame with `byUser`, so a wait
-// for their press can end (do-it-yourself mode). A click a script makes (an
-// invoke's, or the page's own) isn't trusted and sends nothing.
+// A press of a node by a real input event (a trusted click: a mouse button,
+// or Enter or Space on a button) goes as an `activated` frame with `byUser`,
+// so a wait for the student's press can end (do-it-yourself mode). A click a
+// script makes (an invoke's, or the page's own) isn't trusted and sends
+// nothing. `byUser` means "a real input event", not "the person": the
+// helper's own injected pointer and keys are real events to the page too.
+// A lesson never acts, so there every real event is the person's; a session
+// that can act must never take a press after its own input as theirs.
 import { Invoker } from "./actions";
 import { TreeBuilder, type FullNode, type Tree } from "./nodes";
 import { Settle } from "./settle";

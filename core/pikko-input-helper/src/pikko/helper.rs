@@ -130,6 +130,12 @@ pub struct PikkoHelper {
     /// second read of the window list.
     #[cfg(feature = "test-hooks")]
     pub(super) delay_after_copy: Option<std::time::Duration>,
+    /// With `PIKKO_HELPER_TEST_INVOKE_IN_NEXT_WAIT_MS` (test builds): the
+    /// named action asked last, held to run that long into the next wait.
+    /// One helper answers one request at a time, so this is the only way a
+    /// rig test can have the agent press something during a wait.
+    #[cfg(feature = "test-hooks")]
+    held_invoke: std::sync::Mutex<Option<(PapInvoke, std::time::Duration)>>,
     /// The connection thread to the trusted display, started on first use.
     pub(super) wl: tokio::sync::Mutex<Option<Arc<WlHandle>>>,
     /// The latest screen picture, in memory only and overwritten by the next.
@@ -233,6 +239,60 @@ fn a11y_release(
 }
 
 impl PikkoHelper {
+    /// A named action (Task 17), done now.
+    async fn invoke_now(&self, inv: PapInvoke) -> Result<PapInvokeOutcome, HelperError> {
+        if !self.display_reachable() {
+            return Err(HelperError::Unreachable);
+        }
+        // The shell is asked first (R5): a locked or shared screen is refused,
+        // and while a system prompt is open nothing is done.
+        let state = elements::check(&*self.guard).await?;
+        if state.system_prompt {
+            return Ok(PapInvokeOutcome::HandOver(SYSTEM_PROMPT_OPEN.into()));
+        }
+        let mut inv = inv;
+        // agentd bounds it too; the helper's own bounds stand whoever asks.
+        inv.timeout_ms = inv.timeout_ms.clamp(100, MAX_INVOKE_TIMEOUT_MS);
+        invoke::invoke(
+            &self.desktop,
+            &self.native,
+            &self.request_ids,
+            &LiveEnv(self),
+            inv,
+        )
+        .await
+    }
+
+    /// A wait for a condition (Task 28), begun now.
+    async fn wait_now(
+        &self,
+        cond: &str,
+        timeout: std::time::Duration,
+    ) -> Result<pap_tree::WaitOutcome, HelperError> {
+        if !self.display_reachable() {
+            return Err(HelperError::Unreachable);
+        }
+        // A locked or shared screen is refused, as for any read, and while
+        // a system prompt is open nothing is read.
+        let state = elements::check(&*self.guard).await?;
+        if state.system_prompt {
+            return Err(HelperError::Failed(SYSTEM_PROMPT_OPEN.into()));
+        }
+        // A wait before any read still watches the apps' own trees, and
+        // the student's own input.
+        self.follow_rings().await;
+        self.ensure_activity();
+        crate::pap::serve::serve_wait(
+            &self.desktop,
+            &self.native,
+            cond,
+            timeout,
+            self,
+            &self.config.waits,
+        )
+        .await
+    }
+
     pub fn new(config: PikkoConfig) -> Self {
         let windows: Arc<dyn WindowSource> = Arc::new(LiveSource::new(config.display.clone()));
         let break_flag = BreakFlag::new();
@@ -276,6 +336,8 @@ impl PikkoHelper {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .map(std::time::Duration::from_millis),
+            #[cfg(feature = "test-hooks")]
+            held_invoke: std::sync::Mutex::new(None),
         }
     }
 
@@ -877,54 +939,43 @@ impl InputHelper for PikkoHelper {
         Ok(())
     }
     async fn pap_invoke(&self, inv: PapInvoke) -> Result<PapInvokeOutcome, HelperError> {
-        if !self.display_reachable() {
-            return Err(HelperError::Unreachable);
+        #[cfg(feature = "test-hooks")]
+        if let Some(ms) = std::env::var("PIKKO_HELPER_TEST_INVOKE_IN_NEXT_WAIT_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            *self.held_invoke.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((inv, std::time::Duration::from_millis(ms)));
+            eprintln!("test hook: the invoke is held for the next wait");
+            return Ok(PapInvokeOutcome::Done {
+                result_seq: 0,
+                undo_token: None,
+            });
         }
-        // The shell is asked first (R5): a locked or shared screen is refused,
-        // and while a system prompt is open nothing is done.
-        let state = elements::check(&*self.guard).await?;
-        if state.system_prompt {
-            return Ok(PapInvokeOutcome::HandOver(SYSTEM_PROMPT_OPEN.into()));
-        }
-        let mut inv = inv;
-        // agentd bounds it too; the helper's own bounds stand whoever asks.
-        inv.timeout_ms = inv.timeout_ms.clamp(100, MAX_INVOKE_TIMEOUT_MS);
-        invoke::invoke(
-            &self.desktop,
-            &self.native,
-            &self.request_ids,
-            &LiveEnv(self),
-            inv,
-        )
-        .await
+        self.invoke_now(inv).await
     }
     async fn pap_wait(
         &self,
         cond: &str,
         timeout: std::time::Duration,
     ) -> Result<pap_tree::WaitOutcome, HelperError> {
-        if !self.display_reachable() {
-            return Err(HelperError::Unreachable);
+        #[cfg(feature = "test-hooks")]
+        {
+            let held = self
+                .held_invoke
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some((inv, after)) = held {
+                let (out, done) = tokio::join!(self.wait_now(cond, timeout), async {
+                    tokio::time::sleep(after).await;
+                    self.invoke_now(inv).await
+                });
+                eprintln!("test hook: the held invoke ran during the wait: {done:?}");
+                return out;
+            }
         }
-        // A locked or shared screen is refused, as for any read, and while
-        // a system prompt is open nothing is read.
-        let state = elements::check(&*self.guard).await?;
-        if state.system_prompt {
-            return Err(HelperError::Failed(SYSTEM_PROMPT_OPEN.into()));
-        }
-        // A wait before any read still watches the apps' own trees, and
-        // the student's own input.
-        self.follow_rings().await;
-        self.ensure_activity();
-        crate::pap::serve::serve_wait(
-            &self.desktop,
-            &self.native,
-            cond,
-            timeout,
-            self,
-            &self.config.waits,
-        )
-        .await
+        self.wait_now(cond, timeout).await
     }
     async fn pap_teach(&self, marks: Vec<Mark>) -> Result<(), HelperError> {
         if let Some(why) = marks_problem(&marks) {
