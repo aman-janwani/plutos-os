@@ -34,18 +34,12 @@ jobs:
       - run: cargo test --workspace --locked
         env:
           PLUTOS_E2E_BUNDLE: ${{ runner.temp }}\e2e\PlutosBundle
-      # tar keeps the file dates and the non-English names exactly.
-      - name: Pack the test bundle
-        shell: pwsh
-        run: |
-          $from = Join-Path $env:RUNNER_TEMP 'e2e'
-          if (-not (Test-Path (Join-Path $from 'PlutosBundle\manifest.json'))) { throw 'The bundle test did not write the test bundle.' }
-          & "$env:SystemRoot\System32\tar.exe" -cvf (Join-Path $env:RUNNER_TEMP 'e2e-bundle.tar') -C $from PlutosBundle
-          if ($LASTEXITCODE -ne 0) { throw "tar failed ($LASTEXITCODE)" }
+      # The folder goes as it is (the artifact keeps the non-English names).
+      # The Windows test itself checks that the copy kept the photo's date.
       - uses: actions/upload-artifact@v4
         with:
           name: e2e-bundle
-          path: ${{ runner.temp }}\e2e-bundle.tar
+          path: ${{ runner.temp }}\e2e
           if-no-files-found: error
       - run: cargo build --release --locked -p pikko-win-app
       # Code signing is a founder chore: the key is never created here. When the
@@ -75,15 +69,16 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: e2e-bundle
-          path: ${{ runner.temp }}
+          path: ${{ runner.temp }}/drive
       - name: Import the Windows bundle and compare every file
         env:
           T: ${{ runner.temp }}
         run: |
           set -euo pipefail
-          mkdir -p "$T/drive" "$T/home"
-          tar -xf "$T/e2e-bundle.tar" -C "$T/drive"
+          mkdir -p "$T/home"
           B="$T/drive/PlutosBundle"
+          # A date to check the import keeps (the artifact may not keep Windows' own).
+          touch -d @981158400 "$B/files/Pictures/beach.jpg"
           # The bundle arrived whole.
           (cd "$B" && sha256sum --strict -c checksums.sha256)
           HOME="$T/home" USER=asha XDG_STATE_HOME="$T/state" \
