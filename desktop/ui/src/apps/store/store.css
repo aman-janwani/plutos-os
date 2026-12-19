@@ -486,6 +486,11 @@ input::placeholder {
 .perm[data-level="strong"] {
   font-weight: var(--fw-semibold);
 }
+/* A strong answer (not sandboxed, all your files) reads in ink at 600 too,
+   not quiet: it is the one to notice. */
+.perm[data-level="strong"] .line-answer {
+  color: var(--ink);
+}
 .quiet-line {
   color: var(--quiet);
 }

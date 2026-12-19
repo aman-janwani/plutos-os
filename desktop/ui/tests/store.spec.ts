@@ -42,6 +42,15 @@ const DETAIL = {
     { words: "Can see and change the files in your Pictures folder", level: "notice" },
     { words: "Can use the internet", level: "info" },
   ],
+  // As the helper answers a Flatpak (pikko_appsrc::answers_in_words).
+  answers: [
+    { what: "See your files", answer: "Some of your folders", level: "notice" },
+    { what: "Use the internet", answer: "Yes", level: "info" },
+    { what: "Use your camera", answer: "Asks each time", level: "info" },
+    { what: "Use your microphone", answer: "No", level: "info" },
+    { what: "See your other windows", answer: "No", level: "info" },
+    { what: "Run programs outside its sandbox", answer: "No", level: "info" },
+  ],
   needs_snap_service: false,
   steps: [],
 };
@@ -71,8 +80,8 @@ async function serious(page: Page) {
 const style = (page: Page, selector: string, prop: string, pseudo?: string) =>
   page.locator(selector).first().evaluate((el, [p, ps]) => getComputedStyle(el, ps ?? null).getPropertyValue(p!), [prop, pseudo] as const);
 
-async function results(page: Page) {
-  await mountApp(page, "store", { replies: REPLIES });
+async function results(page: Page, replies: Record<string, unknown> = REPLIES) {
+  await mountApp(page, "store", { replies });
   await page.getByRole("searchbox", { name: "Search for apps" }).fill("photo");
   await page.getByRole("button", { name: "Search" }).click();
   await expect(page.getByRole("list", { name: "Results" }).getByRole("listitem")).toHaveCount(2);
@@ -105,6 +114,15 @@ test("the store is a white window, and a search lists apps as rows", async ({ pa
   await expect(page).toHaveScreenshot("store-results.png");
 });
 
+test("a source that can't answer shows what it knows, as lines", async ({ page }) => {
+  await results(page, { ...REPLIES, store_detail: { ...DETAIL, answers: [] } });
+  await page.getByRole("button", { name: /^Photo editor/ }).click();
+  await expect(page.getByRole("list", { name: "What it can do" }).getByRole("listitem")).toHaveText([
+    "Can see and change the files in your Pictures folder",
+    "Can use the internet",
+  ]);
+});
+
 test("an app's page: Install the one blue button, what it can do and where to get it as rows", async ({ page }) => {
   await photoPage(page);
   await expect(page.getByRole("heading", { level: 2, name: "Photo editor" })).toBeVisible();
@@ -119,10 +137,17 @@ test("an app's page: Install the one blue button, what it can do and where to ge
   );
   expect(blue).toEqual(["Install"]);
 
-  await expect(page.getByRole("list", { name: "What it can do" }).getByRole("listitem")).toHaveText([
-    "Can see and change the files in your Pictures folder",
-    "Can use the internet",
+  // As drawn (PvAppStore): each question with its answer, quiet, at the end.
+  const can = page.getByRole("list", { name: "What it can do" }).getByRole("listitem");
+  await expect(can).toHaveText([
+    "See your filesSome of your folders",
+    "Use the internetYes",
+    "Use your cameraAsks each time",
+    "Use your microphoneNo",
+    "See your other windowsNo",
+    "Run programs outside its sandboxNo",
   ]);
+  expect(await can.nth(2).locator(".line-answer").evaluate((el) => getComputedStyle(el).color)).toBe("rgb(102, 109, 124)");
 
   const where = page.getByRole("radiogroup", { name: "Where to get it" });
   await expect(where.getByRole("radio")).toHaveCount(2);

@@ -108,6 +108,9 @@ fn plan_json(p: &InstallPlan) -> Value {
         "permissions": p.permissions.iter()
             .map(|l| json!({"words": l.words, "level": level_word(l.level)}))
             .collect::<Vec<_>>(),
+        "answers": p.answers.iter()
+            .map(|a| json!({"what": a.what, "answer": a.answer, "level": level_word(a.level)}))
+            .collect::<Vec<_>>(),
         "needs_snapd": p.needs_snapd,
         "steps": p.steps,
     })

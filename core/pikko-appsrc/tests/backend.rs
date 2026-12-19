@@ -71,6 +71,7 @@ impl SourceBackend for Fake {
             download_size: 1,
             installed_size: 2,
             permissions: vec![],
+            answers: vec![],
             needs_snapd: false,
             steps: vec![],
         })

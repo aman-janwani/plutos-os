@@ -10,7 +10,7 @@
 
 use pikko_appsrc::{
     AppEntry, AppRef, InstallPlan, InstalledApp, Level, Metadata, PermissionLine, Progress, Source,
-    SourceBackend, SourceError, permissions_in_words,
+    SourceBackend, SourceError, answers_in_words, permissions_in_words,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -678,6 +678,16 @@ impl SnapBackend {
     }
 }
 
+/// The catalogue doesn't list a snap's plugs before it is installed, so only a
+/// classic (unsandboxed) snap is answered; a strict one shows its lines.
+fn answers_of(c: &Candidate) -> Vec<pikko_appsrc::Answer> {
+    let open = c.confinement == "classic" || c.confinement == "devmode";
+    answers_in_words(&Metadata::Snap {
+        classic: open,
+        plugs: &[],
+    })
+}
+
 fn permissions_of(c: &Candidate) -> Vec<PermissionLine> {
     let open = c.confinement == "classic" || c.confinement == "devmode";
     let lines = permissions_in_words(&Metadata::Snap {
@@ -741,6 +751,7 @@ impl SourceBackend for SnapBackend {
             download_size: download,
             installed_size: c.installed,
             permissions: permissions_of(&c),
+            answers: answers_of(&c),
             needs_snapd: !have_snapd,
             steps,
         })

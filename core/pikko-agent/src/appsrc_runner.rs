@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use pikko_appsrc::model::clean;
 use pikko_appsrc::{
-    AppRef, InstallPlan, InstalledApp, Level, PermissionLine, Progress, Source, SourceError,
+    Answer, AppRef, InstallPlan, InstalledApp, Level, PermissionLine, Progress, Source, SourceError,
 };
 use serde_json::Value;
 
@@ -189,6 +189,14 @@ fn app_of(v: &Value) -> Option<AppRef> {
     AppRef::parse(source, v.get("id")?.as_str()?).ok()
 }
 
+fn level_of(w: &str) -> Level {
+    match w {
+        "strong" => Level::Strong,
+        "notice" => Level::Notice,
+        _ => Level::Info,
+    }
+}
+
 fn plan_of(v: &Value, asked: &AppRef) -> Option<InstallPlan> {
     // The answer must be about the app that was asked for.
     if app_of(v.get("app")?)? != *asked {
@@ -199,23 +207,36 @@ fn plan_of(v: &Value, asked: &AppRef) -> Option<InstallPlan> {
         .as_array()?
         .iter()
         .filter_map(|p| {
-            let level = match p.get("level")?.as_str()? {
-                "strong" => Level::Strong,
-                "notice" => Level::Notice,
-                _ => Level::Info,
-            };
+            let level = level_of(p.get("level")?.as_str()?);
             Some(PermissionLine {
                 words: clean(p.get("words")?.as_str()?, 200),
                 level,
             })
         })
         .collect();
+    // Older helpers send no answers: the lines are shown then.
+    let answers = v
+        .get("answers")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| {
+                    Some(Answer {
+                        what: clean(x.get("what")?.as_str()?, 200),
+                        answer: clean(x.get("answer")?.as_str()?, 200),
+                        level: level_of(x.get("level")?.as_str()?),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Some(InstallPlan {
         app: asked.clone(),
         name: clean(v.get("name")?.as_str()?, 100),
         download_size: v.get("download_size")?.as_u64()?,
         installed_size: v.get("installed_size")?.as_u64()?,
         permissions,
+        answers,
         needs_snapd: v.get("needs_snapd")?.as_bool()?,
         steps: v
             .get("steps")?

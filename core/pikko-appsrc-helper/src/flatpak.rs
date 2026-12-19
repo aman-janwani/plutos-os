@@ -5,7 +5,7 @@ use libflatpak::prelude::*;
 use libflatpak::{Installation, RefKind, Remote, Transaction, TransactionOperationType, gio, glib};
 use pikko_appsrc::{
     AppEntry, AppRef, InstallPlan, InstalledApp, Metadata, Progress, Source, SourceBackend,
-    SourceError, parse_appstream, permissions_in_words, search,
+    SourceError, answers_in_words, parse_appstream, permissions_in_words, search,
 };
 use std::cell::Cell;
 use std::io::Read;
@@ -231,6 +231,7 @@ impl SourceBackend for FlatpakBackend {
             .map_err(map_err)?;
         let text = String::from_utf8_lossy(&meta).into_owned();
         let permissions = permissions_in_words(&Metadata::Flatpak(&text));
+        let answers = answers_in_words(&Metadata::Flatpak(&text));
 
         // Sizes: let the transaction resolve what is needed, then stop before any download.
         let t = new_transaction(&inst)?;
@@ -282,6 +283,7 @@ impl SourceBackend for FlatpakBackend {
             download_size,
             installed_size,
             permissions,
+            answers,
             needs_snapd: false,
             steps,
         })

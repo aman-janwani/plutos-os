@@ -46,6 +46,13 @@ export interface PermissionView {
   level: "strong" | "notice" | "info";
 }
 
+/** One of the questions every app is asked (board: PvAppStore), answered. */
+export interface AnswerView {
+  what: string;
+  answer: string;
+  level: "strong" | "notice" | "info";
+}
+
 export interface DetailView {
   source: Source;
   source_label: string;
@@ -55,6 +62,10 @@ export interface DetailView {
   installed_text: string;
   /** Strong first. */
   permissions: PermissionView[];
+  /** The same questions for every app, answered; shown in place of the
+   * lines when there are any. Empty (or absent, from an older host) when the
+   * source doesn't say enough. */
+  answers?: AnswerView[];
   needs_snap_service: boolean;
   steps: string[];
 }

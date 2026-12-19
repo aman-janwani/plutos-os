@@ -41,7 +41,7 @@ fresh
 $H refresh >/dev/null
 OUT=$($H plan flatpak $ID); RC=$?
 LAST=$(echo "$OUT" | last)
-CHECK=$(echo "$LAST" | jq_py 'o=d["ok"]; print("yes" if o["download_size"]>0 and o["installed_size"]>0 and len(o["permissions"])>0 and o["needs_snapd"] is False else "no")' 2>/dev/null)
+CHECK=$(echo "$LAST" | jq_py 'o=d["ok"]; print("yes" if o["download_size"]>0 and o["installed_size"]>0 and len(o["permissions"])>0 and len(o["answers"])>0 and o["needs_snapd"] is False else "no")' 2>/dev/null)
 if [ "$RC" = 0 ] && [ "$CHECK" = yes ]; then ok plan_reports_nonzero_download_and_installed_sizes_and_permission_lines
 else fail plan_reports_nonzero_download_and_installed_sizes_and_permission_lines "rc=$RC out=$OUT"; fi
 # a plan downloads nothing

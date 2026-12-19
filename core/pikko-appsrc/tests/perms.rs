@@ -129,3 +129,124 @@ fn empty_metadata_has_no_lines() {
         .is_empty()
     );
 }
+
+// ---- the answers (board: PvAppStore, "What it can do") ----------------------
+
+use pikko_appsrc::answers_in_words;
+
+fn answers(m: &Metadata) -> Vec<(String, String)> {
+    answers_in_words(m)
+        .into_iter()
+        .map(|a| (a.what, a.answer))
+        .collect()
+}
+
+fn pair(what: &str, answer: &str) -> (String, String) {
+    (what.to_string(), answer.to_string())
+}
+
+#[test]
+fn an_unsandboxed_app_is_answered_in_one_row() {
+    for m in [
+        Metadata::Apt,
+        Metadata::Snap {
+            classic: true,
+            plugs: &[],
+        },
+    ] {
+        assert_eq!(
+            answers(&m),
+            vec![pair(
+                "See and change anything you can",
+                "Yes, it isn't sandboxed"
+            )]
+        );
+        assert_eq!(answers_in_words(&m)[0].level, Level::Strong);
+    }
+}
+
+#[test]
+fn a_snap_from_the_catalogue_is_not_answered() {
+    // Its plugs are only known once installed: no "No" is said for it.
+    assert!(
+        answers_in_words(&Metadata::Snap {
+            classic: false,
+            plugs: &[]
+        })
+        .is_empty()
+    );
+}
+
+#[test]
+fn a_flatpak_with_nothing_asks_for_what_it_opens() {
+    assert_eq!(
+        answers(&Metadata::Flatpak("[Context]\nsockets=wayland;\n")),
+        vec![
+            pair("See your files", "Only the ones you open with it"),
+            pair("Use the internet", "No"),
+            pair("Use your camera", "Asks each time"),
+            pair("Use your microphone", "No"),
+            pair("See your other windows", "No"),
+            pair("Run programs outside its sandbox", "No"),
+        ]
+    );
+}
+
+#[test]
+fn a_flatpak_with_everything_says_yes_strongest_first() {
+    let block = "[Context]\nshared=network;\nsockets=x11;pulseaudio;\ndevices=all;\nfilesystems=home;\n\n[Session Bus Policy]\norg.freedesktop.Flatpak=talk\n";
+    let a = answers_in_words(&Metadata::Flatpak(block));
+    let got: Vec<(String, String)> = a
+        .iter()
+        .map(|a| (a.what.clone(), a.answer.clone()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            pair("See your files", "All of them"),
+            pair("See your other windows", "Yes"),
+            pair("Run programs outside its sandbox", "Yes"),
+            pair("Use your camera", "Yes"),
+            pair("Use your microphone", "Yes"),
+            pair("Use the internet", "Yes"),
+        ]
+    );
+    let levels: Vec<Level> = a.iter().map(|a| a.level).collect();
+    let mut sorted = levels.clone();
+    sorted.sort_by(|x, y| y.cmp(x));
+    assert_eq!(levels, sorted, "strongest first");
+}
+
+#[test]
+fn a_flatpak_folder_other_than_downloads_is_some_of_your_folders() {
+    for (block, files) in [
+        (
+            "[Context]\nfilesystems=xdg-download;\n",
+            "Your Downloads folder",
+        ),
+        (
+            "[Context]\nfilesystems=xdg-pictures;\n",
+            "Some of your folders",
+        ),
+        (
+            "[Context]\nfilesystems=xdg-download;~/Music:ro;\n",
+            "Some of your folders",
+        ),
+        // The desktop's own sockets are not the person's files.
+        (
+            "[Context]\nfilesystems=xdg-run/pipewire-0;\n",
+            "Only the ones you open with it",
+        ),
+        // A denial gives nothing.
+        (
+            "[Context]\nfilesystems=!home;\n",
+            "Only the ones you open with it",
+        ),
+    ] {
+        assert_eq!(
+            answers(&Metadata::Flatpak(block))[0],
+            pair("See your files", files),
+            "{block}"
+        );
+    }
+}

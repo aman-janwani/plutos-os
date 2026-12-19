@@ -11,6 +11,6 @@ pub mod search;
 pub use appstream::parse_appstream;
 pub use backend::{InstallPlan, InstalledApp, Progress, SourceBackend, SourceError};
 pub use model::{AppEntry, AppRef, RefError, Source};
-pub use perms::{Level, Metadata, PermissionLine, permissions_in_words};
+pub use perms::{Answer, Level, Metadata, PermissionLine, answers_in_words, permissions_in_words};
 pub use rank::{AppRow, merge};
 pub use search::search;

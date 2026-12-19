@@ -163,14 +163,26 @@ export function Detail({ entry, row, icon, pending, installed, onBack, onSource,
       ) : (
         <section key="can" class="part" aria-labelledby="store-can">
           <h3 id="store-can">What it can do</h3>
-          <ul class="lines perms" aria-labelledby="store-can">
-            {detail.permissions.length === 0 ? <li class="line perm quiet-line">Nothing special.</li> : null}
-            {detail.permissions.map((p) => (
-              <li key={p.words} class="line perm" data-level={p.level}>
-                {p.words}
-              </li>
-            ))}
-          </ul>
+          {(detail.answers ?? []).length > 0 ? (
+            // As drawn (PvAppStore): what it may do, and the answer for this app.
+            <ul class="lines perms" aria-labelledby="store-can">
+              {(detail.answers ?? []).map((a) => (
+                <li key={a.what} class="line perm" data-level={a.level}>
+                  <span>{a.what}</span>
+                  <span class="line-answer">{a.answer}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <ul class="lines perms" aria-labelledby="store-can">
+              {detail.permissions.length === 0 ? <li class="line perm quiet-line">Nothing special.</li> : null}
+              {detail.permissions.map((p) => (
+                <li key={p.words} class="line perm" data-level={p.level}>
+                  {p.words}
+                </li>
+              ))}
+            </ul>
+          )}
           {detail.needs_snap_service && !isInstalled ? (
             <p class="snapd" data-part="snapd">
               First this installs the Snap service

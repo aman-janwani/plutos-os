@@ -407,6 +407,29 @@ impl StoreModule {
             .unwrap_or_default();
         // Strong first; the sort is stable, so each group keeps the helper's order.
         lines.sort_by_key(|(rank, _)| *rank);
+        // The same questions for every app, answered (board: PvAppStore).
+        // An older helper, or a source that can't say, sends none.
+        let answers: Vec<Value> = plan
+            .get("answers")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .take(20)
+                    .filter_map(|x| {
+                        let level = match x.get("level")?.as_str()? {
+                            "strong" => Level::Strong,
+                            "notice" => Level::Notice,
+                            _ => Level::Info,
+                        };
+                        Some(json!({
+                            "what": clean(x.get("what")?.as_str()?, 200),
+                            "answer": clean(x.get("answer")?.as_str()?, 100),
+                            "level": level_word(level).0,
+                        }))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let num = |k: &str| plan.get(k).and_then(Value::as_u64).unwrap_or(0);
         Ok(json!({
             "source": source_word(app.source),
@@ -416,6 +439,7 @@ impl StoreModule {
             "download_text": size_text(num("download_size")),
             "installed_text": size_text(num("installed_size")),
             "permissions": lines.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
+            "answers": answers,
             "needs_snap_service": plan.get("needs_snapd").and_then(Value::as_bool).unwrap_or(false),
             "steps": plan.get("steps").and_then(Value::as_array).map(|a| {
                 a.iter().filter_map(Value::as_str).take(10).map(|s| clean(s, 200)).collect::<Vec<_>>()

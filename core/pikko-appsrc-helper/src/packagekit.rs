@@ -11,7 +11,7 @@
 use futures_util::StreamExt;
 use pikko_appsrc::{
     AppEntry, AppRef, InstallPlan, InstalledApp, Metadata, Progress, Source, SourceBackend,
-    SourceError, parse_appstream, permissions_in_words, search,
+    SourceError, answers_in_words, parse_appstream, permissions_in_words, search,
 };
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -787,6 +787,7 @@ impl SourceBackend for PackageKitBackend {
                 download_size,
                 installed_size: 0,
                 permissions: permissions_in_words(&Metadata::Apt),
+                answers: answers_in_words(&Metadata::Apt),
                 needs_snapd: false,
                 steps: vec![
                     "Download the app and what it needs".to_string(),

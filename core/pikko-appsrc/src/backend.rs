@@ -2,7 +2,7 @@
 //! No glib and no network here: the backends live in `pikko-appsrc-helper`.
 
 use crate::model::{AppEntry, AppRef, Source};
-use crate::perms::PermissionLine;
+use crate::perms::{Answer, PermissionLine};
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -12,6 +12,9 @@ pub struct InstallPlan {
     pub download_size: u64,
     pub installed_size: u64,
     pub permissions: Vec<PermissionLine>,
+    /// The same questions for every app, answered (board: PvAppStore). Empty
+    /// when the source doesn't say enough; `permissions` is shown then.
+    pub answers: Vec<Answer>,
     pub needs_snapd: bool,
     pub steps: Vec<String>,
 }
