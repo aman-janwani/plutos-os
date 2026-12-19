@@ -3,21 +3,24 @@
 //! invokes anything; a step goes on only when the person did it.
 
 use std::io::Cursor;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use image::{ImageFormat, Rgba, RgbaImage};
 use pap_schema::{Body, StringTable, decode_frame, encode_frame, encode_parts, pb};
 use pap_tree::{Mirror, Node, NodeValue, RectI, Role, States, WaitOutcome, Waiter};
-use pikko_agent::computer::pap::{PapSettings, Turn, load_pap_settings};
+use pikko_agent::computer::pap::rights::app_name;
+use pikko_agent::computer::pap::{PapRights, PapSettings, Turn, load_pap_settings};
 use pikko_agent::computer::session::{
-    SHOW_ME_CANT_TELL, SHOW_ME_NEEDS_TREES, SHOW_ME_PAUSED, SHOW_ME_YOUR_TURN,
+    SHOW_ME_CANT_TELL, SHOW_ME_NEEDS_TREES, SHOW_ME_PAUSED, SHOW_ME_YOUR_TURN, waiting_hidden_words,
 };
 use pikko_agent::computer::show_me::{self, SHOW_ME_NO_ACT};
 use pikko_agent::computer::*;
 use serde_json::{Value, json};
 
 const OFFICE: &str = "org.pikkoos.Office";
+/// An app the person hasn't answered for (Task 24).
+const MAIL: &str = "org.example.Mail";
 const SHOW: &str = "computer__teach__show";
 const DONE: &str = "computer__session__done";
 const LOOK: &str = "computer__screen__look";
@@ -38,7 +41,11 @@ fn node(id: u64, role: Role, name: &str) -> Node {
 /// "Save" (6, key `save`), "Name" (7, a field with no key), "Bold" (8) and
 /// "Italic" (9).
 fn desk() -> Mirror {
-    let nodes = vec![
+    Mirror::from_tree(0, 1, desk_nodes(), Some(7))
+}
+
+fn desk_nodes() -> Vec<Node> {
+    vec![
         Node {
             key: Some("desktop".into()),
             children: vec![2],
@@ -80,8 +87,7 @@ fn desk() -> Mirror {
             actions: vec![1],
             ..node(9, Role::Button, "Italic")
         },
-    ];
-    Mirror::from_tree(0, 1, nodes, Some(7))
+    ]
 }
 
 fn snap(m: &Mirror, seq: u64) -> Vec<Vec<u8>> {
@@ -108,6 +114,10 @@ struct Rig {
 }
 
 fn rig(pap: PapSettings) -> Rig {
+    rig_on(pap, desk())
+}
+
+fn rig_on(pap: PapSettings, tree: Mirror) -> Rig {
     let helper = Arc::new(FakeHelper::new());
     helper.set_screens(vec![Rect {
         x: 0.0,
@@ -123,7 +133,7 @@ fn rig(pap: PapSettings) -> Rig {
             scale: 1.0,
         },
     );
-    helper.push_pap(snap(&desk(), 10));
+    helper.push_pap(snap(&tree, 10));
     let model = Arc::new(FakeVisionModel::new());
     let mut deps = SessionDeps::new(helper.clone(), model.clone());
     deps.clock = Arc::new(FakeClock::new());
@@ -448,4 +458,139 @@ async fn a_lesson_needs_the_apps_trees() {
     assert_eq!(r.helper.captures(), 0);
     // An ordinary session is unchanged.
     assert!(!Session::new("x").is_show_me());
+}
+
+// ---- fix round 1 ------------------------------------------------------------
+
+/// `desk()` with a mail app beside Office (30, key `window.org.example.Mail`)
+/// whose "Send the secret" button (31, key `mail.send`) the person hasn't
+/// let Plutos see.
+fn desk_with_mail() -> Mirror {
+    let mut nodes = desk_nodes();
+    nodes[0].children.push(30);
+    nodes.push(Node {
+        key: Some(format!("window.{MAIL}")),
+        name: "Secret Mail".into(),
+        bounds: rect(1000, 0, 400, 300),
+        children: vec![31],
+        ..Node::new(30, Role::Window)
+    });
+    nodes.push(Node {
+        key: Some("mail.send".into()),
+        bounds: rect(1010, 10, 100, 30),
+        actions: vec![1],
+        ..node(31, Role::Button, "Send the secret")
+    });
+    Mirror::from_tree(0, 1, nodes, Some(7))
+}
+
+/// Every turn's text the model was shown on call `c`.
+fn shown(c: &ModelCall) -> String {
+    c.turns
+        .iter()
+        .map(|t| match t {
+            Turn::Outline(o) => o.clone(),
+            Turn::Step { diff, .. } => diff.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The review's Critical 1: on the cloud route (pictures on) a lesson has
+/// no picture step to black an unanswered app out, so it hides the app
+/// whole in the tree, as on the device, and the person is asked. Nothing of
+/// it reaches the model, and nothing can point at it or wait on it.
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_app_is_hidden_from_a_lesson_on_the_cloud_route() {
+    let mut r = rig_on(text_on(), desk_with_mail());
+    assert!(r.deps.pictures, "the cloud route");
+    let rights = Arc::new(Mutex::new(PapRights::from_text(None, NeverShow::default())));
+    r.deps.rights = rights.clone();
+    let mut s = lesson();
+    let st = step(&r, &mut s, SHOW, arrow_on("[mail.send]")).await;
+    assert_eq!(st, SessionState::Running);
+    let calls = r.model.calls();
+    let text = shown(&calls[0]);
+    assert!(text.contains("Export PDF"), "{text}");
+    for secret in ["Send the secret", "mail.send", "#31"] {
+        assert!(!text.contains(secret), "{secret} reached the model: {text}");
+    }
+    assert!(
+        text.contains(&waiting_hidden_words(&app_name(MAIL))),
+        "the model is told it waits for the person: {text}"
+    );
+    assert_eq!(r.helper.captures(), 0, "no picture step");
+    assert!(r.helper.teaches().is_empty(), "no mark on it");
+    assert!(r.helper.pap_waits().is_empty(), "no wait on it");
+    // The person is asked about it.
+    assert_eq!(rights.lock().unwrap().take_asks(), vec![MAIL.to_string()]);
+    // Not by id either, nor through a condition.
+    step(&r, &mut s, SHOW, arrow_on("[#31]")).await;
+    let args = json!({
+        "marks": [{ "kind": "arrow", "node": "[save]" }],
+        "wait_for": "exists [mail.send]",
+    });
+    step(&r, &mut s, SHOW, args).await;
+    assert!(
+        r.helper.pap_waits().is_empty(),
+        "{:?}",
+        r.helper.pap_waits()
+    );
+    assert!(r.helper.performed().is_empty() && r.helper.invokes().is_empty());
+}
+
+/// The review's Minor 1: a lesson waits only on parts of the tree the model
+/// was shown (no secure ones), and only for something the student's work
+/// makes true: what is so already never counts as their step.
+#[tokio::test(start_paused = true)]
+async fn a_step_waits_only_for_what_the_student_changes() {
+    let r = rig(text_on());
+    let mut s = lesson();
+    let on_save = |wait_for: &str| json!({ "marks": [{ "kind": "arrow", "node": "[save]" }], "wait_for": wait_for });
+    // A part not in the tree it was shown.
+    step(&r, &mut s, SHOW, on_save("value [pin] = \"1234\"")).await;
+    assert!(logs(&s).contains(&show_me::SHOW_ME_BAD_REF.to_string()));
+    // True already in that tree.
+    step(&r, &mut s, SHOW, on_save("exists [save]")).await;
+    assert!(logs(&s).contains(&show_me::SHOW_ME_ALREADY.to_string()));
+    assert!(
+        r.helper.pap_waits().is_empty(),
+        "{:?}",
+        r.helper.pap_waits()
+    );
+    // True as the wait begins (it changed since the model looked): not
+    // their step either.
+    r.helper.push_wait(Ok(WaitOutcome::True { after_ms: 0 }));
+    let st = step(&r, &mut s, SHOW, on_save("value [#7] = \"Asha\"")).await;
+    assert_eq!(st, SessionState::Running);
+    assert_eq!(r.helper.pap_waits().len(), 1);
+    let l = logs(&s);
+    assert!(
+        !l.iter().any(|t| t.starts_with("You did this step")),
+        "{l:?}"
+    );
+    assert_eq!(
+        l.iter().filter(|t| **t == show_me::SHOW_ME_ALREADY).count(),
+        2,
+        "{l:?}"
+    );
+}
+
+/// The review's Minor 2: a lesson's time limit says it is the lesson's.
+#[tokio::test(start_paused = true)]
+async fn a_lessons_time_limit_says_so() {
+    let clock = Arc::new(FakeClock::new());
+    let mut r = rig(text_on());
+    r.deps.clock = clock.clone();
+    let mut s = lesson();
+    step(&r, &mut s, SHOW, arrow_on("[export.pdf]")).await;
+    clock.advance(Duration::from_secs(11 * 60));
+    let st = step(&r, &mut s, DONE, json!({ "summary": "x" })).await;
+    assert!(matches!(st, SessionState::LimitReached { .. }), "{st:?}");
+    assert!(
+        s.report()
+            .starts_with("I stopped because this lesson has gone on for 10 minutes"),
+        "{}",
+        s.report()
+    );
 }

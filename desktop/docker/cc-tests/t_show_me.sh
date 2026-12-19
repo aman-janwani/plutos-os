@@ -7,9 +7,10 @@
 #                                  lesson's wait ends the same way in both,
 #                                  while the button's words are Tamil
 #   agent_invoke_does_not_count_as_student_press
-#                                  a press asked by name (an invoke, as the
-#                                  agent does) is done, and a wait begun right
-#                                  after it times out
+#                                  the agent's press by name (an invoke) runs
+#                                  in the middle of a wait for the student's
+#                                  press of the same button, and the wait
+#                                  times out
 #   advances_only_on_student_press the student's own press (Enter on the
 #                                  focused button: their keyboard) ends it
 # (The rig has no export program, so no PDF is made either way: the page's
@@ -148,14 +149,17 @@ lesson() {
   got+=("$(wait_end)")
 
   # ---- agent_invoke_does_not_count_as_student_press
-  # One helper answers one request at a time (as agentd asks), so the press
-  # is asked by name and the wait begins right after it, while the page's
-  # click is still on its way: what it sends must not end the wait.
-  "$DRIVE" --fake-guard "$RIG_RUNTIME/guard.json" \
+  # One helper answers one request at a time, as agentd asks, so the agent
+  # can never invoke during its own wait. The test-hook helper holds the
+  # press it is asked for (PIKKO_HELPER_TEST_INVOKE_IN_NEXT_WAIT_MS) and runs
+  # it, for real, that long into the next wait: the page clicks Export PDF
+  # while the helper waits for the student's press of it.
+  PIKKO_HELPER_TEST_INVOKE_IN_NEXT_WAIT_MS=700 "$DRIVE" --fake-guard "$RIG_RUNTIME/guard.json" \
     "{\"PapInvoke\": {\"app_id\": \"org.pikkoos.Office\", \"verb\": \"press\", \"params\": {}, \"timeout_ms\": 2000, \"key\": \"export.pdf\"}}" \
-    "{\"op\": \"pap_wait\", \"cond\": \"pressed export.pdf\", \"timeout_ms\": 4000}" \
+    "{\"op\": \"pap_wait\", \"cond\": \"pressed export.pdf\", \"timeout_ms\": 5000}" \
     >"$PAP_TMP/invoke.out" 2>"$PAP_TMP/wait.err"
-  grep -qi '"done"' "$PAP_TMP/invoke.out" || fail "the invoke didn't run ($lang): $(head -c 600 "$PAP_TMP/invoke.out")"
+  grep -q 'held invoke ran during the wait: Ok(Done' "$PAP_TMP/wait.err" ||
+    fail "the agent's press didn't run during the wait ($lang): $(grep -a 'held invoke' "$PAP_TMP/wait.err")"
   cp "$PAP_TMP/invoke.out" "$PAP_TMP/wait.out"
   got+=("$(WAIT_PID="" wait_end)")
 
