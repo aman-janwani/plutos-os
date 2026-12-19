@@ -38,6 +38,7 @@ fn sample() -> Manifest {
             name: "VLC media player".into(),
             publisher: Some("VideoLAN".into()),
         }],
+        checksums: None,
     }
 }
 

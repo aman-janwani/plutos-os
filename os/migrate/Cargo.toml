@@ -9,11 +9,13 @@ license.workspace = true
 name = "pikko_migrate"
 path = "src/lib.rs"
 
-# Format and mapping only: nothing here reads Windows or touches a network.
+# Format, checks and mapping only: nothing here reads Windows or touches a
+# network. sha2 is for the per-file checksums.
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
+sha2 = "0.11"
 
 [dev-dependencies]
 tempfile = "3"

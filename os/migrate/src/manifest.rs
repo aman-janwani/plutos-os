@@ -1,5 +1,6 @@
 //! The bundle manifest (`manifest.json`) and the rules about what may be in a bundle.
 
+use crate::checksums::{CHECKSUMS_FILE, Checksums, check_listing};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,8 @@ pub enum Error {
     Forbidden(String),
     /// Wi-Fi key material in a profile whose password was not ticked.
     KeyMaterial(String),
+    /// A file does not match the bundle's checksum list, or is missing from it.
+    Damaged(String),
 }
 
 impl fmt::Display for Error {
@@ -29,6 +32,7 @@ impl fmt::Display for Error {
             Error::KeyMaterial(p) => {
                 write!(f, "a Wi-Fi password is present but was not ticked: {p}")
             }
+            Error::Damaged(p) => write!(f, "the bundle is not complete: {p}"),
         }
     }
 }
@@ -115,6 +119,10 @@ pub struct Manifest {
     pub windows_user: String,
     pub items: Vec<Item>,
     pub programs: Vec<Program>,
+    /// `checksums.sha256` when the bundle has per-file sums (bundles from
+    /// before 19 Dec 2026 have none and still load).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checksums: Option<String>,
 }
 
 impl Manifest {
@@ -127,6 +135,11 @@ impl Manifest {
             if is_forbidden(rel) {
                 return Err(Error::Forbidden(rel.into()));
             }
+        }
+        if let Some(c) = &self.checksums
+            && c != CHECKSUMS_FILE
+        {
+            return Err(Error::Parse(format!("unexpected checksum list name: {c}")));
         }
         Ok(())
     }
@@ -207,8 +220,9 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Checks a bundle folder against its manifest: no forbidden file anywhere, and
-/// no Wi-Fi key material in a profile whose password was not ticked.
+/// Checks a bundle folder against its manifest: no forbidden file anywhere, no
+/// Wi-Fi key material in a profile whose password was not ticked, and, when the
+/// bundle has a checksum list, every file listed and every listed file there.
 pub fn verify_bundle(root: &Path, manifest: &Manifest) -> Result<(), Error> {
     manifest.validate()?;
     let mut all = Vec::new();
@@ -238,6 +252,10 @@ pub fn verify_bundle(root: &Path, manifest: &Manifest) -> Result<(), Error> {
                 }
             }
         }
+    }
+    if let Some(c) = &manifest.checksums {
+        let sums = Checksums::load(&root.join(c))?;
+        check_listing(root, &sums)?;
     }
     Ok(())
 }

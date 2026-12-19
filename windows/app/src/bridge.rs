@@ -138,6 +138,8 @@ pub struct StickView {
 pub struct BundleTarget {
     pub drive: String,
     pub root: std::path::PathBuf,
+    /// The drive is FAT32, which can't hold a file of 4 GB or more.
+    pub fat32: bool,
 }
 
 /// Everything the host remembers between calls.

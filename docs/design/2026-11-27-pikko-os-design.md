@@ -501,6 +501,8 @@ The installer is how people decide whether to switch, so it gets the same care a
    - a list of installed programs, mapped to built-in apps, Flatpak or web apps, with a clear "no Linux version: keep Windows beside it" where needed.
    
    Passwords are never exported. They stay with the user's password manager or browser sync.
+
+   Every copy is read back and checked against the original (SHA-256), and the sums go in `checksums.sha256` in the bundle, so the import on first start checks each file again and never places one that does not match. Files keep their modified dates, so photos stay in order. What could not be copied is listed in `left-out.txt` in the bundle. The bundle folder is `PlutosBundle` (the import also finds bundles made as `PikkoBundle`). (19 Dec)
 4. **Makes the install USB:** downloads the image, verifies its checksum and signature, then writes the stick after a warning that the stick will be erased.
 
 ### 8.4 From another Linux

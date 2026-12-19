@@ -1,6 +1,9 @@
 //! Copying a bundle into the home folder. Nothing here overwrites or deletes a
-//! user file: a name clash becomes `name (from Windows).ext`.
+//! user file: a name clash becomes `name (from Windows).ext`. When the bundle
+//! has a checksum for a file, the bytes are checked before the file is placed,
+//! and a file that does not match is never placed.
 
+use pikko_migrate::checksums::{HashingReader, Sum};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -79,19 +82,37 @@ fn temp_name(dest: &Path) -> PathBuf {
 /// go to a private temporary file in the same folder first and are then linked
 /// into place (`link` fails if the name exists), so a crash leaves either nothing
 /// or a whole file. Only our own temporary file is ever removed.
-pub fn copy_no_clobber(src: &Path, dest: &Path) -> io::Result<Placed> {
+///
+/// With `expected`, the bytes read must have that SHA-256, or nothing is placed
+/// and the error kind is `InvalidData`. The file keeps `src`'s modified time.
+pub fn copy_no_clobber(src: &Path, dest: &Path, expected: Option<&Sum>) -> io::Result<Placed> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
     let tmp = temp_name(dest);
     {
-        let mut from = File::open(src)?;
+        let from = File::open(src)?;
+        let modified = from.metadata().and_then(|m| m.modified()).ok();
+        let mut reader = HashingReader::new(from);
         // The temporary name is ours alone; recreate it if an earlier run died.
         let _ = fs::remove_file(&tmp);
         let mut to = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        io::copy(&mut from, &mut to)?;
+        io::copy(&mut reader, &mut to)?;
         to.flush()?;
+        if let Some(t) = modified {
+            let _ = to.set_modified(t);
+        }
         to.sync_all()?;
+        if let Some(want) = expected
+            && reader.finish().0 != *want
+        {
+            drop(to);
+            let _ = fs::remove_file(&tmp);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "does not match its checksum",
+            ));
+        }
     }
     let result = place(&tmp, dest);
     let _ = fs::remove_file(&tmp);
@@ -165,6 +186,11 @@ pub fn walk_files(dir: &Path) -> (Vec<(PathBuf, String)>, u64) {
     }
     go(dir, dir, &mut out, &mut skipped);
     (out, skipped)
+}
+
+/// The SHA-256 of a whole file.
+pub fn sum_of(p: &Path) -> io::Result<Sum> {
+    pikko_migrate::checksums::hash_file(p)
 }
 
 /// A relative path that stays inside its folder: no `..`, no root, no drive.

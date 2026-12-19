@@ -1,11 +1,14 @@
 //! Finding what could come along, and writing the bundle. Reading only: the
-//! Windows files are copied, never moved, changed or deleted. Browser
+//! Windows files are copied, never moved, changed or deleted. Every copy is
+//! read back and checked against the original's SHA-256, and the sums go in
+//! `checksums.sha256` so the import on Plutos checks each file again. Browser
 //! password stores and the Windows credential vault are never copied
 //! (`is_forbidden`), and a Wi-Fi password goes only with its own tick.
 
 use crate::bridge::{BundleTarget, Pick};
 use crate::host::{Discovery, Drive, FolderFound, Mode, Progress};
 use crate::ps;
+use pikko_migrate::checksums::{self, CHECKSUMS_FILE, Checksums, LEFT_OUT_FILE};
 use pikko_migrate::manifest::{self, Browser, FolderKind, Item, Manifest, MANIFEST_VERSION};
 use pikko_migrate::programs::Program;
 use std::fs;
@@ -17,7 +20,10 @@ use std::os::windows::fs::MetadataExt;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-pub const BUNDLE_DIR: &str = "PikkoBundle";
+pub const BUNDLE_DIR: &str = "PlutosBundle";
+
+/// The largest file FAT32 can hold (4 GiB less one byte).
+const FAT32_MAX: u64 = (1 << 32) - 1;
 const SPARE_MB: u64 = 512;
 
 fn env_path(name: &str) -> Option<PathBuf> {
@@ -50,27 +56,35 @@ fn is_link(meta: &fs::Metadata) -> bool {
     false
 }
 
-/// Every plain file under `root`: `(path, rel with '/')`. Links, cloud-only
-/// placeholders and forbidden names are left out; `skipped` counts them.
-fn walk(root: &Path, dir: &Path, out: &mut Vec<(PathBuf, String, u64)>, skipped: &mut u64) {
+/// Something that was not copied, and why, in plain words.
+type LeftOut = (String, &'static str);
+
+/// Every plain file under `root`: `(path, rel with '/', bytes)`. Links,
+/// cloud-only placeholders and forbidden names are left out, with the reason.
+fn walk(root: &Path, dir: &Path, out: &mut Vec<(PathBuf, String, u64)>, left: &mut Vec<LeftOut>) {
+    let shown = |p: &Path| p.strip_prefix(root).unwrap_or(p).to_string_lossy().replace('\\', "/");
     let Ok(rd) = fs::read_dir(dir) else {
-        *skipped += 1;
+        left.push((shown(dir), "the folder could not be opened"));
         return;
     };
     for e in rd.flatten() {
         let path = e.path();
+        let rel = shown(&path);
         let Ok(meta) = fs::symlink_metadata(&path) else {
-            *skipped += 1;
+            left.push((rel, "it could not be read"));
             continue;
         };
-        let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-        if is_link(&meta) || manifest::is_forbidden(&rel) {
-            *skipped += 1;
+        if is_link(&meta) {
+            left.push((rel, "it is a shortcut to somewhere else"));
+        } else if manifest::is_forbidden(&rel) {
+            left.push((rel, "it holds saved passwords, which are never copied"));
         } else if meta.is_dir() {
-            walk(root, &path, out, skipped);
+            walk(root, &path, out, left);
         } else if meta.is_file() {
             if cloud_only(&meta) {
-                *skipped += 1;
+                left.push((rel, "it is online-only in OneDrive and not on this PC"));
+            } else if !checksums::safe_rel(&rel) {
+                left.push((rel, "its name can't be used on Plutos"));
             } else {
                 out.push((path, rel, meta.len()));
             }
@@ -79,9 +93,14 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<(PathBuf, String, u64)>, skipped:
 }
 
 fn measure(dir: &Path) -> (u64, u64) {
-    let (mut v, mut skipped) = (Vec::new(), 0);
-    walk(dir, dir, &mut v, &mut skipped);
+    let (mut v, mut left) = (Vec::new(), Vec::new());
+    walk(dir, dir, &mut v, &mut left);
     (v.iter().map(|f| f.2).sum(), v.len() as u64)
+}
+
+/// How many of these files are too big for a FAT32 drive.
+fn too_big_for_fat32(sizes: impl Iterator<Item = u64>) -> usize {
+    sizes.filter(|&n| n > FAT32_MAX).count()
 }
 
 const KNOWN_FOLDERS: &str = r#"
@@ -113,7 +132,7 @@ $sys = (Get-Partition -DriveLetter C).DiskNumber
 $parts = @{}
 Get-Partition | Where-Object { $_.DriveLetter } | ForEach-Object { $parts[[string]$_.DriveLetter] = $_.DiskNumber }
 $v = @(Get-Volume | Where-Object { $_.DriveLetter -and ($_.DriveType -eq 'Fixed' -or $_.DriveType -eq 'Removable') -and ($_.FileSystem -in 'NTFS', 'exFAT', 'FAT32') } | ForEach-Object {
-  [ordered]@{ letter = [string]$_.DriveLetter; label = [string]$_.FileSystemLabel; free_mb = [int64]($_.SizeRemaining / 1MB); on_system_disk = ($parts[[string]$_.DriveLetter] -eq $sys) }
+  [ordered]@{ letter = [string]$_.DriveLetter; label = [string]$_.FileSystemLabel; fs = [string]$_.FileSystem; free_mb = [int64]($_.SizeRemaining / 1MB); on_system_disk = ($parts[[string]$_.DriveLetter] -eq $sys) }
 })
 ConvertTo-Json -InputObject $v -Compress
 "#;
@@ -266,6 +285,7 @@ pub fn targets(mode: Mode) -> Vec<(Drive, BundleTarget)> {
         let on_system = x.get("on_system_disk").and_then(|b| b.as_bool()).unwrap_or(true);
         let free_mb = x.get("free_mb").and_then(|n| n.as_u64()).unwrap_or(0);
         let label = x.get("label").and_then(|l| l.as_str()).unwrap_or("").to_string();
+        let fat32 = x.get("fs").and_then(|f| f.as_str()).is_some_and(|f| f.eq_ignore_ascii_case("FAT32"));
         // Replace wipes the whole system disk: nothing on it is offered.
         if on_system && mode == Mode::Replace {
             continue;
@@ -279,25 +299,15 @@ pub fn targets(mode: Mode) -> Vec<(Drive, BundleTarget)> {
         };
         out.push((
             Drive { label: shown, free_mb },
-            BundleTarget { drive: letter.clone(), root: PathBuf::from(format!("{letter}:\\{BUNDLE_DIR}")) },
+            BundleTarget { drive: letter.clone(), root: PathBuf::from(format!("{letter}:\\{BUNDLE_DIR}")), fat32 },
         ));
     }
     out
 }
 
-fn copy_file(src: &Path, dst: &Path) -> bool {
-    if let Some(parent) = dst.parent()
-        && fs::create_dir_all(parent).is_err()
-    {
-        return false;
-    }
-    fs::copy(src, dst).is_ok()
-}
-
 struct Meter<'a> {
     total: u64,
     done: u64,
-    skipped: u64,
     progress: &'a dyn Fn(Progress),
 }
 
@@ -308,8 +318,9 @@ impl Meter<'_> {
     }
 }
 
-/// Writes the bundle: files first, `manifest.json` last (so a bundle that has
-/// a manifest is a finished one), then checks it.
+/// Writes the bundle: files first (each one read back and checked), then the
+/// checksum list and the list of what was left out, and `manifest.json` last,
+/// so a bundle that has a manifest is a finished one. Then checks it.
 pub fn write(
     target: &BundleTarget,
     picks: &[Pick],
@@ -321,24 +332,29 @@ pub fn write(
     if root.join("manifest.json").exists() {
         return Err(format!("A bundle is already in the {BUNDLE_DIR} folder on that drive. Rename or move it first, so nothing is overwritten."));
     }
+    if fs::read_dir(root).is_ok_and(|mut r| r.next().is_some()) {
+        return Err(format!(
+            "The {BUNDLE_DIR} folder on that drive already has things in it, perhaps from a try that did not finish. Rename it or delete it first, so nothing in it is overwritten."
+        ));
+    }
 
     // What will be copied, worked out before anything is written.
-    let mut files: Vec<(PathBuf, PathBuf, u64)> = Vec::new(); // (from, to relative to root, bytes)
+    let mut files: Vec<(PathBuf, String, u64)> = Vec::new(); // (from, rel to root with '/', bytes)
     let mut items: Vec<Item> = Vec::new();
-    let mut skipped = 0u64;
+    let mut left: Vec<LeftOut> = Vec::new();
     for pick in picks {
         match pick {
             Pick::Folder(kind) => {
                 let Some(f) = d.folders.iter().find(|f| f.kind == *kind) else { continue };
-                let (mut list, mut sk) = (Vec::new(), 0);
-                walk(&f.path, &f.path, &mut list, &mut sk);
-                skipped += sk;
                 let dir = format!("files/{kind:?}");
+                let (mut list, mut here) = (Vec::new(), Vec::new());
+                walk(&f.path, &f.path, &mut list, &mut here);
+                left.extend(here.into_iter().map(|(r, why)| (format!("{kind:?}/{r}"), why)));
                 let (mut bytes, mut count) = (0, 0);
                 for (from, rel, len) in list {
                     bytes += len;
                     count += 1;
-                    files.push((from, PathBuf::from(format!("{dir}/{rel}")), len));
+                    files.push((from, format!("{dir}/{rel}"), len));
                 }
                 items.push(Item::Folder { kind: *kind, rel: dir, bytes, files: count });
             }
@@ -347,24 +363,24 @@ pub fn write(
                 let name = from.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 let rel = format!("bookmarks/{}/{name}", browser_dir(*b));
                 let len = fs::metadata(from).map(|m| m.len()).unwrap_or(0);
-                files.push((from.clone(), PathBuf::from(&rel), len));
+                files.push((from.clone(), rel.clone(), len));
                 items.push(Item::Bookmarks { browser: *b, rel });
             }
             Pick::Wallpaper => {
                 if let Some(from) = &d.wallpaper {
                     let rel = "wallpaper/wallpaper.jpg".to_string();
                     let len = fs::metadata(from).map(|m| m.len()).unwrap_or(0);
-                    files.push((from.clone(), PathBuf::from(&rel), len));
+                    files.push((from.clone(), rel.clone(), len));
                     items.push(Item::Wallpaper { rel });
                 }
             }
             Pick::Fonts => {
                 if let Some(dir) = &d.fonts {
-                    let (mut list, mut sk) = (Vec::new(), 0);
-                    walk(dir, dir, &mut list, &mut sk);
-                    skipped += sk;
+                    let (mut list, mut here) = (Vec::new(), Vec::new());
+                    walk(dir, dir, &mut list, &mut here);
+                    left.extend(here.into_iter().map(|(r, why)| (format!("Fonts/{r}"), why)));
                     for (from, rel, len) in list {
-                        files.push((from, PathBuf::from(format!("fonts/{rel}")), len));
+                        files.push((from, format!("fonts/{rel}"), len));
                     }
                     items.push(Item::Fonts { rel: "fonts".into() });
                 }
@@ -373,6 +389,14 @@ pub fn write(
                 items.extend(d.printers.iter().map(|n| Item::Printer { name: n.clone() }));
             }
             Pick::Wifi(_) | Pick::WifiPasswords | Pick::Programs => {}
+        }
+    }
+    if target.fat32 {
+        let big = too_big_for_fat32(files.iter().map(|f| f.2));
+        if big > 0 {
+            return Err(format!(
+                "{big} of the files are bigger than 4 GB, and that drive (FAT32) can't hold files that big. Choose a drive formatted as NTFS or exFAT, or untick the folder that has them."
+            ));
         }
     }
     let total: u64 = files.iter().map(|f| f.2).sum();
@@ -386,12 +410,25 @@ pub fn write(
     }
 
     fs::create_dir_all(root).map_err(|_| "The bundle folder could not be made on that drive.".to_string())?;
-    let mut meter = Meter { total, done: 0, skipped, progress };
+    let mut sums = Checksums::new();
+    let mut meter = Meter { total, done: 0, progress };
     for (from, rel, len) in &files {
-        if copy_file(from, &root.join(rel)) {
-            meter.add(*len);
-        } else {
-            meter.skipped += 1;
+        match checksums::copy_checked(from, &root.join(rel)) {
+            Ok(sum) => {
+                sums.insert(rel, sum).map_err(|e| e.to_string())?;
+                meter.add(*len);
+            }
+            Err(e) => {
+                let _ = fs::remove_file(root.join(rel));
+                left.push((
+                    rel.strip_prefix("files/").unwrap_or(rel).to_string(),
+                    if e.kind() == std::io::ErrorKind::InvalidData {
+                        "the copy did not match the original, so it was not kept"
+                    } else {
+                        "it could not be copied (it may be open in another program)"
+                    },
+                ));
+            }
         }
     }
 
@@ -414,17 +451,29 @@ pub fn write(
             &format!("folder={}", stage.display()),
         ]);
         let exported = fs::read_dir(&stage).ok().and_then(|mut r| r.find_map(|e| e.ok())).map(|e| e.path());
-        if let (true, Some(file)) = (ok, exported) {
-            let rel = format!("wifi/{n}.xml");
-            if fs::rename(&file, root.join(&rel)).is_ok() {
-                items.push(Item::wifi(name, with_passwords, &rel));
-            } else {
-                meter.skipped += 1;
-            }
+        let rel = format!("wifi/{n}.xml");
+        let placed = match (ok, exported) {
+            (true, Some(file)) => fs::rename(&file, root.join(&rel)).is_ok(),
+            _ => false,
+        };
+        let summed = placed && checksums::hash_file(&root.join(&rel)).ok().is_some_and(|s| sums.insert(&rel, s).is_ok());
+        if summed {
+            items.push(Item::wifi(name, with_passwords, &rel));
         } else {
-            meter.skipped += 1;
+            let _ = fs::remove_file(root.join(&rel));
+            left.push((format!("Wi-Fi {name}"), "Windows could not export it"));
         }
         let _ = fs::remove_dir_all(&stage);
+    }
+    let _ = fs::remove_dir(root.join("wifi"));
+
+    sums.save(&root.join(CHECKSUMS_FILE)).map_err(|e| e.to_string())?;
+    if !left.is_empty() {
+        let mut text = String::from("These were not copied into the bundle. The originals are still on Windows.\r\n\r\n");
+        for (what, why) in &left {
+            text.push_str(&format!("{what}: {why}\r\n"));
+        }
+        let _ = fs::write(root.join(LEFT_OUT_FILE), text);
     }
 
     let programs = if picks.contains(&Pick::Programs) { d.programs.clone() } else { vec![] };
@@ -434,16 +483,179 @@ pub fn write(
         windows_user: d.user.clone(),
         items,
         programs,
+        checksums: Some(CHECKSUMS_FILE.into()),
     };
     // Check the finished folder before the manifest marks it complete.
     m.validate().map_err(|e| e.to_string())?;
     manifest::verify_bundle(root, &m).map_err(|e| e.to_string())?;
     m.save(&root.join("manifest.json")).map_err(|e| e.to_string())?;
 
-    let extra = if meter.skipped > 0 {
-        format!(" {} item(s) could not be copied (in use, online-only, or links) and were left out.", meter.skipped)
-    } else {
-        String::new()
+    let extra = match left.len() {
+        0 => String::new(),
+        n => format!(" {n} item(s) were left out; the list is in {LEFT_OUT_FILE} in that folder."),
     };
-    Ok(format!("Your things are saved in the {BUNDLE_DIR} folder. Nothing was moved or deleted on Windows.{extra}"))
+    Ok(format!(
+        "Your things are saved in the {BUNDLE_DIR} folder, and every copy was checked against the original. Nothing was moved or deleted on Windows.{extra}"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    //! These run on the Windows CI runner, on a real NTFS disk.
+    use super::*;
+    use crate::host::FolderFound;
+    use pikko_migrate::checksums::{hash_file, verify_all};
+    use std::time::{Duration, SystemTime};
+
+    const TAKEN: u64 = 981_158_400; // 3 Feb 2001, the date the photo fixture keeps
+
+    fn put(path: &Path, bytes: &[u8]) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+
+    /// A small Windows profile: photos (one with an old date, one with a
+    /// non-English name, one in a sub-folder) and documents.
+    fn profile(base: &Path) -> Discovery {
+        let pics = base.join("Pictures");
+        let docs = base.join("Documents");
+        put(&pics.join("beach.jpg"), &(0..200_000u32).map(|i| (i % 251) as u8).collect::<Vec<_>>());
+        let t = SystemTime::UNIX_EPOCH + Duration::from_secs(TAKEN);
+        fs::File::options().write(true).open(pics.join("beach.jpg")).unwrap().set_modified(t).unwrap();
+        put(&pics.join("2019/Ünïcode 写真.png"), b"png bytes");
+        put(&docs.join("tax 2025.pdf"), b"%PDF-1.7 pretend");
+        put(&docs.join("notes/empty.txt"), b"");
+        let (pb, pf) = measure(&pics);
+        let (db, df) = measure(&docs);
+        Discovery {
+            user: "Asha".into(),
+            folders: vec![
+                FolderFound { kind: FolderKind::Pictures, path: pics, bytes: pb, files: pf },
+                FolderFound { kind: FolderKind::Documents, path: docs, bytes: db, files: df },
+            ],
+            ..Default::default()
+        }
+    }
+
+    fn target(root: PathBuf, fat32: bool) -> BundleTarget {
+        BundleTarget { drive: "T".into(), root, fat32 }
+    }
+
+    fn snapshot(dir: &Path) -> Vec<(PathBuf, [u8; 32], SystemTime)> {
+        let (mut v, mut l) = (Vec::new(), Vec::new());
+        walk(dir, dir, &mut v, &mut l);
+        let mut out: Vec<_> = v
+            .into_iter()
+            .map(|(p, _, _)| {
+                let sum = hash_file(&p).unwrap();
+                let t = fs::metadata(&p).unwrap().modified().unwrap();
+                (p, sum, t)
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    const PICKS: &[Pick] = &[Pick::Folder(FolderKind::Pictures), Pick::Folder(FolderKind::Documents)];
+
+    fn write_to(dir: &Path) -> (Discovery, PathBuf, Result<String, String>) {
+        let d = profile(&dir.join("profile"));
+        let root = dir.join("drive").join(BUNDLE_DIR);
+        let r = write(&target(root.clone(), false), PICKS, &d, 10_000, &|_| {});
+        (d, root, r)
+    }
+
+    #[test]
+    fn bundle_has_every_file_checked_and_windows_is_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = profile(&dir.path().join("profile"));
+        let before = snapshot(&dir.path().join("profile"));
+        let root = dir.path().join("drive").join(BUNDLE_DIR);
+        let words = write(&target(root.clone(), false), PICKS, &d, 10_000, &|_| {}).unwrap();
+        // Same bytes and the same dates on Windows afterwards.
+        assert_eq!(snapshot(&dir.path().join("profile")), before, "Windows files changed");
+        assert!(words.contains("checked"), "{words}");
+
+        let m = Manifest::load(&root.join("manifest.json")).unwrap();
+        assert_eq!(m.checksums.as_deref(), Some(CHECKSUMS_FILE));
+        let sums = Checksums::load(&root.join(CHECKSUMS_FILE)).unwrap();
+        assert_eq!(sums.len(), 4);
+        verify_all(&root, &sums).unwrap();
+        assert!(sums.get("files/Pictures/2019/Ünïcode 写真.png").is_some());
+
+        let beach = root.join("files/Pictures/beach.jpg");
+        let t = SystemTime::UNIX_EPOCH + Duration::from_secs(TAKEN);
+        assert_eq!(fs::metadata(&beach).unwrap().modified().unwrap(), t);
+        assert!(!root.join(LEFT_OUT_FILE).exists());
+        // `sha256sum -c` style: every line names a file that is there.
+        for line in fs::read_to_string(root.join(CHECKSUMS_FILE)).unwrap().lines() {
+            assert!(root.join(&line[66..]).is_file(), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_finished_bundle_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, root, r) = write_to(dir.path());
+        r.unwrap();
+        let manifest_before = fs::read(root.join("manifest.json")).unwrap();
+        let again = write(&target(root.clone(), false), PICKS, &d, 10_000, &|_| {});
+        assert!(again.unwrap_err().contains("already"));
+        assert_eq!(fs::read(root.join("manifest.json")).unwrap(), manifest_before);
+    }
+
+    #[test]
+    fn an_unfinished_folder_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = profile(&dir.path().join("profile"));
+        let root = dir.path().join("drive").join(BUNDLE_DIR);
+        put(&root.join("files/Pictures/half.jpg"), b"half");
+        let r = write(&target(root.clone(), false), PICKS, &d, 10_000, &|_| {});
+        assert!(r.unwrap_err().contains("already has things in it"));
+        assert_eq!(fs::read(root.join("files/Pictures/half.jpg")).unwrap(), b"half");
+        assert!(!root.join("manifest.json").exists());
+    }
+
+    #[test]
+    fn too_little_room_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = profile(&dir.path().join("profile"));
+        let root = dir.path().join("drive").join(BUNDLE_DIR);
+        let r = write(&target(root.clone(), false), PICKS, &d, SPARE_MB, &|_| {});
+        assert!(r.unwrap_err().contains("not enough room"));
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn fat32_refuses_files_of_4_gb_or_more() {
+        assert_eq!(too_big_for_fat32([1, FAT32_MAX, FAT32_MAX + 1, 5 << 30].into_iter()), 2);
+        assert_eq!(too_big_for_fat32([0u64; 0].into_iter()), 0);
+    }
+
+    #[test]
+    fn saved_passwords_and_shortcuts_are_left_out_and_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = profile(&dir.path().join("profile"));
+        let docs = d.folders[1].path.clone();
+        put(&docs.join("Chrome/Login Data"), b"secret");
+        d.folders[1].files += 1;
+        let root = dir.path().join("drive").join(BUNDLE_DIR);
+        let words = write(&target(root.clone(), false), PICKS, &d, 10_000, &|_| {}).unwrap();
+        assert!(words.contains(LEFT_OUT_FILE), "{words}");
+        assert!(!root.join("files/Documents/Chrome/Login Data").exists());
+        let listed = fs::read_to_string(root.join(LEFT_OUT_FILE)).unwrap();
+        assert!(listed.contains("Documents/Chrome/Login Data: it holds saved passwords"), "{listed}");
+    }
+
+    /// Writes a bundle for the cross-check job: CI sets PLUTOS_E2E_BUNDLE to a
+    /// folder, uploads it, and a Linux job runs the real Plutos import on it.
+    #[test]
+    fn writes_a_bundle_for_the_plutos_import_check() {
+        let Some(out) = std::env::var_os("PLUTOS_E2E_BUNDLE").map(PathBuf::from) else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let d = profile(&dir.path().join("profile"));
+        let _ = fs::remove_dir_all(&out);
+        write(&target(out.clone(), false), PICKS, &d, 10_000, &|_| {}).unwrap();
+        assert!(out.join("manifest.json").is_file());
+    }
 }

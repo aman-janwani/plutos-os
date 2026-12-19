@@ -11,7 +11,7 @@ pub mod copy;
 pub mod programs;
 pub mod wifi;
 
-use pikko_migrate::{Browser, FolderKind, Item, Manifest, is_forbidden};
+use pikko_migrate::{Browser, Checksums, FolderKind, Item, Manifest, Sum, is_forbidden};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -22,7 +22,11 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use copy::{Placed, copy_no_clobber, safe_rel, walk_files};
+use copy::{Placed, copy_no_clobber, safe_rel, sum_of, walk_files};
+
+/// The folder names the Windows assistant gives a bundle: today's, then the
+/// name used before the rename to Plutos.
+pub const BUNDLE_NAMES: &[&str] = &["PlutosBundle", "PikkoBundle"];
 
 pub struct Dirs {
     pub home: PathBuf,
@@ -110,7 +114,12 @@ struct Job {
     key: String,
     bytes: u64,
     chromium_bookmarks: bool,
+    /// The file's SHA-256 from the bundle's checksum list, when it has one.
+    sum: Option<Sum>,
 }
+
+const DAMAGED: &str =
+    "was damaged on the way, so it was left out (the original is still on Windows)";
 
 fn folder_dir(k: FolderKind) -> &'static str {
     match k {
@@ -245,11 +254,23 @@ struct Plan {
     printers: Vec<String>,
 }
 
-fn plan(bundle: &Path, m: &Manifest, home: &Path) -> Plan {
+fn plan(bundle: &Path, m: &Manifest, home: &Path, sums: Option<&Checksums>) -> Plan {
     let mut p = Plan {
         jobs: vec![],
         skipped: vec![],
         printers: vec![],
+    };
+    // With a checksum list, only listed files are brought, each with its sum.
+    // `Err` means the file is not listed.
+    let sum_for = |rel: &str| -> Result<Option<Sum>, ()> {
+        match sums {
+            None => Ok(None),
+            Some(c) => c.get(rel).copied().map(Some).ok_or(()),
+        }
+    };
+    let unlisted = |what: String| Skipped {
+        what,
+        reason: "was not in the bundle when it was made, so it was left out".into(),
     };
     let from_windows = |sub: &str| home.join(sub).join("From Windows");
     let mut chromium_seen = 0;
@@ -278,6 +299,10 @@ fn plan(bundle: &Path, m: &Manifest, home: &Path) -> Plan {
                 });
                 continue;
             }
+            let Ok(sum) = sum_for(&whole) else {
+                p.skipped.push(unlisted(whole));
+                continue;
+            };
             let bytes = src.metadata().map(|m| m.len()).unwrap_or(0);
             p.jobs.push(Job {
                 dest: base.join(&sub),
@@ -285,6 +310,7 @@ fn plan(bundle: &Path, m: &Manifest, home: &Path) -> Plan {
                 key: format!("{tag}:{whole}"),
                 bytes,
                 chromium_bookmarks: false,
+                sum,
             });
         }
     };
@@ -302,6 +328,10 @@ fn plan(bundle: &Path, m: &Manifest, home: &Path) -> Plan {
             Item::Wallpaper { rel } => {
                 let src = bundle.join(rel);
                 if safe_rel(rel) && real_file(&src) && !is_forbidden(rel) {
+                    let Ok(sum) = sum_for(rel) else {
+                        p.skipped.push(unlisted("wallpaper".into()));
+                        continue;
+                    };
                     let name = src
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
@@ -313,6 +343,7 @@ fn plan(bundle: &Path, m: &Manifest, home: &Path) -> Plan {
                         key: format!("wp:{rel}"),
                         bytes,
                         chromium_bookmarks: false,
+                        sum,
                     });
                 } else {
                     p.skipped.push(Skipped {
@@ -330,6 +361,10 @@ fn plan(bundle: &Path, m: &Manifest, home: &Path) -> Plan {
                     });
                     continue;
                 }
+                let Ok(sum) = sum_for(rel) else {
+                    p.skipped.push(unlisted("bookmarks".into()));
+                    continue;
+                };
                 let bytes = src.metadata().map(|m| m.len()).unwrap_or(0);
                 let dir = from_windows("Documents");
                 let (dest, chromium) = match browser {
@@ -363,6 +398,7 @@ fn plan(bundle: &Path, m: &Manifest, home: &Path) -> Plan {
                     key: format!("bm:{rel}"),
                     bytes,
                     chromium_bookmarks: chromium,
+                    sum,
                 });
             }
             Item::Printer { name } => p.printers.push(name.clone()),
@@ -431,9 +467,15 @@ pub fn run_import(
         None => return Err("an import is already running".into()),
     };
     let manifest = Manifest::load(&bundle.join("manifest.json")).map_err(|e| e.to_string())?;
+    let sums = match &manifest.checksums {
+        None => None,
+        Some(name) => Some(Checksums::load(&bundle.join(name)).map_err(|e| {
+            format!("the bundle's checksum list could not be read, so nothing was copied ({e})")
+        })?),
+    };
     let mut journal =
         Journal::open(&dirs.state, &bundle_id(&manifest)).map_err(|e| e.to_string())?;
-    let plan = plan(bundle, &manifest, &dirs.home);
+    let plan = plan(bundle, &manifest, &dirs.home, sums.as_ref());
 
     let mut run = Run {
         st: Status {
@@ -468,7 +510,15 @@ pub fn run_import(
         // Chromium bookmarks are converted into a private file first, then copied like any other.
         let mut src = job.src.clone();
         let mut converted = None;
+        let mut expected = job.sum;
         if job.chromium_bookmarks {
+            // Checked as it is in the bundle, then converted into a new file.
+            if let Some(want) = expected.take()
+                && sum_of(&job.src).ok() != Some(want)
+            {
+                run.skip("bookmarks", DAMAGED);
+                continue;
+            }
             let html = fs::read_to_string(&job.src)
                 .map_err(|e| e.to_string())
                 .and_then(|t| chromium_to_html(&t));
@@ -494,7 +544,7 @@ pub fn run_import(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        match copy_no_clobber(&src, &job.dest) {
+        match copy_no_clobber(&src, &job.dest, expected.as_ref()) {
             Ok(placed) => {
                 if matches!(placed, Placed::Renamed(_)) {
                     run.st.renamed += 1;
@@ -516,7 +566,11 @@ pub fn run_import(
             Err(e) => {
                 run.st.total_files = run.st.total_files.saturating_sub(1);
                 run.st.total_bytes = run.st.total_bytes.saturating_sub(job.bytes);
-                run.skip(&name, &format!("could not be copied ({})", e.kind()));
+                if e.kind() == io::ErrorKind::InvalidData {
+                    run.skip(&name, DAMAGED);
+                } else {
+                    run.skip(&name, &format!("could not be copied ({})", e.kind()));
+                }
             }
         }
         if let Some(p) = converted {
@@ -649,9 +703,15 @@ fn mount_points(mounts: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Bundles on drives that are already mounted: `PikkoBundle` at the top of a drive,
-/// and under `Users/*` on a mounted Windows partition. Nothing is mounted here.
+/// Bundles on drives that are already mounted: a bundle folder (`BUNDLE_NAMES`)
+/// at the top of a drive, and under `Users/*` on a mounted Windows partition.
+/// Nothing is mounted here.
 pub fn find_bundles(mounts: &str) -> Vec<(PathBuf, Manifest)> {
+    find_bundles_at(&mount_points(mounts))
+}
+
+/// The same search, on mount points already picked out.
+pub fn find_bundles_at(points: &[PathBuf]) -> Vec<(PathBuf, Manifest)> {
     let mut out = Vec::new();
     let mut try_dir = |d: PathBuf| {
         if real_dir(&d)
@@ -660,14 +720,16 @@ pub fn find_bundles(mounts: &str) -> Vec<(PathBuf, Manifest)> {
             out.push((d, m));
         }
     };
-    for mp in mount_points(mounts) {
-        try_dir(mp.join("PikkoBundle"));
-        if let Ok(users) = fs::read_dir(mp.join("Users")) {
-            for u in users.flatten() {
-                let up = u.path();
-                try_dir(up.join("PikkoBundle"));
-                for sub in ["Desktop", "Documents", "Downloads"] {
-                    try_dir(up.join(sub).join("PikkoBundle"));
+    for mp in points {
+        for name in BUNDLE_NAMES {
+            try_dir(mp.join(name));
+            if let Ok(users) = fs::read_dir(mp.join("Users")) {
+                for u in users.flatten() {
+                    let up = u.path();
+                    try_dir(up.join(name));
+                    for sub in ["Desktop", "Documents", "Downloads"] {
+                        try_dir(up.join(sub).join(name));
+                    }
                 }
             }
         }
