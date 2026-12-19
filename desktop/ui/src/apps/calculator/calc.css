@@ -1,7 +1,7 @@
 /* The Calculator, in a 380 x 600 window, white (board: PvCalculator; the
    frame draws the page --page and the text --ink, startApp's look "light").
    Keys sit on --soft-fill with 12px corners: digits and the editing keys
-   (backspace, brackets) in ink, the operators, AC and % in --brand at 600,
+   (backspace) in ink, the operators, C, ± and % in --brand at 600,
    and "=" the one --brand key with white text. The sum above the answer is
    --quiet; the answer is Inter Display at 600. A chosen tab is
    --chosen-fill. Inter Display for the numbers, Inter for the interface.
@@ -161,11 +161,11 @@
 .main-keys {
   flex: 1;
   min-height: 0;
-  grid-template-rows: repeat(5, minmax(0, 1fr)) 48px;
+  grid-template-rows: repeat(5, minmax(0, 1fr));
 }
 .sci-keys {
   flex: none;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(6, 1fr);
   grid-auto-rows: 34px;
   gap: 6px;
 }
@@ -216,7 +216,7 @@
   letter-spacing: 0; /* Inter Display is already drawn tight */
 }
 /* The scientific keys are words and signs the drawing does not show: ink on
-   the same soft keys, so blue stays for the four operators, AC and %. */
+   the same soft keys, so blue stays for the four operators, C, ± and %. */
 .key.sci {
   color: var(--ink);
   font-family: var(--font-ui);
@@ -226,13 +226,12 @@
   letter-spacing: var(--ls-body);
 }
 .key.eq {
-  grid-column: 1 / -1;
   background: var(--brand);
   border-color: var(--brand);
   color: var(--page);
   font-weight: var(--fw-semibold);
-  font-size: var(--fs-large-title);
-  line-height: var(--lh-large-title);
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
   letter-spacing: 0; /* Inter Display is already drawn tight */
 }
 .key.eq:hover {

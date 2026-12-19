@@ -112,3 +112,20 @@ export function backspace(expr: string): string {
 export function plainAnswer(text: string): string | null {
   return /^-?[\d,]+(\.\d+)?$/.test(text) ? text.replaceAll(",", "") : null;
 }
+
+/** `expr` with the sign of its last number turned round (±): a minus that
+ * belongs to that number (at the start, or after "(" or an operator) is
+ * taken off, otherwise one is put in front of it. Nothing changes when the
+ * sum does not end in a number. The engine reads a minus after an operator
+ * as the number's own sign ("2×−3"). */
+export function negate(expr: string): string {
+  const n = trailingNumber(expr);
+  if (n === "") return expr;
+  const at = expr.length - n.length;
+  const before = expr[at - 1];
+  if (before === "−") {
+    const prior = expr[at - 2];
+    if (prior === undefined || prior === "(" || isOp(prior)) return expr.slice(0, at - 1) + n;
+  }
+  return `${expr.slice(0, at)}−${n}`;
+}

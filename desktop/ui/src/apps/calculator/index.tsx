@@ -31,7 +31,7 @@ import { registerVerb, type VerbResult } from "../../lib/pap/verbs";
 import { type AppApi, startApp } from "../_shell";
 import { failed, refused, startPap } from "../_shell/pap";
 import "./calc.css";
-import { append, backspace, continuesAnswer, type Grouping, groupExpr, KEYBOARD_TOKENS, plainAnswer } from "./entry";
+import { append, backspace, continuesAnswer, type Grouping, groupExpr, KEYBOARD_TOKENS, negate, plainAnswer } from "./entry";
 
 const TABS = [
   { value: "standard", label: "Standard" },
@@ -45,7 +45,7 @@ interface Key {
   token: string;
   name?: string;
   /** How it is drawn (PvCalculator): none for a digit or an editing key
-   *  (ink), "fn" for AC and %, "op" for the operators (both blue), "eq" for =
+   *  (ink), "fn" for C, ± and %, "op" for the operators (both blue), "eq" for =
    *  (the blue key), "sci" for the scientific keys. */
   kind?: "fn" | "op" | "eq" | "sci";
 }
@@ -61,17 +61,19 @@ export const MAX_EXPR = 200;
 
 /** A sum as the keypad writes it: ×, ÷ and − for *, / and -. */
 const asTyped = (expr: string): string => expr.replace(/\*/g, "×").replace(/\//g, "÷").replace(/-/g, "−");
+// As drawn (PvCalculator): C ± % ÷, the digits with × − + down the side, and
+// 0 . ⌫ = along the foot, = the one blue key. Brackets are on the keyboard
+// and in the scientific keys.
 const STANDARD: Key[][] = [
-  [k("AC", "clear", "Clear", "fn"), k("⌫", "back", "Backspace"), k("%", "%", "percent", "fn"), k("÷", "÷", "divide", "op")],
+  [k("C", "clear", "Clear", "fn"), k("±", "negate", "plus minus", "fn"), k("%", "%", "percent", "fn"), k("÷", "÷", "divide", "op")],
   [k("7"), k("8"), k("9"), k("×", "×", "times", "op")],
   [k("4"), k("5"), k("6"), k("−", "−", "minus", "op")],
   [k("1"), k("2"), k("3"), k("+", "+", "plus", "op")],
-  [k("(", "(", "open bracket"), k(")", ")", "close bracket"), k("0"), k(".", ".", "point")],
-  [k("=", "equals", "Equals", "eq")],
+  [k("0"), k(".", ".", "point"), k("⌫", "back", "Backspace"), k("=", "equals", "Equals", "eq")],
 ];
 const SCIENTIFIC: Key[][] = [
-  [k("sin", "sin(", "sin", "sci"), k("cos", "cos(", "cos", "sci"), k("tan", "tan(", "tan", "sci"), k("asin", "asin(", "asin", "sci"), k("acos", "acos(", "acos", "sci")],
-  [k("atan", "atan(", "atan", "sci"), k("ln", "ln(", "ln", "sci"), k("log", "log(", "log", "sci"), k("exp", "exp(", "exp", "sci"), k("√", "sqrt(", "square root", "sci")],
+  [k("sin", "sin(", "sin", "sci"), k("cos", "cos(", "cos", "sci"), k("tan", "tan(", "tan", "sci"), k("asin", "asin(", "asin", "sci"), k("acos", "acos(", "acos", "sci"), k("(", "(", "open bracket", "sci")],
+  [k("atan", "atan(", "atan", "sci"), k("ln", "ln(", "ln", "sci"), k("log", "log(", "log", "sci"), k("exp", "exp(", "exp", "sci"), k("√", "sqrt(", "square root", "sci"), k(")", ")", "close bracket", "sci")],
   [k("π", "π", "pi", "sci"), k("e", "e", "e", "sci"), k("^", "^", "power", "sci"), k("!", "!", "factorial", "sci"), k("Deg", "angle", "", "sci")],
 ];
 
@@ -209,6 +211,13 @@ function Calculator({ boot }: { boot: Boot }) {
       if (token === "equals") return evaluate();
       if (token === "back") {
         setEntry({ ...EMPTY, expr: backspace(e.expr) });
+        return;
+      }
+      if (token === "negate") {
+        // On an answer, ± turns the answer itself round and carries on from it.
+        const plain = e.result !== null ? plainAnswer(e.result) : e.expr;
+        if (plain === null) return;
+        setEntry({ ...EMPTY, expr: negate(asTyped(plain)) });
         return;
       }
       let base = e.expr;
@@ -437,8 +446,7 @@ function Calculator({ boot }: { boot: Boot }) {
             type="button"
             class={`key ${key.kind ?? "num"}`}
             data-pap-key={papKey(key)}
-            data-wide={row.length === 1 ? "true" : undefined}
-            aria-label={key.token === "angle" ? `Angle: ${angle}` : (key.name ?? key.label)}
+                        aria-label={key.token === "angle" ? `Angle: ${angle}` : (key.name ?? key.label)}
             onMouseDown={(ev) => ev.preventDefault()}
             onClick={() => press(key.token)}
           >

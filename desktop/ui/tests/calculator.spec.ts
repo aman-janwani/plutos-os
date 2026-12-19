@@ -87,6 +87,41 @@ test("scientific sin 30 in degrees is 0.5", async ({ page }) => {
   await expect(result(page)).toHaveText("-1");
 });
 
+test("the keys are laid out as drawn: C ± % ÷ on top, 0 . ⌫ = along the foot", async ({ page }) => {
+  await mountApp(page, "calculator");
+  const labels = await page.locator(".main-keys .key").allTextContents();
+  expect(labels).toEqual(["C", "±", "%", "÷", "7", "8", "9", "×", "4", "5", "6", "−", "1", "2", "3", "+", "0", ".", "⌫", "="]);
+  // = is one key wide, like the others, and the one blue key.
+  const [seven, eq] = await Promise.all([page.locator(".key", { hasText: /^7$/ }).boundingBox(), page.getByRole("button", { name: "Equals" }).boundingBox()]);
+  expect(Math.round(eq!.width)).toBe(Math.round(seven!.width));
+  await expect(page.getByRole("button", { name: "Equals" })).toHaveCSS("background-color", "rgb(31, 79, 196)");
+  // Brackets moved to the scientific keys.
+  await expect(page.getByRole("button", { name: "open bracket" })).toHaveCount(0);
+  await tab(page, "Scientific");
+  await expect(page.getByRole("button", { name: "open bracket" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "close bracket" })).toBeVisible();
+});
+
+test("± turns the last number round, and an answer too", async ({ page }) => {
+  await mountApp(page, "calculator");
+  await page.keyboard.type("12");
+  await key(page, "plus minus");
+  await expect(result(page)).toHaveText("−12");
+  await key(page, "plus minus");
+  await expect(result(page)).toHaveText("12");
+  await page.keyboard.type("*3");
+  await key(page, "plus minus");
+  await expect(result(page)).toHaveText("12×−3");
+  await page.keyboard.press("Enter");
+  await expect(result(page)).toHaveText("-36");
+  await key(page, "plus minus");
+  await expect(result(page)).toHaveText("36");
+  // After an operator, with no number yet, ± does nothing.
+  await page.keyboard.type("+");
+  await key(page, "plus minus");
+  await expect(result(page)).toHaveText("36+");
+});
+
 test("convert km to miles updates both fields", async ({ page }) => {
   await mountApp(page, "calculator");
   await tab(page, "Convert");
