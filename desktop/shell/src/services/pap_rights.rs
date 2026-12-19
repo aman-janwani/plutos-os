@@ -9,7 +9,12 @@
 //!   given at once; "Always" is also saved; a session's grants go when its
 //!   session ends, or agentd goes;
 //! - Settings' changes come as `Shell1.SetRights`, which only the installed
-//!   `pikko-app` may call (`dbus_shell`), and are saved.
+//!   `pikko-app` may call (`dbus_shell`), and are saved, never while a
+//!   screen session runs (Task 25: the assistant can't change its own
+//!   rights through Settings);
+//! - the looking dot's "Stop reading <App>" (Task 25) takes the app's `see`
+//!   away for the screen session, in the compositor at once; nothing is
+//!   saved.
 //!
 //! The logic is `pikko_shell_core::pap_rights`; this is the GTK side.
 
@@ -115,8 +120,19 @@ impl PapRights {
             AgentSignal::Event(Response::Session(view)) if ended(view.phase) => {
                 self.table.borrow_mut().end_session();
             }
-            // No session outlives agentd (or a new agentd).
-            AgentSignal::Up(_) | AgentSignal::Down | AgentSignal::TooOld => {
+            // A screen session runs: Settings waits until it ends.
+            AgentSignal::Event(Response::Session(_)) => {
+                self.table.borrow_mut().set_running(true);
+                return;
+            }
+            // agentd is there (again): its grants for this shell are gone,
+            // and its status says whether a screen session runs now (the
+            // shell may have restarted mid-session), until it says it ended.
+            AgentSignal::Up(status) => {
+                self.table.borrow_mut().agent_up(status.screen_session);
+            }
+            // No session outlives agentd.
+            AgentSignal::Down | AgentSignal::TooOld => {
                 self.table.borrow_mut().end_session();
             }
             _ => return,
@@ -124,7 +140,14 @@ impl PapRights {
         self.push();
     }
 
-    /// Settings' `SetRights`: saved, and given at once.
+    /// Whether a screen session is running (the looking dot stays on, and
+    /// Settings can't change the rights).
+    pub fn running(&self) -> bool {
+        self.table.borrow().running()
+    }
+
+    /// Settings' `SetRights`: saved, and given at once. Refused while a
+    /// screen session runs ("Stop Plutos first to change this.").
     pub fn set_rights(&self, app_id: &str, bits: u8) -> Result<(), String> {
         let file = self
             .table
@@ -134,6 +157,15 @@ impl PapRights {
         self.write(file)?;
         self.push();
         Ok(())
+    }
+
+    /// The looking dot's "Stop reading <App>": its rights without see (and
+    /// see text, act and pixels) until the screen session ends, given to
+    /// the compositor at once. True when that changed anything.
+    pub fn stop_reading(&self, app_id: &str) -> bool {
+        let changed = self.table.borrow_mut().stop_reading(app_id);
+        self.push();
+        changed
     }
 
     /// Saves `file` and takes it as the saved rights.
@@ -160,7 +192,7 @@ fn load(path: Option<&std::path::Path>) -> RightsFile {
 }
 
 /// A session phase after which nothing more is done.
-fn ended(phase: SessionPhase) -> bool {
+pub fn ended(phase: SessionPhase) -> bool {
     matches!(
         phase,
         SessionPhase::Done

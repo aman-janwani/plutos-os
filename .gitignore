@@ -21,6 +21,8 @@ marketing/audio/
 # Local working notes
 .superpowers/
 test-artifacts/
+# The offline test's on-device model (desktop/docker/rig/offline/fetch_model.sh).
+desktop/docker/rig/offline/cache/
 
 # The OOXML checker's dotnet build output (core/fidelity/run.sh builds it in place).
 core/fidelity/check_ooxml/obj/

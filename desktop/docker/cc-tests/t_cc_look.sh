@@ -139,8 +139,13 @@ echo "ok: screen_access_on_takes_effect_without_restarting_agentd"
 "$PIKKO" device-only on >/dev/null
 look_out
 rig_assert_eq "$RC" 2 "This device only refuses a cloud look"
+# With the text loop on (the default) the look goes to the on-device model
+# (Task 38); none is set here, so it is refused with the words that say how
+# to choose one, as a real agentd says them (the fake source plays the
+# on-device model only with --fake-local-script, Task 39).
 case "$OUT" in
   *"keep everything on the device"*) ;;
+  *"which on-device model"*"pikko models set local_agent_model"*) ;;
   *) rig_assert_eq "$OUT" "the device-only words" "refused in words" ;;
 esac
 "$PIKKO" device-only off >/dev/null

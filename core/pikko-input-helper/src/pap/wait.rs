@@ -78,6 +78,11 @@ pub fn applied() {
     APPLIED.send_modify(|n| *n = n.wrapping_add(1));
 }
 
+/// Wakes on each [`applied`] (teaching marks follow their nodes, Task 32).
+pub fn watch_applied() -> watch::Receiver<u64> {
+    APPLIED.subscribe()
+}
+
 /// The clock tokio keeps (paused in tests), as a std instant.
 fn now() -> Instant {
     tokio::time::Instant::now().into_std()

@@ -8,8 +8,8 @@
 #                                  while the button's words are Tamil
 #   agent_invoke_does_not_count_as_student_press
 #                                  a press asked by name (an invoke, as the
-#                                  agent does) runs the export but never ends
-#                                  the wait
+#                                  agent does) runs the export, and a wait
+#                                  begun right after it times out
 #   advances_only_on_student_press the student's own press (Enter on the
 #                                  focused button: their keyboard) ends it,
 #                                  and the export is made
@@ -119,7 +119,7 @@ wait_begin() {
 }
 # The wait's outcome: true, timed_out, or what it said.
 wait_end() {
-  wait "$WAIT_PID" || true
+  [ -z "$WAIT_PID" ] || wait "$WAIT_PID" || true
   tail -n 1 "$PAP_TMP/wait.out" |
     jq -r 'if .kind == "pap_waited" then (.value.outcome | if type == "object" then keys[0] else . end) else tostring end' 2>/dev/null ||
     tail -n 1 "$PAP_TMP/wait.out"
@@ -137,12 +137,17 @@ lesson() {
   rm -f "$PDF"
 
   # ---- agent_invoke_does_not_count_as_student_press
-  wait_begin 6000
-  out="$(pap press export.pdf)"
-  echo "$out" >"$PAP_TMP/invoke.out"
-  echo "$out" | grep -qi '"done"' || fail "the invoke didn't run ($lang): $out"
+  # One helper answers one request at a time (as agentd asks), so the press
+  # is asked by name and the wait begins right after it, while the page's
+  # click is still on its way: what it sends must not end the wait.
+  "$DRIVE" --fake-guard "$RIG_RUNTIME/guard.json" \
+    "{\"PapInvoke\": {\"app_id\": \"org.pikkoos.Office\", \"verb\": \"press\", \"params\": {}, \"timeout_ms\": 2000, \"key\": \"export.pdf\"}}" \
+    "{\"op\": \"pap_wait\", \"cond\": \"pressed export.pdf\", \"timeout_ms\": 4000}" \
+    >"$PAP_TMP/invoke.out" 2>"$PAP_TMP/wait.err"
+  grep -qi '"done"' "$PAP_TMP/invoke.out" || fail "the invoke didn't run ($lang): $(head -c 600 "$PAP_TMP/invoke.out")"
   rig_wait '[ -f "$PDF" ]' 20 || fail "the invoke made no PDF ($lang)"
-  got+=("$(wait_end)")
+  cp "$PAP_TMP/invoke.out" "$PAP_TMP/wait.out"
+  got+=("$(WAIT_PID="" wait_end)")
   rm -f "$PDF"
 
   # ---- advances_only_on_student_press: Enter on the focused Export PDF.

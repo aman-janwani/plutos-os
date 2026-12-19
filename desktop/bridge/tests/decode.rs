@@ -10,10 +10,11 @@ use pikko_bridge::{
     FirstPlugView, GreeterPowerAction, GreeterState, HomeReview, IndicatorKind, IndicatorView,
     LockAuthState, LockCard, MAX_MESSAGE_BYTES, MediaAction, MediaState, MediaView, MovedItem,
     Namespace, NativeSlot, NetworkKind, NotificationAction, NotificationView, OpenWithApp, OsdKind,
-    PlugChoice, PowerAction, PowerView, Rect, Reply, ResultAction, ResultGroup, ResultItem,
-    ResultKind, SearchMode, ShellTarget, Side, SleptCardView, SleptKind, SnippetView, SoundOutput,
-    Surface, TextScale, TierGroup, TierKind, ToastChoice, TrayMenuRow, UserTile, WallpaperScreen,
-    WifiNet, WifiView, WindowAction, WindowView, allowed, decode, pap_surface_name,
+    PapReadingView, PlugChoice, PowerAction, PowerView, Rect, Reply, ResultAction, ResultGroup,
+    ResultItem, ResultKind, SearchMode, ShellTarget, Side, SleptCardView, SleptKind, SnippetView,
+    SoundOutput, Surface, TextScale, TierGroup, TierKind, ToastChoice, TrayMenuRow, UserTile,
+    WallpaperScreen, WifiNet, WifiView, WindowAction, WindowView, allowed, decode,
+    pap_surface_name,
 };
 use ts_rs::{Config, TS, TypeVisitor};
 use uuid::Uuid;
@@ -226,6 +227,36 @@ fn the_menu_bar_can_ask_to_stop_all_jobs_with_no_arguments() {
     // Arguments are refused, not ignored.
     let with_args = body(serde_json::json!({"call":"shell_stop_jobs","args":{"id":"x"}}));
     assert!(decode(Surface::MenuBar, &with_args).is_err());
+}
+
+/// The looking dot's "Stop reading <App>": one app id, in the shell's
+/// namespace (the host answers only the menu bar), nothing else.
+#[test]
+fn the_menu_bar_can_ask_to_stop_reading_one_app() {
+    let stop =
+        body(serde_json::json!({"call":"shell_stop_reading","args":{"app_id":"org.example.Mail"}}));
+    let call = Call::ShellStopReading {
+        app_id: "org.example.Mail".into(),
+    };
+    assert_eq!(decode(Surface::MenuBar, &stop).unwrap().body, call);
+    assert_eq!(call.namespace(), Namespace::Shell);
+    // No other field, and the id is needed.
+    let extra =
+        body(serde_json::json!({"call":"shell_stop_reading","args":{"app_id":"a","all":true}}));
+    assert!(decode(Surface::MenuBar, &extra).is_err());
+    let none = body(serde_json::json!({"call":"shell_stop_reading"}));
+    assert!(decode(Surface::MenuBar, &none).is_err());
+    // The event it follows: the apps read, each by id and plain name.
+    assert_eq!(
+        serde_json::to_value(Event::PapReading {
+            apps: vec![PapReadingView {
+                app_id: "org.example.Mail".into(),
+                name: "Mail".into(),
+            }],
+        })
+        .unwrap(),
+        serde_json::json!({"event":"pap_reading","data":{"apps":[{"app_id":"org.example.Mail","name":"Mail"}]}})
+    );
 }
 
 /// The menu bar opens shell things and asks to log out; it never reaches
@@ -2312,7 +2343,7 @@ fn no_call_takes_a_path_or_command() {
     // tag (a field may be a union too: `id: number | null`).
     let call_inline = &types[0].1;
     let variants = call_inline.matches("{ \"call\": ").count();
-    assert_eq!(variants, 113, "{call_inline}");
+    assert_eq!(variants, 114, "{call_inline}");
 
     let mut seen_fields = Vec::new();
     for (ty, inline) in &types {

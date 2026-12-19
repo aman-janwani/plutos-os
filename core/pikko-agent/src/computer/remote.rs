@@ -25,8 +25,8 @@ use super::helper_protocol::{
 use super::pap::stream::{FrameReader, NotTaken};
 use super::pap::wire::{CANT_WAIT_HERE, MAX_PRESS_WAIT_MS, MAX_WAIT_MS};
 use super::pap::{
-    CANT_INVOKE, CANT_NAME_FILES, CANT_READ_TREES, INVOKE_ANSWER_WITHIN, PapConfig, PapFiles,
-    PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead, PapUpdate,
+    CANT_INVOKE, CANT_NAME_FILES, CANT_READ_TREES, CANT_TEACH, INVOKE_ANSWER_WITHIN, Mark,
+    PapConfig, PapFiles, PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead, PapUpdate,
 };
 
 const SLOW: &str = "The screen helper took too long to answer.";
@@ -600,6 +600,19 @@ impl InputHelper for RemoteHelper {
         timeout: Duration,
     ) -> Result<pap_tree::WaitOutcome, HelperError> {
         self.wait(cond, timeout).await
+    }
+    async fn pap_teach(&self, marks: Vec<Mark>) -> Result<(), HelperError> {
+        // No helper runs: nothing is drawn, and none is started to clear.
+        if marks.is_empty() && self.conn.lock().await.is_none() {
+            return Ok(());
+        }
+        match self.ask(&Request::PapTeach { marks }, done).await {
+            // A helper from before teaching marks.
+            Err(HelperError::Failed(w)) if w == BAD_REQUEST => {
+                Err(HelperError::Failed(CANT_TEACH.into()))
+            }
+            other => other,
+        }
     }
 }
 

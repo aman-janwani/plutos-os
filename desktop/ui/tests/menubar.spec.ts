@@ -607,6 +607,47 @@ test("menubar_shows_the_looking_dot_only_when_looking", async ({ page }) => {
   await expect(page.locator('[data-part="looking"]')).toHaveCount(0);
 });
 
+// The looking dot while Plutos reads apps (PAP Task 25): it opens the list
+// of them, each with "Stop reading <App>".
+const reading = (...apps: [string, string][]): Event => ({
+  event: "pap_reading",
+  data: { apps: apps.map(([app_id, name]) => ({ app_id, name })) },
+});
+
+test("looking_dot_lists_the_apps_read_and_stops_one", async ({ page }) => {
+  await open(page);
+  await expect(page.locator('[data-part="looking"]')).toHaveCount(0);
+  await emit(page, reading(["org.example.Mail", "Mail"], ["org.pikkoos.Notes", "Notes <b>2</b>"]));
+  const dot = page.getByRole("button", { name: "Plutos is reading Mail, Notes <b>2</b>" });
+  await expect(dot).toBeVisible();
+  await expect(dot).toHaveAttribute("data-part", "looking");
+  await dot.click();
+  const card = page.getByRole("dialog", { name: "Plutos is reading" });
+  await expect(card).toBeVisible();
+  // Names are text, never markup.
+  await expect(card.getByRole("button", { name: /^Stop reading/ })).toHaveText(["Stop reading Mail", "Stop reading Notes <b>2</b>"]);
+  expect(await card.locator("b").count()).toBe(0);
+  await clearCalls(page);
+  await card.getByRole("button", { name: "Stop reading Mail" }).click();
+  expect(await calls(page)).toEqual([{ call: "shell_stop_reading", args: { app_id: "org.example.Mail" } }]);
+  // The host sends the list back without it; the card follows.
+  await emit(page, reading(["org.pikkoos.Notes", "Notes"]));
+  await expect(card.getByRole("button", { name: /^Stop reading/ })).toHaveText(["Stop reading Notes"]);
+  // Nothing read any more: the dot and its card go.
+  await emit(page, reading());
+  await expect(card).toHaveCount(0);
+  await expect(page.locator('[data-part="looking"]')).toHaveCount(0);
+});
+
+test("looking_dot_says_the_hosts_refusal", async ({ page }) => {
+  await mount(page, "menubar", [BAR, indicator("device"), reading(["org.example.Mail", "Mail"])], {
+    replies: { shell_stop_reading: { err: "Plutos isn't reading that app now." } },
+  });
+  await page.locator('[data-part="looking"]').click();
+  await page.getByRole("button", { name: "Stop reading Mail" }).click();
+  await expect(page.getByRole("alert")).toHaveText("Plutos isn't reading that app now.");
+});
+
 // Present (Task 26): offered while two screens extend the desktop; the
 // same item turns it off.
 const present = (available: boolean, on: boolean): Event => ({ event: "present", data: { available, on } });

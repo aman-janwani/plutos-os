@@ -371,12 +371,15 @@ fn judge_in(
         return reject("I'm not allowed to use that app or window.");
     }
     // In the text loop no click, drag or typing lands in Plutos's Settings
-    // window.
-    if text_loop
-        && !matches!(action, ComputerAction::Scroll { .. })
-        && involved.iter().any(|e| e.app_bundle == SETTINGS_APP)
-    {
-        return reject(SETTINGS_WORDS);
+    // window. In any loop none lands on what Plutos may see and use
+    // (Task 25): only the person changes the apps' rights.
+    if !matches!(action, ComputerAction::Scroll { .. }) {
+        if involved.iter().any(|e| in_rights_section(e)) {
+            return reject(RIGHTS_WORDS);
+        }
+        if text_loop && involved.iter().any(|e| e.app_bundle == SETTINGS_APP) {
+            return reject(SETTINGS_WORDS);
+        }
     }
     if let Some(reason) = involved.iter().find_map(|e| hard_stop(e)) {
         return Verdict::HandOver { reason };
@@ -446,6 +449,22 @@ fn judge_in(
 pub const SETTINGS_APP: &str = "org.pikkoos.Settings";
 /// What a refusal says for a click or typing in a Settings window.
 pub const SETTINGS_WORDS: &str = "Settings is yours to change, so I didn't touch it.";
+
+/// The switches of Settings' "Apps Plutos can see and use" (Task 25), by
+/// their names (each switch's label toggles it too, and has its name).
+pub const RIGHTS_SWITCHES: [&str; 5] = ["See", "Read text", "Use", "Pixels", "Teach"];
+/// The section's heading (its area runs from it to its last switch).
+pub const RIGHTS_SECTION: &str = "Apps Plutos can see and use";
+/// Why nothing lands there, in any loop.
+pub const RIGHTS_WORDS: &str =
+    "Only you can change what Plutos may see and use, so I didn't touch it.";
+
+/// Whether `e` is one of the switches (or their labels) of Settings'
+/// "Apps Plutos can see and use": never clicked, dragged or typed into by
+/// the assistant, whatever the loop. No other part of Settings is named so.
+pub fn in_rights_section(e: &Element) -> bool {
+    e.app_bundle == SETTINGS_APP && RIGHTS_SWITCHES.contains(&e.name.trim())
+}
 /// What a refusal says for anything but scrolling in a see-only part.
 pub const SEE_ONLY_WORDS: &str = "I can only look at that, so I didn't touch it.";
 /// An app the person lets Plutos read but not use (its `act` right is off).

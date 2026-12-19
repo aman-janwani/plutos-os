@@ -12,12 +12,20 @@
 //! node keyed KEY, under the node keyed KEY2 if one is named, or the window's
 //! verb VERB) is there, for at most 5 s, then the action is invoked on that
 //! node (on the window without a key) and its answer printed as one JSON line
-//! (`{"kind":"pap_invoked","value":...}`).
+//! (`{"kind":"pap_invoked","value":...}`). `"name": NAME` in place of `key`
+//! names the node by its name, for apps that give no keys (Task 41).
 //!
 //! `{"PapClick": {"app_id": ID, "key": KEY, "in": KEY2}}` finds the node the
 //! same way and clicks it by position, as the text loop does (a `Perform` of
 //! a click on its ref, with the seq of the tree it was found in). The node's
 //! states and bounds go to stderr.
+//!
+//! `{"PapTeach": {"app_id": ID, "key": KEY, "in": KEY2, "kind": KIND}}`
+//! finds the node the same way and pins one teaching mark of KIND
+//! (`arrow`, the default, `highlight` or `steps`) to it (PAP Task 32). Before
+//! the answer it prints `{"teach_node":{"id":ID,"bounds":[X,Y,W,H]}}`, the
+//! node's id and screen bounds in the tree it was found in. With `wait:FILE`
+//! after it, the helper keeps following the mark meanwhile.
 //!
 //! `{"PapUndo": {"app_id": ID, "namespace": NS, "tab": TAB,
 //! "token": TOKEN}}` (`tab`, the key of the tab it was made in, may be left
@@ -49,7 +57,7 @@ use std::sync::Arc;
 use pikko_agent::computer::consent::ScreenAccess;
 use pikko_agent::computer::helper_protocol::handle;
 use pikko_agent::computer::pap::undo::{AppUndo, ScreenToken};
-use pikko_agent::computer::pap::{PapInvoke, PapRead, PapScope, PapUpdate};
+use pikko_agent::computer::pap::{Mark, PapInvoke, PapRead, PapScope, PapUpdate};
 use pikko_agent::computer::service::{ComputerService, HelperFactory, VisionSource};
 use pikko_agent::computer::{
     Button, ChildLauncher, ComputerAction, ElementId, InputHelper, RemoteHelper, Request,
@@ -381,8 +389,12 @@ struct Named {
     params: serde_json::Value,
     timeout_ms: u32,
     key: Option<String>,
+    /// The name of the node, when it has no key.
+    name: Option<String>,
     /// The key of a node around the one keyed `key`.
     within: Option<String>,
+    /// Pins a teaching mark of this kind to the node instead.
+    teach: Option<String>,
 }
 
 /// `{"PapInvoke": {...}}` or `{"PapClick": {...}}`, if `text` is one (see the
@@ -392,7 +404,14 @@ fn named_action(text: &str) -> Option<Result<Named, String>> {
     let v: Value = serde_json::from_str(text).ok()?;
     let v = v.as_object()?;
     let click = v.contains_key("PapClick");
-    let o = v.get(if click { "PapClick" } else { "PapInvoke" })?;
+    let teach = v.contains_key("PapTeach");
+    let o = v.get(if click {
+        "PapClick"
+    } else if teach {
+        "PapTeach"
+    } else {
+        "PapInvoke"
+    })?;
     let str_of = |k: &str| o.get(k).and_then(Value::as_str).map(str::to_string);
     Some((|| {
         Ok(Named {
@@ -401,6 +420,7 @@ fn named_action(text: &str) -> Option<Result<Named, String>> {
             verb: match str_of("verb") {
                 Some(v) => v,
                 None if click => "click".into(),
+                None if teach => "teach".into(),
                 None => return Err("it needs a verb".into()),
             },
             params: o.get("params").cloned().unwrap_or(Value::Null),
@@ -412,7 +432,9 @@ fn named_action(text: &str) -> Option<Result<Named, String>> {
                     .ok_or("timeout_ms is a number of ms")?,
             },
             key: str_of("key"),
+            name: str_of("name"),
             within: str_of("in"),
+            teach: teach.then(|| str_of("kind").unwrap_or_else(|| "arrow".into())),
         })
     })())
 }
@@ -440,6 +462,20 @@ impl Named {
                 .map_err(|e| format!("The helper couldn't read the trees: {e}"))?;
             let m = mirror_of(&update)?;
             let node = self.node_in(&m);
+            if let (Some(kind), Some(n)) = (&self.teach, node.and_then(|id| m.node(id))) {
+                let b = n.bounds.unwrap_or_default();
+                println!(
+                    "{}",
+                    serde_json::json!({"teach_node": {"id": n.id, "bounds": [b.x, b.y, b.w, b.h]}})
+                );
+                let mark = match kind.as_str() {
+                    "arrow" => Mark::Arrow { node: n.id },
+                    "highlight" => Mark::Highlight { node: n.id },
+                    "steps" => Mark::Steps { nodes: vec![n.id] },
+                    other => return Err(format!("No teaching mark of kind {other}")),
+                };
+                return Ok(Request::PapTeach { marks: vec![mark] });
+            }
             if let Some(n) = node.filter(|_| self.click).and_then(|id| m.node(id)) {
                 eprintln!("{} is {:?} at {:?}", n.name, n.states, n.bounds);
                 return Ok(Request::Perform {
@@ -491,6 +527,9 @@ impl Named {
     fn node_in(&self, m: &pap_tree::Mirror) -> Option<u64> {
         let window_key = format!("window.{}", self.app_id);
         let window = m.iter().find(|n| n.key.as_deref() == Some(&window_key))?;
+        if let (None, Some(name)) = (&self.key, &self.name) {
+            return named_under(m, window, name).map(|n| n.id);
+        }
         match &self.key {
             Some(k) => {
                 // Under that window only.
@@ -508,6 +547,32 @@ impl Named {
                 .then_some(window.id),
         }
     }
+}
+
+/// A node named `name` under `top`: one with actions if there is one (a
+/// button, not the label inside it).
+fn named_under<'a>(
+    m: &'a pap_tree::Mirror,
+    top: &pap_tree::Node,
+    name: &str,
+) -> Option<&'a pap_tree::Node> {
+    let mut stack = top.children.clone();
+    let mut seen = std::collections::HashSet::new();
+    let mut found: Vec<&pap_tree::Node> = Vec::new();
+    while let Some(id) = stack.pop() {
+        let Some(n) = m.node(id).filter(|_| seen.insert(id)) else {
+            continue;
+        };
+        if n.name == name {
+            found.push(n);
+        }
+        stack.extend(n.children.iter().copied());
+    }
+    found
+        .iter()
+        .find(|n| !n.actions.is_empty())
+        .or(found.first())
+        .copied()
 }
 
 /// The node keyed `key` under `top`.

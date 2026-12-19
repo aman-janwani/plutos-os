@@ -57,8 +57,21 @@ fn state_json_has_the_documented_fields() {
         },
         privacy: PrivacyInfo::default(),
         phones: vec![],
+        reading: vec!["org.example.Mail".into()],
+        dot: true,
         idle: "active".into(),
         first_run: None,
+        teach_marks: vec![pikko_bridge::TeachMark {
+            kind: pikko_bridge::TeachKind::Arrow,
+            rect: pikko_bridge::TeachRect {
+                x: 110.0,
+                y: 70.0,
+                w: 80.0,
+                h: 24.0,
+            },
+            text: String::new(),
+            n: 0,
+        }],
     };
     let v = serde_json::to_value(&state).unwrap();
     assert_eq!(
@@ -70,6 +83,7 @@ fn state_json_has_the_documented_fields() {
             "canned_asks",
             "cc_bar",
             "cc_calls",
+            "dot",
             "first_run",
             "gamma",
             "held",
@@ -81,8 +95,10 @@ fn state_json_has_the_documented_fields() {
             "phones",
             "privacy",
             "protected",
+            "reading",
             "refused_loads",
             "surfaces",
+            "teach_marks",
             "toplevels",
             "web_process_pids"
         ]
@@ -107,6 +123,10 @@ fn state_json_has_the_documented_fields() {
             v["looking"].clone()
         ),
         (json!("looking"), json!(2), json!(true))
+    );
+    assert_eq!(
+        v["teach_marks"][0],
+        json!({"kind": "arrow", "rect": {"x": 110.0, "y": 70.0, "w": 80.0, "h": 24.0}, "text": "", "n": 0})
     );
     let back: ShellTestState = serde_json::from_value(v).unwrap();
     assert_eq!(back, state);

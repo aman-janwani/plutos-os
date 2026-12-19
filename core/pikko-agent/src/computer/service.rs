@@ -21,7 +21,7 @@ use super::helper::{BarState, Capture, HelperError, HelperEvent, InputHelper, Pe
 use super::pap::rights::{ALWAYS, NO, THIS_TIME, app_name, question_details, question_summary};
 use super::pap::undo::{AppUndo, ScreenChanges, ScreenToken};
 use super::pap::{
-    APP_REFUSED, CANT_READ_TREES, CHANGED, PapConfig, PapFiles, PapFilesQuery, PapInvoke,
+    APP_REFUSED, CANT_READ_TREES, CHANGED, Mark, PapConfig, PapFiles, PapFilesQuery, PapInvoke,
     PapInvokeOutcome, PapRead, PapRights, PapScope, PapSettings, PapUpdate,
 };
 use super::redact::{redact, redact_image, to_snapshot_jpeg};
@@ -33,9 +33,9 @@ use super::session::{
 use super::session::{CANT_READ_ON_DEVICE, CANT_READ_SCREEN, look_mirror};
 use super::{ComputerAction, Element, Point, Rect};
 use crate::events::EventHub;
-use crate::ipc::pap_rights::{FIRST_USE_NO, FIRST_USE_YES};
+use crate::ipc::pap_rights::{FIRST_USE_NO, FIRST_USE_YES, valid_app_id};
 use crate::ipc::{
-    GrantUntil, PendingQuestion, Response, SessionPhase, SessionView, Settled, Where,
+    GrantUntil, PapReadingApp, PendingQuestion, Response, SessionPhase, SessionView, Settled, Where,
 };
 use crate::lock::{LOCKED_REFUSAL, LockWatch};
 use crate::model::{Used, VisionHandle, VisionRoute, VisionSetupError};
@@ -67,6 +67,8 @@ const STOPPED_WORDS: &str = "Stopped. I won't do anything more.";
 /// What a lesson's start question promises (Task 33).
 pub const SHOW_ME_PROMISE: &str =
     "I'll point to each step on your screen, and you do it yourself. I won't click or type.";
+/// "Stop reading" with no session reading anything (Task 25).
+pub const NOT_READING: &str = "I'm not reading any app right now.";
 const SWITCHED_OFF: &str = "You turned off screen access, so I stopped.";
 /// What a cloud session says when "This device only" goes on while it runs.
 pub const DEVICE_ONLY_STOPPED: &str =
@@ -202,6 +204,8 @@ struct Active {
     sid: u64,
     stop: Arc<Notify>,
     finished: watch::Receiver<bool>,
+    /// Its apps' rights (the looking dot's "Stop reading" changes them).
+    rights: Arc<Mutex<PapRights>>,
 }
 
 #[derive(Default)]
@@ -528,6 +532,8 @@ impl ComputerService {
         };
         let stop = Arc::new(Notify::new());
         let (done_tx, done_rx) = watch::channel(false);
+        // The apps' rights: the saved ones, and this session's answers.
+        let rights = Arc::new(Mutex::new(self.session_rights()));
         let sid = {
             let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
             if active.is_some() {
@@ -538,6 +544,7 @@ impl ComputerService {
                 sid,
                 stop: stop.clone(),
                 finished: done_rx,
+                rights: rights.clone(),
             });
             sid
         };
@@ -558,6 +565,7 @@ impl ComputerService {
                 allow_shared,
                 show_me,
                 stop,
+                rights,
             )
             .await;
             let _ = done_tx.send(true);
@@ -621,6 +629,7 @@ impl ComputerService {
         allow_shared: bool,
         show_me: bool,
         stop: Arc<Notify>,
+        rights: Arc<Mutex<PapRights>>,
     ) {
         let tee = Arc::new(Tee::new(helper.clone()));
         if allow_shared {
@@ -635,8 +644,6 @@ impl ComputerService {
         // `[pap] bench_log`: each step's timings go there (Task 7).
         deps.bench = super::bench::sink_for(&deps.pap);
         deps.policy = self.session_policy();
-        // The apps' rights: the saved ones, and this session's answers.
-        let rights = Arc::new(Mutex::new(self.session_rights()));
         deps.rights = rights.clone();
         if let Some(c) = self
             .changes
@@ -735,13 +742,17 @@ impl ComputerService {
                 }
             }
             self.publish_view(&mut last, &session, &estimate, place);
+            // The looking dot: the apps this step read.
+            self.publish_reading(&rights);
         }
         if stopped {
             session.stop();
         }
         // From here an answer to its first-use questions changes nothing:
-        // the shell is about to end the session's grants.
+        // the shell is about to end the session's grants. Nothing is read
+        // any more, and the looking dot is told so.
         rights.lock().unwrap_or_else(|e| e.into_inner()).close();
+        self.publish_reading(&rights);
         if tee.gone() {
             // The helper died: there is no one to hide the bar (the shell's
             // watchdog does it) and no new helper is started just for that.
@@ -794,6 +805,59 @@ impl ComputerService {
         // The helper is dropped after its idle time, like after a look.
         self.slot.lock().unwrap_or_else(|e| e.into_inner()).uses += 1;
         self.schedule_idle_close();
+    }
+
+    /// The apps the session reads, when that changed since the shell was
+    /// last told (`PapReading`, for the looking dot).
+    fn publish_reading(&self, rights: &Arc<Mutex<PapRights>>) {
+        let news = rights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reading_news();
+        if let Some(ids) = news {
+            let apps = ids
+                .into_iter()
+                .map(|app_id| PapReadingApp {
+                    name: app_name(&app_id),
+                    app_id,
+                })
+                .collect();
+            self.events.publish(Response::PapReading { apps });
+        }
+    }
+
+    /// The looking dot's "Stop reading <App>": the running session reads
+    /// and uses that app no more (as a no), from its next step to its end.
+    /// Nothing is saved; the shell takes the app's rights away in the
+    /// compositor for the session too.
+    pub fn stop_reading(&self, app_id: &str) -> Response {
+        let done = |message: String| Response::Done {
+            message,
+            place: None,
+            change_id: None,
+            result: None,
+        };
+        if !valid_app_id(app_id) {
+            return done(NOT_READING.into());
+        }
+        let rights = self
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|a| a.rights.clone());
+        let Some(rights) = rights else {
+            return done(NOT_READING.into());
+        };
+        if !rights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stop_reading(app_id)
+        {
+            return done(NOT_READING.into());
+        }
+        self.publish_reading(&rights);
+        done(format!("Okay, I've stopped reading {}.", app_name(app_id)))
     }
 
     /// A session view, and the same step as a plain `Progress` event.
@@ -1864,5 +1928,9 @@ impl InputHelper for Tee {
     ) -> Result<pap_tree::WaitOutcome, HelperError> {
         let _call = self.call();
         self.note(self.inner.pap_wait(cond, timeout).await)
+    }
+    async fn pap_teach(&self, marks: Vec<Mark>) -> Result<(), HelperError> {
+        let _call = self.call();
+        self.note(self.inner.pap_teach(marks).await)
     }
 }

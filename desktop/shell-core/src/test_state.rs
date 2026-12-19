@@ -65,6 +65,14 @@ pub struct ShellTestState {
     /// The phones connected through the phone link (the phone dot), by name.
     #[serde(default)]
     pub phones: Vec<String>,
+    /// The apps Plutos's screen session reads now, by id: the looking dot
+    /// shows while this isn't empty, with "Stop reading" for each (Task 25).
+    #[serde(default)]
+    pub reading: Vec<String>,
+    /// The menu bar's dot is on, for any of its reasons (computer control
+    /// looking, a screen session running, apps read, recording, sharing).
+    #[serde(default)]
+    pub dot: bool,
     /// The idle machine: `active` or `screen_off`.
     #[serde(default)]
     pub idle: String,
@@ -73,6 +81,10 @@ pub struct ShellTestState {
     /// empty.
     #[serde(default)]
     pub first_run: Option<FirstRunInfo>,
+    /// The teaching marks the shell holds now, as the input helper last
+    /// sent them (`TeachMarks`, PAP Tasks 31 and 32), in screen points.
+    #[serde(default)]
+    pub teach_marks: Vec<pikko_bridge::TeachMark>,
 }
 
 /// Night light's state (`State().night_light`): `kelvin` is the ramp's

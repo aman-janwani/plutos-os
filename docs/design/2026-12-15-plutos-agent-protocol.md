@@ -284,8 +284,12 @@ actions by id; a click at a point is only the last resort.
 6. If the app doesn't answer within 2 seconds (estimate), or the node has no
    matching action, the helper may fall back to virtual input at the node's
    bounds or its shortcut, as today, within these limits:
-   - A node read through the AT-SPI bridge has no invoke. It goes straight
-     to the fallback, with no wait.
+   - A node read through the AT-SPI bridge has an invoke when the app offers
+     a matching AT-SPI action (`DoAction`, `SetTextContents`, `Value`,
+     `GrabFocus`). These don't pass through the compositor, so the helper
+     checks the app's `act` right, the lock, the rate limit and that the node
+     is still what was judged, before each one. Any other bridge node goes
+     straight to the fallback, with no wait.
    - An invoke that timed out may still have happened, so after a timeout
      only a read action falls back. A change action answers failed: "It
      didn't answer in time; it may or may not have happened."
@@ -572,6 +576,27 @@ Three things the calculation shows:
   drops to 6.7 times, under the 10 times target. Outline size and how often
   it is resent need tuning in stage 1.
 
+### Measured, stage 7 (interim)
+
+Offline run on 18 December 2026, by `t_pap_offline.sh`:
+- **Where:** a container with no network, on a shared test server (AMD EPYC-Genoa, 8 threads, 9 GB). This is not the 8 GB reference laptop.
+- **What:** "This device only" on, the task `notes-groceries` in Notes, read through Notes's own tree.
+- **Model:** Qwen3-4B Q4_K_M on llama.cpp b12751, on the processor (pinned in `desktop/docker/rig/offline/model.lock`).
+
+| Measure | Result |
+|---|---|
+| Offline task, scripted on-device model | Pass: it ends Done, makes no try to reach an address off the computer, and sends no picture |
+| Offline task, real on-device model | 0 of 10 finished (both tool sets); not yet a fair figure, see below |
+| Steps per minute, real model | 3.7 (9 tools) and 5.3 (every tool), against about 27 calculated |
+| Model call per step | 15 s mean: prompt read at 20 to 35 tokens a second, answers at 5 to 7 tokens a second, on a shared server |
+| Prompt tokens per step | About 1,700, of which 1,156 are fixed with 9 tools and 1,576 with every tool |
+
+The 10 runs are not yet a fair test of the model, for two reasons, both fixed since:
+- After Notes restarted, 9 runs read it through the accessibility bridge, so the model saw no Notes tree.
+- In the run that read the tree, the model named nodes as `[notes.new] button`, which named nothing. Refs now resolve when they are followed by words.
+
+The pass/fail run on the reference laptop (Task 39 step 5) is still to do.
+
 Skydive is not a measured baseline, because OpenAI publishes no frame rate or
 token figures. Its "over 10 times" claim is context only.
 
@@ -583,7 +608,7 @@ The nine open questions from the first draft are settled as follows, decided
 | Question | Decision | Why |
 |---|---|---|
 | Own schema or AccessKit's? | AccessKit's role set, PAP's own frames. | Shared roles make a GTK adapter cheap; own frames keep field-level diffs and stable keys. |
-| Align with Newton? | Build the GTK provider on AccessKit now. If Newton merges upstream, the helper reads Newton trees as a source. | Toolkits shouldn't need a second protocol. Actions, risk, keys and wait-for stay in PAP either way. |
+| Align with Newton? | Changed 17 Dec 2026: GTK apps are read through the AT-SPI tree they already publish, used better (`pap/gtk.md`, route C), because Ubuntu builds GTK without AccessKit. `pap-accesskit` stays for apps that use AccessKit directly. If Newton merges upstream, the helper reads Newton trees as a source. | Toolkits shouldn't need a second protocol. Actions, risk, keys and wait-for stay in PAP either way. |
 | Apps that lie | For send, delete and spend actions, the approval card shows a crop of the real pixels at the node's bounds, and on-device text recognition checks the label where it is installed. | The student approves what is really on screen, not what the app claims. |
 | Chromium and Electron apps | AT-SPI bridge with viewport-only reads and a depth limit. | Covers them now without a per-app integration. |
 | XWayland apps | AT-SPI bridge where it answers, otherwise the pixel fallback with the pixels right. | No Wayland surface to attach a PAP scene to. |
@@ -602,7 +627,7 @@ the Plutos core team.
 |---|---|---|
 | pap-schema | The Protocol Buffers schema, generated Rust and C bindings, and `pikko pap dump` | Draft spec is published |
 | pap-conformance | A test app and checker that every provider must pass | pap-schema |
-| pap-gtk | GTK 4 provider through an AccessKit adapter | pap-schema |
+| pap-gtk | A library a GTK app can link to add its own verbs, risks and undo | pap-conformance |
 | pap-qt | Qt 6 provider | pap-schema |
 | pap-web | Provider library for web apps, building nodes from the DOM and ARIA labels; also used by Plutos's own apps | pap-schema |
 | pap-atspi-bridge | Faster AT-SPI bridge for Chromium, Electron and older apps, with viewport limits | Stage 1 |

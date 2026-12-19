@@ -12,7 +12,7 @@ use pikko_ipc::Where;
 pub use pikko_syscore::prefs::PrefKey;
 use pikko_syscore::prefs::PrefValue as SysValue;
 
-use crate::ai::{AiEvent, AiPrefChoice, AiTierChoice};
+use crate::ai::{AiEvent, AiPapSwitches, AiPrefChoice, AiTierChoice};
 use crate::apps::{DefaultKind, PermTable};
 use crate::bluetooth::BtPromptView;
 use crate::displays::DisplayHeadView;
@@ -1115,6 +1115,16 @@ pub enum AppCall {
     /// The cloud log and what is using the camera and microphone now (an
     /// [`AiPrivacyReply`](crate::ai::AiPrivacyReply)).
     AiPrivacyDashboard,
+    /// "Apps Plutos can see and use": each app's five switches (an
+    /// [`AiPapReply`](crate::ai::AiPapReply)), read from `pap-rights.toml`.
+    AiPapRights,
+    /// Sets one app's five switches. Settings never writes the file: the
+    /// shell does (`Shell1.SetRights`, its only writer). A never-shown app
+    /// is refused. Replies like `AiPapRights`.
+    AiPapSet {
+        app_id: String,
+        rights: AiPapSwitches,
+    },
     /// "Control from your phone": the switch, the paired phones and where a
     /// pairing is (a [`PhoneInfoReply`](crate::phone::PhoneInfoReply)).
     PhoneInfo,
@@ -2188,6 +2198,8 @@ impl AppCall {
             | AppCall::AiNeverShowList
             | AppCall::AiNeverShowSet { .. }
             | AppCall::AiPrivacyDashboard
+            | AppCall::AiPapRights
+            | AppCall::AiPapSet { .. }
             | AppCall::PhoneInfo
             | AppCall::PhoneSetOn { .. }
             | AppCall::PhonePairStart

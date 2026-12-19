@@ -75,6 +75,7 @@ fn status() -> Response {
         cloud_in_use: false,
         features: vec![],
         cap_usd_per_month: None,
+        screen_session: false,
     })
 }
 

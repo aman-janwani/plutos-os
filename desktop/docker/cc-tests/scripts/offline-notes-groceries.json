@@ -1,0 +1,6 @@
+[
+  { "tool": "computer__node__act", "args": { "node_name": "New note", "role": "button", "action": "press" } },
+  { "tool": "computer__app__verb", "args": { "verb": "notes.set_title", "params": { "title": "Groceries" } } },
+  { "tool": "computer__app__verb", "args": { "verb": "notes.append", "params": { "text": "milk\neggs" } } },
+  { "tool": "computer__session__done", "args": { "summary": "I made a note called Groceries with milk and eggs." } }
+]

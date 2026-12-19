@@ -243,3 +243,133 @@ pub const MAX_WAIT_MS: u32 = 10_000;
 /// waits for a person, not the screen (Task 29 fix round 1). Config's
 /// `press_wait_ms` is at most this.
 pub const MAX_PRESS_WAIT_MS: u32 = 300_000;
+
+/// What a helper without teaching marks answers `pap_teach` with (an old
+/// helper, the Mac helper, a test stand-in) (Task 32).
+pub const CANT_TEACH: &str = "This helper can't show teaching marks.";
+
+/// The most marks shown at once, counting each step of a `steps` mark and a
+/// canvas point's note (the shell draws at most this many).
+pub const MAX_MARKS: usize = 32;
+/// The most nodes one `steps` mark numbers (the shell numbers 1 to 99).
+pub const MAX_STEPS: usize = 99;
+/// The longest note, in characters.
+pub const MAX_NOTE_CHARS: usize = 200;
+
+/// One teaching mark, pinned to a node of the desktop tree (Task 32). The
+/// helper draws it where its node is now, on every frame, and not at all
+/// while the node is gone or offscreen, or its app doesn't allow teaching
+/// marks. `N` names the node: a desktop node id (`u64`, what the helper is
+/// sent), or a ref as the model gave it (`String`, `ComputerAction`).
+///
+/// - `Arrow`, `Highlight`: at the node.
+/// - `Note`: words near the node, shown only as text.
+/// - `Steps`: a numbered path, one mark per node, numbered from 1 in order.
+/// - `CanvasPoint`: a point inside a canvas node, `x` and `y` points from
+///   its top-left corner: an arrow there, and a note too when it has text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Mark<N = u64> {
+    Arrow {
+        node: N,
+    },
+    Highlight {
+        node: N,
+    },
+    Note {
+        node: N,
+        text: String,
+    },
+    Steps {
+        nodes: Vec<N>,
+    },
+    CanvasPoint {
+        node: N,
+        x: i32,
+        y: i32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+}
+
+impl<N> Mark<N> {
+    /// The same mark with each node named through `f`; the first node `f`
+    /// can't name stops it.
+    pub fn try_map<M, E>(self, mut f: impl FnMut(N) -> Result<M, E>) -> Result<Mark<M>, E> {
+        Ok(match self {
+            Mark::Arrow { node } => Mark::Arrow { node: f(node)? },
+            Mark::Highlight { node } => Mark::Highlight { node: f(node)? },
+            Mark::Note { node, text } => Mark::Note {
+                node: f(node)?,
+                text,
+            },
+            Mark::Steps { nodes } => Mark::Steps {
+                nodes: nodes
+                    .into_iter()
+                    .map(&mut f)
+                    .collect::<Result<Vec<M>, E>>()?,
+            },
+            Mark::CanvasPoint { node, x, y, text } => Mark::CanvasPoint {
+                node: f(node)?,
+                x,
+                y,
+                text,
+            },
+        })
+    }
+
+    /// The nodes it names, in order.
+    pub fn nodes(&self) -> Vec<&N> {
+        match self {
+            Mark::Arrow { node }
+            | Mark::Highlight { node }
+            | Mark::Note { node, .. }
+            | Mark::CanvasPoint { node, .. } => vec![node],
+            Mark::Steps { nodes } => nodes.iter().collect(),
+        }
+    }
+
+    /// How many marks the shell draws for it at most.
+    pub fn drawn(&self) -> usize {
+        match self {
+            Mark::Steps { nodes } => nodes.len(),
+            Mark::CanvasPoint { text: Some(_), .. } => 2,
+            _ => 1,
+        }
+    }
+}
+
+/// Whether a note's text has anything to show: the shell shows control
+/// characters as spaces, and a note of spaces only is refused.
+pub fn has_words(text: &str) -> bool {
+    text.chars().any(|c| !c.is_control() && !c.is_whitespace())
+}
+
+/// What is wrong with `marks` as one `pap_teach`, in plain words; None when
+/// nothing is. An empty list is fine: it takes the marks away.
+pub fn marks_problem<N>(marks: &[Mark<N>]) -> Option<String> {
+    if marks.iter().map(Mark::drawn).sum::<usize>() > MAX_MARKS {
+        return Some(format!(
+            "That's too many teaching marks at once ({MAX_MARKS} at most)."
+        ));
+    }
+    for (i, m) in marks.iter().enumerate() {
+        let n = i + 1;
+        let words = match m {
+            Mark::Note { text, .. } if !has_words(text) => "is a note with no words.",
+            Mark::Note { text, .. }
+            | Mark::CanvasPoint {
+                text: Some(text), ..
+            } if text.chars().count() > MAX_NOTE_CHARS => {
+                return Some(format!(
+                    "Mark {n} has too many words ({MAX_NOTE_CHARS} characters at most)."
+                ));
+            }
+            Mark::Steps { nodes } if nodes.is_empty() => "has no steps.",
+            Mark::Steps { nodes } if nodes.len() > MAX_STEPS => "has more than 99 steps.",
+            _ => continue,
+        };
+        return Some(format!("Mark {n} {words}"));
+    }
+    None
+}

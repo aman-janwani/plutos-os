@@ -20,4 +20,10 @@ pub trait ShellPort {
     /// Tells the shell `displays.json` changed (`Shell1.ReapplyDisplays()`,
     /// no arguments): it reads the file again, checks it and applies it.
     fn reapply_displays(&self) -> Result<(), String>;
+
+    /// Sets one app's rights for Plutos (`Shell1.SetRights(app_id, rights)`,
+    /// a bitmask of the PAP rights). The shell saves them in
+    /// `pap-rights.toml`, the file's only writer, and gives them to the app
+    /// at once. Errors are the shell's plain words.
+    fn set_rights(&self, app_id: &str, rights: u8) -> Result<(), String>;
 }

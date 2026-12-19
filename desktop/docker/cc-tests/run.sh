@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs computer-control tests inside the rig:
 #   desktop/docker/rig-run.sh desktop/docker/cc-tests/run.sh [NAME…]
-# NAME runs t_NAME.sh; with no NAME every t_*.sh runs. Every test runs on the
+# NAME runs t_NAME.sh; with no NAME every t_*.sh runs. A test that exits 77
+# was skipped: it can't run in this container and says why. Every test runs on the
 # trusted-socket layout with the test-hook labwc build; a test that needs
 # stock behaviour unsets RIG_LABWC and RIG_TRUSTED itself.
 set -uo pipefail
@@ -46,6 +47,9 @@ for name in "${names[@]}"; do
   rc=$?
   if [ "$rc" -eq 0 ]; then
     echo "PASS $name"
+  elif [ "$rc" -eq 77 ]; then
+    # The test can't run in this container (it says why); not a failure.
+    echo "SKIP $name"
   elif [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
     echo "FAIL $name (timed out after ${this}s)"
     echo "--- last 40 lines of the trace of $name"

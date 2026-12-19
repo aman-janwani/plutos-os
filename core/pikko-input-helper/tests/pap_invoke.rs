@@ -22,7 +22,7 @@ use async_trait::async_trait;
 use pap::desktop::{Desktop, SourceRef, View};
 use pap::invoke::{
     Decided, InvokeEnv, NO_ACT_WORDS, RequestIds, SETTINGS_WORDS, TIMED_OUT, UNPROVEN_WORDS, files,
-    input_refusal, input_refusal_with, invoke, seen_at, source_window_focused,
+    input_refusal, input_refusal_with, invoke, picture_apps, seen_at, source_window_focused,
 };
 use pap::serve::serve;
 use pap::sources::{NativeSource, Refusal, SharedSources, Taken};
@@ -119,8 +119,14 @@ fn mail_fixture() -> String {
     v.to_string()
 }
 
-fn no_scope(_: i32) -> Option<String> {
-    None
+/// The unit each test process runs in (a window whose process is in none
+/// is unproven: never read, never acted on).
+fn no_scope(pid: i32) -> Option<String> {
+    match pid {
+        46 => Some(APP.into()),
+        47 => Some(SETTINGS.into()),
+        _ => None,
+    }
 }
 
 /// One read of the desktop (All scope): agentd's copy of the answer.
@@ -1768,32 +1774,43 @@ fn input_needs_a_decided_right_in_a_text_loop_session() {
     let windows = [mail_window(), settings_window()];
     let at = Some(Point { x: 150.0, y: 80.0 });
     let no_unit = |_: i32| None;
-    // Today's loop: the other rules only.
+    let unit = |pid: i32| no_scope(pid);
+    // Today's loop: the other rules only, but a window in no unit is
+    // unproven for any input (Task 41 ruling).
+    assert_eq!(
+        input_refusal_with(&windows, &sources, at, None, &unit),
+        None
+    );
     assert_eq!(
         input_refusal_with(&windows, &sources, at, None, &no_unit),
-        None
+        Some(UNPROVEN_WORDS)
     );
     let mut decided = Decided::new();
     // No answer yet: fail closed.
     assert_eq!(
-        input_refusal_with(&windows, &sources, at, Some(&decided), &no_unit),
+        input_refusal_with(&windows, &sources, at, Some(&decided), &unit),
         Some(NO_ACT_WORDS)
     );
     decided.insert(APP.into(), 1 | 2 | 16);
     assert_eq!(
-        input_refusal_with(&windows, &sources, at, Some(&decided), &no_unit),
+        input_refusal_with(&windows, &sources, at, Some(&decided), &unit),
         Some(NO_ACT_WORDS),
         "read but not used"
     );
     decided.insert(APP.into(), 1 | 2 | 4 | 16);
     assert_eq!(
-        input_refusal_with(&windows, &sources, at, Some(&decided), &no_unit),
+        input_refusal_with(&windows, &sources, at, Some(&decided), &unit),
         None
     );
     assert_eq!(
-        input_refusal_with(&windows, &sources, None, Some(&decided), &no_unit),
+        input_refusal_with(&windows, &sources, None, Some(&decided), &unit),
         None,
         "keys to the focused window"
+    );
+    // In no unit: never, whatever its own id was told.
+    assert_eq!(
+        input_refusal_with(&windows, &sources, at, Some(&decided), &no_unit),
+        Some(UNPROVEN_WORDS)
     );
     // Its unit names it the same: still by its unit's id.
     let same = |_: i32| Some(APP.to_string());
@@ -1807,6 +1824,13 @@ fn input_needs_a_decided_right_in_a_text_loop_session() {
     assert_eq!(
         input_refusal_with(&windows, &sources, at, Some(&decided), &other),
         Some(UNPROVEN_WORDS)
+    );
+    // Without decided rights (today's loop), only a window in no unit is
+    // refused as unproven; one in a unit that calls itself another app id
+    // gets the other rules, as in Task 24 (the founder's ruling on Task 41).
+    assert_eq!(
+        input_refusal_with(&windows, &sources, at, None, &other),
+        None
     );
     decided.insert("com.example.Evil".into(), 1 | 2 | 4 | 16);
     assert_eq!(
@@ -1827,16 +1851,53 @@ fn input_needs_a_decided_right_in_a_text_loop_session() {
 }
 
 #[test]
+fn a_picture_names_only_the_apps_it_may_show() {
+    // KB #71: the compositor masks a session's pictures by the apps the
+    // helper names: those decided with see and see text, less any app one
+    // of whose windows names itself otherwise than its unit (unproven).
+    // An app decided but with no window now is named: a window of it may
+    // map while the picture is taken. In name order.
+    let windows = [mail_window(), settings_window()];
+    let no_unit = |_: i32| None;
+    let mut decided = Decided::new();
+    decided.insert(APP.into(), 1 | 2 | 4 | 16);
+    decided.insert(SETTINGS.into(), 1 | 16);
+    decided.insert("org.example.Later".into(), 1 | 2);
+    decided.insert("org.example.No".into(), 0);
+    assert_eq!(
+        picture_apps(&windows, &decided, &no_scope),
+        vec!["org.example.Later".to_string(), APP.to_string()]
+    );
+    // A window in no unit is unproven (the founder's ruling on Task 41):
+    // its app is never named.
+    assert_eq!(
+        picture_apps(&windows, &decided, &no_unit),
+        vec!["org.example.Later".to_string()]
+    );
+    // Every window says it is something its unit is not.
+    let other = |_: i32| Some("com.example.Evil".to_string());
+    decided.insert("com.example.Evil".into(), 1 | 2 | 4);
+    assert_eq!(
+        picture_apps(&windows, &decided, &other),
+        vec!["org.example.Later".to_string(), APP.to_string()],
+        "an unproven app is never named"
+    );
+    assert!(picture_apps(&[], &Decided::new(), &no_unit).is_empty());
+}
+
+#[test]
 fn a_session_sees_only_the_windows_it_may() {
     // Task 24: what the helper lists for a text-loop session (and keeps in
     // its pictures) is in a proven window decided with see and see text,
     // and only while the focused window is one (its popups lie anywhere).
     let windows = [mail_window(), settings_window()];
-    let no_unit = |_: i32| None;
+    let no_unit = |pid: i32| no_scope(pid);
     let mut decided = Decided::new();
     decided.insert(APP.into(), 1 | 2 | 4 | 16);
     decided.insert(SETTINGS.into(), 1 | 2 | 4 | 16);
     let at = |x, y| Point { x, y };
+    // A window in no unit is never seen (Task 41 ruling).
+    assert!(!seen_at(&windows, at(150.0, 80.0), &decided, &|_| None));
     assert!(seen_at(&windows, at(150.0, 80.0), &decided, &no_unit));
     assert!(seen_at(&windows, at(900.0, 200.0), &decided, &no_unit));
     assert!(

@@ -25,6 +25,10 @@
 //!   compositor).
 //! - The shell's own surfaces (`shell.<name>`) and the protected panes are
 //!   the compositor's and the shell's, not an app's: they pass as they are.
+//! - The apps whose windows a step reads (decided with `see`, read whole)
+//!   are the looking dot's list (Task 25). "Stop reading <App>" there takes
+//!   `see` away for the rest of the session, and with it see text, act and
+//!   pixels (as a no): its windows are hidden whole from the next step on.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -77,6 +81,11 @@ pub struct PapRights {
     damaged: bool,
     /// The session has ended: answers that come now change nothing.
     closed: bool,
+    /// The apps the last step read (the looking dot's list), in the order
+    /// their windows came.
+    reading: Vec<String>,
+    /// The list as the shell was last told it.
+    told: Vec<String>,
 }
 
 /// A bigger `pap-rights.toml` counts as damaged (the shell's cap too).
@@ -125,6 +134,8 @@ impl PapRights {
             to_ask: Vec::new(),
             damaged: false,
             closed: false,
+            reading: Vec::new(),
+            told: Vec::new(),
         }
     }
 
@@ -187,9 +198,47 @@ impl PapRights {
         self.damaged
     }
 
-    /// The session ended: answers from now change nothing.
+    /// The session ended: answers from now change nothing, and nothing is
+    /// read any more.
     pub fn close(&mut self) {
         self.closed = true;
+        self.reading.clear();
+    }
+
+    /// The apps the last step read: decided with `see`, their windows read
+    /// (not hidden whole, not unproven). The looking dot lists them.
+    pub fn reading(&self) -> Vec<String> {
+        self.reading.clone()
+    }
+
+    /// The list when it differs from the one last taken (the shell is told
+    /// each change, and an empty list once nothing is read).
+    pub fn reading_news(&mut self) -> Option<Vec<String>> {
+        if self.reading == self.told {
+            return None;
+        }
+        self.told = self.reading.clone();
+        Some(self.told.clone())
+    }
+
+    /// The looking dot's "Stop reading <App>": for the rest of the session
+    /// the app has no `see`, and so no see text, act or pixels either (as a
+    /// no); only teach stays (an app with no answer yet has its default,
+    /// teach, as the shell gives it). It is never asked about. False, and
+    /// nothing changes, once the session has ended (or with no gate at all).
+    pub fn stop_reading(&mut self, app_id: &str) -> bool {
+        if self.closed || self.open || app_id.is_empty() {
+            return false;
+        }
+        let now = match self.decision(app_id) {
+            Decision::Decided(r) => r,
+            Decision::Undecided => defaults_for(app_id, is_builtin(app_id)),
+        };
+        let left = now.without(Rights::SEE | Rights::SEE_TEXT | Rights::ACT | Rights::PIXELS);
+        self.session.insert(app_id.to_string(), left);
+        self.asked.insert(app_id.to_string());
+        self.reading.retain(|a| a != app_id);
+        true
     }
 
     pub fn is_closed(&self) -> bool {
@@ -267,6 +316,7 @@ impl PapRights {
         let mut no_act: Vec<String> = Vec::new();
         let mut decided: BTreeMap<String, u8> = BTreeMap::new();
         let mut waiting: Vec<String> = Vec::new();
+        let mut reading: Vec<String> = Vec::new();
         let mut cant_hide = false;
         let push = |list: &mut Vec<String>, app: &str| {
             if !app.is_empty() && !list.iter().any(|a| a == app) {
@@ -332,10 +382,16 @@ impl PapRights {
                         // Hidden whole by the helper (unread): as it is.
                         if !hidden_whole {
                             windows.insert(w.id, r);
+                            if r.contains(Rights::SEE) {
+                                push(&mut reading, app);
+                            }
                         }
                     }
                 }
             }
+        }
+        if !self.closed {
+            self.reading = reading;
         }
         Gated {
             tree: shown(m, &windows),

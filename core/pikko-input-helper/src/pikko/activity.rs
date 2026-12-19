@@ -277,7 +277,8 @@ pub use watcher::Activity;
 
 #[cfg(target_os = "linux")]
 mod watcher {
-    use std::os::fd::{AsFd, AsRawFd};
+    use std::io::{Read, Write};
+    use std::os::fd::{AsFd, AsRawFd, RawFd};
     use std::os::unix::net::UnixStream;
     use std::path::Path;
     use std::sync::Arc;
@@ -302,6 +303,8 @@ mod watcher {
     pub struct Activity {
         alive: Arc<AtomicBool>,
         stop: Arc<AtomicBool>,
+        /// A byte here wakes the thread out of its wait (to stop).
+        wake: UnixStream,
     }
 
     impl Activity {
@@ -327,6 +330,8 @@ mod watcher {
             };
             activity.get_last();
             queue.roundtrip(&mut state).ok()?;
+            let (wake, mut woken) = UnixStream::pair().ok()?;
+            let _ = woken.set_nonblocking(true);
             latch.set_watching(true);
             let alive = Arc::new(AtomicBool::new(true));
             let stop = Arc::new(AtomicBool::new(false));
@@ -335,9 +340,11 @@ mod watcher {
                 .name("pikko-activity".into())
                 .spawn(move || {
                     while !s2.load(Ordering::SeqCst) {
-                        if pump(&conn, &mut queue, &mut state).is_err() {
+                        if pump(&conn, &mut queue, &mut state, woken.as_raw_fd()).is_err() {
                             break;
                         }
+                        let mut buf = [0u8; 16];
+                        while matches!(woken.read(&mut buf), Ok(n) if n > 0) {}
                     }
                     state.latch.set_watching(false);
                     a2.store(false, Ordering::SeqCst);
@@ -346,7 +353,7 @@ mod watcher {
                 latch.set_watching(false);
                 return None;
             }
-            Some(Self { alive, stop })
+            Some(Self { alive, stop, wake })
         }
 
         pub fn alive(&self) -> bool {
@@ -357,6 +364,9 @@ mod watcher {
     impl Drop for Activity {
         fn drop(&mut self) {
             self.stop.store(true, Ordering::SeqCst);
+            // Wakes the thread, which then sees `stop`. A full buffer
+            // already holds a byte.
+            let _ = (&self.wake).write(&[1]);
         }
     }
 
@@ -366,11 +376,45 @@ mod watcher {
         rt: tokio::runtime::Handle,
     }
 
-    /// Waits up to 200 ms for events (so a drop is noticed) and handles them.
+    /// Waits, with no timeout, until `fd` (the compositor's socket) or
+    /// `wake` has something to read, and says which. An idle helper sleeps
+    /// here until input comes or it is told to stop: no timer wakes it
+    /// (it polled every 200 ms, 5 wakeups a second, in Task 8's bench).
+    pub(crate) fn wait_readable(fd: RawFd, wake: RawFd) -> (bool, bool) {
+        let mut fds = [
+            libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: wake,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let ready =
+            |p: &libc::pollfd| p.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0;
+        loop {
+            // SAFETY: `fds` is a live array of two pollfd structs.
+            let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+            if n > 0 {
+                return (ready(&fds[0]), ready(&fds[1]));
+            }
+            if n < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                // A poll that can't wait reads as both ready: the caller
+                // reads, fails, and the thread ends.
+                return (true, true);
+            }
+        }
+    }
+
+    /// Waits for events, or for `wake` (a drop), and handles them.
     fn pump(
         conn: &Connection,
         queue: &mut wayland_client::EventQueue<State>,
         state: &mut State,
+        wake: RawFd,
     ) -> Result<(), String> {
         queue.dispatch_pending(state).map_err(|e| e.to_string())?;
         match conn.flush() {
@@ -381,14 +425,8 @@ mod watcher {
         let Some(guard) = conn.prepare_read() else {
             return Ok(());
         };
-        let mut fd = libc::pollfd {
-            fd: guard.connection_fd().as_fd().as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: one live pollfd.
-        let n = unsafe { libc::poll(&mut fd, 1, 200) };
-        if n > 0 && fd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+        let (events, _) = wait_readable(guard.connection_fd().as_fd().as_raw_fd(), wake);
+        if events {
             match guard.read() {
                 Ok(_) => {}
                 Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
@@ -492,6 +530,34 @@ mod tests {
 
     fn hw(l: &PauseLatch, g: &FakeGuard) {
         rt().block_on(l.on_hardware_input(Instant::now(), g));
+    }
+
+    /// The watcher waits with no timer (Task 8: an idle helper woke 5 times
+    /// a second, a 200 ms poll): nothing to read, nothing wakes it; a byte
+    /// on the wake socket (a drop) does.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_watcher_waits_with_no_timer() {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::net::UnixStream;
+        let (_display, theirs) = UnixStream::pair().unwrap();
+        let (mut wake, woken) = UnixStream::pair().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t = std::thread::spawn(move || {
+            let got = super::watcher::wait_readable(theirs.as_raw_fd(), woken.as_raw_fd());
+            let _ = tx.send(got);
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_millis(700)).is_err(),
+            "it woke with nothing to read"
+        );
+        wake.write_all(&[1]).unwrap();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (false, true)
+        );
+        t.join().unwrap();
     }
 
     #[test]

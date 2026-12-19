@@ -149,7 +149,17 @@ pub trait ShellGuard: Send + Sync {
     async fn teach_show(&self, _until: u64) -> Result<(), HelperError> {
         Ok(())
     }
+    /// `TeachMarks(json)` (PAP Task 32): the marks the shell draws from now
+    /// on, in the JSON desktop/shell-core's `teach::parse` reads;
+    /// `{"marks":[]}` takes them away. A guard with no shell behind it
+    /// draws nothing.
+    async fn teach_marks(&self, _json: &str) -> Result<(), HelperError> {
+        Err(HelperError::Failed(CANT_DRAW.into()))
+    }
 }
+
+/// What a helper with no shell to draw them answers teaching marks with.
+pub const CANT_DRAW: &str = "I can't show teaching marks on this screen.";
 
 /// `do --even-while-sharing`: wraps the shell's guard so that, while the flag
 /// is set (for one session), a shared screen is not a reason to refuse. A
@@ -192,6 +202,9 @@ impl ShellGuard for SharedOk {
     async fn teach_show(&self, until: u64) -> Result<(), HelperError> {
         self.inner.teach_show(until).await
     }
+    async fn teach_marks(&self, json: &str) -> Result<(), HelperError> {
+        self.inner.teach_marks(json).await
+    }
 }
 
 /// The guard of a helper that has no way to reach the shell: it never
@@ -227,6 +240,8 @@ struct FakeInner {
     teach_fails: bool,
     teach_hides: u32,
     teach_shows: Vec<u64>,
+    /// Each `TeachMarks` JSON, in order.
+    teach_marks: Vec<String>,
 }
 
 /// A scripted guard, like `FakeHelper`: it answers what it was told and
@@ -295,6 +310,11 @@ impl FakeGuard {
         self.lock().teach_shows.clone()
     }
 
+    /// Each `teach_marks` JSON, in order.
+    pub fn teach_marks_sent(&self) -> Vec<String> {
+        self.lock().teach_marks.clone()
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, FakeInner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -333,6 +353,10 @@ impl ShellGuard for FakeGuard {
     }
     async fn teach_show(&self, until: u64) -> Result<(), HelperError> {
         self.lock().teach_shows.push(until);
+        Ok(())
+    }
+    async fn teach_marks(&self, json: &str) -> Result<(), HelperError> {
+        self.lock().teach_marks.push(json.to_string());
         Ok(())
     }
 }

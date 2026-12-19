@@ -136,6 +136,17 @@ fn unescape_unit(s: &str) -> String {
 /// What `scope_app_id` says about a live process, from `/proc` (None if the
 /// process is gone or is in no app scope).
 pub fn proc_scope_app_id(pid: i32) -> Option<String> {
+    // Test builds in the rig (no systemd): the unit a test app wrote for
+    // itself, or the one `pap_lib.sh` gives an app, by pid.
+    #[cfg(feature = "test-hooks")]
+    for var in ["PIKKO_TEST_CGROUP_DIR", "PIKKO_LABWC_TEST_CGROUP_DIR"] {
+        if let Some(dir) = std::env::var_os(var)
+            && let Ok(text) =
+                std::fs::read_to_string(std::path::Path::new(&dir).join(pid.to_string()))
+        {
+            return scope_app_id(&text);
+        }
+    }
     scope_app_id(&std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?)
 }
 

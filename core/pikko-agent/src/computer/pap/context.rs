@@ -13,7 +13,7 @@
 
 use std::collections::HashSet;
 
-use pap_tree::{Mirror, Node, Refs, Role, Shape, States, outline_diff, role_name};
+use pap_tree::{Mirror, Node, Refs, Role, Shape, States, is_control, outline_diff, role_name};
 
 use crate::computer::action::{Element, ElementId, Rect};
 use crate::guard::wrap_untrusted;
@@ -268,12 +268,36 @@ fn subtree(m: &Mirror, top: u64) -> Vec<&Node> {
     out
 }
 
+/// The name a hidden-whole window carries when its app didn't answer in
+/// time, or its tree wasn't read completely (a read too slow): the helper's
+/// `walk::UNANSWERED_NAME`. Never-show windows are hidden with no name.
+pub const UNANSWERED_WINDOW: &str = "window that didn't answer";
+
+/// True when `window` is hidden whole because it wasn't read in time (its
+/// app didn't answer, or the read ran out of time), not because it is
+/// never shown. A picture step can still show it.
+pub fn is_unanswered(m: &Mirror, window: u64) -> bool {
+    m.node(window).is_some_and(|w| {
+        w.role == Role::Window && w.states.contains(States::HIDDEN) && w.name == UNANSWERED_WINDOW
+    })
+}
+
 /// True when the tree can't show the focused window well enough, so a
-/// picture goes too: the window isn't in the tree, it has fewer than
-/// `min_nodes` nodes (itself aside) with a name or an action, it is hidden,
-/// or its hidden and canvas nodes together cover more than half its area
-/// (Task 34: a canvas is where pixels must still be read; overlapping ones
-/// count once).
+/// picture goes too. Thinness is whether the tree is usable, not only its
+/// size:
+///
+/// - thin when the window isn't in the tree, is hidden, holds a canvas with
+///   no name (pixels only, at any size), or its hidden and canvas nodes and
+///   blank leaves together cover more than half its area (Task 34: a canvas
+///   is where pixels must still be read; overlapping ones count once);
+/// - otherwise not thin when it has at least `min_nodes` nodes (itself
+///   aside) with a name or an action, as before;
+/// - and not thin either, however small, when it has controls and every one
+///   of them is named (by its own name or a label child's): a settings page
+///   with a switch and a button, or a sign-in form, reads fully as text.
+///
+/// So a small page is thin only when something on it can't be told apart
+/// by name: an unnamed control, an unnamed canvas, or no control at all.
 pub fn is_thin(m: &Mirror, focused_window: u64, min_nodes: u16) -> bool {
     thin(m, focused_window, min_nodes, true)
 }
@@ -289,18 +313,54 @@ fn thin(m: &Mirror, focused_window: u64, min_nodes: u16, canvas: bool) -> bool {
     let Some(window) = m.node(focused_window) else {
         return true;
     };
-    let nodes = subtree(m, focused_window);
-    let named = nodes
-        .iter()
-        .skip(1)
-        .filter(|n| !n.name.trim().is_empty() || !n.actions.is_empty())
-        .count();
-    if named < usize::from(min_nodes) {
-        return true;
-    }
     if window.states.contains(States::HIDDEN) {
         return true;
     }
+    let nodes = subtree(m, focused_window);
+    let inner = nodes.get(1..).unwrap_or_default();
+    // An unnamed canvas: pixels only (unless canvases count as tree here).
+    if canvas
+        && inner
+            .iter()
+            .any(|n| n.role == Role::Canvas && n.name.trim().is_empty())
+    {
+        return true;
+    }
+    if covers_half(window, inner, canvas) {
+        return true;
+    }
+    let named = inner
+        .iter()
+        .filter(|n| !n.name.trim().is_empty() || !n.actions.is_empty())
+        .count();
+    if named >= usize::from(min_nodes) {
+        return false;
+    }
+    let mut controls = inner
+        .iter()
+        .filter(|n| is_control(n.role) || !n.actions.is_empty())
+        .peekable();
+    if controls.peek().is_none() {
+        return true;
+    }
+    !controls.all(|n| named_control(m, n))
+}
+
+/// A control the model can tell apart: it has a name of its own, or a
+/// label child with one (a button drawn with a label inside).
+fn named_control(m: &Mirror, n: &Node) -> bool {
+    !n.name.trim().is_empty()
+        || n.children
+            .iter()
+            .filter_map(|c| m.node(*c))
+            .any(|c| matches!(c.role, Role::Label | Role::TextRun) && !c.name.trim().is_empty())
+}
+
+/// True when the nodes the tree can't show among `nodes` cover more than
+/// half of `window`'s area together (each point once): hidden nodes,
+/// canvases (when `canvas`), and leaves with no name, no value and no
+/// action (a drawing area, an empty web view or document).
+fn covers_half(window: &Node, nodes: &[&Node], canvas: bool) -> bool {
     let Some(w) = window.bounds.filter(|b| b.w > 0 && b.h > 0) else {
         return false;
     };
@@ -311,7 +371,13 @@ fn thin(m: &Mirror, focused_window: u64, min_nodes: u16, canvas: bool) -> bool {
     );
     let pixels: Vec<Area> = nodes
         .iter()
-        .filter(|n| n.states.contains(States::HIDDEN) || (canvas && n.role == Role::Canvas))
+        .filter(|n| {
+            let blank_leaf = n.children.is_empty()
+                && n.name.trim().is_empty()
+                && n.value.is_none()
+                && n.actions.is_empty();
+            n.states.contains(States::HIDDEN) || (canvas && n.role == Role::Canvas) || blank_leaf
+        })
         .filter_map(|n| {
             let b = n.bounds?;
             let a = Area {

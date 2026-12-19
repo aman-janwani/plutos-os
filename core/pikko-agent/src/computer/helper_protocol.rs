@@ -10,7 +10,8 @@ use tokio::net::UnixStream;
 use super::action::{ComputerAction, Element, Point, Rect};
 use super::helper::{BarState, Capture, HelperError, HelperEvent, InputHelper, Permission};
 use super::pap::{
-    PapConfig, PapFiles, PapFilesQuery, PapInvoke, PapInvokeOutcome, PapOut, PapRead, PapScope,
+    Mark, PapConfig, PapFiles, PapFilesQuery, PapInvoke, PapInvokeOutcome, PapOut, PapRead,
+    PapScope,
 };
 
 /// The largest request line the helper reads (typed text is the big one).
@@ -109,6 +110,11 @@ pub enum Request {
     PapWait {
         cond: String,
         timeout_ms: u32,
+    },
+    /// Teaching marks pinned to nodes, drawn until the next (Task 32); an
+    /// empty list takes them away.
+    PapTeach {
+        marks: Vec<Mark>,
     },
 }
 
@@ -343,6 +349,7 @@ pub async fn handle(helper: &dyn InputHelper, req: Request) -> Response {
             .pap_wait(&cond, Duration::from_millis(u64::from(timeout_ms)))
             .await
             .map(|outcome| Response::PapWaited { outcome }),
+        Request::PapTeach { marks } => helper.pap_teach(marks).await.map(|()| Response::Done),
     };
     answer.unwrap_or_else(Response::Error)
 }

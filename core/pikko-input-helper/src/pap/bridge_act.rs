@@ -1,0 +1,503 @@
+//! Named actions on the nodes the AT-SPI bridge read (Task 41, route C):
+//! "press Save" lands on that very button through the app's own
+//! accessibility actions, and the pointer stays where the student left it.
+//!
+//! - `press`, `expand` and `collapse` are `Action.DoAction` with the index
+//!   of the action whose name maps to the verb (as the bridge mapped it),
+//!   `set_value` is `EditableText.SetTextContents` (or `Value.CurrentValue`
+//!   on a slider, spin button or dial) and `focus` is the `focus` action or
+//!   `Component.GrabFocus`.
+//! - These calls don't pass through the compositor, so the helper is their
+//!   only gate. Before each one it waits for nobody: if the person used the
+//!   mouse or keyboard since the action began it pauses (`invoke`); it asks
+//!   again whether the screen is locked (the shell's guard); it needs the
+//!   `act` right the session decided for the window's app, by the app its
+//!   unit names, never what it calls itself ([`window_gate`], fail closed:
+//!   no decision is no); it keeps to the compositor's rate (64 a second for
+//!   each app); and it looks at the object as it is now, within the
+//!   invoke's time: the same role and name, still enabled and showing, a
+//!   toggle checked as it was judged, still inside the window it was read
+//!   in, and an action of that kind, or nothing is done ([`CHANGED`]). A
+//!   look that isn't answered in time does nothing and is never clicked.
+//!   A field that is, or ever was, a password is never written.
+//! - An AT-SPI "yes" means the app took the request, not that it worked:
+//!   the answer is `Done` with no seq known to show it.
+//! - A call that wasn't answered in time may still happen: it is never
+//!   done again by input, whatever its risk; send, delete and spend hand
+//!   over. A call the app turned down, or a node that has no such action
+//!   now (and no actions at all), did nothing: a press then falls back to
+//!   input as before Task 41 (`invoke`), within the same rules, and send,
+//!   delete and spend still never do.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use pap_tree::{Mirror, Node, Risk, Role};
+use pikko_agent::computer::HelperError;
+use pikko_agent::computer::pap::{CHANGED, PapInvoke, PapInvokeOutcome};
+use pikko_agent::computer::rules::{
+    CANT_DO_THAT, SEE_ONLY_WORDS, SETTINGS_APP, SETTINGS_WORDS, path_to, plutos_risk, risk_name,
+    standard_verb, window_app,
+};
+use serde_json::Value;
+
+use super::bridge::{
+    VERB_COLLAPSE, VERB_EXPAND, VERB_FOCUS, VERB_PRESS, VERB_SET_VALUE, action_index, is_checked,
+    label, pap_role, settable_value_role,
+};
+use super::desktop::{Desktop, identity};
+use super::invoke::{
+    BAD_PARAMS, BUSY, Decided, LATE_HAND_OVER, NO_ACT_WORDS, PASSWORD, TIMED_OUT, app_refusal,
+    input_refusal,
+};
+use super::sources::{ACT, Sources};
+use crate::pikko::atspi::{AtspiRead, CallMiss, NodeRef, is_secure};
+use crate::pikko::windows::CompWindow;
+
+/// What the app is asked to do.
+#[derive(Clone, PartialEq)]
+pub enum Call {
+    Press,
+    Focus,
+    Expand,
+    Collapse,
+    /// The new text (never logged).
+    SetText(String),
+}
+
+impl std::fmt::Debug for Call {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Call::Press => f.write_str("Press"),
+            Call::Focus => f.write_str("Focus"),
+            Call::Expand => f.write_str("Expand"),
+            Call::Collapse => f.write_str("Collapse"),
+            Call::SetText(_) => f.write_str("SetText(..)"),
+        }
+    }
+}
+
+/// One action on one AT-SPI object, with what was judged of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BridgeJob {
+    pub node: NodeRef,
+    /// The compositor window the node was read in.
+    pub window: u32,
+    /// The node's role and name in the tree that was judged.
+    pub role: Role,
+    pub name: String,
+    /// It was checked (a toggle that was on) when judged.
+    pub checked: bool,
+    /// The AT-SPI window object the node was read inside.
+    pub window_root: NodeRef,
+    pub call: Call,
+    /// How long the app has to answer.
+    pub wait: Duration,
+}
+
+/// What came of a job on the bus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BusDone {
+    /// The app said yes.
+    Done,
+    /// The app said no, or the call failed: nothing happened.
+    NotDone,
+    /// The object has no actions at all now: nothing was asked.
+    NoAction,
+    /// The object isn't what was judged (another role, name or action).
+    Changed,
+    /// The object has gone.
+    Gone,
+    /// The field is (or was) a password: nothing was written.
+    Secure,
+    /// The value isn't a number the object takes.
+    BadValue,
+    /// It didn't answer in time: it may still happen.
+    Late,
+    /// The look before the call wasn't answered in time: nothing was asked.
+    Unanswered,
+    /// The person used the mouse or keyboard: nothing was asked.
+    Paused,
+}
+
+/// What a look that wasn't answered in time answers.
+pub const UNANSWERED: &str = "The app didn't answer, so I didn't do it.";
+
+/// Does `job` with `r`: looks at the object as it is now, then makes the
+/// one call (see the module docs), all within `job.wait`. `typing` says
+/// whether the person used the mouse or keyboard since the action began:
+/// asked again right before the call, after the look. Blocking: run it off
+/// the async threads.
+pub fn act<R: AtspiRead>(r: &mut R, job: &BridgeJob, typing: &dyn Fn() -> bool) -> BusDone {
+    let began = Instant::now();
+    let left = || job.wait.saturating_sub(began.elapsed());
+    let now = match r.now(&job.node, job.wait) {
+        Ok(n) => n,
+        Err(CallMiss::Error) => return BusDone::Gone,
+        Err(CallMiss::Timeout) => return BusDone::Unanswered,
+    };
+    let has = |s: &str| now.states.iter().any(|x| x == s);
+    if pap_role(&now.role, has("multi line")) != job.role || label(&now.name) != job.name {
+        return BusDone::Changed;
+    }
+    // Still usable, on screen, and a toggle still the way it was judged.
+    if !(has("sensitive") || has("enabled")) || !has("showing") {
+        return BusDone::Changed;
+    }
+    if job.call == Call::Press && is_checked(&now) != job.checked {
+        return BusDone::Changed;
+    }
+    // Still inside the window it was judged in.
+    if job.node != job.window_root {
+        match r.ancestors(&job.node, left()) {
+            Ok(up) if up.contains(&job.window_root) => {}
+            Ok(_) => return BusDone::Changed,
+            Err(CallMiss::Error) => return BusDone::Gone,
+            Err(CallMiss::Timeout) => return BusDone::Unanswered,
+        }
+    }
+    if left().is_zero() {
+        return BusDone::Unanswered;
+    }
+    // Nothing lands over what the person did during the look.
+    if typing() {
+        return BusDone::Paused;
+    }
+    let index = |verb: u32| action_index(&now, verb).and_then(|i| i32::try_from(i).ok());
+    let answer = match &job.call {
+        Call::Press | Call::Expand | Call::Collapse => {
+            let verb = match job.call {
+                Call::Press => VERB_PRESS,
+                Call::Expand => VERB_EXPAND,
+                _ => VERB_COLLAPSE,
+            };
+            match index(verb) {
+                Some(i) => r.do_action(&job.node, i, left()),
+                None if now.actions.is_empty() && job.call == Call::Press => {
+                    return BusDone::NoAction;
+                }
+                // The action it had is something else now (or a field's
+                // Enter key).
+                None => return BusDone::Changed,
+            }
+        }
+        Call::Focus => match index(VERB_FOCUS) {
+            Some(i) => r.do_action(&job.node, i, left()),
+            None if now.editable_text || now.current_value.is_some() => {
+                r.grab_focus(&job.node, left())
+            }
+            None => return BusDone::Changed,
+        },
+        Call::SetText(text) => {
+            if is_secure(&now.role, &now.states) {
+                return BusDone::Secure;
+            }
+            if now.editable_text && has("editable") {
+                r.set_text(&job.node, text, left())
+            } else if settable_value_role(&now.role) && now.current_value.is_some() {
+                match text.trim().parse::<f64>() {
+                    Ok(v) if v.is_finite() => r.set_number(&job.node, v, left()),
+                    _ => return BusDone::BadValue,
+                }
+            } else {
+                return BusDone::Changed;
+            }
+        }
+    };
+    match answer {
+        Ok(true) => BusDone::Done,
+        Ok(false) | Err(CallMiss::Error) => BusDone::NotDone,
+        Err(CallMiss::Timeout) => BusDone::Late,
+    }
+}
+
+/// What a named action on a bridge node comes to before anything is done.
+#[derive(Debug)]
+pub struct BridgePlan {
+    /// Plutos's reading of the verb's words on the node.
+    pub risk: Risk,
+    /// A press: input may stand in for it when the app can't do it.
+    pub press: bool,
+    /// The node's name in the tree that was judged.
+    pub name: String,
+    /// The call, when the helper knows the node's object and window.
+    pub job: Option<BridgeJob>,
+}
+
+fn refused(w: &str) -> PapInvokeOutcome {
+    PapInvokeOutcome::Refused(w.into())
+}
+
+/// A planned action's answer when nothing is to be done.
+type Answer = Box<PapInvokeOutcome>;
+
+fn no(w: &str) -> Answer {
+    Box::new(refused(w))
+}
+
+/// `params` of standard verb `verb`: none, or for `set_value` one `value`,
+/// text or a number (sent as text).
+fn text_param(verb: &str, params: &Value) -> Result<Option<String>, Answer> {
+    let map = match params {
+        Value::Null => return Ok(None),
+        Value::Object(m) => m,
+        _ => return Err(no(BAD_PARAMS)),
+    };
+    if verb != "set_value" {
+        return if map.is_empty() {
+            Ok(None)
+        } else {
+            Err(no(BAD_PARAMS))
+        };
+    }
+    match (map.len(), map.get("value")) {
+        (1, Some(Value::String(t))) => Ok(Some(t.clone())),
+        (1, Some(Value::Number(n))) => Ok(Some(n.to_string())),
+        _ => Err(no(BAD_PARAMS)),
+    }
+}
+
+/// Plans `inv` on bridge node `id`, judged as `was` in `seen`.
+pub fn plan(
+    desktop: &Desktop,
+    seen: &Mirror,
+    id: u64,
+    was: &Node,
+    inv: &PapInvoke,
+) -> Result<BridgePlan, Answer> {
+    let verb = inv.action.as_str();
+    // The bridge's nodes have no app verbs.
+    let Some(index) = standard_verb(verb) else {
+        return Err(no(CANT_DO_THAT));
+    };
+    // A password field is the student's, whatever it offers.
+    if index == VERB_SET_VALUE && was.is_secure() {
+        return Err(Box::new(PapInvokeOutcome::HandOver(PASSWORD.into())));
+    }
+    if !was.actions.contains(&index) {
+        return Err(no(CANT_DO_THAT));
+    }
+    let path = path_to(seen, id);
+    if window_app(&path) == Some(SETTINGS_APP) {
+        return Err(no(SETTINGS_WORDS));
+    }
+    if path
+        .iter()
+        .any(|n| n.states.contains(pap_tree::States::SEE_ONLY))
+    {
+        return Err(no(SEE_ONLY_WORDS));
+    }
+    let text = text_param(verb, &inv.params)?;
+    let call = match (index, text) {
+        (VERB_PRESS, None) => Call::Press,
+        (VERB_FOCUS, None) => Call::Focus,
+        (VERB_EXPAND, None) => Call::Expand,
+        (VERB_COLLAPSE, None) => Call::Collapse,
+        (VERB_SET_VALUE, Some(t)) => Call::SetText(t),
+        (VERB_SET_VALUE, None) => return Err(no(BAD_PARAMS)),
+        _ => return Err(no(CANT_DO_THAT)),
+    };
+    let window = path.get(1).and_then(|w| desktop.window_of_node(w.id));
+    let root = window.and_then(|w| desktop.bridge_root(w)).cloned();
+    let job =
+        desktop
+            .atspi_object(id)
+            .zip(window.zip(root))
+            .map(|(node, (window, window_root))| BridgeJob {
+                node,
+                window,
+                role: was.role,
+                name: was.name.clone(),
+                checked: was.states.contains(pap_tree::States::CHECKED),
+                window_root,
+                call,
+                wait: Duration::from_millis(u64::from(inv.timeout_ms)),
+            });
+    Ok(BridgePlan {
+        risk: plutos_risk(verb, "", risk_name(&path)),
+        press: index == VERB_PRESS,
+        name: was.name.clone(),
+        job,
+    })
+}
+
+/// Whether the helper's gate lets anything be done in a window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Gate {
+    /// Yes, for this app (its identity, for the rate).
+    Go(String),
+    /// No, in these words.
+    No(String),
+    /// The window has gone.
+    Gone,
+}
+
+/// The helper's own gate for an accessibility action in `window` (one of
+/// `windows`, as the compositor lists them now), the only one these
+/// actions pass, checked on the window itself (no hit test):
+/// - the window must still be there, and not be Settings;
+/// - the session must have decided rights (`decided`, Task 24), and they
+///   must give the window's app `act`. The app is the one its unit (cgroup,
+///   from the window's process) names; a window that calls itself something
+///   else, or whose process is in no unit, is unproven and gets nothing
+///   ([`app_refusal`]). No decision is no;
+/// - any scene the compositor sent for the window (read or not) must have
+///   `act` too;
+/// - then the rules on the window's own tree (see-only parts,
+///   [`input_refusal`]) for this window alone.
+pub fn window_gate(
+    windows: &[CompWindow],
+    sources: &Sources,
+    window: u32,
+    decided: Option<&Decided>,
+    scope_of: &dyn Fn(i32) -> Option<String>,
+) -> Gate {
+    let Some(w) = windows.iter().find(|w| w.id == window) else {
+        return Gate::Gone;
+    };
+    if w.app_id == SETTINGS_APP {
+        return Gate::No(SETTINGS_WORDS.into());
+    }
+    let Some(decided) = decided else {
+        return Gate::No(NO_ACT_WORDS.into());
+    };
+    // The app itself, whatever is drawn where.
+    if let Some(words) = app_refusal(w, Some(decided), scope_of) {
+        return Gate::No(words.into());
+    }
+    let no_act = sources
+        .iter()
+        .any(|(_, s)| s.window_id == Some(u64::from(window)) && s.rights & ACT == 0);
+    if no_act {
+        return Gate::No(NO_ACT_WORDS.into());
+    }
+    // The rules that look at the window's own tree (see-only parts), for
+    // this window alone.
+    let centre = pikko_agent::computer::Point {
+        x: w.rect.x + w.rect.width / 2.0,
+        y: w.rect.y + w.rect.height / 2.0,
+    };
+    let on_screen = CompWindow {
+        state: w.state & !crate::pikko::windows::STATE_MINIMISED,
+        ..w.clone()
+    };
+    if let Some(words) = input_refusal(std::slice::from_ref(&on_screen), sources, Some(centre)) {
+        return Gate::No(words.into());
+    }
+    Gate::Go(identity(w, scope_of).0)
+}
+
+/// The live side of a bridge action (a stand-in in the tests).
+#[async_trait]
+pub trait BridgeBus: Send + Sync {
+    /// Why nothing may be done now: the screen is locked or shared, or a
+    /// system prompt is open (the shell is asked again, now). None when it
+    /// may.
+    async fn locked(&self) -> Result<Option<String>, HelperError>;
+    /// The helper's gate for `window` ([`window_gate`] on the windows,
+    /// sources and decided rights now).
+    async fn gate(&self, window: u32) -> Result<Gate, HelperError>;
+    /// The helper's rate limit for the apps' accessibility actions.
+    fn rate(&self) -> &BridgeRate;
+    /// Does `job` on the accessibility bus ([`act`]); the action began at
+    /// `began` (for the person's input).
+    async fn run(&self, job: BridgeJob, began: Instant) -> Result<BusDone, HelperError>;
+}
+
+/// At most this many accessibility actions a second for one app (its
+/// identity), the compositor's limit for invokes.
+pub const BRIDGE_RATE: usize = 64;
+const RATE_WINDOW: Duration = Duration::from_secs(1);
+
+/// The rate limit: each app's actions in the last second.
+#[derive(Debug, Default)]
+pub struct BridgeRate(Mutex<HashMap<String, VecDeque<Instant>>>);
+
+impl BridgeRate {
+    /// Takes one action for `app` at `now`: false when it has had
+    /// [`BRIDGE_RATE`] in the second before.
+    pub fn take(&self, app: &str, now: Instant) -> bool {
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|_, q| {
+            while q
+                .front()
+                .is_some_and(|t| now.saturating_duration_since(*t) >= RATE_WINDOW)
+            {
+                q.pop_front();
+            }
+            !q.is_empty()
+        });
+        let q = all.entry(app.to_string()).or_default();
+        if q.len() >= BRIDGE_RATE {
+            return false;
+        }
+        q.push_back(now);
+        true
+    }
+}
+
+/// Runs a planned job through every gate (see the module docs). `risk` is
+/// the higher of the helper's and what agentd judged. None: nothing
+/// happened, and input may stand in as before.
+pub async fn run(
+    bus: &dyn BridgeBus,
+    job: BridgeJob,
+    risk: Risk,
+    began: Instant,
+) -> Result<Option<PapInvokeOutcome>, HelperError> {
+    if let Some(w) = bus.locked().await? {
+        return Ok(Some(PapInvokeOutcome::Refused(w)));
+    }
+    let app = match bus.gate(job.window).await? {
+        Gate::Go(app) => app,
+        Gate::No(w) => return Ok(Some(PapInvokeOutcome::Refused(w))),
+        Gate::Gone => return Ok(Some(PapInvokeOutcome::Gone)),
+    };
+    if !bus.rate().take(&app, Instant::now()) {
+        return Ok(Some(refused(BUSY)));
+    }
+    Ok(match bus.run(job, began).await? {
+        BusDone::Done => Some(PapInvokeOutcome::Done {
+            result_seq: 0,
+            undo_token: None,
+        }),
+        BusDone::Changed => Some(refused(CHANGED)),
+        BusDone::Gone => Some(PapInvokeOutcome::Gone),
+        BusDone::Secure => Some(PapInvokeOutcome::HandOver(PASSWORD.into())),
+        BusDone::BadValue => Some(refused(BAD_PARAMS)),
+        // Nothing was asked, and an app that doesn't answer isn't clicked.
+        BusDone::Unanswered => Some(refused(UNANSWERED)),
+        BusDone::Paused => Some(PapInvokeOutcome::Paused),
+        BusDone::Late if risk >= Risk::Send => {
+            Some(PapInvokeOutcome::HandOver(LATE_HAND_OVER.into()))
+        }
+        // It may still happen: never again by input.
+        BusDone::Late => Some(PapInvokeOutcome::Failed(TIMED_OUT.into())),
+        BusDone::NotDone | BusDone::NoAction => None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rate_allows_64_a_second_for_each_app() {
+        let rate = BridgeRate::default();
+        let t0 = Instant::now();
+        for _ in 0..BRIDGE_RATE {
+            assert!(rate.take(":1.5", t0));
+        }
+        assert!(!rate.take(":1.5", t0), "the 65th in a second waits");
+        assert!(rate.take(":1.6", t0), "another app has its own");
+        assert!(rate.take(":1.5", t0 + RATE_WINDOW), "a second later");
+    }
+
+    #[test]
+    fn set_text_is_never_shown_in_debug() {
+        let s = format!("{:?}", Call::SetText("hunter2".into()));
+        assert!(!s.contains("hunter2"), "{s}");
+    }
+}

@@ -1,16 +1,25 @@
 // AI & privacy: where the assistant runs, its key and spending limit, how it
 // talks, what it may do on its own, the folders it may send to the cloud, what
-// it never looks at, and what is using the camera and microphone now.
+// it never looks at, what it may see and use in each app, and what is using
+// the camera and microphone now.
 //
 // The page asks the host for everything in one `ai_overview` and lists it
 // again when the host says agentd changed something (`ai` events). The key is
 // typed in the host's own window, never here: the row only says whether one is
 // saved. Rows the assistant cannot do yet are not shown; the on-device model
 // says so in words while it is not there.
+//
+// "Apps Plutos can see and use" (the Plutos Agent Protocol's rights per app)
+// lists each app with five switches. The host reads the saved list; a change
+// goes to the shell, which saves it (Settings never writes that file). An
+// app on the never-show list is greyed, with every switch off and locked.
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { AiNotesCloud } from "../../../gen/apps/AiNotesCloud";
 import type { AiNeverShowReply } from "../../../gen/apps/AiNeverShowReply";
 import type { AiOverviewReply } from "../../../gen/apps/AiOverviewReply";
+import type { AiPapApp } from "../../../gen/apps/AiPapApp";
+import type { AiPapReply } from "../../../gen/apps/AiPapReply";
+import type { AiPapSwitches } from "../../../gen/apps/AiPapSwitches";
 import type { AiPrefChoice } from "../../../gen/apps/AiPrefChoice";
 import type { AiPrivacyReply } from "../../../gen/apps/AiPrivacyReply";
 import type { AiTierChoice } from "../../../gen/apps/AiTierChoice";
@@ -60,10 +69,101 @@ function when(unix: number): string {
   return new Date(unix * 1000).toLocaleString();
 }
 
+/** The five switches of each app, in order. "Use" still asks first for
+ * anything risky, by tier. */
+export const PAP_SWITCHES: { key: keyof AiPapSwitches; label: string; note?: string }[] = [
+  { key: "see", label: "See" },
+  { key: "see_text", label: "Read text" },
+  { key: "act", label: "Use", note: "Asks first for risky steps" },
+  { key: "pixels", label: "Pixels" },
+  { key: "teach", label: "Teach" },
+];
+
+/** A host that has no such list (an older one) answers null: no section. */
+function isPap(r: unknown): r is AiPapReply {
+  return typeof r === "object" && r !== null && Array.isArray((r as AiPapReply).apps);
+}
+
+/** "Apps Plutos can see and use": one row per app, five switches each. */
+function PapApps({
+  reply,
+  busy,
+  onFlip,
+}: {
+  reply: AiPapReply;
+  /** The app whose change is on its way: its row waits for the answer. */
+  busy: string | null;
+  onFlip(app: AiPapApp, key: keyof AiPapSwitches, on: boolean): void;
+}) {
+  return (
+    <section aria-labelledby="ai-pap-h">
+      <h2 id="ai-pap-h">Apps Plutos can see and use</h2>
+      {reply.damaged !== null ? (
+        <p class="ai-error" role="alert">
+          {reply.damaged}
+        </p>
+      ) : null}
+      {reply.apps.length === 0 ? <p class="ai-note">No apps yet.</p> : null}
+      <ul class="ai-pap" aria-label="Apps">
+        {reply.apps.map((app, i) => {
+          const locked = app.never_shown || reply.damaged !== null || busy === app.id;
+          return (
+            <li
+              key={app.id}
+              class={app.never_shown ? "ai-pap-app never" : "ai-pap-app"}
+              // A never-show app is never named to the assistant.
+              data-pap-omit={app.never_shown ? "" : undefined}
+            >
+              <div role="group" aria-label={app.name}>
+                <p class="ai-pap-name">
+                  <span dir="auto">{app.name}</span>
+                  {app.never_shown ? (
+                    <span class="ai-note-inline">Never shown</span>
+                  ) : app.asks_first ? (
+                    <span class="ai-note-inline">Asks the first time</span>
+                  ) : null}
+                </p>
+                <div class="ai-pap-switches">
+                  {PAP_SWITCHES.map((sw) => {
+                    const note = sw.note ? `ai-pap-${i}-${sw.key}-note` : undefined;
+                    return (
+                      <div class="ai-pap-switch" key={sw.key}>
+                        <label>
+                          <input
+                            type="checkbox"
+                            role="switch"
+                            data-pap-key={`settings.ai.pap.${app.id}.${sw.key}`}
+                            checked={app.rights[sw.key]}
+                            disabled={locked}
+                            aria-describedby={note}
+                            onChange={(e) => onFlip(app, sw.key, (e.target as HTMLInputElement).checked)}
+                          />
+                          {sw.label}
+                        </label>
+                        {sw.note ? (
+                          <span class="ai-note-inline" id={note}>
+                            {sw.note}
+                          </span>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 export function Ai() {
   const [ov, setOv] = useState<AiOverviewReply | null>(null);
   const [privacy, setPrivacy] = useState<AiPrivacyReply | null>(null);
   const [never, setNever] = useState<AiNeverShowReply | null>(null);
+  const [pap, setPap] = useState<AiPapReply | null>(null);
+  const [papBusy, setPapBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState<string | null>(null);
   const [model, setModel] = useState<string | null>(null);
@@ -90,10 +190,20 @@ export function Ai() {
     );
   }, []);
 
+  const loadPap = useCallback(() => {
+    appCall({ call: "ai_pap_rights" }).then(
+      (r) => {
+        if (live.current) setPap(isPap(r) ? r : null);
+      },
+      () => {},
+    );
+  }, []);
+
   useEffect(() => {
     live.current = true;
     load();
     loadPrivacy();
+    loadPap();
     appCall({ call: "ai_never_show_list" }).then(
       (r) => live.current && setNever(r as AiNeverShowReply),
       (e) => live.current && setError(words(e)),
@@ -107,7 +217,11 @@ export function Ai() {
     const poll = window.setInterval(() => {
       if (document.visibilityState === "visible") loadPrivacy();
     }, POLL_MS);
-    const focus = () => loadPrivacy();
+    // The shell may have saved an answer ("Always") while away.
+    const focus = () => {
+      loadPrivacy();
+      loadPap();
+    };
     window.addEventListener("focus", focus);
     return () => {
       live.current = false;
@@ -115,7 +229,7 @@ export function Ai() {
       window.clearInterval(poll);
       window.removeEventListener("focus", focus);
     };
-  }, [load, loadPrivacy]);
+  }, [load, loadPrivacy, loadPap]);
 
   /** One change: the host's words on a refusal, then the page is read again. */
   const act = (c: Parameters<typeof appCall>[0]): Promise<unknown> => {
@@ -141,9 +255,37 @@ export function Ai() {
   const saveNever = (apps: string[]) => {
     setError(null);
     appCall({ call: "ai_never_show_set", args: { apps } }).then(
-      (r) => live.current && setNever(r as AiNeverShowReply),
+      (r) => {
+        if (!live.current) return;
+        setNever(r as AiNeverShowReply);
+        loadPap();
+      },
       (e) => live.current && setError(words(e)),
     );
+  };
+
+  /** One switch of one app: all five go to the host, which has the shell
+   * save them; the reply is the list read again. */
+  const flipPap = (app: AiPapApp, key: keyof AiPapSwitches, on: boolean) => {
+    // One change at a time per app: a second flip before the answer would
+    // send the rights as last drawn and undo the first.
+    if (papBusy === app.id) return;
+    setError(null);
+    setPapBusy(app.id);
+    appCall({ call: "ai_pap_set", args: { app_id: app.id, rights: { ...app.rights, [key]: on } } })
+      .then(
+        (r) => {
+          if (live.current && isPap(r)) setPap(r);
+        },
+        (e) => {
+          if (!live.current) return;
+          setError(words(e));
+          loadPap();
+        },
+      )
+      .finally(() => {
+        if (live.current) setPapBusy(null);
+      });
   };
 
   if (!ov) {
@@ -438,6 +580,8 @@ export function Ai() {
       </section>
 
       <PhoneControl />
+
+      {pap ? <PapApps reply={pap} busy={papBusy} onFlip={flipPap} /> : null}
 
       {never ? (
         <section aria-labelledby="ai-never-h">

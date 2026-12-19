@@ -4,7 +4,8 @@
 //! (`DBusShellGuard`) is Linux only.
 //!
 //! No answer within the time means refuse (R5): `Guard()` gets 200 ms, `Bar`
-//! 1 s, `OpenApp` 2 s, `TakeEvents` 1 s, `TeachHide` and `TeachShow` 1 s (PAP Task 31). A
+//! 1 s, `OpenApp` 2 s, `TakeEvents` 1 s, `TeachHide`, `TeachShow` and
+//! `TeachMarks` 1 s (PAP Tasks 31 and 32). A
 //! shell that isn't on the bus, or doesn't know `TeachHide`, draws no marks:
 //! that is 0, nothing to hide.
 
@@ -277,6 +278,14 @@ mod bus {
                 }
                 Ok(Err(_)) | Err(_) => Err(HelperError::Failed(NO_ANSWER.into())),
             }
+        }
+
+        async fn teach_marks(&self, json: &str) -> Result<(), HelperError> {
+            // The shell's own words come back as they are ("Teaching marks
+            // are shown only during a session.").
+            self.call("TeachMarks", &(json,), TEACH_TIMEOUT, NO_SHELL)
+                .await
+                .map(|_| ())
         }
 
         async fn teach_show(&self, until: u64) -> Result<(), HelperError> {

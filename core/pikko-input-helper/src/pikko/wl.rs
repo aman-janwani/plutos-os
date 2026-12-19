@@ -21,8 +21,9 @@ use wayland_protocols::ext::image_capture_source::v1::client::ext_output_image_c
 use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1;
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1;
 use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
+use pikko_wl_protocols::plutos_agent::client::plutos_agent_capture_v1::PlutosAgentCaptureV1;
 
-use super::capture::{Fail, Job, start_capture};
+use super::capture::{COPY_FAILED, Fail, Job, UNREADABLE, start_capture};
 use super::layout::{OutputInfo, RgbaFrame};
 use super::outputs::OutputEntry;
 
@@ -41,6 +42,10 @@ pub struct State {
     pub ext_source_manager: Option<ExtOutputImageCaptureSourceManagerV1>,
     pub ext_copy_manager: Option<ExtImageCopyCaptureManagerV1>,
     pub screencopy: Option<ZwlrScreencopyManagerV1>,
+    /// The compositor's capture mask (KB #71), offered only to agentd's
+    /// helper; `masked` while one is on.
+    pub capture_mask: Option<PlutosAgentCaptureV1>,
+    pub masked: bool,
     pub job: Option<Job>,
     pub next_job: u64,
 }
@@ -73,6 +78,7 @@ enum Cmd {
     Capture {
         output: String,
         force_screencopy: bool,
+        mask: Option<Vec<String>>,
         reply: oneshot::Sender<Result<RgbaFrame, HelperError>>,
     },
 }
@@ -136,16 +142,20 @@ impl WlHandle {
         rx.await.map_err(|_| HelperError::Unreachable)
     }
 
-    /// One picture of the named screen.
+    /// One picture of the named screen. With `mask`, the compositor
+    /// blacks out every surface of an app not in it (a session with decided
+    /// rights, KB #71); without, the picture is as the screen shows it.
     pub async fn capture(
         &self,
         output: &str,
         force_screencopy: bool,
+        mask: Option<Vec<String>>,
     ) -> Result<RgbaFrame, HelperError> {
         let (reply, rx) = oneshot::channel();
         self.send(Cmd::Capture {
             output: output.to_string(),
             force_screencopy,
+            mask,
             reply,
         })?;
         rx.await.map_err(|_| HelperError::Unreachable)?
@@ -212,6 +222,7 @@ fn setup(display: &Path) -> Result<Wl, String> {
         ext_source_manager: globals.bind(&qh, 1..=1, ()).ok(),
         ext_copy_manager: globals.bind(&qh, 1..=1, ()).ok(),
         screencopy: globals.bind(&qh, 1..=3, ()).ok(),
+        capture_mask: globals.bind(&qh, 1..=1, ()).ok(),
         ..State::default()
     };
     let registry = globals.registry();
@@ -243,16 +254,55 @@ fn handle(cmd: Cmd, conn: &Connection, queue: &mut EventQueue<State>, state: &mu
         Cmd::Capture {
             output,
             force_screencopy,
+            mask,
             reply,
         } => {
+            let masked = mask.is_some();
             let result = if fresh {
-                capture(&output, force_screencopy, conn, queue, state)
+                set_mask(state, mask.as_deref())
+                    .and_then(|()| capture(&output, force_screencopy, conn, queue, state))
+                    // A masked picture the compositor couldn't mask (not
+                    // 32-bit 8888, such as a 10-bit screen's) failed: it
+                    // can't be told what it would show.
+                    .map_err(|e| match e {
+                        HelperError::Failed(w)
+                            if masked && (w == COPY_FAILED || w == UNREADABLE) =>
+                        {
+                            failed(pikko_agent::computer::session::CANT_HIDE)
+                        }
+                        e => e,
+                    })
             } else {
                 Err(HelperError::Unreachable)
             };
             let _ = reply.send(result);
         }
     }
+}
+
+/// Puts the compositor's mask on (the apps named) or off before a capture.
+/// The requests go ahead of the capture's on this connection, so the
+/// compositor has them first. A session with decided rights on a compositor
+/// that can't mask gets no picture.
+fn set_mask(state: &mut State, mask: Option<&[String]>) -> Result<(), HelperError> {
+    match (mask, &state.capture_mask) {
+        (Some(apps), Some(g)) => {
+            for app in apps {
+                g.allow(app.clone());
+            }
+            g.mask();
+            state.masked = true;
+        }
+        (Some(_), None) => {
+            return Err(failed(pikko_agent::computer::session::CANT_HIDE));
+        }
+        (None, Some(g)) if state.masked => {
+            g.unmask();
+            state.masked = false;
+        }
+        (None, _) => {}
+    }
+    Ok(())
 }
 
 fn capture(
