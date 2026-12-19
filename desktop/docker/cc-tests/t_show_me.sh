@@ -135,6 +135,18 @@ lesson() {
   rig_wait '[ "$(name_of export.pdf)" = "$words" ]' 30 ||
     fail "Export PDF is called \"$(name_of export.pdf)\" in $lang, not \"$words\""
 
+  # ---- advances_only_on_student_press: Enter on the focused Export PDF.
+  # First, before the export's notice (no export program in the rig) shows.
+  out="$(pap focus export.pdf)"
+  echo "$out" | grep -qi '"done"' || fail "export.pdf took no focus ($lang): $out"
+  wait_begin 20000
+  hw key
+  rig_key Return
+  # The wait is this shell's child: waited for here, not in a subshell.
+  wait "$WAIT_PID" || true
+  WAIT_PID=""
+  got+=("$(wait_end)")
+
   # ---- agent_invoke_does_not_count_as_student_press
   # One helper answers one request at a time (as agentd asks), so the press
   # is asked by name and the wait begins right after it, while the page's
@@ -147,14 +159,6 @@ lesson() {
   cp "$PAP_TMP/invoke.out" "$PAP_TMP/wait.out"
   got+=("$(WAIT_PID="" wait_end)")
 
-  # ---- advances_only_on_student_press: Enter on the focused Export PDF.
-  out="$(pap focus export.pdf)"
-  echo "$out" | grep -qi '"done"' || fail "export.pdf took no focus ($lang): $out"
-  wait_begin 20000
-  hw key
-  rig_key Return
-  got+=("$(wait_end)")
-
   # Gone for good, so the next start is a new Office (one runs at a time).
   kill "$APP_PID" 2>/dev/null || true
   rig_wait '! rig_bus_has session "$APP_BUS"' 20 || fail "Office didn't quit ($lang)"
@@ -164,7 +168,7 @@ lesson() {
 lesson en "Export PDF"
 EN="$LESSON"
 echo "English: $EN"
-rig_assert_eq "$EN" "timed_out true" "the invoke didn't end the wait; the student's press did"
+rig_assert_eq "$EN" "true timed_out" "the student's press ended the wait; the invoke didn't"
 lesson ta "PDF ஆக ஏற்றுமதி செய்"
 TA="$LESSON"
 echo "Tamil: $TA"
