@@ -6,12 +6,14 @@
 // Office page's own (the tab bar) carry none. The host is
 // src/lib/mock-appbridge.ts, with a small workbook for the Sheets calls.
 import { expect, test, type Browser, type Page } from "@playwright/test";
-import { appCalls, emitApp, mountApp, type MockBook } from "./harness";
+import { appCalls, emitApp, mountApp, type MockBook, fileCommand } from "./harness";
 import * as pap from "../src/lib/pap/types";
 import type { PapPageFrame, PapPageNode, PapPageResult } from "../src/lib/pap/types";
 import { hasRowRange, insertRowPlan, namesSheet, parseA1, sheetNamesIn, shiftRefs } from "../src/apps/sheets/pap";
 
-const DOC_KEYS = ["save", "undo", "redo", "bold", "italic", "export", "export.pdf"];
+// A document's Export is a menu (as drawn in PvOffice); its items carry
+// "export" and "export.pdf" while it is open.
+const DOC_KEYS = ["save", "undo", "redo", "bold", "italic", "export.menu"];
 const SHEET_KEYS = ["save", "export", "export.pdf"];
 const SLIDES_KEYS = ["save", "export", "export.pdf", "slide.1"];
 
@@ -217,6 +219,21 @@ test("keys_are_the_same_in_tamil_and_english", async ({ browser }) => {
   expect(en.doc.get("save")).toBe("Save");
   expect(ta.doc.get("save")).toBe("சேமி");
   expect(en.office.get("tab.close")).toBe("Close tab");
+});
+
+test("a_documents_export_menu_shows_its_two_keys_when_open", async ({ page }) => {
+  await mount(page);
+  await newTab(page, "document");
+  await waitKeys(page, 0, DOC_KEYS);
+  const frame = page.frameLocator('iframe[title^="Document"]');
+  await frame.getByRole("button", { name: "Export", exact: true }).click();
+  const keys = await waitKeys(page, 0, ["export", "export.pdf"]);
+  expect(keys.get("export")).toBe("Export Word");
+  expect(keys.get("export.pdf")).toBe("Export PDF");
+  // Escape closes it and gives the focus back to Export.
+  await page.keyboard.press("Escape");
+  await expect(frame.getByRole("menu")).toHaveCount(0);
+  await expect(frame.getByRole("button", { name: "Export", exact: true })).toBeFocused();
 });
 
 test("a_tabs_nodes_are_where_its_frame_shows_them_and_its_root_offers_its_verbs", async ({ page }) => {
@@ -522,7 +539,7 @@ test("a_sheet_token_is_refused_once_another_workbook_is_shown", async ({ page })
     window.__mockApp!.replies.sheets_pick_open = { token: "tok-other" };
   });
   const frame = page.frameLocator('iframe[title^="Spreadsheet"]');
-  await frame.getByRole("button", { name: "Open", exact: true }).click();
+  await fileCommand(frame, "Open");
   await frame.getByRole("button", { name: "Don't save" }).click();
   await expect.poll(async () => (await appCalls(page)).some((c) => c.call === "sheets_open" && c.args.token === "tok-other")).toBe(true);
   const before = await book(page);
@@ -578,7 +595,7 @@ test("an_editor_refuses_an_undo_token_it_did_not_issue", async ({ page }) => {
 /** Opens another workbook in the same tab, over the unsaved one. */
 async function openOver(page: Page) {
   const frame = page.frameLocator('iframe[title^="Spreadsheet"]');
-  await frame.getByRole("button", { name: "Open", exact: true }).click();
+  await fileCommand(frame, "Open");
   await frame.getByRole("button", { name: "Don't save" }).click();
   await expect.poll(async () => (await appCalls(page)).some((c) => c.call === "sheets_open" && c.args.token === "tok-other")).toBe(true);
 }
@@ -683,7 +700,7 @@ for (const id of ["sheet.set_cell", "sheet.insert_row", "sheet.undo"] as const) 
     // Nothing unsaved: nothing is asked. The host holds this one until it has read the next.
     await page.evaluate(() => (window.__mockApp!.replies.sheets_pick_open = { token: "tok-other" }));
     await hold(page, "sheets_open", "asked");
-    await frame.getByRole("button", { name: "Open", exact: true }).click();
+    await fileCommand(frame, "Open");
     await held(page);
     const before = await book(page);
     const params: Record<string, string | number> =
@@ -752,7 +769,7 @@ test("a_change_under_way_is_asked_about_before_another_workbook_opens", async ({
   await hold(page, "sheets_apply", "done");
   const asked = await begin(page, 0, setCell, { cell: "B2", value: "99" });
   await held(page);
-  await frame.getByRole("button", { name: "Open", exact: true }).click();
+  await fileCommand(frame, "Open");
   await page.waitForTimeout(300);
   await letGo(page);
   expect((await answered(page, asked)).status).toBe("done");
@@ -834,7 +851,7 @@ for (const k of [
     const undo = await verb(page, 0, k.undo);
     const r = await invoke(page, 0, change, k.params);
     expect(r.status).toBe("done");
-    await frame.getByRole("button", { name: "Open", exact: true }).click();
+    await fileCommand(frame, "Open");
     await frame.getByRole("button", { name: "Don't save" }).click();
     await expect.poll(async () => (await appCalls(page)).some((c) => c.call === `${k.ns}_open`)).toBe(true);
     // Taken back on the old one it would be lost with it; nor is it changed.
@@ -874,7 +891,7 @@ for (const k of [
     const undo = await verb(page, 0, k.undo);
     const r = await invoke(page, 0, change, k.params);
     expect(r.status).toBe("done");
-    await frame.getByRole("button", { name: "Open", exact: true }).click();
+    await fileCommand(frame, "Open");
     await frame.getByRole("button", { name: "Don't save" }).click();
     await expect(frame.getByText(/isn't available any more/)).toBeVisible();
     expect((await invoke(page, 0, change, k.params)).status).toBe("refused");

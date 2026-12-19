@@ -9,7 +9,7 @@ import { readFileSync, statSync } from "node:fs";
 import { extname, join, normalize, resolve } from "node:path";
 import type { AddressInfo } from "node:net";
 import * as esbuild from "esbuild";
-import type { Page } from "@playwright/test";
+import type { FrameLocator, Page } from "@playwright/test";
 import type { Event } from "../src/gen/Event";
 import type { MockReply } from "../src/lib/mock-bridge";
 import type { MockBook, MockClock, MockFs, MockNote } from "../src/lib/mock-appbridge";
@@ -305,4 +305,19 @@ export function appCalls(page: Page) {
 /** The tab each call named (Office), in the order the page made the calls. */
 export function appCallTabs(page: Page) {
   return page.evaluate(() => [...window.__mockApp!.tabs]);
+}
+
+/** Presses an editor's file command (New, Open, Save as, Close): a button in
+ * Sheets and Slides, an item under More in Docs (as drawn in PvOffice). */
+export async function fileCommand(frame: FrameLocator, name: string): Promise<void> {
+  const more = frame.getByRole("button", { name: "More", exact: true });
+  const button = frame.getByRole("button", { name, exact: true });
+  // Wait for the editor's bar to be drawn before asking which kind it is.
+  await more.or(button).first().waitFor();
+  if ((await more.count()) > 0) {
+    await more.click();
+    await frame.getByRole("menuitem", { name, exact: true }).click();
+  } else {
+    await button.click();
+  }
 }

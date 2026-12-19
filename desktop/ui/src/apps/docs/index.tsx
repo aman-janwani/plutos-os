@@ -22,6 +22,7 @@ import "prosemirror-view/style/prosemirror.css";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Where } from "../../gen/Where";
 import { appCall, onHostEvent } from "../../lib/appbridge";
+import { Menu } from "../../lib/components/Menu";
 import { registerUndoVerb, registerVerb, type VerbResult } from "../../lib/pap/verbs";
 import type { OfficeTemplate } from "../../gen/apps/OfficeTemplate";
 import { type AppApi, startApp } from "../_shell";
@@ -826,6 +827,25 @@ function Docs({ app }: { app: AppApi }) {
     // The handlers read the latest state through refs.
   }, []);
 
+  // ---- the bar's two menus ------------------------------------------------------------
+  const [menu, setMenu] = useState<"export" | "more" | null>(null);
+  const exportBtn = useRef<HTMLButtonElement>(null);
+  const moreBtn = useRef<HTMLButtonElement>(null);
+  /** Closes the open menu, then does what was chosen. */
+  const closeMenu = (then: () => void): void => {
+    setMenu(null);
+    then();
+  };
+  // A click anywhere else closes an open menu.
+  useEffect(() => {
+    if (menu === null) return;
+    const away = (e: PointerEvent): void => {
+      if (!(e.target instanceof Element) || e.target.closest(".menu-wrap") === null) setMenu(null);
+    };
+    document.addEventListener("pointerdown", away);
+    return () => document.removeEventListener("pointerdown", away);
+  }, [menu]);
+
   // ---- drawing --------------------------------------------------------------------------
 
   const state = viewRef.current?.state;
@@ -839,24 +859,7 @@ function Docs({ app }: { app: AppApi }) {
         <h1 class="doc-name" title={name}>
           {name}
         </h1>
-        <button type="button" class="quiet" onClick={() => void newDoc()}>
-          New
-        </button>
-        <button type="button" class="quiet" onClick={() => void openDialog()}>
-          Open
-        </button>
-        <button type="button" class="primary" data-pap-key="save" aria-disabled={off} onClick={() => void save(false)}>
-          {word("save")}
-        </button>
-        <button type="button" class="quiet" aria-disabled={off} onClick={() => void save(true)}>
-          Save as
-        </button>
-        <button type="button" class="quiet" data-pap-key="export" aria-disabled={off} onClick={() => void exportAs("docx")}>
-          {word("exportWord")}
-        </button>
-        <button type="button" class="quiet" data-pap-key="export.pdf" aria-disabled={off} onClick={() => void exportAs("pdf")}>
-          {word("exportPdf")}
-        </button>
+        <span class="spacer" />
         <OnlyOfficeButton
           run={(step) => appCall({ call: "docs_edit_in_only_office", args: { step } })}
           beforeOpen={async () => {
@@ -871,13 +874,75 @@ function Docs({ app }: { app: AppApi }) {
           onNotice={(text, bad) => setNotice({ text, bad })}
           words={words}
         />
-        <span class="spacer" />
+        {/* As drawn (PvOffice): Export, a quiet button; Ask Plutos in blue
+            words; Save, the one blue button. New, Open, Save as and Close are
+            under More, so nothing is lost. */}
+        <div class="menu-wrap">
+          <button
+            type="button"
+            class="quiet"
+            ref={exportBtn}
+            data-pap-key="export.menu"
+            aria-haspopup="menu"
+            aria-expanded={menu === "export" ? "true" : "false"}
+            aria-controls={menu === "export" ? "docs-export-menu" : undefined}
+            aria-disabled={off}
+            onClick={() => off === undefined && setMenu(menu === "export" ? null : "export")}
+          >
+            {word("export")}
+          </button>
+          {menu === "export" && (
+            <Menu
+              id="docs-export-menu"
+              label={word("export")}
+              start="first"
+              items={[
+                { label: word("exportWord"), papKey: "export", onSelect: () => closeMenu(() => void exportAs("docx")) },
+                { label: word("exportPdf"), papKey: "export.pdf", onSelect: () => closeMenu(() => void exportAs("pdf")) },
+              ]}
+              onClose={() => closeMenu(() => exportBtn.current?.focus())}
+            />
+          )}
+        </div>
         <button type="button" class="quiet ask-button" aria-pressed={panel} onClick={() => setPanel(!panel)}>
-          Ask the assistant
+          Ask Plutos
         </button>
-        <button type="button" class="quiet" onClick={() => void closeWindow()}>
-          Close
+        <button type="button" class="primary" data-pap-key="save" aria-disabled={off} onClick={() => void save(false)}>
+          {word("save")}
         </button>
+        <div class="menu-wrap">
+          <button
+            type="button"
+            class="quiet more"
+            ref={moreBtn}
+            data-pap-key="more"
+            aria-label="More"
+            aria-haspopup="menu"
+            aria-expanded={menu === "more" ? "true" : "false"}
+            aria-controls={menu === "more" ? "docs-more-menu" : undefined}
+            onClick={() => setMenu(menu === "more" ? null : "more")}
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+              <circle cx="5" cy="12" r="1.8" />
+              <circle cx="12" cy="12" r="1.8" />
+              <circle cx="19" cy="12" r="1.8" />
+            </svg>
+          </button>
+          {menu === "more" && (
+            <Menu
+              id="docs-more-menu"
+              label="More"
+              start="first"
+              items={[
+                { label: "New", onSelect: () => closeMenu(() => void newDoc()) },
+                { label: "Open", onSelect: () => closeMenu(() => void openDialog()) },
+                ...(off === undefined ? [{ label: "Save as", onSelect: () => closeMenu(() => void save(true)) }] : []),
+                { label: "Close", separatorBefore: true, onSelect: () => closeMenu(() => void closeWindow()) },
+              ]}
+              onClose={() => closeMenu(() => moreBtn.current?.focus())}
+            />
+          )}
+        </div>
       </div>
 
       {none === null && (

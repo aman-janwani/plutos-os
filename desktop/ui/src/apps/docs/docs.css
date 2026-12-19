@@ -113,6 +113,62 @@
 .filebar .spacer {
   flex: 1;
 }
+/* More: three dots, the same size as the other quiet buttons. */
+.filebar .more {
+  display: inline-grid;
+  place-items: center;
+  min-width: 34px;
+  padding-inline: 6px;
+}
+/* The bar's two menus (Export, More) drop under their buttons. */
+.menu-wrap {
+  position: relative;
+}
+.menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 5;
+  min-width: 200px;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--page);
+  border: 1px solid var(--hairline);
+  box-shadow: 0 18px 40px rgba(9, 20, 55, 0.18);
+}
+.menu-item {
+  display: block;
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-regular);
+  line-height: var(--lh-body);
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.menu-item:hover,
+.menu-item:focus-visible {
+  background: var(--soft-fill);
+}
+.menu-item:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+.menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--hairline);
+}
+[data-hc] .menu {
+  border-color: var(--ink);
+}
 
 .toolbar {
   display: flex;

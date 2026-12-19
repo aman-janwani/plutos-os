@@ -15,6 +15,8 @@ export interface MenuItem {
   keys?: string;
   /** A line is drawn above this item (a separator between sections). */
   separatorBefore?: boolean;
+  /** The item's key for the agent (PAP), while the menu is open. */
+  papKey?: string;
   onSelect(): void;
 }
 
@@ -81,6 +83,7 @@ export function Menu({ id, label, items, start, leaving, onClose }: Props) {
         class="menu-item"
         tabIndex={-1}
         aria-keyshortcuts={item.keys}
+        data-pap-key={item.papKey}
         ref={(el) => {
           refs.current[i] = el;
         }}

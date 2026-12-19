@@ -2,7 +2,7 @@
 // file or still unsaved: it never shows as saved when it isn't. The host is
 // src/lib/mock-appbridge.ts; the real one is Rust (apps/office).
 import { expect, test, type Page } from "@playwright/test";
-import { appCalls, emitApp, mountApp } from "./harness";
+import { appCalls, emitApp, mountApp, fileCommand } from "./harness";
 
 const BOOK = { name: "Untitled", saved: false, dirty: false, sheets: [{ name: "Sheet1", rows: 100, cols: 26 }] };
 const DECK_URL = "/__fixture/deck.js";
@@ -144,7 +144,7 @@ test("Slides: one save at a time, so an older deck never lands last", async ({ p
 test("Slides: New asks again when the deck changed while it was saved", async ({ page }) => {
   await mount(page, "presentation");
   await title(page).fill("One");
-  await slides(page).getByRole("button", { name: "New", exact: true }).click();
+  await fileCommand(slides(page), "New");
   const ask = slides(page).getByRole("alertdialog", { name: "Unsaved changes" });
   await hold(page, "slides_save_end");
   await ask.getByRole("button", { name: "Save", exact: true }).click();
@@ -190,7 +190,7 @@ test("Sheets: the host's word that a change landed during the save is kept", asy
 test("Sheets: New asks again when the workbook changed while it was saved", async ({ page }) => {
   await mount(page, "spreadsheet");
   await type(page, "5");
-  await sheets(page).getByRole("button", { name: "New", exact: true }).click();
+  await fileCommand(sheets(page), "New");
   const ask = sheets(page).getByRole("alertdialog", { name: "Save your changes?" });
   await hold(page, "sheets_save");
   await ask.getByRole("button", { name: "Save", exact: true }).click();
@@ -208,7 +208,7 @@ test("Docs: New asks again when the document changed while it was saved", async 
   await expect(body).toBeEditable();
   await body.click();
   await page.keyboard.type("One");
-  await docs(page).getByRole("button", { name: "New", exact: true }).click();
+  await fileCommand(docs(page), "New");
   const ask = docs(page).getByRole("alertdialog");
   await hold(page, "docs_save_end");
   await ask.getByRole("button", { name: "Save", exact: true }).click();
@@ -279,7 +279,7 @@ for (const e of EDITORS) {
     await expect(tab(page, "First")).toBeVisible();
     await e.editor(page).fill("First, not saved");
     await expect(tab(page, "First (not saved)")).toBeVisible();
-    await e.frame(page).getByRole("button", { name: "Open", exact: true }).click();
+    await fileCommand(e.frame(page), "Open");
     await e.frame(page).getByRole("button", { name: "Don't save" }).click();
     await expect.poll(() => count(page, `${e.ns}_open`)).toBe(1);
     return arrive;
@@ -330,7 +330,7 @@ for (const e of EDITORS) {
     await expect(e.frame(page).getByText("First, not saved")).toHaveCount(0);
     await expect(page.getByRole("tab", { name: /not saved/ })).toHaveCount(0);
     // A new one works as ever.
-    await e.frame(page).getByRole("button", { name: "New", exact: true }).click();
+    await fileCommand(e.frame(page), "New");
     await e.shows(page, "First");
     await expect(e.frame(page).getByText(e.gone)).toHaveCount(0);
     await e.editor(page).fill("Third");
@@ -357,7 +357,8 @@ for (const e of EDITORS) {
     await press(page, "Save");
     await expect(tab(page, "First")).toBeVisible();
   };
-  const press = (page: Page, name: string) => e.frame(page).getByRole("button", { name, exact: true }).click();
+  const press = (page: Page, name: string) =>
+    ["Open", "New", "Save as"].includes(name) ? fileCommand(e.frame(page), name) : e.frame(page).getByRole("button", { name, exact: true }).click();
   /** Types at the end of the editor, as a person does: whether it lets them or not. */
   const typeOn = async (page: Page, text: string) => {
     await e.editor(page).click({ force: true });
@@ -456,7 +457,7 @@ test("Docs: text the person said not to save isn't kept while they choose the ne
   await EDITORS[0].shows(page, "First");
   await docs(page).locator(".ProseMirror").fill("Changed");
   await hold(page, "docs_pick_open");
-  await docs(page).getByRole("button", { name: "Open", exact: true }).click();
+  await fileCommand(docs(page), "Open");
   await docs(page).getByRole("button", { name: "Don't save" }).click();
   await held(page);
   const kept = await count(page, "docs_draft_end");
@@ -559,7 +560,7 @@ test("Docs: with no document open nothing is said of its file", async ({ page })
     docs_pick_open: { token: "tok-second" },
     docs_open: { name: "Second", saved: true, body_url: "/__fixture/second.js" },
   });
-  await docs(page).getByRole("button", { name: "Open", exact: true }).click();
+  await fileCommand(docs(page), "Open");
   await expect(docs(page).getByText("No document is open")).toBeVisible();
   const looks = await count(page, "docs_look");
   await expect.poll(() => count(page, "docs_look"), { timeout: 6000 }).toBeGreaterThan(looks + 1);
@@ -579,7 +580,7 @@ test("Docs: an autosave the next document cut short isn't tried again for that o
   await hold(page, "docs_save_begin");
   await e.editor(page).fill("First, not saved");
   await page.waitForFunction(() => (window as Held).__letGo !== undefined, null, { timeout: 10_000 });
-  await docs(page).getByRole("button", { name: "Open", exact: true }).click();
+  await fileCommand(docs(page), "Open");
   await docs(page).getByRole("button", { name: "Don't save" }).click();
   await e.shows(page, "Second");
   await letGo(page);
@@ -597,9 +598,9 @@ test("Sheets: a place chosen for one workbook isn't used for the next", async ({
   await page.getByRole("button", { name: "New spreadsheet" }).click();
   await expect(sheets(page).locator('[data-cell="A1"]')).toHaveText("1");
   await hold(page, "sheets_save_as");
-  await sheets(page).getByRole("button", { name: "Save as", exact: true }).click();
+  await fileCommand(sheets(page), "Save as");
   await held(page);
-  await sheets(page).getByRole("button", { name: "Open", exact: true }).click();
+  await fileCommand(sheets(page), "Open");
   await expect.poll(() => count(page, "sheets_open")).toBe(1);
   await page.waitForTimeout(300);
   await letGo(page);
