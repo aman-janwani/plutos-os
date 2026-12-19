@@ -423,18 +423,18 @@ fn with_features(
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("lesson.sock");
     let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-    let status = serde_json::to_string(&Response::Status(pikko_ipc::StatusInfo {
-        protocol: pikko_ipc::PROTOCOL_VERSION,
-        version: "test".into(),
-        device_only: false,
-        cloud_configured: true,
-        safe_mode: None,
-        locked: false,
-        cloud_in_use: false,
-        features: features.iter().map(|f| f.to_string()).collect(),
-        cap_usd_per_month: None,
+    // From JSON, so a field a later protocol adds needs no change here.
+    let info: pikko_ipc::StatusInfo = serde_json::from_value(serde_json::json!({
+        "protocol": pikko_ipc::PROTOCOL_VERSION,
+        "version": "test",
+        "device_only": false,
+        "cloud_configured": true,
+        "safe_mode": null,
+        "locked": false,
+        "features": features,
     }))
     .unwrap();
+    let status = serde_json::to_string(&Response::Status(info)).unwrap();
     let line = serde_json::to_string(&reply).unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

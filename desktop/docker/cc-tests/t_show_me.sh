@@ -8,11 +8,12 @@
 #                                  while the button's words are Tamil
 #   agent_invoke_does_not_count_as_student_press
 #                                  a press asked by name (an invoke, as the
-#                                  agent does) runs the export, and a wait
-#                                  begun right after it times out
+#                                  agent does) is done, and a wait begun right
+#                                  after it times out
 #   advances_only_on_student_press the student's own press (Enter on the
-#                                  focused button: their keyboard) ends it,
-#                                  and the export is made
+#                                  focused button: their keyboard) ends it
+# (The rig has no export program, so no PDF is made either way: the page's
+# click runs, and the export says so in its notice.)
 # The rig has no physical keyboard: the key goes in with wtype, and the
 # compositor's test hook is told a hardware key came (`hw key`), as libinput
 # would. Tamil needs no installed locale: the app host gives WebKit the
@@ -63,7 +64,6 @@ echo '{}' >"$RIG_RUNTIME/guard.json"
 export XDG_SESSION_TYPE=wayland
 export HOME="$RIG_RUNTIME/home"
 BOOK="$HOME/Documents/Marks.pikkosheet"
-PDF="$HOME/Documents/Marks.pdf"
 mkdir -p "$HOME/Documents"
 python3 -I - "$BOOK" <<'PY'
 import json, sys, zipfile
@@ -134,7 +134,6 @@ lesson() {
   rig_wait 'app_title | grep -q "^Marks"' 60 || fail "the workbook did not open ($lang)"
   rig_wait '[ "$(name_of export.pdf)" = "$words" ]' 30 ||
     fail "Export PDF is called \"$(name_of export.pdf)\" in $lang, not \"$words\""
-  rm -f "$PDF"
 
   # ---- agent_invoke_does_not_count_as_student_press
   # One helper answers one request at a time (as agentd asks), so the press
@@ -145,10 +144,8 @@ lesson() {
     "{\"op\": \"pap_wait\", \"cond\": \"pressed export.pdf\", \"timeout_ms\": 4000}" \
     >"$PAP_TMP/invoke.out" 2>"$PAP_TMP/wait.err"
   grep -qi '"done"' "$PAP_TMP/invoke.out" || fail "the invoke didn't run ($lang): $(head -c 600 "$PAP_TMP/invoke.out")"
-  rig_wait '[ -f "$PDF" ]' 20 || fail "the invoke made no PDF ($lang)"
   cp "$PAP_TMP/invoke.out" "$PAP_TMP/wait.out"
   got+=("$(WAIT_PID="" wait_end)")
-  rm -f "$PDF"
 
   # ---- advances_only_on_student_press: Enter on the focused Export PDF.
   out="$(pap focus export.pdf)"
@@ -157,8 +154,6 @@ lesson() {
   hw key
   rig_key Return
   got+=("$(wait_end)")
-  rig_wait '[ -f "$PDF" ]' 20 || fail "the student's press made no PDF ($lang)"
-  rm -f "$PDF"
 
   # Gone for good, so the next start is a new Office (one runs at a time).
   kill "$APP_PID" 2>/dev/null || true
