@@ -576,6 +576,29 @@ async fn a_step_waits_only_for_what_the_student_changes() {
     );
 }
 
+/// Re-review Minor 2: a change the student makes between two of the
+/// helper's rounds comes back true at once on the next round; that is
+/// their step, not "already so".
+#[tokio::test(start_paused = true)]
+async fn a_change_between_rounds_is_the_students_step() {
+    let r = rig(text_on());
+    let mut s = lesson();
+    r.helper.push_wait(Ok(WaitOutcome::TimedOut));
+    r.helper.push_wait(Ok(WaitOutcome::True { after_ms: 0 }));
+    let args = json!({
+        "marks": [{ "kind": "highlight", "node": "[#7]" }],
+        "wait_for": "value [#7] = \"Asha\"",
+    });
+    step(&r, &mut s, SHOW, args).await;
+    assert_eq!(r.helper.pap_waits().len(), 2);
+    let l = logs(&s);
+    assert!(
+        l.iter().any(|t| t.starts_with("You did this step")),
+        "{l:?}"
+    );
+    assert!(!l.contains(&show_me::SHOW_ME_ALREADY.to_string()), "{l:?}");
+}
+
 /// The review's Minor 2: a lesson's time limit says it is the lesson's.
 #[tokio::test(start_paused = true)]
 async fn a_lessons_time_limit_says_so() {

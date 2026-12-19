@@ -1449,12 +1449,15 @@ impl Session {
         let rounds = step_ms.div_ceil(each).max(1);
         let began = deps.clock.now();
         let mut out = Ok(WaitOutcome::TimedOut);
+        // How many times the helper was asked.
+        let mut asked = 0;
         for _ in 0..rounds {
             let left = step.saturating_sub(deps.clock.now().saturating_duration_since(began));
             if left.is_zero() {
                 break;
             }
             let t = Instant::now();
+            asked += 1;
             out = deps.helper.pap_wait(cond, left).await;
             self.lap.settle_reads += 1;
             self.lap.settle_read += t.elapsed();
@@ -1465,9 +1468,10 @@ impl Session {
         // agentd's own bar goes up again after the wait.
         self.bar = None;
         match out {
-            // True as the wait began: so already (it changed since the
-            // model looked), not the student's step. Their press can't be.
-            Ok(WaitOutcome::True { after_ms: 0 }) if !theirs => {
+            // True as the first wait began: so already (it changed since
+            // the model looked), not the student's step. Their press can't
+            // be. On a later round it is their change, made between rounds.
+            Ok(WaitOutcome::True { after_ms: 0 }) if !theirs && asked == 1 => {
                 self.log(show_me::SHOW_ME_ALREADY.into());
             }
             Ok(WaitOutcome::True { .. }) => {
