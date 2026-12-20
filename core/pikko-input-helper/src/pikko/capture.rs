@@ -837,6 +837,15 @@ impl PikkoHelper {
                 )
             }
         };
+        // The live tests see whether a picture holds anything (test builds).
+        #[cfg(feature = "test-hooks")]
+        eprintln!(
+            "capture: a {}x{} picture{} holds {} colours",
+            picture.width,
+            picture.height,
+            if decided.is_some() { ", masked," } else { "" },
+            colour_count(&picture)
+        );
         let png = frame_to_png(&picture)?;
         // The latest picture stays in memory, overwritten each time.
         *self.latest.lock().await = Some(picture);
@@ -1066,4 +1075,14 @@ fn canvas_capture(
         },
         scale: out.scale * shrink,
     })
+}
+
+/// How many colours a sample of `f` holds (test builds' log).
+#[cfg(feature = "test-hooks")]
+pub(super) fn colour_count(f: &RgbaFrame) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    for i in (0..f.rgba.len() / 4).step_by(37) {
+        seen.insert([f.rgba[i * 4], f.rgba[i * 4 + 1], f.rgba[i * 4 + 2]]);
+    }
+    seen.len()
 }

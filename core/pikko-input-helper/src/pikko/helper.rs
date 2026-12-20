@@ -803,6 +803,20 @@ impl PikkoHelper {
                 how.push(format!("{} copied again (one colour)", out.name));
             }
             how.push(format!("{} masked to {mask:?}", out.name));
+            // Test builds only: how the same screen looks unmasked, to tell
+            // a mask that blacks the browser from a copy that holds nothing.
+            // Its colours are counted, then it is wiped; nothing else of it
+            // is kept or looked at.
+            #[cfg(feature = "test-hooks")]
+            if let Ok(mut plain) = self.copy_screen(&out.name, None).await {
+                how.push(format!(
+                    "{}: masked {} colours, unmasked {} colours",
+                    out.name,
+                    super::capture::colour_count(&frame),
+                    super::capture::colour_count(&plain)
+                ));
+                plain.rgba.zeroize();
+            }
             // Pixels per point, from the picture itself (as `capture_now`).
             let out = &OutputInfo {
                 scale: f64::from(frame.width) / f64::from(out.logical_w.max(1)),
