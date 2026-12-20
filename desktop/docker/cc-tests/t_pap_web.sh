@@ -268,7 +268,10 @@ firefox_on() { # HOME URL: Firefox on the screen, in a unit of its own; sets FFP
   [ -n "$FFAPP" ] || { echo "Firefox's window never showed" >&2; return 1; }
   # Its unit, as the session would start it (the rig has no systemd): a
   # browser on screen, whose host may connect.
-  printf '0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-%s@%x.service\n' "$FFAPP" "$FFPID" \
+  # A unit name escapes "-" in the app id as "\x2d" (systemd-escape), as
+  # the session does: "firefox-esr" is "firefox\x2desr".
+  printf '0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-%s@%x.service\n' \
+    "$(printf %s "$FFAPP" | sed 's/-/\\x2d/g')" "$FFPID" \
     >"$PIKKO_TEST_CGROUP_DIR/$FFPID"
   sleep 3
 }
