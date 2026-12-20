@@ -500,7 +500,7 @@ async fn read_detail(
     let (actions, value) = tokio::join!(
         async {
             if has(IFACE_ACTION) {
-                Some(call(conn, &n.bus, &n.path, IFACE_ACTION, "GetActions", &()).await)
+                Some(action_names(conn, n).await)
             } else {
                 None
             }
@@ -514,10 +514,7 @@ async fn read_detail(
         },
     );
     if let Some(actions) = actions {
-        raw.actions = optional(actions)?
-            .and_then(|m| m.body().deserialize::<Vec<(String, String, String)>>().ok())
-            .map(|all| all.into_iter().map(|(name, _, _)| name).collect())
-            .unwrap_or_default();
+        raw.actions = optional(actions)?.unwrap_or_default();
     }
     if let Some(value) = value {
         raw.current_value = optional(value)?
@@ -611,6 +608,36 @@ impl Attrs {
 
 /// At most this many characters of an attribute are kept.
 const MAX_ATTR_CHARS: usize = 512;
+
+/// The object's action names. `Action.GetActions` should give each
+/// action's name, but Firefox answers `;;` for every field there (seen with
+/// Firefox 153 ESR: one action, `(";;", ";;", ";;")`, while `GetName(0)` is
+/// `press`), so a Firefox button would seem to offer nothing to press: a
+/// name with no letter in it is asked again by its index with
+/// `Action.GetName`. Unknown names map to no verb.
+async fn action_names(conn: &Connection, n: &NodeRef) -> Result<Vec<String>, Miss> {
+    let all: Vec<(String, String, String)> =
+        call(conn, &n.bus, &n.path, IFACE_ACTION, "GetActions", &())
+            .await?
+            .body()
+            .deserialize()
+            .unwrap_or_default();
+    let mut out = Vec::with_capacity(all.len());
+    for (i, (name, _, _)) in all.into_iter().enumerate() {
+        if name.chars().any(char::is_alphabetic) {
+            out.push(name);
+            continue;
+        }
+        let index = i32::try_from(i).unwrap_or(i32::MAX);
+        let plain = match call(conn, &n.bus, &n.path, IFACE_ACTION, "GetName", &(index,)).await {
+            Ok(m) => m.body().deserialize::<String>().unwrap_or_default(),
+            Err(Miss::Timeout) => return Err(Miss::Timeout),
+            Err(Miss::Error) => String::new(),
+        };
+        out.push(plain);
+    }
+    Ok(out)
+}
 
 /// An element's tag from `Accessible.GetAttributes` (`tag`), as a browser
 /// gives it for a page's elements (None when there is none), what its
@@ -976,12 +1003,7 @@ async fn read_now(
     raw.editable_text = has(IFACE_EDITABLE);
     tag_of(conn, n).await.unwrap_or_default().fill(&mut raw);
     if has(IFACE_ACTION) {
-        raw.actions = call(conn, &n.bus, &n.path, IFACE_ACTION, "GetActions", &())
-            .await?
-            .body()
-            .deserialize::<Vec<(String, String, String)>>()
-            .map(|all| all.into_iter().map(|(name, _, _)| name).collect())
-            .unwrap_or_default();
+        raw.actions = action_names(conn, n).await?;
     }
     if has(IFACE_VALUE) {
         raw.current_value = property(conn, n, IFACE_VALUE, "CurrentValue")
