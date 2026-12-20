@@ -731,6 +731,7 @@ gates() { # ROUTE HOME
   # words fared (test builds log it): the masked path must be the one.
   grep -h -o -E "pap read: pictures for a page's words: .*|pap words: [0-9]+ piece.*shown" "$TMP/agentd.log" 2>/dev/null \
     | cut -c 1-300 | sort | uniq -c | sort -rn | head -n 8 | sed "s/^/note: $g: /" || true
+  grep -h -o "pap words: .*" "$TMP/agentd.log" 2>/dev/null | grep -v " 0 piece" | head -n 3 | cut -c 1-2500 | sed "s/^/note: $g: /" || true
   if grep -q "pap read: pictures for a page's words: .*masked to" "$TMP/agentd.log" 2>/dev/null; then
     pass "$g: the page's words were checked on the compositor's masked picture"
   else
