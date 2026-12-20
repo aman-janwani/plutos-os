@@ -107,7 +107,8 @@ tree (`core/pikko-input-helper/src/pap/bridge.rs`, Task 44g). That tree can't sa
 sees, so the bridge fails closed:
 
 - **Words are read only where a picture shows them.** A paragraph's, label's, heading's, list
-  item's or table cell's own words are read piece by piece, each only where a picture of the
+  item's or table cell's own words (its value, so the site's text right covers them) are read piece
+  by piece, each only where a picture of the
   screen taken for that read (masked to the browser, kept in memory, never sent) shows ink that
   looks like letters: at a contrast of at least 2 with the ground, spread over rows and columns as
   letters are, inside the window and the page, at least 4 points tall, and under no other window
@@ -120,6 +121,9 @@ sees, so the bridge fails closed:
   page's body or a custom element is left out: there the bridge can't tell a part the page marked
   `data-pap-secure` or `data-pap-omit` from any other, since Firefox's tree doesn't carry those
   marks. Text in a paragraph, label, heading, list item or cell that is marked that way is read.
+- **No picture in some setups.** The picture is masked by the compositor to the browser's own
+  surfaces. Where the compositor can't mask it, an unmasked one is taken instead (still never
+  sent); a tooltip or pop-up of another app over hidden words can then pass for them.
 - **A control's name is the one Firefox gives.** A button's or link's name may come from hover
   text or words a person can't see; only descriptions are dropped unless the page shows them.
 - **Secret fields are found by Firefox's words** for them: role, states, `text-input-type`,

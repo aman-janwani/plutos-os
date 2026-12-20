@@ -1253,10 +1253,11 @@ async fn a_button_element_is_a_button_whatever_role_it_claims() {
 #[tokio::test]
 async fn an_input_is_a_field_only_by_the_browsers_word() {
     let w = World::mail();
-    // A submit claiming to be a checkbox: a button.
+    // A submit claiming to be a checkbox (by the page's role): a button.
     w.edit(SEND, false, |raw| {
         raw.role = "check box".into();
         raw.tag = Some("input".into());
+        raw.page_role = true;
     });
     // A text input, by Firefox's attribute: as its role says.
     w.edit(SAVE, false, |raw| {
@@ -1273,4 +1274,26 @@ async fn an_input_is_a_field_only_by_the_browsers_word() {
     assert_eq!(named(&seen, "Send").role, Role::Button);
     assert_eq!(named(&seen, "Save draft").role, Role::TextInput);
     assert_eq!(named(&seen, "To").role, Role::TextInput);
+}
+
+/// A checkbox or radio `<input>` the page gave no role of its own is one by
+/// its type, the browser's word: Firefox's check boxes and radio buttons are
+/// read as they are, not as buttons. The page's own role still makes one a
+/// button.
+#[tokio::test]
+async fn a_browsers_own_check_box_and_radio_button_keep_their_roles() {
+    let w = World::mail();
+    w.edit(SEND, false, |raw| {
+        raw.role = "check box".into();
+        raw.tag = Some("input".into());
+    });
+    w.edit(BOLD, false, |raw| {
+        raw.role = "radio button".into();
+        raw.tag = Some("input".into());
+    });
+    let seen = w.read();
+    assert_eq!(named(&seen, "Send").role, Role::CheckBox);
+    assert_eq!(named(&seen, "Bold").role, Role::RadioButton);
+    w.edit(BOLD, true, |raw| raw.page_role = true);
+    assert_eq!(named(&w.read(), "Bold").role, Role::Button);
 }

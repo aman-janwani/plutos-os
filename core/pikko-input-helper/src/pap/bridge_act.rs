@@ -57,7 +57,7 @@ use super::invoke::{
     TIMED_OUT, app_refusal, input_refusal,
 };
 use super::sources::{ACT, Sources};
-use crate::pikko::atspi::{AtspiRead, CallMiss, NodeRef, is_secure};
+use crate::pikko::atspi::{AtspiRead, CallMiss, NodeRef, is_secure, may_read_text};
 use crate::pikko::windows::CompWindow;
 
 /// What the app is asked to do.
@@ -215,7 +215,11 @@ pub fn act<R: AtspiRead>(r: &mut R, job: &BridgeJob, typing: &dyn Fn() -> bool) 
                 return BusDone::Secure;
             }
             if now.editable_text && has("editable") {
-                r.set_text(&job.node, text, left())
+                if job.page.is_some() {
+                    set_page_text(r, job, text, &left)
+                } else {
+                    r.set_text(&job.node, text, left())
+                }
             } else if settable_value_role(&now.role) && now.current_value.is_some() {
                 match text.trim().parse::<f64>() {
                     Ok(v) if v.is_finite() => r.set_number(&job.node, v, left()),
@@ -231,6 +235,76 @@ pub fn act<R: AtspiRead>(r: &mut R, job: &BridgeJob, typing: &dyn Fn() -> bool) 
         Ok(false) | Err(CallMiss::Error) => BusDone::NotDone,
         Err(CallMiss::Timeout) => BusDone::Late,
     }
+}
+
+/// How often, and how far apart, a page's field is read back after its
+/// text was set.
+const READ_BACK_TRIES: u32 = 6;
+const READ_BACK_GAP: Duration = Duration::from_millis(40);
+
+/// Sets a page's field to `text`: the focus first (as a person's typing
+/// would put it there), then the whole text, then the field read back until
+/// it holds it. A browser may say yes to a whole new text and never pass it
+/// on to its page (Firefox does): then what the field holds is taken out and
+/// the text typed in at its start, as typing at the caret does, and read
+/// back again. Only a field that holds the text is done.
+fn set_page_text<R: AtspiRead>(
+    r: &mut R,
+    job: &BridgeJob,
+    text: &str,
+    left: &dyn Fn() -> Duration,
+) -> Result<bool, CallMiss> {
+    // Not every field takes the focus this way; the text may still go.
+    let _ = r.grab_focus(&job.node, left());
+    if !r.set_text(&job.node, text, left())? {
+        return Ok(false);
+    }
+    let Some(held) = holds(r, job, text, left)? else {
+        return Ok(false);
+    };
+    if held.as_deref() == Some(text) {
+        return Ok(true);
+    }
+    let had = held.unwrap_or_default().chars().count();
+    if had > 0 {
+        let end = i32::try_from(had).map_err(|_| CallMiss::Error)?;
+        if !r.delete_text(&job.node, 0, end, left())? {
+            return Ok(false);
+        }
+    }
+    if !r.insert_at(&job.node, 0, text, left())? {
+        return Ok(false);
+    }
+    Ok(holds(r, job, text, left)?.is_some_and(|h| h.as_deref() == Some(text)))
+}
+
+/// Reads a page's field back until it holds `text` or the tries run out:
+/// what it holds last (None inside: no text), or None when it may no longer
+/// be read (it is secure now).
+fn holds<R: AtspiRead>(
+    r: &mut R,
+    job: &BridgeJob,
+    text: &str,
+    left: &dyn Fn() -> Duration,
+) -> Result<Option<Option<String>>, CallMiss> {
+    let mut last = None;
+    for i in 0..READ_BACK_TRIES {
+        if i > 0 {
+            if left() < READ_BACK_GAP {
+                break;
+            }
+            std::thread::sleep(READ_BACK_GAP);
+        }
+        let now = r.now(&job.node, left())?;
+        if !may_read_text(&now.role, &now.states) {
+            return Ok(None);
+        }
+        last = r.text_now(&job.node, left())?;
+        if last.as_deref() == Some(text) {
+            break;
+        }
+    }
+    Ok(Some(last))
 }
 
 /// Whether page `doc` is still on `site` and still the tab shown (Task

@@ -5,6 +5,9 @@
 //! In this mode the host is a narrow pipe between the browser and
 //! `pikko-input-helper`:
 //!
+//! - The add-on's route is off by default (ADR-0043, `[pap] browser_addon`
+//!   in agentd's config file): then it never connects, and the add-on is
+//!   told nothing, so it reads no page.
 //! - Nobody reads: it waits for the helper's socket
 //!   (`$XDG_RUNTIME_DIR/pikko/pap/browser.sock`) to appear, without
 //!   polling: it sleeps in `poll` on an inotify watch and the browser's
@@ -443,11 +446,17 @@ fn relay(browser: &mut Fd, out: &mut Fd, helper: &mut UnixStream) -> io::Result<
 
 /// Serves `pap` mode on `input` and `output` (the browser's pipe, after its
 /// first message) until the browser closes it; `socket` is where the
-/// helper's socket appears while it reads. A connection that comes to
+/// helper's socket appears while it reads, and `route_on` says whether the
+/// add-on's route is on (`[pap] browser_addon`, read afresh each time). A connection that comes to
 /// nothing (no socket that takes it, one that isn't this person's, or a
 /// helper that turns the host away) is tried again only after a wait that
 /// doubles each time, from [`BACK_OFF_FIRST`] to [`BACK_OFF_MOST`].
-pub fn serve(input: RawFd, output: RawFd, socket: &Path) -> io::Result<()> {
+pub fn serve(
+    input: RawFd,
+    output: RawFd,
+    socket: &Path,
+    route_on: &dyn Fn() -> bool,
+) -> io::Result<()> {
     let mut browser = Fd::new(input);
     let mut out = Fd::new(output);
     let mut watch = Watch::new()?;
@@ -464,6 +473,14 @@ pub fn serve(input: RawFd, output: RawFd, socket: &Path) -> io::Result<()> {
         }
         let next =
             |b: Option<Duration>| Some(b.map_or(BACK_OFF_FIRST, |d| (d * 2).min(BACK_OFF_MOST)));
+        // The add-on's route is off (ADR-0043, the default): the helper
+        // opens no socket then, and one that is there anyway is never
+        // connected to. Looked at again after a wait, or when the socket's
+        // folder changes (a helper that turned it on opens its socket).
+        if !route_on() {
+            back_off = next(back_off);
+            continue;
+        }
         if !socket_is_ours(socket) {
             back_off = next(back_off);
             continue;

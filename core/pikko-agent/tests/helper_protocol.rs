@@ -1155,6 +1155,7 @@ async fn pap_config_round_trips_and_is_recorded() {
         thin_min_nodes: 7,
         tile_px: 32,
         lesson: false,
+        browser_addon: false,
     };
     remote.pap_config(c.clone()).await.unwrap();
     assert_eq!(fake.pap_configs(), vec![c]);
@@ -1167,6 +1168,7 @@ async fn pap_config_round_trips_and_is_recorded() {
             thin_min_nodes: 5,
             tile_px: 64,
             lesson: false,
+            browser_addon: false,
         },
         "the [pap] defaults"
     );

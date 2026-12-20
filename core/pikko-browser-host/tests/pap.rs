@@ -69,9 +69,28 @@ fn runtime_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// The host with the add-on's route on (`[pap] browser_addon = true`), as
+/// these tests of the route want it.
 fn start(runtime: &Path) -> (Child, ChildStdin, mpsc::Receiver<Value>) {
+    start_route(runtime, true)
+}
+
+/// The host, with agentd's config file under `runtime` saying whether the
+/// add-on's route is on (none at all when it is off: the default).
+fn start_route(runtime: &Path, on: bool) -> (Child, ChildStdin, mpsc::Receiver<Value>) {
+    let config = runtime.join("config");
+    let _ = std::fs::remove_dir_all(&config);
+    if on {
+        std::fs::create_dir_all(config.join("pikko")).unwrap();
+        std::fs::write(
+            config.join("pikko/config.toml"),
+            "[pap]\nbrowser_addon = true\n",
+        )
+        .unwrap();
+    }
     let mut child = Command::new(env!("CARGO_BIN_EXE_pikko-browser-host"))
         .env("XDG_RUNTIME_DIR", runtime)
+        .env("XDG_CONFIG_HOME", &config)
         .env_remove("PIKKO_SOCKET")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -250,4 +269,47 @@ fn a_socket_others_may_use_is_never_connected_to() {
         listener.accept().is_err(),
         "connected to a socket others may use"
     );
+}
+
+/// ADR-0043: with the add-on's route off (the default: no config file, or
+/// no `browser_addon = true`), the host never connects, even to a socket
+/// that is there, and stays idle; turned on, it connects once the helper
+/// opens its socket again.
+#[test]
+fn with_the_route_off_the_host_never_connects() {
+    let runtime = runtime_dir("route-off");
+    let (child, _input, _out) = start_route(&runtime, false);
+    let socket = socket_folder(&runtime);
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(listener.accept().is_err(), "connected with the route off");
+    idle(&child, 1, "with the route off");
+    // A config that says anything but true is off too.
+    let config = runtime.join("config/pikko");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[pap]\nbrowser_addon = \"yes\"\n",
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(
+        listener.accept().is_err(),
+        "connected with an unclear setting"
+    );
+    // Turned on, and the helper opens its socket again: connected.
+    std::fs::write(config.join("config.toml"), "[pap]\nbrowser_addon = true\n").unwrap();
+    drop(listener);
+    std::fs::remove_file(&socket).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let by = Instant::now() + Duration::from_secs(5);
+    loop {
+        if listener.accept().is_ok() {
+            break;
+        }
+        assert!(Instant::now() < by, "never connected with the route on");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

@@ -50,7 +50,7 @@ pub use secret_words::{
     names_card_field, names_secret, secret_words_source,
 };
 pub use site::{
-    BROWSERS, MAX_SITE_BYTES, NEVER_SHOW_SITES, Site, closed_frame_name, is_browser,
+    BROWSERS, MAX_SITE_BYTES, NEVER_SHOW_SITES, Scripts, Site, closed_frame_name, is_browser,
     never_shown_builtin,
 };
 pub use waitfor::{

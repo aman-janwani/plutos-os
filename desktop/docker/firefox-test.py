@@ -8,6 +8,9 @@ then over WebDriver BiDi (Firefox's own remote protocol) checks that:
   - the add-on reaches the native-messaging host (the same call the popup makes)
     and the host answers: with no agentd, the assistant is "off";
   - the host refuses a message it doesn't know;
+  - the page tools' PAP route is off by default (ADR-0043): no connection, no
+    script, only a page's content declared; turned on in agentd's config and
+    allowed by the person, it works as below;
   - the page tools as a PAP provider (Task 44d), against a stand-in for the input
     helper on its browser socket, through the real pikko-browser-host: no script in
     any page while nobody reads, scripts only in the front tab of an allowed site,
@@ -51,7 +54,14 @@ OTHER_PORT = 18432
 SITE = f"http://localhost:{SITE_PORT}"
 OTHER = f"http://localhost:{OTHER_PORT}"
 # What the add-on says it sends (Mozilla's data categories).
-DECLARED = ["browsingActivity", "websiteActivity", "websiteContent"]
+# By default (ADR-0043: the add-on's route for web pages is off) it sends
+# only a page's content, for "Summarise this page"; reading pages, once turned
+# on and allowed by the person, adds the activity on them and their address.
+REQUIRED = ["websiteContent"]
+OPTIONAL = ["browsingActivity", "websiteActivity"]
+# agentd's config file, where `[pap] browser_addon` turns the route on (the
+# host reads it there: $HOME/.config/pikko/config.toml).
+CONFIG = os.path.expanduser("~/.config/pikko/config.toml")
 # Firefox suspends an idle background after this long (here, not 30 s): the
 # page tools' background must live on while its native port is open.
 IDLE_MS = 2000
@@ -292,6 +302,17 @@ def expect_from_node(name, description):
 # --- Firefox ------------------------------------------------------------------
 
 
+def set_route(on):
+    """agentd's config: the add-on's route on (`browser_addon = true`), or no
+    config at all (off, the default)."""
+    if on:
+        os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+        with open(CONFIG, "w", encoding="utf-8") as f:
+            f.write("[pap]\nbrowser_addon = true\n")
+    elif os.path.exists(CONFIG):
+        os.unlink(CONFIG)
+
+
 def start_firefox(profile, runtime, extra_prefs=()):
     with open(os.path.join(profile, "user.js"), "w", encoding="utf-8") as f:
         f.write('user_pref("xpinstall.signatures.required", false);\n')
@@ -303,6 +324,10 @@ def start_firefox(profile, runtime, extra_prefs=()):
         f.write('user_pref("browser.policies.loglevel", "warn");\n')
         f.write('user_pref("devtools.console.stdout.chrome", true);\n')
         f.write('user_pref("extensions.background.idle.timeout", %d);\n' % IDLE_MS)
+        # The person's yes to optional data: Firefox's own question is a
+        # panel the remote agent can't press, so a request from a real click
+        # is granted without it (test only).
+        f.write('user_pref("extensions.webextOptionalPermissionPrompts", false);\n')
         # The local sites listen on 127.0.0.1 only.
         f.write('user_pref("network.dns.disableIPv6", true);\n')
         for p in extra_prefs:
@@ -407,6 +432,50 @@ def pap_tests(bidi, ext, runtime):
         helper.close()
 
 
+GRANT_DATA = """(async () => {
+  const { ExtensionPermissions } = ChromeUtils.importESModule("resource://gre/modules/ExtensionPermissions.sys.mjs");
+  const policy = WebExtensionPolicy.getByID(%(id)s);
+  await ExtensionPermissions.add(%(id)s, { permissions: [], origins: [], data_collection: %(data)s }, policy.extension);
+  return "granted";
+})()"""
+
+
+def allow_from_popup(bidi, ext):
+    """The person presses "Allow it" in the popup (a real click), and Firefox
+    grants the page data (its question is off in this profile)."""
+    navigate(bidi, ext.ctx, f"moz-extension://{ADDON_UUID}/popup.html")
+    shown = False
+    for _ in range(20):
+        if bidi.evaluate(ext.ctx, "document.getElementById('pages').hidden") is False:
+            shown = True
+            break
+        time.sleep(0.25)
+    granted = False
+    if shown:
+        node = bidi.call("browsingContext.locateNodes", context=ext.ctx,
+                         locator={"type": "css", "value": "#allow"})["nodes"][0]
+        bidi.call("input.performActions", context=ext.ctx, actions=[{
+            "type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"},
+            "actions": [
+                {"type": "pointerMove", "x": 0, "y": 0,
+                 "origin": {"type": "element", "element": {"sharedId": node["sharedId"]}}},
+                {"type": "pointerDown", "button": 0},
+                {"type": "pointerUp", "button": 0},
+            ]}])
+        for _ in range(20):
+            granted = ext.js("browser.permissions.contains({data_collection: %s})" % json.dumps(OPTIONAL))
+            if granted:
+                break
+            time.sleep(0.25)
+    check(shown and granted, "the popup offers to allow the page data, and the person's yes allows it",
+          {"offered": shown, "granted": granted})
+    if not granted:
+        # The rest still runs: granted the way Firefox's own settings do.
+        chrome = bidi.call("browsingContext.getTree", **{"moz:scope": "chrome"})["contexts"][0]["context"]
+        bidi.call("script.evaluate", expression=GRANT_DATA % {"id": json.dumps(ADDON), "data": json.dumps(OPTIONAL)},
+                  target={"context": chrome}, awaitPromise=True)
+
+
 def provider_tests(bidi, ext, helper):
     url_a = f"{SITE}/a?one"
     url_x = f"{OTHER}/x?one"
@@ -447,9 +516,16 @@ def provider_tests(bidi, ext, helper):
     check(all(p == "none" for p in probes.values()),
           "no_script_in_any_page_while_unobserved: none while the helper reads no site", probes)
 
-    # The helper reads one site.
+    # The helper reads one site. The person hasn't allowed what reading a
+    # page sends (optional data): nothing is read, and the popup offers it.
     since = helper.mark()
     helper.send({"type": "observe", "sites": [SITE]})
+    helper.pump(3)
+    wanted = ext.js("browser.runtime.sendMessage({type: 'pap-consent'})")
+    check(not helper.docs(since) and ext.probe(tab_a) == "none" and wanted == {"wanted": True},
+          "with the route on but the page data not allowed, nothing is read, and the popup asks",
+          {"helper got": helper.got[since:since + 3], "popup": wanted})
+    allow_from_popup(bidi, ext)
     doc = helper.wait(lambda m: m.get("type") == "doc" and m.get("url") == url_a, since)
     check(doc is not None and helper.eof is False,
           "background_survives_while_the_port_is_open: it still answers after the idle limit", helper.got[since:since + 3])
@@ -733,6 +809,9 @@ def test_addon(work, runtime):
     with open(path, encoding="utf-8") as f:
         manifest = json.load(f)
     manifest["incognito"] = "spanning"
+    # The copy needs no yes for the page data: it is required here.
+    data = manifest["browser_specific_settings"]["gecko"]["data_collection_permissions"]
+    data["required"] = data.get("required", []) + data.pop("optional", [])
     manifest["browser_specific_settings"]["gecko"]["id"] = TEST_ADDON
     manifest["name"] = "Plutos page tools (test copy)"
     with open(path, "w", encoding="utf-8") as f:
@@ -861,6 +940,56 @@ def restart_test(profile, runtime):
         stop_firefox(ff)
 
 
+def route_off_test():
+    """ADR-0043, the default: no `browser_addon` in agentd's config. A socket
+    is there anyway (as a helper of an older Plutos might leave), and the site
+    is named: the host never connects, no page gets a script, and the add-on
+    still answers Summarise's host. Firefox lists only a page's content."""
+    set_route(False)
+    profile = tempfile.mkdtemp(prefix="pikko-ff-off-")
+    runtime = new_runtime()
+    helper = Helper(runtime)
+    helper.open()
+    ff, bidi, _log = start_firefox(profile, runtime)
+    try:
+        ctx = bidi.call("browsingContext.getTree")["contexts"][0]["context"]
+        ext = Ext(bidi, ctx)
+        for _ in range(30):
+            try:
+                navigate(bidi, ctx, f"moz-extension://{ADDON_UUID}/popup.html")
+                if bidi.evaluate(ctx, "typeof browser") == "object":
+                    break
+            except RuntimeError:
+                pass
+            time.sleep(1)
+        win = bidi.call("browsingContext.create", type="window")["context"]
+        url = f"{SITE}/a?off"
+        navigate(bidi, win, url)
+        reached = helper.accept(10)
+        tab = ext.tab(url)
+        probe = ext.probe(tab) if tab is not None else None
+        check(not reached and probe == "none",
+              "with the route off (the default), the host never connects and no page gets a script",
+              {"connected": reached, "page": probe})
+        status = json.loads(bidi.evaluate(ctx, f"browser.runtime.sendNativeMessage('{HOST}', {{type: 'status'}})"
+                                               ".then(r => JSON.stringify(r))"))
+        wanted = ext.js("browser.runtime.sendMessage({type: 'pap-consent'})")
+        check(status.get("type") == "status" and wanted == {"wanted": False},
+              "with the route off, the add-on's other features answer, and the popup asks nothing",
+              {"status": status, "popup": wanted})
+        bidi.call("session.end")
+    finally:
+        helper.close()
+        stop_firefox(ff)
+    try:
+        with open(os.path.join(profile, "extensions.json"), encoding="utf-8") as f:
+            addon = {a["id"]: a for a in json.load(f)["addons"]}.get(ADDON, {})
+    except (OSError, ValueError, KeyError):
+        addon = {}
+    said = sorted((addon.get("userPermissions") or {}).get("data_collection") or [])
+    check(said == REQUIRED, "with the route off, Firefox lists only a page's content as sent", said)
+
+
 def manifest_test(addons):
     """manifest_declares_what_is_sent: the add-on as it ships, and as Firefox has it."""
     with zipfile.ZipFile(XPI) as z:
@@ -869,11 +998,15 @@ def manifest_test(addons):
         page = z.read("pap/page.js").decode() if "pap/page.js" in names else ""
         background = z.read("pap/background.js").decode() if "pap/background.js" in names else ""
     gecko = manifest.get("browser_specific_settings", {}).get("gecko", {})
-    required = sorted(gecko.get("data_collection_permissions", {}).get("required", []))
-    check(required == DECLARED, "manifest_declares_what_is_sent: page content, activity on it, and its address", required)
+    data = gecko.get("data_collection_permissions", {})
+    required = sorted(data.get("required", []))
+    optional = sorted(data.get("optional", []))
+    check(required == REQUIRED and optional == OPTIONAL,
+          "manifest_declares_what_is_sent: a page's content by default; activity on it and its address only"
+          " once reading pages is on and allowed", data)
     desc = manifest.get("description", "")
-    check("read and use the websites you allow" in desc,
-          "manifest_declares_what_is_sent: its description says it reads and uses the sites allowed", desc)
+    check("Summarises a page" in desc and "Turned on, it reads and uses sites you allow" in desc,
+          "manifest_declares_what_is_sent: its description says what it does, and what it does once turned on", desc)
     check(manifest.get("incognito") == "not_allowed", "manifest_declares_what_is_sent: never in private windows",
           manifest.get("incognito"))
     check("scripting" in manifest.get("permissions", []) and "content_scripts" not in manifest
@@ -886,7 +1019,8 @@ def manifest_test(addons):
           "manifest_declares_what_is_sent: the PAP scripts ship readable, not minified, without their sources' TypeScript",
           {"page.js lines": lines, "files": names})
     said = sorted((addons.get(ADDON, {}).get("userPermissions") or {}).get("data_collection") or [])
-    check(said == DECLARED, "Firefox lists the data Plutos page tools sends", said)
+    check("websiteContent" in said and set(said) <= set(REQUIRED + OPTIONAL),
+          "Firefox lists the data Plutos page tools sends", said)
 
 
 def main():
@@ -905,6 +1039,8 @@ def main():
     check(os.access(manifest.get("path", ""), os.X_OK), "the host program is installed", manifest.get("path"))
 
     sites = [serve(SITE_PORT), serve(OTHER_PORT)]
+    # The add-on's route on (ADR-0043: off by default; route_off_test).
+    set_route(True)
     profile = tempfile.mkdtemp(prefix="pikko-ff-")
     runtime = new_runtime()
     ff, bidi, log = start_firefox(profile, runtime)
@@ -953,6 +1089,10 @@ def main():
         spanning_test()
     except Exception as e:  # noqa: BLE001
         check(False, "private_window_is_never_seen: the test copy ran", repr(e))
+    try:
+        route_off_test()
+    except Exception as e:  # noqa: BLE001
+        check(False, "the route-off Firefox ran", repr(e))
     for s in sites:
         s.shutdown()
 

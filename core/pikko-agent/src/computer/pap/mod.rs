@@ -31,7 +31,7 @@ pub mod teach;
 pub mod undo;
 pub mod wire;
 
-pub use config::{PapSettings, load_pap_settings};
+pub use config::{PapSettings, browser_addon_on, config_file, load_pap_settings};
 pub use context::{
     SettleView, TextContext, Turn, UNANSWERED_WINDOW, canvas_elements, canvas_to_crop,
     focused_window, hidden_elements, is_thin, is_thin_without_canvas, is_unanswered,

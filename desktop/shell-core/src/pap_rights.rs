@@ -470,16 +470,21 @@ pub struct ReadingApp {
 /// The longest site the looking dot names (a host and a port).
 pub const MAX_READING_SITE: usize = 260;
 
-/// A site as the looking dot names it: a host (in any alphabet `Site`
-/// allows) and maybe a port, nothing else (agentd sends it as the browser
-/// reported it).
+/// A site as the looking dot names it: a host and maybe a port, nothing
+/// else, as agentd shows it to the person (KB ADR-0042: in a script of the
+/// person's own languages, else `xn--`). The dot shows it as
+/// [`Site::host_for`] the session's scripts would: a name in another form
+/// is shown in that one.
 fn reading_site(site: &str) -> Option<String> {
-    // Exactly the host (and port) of a site in its one form.
-    let ok = site.len() <= MAX_READING_SITE
-        && ["https://", "http://"].iter().any(|scheme| {
-            Site::parse(&format!("{scheme}{site}")).is_some_and(|s| s.host() == site)
-        });
-    ok.then(|| site.to_string())
+    if site.len() > MAX_READING_SITE {
+        return None;
+    }
+    // Exactly the host (and port) of a site in one of its forms.
+    ["https://", "http://"].iter().find_map(|scheme| {
+        let s = Site::from_url(&format!("{scheme}{site}/"))?;
+        (s.host() == site || s.ascii_host() == site || s.shown_host() == site)
+            .then(|| s.shown_host())
+    })
 }
 
 /// The looking dot's list from agentd's `PapReading` (`(app id, name)`

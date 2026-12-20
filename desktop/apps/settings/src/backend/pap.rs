@@ -134,7 +134,7 @@ impl PapRights {
             .sites
             .iter()
             .filter_map(|(site, s)| {
-                let name = Site::parse(site)?.host().to_string();
+                let name = Site::parse(site)?.shown_host();
                 let never_shown = never.hides_site(site);
                 Some(AiPapSite {
                     site: site.clone(),

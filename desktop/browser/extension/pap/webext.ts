@@ -39,9 +39,18 @@ export interface Browser {
     id: string;
     connect(info: { name: string }): Port;
     connectNative(app: string): Port;
+    getURL(path: string): string;
     onConnect: Listener<[Port]>;
     onStartup: Listener<[]>;
     onInstalled: Listener<[unknown]>;
+    onMessage: {
+      addListener(cb: (msg: unknown, sender: MessageSender) => Promise<unknown> | undefined): void;
+    };
+  };
+  permissions: {
+    contains(p: { data_collection: string[] }): Promise<boolean>;
+    onAdded: Listener<[unknown]>;
+    onRemoved: Listener<[unknown]>;
   };
   tabs: {
     get(id: number): Promise<Tab>;

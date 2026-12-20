@@ -185,6 +185,22 @@ function expectSite(site: string) {
 /** Puts page.js into `tab` if it is the front tab of a window that isn't
  * minimized, loaded, not private, of a site the helper reads, and not read
  * already. */
+/** What reading a page sends beyond its content: the person's activity on
+ * it and its address. The manifest declares it optional (ADR-0043: the route
+ * is off by default), so it is sent only once the person allowed it. */
+const PAGE_DATA = { data_collection: ["websiteActivity", "browsingActivity"] };
+
+/** A read was wanted, and the person hadn't allowed PAGE_DATA. */
+let wantsConsent = false;
+
+async function consented(): Promise<boolean> {
+  try {
+    return await browser.permissions.contains(PAGE_DATA);
+  } catch {
+    return false;
+  }
+}
+
 async function consider(tab: Tab) {
   const id = tab.id;
   if (allowed.size === 0 || id === undefined || !tab.active || tab.incognito || tab.status !== "complete") return;
@@ -194,6 +210,14 @@ async function consider(tab: Tab) {
   if (until !== undefined && until > Date.now()) return;
   injecting.set(id, Date.now() + INJECT_WAIT_MS);
   try {
+    // The person hasn't let the add-on send what reading a page sends
+    // (the optional data in the manifest): nothing is put in, and the popup
+    // offers to ask them.
+    if (!(await consented())) {
+      wantsConsent = true;
+      injecting.delete(id);
+      return;
+    }
     if (await minimized(tab.windowId)) {
       injecting.delete(id);
       return;
@@ -382,6 +406,28 @@ function later() {
 }
 
 browser.runtime.onConnect.addListener(connected);
+
+// The person allowed the page data (from the popup, or the add-on's page in
+// Firefox's settings): the front tabs of the sites read are read now. Taken
+// back: every page stops.
+browser.permissions.onAdded.addListener(() => {
+  if (allowed.size > 0) void scan();
+});
+browser.permissions.onRemoved.addListener(() => {
+  void consented().then((ok) => {
+    if (!ok) dropAll();
+  });
+});
+
+// The popup asks whether to offer the question. Only the add-on's own pages
+// may ask, never a script in a web page.
+browser.runtime.onMessage.addListener((msg, sender) => {
+  if (sender.id !== browser.runtime.id || !String(sender.url ?? "").startsWith(browser.runtime.getURL(""))) {
+    return undefined;
+  }
+  if (!msg || typeof msg !== "object" || (msg as { type?: unknown }).type !== "pap-consent") return undefined;
+  return consented().then((ok) => ({ wanted: wantsConsent && !ok }));
+});
 
 browser.tabs.onActivated.addListener(({ tabId, previousTabId, windowId }) => {
   if (previousTabId !== undefined) drop(byTab.get(previousTabId), true);

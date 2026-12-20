@@ -623,10 +623,27 @@ impl PikkoHelper {
         }
     }
 
-    /// Opens the browser's way in (Task 44c), if a session that decided
-    /// sites reads and it isn't open yet. Without `$XDG_RUNTIME_DIR` there is
-    /// none: the bridge reads every page.
+    /// Opens the browser's way in (Task 44c), if agentd turned the add-on's
+    /// route on (`[pap] browser_addon`, ADR-0043: off by default), a session
+    /// that decided sites reads, and it isn't open yet. Without
+    /// `$XDG_RUNTIME_DIR` there is none. Without it, the bridge reads every
+    /// page.
     async fn open_browser_door(&self) {
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|d| !d.is_empty())
+            .map(std::path::PathBuf::from);
+        self.open_browser_door_in(runtime.as_deref()).await;
+    }
+
+    async fn open_browser_door_in(&self, runtime: Option<&std::path::Path>) {
+        if !self
+            .pap_config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .browser_addon
+        {
+            return;
+        }
         if self
             .pap_sites
             .lock()
@@ -642,7 +659,7 @@ impl PikkoHelper {
         if let Some(old) = door.take() {
             old.close().await;
         }
-        let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) else {
+        let Some(runtime) = runtime else {
             return;
         };
         let rules = PeerRules {
@@ -650,7 +667,7 @@ impl PikkoHelper {
             owners: Arc::new(LiveOwners(self.windows.clone())),
         };
         match BrowserDoor::open(
-            &socket_in(std::path::Path::new(&runtime)),
+            &socket_in(runtime),
             rules,
             self.native.clone(),
             self.browser_sites.subscribe(),
@@ -712,7 +729,7 @@ impl PikkoHelper {
     }
 
     /// A picture of each screen a browser's window is on, masked by the
-    /// compositor to the browsers' own surfaces, to check a page's words
+    /// compositor to the browsers' own surfaces where it can, to check a page's words
     /// against (Task 44g). Kept in memory for one read, never sent. None
     /// when no browser is on screen or no picture could be taken: then no
     /// page's static words are read.
@@ -740,7 +757,14 @@ impl PikkoHelper {
             .iter()
             .filter(|o| browsers.iter().any(|w| w.output == o.name))
         {
-            match self.capture_output(&out.name, Some(mask.clone())).await {
+            // Masked to the browsers when the compositor can; else as the
+            // screen shows it (never sent, and what lies over a browser's
+            // window is left out by the window list).
+            let frame = match self.capture_output(&out.name, Some(mask.clone())).await {
+                Ok(f) => Ok(f),
+                Err(_) => self.capture_output(&out.name, None).await,
+            };
+            match frame {
                 Ok(frame) => screens.push((out.clone(), frame)),
                 Err(e) => eprintln!(
                     "pap read: no picture of {} for a page's words: {e:?}",
@@ -1122,8 +1146,17 @@ impl InputHelper for PikkoHelper {
     async fn pap_config(&self, c: PapConfig) -> Result<(), HelperError> {
         // A lesson (ADR-0040), or a session that isn't one.
         self.latch.set_lesson(c.lesson);
+        let addon = c.browser_addon;
         // Kept for the stages that use it (settle, canvas).
         *self.pap_config.lock().unwrap_or_else(|e| e.into_inner()) = c;
+        // The add-on's route off (ADR-0043): its way in closes, socket and
+        // pages with it.
+        if !addon {
+            let door = self.browser_door.lock().await.take();
+            if let Some(d) = door {
+                d.close().await;
+            }
+        }
         // A session reads from now: the AT-SPI reader listens at its next
         // read.
         self.listening
@@ -1919,5 +1952,58 @@ mod lesson_tests {
         assert!(!refused(h.perform(&click).await));
         // A restarted helper starts without it.
         assert!(!refused(helper().perform(&click).await));
+    }
+}
+
+/// ADR-0043: the browser add-on's route for web pages is off unless agentd
+/// says `browser_addon`. Off, the helper never opens the browser's socket
+/// (the bridge reads every page); on, it opens it as Task 44c does.
+#[cfg(all(test, target_os = "linux"))]
+mod browser_route_tests {
+    use super::*;
+    use pikko_agent::computer::NeverShow;
+
+    fn helper() -> PikkoHelper {
+        PikkoHelper::new(PikkoConfig {
+            never_show: NeverShow::default(),
+            display: std::path::PathBuf::from("/nonexistent/plutos-route-test/wayland-0"),
+            force_screencopy: false,
+            rings: Default::default(),
+            waits: Default::default(),
+        })
+    }
+
+    #[tokio::test]
+    async fn the_browser_socket_opens_only_with_the_route_on() {
+        let runtime = std::env::temp_dir().join(format!("pap-route-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&runtime);
+        std::fs::create_dir_all(&runtime).unwrap();
+        let socket = socket_in(&runtime);
+        let h = helper();
+        let sites =
+            std::collections::BTreeMap::from([("https://mail.example.com".to_string(), 3u8)]);
+        // Off (the default): a session that decided sites reads, and no socket.
+        h.pap_config(PapConfig::default()).await.unwrap();
+        h.pap_sites(sites.clone()).await.unwrap();
+        h.open_browser_door_in(Some(&runtime)).await;
+        assert!(!socket.exists(), "no socket with the route off");
+        // On: the socket, as before.
+        h.pap_config(PapConfig {
+            browser_addon: true,
+            ..PapConfig::default()
+        })
+        .await
+        .unwrap();
+        h.open_browser_door_in(Some(&runtime)).await;
+        assert!(socket.exists(), "the socket with the route on");
+        // Turned off again: it goes at once.
+        h.pap_config(PapConfig::default()).await.unwrap();
+        assert!(
+            !socket.exists(),
+            "the socket goes when the route is turned off"
+        );
+        h.open_browser_door_in(Some(&runtime)).await;
+        assert!(!socket.exists(), "and doesn't come back");
+        let _ = std::fs::remove_dir_all(&runtime);
     }
 }

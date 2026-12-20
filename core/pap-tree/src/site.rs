@@ -7,10 +7,15 @@
 //! - Only `https`, and `http` or `https` on `localhost` for developers.
 //!   Never `data:`, `blob:`, files, the browser's own pages or a page with
 //!   no origin: those have no site, and a page with no site is never read.
-//! - A label in one alphabet is shown in it (`пример.рф`, `bücher.de`); a
-//!   label that mixes alphabets (often a look-alike, "аpple" with a Cyrillic
-//!   "а") is shown as the browser sends it on the network, `xn--pple-43d`,
-//!   so it never looks like another (design 6.1).
+//! - A site is written with each label in one alphabet in it (`пример.рф`,
+//!   `bücher.de`); a label that mixes alphabets (often a look-alike, "аpple"
+//!   with a Cyrillic "а") is written as the browser sends it on the network,
+//!   `xn--pple-43d`, so it never looks like another.
+//! - Shown to the person ([`Site::host_for`]), a label is in its own
+//!   alphabet only when that alphabet is one of the person's languages'
+//!   ([`Scripts`]); every other one is `xn--`, so an all-Cyrillic look-alike
+//!   such as `аррӏе.com` never passes as a familiar site (design 6.1,
+//!   KB ADR-0042).
 //! - A site is at most [`MAX_SITE_BYTES`] long; a longer one is no site (its
 //!   page is never read, and never asked about).
 //! - The full address (path, query, fragment, sign-in) is never kept.
@@ -122,6 +127,129 @@ impl Site {
     /// The host (and port) as the network writes it (`xn--bcher-kva.de`).
     pub fn ascii_host(&self) -> &str {
         &self.ascii
+    }
+
+    /// The host (and port) as it is shown to a person who reads `scripts`
+    /// (KB ADR-0042): an ASCII label as it is; a label in one alphabet in
+    /// it only when that alphabet is in `scripts`; every other label, and
+    /// one that mixes alphabets, as `xn--`.
+    pub fn host_for(&self, scripts: &Scripts) -> String {
+        let (host, port) = match self.ascii.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (self.ascii.as_str(), None),
+        };
+        let mut out: Vec<String> = Vec::new();
+        for label in host.split('.') {
+            let own = label
+                .strip_prefix("xn--")
+                .and_then(punydecode)
+                .map(|chars| chars.into_iter().collect::<String>())
+                .filter(|u| one_alphabet(u) && scripts.reads(u));
+            out.push(own.unwrap_or_else(|| label.to_string()));
+        }
+        let mut shown = out.join(".");
+        if let Some(p) = port {
+            shown.push(':');
+            shown.push_str(p);
+        }
+        shown
+    }
+
+    /// [`Site::host_for`] for the person this session runs for
+    /// ([`Scripts::session`]).
+    pub fn shown_host(&self) -> String {
+        self.host_for(Scripts::session())
+    }
+}
+
+/// The alphabets a person reads: those of the languages they set in
+/// Plutos (KB ADR-0042). ASCII is always read.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Scripts {
+    alphabets: Vec<u32>,
+}
+
+impl Scripts {
+    /// The alphabets of `languages`, each a locale name or a language code
+    /// (`ta_IN.UTF-8`, `ru`, `pt-BR`). A language not known here, `C` and
+    /// `POSIX` count as written in the Latin alphabet.
+    pub fn of_languages<'a>(languages: impl IntoIterator<Item = &'a str>) -> Scripts {
+        let mut alphabets: Vec<u32> = Vec::new();
+        for l in languages {
+            let code = l
+                .split(['_', '-', '.', '@'])
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if code.is_empty() {
+                continue;
+            }
+            for a in language_alphabets(&code) {
+                if !alphabets.contains(a) {
+                    alphabets.push(*a);
+                }
+            }
+        }
+        Scripts { alphabets }
+    }
+
+    /// The person's languages as this session has them: GLib's list
+    /// (`LANGUAGE`, then `LC_ALL`, `LC_MESSAGES` and `LANG`), which the
+    /// Language & region page sets for the account. None set: English.
+    pub fn session() -> &'static Scripts {
+        static SESSION: std::sync::OnceLock<Scripts> = std::sync::OnceLock::new();
+        SESSION.get_or_init(|| {
+            let mut names: Vec<String> = Vec::new();
+            for var in ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"] {
+                if let Ok(v) = std::env::var(var) {
+                    names.extend(v.split(':').filter(|s| !s.is_empty()).map(str::to_string));
+                }
+            }
+            if names.is_empty() {
+                names.push("en".into());
+            }
+            Scripts::of_languages(names.iter().map(String::as_str))
+        })
+    }
+
+    /// Whether every letter of `label` is in an alphabet read here.
+    fn reads(&self, label: &str) -> bool {
+        label
+            .chars()
+            .filter_map(alphabet)
+            .all(|a| self.alphabets.contains(&a))
+    }
+}
+
+/// The alphabets (as [`alphabet`] numbers them) a language is written in.
+fn language_alphabets(code: &str) -> &'static [u32] {
+    match code {
+        "el" => &[2],
+        "ru" | "uk" | "be" | "bg" | "mk" | "kk" | "ky" | "mn" | "tg" | "tt" | "ba" | "cv"
+        | "os" | "ce" | "sah" => &[3],
+        // Serbian and Bosnian are written in both.
+        "sr" | "bs" => &[1, 3],
+        "hy" => &[4],
+        "he" | "yi" => &[5],
+        "ar" | "fa" | "ur" | "ps" | "sd" | "ug" | "ckb" => &[6],
+        "hi" | "mr" | "ne" | "sa" | "kok" | "mai" | "bho" | "doi" | "brx" => &[7],
+        "bn" | "as" | "mni" => &[8],
+        "pa" => &[9],
+        "gu" => &[10],
+        "or" => &[11],
+        "ta" => &[12],
+        "te" => &[13],
+        "kn" => &[14],
+        "ml" => &[15],
+        "si" => &[16],
+        "th" => &[17],
+        "lo" => &[18],
+        "bo" | "dz" => &[19],
+        "ka" => &[20],
+        "am" | "ti" => &[21],
+        "km" => &[22],
+        "zh" | "ja" | "ko" => &[23],
+        _ => &[1],
     }
 }
 

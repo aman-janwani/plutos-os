@@ -197,7 +197,12 @@ pub fn start(r: &mut File, w: &mut File, agent: &dyn Agent) -> io::Result<()> {
             return write_frame(w, &error(NOT_RUNNING));
         };
         let socket = pap::socket_in(std::path::Path::new(&runtime));
-        return pap::serve(r.as_raw_fd(), w.as_raw_fd(), &socket);
+        return pap::serve(
+            r.as_raw_fd(),
+            w.as_raw_fd(),
+            &socket,
+            &pikko_agent::computer::pap::browser_addon_on,
+        );
     }
     write_frame(w, &handle(&first, agent))?;
     run(r, w, agent)

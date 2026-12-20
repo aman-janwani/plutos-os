@@ -1195,7 +1195,7 @@ impl ComputerService {
         // A site is named as its browser reported it, never by the page.
         let sites = site_asks.into_iter().filter_map(|ask| {
             let site = pap_tree::Site::parse(&ask.site)?;
-            let name = site.host().to_string();
+            let name = site.shown_host();
             let summary = site_question_summary(&name);
             Some((
                 ask.browser,
