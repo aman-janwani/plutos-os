@@ -278,6 +278,18 @@ firefox_on() { # HOME URL: Firefox on the screen, in a unit of its own; sets FFP
 frames() { # LABEL
   echo "--- $1: Firefox's window, as the compositor has it"
   jq -c --argjson p "$FFPID" 'select(.pid == $p) | {app_id, title, x, y, width, height}' "$TMP/top.jsonl" 2>/dev/null | tail -n 1
+  echo "--- $1: every application on the accessibility bus (name, process, children)"
+  timeout 30 python3 -I - <<'PY' || true
+import pyatspi
+for app in pyatspi.Registry.getDesktop(0):
+    if app is None:
+        continue
+    try:
+        pid = app.get_process_id()
+    except Exception as ex:
+        pid = f"? ({type(ex).__name__})"
+    print("  app", repr(app.name), "pid", pid, "children", app.childCount)
+PY
   echo "--- $1: Firefox's top-level accessibility objects"
   timeout 30 python3 -I - <<'PY' || true
 import pyatspi
