@@ -15,6 +15,9 @@
 //! - the looking dot's "Stop reading <App>" (Task 25) takes the app's `see`
 //!   away for the screen session, in the compositor at once; nothing is
 //!   saved.
+//! - Sites (Task 44a): agentd's `PapGrant` with a site is kept for the
+//!   session ("Always" saves it under `[sites]`), and Settings' `SetRights`
+//!   with a site for the id changes it. The compositor isn't told.
 //!
 //! The logic is `pikko_shell_core::pap_rights`; this is the GTK side.
 
@@ -106,11 +109,21 @@ impl PapRights {
                 app_id,
                 rights,
                 until,
+                site,
             }) => {
-                let file =
-                    self.table
-                        .borrow_mut()
-                        .grant(app_id, Rights::from_bits(*rights), *until);
+                let file = match site {
+                    Some(site) => self.table.borrow_mut().grant_site(
+                        site,
+                        app_id,
+                        Rights::from_bits(*rights),
+                        *until,
+                    ),
+                    None => {
+                        self.table
+                            .borrow_mut()
+                            .grant(app_id, Rights::from_bits(*rights), *until)
+                    }
+                };
                 if let Some(file) = file
                     && let Err(e) = self.write(file)
                 {
@@ -149,11 +162,17 @@ impl PapRights {
     /// Settings' `SetRights`: saved, and given at once. Refused while a
     /// screen session runs ("Stop Plutos first to change this.").
     pub fn set_rights(&self, app_id: &str, bits: u8) -> Result<(), String> {
-        let file = self
-            .table
-            .borrow_mut()
-            .set_rights(app_id, Rights::from_bits(bits))
-            .map_err(str::to_string)?;
+        // A site's rights come the same way, the site for the id.
+        let file = if rights::Site::parse(app_id).is_some() {
+            self.table
+                .borrow_mut()
+                .set_site_rights(app_id, Rights::from_bits(bits))
+        } else {
+            self.table
+                .borrow_mut()
+                .set_rights(app_id, Rights::from_bits(bits))
+        }
+        .map_err(str::to_string)?;
         self.write(file)?;
         self.push();
         Ok(())

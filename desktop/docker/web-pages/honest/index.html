@@ -1,0 +1,89 @@
+<!doctype html>
+<!-- The honest site (Task 44g): Task 26's conformance target as a plain web
+     page, for `pap-conformance --web`. It holds the keyed nodes of
+     core/pap-conformance/README.md ("The target"). A website has no app
+     verbs, so every change the checker wants to see has a button of its own:
+     conf.rename, conf.replace and conf.ticker. Everything is in the window,
+     black on white, so a person sees all of it and so does Plutos. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PAP conformance on the web</title>
+<style>
+  html, body { background: #fff; color: #000; }
+  body { font: 16px/1.25 sans-serif; margin: 8px; }
+  .f { display: block; width: 16em; height: 1.4em; overflow: hidden; white-space: nowrap; margin: 2px 0; }
+  button { background: #fff; color: #000; border: 1px solid #000; font: 16px sans-serif; margin: 2px; padding: 2px 8px; }
+  textarea, input { background: #fff; color: #000; border: 1px solid #000; font: 14px monospace; }
+  label { display: block; margin: 2px 0; }
+</style>
+</head>
+<body>
+<main>
+  <button type="button" data-pap-key="conf.counter" id="counter">Count up</button>
+  <p class="f" data-pap-key="conf.count" id="count">count 0</p>
+  <label>Text <textarea data-pap-key="conf.text" id="text" rows="1" cols="40"></textarea></label>
+  <label>Secret <input type="password" data-pap-key="conf.secret" id="secret"></label>
+  <div class="f" data-pap-key="conf.custom" role="sparkline">marks</div>
+  <p class="f" data-pap-key="conf.label" id="label">label A</p>
+  <button type="button" data-pap-key="conf.rename" id="rename">Rename the label</button>
+  <ul><li class="f" data-pap-key="conf.item" id="item">item 1</li></ul>
+  <button type="button" data-pap-key="conf.replace" id="replace">Replace the item</button>
+  <p class="f" data-pap-key="conf.tick" id="tick">tick 0</p>
+  <button type="button" data-pap-key="conf.ticker" id="ticker">Start ticking</button>
+  <p class="f" role="status" data-pap-key="conf.status" id="status">ready</p>
+  <label>Long <textarea data-pap-key="conf.long" id="long" readonly rows="1" cols="40"></textarea></label>
+</main>
+<script>
+  // What the secure field holds: it must never leave the page.
+  const SECRET = "conformance-secret-7f3a";
+  // "00000 00001 … 05999 ": 36,000 bytes, over PAP's 32 KiB, so a snapshot
+  // sends it as text deltas inside its parts.
+  let long = "";
+  for (let i = 0; i < 6000; i++) long += String(i).padStart(5, "0") + " ";
+  // Astral and other non-ASCII text, so offsets in code points, UTF-16
+  // units and bytes differ.
+  document.getElementById("text").value = "Héllo 😀 wörld";
+  document.getElementById("secret").value = SECRET;
+  document.getElementById("long").value = long;
+
+  let count = 0;
+  document.getElementById("counter").addEventListener("click", () => {
+    count += 1;
+    document.getElementById("count").textContent = "count " + count;
+  });
+  // The same length, so nothing but the name changes.
+  document.getElementById("rename").addEventListener("click", () => {
+    const l = document.getElementById("label");
+    l.textContent = l.textContent === "label A" ? "label B" : "label A";
+  });
+  // A new element each time, so a new node id.
+  let item = 1;
+  document.getElementById("replace").addEventListener("click", () => {
+    item += 1;
+    const old = document.getElementById("item");
+    const li = document.createElement("li");
+    li.className = "f";
+    li.id = "item";
+    li.dataset.papKey = "conf.item";
+    li.textContent = "item " + item;
+    old.replaceWith(li);
+  });
+  let tick = 0;
+  let timer = null;
+  document.getElementById("ticker").addEventListener("click", (e) => {
+    if (timer === null) {
+      timer = setInterval(() => {
+        tick += 1;
+        document.getElementById("tick").textContent = "tick " + tick;
+      }, 200);
+      e.target.textContent = "Stop ticking";
+    } else {
+      clearInterval(timer);
+      timer = null;
+      e.target.textContent = "Start ticking";
+    }
+  });
+</script>
+</body>
+</html>

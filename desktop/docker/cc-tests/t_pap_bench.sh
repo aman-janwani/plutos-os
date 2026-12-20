@@ -7,6 +7,7 @@
 #   both_paths_logged_every_task
 #   bench_log_holds_no_screen_text
 #   helper_sampled_working_and_idle
+#   wait_for_latency_in_a_built_in_app (stage 4, Task 30)
 # Whether each task succeeds is the benchmark's finding, not this test's: the
 # runs and the report are printed for the log.
 # shellcheck source-path=SCRIPTDIR
@@ -102,7 +103,7 @@ for word in Bluetooth Apply "friend@example.org" "Practice note" Subject Send "I
   fi
 done
 rig_assert_eq "$(jq -r 'keys | join(",")' "$OUT/steps.jsonl" | sort -u)" \
-  "act_ms,fallback,model_ms,path,picture,prompt_tokens,read_ms,redact_ms,run,screen_bytes,settle_changes,settle_ms,settle_read_ms,settle_reads,step,task" \
+  "act_ms,fallback,idle_stable_ms,idle_wake_ms,model_ms,path,picture,prompt_tokens,read_ms,redact_ms,run,screen_bytes,settle_changes,settle_ms,settle_read_ms,settle_reads,step,task" \
   "every line has the timing fields and nothing else"
 echo "ok: bench_log_holds_no_screen_text"
 
@@ -121,5 +122,31 @@ for path in screenshot pap; do
 done
 grep -F "| Laptop cost (idle) |" "$TMP/report.md" | grep -q "wakeups/s" || { echo "no idle numbers" >&2; exit 1; }
 echo "ok: helper_sampled_working_and_idle"
+
+# ---- wait_for_latency_in_a_built_in_app
+# Notes (its test build stamps its idle frames) on the PAP path: agentd
+# times its wakes from the app's idle frames, and report.py --stage 4 prints
+# them against the settles where the helper looked again.
+OUT4="$TMP/out4"
+"$BENCH/run_bench.sh" --stage 4 --tasks notes-trip --paths pap --runs 1 --model script --idle-s 0 \
+  --out "$OUT4" >"$TMP/report4.md"
+echo "--- stage 4 runs"
+cat "$OUT4/runs.jsonl"
+echo "--- stage 4 report"
+cat "$TMP/report4.md"
+rig_assert_eq "$(jq -r '.phase' "$OUT4/runs.jsonl" | sort -u)" Done "each Notes run ends Done"
+rig_assert_eq "$(jq -r '.path' "$OUT4/steps.jsonl" | sort -u)" pap "the Notes task runs on the PAP path only"
+n="$(jq -c 'select(.step > 0 and .idle_wake_ms != null)' "$OUT4/steps.jsonl" | wc -l | tr -d ' ')"
+[ "$n" -ge 2 ] || { echo "$n steps timed a wake from Notes's idle frame" >&2; cat "$OUT4/steps.jsonl" >&2; exit 1; }
+bad="$(jq -c 'select(.idle_wake_ms != null and (.idle_wake_ms < 0 or .idle_wake_ms > 10000))' "$OUT4/steps.jsonl" | wc -l | tr -d ' ')"
+rig_assert_eq "$bad" 0 "every wake comes after its idle frame, within the settle's bound"
+grep -F "| Wait-for latency |" "$TMP/report4.md" | grep -qE 'idle frame (in|before) the wait \([0-9]+\): idle to awake p50 [0-9,]+ / (p95|max) [0-9,]+ ms.*\| report only \|$' \
+  || { echo "the stage 4 row has no wait-for latency" >&2; exit 1; }
+grep -qF "| Wait-for latency |" "$OUT4/report.md" || { echo "report.md has no stage 4 row" >&2; exit 1; }
+if grep -qF "placeholder" "$TMP/report4.md"; then
+  echo "the stage 4 report still has a placeholder" >&2
+  exit 1
+fi
+echo "ok: wait_for_latency_in_a_built_in_app"
 
 echo "pap_bench OK"

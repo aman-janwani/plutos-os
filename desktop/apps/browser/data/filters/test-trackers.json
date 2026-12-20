@@ -1,0 +1,6 @@
+[
+  {"trigger": {"url-filter": "^https?://([^/]+\\.)?tracker\\.example[:/]"}, "action": {"type": "block"}},
+  {"trigger": {"url-filter": "^https?://([^/]+\\.)?analytics\\.example[:/]", "load-type": ["third-party"]}, "action": {"type": "block-cookies"}},
+  {"trigger": {"url-filter": "^https?://([^/]+\\.)?pixel\\.test[:/]", "resource-type": ["image", "ping", "fetch", "script"]}, "action": {"type": "block"}},
+  {"trigger": {"url-filter": "^https?://127\\.0\\.0\\.2[:/]"}, "action": {"type": "block"}}
+]

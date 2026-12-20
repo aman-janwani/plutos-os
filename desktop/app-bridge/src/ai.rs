@@ -206,11 +206,30 @@ pub struct AiPapApp {
     pub asks_first: bool,
 }
 
+/// One site's row in "Apps Plutos can see and use" (Task 44a), listed
+/// under the browser it was allowed in. Changed with `AiPapSet`, the site
+/// for the app id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct AiPapSite {
+    /// The site as the rights name it (`https://mail.example.com`).
+    pub site: String,
+    /// The site as people read it (`mail.example.com`).
+    pub name: String,
+    /// The browser it was allowed in (its app id), if known.
+    pub browser: Option<String>,
+    pub rights: AiPapSwitches,
+    /// On the never-show list: every switch is off and can't be turned on.
+    pub never_shown: bool,
+}
+
 /// The reply to `AiPapRights` and `AiPapSet`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../ui/src/gen/apps/")]
 pub struct AiPapReply {
     pub apps: Vec<AiPapApp>,
+    /// The sites saved (Task 44a), in name order.
+    pub sites: Vec<AiPapSite>,
     /// The saved list can't be read: these words say so, and nothing can
     /// be changed until it is mended (the rows show the defaults).
     pub damaged: Option<String>,

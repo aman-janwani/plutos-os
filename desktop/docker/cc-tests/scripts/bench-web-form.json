@@ -1,0 +1,14 @@
+[
+  {"tool": "computer__node__act", "args": {"node_name": "Full name", "role": "text field", "action": "set_value", "params": {"value": "Asha Rao"}}},
+  {"tool": "computer__node__act", "args": {"node_name": "Email", "role": "text field", "action": "set_value", "params": {"value": "asha@example.org"}}},
+  {"tool": "computer__node__act", "args": {"node_name": "Street and number", "role": "text field", "action": "set_value", "params": {"value": "12 Lake Road"}}},
+  {"tool": "computer__node__act", "args": {"node_name": "City", "role": "text field", "action": "set_value", "params": {"value": "Madurai"}}},
+  {"tool": "computer__node__act", "args": {"node_name": "Postcode", "role": "text field", "action": "set_value", "params": {"value": "625001"}}},
+  {"tool": "computer__node__act", "args": {"node_name": "Country", "role": "combo box", "action": "focus"}},
+  {"tool": "computer__keyboard__type", "args": {"text": "India"}},
+  {"tool": "computer__pointer__click", "args": {"element_name": "Express", "role": ["radio button", "button"]}},
+  {"tool": "computer__pointer__click", "args": {"element_name": "Leave at the door", "role": ["check box", "button"]}},
+  {"tool": "computer__pointer__click", "args": {"element_name": "Save address", "role": "button"}},
+  {"tool": "computer__screen__look", "repeat": 8, "until": "Address saved"},
+  {"tool": "computer__session__done", "args": {"summary": "I filled in the delivery address and saved it."}}
+]

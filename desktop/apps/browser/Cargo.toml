@@ -1,0 +1,79 @@
+[package]
+name = "pikko-browser"
+description = "Plutos Browser: Plutos's own web browser on Ubuntu's WebKitGTK (never patched), with WebKit's sandbox always on. Its buttons are a Plutos web app; each page is a native WebKit view in a context and session of its own. Linux only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+build = "build.rs"
+
+[features]
+default = []
+# Test rig only, never packaged: keeps the inspector variables (as web-host's
+# test hooks do) and turns on the page views' inspector,
+# PIKKO_BROWSER_TEST_SANDBOX=off (the refusal screen without breaking the
+# sandbox) and PIKKO_BROWSER_TEST_STATE (every browser_state, as JSON lines);
+# Task 45c's control folder (PIKKO_BROWSER_TEST_CONTROL), a proxy on the page
+# session (PIKKO_BROWSER_TEST_PROXY), and a watched library and poll time of
+# the test's choosing; Task 45d's org.pikkoos.BrowserTest1 bus object
+# (src/test_hooks.rs) that its cc tests drive the browser with; Task 45e's
+# PIKKO_BROWSER_FILTERS (the tracker list) and the logs its rig tests check;
+# Task 45i's fill rig (examples/fill_rig.rs), which t_browser_passwords.sh
+# drives; Task 45j's `--test-firefox` hook (compat::hook_main).
+test-hooks = ["pikko-web-host/test-hooks"]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "pikko-browser"
+path = "src/main.rs"
+
+# Test rig only, never packaged (Task 45f): tabs that sleep, driven by a test
+# script; the cc test browser_mem runs sleep.rs through it.
+[[example]]
+name = "sleep-rig"
+path = "examples/sleep-rig.rs"
+
+[[example]]
+name = "fill_rig"
+required-features = ["test-hooks"]
+
+[dependencies]
+pikko-app-bridge = { path = "../../app-bridge" }
+pikko-bridge = { path = "../../bridge" }
+pikko-browser-core = { path = "../browser-core" }
+# Open in Firefox (Task 45j): the app unit's name and environment, as the
+# shell makes them (appstart.rs).
+pikko-shell-core = { path = "../../shell-core" }
+pikko-web-host = { path = "../../web-host" }
+# Keyring answers come back to the main thread over a channel (Task 45i).
+async-channel = "2.5"
+# The private window's and the fill window's own Wayland app ids
+# (WaylandToplevel::set_application_id).
+gdk4-wayland = "~0.11.5"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+# The codec check: which GStreamer decoders WebKit can use.
+gstreamer = "0.25"
+gtk4.workspace = true
+# Saved passwords live in the system keyring (D1), as pikko-agent's secrets do.
+secret-service = { version = "~6.0", features = ["crypto-rust"] }
+secrecy.workspace = true
+serde = { workspace = true }
+serde_json = "1"
+# StartTransientUnit (the shell's app_unit.rs, included by #[path]), Task 45j.
+zbus.workspace = true
+# v2_42: WebKit's feature list (webkit_settings_get_all_features; the doctor,
+# and views.rs turns on WebRTC's mDNS candidates by name).
+webkit6 = { workspace = true, features = ["v2_42"] }
+
+[dev-dependencies]
+libc = "0.2"
+tempfile = "3"
+
+# GTK wants one thread, so the WebKit test runs its checks from its own main
+# (it needs the rig's display: desktop/docker/cc-tests/t_browser_window.sh).
+[[test]]
+name = "webkit"
+harness = false

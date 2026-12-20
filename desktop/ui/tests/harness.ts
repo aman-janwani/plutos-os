@@ -231,7 +231,7 @@ export async function mountApp(page: Page, app: string, opts: MountAppOptions = 
   await page.setViewportSize(
     app === "notes" || app === "viewer"
       ? { width: 960, height: 640 }
-      : app === "office" || app === "files"
+      : app === "office" || app === "files" || app === "browser"
         ? { width: 1200, height: 720 }
         : app === "settings"
           ? (opts.size ?? { width: 900, height: 900 })

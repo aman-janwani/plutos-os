@@ -28,6 +28,13 @@
 // The root also offers the page's app verbs (verbs.ts): the node a verb is
 // chosen from. A see-only root offers none.
 //
+// A page that isn't ours (`outside`, outside.ts has the rules) is read as a
+// person sees it: text nobody can see is dropped, a label for screen readers
+// is kept only on a control with no visible words (and marked), open shadow
+// DOM is read, and frames, closed shadow roots and left-out parts are closed
+// boxes that say so. Card and bank fields are secure too. Its root offers no
+// app verbs. Without `outside`, nothing here changes.
+//
 // Bounds are layout points (CSS px), relative to the surface's top-left
 // corner, whatever the screen's scale: the host's own rects are points too.
 // A page in a frame (an Office tab) adds where its frame is in the window.
@@ -48,6 +55,28 @@ import {
 } from "./roles";
 import { cpToUtf16, editableText, isBlock, utf16ToCp } from "./text";
 import { verbDescriptors } from "./verbs";
+import {
+  BOX,
+  MARKS,
+  Sight,
+  addressOf,
+  closedShadow,
+  outsideSecret,
+  expectFromNode,
+  flatChildren,
+  frameName,
+  isFrame,
+  isSvgLink,
+  methodOf,
+  riskFloor,
+  targetOf,
+  UNCHECKABLE,
+  sameWords,
+  scrub,
+  shapeOf,
+  visibleText,
+  type InvokeExpect,
+} from "./outside";
 import {
   STANDARD_VERBS as V,
   STATE,
@@ -87,6 +116,11 @@ export interface Tree {
   els: Map<number, Element>;
   /** The focused node's id, 0 when none. */
   focus: number;
+  /** An outside page's open shadow roots the walk read (their changes are
+   * watched too). */
+  shadows: ShadowRoot[];
+  /** The page isn't ours: its descriptions start with Plutos's marks. */
+  outside: boolean;
 }
 
 export interface Limits {
@@ -136,6 +170,11 @@ interface Ctx {
  * ("show password") still never sends its value. */
 const secureEls = new WeakSet<Element>();
 
+/** `el` stays secure from now on (an outside page's card field). */
+export function markSecure(el: Element) {
+  secureEls.add(el);
+}
+
 export function isSecure(el: Element): boolean {
   if (secureEls.has(el)) return true;
   if (
@@ -172,8 +211,9 @@ export class TreeBuilder {
     this.ids.delete(el);
   }
 
-  build(root: Element, limits: Limits): Tree {
-    return new Walk(this, root, limits).run();
+  /** `outside`: the page isn't ours (outside.ts). */
+  build(root: Element, limits: Limits, outside = false): Tree {
+    return new Walk(this, root, limits, outside).run();
   }
 }
 
@@ -188,15 +228,20 @@ class Walk {
   private readonly pending: [FullNode, RelationKind, Element[]][] = [];
   /** Where the page is in the surface; null while its frame isn't shown. */
   private readonly origin = frameOrigin();
+  /** What a person can see, on an outside page. */
+  private readonly sight: Sight | null;
 
   constructor(
     private b: TreeBuilder,
     private root: Element,
     private limits: Limits,
+    outside: boolean,
   ) {
-    this.tree = { root: 0, order: [], byId: new Map(), parent: new Map(), els: new Map(), focus: 0 };
-    this.active = this.origin ? document.activeElement : null;
+    this.tree = { root: 0, order: [], byId: new Map(), parent: new Map(), els: new Map(), focus: 0, shadows: [], outside };
+    this.active = this.origin ? (outside ? deepActive() : document.activeElement) : null;
     this.sel = document.getSelection();
+    this.sight = outside ? new Sight() : null;
+    if (outside) markCardFields(root);
   }
 
   run(): Tree {
@@ -225,19 +270,32 @@ class Walk {
       return;
     }
     const isRoot = el === this.root;
+    const sight = this.sight;
     if (!isRoot) {
       if (SKIP_TAGS.has(el.tagName.toUpperCase())) return;
-      if (el.hasAttribute("hidden") || el.getAttribute("aria-hidden") === "true") return;
-      if (isUnread(el)) return;
+      // On an outside page these hide nothing a person sees: what shows is read.
+      if (!sight && (el.hasAttribute("hidden") || el.getAttribute("aria-hidden") === "true")) return;
+      if (!sight && isUnread(el)) return;
       if (el instanceof HTMLInputElement && el.type === "hidden") return;
       // A row of a viewport-only container counts only where it shows.
       if (ctx.rows?.has(el) && !meets(el.getBoundingClientRect(), ctx.rowClip!)) return;
     }
     const shown = rendered(el);
     if (shown === "none" && !isRoot) return;
+    if (sight && !isRoot) {
+      // Too faint to see: nothing in it is read.
+      if (sight.faint(el)) return;
+      // What can't be read is one closed box that says so.
+      const box = isUnread(el) ? BOX.leftOut : isFrame(el) ? frameName(el) : closedShadow(el) ? BOX.unreadable : null;
+      if (box !== null) {
+        if (shown === "box") out.push(this.box(el, isFrame(el) ? "Iframe" : "Group", box, clip, ctx.inert || el.hasAttribute("inert")));
+        return;
+      }
+      if (outsideSecret(el)) markSecure(el);
+    }
     const inert = ctx.inert || el.hasAttribute("inert");
-    const info = roleOf(el);
-    const ownText = hasOwnText(el);
+    const info = sight ? outsideRole(el) : roleOf(el);
+    const ownText = sight ? hasVisibleOwnText(el, sight) : hasOwnText(el);
     const rect = el.getBoundingClientRect();
     const sb = scrollBox(el);
     const inner = sb === "none" ? clip : intersect(clip, paddingBox(el, rect));
@@ -251,7 +309,8 @@ class Walk {
     }
 
     const node = this.node(el, info, ownText, rect, clip, sb === "scroll", inert, isRoot);
-    if (isRoot && !(node.states & STATE.SEE_ONLY)) node.actions.push(...verbDescriptors().map((d) => d.index));
+    // An outside page has no app verbs of ours.
+    if (isRoot && !sight && !(node.states & STATE.SEE_ONLY)) node.actions.push(...verbDescriptors().map((d) => d.index));
     out.push(node.id);
     if (node.role === "Canvas" && !isSecure(el) && depth < this.limits.maxDepth) {
       // A canvas is its pixels, but a secure part inside it is still a node,
@@ -299,7 +358,42 @@ class Walk {
   }
 
   private kids(el: Element, clip: Box, ctx: Ctx, depth: number, out: number[]) {
+    if (this.sight) {
+      // As it renders: an open shadow root's, a slot's assigned elements.
+      if (el.shadowRoot) {
+        this.tree.shadows.push(el.shadowRoot);
+        markCardFields(el.shadowRoot);
+      }
+      for (const c of flatChildren(el)) if (c instanceof Element) this.visit(c, clip, ctx, depth, out);
+      return;
+    }
     for (let c = el.firstElementChild; c; c = c.nextElementSibling) this.visit(c, clip, ctx, depth, out);
+  }
+
+  /** A closed box (an outside page's frame, closed shadow root or left-out
+   * part): Plutos's own name, nothing inside it, nothing to do with it. */
+  private box(el: Element, role: PapRole, name: string, clip: Box, inert: boolean): number {
+    const id = this.b.idOf(el);
+    const rect = el.getBoundingClientRect();
+    const node: FullNode = {
+      id,
+      key: "",
+      role,
+      roleRaw: "",
+      name,
+      description: "",
+      states: statesOf(el, false, false, inert, this.origin !== null && meets(rect, clip)) & ~STATE.FOCUSED,
+      bounds: this.origin ? toRect(rect, this.origin) : { x: 0, y: 0, w: 0, h: 0 },
+      children: [],
+      actions: [],
+      relations: [],
+      rowCount: 0,
+    };
+    this.count++;
+    this.tree.order.push(node);
+    this.tree.byId.set(id, node);
+    this.tree.els.set(id, el);
+    return id;
   }
 
   private node(
@@ -316,25 +410,29 @@ class Walk {
     const secure = isSecure(el);
     const role = nodeRole(info, ownText, secure);
     const focused = el === this.active;
-    const name = nameOf(el, role, isRoot, secure);
+    const actions = actionsOf(el, role, secure, scrollable);
+    const said = this.sight ? outsideLabels(el, role, isRoot, secure, actions, this.sight) : null;
+    const name = said ? said.name : nameOf(el, role, isRoot, secure);
     // A framed page's root shows exactly when its frame does: that is how the
     // host knows which tab is in front.
     const shows = this.origin !== null && ((isRoot && window.frameElement !== null) || meets(rect, clip));
     const node: FullNode = {
       id,
-      key: clean(el.getAttribute("data-pap-key") ?? ""),
+      key: said ? clean(scrub(el.getAttribute("data-pap-key") ?? "")) : clean(el.getAttribute("data-pap-key") ?? ""),
       role,
-      roleRaw: info.raw ?? "",
+      roleRaw: said ? clean(scrub(info.raw ?? "")) : (info.raw ?? ""),
       name,
-      description: descriptionOf(el, name),
+      description: said ? said.description : descriptionOf(el, name),
       states: statesOf(el, focused, secure, inert, shows),
       bounds: this.origin ? toRect(rect, this.origin) : { x: 0, y: 0, w: 0, h: 0 },
       children: [],
-      actions: actionsOf(el, role, secure, scrollable),
+      actions,
       relations: [],
       rowCount: 0,
     };
-    if (!secure && !valueUnread(el)) {
+    // On an outside page, a value is read only as far as a person sees it.
+    const valueShows = !this.sight || (isEditableRoot(el) ? this.sight.allTextShows(el) : !hasTextValue(el) || this.sight.fieldShows(el));
+    if (!secure && !valueUnread(el) && valueShows) {
       if (isEditableRoot(el)) {
         const et = editableText(el, focused || el.contains(this.active) ? this.sel : null, isSecure);
         node.value = { text: et.text };
@@ -363,17 +461,29 @@ function nodeRole(info: RoleInfo, ownText: boolean, secure: boolean): PapRole {
 }
 
 /** What `el`'s node offers now, read from the element as it is (an invoke
- * checks this, not the last walk's copy, which may be a frame old). */
-export function liveNode(el: Element): { role: PapRole; actions: number[]; enabled: boolean; secure: boolean } {
+ * checks this, not the last walk's copy, which may be a frame old). On an
+ * outside page, `sight` is what a person sees now. */
+export function liveNode(el: Element, sight?: Sight): { role: PapRole; actions: number[]; enabled: boolean; secure: boolean } {
+  if (sight && outsideSecret(el)) markSecure(el);
   const secure = isSecure(el);
-  const role = nodeRole(roleOf(el), hasOwnText(el), secure);
+  const role = nodeRole(sight ? outsideRole(el) : roleOf(el), sight ? hasVisibleOwnText(el, sight) : hasOwnText(el), secure);
   const inert = el.closest("[inert]") !== null;
+  // A closed box offers nothing.
+  const boxed = sight && (insideUnread(el) || isFrame(el) || closedShadow(el));
   return {
     role,
-    actions: actionsOf(el, role, secure, scrollBox(el) === "scroll"),
+    actions: boxed ? [] : actionsOf(el, role, secure, scrollBox(el) === "scroll"),
     enabled: !isDisabled(el, inert),
     secure,
   };
+}
+
+/** What an outside page's `el` would be judged by now: its name, visible
+ * words and address, read off its node as the host reads them. */
+export function liveExpect(el: Element, isRoot: boolean, sight: Sight): InvokeExpect {
+  const live = liveNode(el, sight);
+  const said = outsideLabels(el, live.role, isRoot, live.secure, live.actions, sight);
+  return expectFromNode(said.name, said.description);
 }
 
 // ---------------------------------------------------------------------------
@@ -403,6 +513,36 @@ function hasOwnText(el: Element): boolean {
     if (c.nodeType === Node.TEXT_NODE && /\S/.test((c as Text).data)) return true;
   }
   return false;
+}
+
+/** A field whose value is text drawn in it. */
+function hasTextValue(el: Element): boolean {
+  return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement;
+}
+
+/** An outside page's role for `el`: an SVG link is a Link too. */
+function outsideRole(el: Element): RoleInfo {
+  const info = roleOf(el);
+  return !info.explicit && isSvgLink(el) ? { role: "Link", explicit: false, presentational: false } : info;
+}
+
+/** `el` has text of its own that a person can see. */
+function hasVisibleOwnText(el: Element, sight: Sight): boolean {
+  for (const c of flatChildren(el)) if (c.nodeType === Node.TEXT_NODE && sight.textShows(c as Text)) return true;
+  return false;
+}
+
+/** The focused element, inside open shadow roots too. */
+function deepActive(): Element | null {
+  let a = document.activeElement;
+  while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
+  return a;
+}
+
+/** An outside page's card and bank fields, and fields drawn as discs, in
+ * `root` are secure from now on. */
+function markCardFields(root: Element | ShadowRoot) {
+  for (const f of root.querySelectorAll("input, textarea, select, [contenteditable]")) if (outsideSecret(f)) markSecure(f);
 }
 
 /** "box": shown; "contents": not drawn itself, but its children may be
@@ -559,7 +699,9 @@ function refText(el: Element, attr: string): string {
   );
 }
 
-function nameOf(el: Element, role: PapRole, isRoot: boolean, secure: boolean): string {
+/** `el`'s name. `upto` "labels": only a label's (anything but its content
+ * and hover text), "" if it has none. */
+function nameOf(el: Element, role: PapRole, isRoot: boolean, secure: boolean, upto: "all" | "labels" = "all"): string {
   const by = refText(el, "aria-labelledby");
   if (by) return by;
   const label = clean(el.getAttribute("aria-label") ?? "");
@@ -598,11 +740,96 @@ function nameOf(el: Element, role: PapRole, isRoot: boolean, secure: boolean): s
     const t = el.querySelector(":scope > title");
     if (t) return clean(t.textContent ?? "");
   }
+  if (upto === "labels") return "";
   if (NAME_FROM_CONTENT.has(role) && !secure) {
     const t = textIn(el);
     if (t) return t;
   }
   return titleOf(el);
+}
+
+/** Roles that are pictures: their name says what they show. */
+const PICTURES = new Set<PapRole>(["Image", "SvgRoot", "Canvas", "Video"]);
+/** Words of a "the screen shows" mark, at most this many code points. */
+const SHOWN_MAX = 300;
+
+/** An outside page's name and description of `el` (outside.ts): the name
+ * is what the screen shows, a label for screen readers only on a control
+ * (or a picture) with no visible words, and the description starts with
+ * Plutos's marks. Nothing a person can't see is read, but such a label. */
+function outsideLabels(
+  el: Element,
+  role: PapRole,
+  isRoot: boolean,
+  secure: boolean,
+  actions: number[],
+  sight: Sight,
+): { name: string; description: string } {
+  const page = (s: string) => clean(scrub(s));
+  const unseen = (e: Element) => isSecure(e) || isUnread(e);
+  const seen = (e: Element) => visibleText(e, sight, unseen);
+  if (isRoot) return { name: page(nameOf(el, role, true, secure)), description: "" };
+  const label = page(nameOf(el, role, false, secure, "labels"));
+  const fromContent = NAME_FROM_CONTENT.has(role) && !secure;
+  // The words it shows: the first of its visible label text, its own words
+  // (a button's value, a caption) and its content.
+  let shown = "";
+  const refs = idrefs(el, "aria-labelledby").filter((t) => !insideSecure(t) && !insideUnread(t));
+  if (refs.length) shown = page(refs.map(seen).join(" "));
+  const field = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement ? el : null;
+  if (!shown && field) {
+    // A placeholder's colour can't be read for sure: it is never counted
+    // as shown, only as a label for screen readers.
+    shown = page([...(field.labels ?? [])].filter((l) => !insideSecure(l) && !insideUnread(l)).map(seen).join(" "));
+  }
+  if (!shown && el instanceof HTMLInputElement && ["button", "submit", "reset"].includes(el.type) && sight.fieldShows(el)) shown = page(el.value);
+  if (!shown) {
+    const caption = { FIELDSET: "legend", FIGURE: "figcaption", TABLE: "caption" }[el.tagName];
+    const c = caption ? el.querySelector(`:scope > ${caption}`) : null;
+    if (c && !insideSecure(c) && !insideUnread(c)) shown = page(seen(c));
+  }
+  if (!shown && fromContent) shown = page(seen(el));
+  shown = clean(shown.slice(0, cpToUtf16(shown, SHOWN_MAX)));
+
+  const acts = actions.some((a) => a !== V.scroll_into_view && a !== V.scroll_by);
+  let name: string;
+  // A label for screen readers names a control; anything else is named by
+  // the words it shows.
+  if (label && (acts || PICTURES.has(role) || !shown)) name = label;
+  else if (shown && (fromContent || !acts)) name = shown;
+  else name = page((fromContent ? textIn(el) : "") || titleOf(el));
+  const marks: string[] = [];
+  if (shown) {
+    if (!sameWords(name, shown)) marks.push(MARKS.screenShows(shown));
+  } else if (name) {
+    // A label for screen readers is kept only where nothing shows words.
+    if (acts || PICTURES.has(role)) marks.push(MARKS.notShown);
+    else name = "";
+  }
+  if (acts) {
+    const shape = shapeOf(el);
+    const address = addressOf(el);
+    if (address === UNCHECKABLE) marks.push(MARKS.uncheckable);
+    else if (address) marks.push(shape === "link" ? MARKS.link(address) : MARKS.form(address));
+    const method = methodOf(el);
+    if (method) marks.push(MARKS.method(method));
+    const target = targetOf(el);
+    if (target) marks.push(MARKS.target(target));
+    // Every control says what it does (44f judges a press by it): a
+    // button with no shape mark counts as send.
+    marks.push(MARKS.shape(shape));
+    const floor = riskFloor(el, shape);
+    if (floor !== "read") marks.push(MARKS.risk(floor));
+  }
+  // The page's own description, only as far as it shows.
+  const said = page(
+    idrefs(el, "aria-describedby")
+      .filter((t) => !insideSecure(t) && !insideUnread(t))
+      .map(seen)
+      .join(" "),
+  );
+  if (said && !sameWords(said, name)) marks.push(said);
+  return { name, description: clean(marks.join(" ")) };
 }
 
 function descriptionOf(el: Element, name: string): string {

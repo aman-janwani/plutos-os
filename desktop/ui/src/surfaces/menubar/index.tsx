@@ -737,7 +737,7 @@ function MenuBar() {
             <MenuButton
               class="looking-button"
               data-part="looking"
-              aria-label={`Plutos is reading ${reading.map((a) => a.name).join(", ")}`}
+              aria-label={`Plutos is reading ${reading.map(readingName).join(", ")}`}
               title="Plutos is reading your apps"
               aria-haspopup="dialog"
               aria-expanded={popup?.kind === "reading" ? "true" : "false"}
@@ -1010,9 +1010,16 @@ function PrivacyCard({ which, apps, hidden, onClose }: { which: Capture; apps: s
   );
 }
 
+/** What the looking dot calls an app it reads: its name, and for a browser
+ * the site of the page, as the browser gave it ("Firefox, mail.example.com"). */
+function readingName(a: PapReadingView): string {
+  return a.site ? `${a.name}, ${a.site}` : a.name;
+}
+
 /** The looking dot's card: the apps Plutos's screen session reads now, as
  * text nodes, each with "Stop reading <App>" (for the rest of this job;
- * nothing is saved). It goes by itself when nothing is read any more. */
+ * nothing is saved), and the site a browser shows (Task 44a). It goes by
+ * itself when nothing is read any more. */
 function ReadingCard({ apps, onStop, onClose }: { apps: PapReadingView[]; onStop(app: PapReadingView): void; onClose(): void }) {
   const done = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => done.current?.focus(), []);
@@ -1032,6 +1039,11 @@ function ReadingCard({ apps, onStop, onClose }: { apps: PapReadingView[]; onStop
       <ul class="privacy-apps reading-apps" aria-label="Apps">
         {apps.map((a) => (
           <li key={a.app_id}>
+            {a.site ? (
+              <p class="reading-site" dir="ltr">
+                {`${a.name} shows ${a.site}`}
+              </p>
+            ) : null}
             <button type="button" class="reading-stop" dir="auto" onClick={() => onStop(a)}>
               {`Stop reading ${a.name}`}
             </button>

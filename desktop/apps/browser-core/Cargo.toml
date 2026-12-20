@@ -1,0 +1,21 @@
+[package]
+name = "pikko-browser-core"
+description = "Plutos Browser: what needs no display (origins, the profile's folders, tabs, history, bookmarks, the address bar, sessions, updates, downloads, zoom, site permissions, the tracker list's checks, tab sleep, and the Firefox hand-off with its known-sites list). GTK-free, so it builds on every platform."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+rusqlite = { version = "~0.32", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+# The known-sites list (data/known-sites.toml), compiled in.
+toml = "~1.2"
+url = "~2.5"
+
+[dev-dependencies]
+# The tracker-list tests read the rules' addresses as WebKit would.
+regex = "1"
+tempfile = "3"

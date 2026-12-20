@@ -576,6 +576,9 @@ impl Service {
         if self.clock.is_some() {
             f.push(ACCEPT_CLOCK_ROWS.into());
         }
+        if self.computer.is_some() {
+            f.push(crate::ipc::FEATURE_SHOW_ME.into());
+        }
         f
     }
 
@@ -583,8 +586,20 @@ impl Service {
     /// when it fell too far behind to have them all. `None` once no more
     /// events can come.
     pub async fn next_event(&self, rx: &mut broadcast::Receiver<Response>) -> Option<Response> {
-        let next = rx.recv().await;
-        self.event_line(next).await
+        loop {
+            let next = rx.recv().await;
+            if matches!(&next, Ok(r) if self.withholds(r)) {
+                continue;
+            }
+            return self.event_line(next).await;
+        }
+    }
+
+    /// True for an event no subscriber is sent now: an approval card's
+    /// picture (Task 36) while the screen is locked, as `Snapshot` is
+    /// refused then. The question it belongs to still goes.
+    pub fn withholds(&self, event: &Response) -> bool {
+        matches!(event, Response::QuestionPicture { .. }) && self.lock.locked()
     }
 
     /// What to send a subscriber for what its receiver gave (see [`next_event`](Self::next_event)).
@@ -627,6 +642,14 @@ impl Service {
                         message: "That request can't be wrapped twice.".into(),
                         place: None,
                     };
+                }
+                // A phone's yes to a send, delete or spend on a web page is
+                // refused here too, whatever the relay saw (Task 44f).
+                if let Request::Approve { id } = &*request
+                    && let Some(computer) = &self.computer
+                    && let Some(no) = computer.refuses_remote_yes(*id)
+                {
+                    return no;
                 }
                 let name = crate::asker::clean_name(&from);
                 // Like the name, it only tells one phone from another.
@@ -861,8 +884,9 @@ impl Service {
             Request::Do {
                 goal,
                 allow_while_shared,
+                show_me,
             } => match &self.computer {
-                Some(c) => c.start(goal, allow_while_shared).await,
+                Some(c) => c.start_mode(goal, allow_while_shared, show_me).await,
                 None => Response::Refused {
                     message: NO_SESSIONS.into(),
                     place: None,

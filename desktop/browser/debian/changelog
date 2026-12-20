@@ -1,3 +1,24 @@
+pikko-browser (0.1.2-1) unstable; urgency=medium
+
+  * Plutos page tools 1.4.0: reading the sites you allow is off by default
+    (ADR-0043). It is turned on with `browser_addon = true` under `[pap]` in
+    ~/.config/pikko/config.toml, and then Firefox asks once to allow what it
+    sends. By default the add-on sends only a page's text, when you press
+    "Summarise this page".
+
+ -- Arunachalam Kalimuthu <arunabimanyu7@gmail.com>  Sun, 20 Dec 2026 18:00:00 +0000
+
+pikko-browser (0.1.1-1) unstable; urgency=medium
+
+  * Plutos page tools 1.3.0: reads and uses the websites the person allows,
+    as PAP trees for the assistant, only while a session reads them, only in
+    the front tab and never in private windows. No script stays in any page:
+    "Summarise this page" reads the page when pressed. The add-on declares
+    the website content, activity and addresses it sends. Summarise no longer
+    works in private windows.
+
+ -- Arunachalam Kalimuthu <arunabimanyu7@gmail.com>  Sun, 20 Dec 2026 12:00:00 +0000
+
 pikko-browser (0.1.0-1) unstable; urgency=medium
 
   * First preview: the Plutos theme, the page-summary and tracker-shield

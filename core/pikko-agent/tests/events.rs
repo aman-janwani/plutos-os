@@ -531,3 +531,34 @@ fn the_hub_holds_64_events() {
     // Publishing with nobody listening is fine.
     EventHub::default().publish(Response::CloudUse { active: false });
 }
+
+/// Task 36: a risky screen step's picture never goes to a subscriber while
+/// the screen is locked (as `Snapshot` is refused then); everything else
+/// does, and once unlocked, pictures do again.
+#[tokio::test]
+async fn no_card_picture_reaches_a_subscriber_while_locked() {
+    let e = env();
+    let mut svc = service(&e);
+    let lock = e.home.join("locked");
+    svc.lock = Arc::new(pikko_agent::lock::FileLock(lock.clone()));
+    let mut rx = svc.events.subscribe();
+    let pic = |n: u128| Response::QuestionPicture {
+        id: uuid::Uuid::from_u128(n),
+        png_base64: "iVBORw0KGgo=".into(),
+    };
+    std::fs::write(&lock, "").unwrap();
+    svc.events.publish(pic(1));
+    svc.events.publish(Response::DeviceOnly { on: true });
+    assert_eq!(
+        svc.next_event(&mut rx).await,
+        Some(Response::DeviceOnly { on: true }),
+        "the picture was left out"
+    );
+    std::fs::remove_file(&lock).unwrap();
+    svc.events.publish(pic(2));
+    assert_eq!(svc.next_event(&mut rx).await, Some(pic(2)));
+    assert!(!svc.withholds(&pic(3)));
+    std::fs::write(&lock, "").unwrap();
+    assert!(svc.withholds(&pic(3)));
+    assert!(!svc.withholds(&Response::DeviceOnly { on: false }));
+}

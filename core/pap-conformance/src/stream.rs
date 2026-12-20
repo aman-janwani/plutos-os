@@ -155,6 +155,23 @@ impl Stream {
         self.dropped = true;
     }
 
+    /// A frame was lost on the way (the web route, Task 44g: there is no
+    /// ring, and the reader itself asks for a snapshot): every frame is
+    /// skipped until a snapshot's first part, and none of them is a fault.
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn lost(&mut self) {
+        self.resyncs += 1;
+        self.restart();
+        self.dropped = false;
+    }
+
+    /// A fault found outside the frames (the web route reads the messages
+    /// around them too).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn add_fault(&mut self, scenario: &'static str, what: String) {
+        self.faults.add(scenario, what);
+    }
+
     /// Skips every frame until a snapshot's first part.
     fn restart(&mut self) {
         self.skipping = true;
@@ -534,7 +551,7 @@ pub fn unchanged_fields(up: &pb::Node, old: &Node, strings: &StringTable) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scenarios::long_value;
+    use crate::scenarios::{first_difference, long_value};
     use pap_schema::encode_frame;
     use pap_tree::diff;
 
@@ -785,5 +802,39 @@ mod tests {
     fn the_long_value_is_over_the_limit() {
         assert!(long_value().len() > LONG_VALUE_BYTES);
         assert_eq!(long_value().len(), 36_000);
+    }
+
+    #[test]
+    fn the_long_value_is_held_as_sent_and_a_hidden_digit_still_counts() {
+        // conf.long is a list of numbers, never a card number: a mirror
+        // holds it as sent (a run of more than 23 digits, a card and its
+        // code, is never looked at for a card number).
+        let sent = long_value();
+        let n = Node {
+            value: Some(NodeValue::Text(sent.clone())),
+            ..Node::new(2, Role::TextInput)
+        };
+        let root = Node {
+            children: vec![2],
+            ..Node::new(1, Role::Window)
+        };
+        let m = Mirror::from_tree(0, 1, vec![root, n], None);
+        let held = m.node(2).and_then(Node::value_text).unwrap().to_string();
+        assert_eq!(held, sent);
+        assert_eq!(first_difference(&held, &sent), None);
+        // Were a digit hidden, a `*` for it would still count as that digit.
+        let starred = format!("*{}", &sent[1..]);
+        assert_eq!(first_difference(&starred, &sent), None);
+        // Anything else differs, where it does.
+        let mut wrong: Vec<char> = sent.chars().collect();
+        wrong[7] = '9';
+        let wrong: String = wrong.into_iter().collect();
+        assert_eq!(first_difference(&wrong, &sent), Some(7));
+        assert_eq!(first_difference(&sent.replace(' ', "*"), &sent), Some(5));
+        assert_eq!(
+            first_difference(&sent[..sent.len() - 1], &sent),
+            Some(35_999)
+        );
+        assert_eq!(first_difference(&format!("{sent}0"), &sent), Some(36_000));
     }
 }

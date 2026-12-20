@@ -55,6 +55,12 @@ fn fragile(kept: &HashMap<NodeRef, Option<Raw>>) -> HashSet<NodeRef> {
     let mut out = HashSet::new();
     for (n, raw) in kept {
         let Some(raw) = raw else { continue };
+        // A page's address may change with nothing said (Task 44a): a
+        // document is read again each time, so its site is never stale.
+        if super::is_document_role(&raw.role) {
+            out.insert(n.clone());
+            continue;
+        }
         let texty = is_secure(&raw.role, &raw.states)
             || raw.states.iter().any(|s| s == "editable" || s == "secure")
             || raw.value.is_some()
@@ -379,6 +385,20 @@ impl<R: AtspiRead> AtspiTree<R> {
         &mut self.reader
     }
 
+    /// The bridge found `n` secure by its words on an outside page (Task
+    /// 44g): the reader remembers it as a field that was a password, and
+    /// what this read holds of it is secure now, with no text, so a later
+    /// read that keeps it keeps it so.
+    pub fn mark_secure(&mut self, n: &NodeRef) {
+        if let Some(Some(raw)) = self.raws.get_mut(n) {
+            self.reader.remember_secure(n, raw);
+            if !raw.states.iter().any(|s| s == "secure") {
+                raw.states.push("secure".into());
+            }
+            raw.value = None;
+        }
+    }
+
     /// The tree path of the first node under `roots` that has keyboard focus,
     /// numbered as `read_app` numbers it (the root's index among `roots`, then
     /// child indexes), looking at no more than `cap` nodes.
@@ -507,10 +527,7 @@ impl<R: AtspiRead> AtspiTree<R> {
         });
         if let Some(w) = claimed {
             return window_origin_ok(w.rect, (rel.width, rel.height)).then_some(Place {
-                origin: Some(Point {
-                    x: w.rect.x,
-                    y: w.rect.y,
-                }),
+                origin: Some(surface_origin(w.rect, rel)),
                 page: None,
             });
         }
@@ -541,12 +558,23 @@ impl<R: AtspiRead> AtspiTree<R> {
             return None;
         }
         Some(Place {
-            origin: Some(Point {
-                x: first.rect.x,
-                y: first.rect.y,
-            }),
+            origin: Some(surface_origin(first.rect, rel)),
             page: None,
         })
+    }
+}
+
+/// Where the surface a window's objects count from is on screen. A window
+/// that draws its own shadow (client-side decorations, as Firefox's) gives
+/// its own extents from the shadow's corner, `(26, 23)` say, while the
+/// compositor's rectangle is the window without it: the surface starts that
+/// far up and left of the compositor's window. A window with none gives
+/// `(0, 0)`, and the two are the same.
+fn surface_origin(window: Rect, rel: Rect) -> Point {
+    let shadow = |v: f64| if v.is_finite() && v > 0.0 { v } else { 0.0 };
+    Point {
+        x: window.x - shadow(rel.x),
+        y: window.y - shadow(rel.y),
     }
 }
 

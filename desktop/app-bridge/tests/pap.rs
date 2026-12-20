@@ -14,7 +14,7 @@ use pikko_app_bridge::{
 use serde_json::{Value, json};
 use ts_rs::{Config, TS};
 
-const ALL_APPS: [AppId; 17] = [
+const ALL_APPS: [AppId; 18] = [
     AppId::Calculator,
     AppId::Notes,
     AppId::Files,
@@ -31,6 +31,7 @@ const ALL_APPS: [AppId; 17] = [
     AppId::Camera,
     AppId::Settings,
     AppId::Office,
+    AppId::Browser,
     AppId::Clock,
 ];
 

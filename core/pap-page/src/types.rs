@@ -1,17 +1,16 @@
-//! PAP (the Plutos Agent Protocol) between a built-in app's page and its
-//! host: the JSON frames a page's provider (`desktop/ui/src/lib/pap`) sends,
-//! the invoke results it answers with, and the events the host sends it.
+//! The page contract: the JSON frames a page's provider
+//! (`desktop/ui/src/lib/pap`) sends its host, the invoke results it answers
+//! with, and the events the host sends it.
 //!
-//! These are the Rust twins of the page <-> host contract written first as
-//! `desktop/ui/src/lib/pap/types.ts` (F13), field for field; ts-rs now
-//! generates them into `desktop/ui/src/gen/apps/` and types.ts re-exports
-//! them. The host (`pikko_web_host::pap`) validates every frame again, interns
-//! its strings and encodes it as protobuf for the helper.
+//! These are the Rust twins of `desktop/ui/src/lib/pap/types.ts` (F13), field
+//! for field; ts-rs generates them into `desktop/ui/src/gen/apps/` and
+//! types.ts re-exports them. Every host of pages checks a frame with these
+//! types and [`check_frame`] before [`crate::encode`] turns it into PAP.
 //!
 //! A page is untrusted. Here a frame is held to PAP's shape and limits:
 //! unknown fields are refused, a frame has at most `MAX_PART_NODES` nodes,
 //! every string at most `MAX_STRING_BYTES` (the string table's limit), and
-//! every id is at most [`MAX_PAGE_ID`], so the host can put a source number
+//! every id is at most [`MAX_PAGE_ID`], so a host can put a source number
 //! above it (Office's tabs) and an id always fits a JS number.
 //!
 //! Two exceptions to the bridge's "integers only" rule, both the proto's: a
@@ -24,11 +23,11 @@ use pap_schema::{MAX_PART_BYTES, MAX_PART_NODES, MAX_STRING_BYTES};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::decode::AppError;
+use crate::PageError;
 
 /// The most a `pap_frame` message may be as JSON: a full part and room for
-/// the envelope. It is the only call besides a made app's `made_data_set`
-/// allowed over `MAX_MESSAGE_BYTES`.
+/// the envelope. On the app bridge it is the only call besides a made app's
+/// `made_data_set` allowed over `MAX_MESSAGE_BYTES`.
 pub const MAX_PAP_MESSAGE_BYTES: usize = MAX_PART_BYTES + 4 * 1024;
 
 /// The largest node id a page may use. Pages count from 1, so they never get
@@ -51,7 +50,7 @@ pub const MAX_PAP_DOCUMENTS: usize = 64;
 /// never sends `Desktop`, the helper's merged root.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[repr(i32)]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
+#[ts(export, export_to = "../../../desktop/ui/src/gen/apps/")]
 pub enum PapRole {
     Unknown = 0,
     TextRun = 1,
@@ -436,7 +435,7 @@ impl PapRole {
 /// means the node has no value now.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
+#[ts(export, export_to = "../../../desktop/ui/src/gen/apps/")]
 pub struct PapValueJson {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -450,7 +449,7 @@ pub struct PapValueJson {
 /// surface's top-left corner: the same unit as the host's own rects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
+#[ts(export, export_to = "../../../desktop/ui/src/gen/apps/")]
 pub struct PapRect {
     pub x: i32,
     pub y: i32,
@@ -460,7 +459,7 @@ pub struct PapRect {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
+#[ts(export, export_to = "../../../desktop/ui/src/gen/apps/")]
 pub enum PapRelationKind {
     LabelledBy,
     Controls,
@@ -469,7 +468,7 @@ pub enum PapRelationKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
+#[ts(export, export_to = "../../../desktop/ui/src/gen/apps/")]
 pub struct PapRelationJson {
     pub kind: PapRelationKind,
     #[ts(type = "Array<number>")]
@@ -479,7 +478,7 @@ pub struct PapRelationJson {
 /// Caret and selection of a text value, in code points.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
+#[ts(export, export_to = "../../../desktop/ui/src/gen/apps/")]
 pub struct PapTextInfoJson {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -500,7 +499,7 @@ pub struct PapTextInfoJson {
 /// default is sent as "", 0, [] or {}).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
+#[ts(export, export_to = "../../../desktop/ui/src/gen/apps/")]
 pub struct PapPageNode {
     #[ts(type = "number")]
     pub id: u64,
@@ -549,7 +548,7 @@ pub struct PapPageNode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
+#[ts(export, export_to = "../../../desktop/ui/src/gen/apps/")]
 pub enum PapParamKind {
     String,
     Number,
@@ -561,7 +560,7 @@ pub enum PapParamKind {
 /// One parameter of an app verb. There is no path kind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
+#[ts(export, export_to = "../../../desktop/ui/src/gen/apps/")]
 pub struct ParamSpecView {
     pub name: String,
     pub kind: PapParamKind,
@@ -573,7 +572,7 @@ pub struct ParamSpecView {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
+#[ts(export, export_to = "../../../desktop/ui/src/gen/apps/")]
 pub enum PapRisk {
     Read,
     Change,
@@ -584,7 +583,7 @@ pub enum PapRisk {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
+#[ts(export, export_to = "../../../desktop/ui/src/gen/apps/")]
 pub enum PapUndoKind {
     App,
     Files,
@@ -594,7 +593,7 @@ pub enum PapUndoKind {
 /// One action the page offers (the proto's `ActionDescriptor`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
+#[ts(export, export_to = "../../../desktop/ui/src/gen/apps/")]
 pub struct VerbDescriptorView {
     /// 1-9 for a standard verb, 100 and up for an app verb.
     pub index: u32,
@@ -611,7 +610,7 @@ pub struct VerbDescriptorView {
 /// A snapshot part. `more` is true on every part but the last.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
+#[ts(export, export_to = "../../../desktop/ui/src/gen/apps/")]
 pub struct PapSnapshotFrame {
     /// The page's own frame number, from 1.
     #[ts(type = "number")]
@@ -636,7 +635,7 @@ pub struct PapSnapshotFrame {
 /// One change, or one frame of a change split with `more: true`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
+#[ts(export, export_to = "../../../desktop/ui/src/gen/apps/")]
 pub struct PapDiffFrame {
     #[ts(type = "number")]
     pub seq: u64,
@@ -655,7 +654,7 @@ pub struct PapDiffFrame {
 /// Delete `deleteLen` code points at `start`, then insert `insert` there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
+#[ts(export, export_to = "../../../desktop/ui/src/gen/apps/")]
 pub struct PapTextDeltaFrame {
     #[ts(type = "number")]
     pub seq: u64,
@@ -668,7 +667,7 @@ pub struct PapTextDeltaFrame {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
+#[ts(export, export_to = "../../../desktop/ui/src/gen/apps/")]
 pub struct PapSettleFrame {
     #[ts(type = "number")]
     pub seq: u64,
@@ -677,7 +676,7 @@ pub struct PapSettleFrame {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
+#[ts(export, export_to = "../../../desktop/ui/src/gen/apps/")]
 pub struct PapActivatedFrame {
     #[ts(type = "number")]
     pub seq: u64,
@@ -689,7 +688,7 @@ pub struct PapActivatedFrame {
 /// One frame from a page, tagged by `kind`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
+#[ts(export, export_to = "../../../desktop/ui/src/gen/apps/")]
 pub enum PapPageFrame {
     Snapshot(PapSnapshotFrame),
     Diff(PapDiffFrame),
@@ -714,7 +713,7 @@ impl PapPageFrame {
 /// One parameter value of an invoke.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(untagged)]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
+#[ts(export, export_to = "../../../desktop/ui/src/gen/apps/")]
 pub enum PapParam {
     Text(String),
     Number(f64),
@@ -724,7 +723,7 @@ pub enum PapParam {
 /// Host -> page: run an action. Sent as the `pap_invoke` event.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
+#[ts(export, export_to = "../../../desktop/ui/src/gen/apps/")]
 pub struct PapPageInvoke {
     /// Unique for the page's lifetime; at most [`MAX_PAP_REQUEST_ID`].
     #[ts(type = "number")]
@@ -750,7 +749,7 @@ pub struct PapPageInvoke {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
+#[ts(export, export_to = "../../../desktop/ui/src/gen/apps/")]
 pub enum PapInvokeStatus {
     Done,
     Refused,
@@ -760,7 +759,7 @@ pub enum PapInvokeStatus {
 /// Page -> host: how an invoke went.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
+#[ts(export, export_to = "../../../desktop/ui/src/gen/apps/")]
 pub struct PapPageResult {
     /// The invoke's `requestId`.
     #[ts(type = "number")]
@@ -784,7 +783,7 @@ pub struct PapPageResult {
 /// `{"event": "pap_resync"}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "event", content = "data", rename_all = "snake_case")]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
+#[ts(export, export_to = "../../../desktop/ui/src/gen/apps/")]
 pub enum PapHostEvent {
     PapInvoke(PapPageInvoke),
     /// Whether anyone observes the page's tree now. Apps learn only this,
@@ -832,8 +831,8 @@ mod u64_decimal {
 
 // ---- limits -----------------------------------------------------------------
 
-fn bad(why: &str) -> Result<(), AppError> {
-    Err(AppError::Malformed(why.into()))
+fn bad(why: &str) -> Result<(), PageError> {
+    Err(PageError(why.into()))
 }
 
 fn id_ok(id: u64) -> bool {
@@ -848,7 +847,7 @@ fn opt_text_ok(s: &Option<String>) -> bool {
     s.as_deref().is_none_or(text_ok)
 }
 
-fn check_node(n: &PapPageNode) -> Result<(), AppError> {
+fn check_node(n: &PapPageNode) -> Result<(), PageError> {
     if !id_ok(n.id) {
         return bad("node id");
     }
@@ -882,7 +881,7 @@ fn check_node(n: &PapPageNode) -> Result<(), AppError> {
     Ok(())
 }
 
-fn check_actions(actions: &Option<Vec<VerbDescriptorView>>) -> Result<(), AppError> {
+fn check_actions(actions: &Option<Vec<VerbDescriptorView>>) -> Result<(), PageError> {
     for a in actions.iter().flatten() {
         if a.index == 0
             || !text_ok(&a.id)
@@ -898,14 +897,14 @@ fn check_actions(actions: &Option<Vec<VerbDescriptorView>>) -> Result<(), AppErr
     Ok(())
 }
 
-fn check_focus(focus: Option<u64>) -> Result<(), AppError> {
+fn check_focus(focus: Option<u64>) -> Result<(), PageError> {
     match focus {
         Some(f) if f != 0 && !id_ok(f) => bad("focus id"),
         _ => Ok(()),
     }
 }
 
-fn check_nodes(nodes: &[PapPageNode]) -> Result<(), AppError> {
+fn check_nodes(nodes: &[PapPageNode]) -> Result<(), PageError> {
     if nodes.len() > MAX_PART_NODES {
         return bad("too many nodes in one frame");
     }
@@ -913,7 +912,7 @@ fn check_nodes(nodes: &[PapPageNode]) -> Result<(), AppError> {
 }
 
 /// PAP's limits on a frame a page sent (its size was checked before parsing).
-pub(crate) fn check_frame(f: &PapPageFrame) -> Result<(), AppError> {
+pub fn check_frame(f: &PapPageFrame) -> Result<(), PageError> {
     if f.seq() == 0 {
         return bad("frame seq 0");
     }
@@ -950,7 +949,7 @@ pub(crate) fn check_frame(f: &PapPageFrame) -> Result<(), AppError> {
 /// have sent. A token or message too long is the host's to answer (FAILED,
 /// or cut short), so the helper still hears how its invoke went; the call's
 /// own size cap bounds them.
-pub(crate) fn check_result(r: &PapPageResult) -> Result<(), AppError> {
+pub fn check_result(r: &PapPageResult) -> Result<(), PageError> {
     if r.request_id > MAX_PAP_REQUEST_ID {
         return bad("invoke result");
     }

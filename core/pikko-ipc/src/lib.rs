@@ -16,8 +16,16 @@ use uuid::Uuid;
 /// 5: `pap_dump` (Plutos Agent Protocol).
 ///
 /// 6: `approve_always` and the `pap_grant` event (the rights of apps, PAP),
-/// with the `pap_reading` event and `pap_stop_reading` (the looking dot).
+/// with the `pap_reading` event and `pap_stop_reading` (the looking dot),
+/// and `show_me` on `do` (do-it-yourself mode), and the `question_picture`
+/// event (approval cards that show the real button). Protocol 6 isn't in a release yet, so all of them are
+/// in it.
 pub const PROTOCOL_VERSION: u32 = 6;
+
+/// The `features` word of an agentd that takes `show_me` on `do`. A client
+/// checks for it first: an agentd from before it would read the line as an
+/// ordinary `do`, and act.
+pub const FEATURE_SHOW_ME: &str = "show_me";
 
 pub mod pap_rights;
 pub use pap_rights::GrantUntil;
@@ -225,6 +233,11 @@ pub enum Request {
         /// Allow this session while the screen is shared or a call is on.
         #[serde(default, skip_serializing_if = "is_false")]
         allow_while_shared: bool,
+        /// Do-it-yourself mode: the assistant points at each step and the
+        /// person does it; it never clicks or types. Left out when false, so
+        /// an older line is byte-identical.
+        #[serde(default, skip_serializing_if = "is_false")]
+        show_me: bool,
     },
     /// Stop the running screen session.
     Stop,
@@ -672,6 +685,17 @@ pub struct PendingQuestion {
     pub place: Option<Where>,
 }
 
+/// The last line of every question about a risky screen step (a send,
+/// delete or spend by name), on every card: this computer's, which may
+/// also show its picture (`QuestionPicture`), and a phone's, which never
+/// does.
+pub const CHECK_ON_COMPUTER: &str = "Check the screen on your computer before you approve.";
+
+/// The last line of a question about a send, delete or spend on a web page
+/// (Task 44f): only this computer, which shows the real button, can say yes
+/// to it. pikko-link refuses a phone's yes to a question with this line.
+pub const APPROVE_ON_COMPUTER: &str = "Approve this on your computer.";
+
 /// Where a screen session is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -966,6 +990,22 @@ pub enum Response {
         place: Option<Where>,
         expires_in_secs: u64,
     },
+    /// Event, just before the `NeedsApproval` of question `id` (a send,
+    /// delete or spend of a screen session by name): what it would press,
+    /// as it was on screen when the question was asked. One PNG, base64
+    /// text, cut from the same picture of the screen a look takes, with the
+    /// same parts blacked out (password fields, never-readable and hidden
+    /// windows, protected panes). It is for the person on this computer, so
+    /// no Pixels switch is needed. It is never in `Pending` or
+    /// `QuestionDetails`, pikko-link never passes it to a phone, no model is
+    /// sent it, and no subscriber is sent it while the screen is locked. The
+    /// dock drops it when the question closes (`QuestionClosed`). A client
+    /// that doesn't know it shows the question without it; the question's
+    /// own lines still say to check the screen.
+    QuestionPicture {
+        id: Uuid,
+        png_base64: String,
+    },
     /// Event: that question was answered (from anywhere), or ran out of time.
     QuestionClosed {
         id: Uuid,
@@ -985,10 +1025,20 @@ pub enum Response {
     /// question): `rights` is a bitmask of [`pap_rights::Rights`], for this
     /// screen session or `always`. The shell, the only writer of the rights
     /// table and of `pap-rights.toml`, passes it on.
+    ///
+    /// With `site` (Task 44a), the person let Plutos read and use that site
+    /// (`https://mail.example.com`, as the browser reported it) in browser
+    /// `app_id`: the shell keeps it under `[sites]`. A site never has more
+    /// rights than its browser. An older shell would ignore the field and
+    /// take it as a grant to the browser itself, which could raise a browser
+    /// that may only be read; agentd and the shell ship together, so none
+    /// meets the other.
     PapGrant {
         app_id: String,
         rights: u8,
         until: GrantUntil,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        site: Option<String>,
     },
     /// Event, just before the `NeedsApproval` of question `id`: it takes
     /// a third answer, "Always" (`ApproveAlways`), and its decline is
@@ -1015,4 +1065,8 @@ pub enum Response {
 pub struct PapReadingApp {
     pub app_id: String,
     pub name: String,
+    /// For a browser, the site of the page read (`mail.example.com`, as
+    /// people read it), so the looking dot names it (Task 44a).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
 }

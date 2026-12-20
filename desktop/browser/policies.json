@@ -23,6 +23,12 @@
       "ExtensionRecommendations": false,
       "FeatureRecommendations": false
     },
-    "DontCheckDefaultBrowser": true
+    "DontCheckDefaultBrowser": true,
+    "Preferences": {
+      "widget.wayland.opaque-region.enabled": {
+        "Value": true,
+        "Status": "default"
+      }
+    }
   }
 }

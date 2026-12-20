@@ -394,6 +394,7 @@ fn do_prints_goal_details_and_the_approve_command_and_exits_3() {
     assert_eq!(req["type"], "do");
     assert_eq!(req["goal"], "open the calculator");
     assert!(req.get("allow_while_shared").is_none(), "{req}");
+    assert!(req.get("show_me").is_none(), "{req}");
 }
 
 #[test]
@@ -407,6 +408,89 @@ fn do_even_while_sharing_sets_the_flag() {
     let req: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
     assert_eq!(req["goal"], "open the calculator");
     assert_eq!(req["allow_while_shared"], true);
+}
+
+/// A fake daemon that answers `status` with `features` and anything else
+/// with `reply`, and hands back every request line it saw.
+fn with_features(
+    features: &[&str],
+    reply: Response,
+) -> (
+    PathBuf,
+    tempfile::TempDir,
+    std::sync::mpsc::Receiver<String>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lesson.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    // From JSON, so a field a later protocol adds needs no change here.
+    let info: pikko_ipc::StatusInfo = serde_json::from_value(serde_json::json!({
+        "protocol": pikko_ipc::PROTOCOL_VERSION,
+        "version": "test",
+        "device_only": false,
+        "cloud_configured": true,
+        "safe_mode": null,
+        "locked": false,
+        "features": features,
+    }))
+    .unwrap();
+    let status = serde_json::to_string(&Response::Status(info)).unwrap();
+    let line = serde_json::to_string(&reply).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut r = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut req = String::new();
+            let _ = r.read_line(&mut req);
+            let req = req.trim().to_string();
+            let answer = if req == r#"{"type":"status"}"# {
+                &status
+            } else {
+                &line
+            };
+            let _ = tx.send(req);
+            let mut w = stream;
+            let _ = writeln!(w, "{answer}");
+        }
+    });
+    (path, dir, rx)
+}
+
+#[test]
+fn pikko_do_show_me_parses() {
+    let id = uuid::Uuid::new_v4();
+    let (sock, _d, rx) = with_features(&["show_me"], goal_approval(id));
+    let (code, out) = pikko(&sock, &["do", "--show-me", "export", "as", "PDF"]);
+    assert_eq!(code, 3, "{out}");
+    assert!(out.contains(&format!("Run: pikko approve {id}")), "{out}");
+    // It asks whether the assistant can, then sends the lesson.
+    assert_eq!(rx.recv().unwrap(), r#"{"type":"status"}"#);
+    assert_eq!(
+        rx.recv().unwrap(),
+        r#"{"type":"do","goal":"export as PDF","show_me":true}"#
+    );
+}
+
+#[test]
+fn show_me_is_never_sent_to_an_assistant_without_it() {
+    // An older assistant would read it as an ordinary `do`, and act.
+    let (sock, _d, rx) = with_features(&["prefs"], goal_approval(uuid::Uuid::new_v4()));
+    let out = assert_cmd::Command::new(env!("CARGO_BIN_EXE_pikko"))
+        .arg("--socket")
+        .arg(&sock)
+        .args(["do", "--show-me", "export as PDF"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "This version of Plutos can't show you the steps yet. Update Plutos and try again.\n"
+    );
+    assert_eq!(rx.recv().unwrap(), r#"{"type":"status"}"#);
+    assert!(
+        rx.recv_timeout(Duration::from_millis(300)).is_err(),
+        "no do is sent"
+    );
 }
 
 #[test]

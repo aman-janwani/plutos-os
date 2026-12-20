@@ -1,0 +1,15 @@
+Name:	WebKitWebProces
+Umask:	0022
+State:	S (sleeping)
+Tgid:	202
+Ngid:	0
+Pid:	202
+PPid:	201
+NStgid:	202	2
+NSpid:	202	2
+NSpgid:	202	2
+NSsid:	202	2
+NoNewPrivs:	1
+Seccomp:	2
+Seccomp_filters:	2
+Cpus_allowed_list:	0-7

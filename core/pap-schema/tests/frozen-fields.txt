@@ -260,6 +260,7 @@ Role.ROLE_WEB_VIEW = 132
 Role.ROLE_WEEK_INPUT = 35
 Role.ROLE_WINDOW = 133
 Settle.busy = 1 bool
+Settle.test_sent_unix_us = 2 optional uint64
 Snapshot.actions = 5 repeated ActionDescriptor
 Snapshot.documents = 7 repeated string
 Snapshot.focus = 3 optional uint64
@@ -285,3 +286,4 @@ Value.text = 1 oneof kind string
 Invoke reserved "wait_for"
 Invoke reserved 6
 Diff.more = 6 bool
+Node.site_ref = 15 optional uint32

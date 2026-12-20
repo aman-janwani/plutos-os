@@ -48,6 +48,13 @@
 //! whole and prints the frames, as `pap-dump` does; `wait:FILE` waits until
 //! FILE exists (for at most 60 s).
 //!
+//! `pap-canvas:ID` (Task 35) reads the tree as `pap-tree` does, for at most
+//! 5 s, until the window keyed `window.ID` holds a canvas node, prints
+//! `{"canvas_node":{"id":N,"bounds":[X,Y,W,H]}}` (or `{"canvas_node":null}`
+//! when none came, and then asks nothing), then asks the helper for that
+//! canvas's picture (`PapCanvas`) and prints the answer. `pap-canvas-last`
+//! asks again for the last canvas found.
+//!
 //! Needs the helper binary built (`cargo build -p pikko-input-helper`), found
 //! beside this example's folder, or at `$PIKKO_INPUT_HELPER`.
 
@@ -57,7 +64,7 @@ use std::sync::Arc;
 use pikko_agent::computer::consent::ScreenAccess;
 use pikko_agent::computer::helper_protocol::handle;
 use pikko_agent::computer::pap::undo::{AppUndo, ScreenToken};
-use pikko_agent::computer::pap::{Mark, PapInvoke, PapRead, PapScope, PapUpdate};
+use pikko_agent::computer::pap::{Mark, PapConfig, PapInvoke, PapRead, PapScope, PapUpdate};
 use pikko_agent::computer::service::{ComputerService, HelperFactory, VisionSource};
 use pikko_agent::computer::{
     Button, ChildLauncher, ComputerAction, ElementId, InputHelper, RemoteHelper, Request,
@@ -124,6 +131,14 @@ async fn main() -> std::process::ExitCode {
             requests.push(Req::Frames);
             continue;
         }
+        if let Some(app) = text.strip_prefix("pap-canvas:") {
+            requests.push(Req::Canvas(Some(app.to_string())));
+            continue;
+        }
+        if text == "pap-canvas-last" {
+            requests.push(Req::Canvas(None));
+            continue;
+        }
         if let Some(file) = text.strip_prefix("wait:") {
             requests.push(Req::Wait(file.into()));
             continue;
@@ -186,9 +201,18 @@ async fn main() -> std::process::ExitCode {
         };
     }
     let mut seen = pap_tree::Mirror::new();
+    // The last `PapConfig` asked for (a lesson's, say): a named action sends
+    // it again before it reads, not the defaults.
+    let mut config = PapConfig::default();
+    let mut last_canvas: Option<u64> = None;
     for request in requests {
         let request = match request {
-            Req::Plain(r) => r,
+            Req::Plain(r) => {
+                if let Request::PapConfig { config: c } = &r {
+                    config = c.clone();
+                }
+                r
+            }
             Req::Wait(file) => {
                 let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
                 while !file.exists() {
@@ -221,7 +245,31 @@ async fn main() -> std::process::ExitCode {
                 println!("{}", u.ask(&remote).await);
                 continue;
             }
-            Req::Named(n) => match n.request(&remote).await {
+            Req::Canvas(app) => {
+                if let Some(app) = app {
+                    match find_canvas(&remote, &mut seen, &app).await {
+                        Ok(found) => {
+                            let line = match found {
+                                Some((id, b)) => serde_json::json!({
+                                    "canvas_node": {"id": id, "bounds": [b.x, b.y, b.w, b.h]},
+                                }),
+                                None => serde_json::json!({ "canvas_node": null }),
+                            };
+                            println!("{line}");
+                            last_canvas = found.map(|(id, _)| id);
+                        }
+                        Err(e) => {
+                            eprintln!("{e}");
+                            return std::process::ExitCode::from(1);
+                        }
+                    }
+                }
+                match last_canvas {
+                    Some(node) => Request::PapCanvas { node },
+                    None => continue,
+                }
+            }
+            Req::Named(n) => match n.request(&remote, &config).await {
                 Ok(request) => request,
                 Err(e) => {
                     eprintln!("{e}");
@@ -250,6 +298,47 @@ enum Req {
     Tree,
     Frames,
     Wait(PathBuf),
+    /// Find app ID's canvas (Some) or take the last one found (None), and
+    /// ask for its picture.
+    Canvas(Option<String>),
+}
+
+/// Reads the tree into `seen` until the window keyed `window.<app>` holds a
+/// canvas node, for at most 5 s: its id and bounds, or None.
+async fn find_canvas(
+    remote: &RemoteHelper,
+    seen: &mut pap_tree::Mirror,
+    app: &str,
+) -> Result<Option<(u64, pap_tree::RectI)>, String> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let key = format!("window.{app}");
+    loop {
+        read_tree(remote, seen).await?;
+        let m = &*seen;
+        let found = m
+            .root()
+            .map(|r| r.children.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|id| m.node(*id))
+            .filter(|w| w.key.as_deref() == Some(key.as_str()))
+            .find_map(|w| {
+                let mut stack: Vec<u64> = w.children.clone();
+                while let Some(n) = stack.pop().and_then(|id| m.node(id)) {
+                    if n.role == pap_tree::Role::Canvas
+                        && let Some(b) = n.bounds
+                    {
+                        return Some((n.id, b));
+                    }
+                    stack.extend(n.children.iter().copied());
+                }
+                None
+            });
+        if found.is_some() || std::time::Instant::now() >= until {
+            return Ok(found);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
 }
 
 /// One read into `seen`, as a session's, and the tree it left.
@@ -443,9 +532,9 @@ impl Named {
     /// The request, on the node it names in the helper's tree now: read
     /// again every 200 ms, for at most 5 s, until it is there (an app
     /// reaches a new helper's PAP socket a moment after it starts).
-    async fn request(self, remote: &RemoteHelper) -> Result<Request, String> {
+    async fn request(self, remote: &RemoteHelper, config: &PapConfig) -> Result<Request, String> {
         remote
-            .pap_config(Default::default())
+            .pap_config(config.clone())
             .await
             .map_err(|e| format!("The helper didn't start: {e}"))?;
         let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -508,6 +597,7 @@ impl Named {
                     risk: plan.risk,
                     wait_for: None,
                     timeout_ms: self.timeout_ms,
+                    press_unchecked: false,
                 };
                 return Ok(Request::PapInvoke { invoke });
             }

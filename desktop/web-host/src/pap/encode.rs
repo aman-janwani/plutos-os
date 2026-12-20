@@ -1,5 +1,6 @@
-//! Page JSON to PAP protobuf: ids moved into the surface's id space, strings
-//! interned, secure values dropped, and diffs cut into frames that fit.
+//! Page JSON to PAP protobuf: pap-page's encoder (strings interned, secure
+//! values dropped, diffs cut into frames that fit), with ids moved into the
+//! surface's id space.
 //!
 //! A surface has one page ([`Layout::Single`]) or several sources merged into
 //! one tree ([`Layout::Tabs`], Office: the window's own page as source 0 and
@@ -21,12 +22,9 @@
 //! workbooks open, the window's own root can't say which one's `sheet.…` is
 //! meant, and offers none of them.
 
-use pap_schema::{MAX_PART_BYTES, MAX_PART_NODES, MAX_STRING_BYTES, StringTable, pb, states};
-use pikko_app_bridge::{
-    MAX_PAGE_ID, PapDiffFrame, PapInvokeStatus, PapPageNode, PapParamKind, PapRelationKind,
-    PapRisk, PapRole, PapUndoKind, VerbDescriptorView,
-};
-use prost::Message;
+use pap_page::{DiffParts, MAX_PAGE_ID, PapDiffFrame, PapPageNode, Space, VerbDescriptorView};
+pub(crate) use pap_page::{Secrecy, cut_diff, drop_secrets, held_cost, status};
+use pap_schema::{StringTable, pb};
 
 /// The bits of a merged node id below its source's number.
 const SOURCE_SHIFT: u32 = 48;
@@ -37,10 +35,11 @@ pub const MERGED_ROOT: u64 = (HOST_SOURCE << SOURCE_SHIFT) | 1;
 /// App verb indices below this are a page's own; its source's number goes
 /// above it (bits 16-31).
 const VERB_SHIFT: u32 = 16;
-const VERB_LOCAL_MAX: u32 = (1 << VERB_SHIFT) - 1;
+const VERB_LOCAL_MAX: u32 = pap_page::MAX_PAGE_VERB;
+const _: () = assert!(VERB_LOCAL_MAX == (1 << VERB_SHIFT) - 1);
 /// App verbs start here; indices below are the standard verbs, shared by
 /// every source.
-const FIRST_APP_VERB: u32 = 100;
+const FIRST_APP_VERB: u32 = pap_page::FIRST_APP_VERB;
 
 /// How a surface's sources share its tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,183 +188,41 @@ pub struct Route {
     pub action: u32,
 }
 
-/// `s` in the string table; "" is ref 0. A full table is an error: the
-/// frame can't be sent as the page meant it.
-pub(crate) fn intern(strings: &mut StringTable, s: &str) -> Result<u32, String> {
-    if s.is_empty() {
-        return Ok(0);
+/// The page numbered `number` in a layout: where its ids go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Page {
+    layout: Layout,
+    number: u16,
+}
+
+impl Space for Page {
+    fn node(&self, local: u64) -> Result<u64, String> {
+        self.layout.node_out(self.number, local)
     }
-    if s.len() > MAX_STRING_BYTES {
-        return Err("string too long".into());
+
+    fn focus(&self, local: u64) -> Result<u64, String> {
+        self.layout.focus_out(self.number, local)
     }
-    match strings.intern(s) {
-        0 => Err("string table full".into()),
-        r => Ok(r),
+
+    fn action(&self, index: u32) -> Result<u32, String> {
+        self.layout.action_out(self.number, index)
+    }
+
+    /// A key goes to the tab that shows, whichever tab the verb is of.
+    fn shortcuts(&self) -> bool {
+        !self.layout.merged() || self.layout.source_of(self.number) == 0
     }
 }
 
-fn opt_ref(strings: &mut StringTable, s: &Option<String>) -> Result<Option<u32>, String> {
-    s.as_deref().map(|s| intern(strings, s)).transpose()
-}
-
-fn relation_kind(k: PapRelationKind) -> pb::RelationKind {
-    match k {
-        PapRelationKind::LabelledBy => pb::RelationKind::LabelledBy,
-        PapRelationKind::Controls => pb::RelationKind::Controls,
-        PapRelationKind::ErrorMessage => pb::RelationKind::ErrorMessage,
-    }
-}
-
-/// One page node as a protobuf node in the surface's space. Every field the
-/// page sent is present (a default value clears the field); the hidden bit,
-/// the helper's alone, is cleared.
+/// One page node as a protobuf node in the surface's space (pap-page's
+/// encoder, with the ids of the page numbered `number`).
 pub(crate) fn node_pb(
     n: &PapPageNode,
     layout: Layout,
     number: u16,
     strings: &mut StringTable,
 ) -> Result<pb::Node, String> {
-    if n.role == Some(PapRole::Desktop) {
-        return Err("role".into());
-    }
-    let ids = |list: &[u64]| -> Result<Vec<u64>, String> {
-        list.iter().map(|&c| layout.node_out(number, c)).collect()
-    };
-    let value = match &n.value {
-        None => None,
-        Some(v) => Some(pb::Value {
-            kind: match (&v.text, v.number) {
-                (Some(t), None) => Some(pb::value::Kind::Text(t.clone())),
-                (None, Some(x)) => Some(pb::value::Kind::Number(x)),
-                (None, None) => None,
-                (Some(_), Some(_)) => return Err("value is text or a number".into()),
-            },
-        }),
-    };
-    Ok(pb::Node {
-        id: layout.node_out(number, n.id)?,
-        key_ref: opt_ref(strings, &n.key)?,
-        role: n.role.map(PapRole::number),
-        role_raw_ref: opt_ref(strings, &n.role_raw)?,
-        name_ref: opt_ref(strings, &n.name)?,
-        description_ref: opt_ref(strings, &n.description)?,
-        value,
-        states: n.states.map(|s| s & !states::HIDDEN),
-        bounds: n.bounds.map(|r| pb::Rect {
-            x: r.x,
-            y: r.y,
-            w: r.w,
-            h: r.h,
-        }),
-        children: n
-            .children
-            .as_deref()
-            .map(ids)
-            .transpose()?
-            .map(|ids| pb::IdList { ids }),
-        actions: n
-            .actions
-            .as_deref()
-            .map(|a| {
-                a.iter()
-                    .map(|&i| layout.action_out(number, i))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .transpose()?
-            .map(|values| pb::U32List { values }),
-        relations: n
-            .relations
-            .as_deref()
-            .map(|rels| {
-                rels.iter()
-                    .map(|r| {
-                        Ok(pb::Relation {
-                            kind: relation_kind(r.kind) as i32,
-                            targets: ids(&r.targets)?,
-                        })
-                    })
-                    .collect::<Result<Vec<_>, String>>()
-            })
-            .transpose()?
-            .map(|relations| pb::RelationList { relations }),
-        text: n.text.as_ref().map(|t| pb::TextInfo {
-            caret: t.caret,
-            selection_start: t.selection_start,
-            selection_end: t.selection_end,
-            line_starts: t.line_starts.clone().unwrap_or_default(),
-        }),
-        row_count: n.row_count,
-    })
-}
-
-/// Whether a node is secure, as far as it is known: by its secure bit, or
-/// by being a password input even without one.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Secrecy {
-    pub bit: bool,
-    pub password: bool,
-}
-
-impl Secrecy {
-    pub fn secure(self) -> bool {
-        self.bit || self.password
-    }
-
-    /// After an upsert that may set either.
-    pub fn after(self, u: &pb::Node) -> Secrecy {
-        Secrecy {
-            bit: u.states.map_or(self.bit, |s| s & states::SECURE != 0),
-            password: u
-                .role
-                .map_or(self.password, |r| r == pb::Role::PasswordInput as i32),
-        }
-    }
-}
-
-/// Drops a secure node's value and text info from an upsert, and clears
-/// them when the upsert makes a node secure that had them: the helper must
-/// never get a secure node's value, even from a page that sends one.
-pub(crate) fn drop_secrets(u: &mut pb::Node, before: Option<Secrecy>) -> Secrecy {
-    let was = before.unwrap_or_default();
-    let now = was.after(u);
-    if now.secure() {
-        let newly = before.is_some() && !was.secure();
-        if u.value.is_some() || newly {
-            u.value = Some(pb::Value { kind: None });
-        }
-        if u.text.is_some() || newly {
-            u.text = Some(pb::TextInfo::default());
-        }
-    }
-    now
-}
-
-fn risk(r: PapRisk) -> pb::Risk {
-    match r {
-        PapRisk::Read => pb::Risk::Read,
-        PapRisk::Change => pb::Risk::Change,
-        PapRisk::Send => pb::Risk::Send,
-        PapRisk::Delete => pb::Risk::Delete,
-        PapRisk::Spend => pb::Risk::Spend,
-    }
-}
-
-fn undo(u: PapUndoKind) -> pb::UndoKind {
-    match u {
-        PapUndoKind::App => pb::UndoKind::App,
-        PapUndoKind::Files => pb::UndoKind::Files,
-        PapUndoKind::None => pb::UndoKind::None,
-    }
-}
-
-fn param_kind(k: PapParamKind) -> pb::ParamKind {
-    match k {
-        PapParamKind::String => pb::ParamKind::String,
-        PapParamKind::Number => pb::ParamKind::Number,
-        PapParamKind::Boolean => pb::ParamKind::Boolean,
-        PapParamKind::OneOf => pb::ParamKind::OneOf,
-        PapParamKind::FileToken => pb::ParamKind::FileToken,
-    }
+    pap_page::node_pb(n, &Page { layout, number }, strings)
 }
 
 /// One verb descriptor in the surface's space.
@@ -375,193 +232,17 @@ pub(crate) fn action_pb(
     number: u16,
     strings: &mut StringTable,
 ) -> Result<pb::ActionDescriptor, String> {
-    Ok(pb::ActionDescriptor {
-        index: layout.action_out(number, a.index)?,
-        id: a.id.clone(),
-        label_ref: intern(strings, &a.label)?,
-        params: a
-            .params
-            .iter()
-            .map(|p| pb::ParamSpec {
-                name: p.name.clone(),
-                kind: param_kind(p.kind) as i32,
-                choices: p.choices.clone().unwrap_or_default(),
-            })
-            .collect(),
-        risk: risk(a.risk) as i32,
-        undo: undo(a.undo) as i32,
-        // A key goes to the tab that shows, whichever tab the verb is of.
-        shortcut: a
-            .shortcut
-            .clone()
-            .filter(|_| !layout.merged() || layout.source_of(number) == 0),
-    })
+    pap_page::action_pb(a, &Page { layout, number }, strings)
 }
 
-pub(crate) fn status(s: PapInvokeStatus) -> pb::InvokeStatus {
-    match s {
-        PapInvokeStatus::Done => pb::InvokeStatus::Done,
-        PapInvokeStatus::Refused => pb::InvokeStatus::Refused,
-        PapInvokeStatus::Failed => pb::InvokeStatus::Failed,
-    }
-}
-
-/// What one more element of a repeated field costs in a message: its tag,
-/// its length and its body.
-fn field_len(body: usize) -> usize {
-    1 + prost::encoding::encoded_len_varint(body as u64) + body
-}
-
-/// Room left in a frame for its fixed fields (focus, more).
-const SLACK: usize = 32;
-
-/// One page diff, already converted, cut into diff frames of at most
-/// `MAX_PART_BYTES` and `MAX_PART_NODES` upserts. The strings the page diff
-/// added ride on the first frame. Every frame has `more = true`; the caller
-/// clears it on the last frame of the change. A node too big for a frame of
-/// its own is an error.
-pub(crate) fn cut_diff(
-    upserts: Vec<pb::Node>,
-    removed: Vec<u64>,
-    focus: Option<u64>,
-    actions: Vec<pb::ActionDescriptor>,
-    new_strings: Vec<String>,
-) -> Result<Vec<pb::Diff>, String> {
-    let budget = MAX_PART_BYTES - SLACK;
-    let mut out = Vec::new();
-    let mut cur = pb::Diff {
-        more: true,
-        ..pb::Diff::default()
-    };
-    let mut size = 0;
-    for s in new_strings {
-        let len = field_len(s.len());
-        if size + len > budget {
-            out.push(std::mem::take(&mut cur));
-            size = 0;
-        }
-        size += len;
-        cur.new_strings.push(s);
-    }
-    for u in upserts {
-        let len = field_len(u.encoded_len());
-        if len > budget {
-            return Err("a node too big for a frame".into());
-        }
-        if size + len > budget || cur.upserts.len() >= MAX_PART_NODES {
-            out.push(std::mem::take(&mut cur));
-            size = 0;
-        }
-        size += len;
-        cur.upserts.push(u);
-    }
-    for id in removed {
-        // A packed id: at most ten bytes, plus the field's own tag and
-        // length once (in SLACK).
-        let len = prost::encoding::encoded_len_varint(id);
-        if size + len + 8 > budget {
-            out.push(std::mem::take(&mut cur));
-            size = 0;
-        }
-        size += len;
-        cur.removed.push(id);
-    }
-    for a in actions {
-        let len = field_len(a.encoded_len());
-        if len > budget {
-            return Err("an action too big for a frame".into());
-        }
-        if size + len > budget {
-            out.push(std::mem::take(&mut cur));
-            size = 0;
-        }
-        size += len;
-        cur.actions.push(a);
-    }
-    cur.focus = focus;
-    out.push(cur);
-    for d in &mut out {
-        d.more = true;
-    }
-    Ok(out)
-}
-
-/// The surface frames a page diff becomes, before strings are taken: its
-/// upserts and actions converted in order.
-pub(crate) struct DiffParts {
-    pub upserts: Vec<pb::Node>,
-    pub removed: Vec<u64>,
-    pub actions: Vec<pb::ActionDescriptor>,
-}
-
+/// A page diff's upserts, removals and actions in the surface's space.
 pub(crate) fn diff_parts(
     d: &PapDiffFrame,
     layout: Layout,
     number: u16,
     strings: &mut StringTable,
 ) -> Result<DiffParts, String> {
-    Ok(DiffParts {
-        upserts: d
-            .upserts
-            .iter()
-            .map(|n| node_pb(n, layout, number, strings))
-            .collect::<Result<_, _>>()?,
-        removed: d
-            .removed
-            .iter()
-            .map(|&id| layout.node_out(number, id))
-            .collect::<Result<_, _>>()?,
-        actions: d
-            .actions
-            .iter()
-            .flatten()
-            .map(|a| action_pb(a, layout, number, strings))
-            .collect::<Result<_, _>>()?,
-    })
-}
-
-/// About the memory a held page diff takes, decoded: what a node, a string
-/// and an id cost in memory, not on the wire.
-pub(crate) fn held_cost(d: &PapDiffFrame) -> usize {
-    let str_cost = |s: &Option<String>| s.as_ref().map_or(0, |s| 24 + s.len());
-    let node = |n: &PapPageNode| {
-        256 + str_cost(&n.key)
-            + str_cost(&n.role_raw)
-            + str_cost(&n.name)
-            + str_cost(&n.description)
-            + n.value
-                .as_ref()
-                .and_then(|v| v.text.as_ref())
-                .map_or(0, String::len)
-            + 8 * n.children.as_ref().map_or(0, Vec::len)
-            + 4 * n.actions.as_ref().map_or(0, Vec::len)
-            + n.relations.as_ref().map_or(0, |r| {
-                r.iter().map(|r| 32 + 8 * r.targets.len()).sum::<usize>()
-            })
-            + 4 * n
-                .text
-                .as_ref()
-                .and_then(|t| t.line_starts.as_ref())
-                .map_or(0, Vec::len)
-    };
-    let action = |a: &VerbDescriptorView| {
-        128 + a.id.len()
-            + a.label.len()
-            + a.params
-                .iter()
-                .map(|p| {
-                    64 + p.name.len()
-                        + p.choices
-                            .iter()
-                            .flatten()
-                            .map(|c| 24 + c.len())
-                            .sum::<usize>()
-                })
-                .sum::<usize>()
-    };
-    256 + d.upserts.iter().map(node).sum::<usize>()
-        + 8 * d.removed.len()
-        + d.actions.iter().flatten().map(action).sum::<usize>()
+    pap_page::diff_parts(d, &Page { layout, number }, strings)
 }
 
 #[cfg(test)]
@@ -730,6 +411,47 @@ mod tests {
         assert_eq!(name_of(&m, 4), "Save");
         assert_eq!(m.node(2).unwrap().key.as_deref(), Some("save"));
         assert_eq!(m.node(1).unwrap().children, [2, 3, 4]);
+    }
+
+    /// The stage 4 benchmark (Task 30): a test build's idle frame says when
+    /// it was sent, so agentd's wake can be timed from it. A busy frame never
+    /// does, nor a frame of any other build.
+    #[test]
+    fn an_idle_frame_says_when_it_was_sent_in_test_builds() {
+        let now_us = || {
+            let d = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap();
+            u64::try_from(d.as_micros()).unwrap()
+        };
+        let (mut s, rec, _) = surface(Layout::Single);
+        s.page_frame(page(save_snapshot(1))).unwrap();
+        s.page_frame(page(json!({"kind": "settle", "seq": 2, "busy": true})))
+            .unwrap();
+        let before = now_us();
+        s.page_frame(page(json!({"kind": "settle", "seq": 3, "busy": false})))
+            .unwrap();
+        let after = now_us();
+        let frames = rec.take();
+        let settles: Vec<(bool, Option<u64>)> = frames
+            .iter()
+            .filter_map(|f| match &f.body {
+                Body::Settle(st) => Some((st.busy, st.test_sent_unix_us)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(settles.len(), 2, "{settles:?}");
+        assert_eq!(settles[0], (true, None), "a busy frame has no stamp");
+        let (busy, stamp) = settles[1];
+        assert!(!busy);
+        if cfg!(feature = "test-hooks") {
+            let t = stamp.expect("a test build stamps its idle frame");
+            assert!((before..=after).contains(&t), "{before} <= {t} <= {after}");
+        } else {
+            assert_eq!(stamp, None, "only test builds stamp");
+        }
+        // The helper's copy keeps the stamp of the last idle frame.
+        assert_eq!(consumer(&frames).idle_stamp(), stamp);
     }
 
     #[test]
@@ -1165,7 +887,10 @@ mod tests {
         assert!(matches!(
             rec.take()[..],
             [Frame {
-                body: Body::Settle(pb::Settle { busy: true }),
+                body: Body::Settle(pb::Settle {
+                    busy: true,
+                    test_sent_unix_us: None
+                }),
                 ..
             }]
         ));
@@ -2356,5 +2081,164 @@ mod tests {
         assert_eq!(u.text, Some(pb::TextInfo::default()));
         assert_eq!(u.bounds.unwrap().x, -3);
         assert!(strings.is_empty());
+    }
+
+    // ---- frames recorded before pap-page took the encoder (Task 44b) ----
+
+    /// Where the recorded frames are: the page frames, what this file's
+    /// functions made of them, and what a surface sent.
+    fn recorded(name: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../core/pap-page/tests/frames")
+            .join(name)
+    }
+
+    /// The recorded page frames, each decoded as the bridge decodes it.
+    fn recorded_pages() -> Vec<PapPageFrame> {
+        let text = std::fs::read_to_string(recorded("pages.json")).unwrap();
+        let pages: Vec<Value> = serde_json::from_str(&text).unwrap();
+        pages.into_iter().map(page).collect()
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        use std::fmt::Write as _;
+        let mut s = String::with_capacity(2 * bytes.len());
+        for b in bytes {
+            let _ = write!(s, "{b:02x}");
+        }
+        s
+    }
+
+    /// One page frame as protobuf bodies, made by this file's functions
+    /// with the ids a lone page's first number gives (the page's own).
+    fn one_page_body(
+        f: &PapPageFrame,
+        strings: &mut StringTable,
+        secrecy: &mut std::collections::BTreeMap<u64, Secrecy>,
+    ) -> Result<Vec<String>, String> {
+        use prost::Message as _;
+        let (layout, number) = (Layout::Single, 0);
+        let mut out = Vec::new();
+        match f {
+            PapPageFrame::Snapshot(s) => {
+                let nodes = s
+                    .nodes
+                    .iter()
+                    .map(|n| node_pb(n, layout, number, strings))
+                    .collect::<Result<Vec<_>, _>>()?;
+                for u in &nodes {
+                    secrecy.insert(u.id, Secrecy::default().after(u));
+                }
+                let actions = s
+                    .actions
+                    .iter()
+                    .flatten()
+                    .map(|a| action_pb(a, layout, number, strings))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let body = pb::Snapshot {
+                    root: layout.node_out(number, s.root)?,
+                    nodes,
+                    focus: s.focus.map(|f| layout.focus_out(number, f)).transpose()?,
+                    new_strings: strings.take_new(),
+                    actions,
+                    more: s.more,
+                    documents: Vec::new(),
+                };
+                out.push(format!("snapshot {}", hex(&body.encode_to_vec())));
+            }
+            PapPageFrame::Diff(d) => {
+                out.push(format!("cost {}", held_cost(d)));
+                let mut parts = diff_parts(d, layout, number, strings)?;
+                for u in &mut parts.upserts {
+                    let before = secrecy.get(&u.id).copied();
+                    secrecy.insert(u.id, drop_secrets(u, before));
+                }
+                let focus = d.focus.map(|f| layout.focus_out(number, f)).transpose()?;
+                let cut = cut_diff(
+                    parts.upserts,
+                    parts.removed,
+                    focus,
+                    parts.actions,
+                    strings.take_new(),
+                )?;
+                for c in cut {
+                    out.push(format!("diff {}", hex(&c.encode_to_vec())));
+                }
+            }
+            _ => {}
+        }
+        Ok(out)
+    }
+
+    /// The recorded page frames through this file's functions, one line a
+    /// body (or an error), then the invoke statuses' numbers.
+    fn one_page_bodies(pages: &[PapPageFrame]) -> Vec<String> {
+        let mut strings = StringTable::default();
+        let mut secrecy = std::collections::BTreeMap::new();
+        let mut out = Vec::new();
+        for f in pages {
+            match one_page_body(f, &mut strings, &mut secrecy) {
+                Ok(lines) => out.extend(lines),
+                Err(e) => out.push(format!("error {e}")),
+            }
+        }
+        for s in [
+            PapInvokeStatus::Done,
+            PapInvokeStatus::Refused,
+            PapInvokeStatus::Failed,
+        ] {
+            out.push(format!("status {}", status(s) as i32));
+        }
+        out
+    }
+
+    /// The recorded page frames through a lone page's surface: every frame
+    /// it sent, header and all, and any frame it refused.
+    fn one_page_wire(pages: &[PapPageFrame]) -> Vec<String> {
+        let (mut s, rec, _) = surface(Layout::Single);
+        let mut out = Vec::new();
+        let mut seen = 0;
+        for f in pages {
+            if let Err(e) = s.page_frame(f.clone()) {
+                out.push(format!("error {e}"));
+            }
+            let sent = rec.sent.borrow();
+            out.extend(sent[seen..].iter().map(|b| format!("frame {}", hex(b))));
+            seen = sent.len();
+        }
+        out
+    }
+
+    /// What a page's frames become is byte for byte what it was before the
+    /// encoder moved to pap-page: the bodies this file's functions make and
+    /// the frames a surface sends. `PAP_RECORD=1` prints them instead (run
+    /// on the code before a move, to record).
+    #[test]
+    fn page_frame_encodes_as_before() {
+        let pages = recorded_pages();
+        let bodies = one_page_bodies(&pages);
+        let wire = one_page_wire(&pages);
+        if std::env::var_os("PAP_RECORD").is_some() {
+            for (name, lines) in [
+                ("one-page-bodies.txt", &bodies),
+                ("one-page-wire.txt", &wire),
+            ] {
+                for l in lines {
+                    println!("RECORD {name} {l}");
+                }
+            }
+            return;
+        }
+        for (name, lines) in [
+            ("one-page-bodies.txt", &bodies),
+            ("one-page-wire.txt", &wire),
+        ] {
+            let want = std::fs::read_to_string(recorded(name)).unwrap();
+            let want: Vec<&str> = want.lines().collect();
+            assert_eq!(lines.len(), want.len(), "{name}: {lines:#?}");
+            for (i, (got, want)) in lines.iter().zip(want).enumerate() {
+                assert_eq!(got, want, "{name} line {}", i + 1);
+            }
+        }
     }
 }

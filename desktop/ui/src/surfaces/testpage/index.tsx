@@ -25,6 +25,7 @@ if (probe === "pap") {
     params.get("observe") !== "0",
     max > 0 ? max : undefined,
     params.get("carrier") ?? undefined,
+    params.get("outside") === "1",
   );
 }
 

@@ -24,7 +24,7 @@ use crate::menubar::plain_text;
 use crate::toplevel::Toplevel;
 
 /// The built-in never-show apps, by id.
-pub const BUILT_IN_IDS: [&str; 8] = [
+pub const BUILT_IN_IDS: [&str; 10] = [
     "com.1password.1password",
     "com.bitwarden.desktop",
     "org.keepassxc.KeePassXC",
@@ -33,6 +33,9 @@ pub const BUILT_IN_IDS: [&str; 8] = [
     "org.gnome.seahorse.Application",
     "org.gnome.World.Secrets",
     "org.pikkoos.shell.bar",
+    // Plutos Browser's private windows and fill choice (Task 45e).
+    "org.pikkoos.Browser.Private",
+    "org.pikkoos.Browser.Fill",
 ];
 /// The built-in never-show apps, by name.
 pub const BUILT_IN_NAMES: [&str; 7] = [
@@ -52,6 +55,9 @@ pub const MAX_FILE: u64 = 64 * 1024;
 pub struct NeverShow {
     ids: Vec<String>,
     names: Vec<String>,
+    /// Sites never read (Task 44a), as `pap_tree::Site` writes them: the
+    /// built-in password managers' pages and the file's `sites`.
+    sites: Vec<String>,
     /// The list couldn't be read: every app is hidden.
     all: bool,
 }
@@ -61,6 +67,8 @@ impl Default for NeverShow {
         NeverShow {
             ids: BUILT_IN_IDS.map(String::from).to_vec(),
             names: BUILT_IN_NAMES.map(String::from).to_vec(),
+            // The person's own; the built-in ones are `pap_tree`'s.
+            sites: Vec::new(),
             all: false,
         }
     }
@@ -75,6 +83,7 @@ impl NeverShow {
         struct Raw {
             bundle_ids: Vec<String>,
             app_names: Vec<String>,
+            sites: Vec<String>,
         }
         let text = match read {
             Ok(t) => t,
@@ -89,7 +98,20 @@ impl NeverShow {
             .extend(raw.bundle_ids.into_iter().filter(|s| !s.trim().is_empty()));
         me.names
             .extend(raw.app_names.into_iter().filter(|s| !s.trim().is_empty()));
+        // A site as the person wrote it (an address will do).
+        me.sites.extend(
+            raw.sites
+                .iter()
+                .filter_map(|s| pap_tree::Site::from_url(s.trim()))
+                .map(|s| s.as_str().to_string()),
+        );
         me
+    }
+
+    /// Whether `site` (as `pap_tree::Site` writes it) is never read. A
+    /// list that couldn't be read hides every site.
+    pub fn hides_site(&self, site: &str) -> bool {
+        self.all || pap_tree::never_shown_builtin(site) || self.sites.iter().any(|s| s == site)
     }
 
     /// Hides every app (the list couldn't be read).

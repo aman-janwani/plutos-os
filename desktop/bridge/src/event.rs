@@ -212,6 +212,10 @@ pub enum AgentCard {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         decline_label: Option<String>,
+        /// What a risky screen step would press, as on screen now (PNG, base64).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        picture: Option<String>,
     },
     Refused {
         message: String,
@@ -604,6 +608,11 @@ pub struct SnippetView {
 pub struct PapReadingView {
     pub app_id: String,
     pub name: String,
+    /// For a browser, the site of the page read (`mail.example.com`, as
+    /// people read it), so the dot names it (Task 44a).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub site: Option<String>,
 }
 
 /// One app window, for the command bar's Windows mode. `title` and `app`
@@ -714,6 +723,11 @@ pub enum Event {
     /// The dock queues it like agentd's own cards, so it never replaces the
     /// card shown, nor is replaced by a later answer.
     AgentCardQueued(AgentCard),
+    /// Approval `id` closed (answered anywhere, expired, or its session
+    /// ended): the dock drops its picture (Task 36).
+    AgentCardClosed {
+        id: Uuid,
+    },
     A11y {
         high_contrast: bool,
         reduce_motion: bool,

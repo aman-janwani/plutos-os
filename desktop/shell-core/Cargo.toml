@@ -12,6 +12,8 @@ chrono = { workspace = true }
 chrono-tz = "0.10"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 pikko-bridge = { path = "../bridge" }
+# A browser page's site (Task 44a): the one form a site is written in.
+pap-tree = { path = "../../core/pap-tree" }
 # Tray icons that only send pixels (StatusNotifierItem IconPixmap) are drawn
 # as PNGs, bounded.
 png = "0.18"

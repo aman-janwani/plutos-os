@@ -12,6 +12,7 @@ pub mod remote;
 pub mod rules;
 pub mod service;
 pub mod session;
+pub mod show_me;
 pub mod vision;
 
 pub use action::{
@@ -29,8 +30,8 @@ pub use rules::{
     NeverShow, Verdict, is_system_prompt_owner, judge, judge_pap, plutos_risk, rule_regex_builds,
 };
 pub use session::{
-    Budget, Clock, FakeClock, FakeVisionModel, Limit, Limits, ModelCall, NoBudget, Session,
-    SessionDeps, SessionState, StepHold, StepLog, SystemClock, VisionModel,
+    ApprovalCard, Budget, Clock, FakeClock, FakeVisionModel, Limit, Limits, ModelCall, NoBudget,
+    Session, SessionDeps, SessionState, StepHold, StepLog, SystemClock, VisionModel,
 };
 pub use vision::{
     OpenAiVisionModel, SpendBudget, computer_tool_schemas, device_system_prompt,
