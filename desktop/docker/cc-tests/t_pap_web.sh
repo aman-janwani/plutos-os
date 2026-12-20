@@ -446,49 +446,25 @@ if [ -n "$BRIDGE_READ" ]; then
 else
   miss "bridge_reads_firefox_as_it_comes: the helper hid Firefox's window whole: $(grep -o '"windows":.*' "$TMP/bridge-as-it-comes.out" | cut -c 1-300)"
 fi
-# What keeps it from reading Firefox, one thing at a time: Firefox keeps a
-# new tab page ready in the background (a second, empty web document in the
-# window), and on Wayland its accessibility tree puts its window at a place
-# of its own.
+# What keeps it from reading Firefox (runs 50593612187 to 50595733796):
+# Firefox draws its own title bar and shadow on Wayland, and gives its
+# window's extents counted from the shadow's corner, (26, 23) in window
+# coordinates, so the frame the helper works out is never the
+# compositor's and the window is hidden whole. With the system's title bar
+# (the compositor draws it) there is no shadow to count from.
 BRIDGE_PREFS=""
 if [ -z "$BRIDGE_READ" ]; then
-  BRIDGE_PREFS='user_pref("browser.newtab.preload", false);'
-  FF_PREFS="$BRIDGE_PREFS" bridge_probe no-preloaded-tab
+  BRIDGE_PREFS='user_pref("browser.tabs.inTitlebar", 0);'
+  FF_PREFS="$BRIDGE_PREFS" bridge_probe system-title-bar
   if [ -n "$BRIDGE_READ" ]; then
-    echo "found: with no new tab page kept ready, the bridge reads Firefox"
+    echo "found: with the system's title bar (no shadow of Firefox's own), the bridge reads Firefox"
   fi
 fi
 if [ -z "$BRIDGE_READ" ]; then
-  python3 -I - "$RIG_RUNTIME/labwc/rc.xml" "$FFAPP" "$TMP/frames-as-it-comes.txt" <<'PY'
-import re
-import sys
-import xml.etree.ElementTree as ET
-path, app, frames = sys.argv[1:]
-x, y = "0", "0"
-try:
-    lines = open(frames).read().splitlines()
-except OSError:
-    lines = []
-for line in lines:
-    m = re.match(r"\s+frame .*\((-?\d+), (-?\d+), \d+, \d+\)\s*$", line)
-    if m:
-        x, y = m.group(1), m.group(2)
-        break
-print(f"Firefox's windows now open at {x},{y}, where Firefox says its window is")
-tree = ET.parse(path)
-root = tree.getroot()
-rules = next((c for c in root if c.tag.rsplit("}", 1)[-1] == "windowRules"), None)
-if rules is None:
-    rules = ET.SubElement(root, "windowRules")
-rule = ET.SubElement(rules, "windowRule", identifier=app)
-ET.SubElement(rule, "action", name="MoveTo", x=x, y=y)
-tree.write(path, encoding="utf-8", xml_declaration=True)
-PY
-  kill -HUP "$RIG_LABWC_PID"
-  sleep 1
-  FF_PREFS="$BRIDGE_PREFS" bridge_probe placed
+  BRIDGE_PREFS="$BRIDGE_PREFS"$'\n''user_pref("browser.newtab.preload", false);'
+  FF_PREFS="$BRIDGE_PREFS" bridge_probe system-title-bar-no-preloaded-tab
   if [ -n "$BRIDGE_READ" ]; then
-    echo "found: with no new tab page kept ready and the window where Firefox says it is, the bridge reads Firefox"
+    echo "found: with the system's title bar and no new tab page kept ready, the bridge reads Firefox"
   fi
 fi
 export FF_PREFS="$BRIDGE_PREFS"
