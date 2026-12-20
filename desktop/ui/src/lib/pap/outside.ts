@@ -58,7 +58,7 @@
 //
 // The host builds an invoke's `expect` from the node it judged with
 // expectFromNode, and the page checks it with the same function.
-import { CARD_AUTOCOMPLETE_SOURCE, CARD_WORDS_SOURCE, SECRET_WORDS_SOURCE } from "../../gen/secretWords";
+import { CARD_AUTOCOMPLETE_SOURCE, CARD_WORDS_SOURCE, SECRET_WORDS_SOURCE } from "./secretWords";
 import type { Risk } from "./types";
 
 /** What the host judged, sent with an invoke on an outside page, as
@@ -360,7 +360,7 @@ function nearbyWords(el: Element): string[] {
  * not "spinner"); the others count anywhere ("user_password",
  * "loginPasswd"). Words are compared in NFKC, in lower case. One list with
  * the helper's bridge: core/pap-tree/src/secret_words.rs, generated into
- * src/gen/secretWords.ts. */
+ * src/lib/pap/secretWords.ts. */
 const SECRET_WORDS = new RegExp(SECRET_WORDS_SOURCE, "iu");
 
 /** What may say what a field is for: its autocomplete, name, id,
