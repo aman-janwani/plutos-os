@@ -974,7 +974,7 @@ async fn read_now(
     .unwrap_or_default();
     let has = |i: &str| interfaces.iter().any(|x| x == i);
     raw.editable_text = has(IFACE_EDITABLE);
-    tag_of(conn, n).await.unwrap_or_default().fill(raw);
+    tag_of(conn, n).await.unwrap_or_default().fill(&mut raw);
     if has(IFACE_ACTION) {
         raw.actions = call(conn, &n.bus, &n.path, IFACE_ACTION, "GetActions", &())
             .await?
@@ -1329,6 +1329,10 @@ impl AtspiRead for ZbusAtspi {
         self.rt
             .block_on(doc_attributes(&conn, n, wait))
             .map_err(CallMiss::from)
+    }
+
+    fn remember_secure(&mut self, n: &NodeRef, raw: &Raw) {
+        self.secure.remember(n, raw);
     }
 }
 
