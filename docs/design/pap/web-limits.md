@@ -118,7 +118,10 @@ sees, so the bridge fails closed:
   black, taken only when some site has its text right and the browser's app is proven and may be
   seen with its text, cut to the page and wiped when the read lets it go. Where the compositor
   can't mask a copy (a 10-bit screen, the magnifier on, a helper that isn't the consumer), no
-  picture is taken and no page words are read at all.
+  picture is taken and no page words are read at all. The mask blacks every place where an
+  allowed window isn't opaque, so the browser must say which of its parts are: Plutos's Firefox
+  policies turn on `widget.wayland.opaque-region.enabled`. A Firefox without it (a person's
+  own profile can turn it off) shows black there, and its page words aren't read.
 - **Ink there is taken for the word.** A transparent word laid exactly over visible text (or over a
   picture of text) of its own length is read. A ground that isn't one colour (a photo, a gradient)
   usually drops the words on it; one that mimics strokes may not. Nothing reads the letters
