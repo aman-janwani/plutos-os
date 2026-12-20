@@ -805,10 +805,10 @@ mod tests {
     }
 
     #[test]
-    fn the_long_value_is_held_with_its_card_like_runs_hidden() {
-        // Since Task 44f every mirror hides what looks like a card number:
-        // runs of conf.long's five-digit groups pass the Luhn check, so the
-        // checker's own mirror holds the value with some digits as `*`.
+    fn the_long_value_is_held_as_sent_and_a_hidden_digit_still_counts() {
+        // conf.long is a list of numbers, never a card number: a mirror
+        // holds it as sent (a card number is a whole run of 13 to 19 digits
+        // that passes the Luhn check).
         let sent = long_value();
         let n = Node {
             value: Some(NodeValue::Text(sent.clone())),
@@ -820,19 +820,21 @@ mod tests {
         };
         let m = Mirror::from_tree(0, 1, vec![root, n], None);
         let held = m.node(2).and_then(Node::value_text).unwrap().to_string();
-        assert_ne!(held, sent, "no run of conf.long's digits looks like a card");
-        // Judged as held: a `*` for a digit is the same.
+        assert_eq!(held, sent);
         assert_eq!(first_difference(&held, &sent), None);
+        // Were a digit hidden, a `*` for it would still count as that digit.
+        let starred = format!("*{}", &sent[1..]);
+        assert_eq!(first_difference(&starred, &sent), None);
         // Anything else differs, where it does.
         let mut wrong: Vec<char> = sent.chars().collect();
         wrong[7] = '9';
         let wrong: String = wrong.into_iter().collect();
         assert_eq!(first_difference(&wrong, &sent), Some(7));
-        assert_eq!(first_difference(&held.replace(' ', "*"), &sent), Some(5));
+        assert_eq!(first_difference(&sent.replace(' ', "*"), &sent), Some(5));
         assert_eq!(
-            first_difference(&held[..held.len() - 1], &sent),
+            first_difference(&sent[..sent.len() - 1], &sent),
             Some(35_999)
         );
-        assert_eq!(first_difference(&format!("{held}0"), &sent), Some(36_000));
+        assert_eq!(first_difference(&format!("{sent}0"), &sent), Some(36_000));
     }
 }
