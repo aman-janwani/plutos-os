@@ -1739,6 +1739,7 @@ impl ComputerService {
                     risk: p.risk,
                     wait_for: None,
                     timeout_ms: pap.invoke_timeout_ms,
+                    press_unchecked: false,
                 };
                 let maybe = match helper.pap_invoke(inv).await {
                     Ok(PapInvokeOutcome::Done { .. }) => return Ok(()),

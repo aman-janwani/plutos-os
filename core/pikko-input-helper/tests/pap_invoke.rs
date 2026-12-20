@@ -417,6 +417,7 @@ fn inv(seen: &Mirror, node: Option<u64>, action: &str) -> PapInvoke {
         risk: Risk::Read,
         wait_for: None,
         timeout_ms: 2000,
+        press_unchecked: false,
     }
 }
 

@@ -369,6 +369,7 @@ fn inv(seen: &Mirror, node: &Node, action: &str, params: Value, risk: Risk) -> P
         risk,
         wait_for: None,
         timeout_ms: 2000,
+        press_unchecked: false,
     }
 }
 
@@ -980,6 +981,7 @@ async fn password_shown_as_text_stays_secure() {
         page: None,
         call: pap::bridge_act::Call::SetText("x".into()),
         wait: Duration::from_secs(2),
+        unchecked_ok: false,
     };
     assert_eq!(act(w.bus().reader_mut(), &job, &|| false), BusDone::Secure);
     assert!(w.acted().is_empty());
@@ -1308,4 +1310,33 @@ async fn a_browsers_own_check_box_and_radio_button_keep_their_roles() {
     assert_eq!(named(&seen, "Bold").role, Role::RadioButton);
     w.edit(BOLD, true, |raw| raw.page_role = true);
     assert_eq!(named(&w.read(), "Bold").role, Role::Button);
+}
+
+/// What a button shows is compared with its name (Task 44f, ADR-0044): an
+/// icon-only one gets "not shown on screen", one showing other words gets
+/// "the screen shows", and one showing its name gets nothing.
+#[test]
+fn a_buttons_shown_words_are_compared_with_its_name() {
+    let w = World::mail();
+    w.edit(SEND, false, |raw| raw.shown = Some("\u{fffc}".into()));
+    w.edit(SAVE, false, |raw| {
+        raw.shown = Some("Delete  everything".into())
+    });
+    w.edit(BOLD, false, |raw| raw.shown = Some("bold".into()));
+    let seen = w.read();
+    assert!(
+        named(&seen, "Send")
+            .description
+            .starts_with("\u{27e6}not shown on screen\u{27e7}"),
+        "{:?}",
+        named(&seen, "Send").description
+    );
+    assert!(
+        named(&seen, "Save draft")
+            .description
+            .starts_with("\u{27e6}the screen shows: Delete everything\u{27e7}"),
+        "{:?}",
+        named(&seen, "Save draft").description
+    );
+    assert!(!named(&seen, "Bold").description.contains('\u{27e6}'));
 }

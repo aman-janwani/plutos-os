@@ -839,6 +839,7 @@ async fn an_invoke_on_a_placed_page_is_checked_first_and_carries_what_was_judged
         risk: Risk::Spend,
         wait_for: None,
         timeout_ms: 2000,
+        press_unchecked: false,
     };
     let ids = RequestIds::new();
     let run = |e: Env| {
