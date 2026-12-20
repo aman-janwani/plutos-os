@@ -64,6 +64,7 @@ pub fn report_name(route: Route, name: &'static str) -> &'static str {
 
 /// How the checker reaches the provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
 pub enum Route {
     /// A window's ring, through the compositor (Task 26).
     Ring,
@@ -124,6 +125,15 @@ pub const FIRST_APP_VERB: u32 = 100;
 /// bytes, over `LONG_VALUE_BYTES`, so a snapshot sends it as text deltas.
 pub fn long_value() -> String {
     (0..6000).map(|i| format!("{i:05} ")).collect()
+}
+
+/// `conf.long`'s value as every mirror holds it, the checker's included:
+/// with what looks like a payment card's number hidden (Task 44f,
+/// `pap_tree::hide_card_numbers`). Runs of its five-digit groups pass the
+/// Luhn check, so some of its digits are held as `*`; the length and every
+/// other character are the provider's.
+pub fn held_long_value() -> String {
+    pap_tree::hide_card_numbers(&long_value()).into_owned()
 }
 
 /// How long the checker waits for things (ms).
@@ -438,12 +448,20 @@ fn parts(d: &mut dyn Driver) -> Verdict {
     let long = s
         .key(keys::LONG)
         .ok_or_else(|| format!("the target has no node keyed {}", keys::LONG))?;
-    if long.value_text() != Some(long_value().as_str()) {
+    let want = held_long_value();
+    if long.value_text() != Some(want.as_str()) {
+        let got = long.value_text().unwrap_or_default();
+        let first = got
+            .chars()
+            .zip(want.chars())
+            .position(|(a, b)| a != b)
+            .unwrap_or_else(|| got.chars().count().min(want.chars().count()));
         return Err(format!(
-            "after the snapshot, {}'s value is {} code points, not the {} the target holds",
+            "after the snapshot, {}'s value is {} code points, not the {} the target holds \
+             (the first difference at code point {first})",
             keys::LONG,
-            long.value_text().map_or(0, |v| v.chars().count()),
-            long_value().chars().count()
+            got.chars().count(),
+            want.chars().count()
         ));
     }
     if !snap.inline_long.is_empty() {

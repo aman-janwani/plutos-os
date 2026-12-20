@@ -158,6 +158,7 @@ impl Stream {
     /// A frame was lost on the way (the web route, Task 44g: there is no
     /// ring, and the reader itself asks for a snapshot): every frame is
     /// skipped until a snapshot's first part, and none of them is a fault.
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub fn lost(&mut self) {
         self.resyncs += 1;
         self.restart();
@@ -166,6 +167,7 @@ impl Stream {
 
     /// A fault found outside the frames (the web route reads the messages
     /// around them too).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub fn add_fault(&mut self, scenario: &'static str, what: String) {
         self.faults.add(scenario, what);
     }

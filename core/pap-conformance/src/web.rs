@@ -481,7 +481,6 @@ pub mod driver {
     /// What the browser said of the document it reads.
     #[derive(Debug, Clone)]
     pub struct DocSeen {
-        pub doc: u64,
         pub url: String,
         pub front: bool,
         pub zoom: f64,
@@ -641,11 +640,6 @@ pub mod driver {
             self.send(&ToBrowser::Observe { sites });
         }
 
-        /// The document being read now, if any.
-        pub fn doc(&self) -> Option<u64> {
-            self.live.as_ref().map(|l| l.doc)
-        }
-
         /// Reads what came, for at most `ms`.
         fn read(&mut self, ms: u64) {
             if self.conn.is_none() {
@@ -733,7 +727,6 @@ pub mod driver {
                     ..
                 } => {
                     self.docs.push(DocSeen {
-                        doc,
                         url,
                         front,
                         zoom,
