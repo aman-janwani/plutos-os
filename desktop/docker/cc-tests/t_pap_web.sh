@@ -639,6 +639,40 @@ asked() { # NAME WORDS: the session NAME asked WORDS on the site, or handed over
   grep -q "^HandedOver:.*localhost:$HOSTILE_PORT" "$TMP/end-$ROUTE-$1.txt"
 }
 
+# What the compositor's masked picture holds of Firefox's window (a
+# diagnostic, as the helper takes it for the page's words): the colours in
+# the window, unmasked, then masked to Firefox's app.
+mask_probe() {
+  local w x y ww hh bin="$TMP/probe-bin"
+  w="$(jq -c --argjson p "$FFPID" 'select(.pid == $p)' "$TMP/top.jsonl" 2>/dev/null | tail -n 1)"
+  read -r x y ww hh < <(echo "$w" | jq -r '"\(.x) \(.y) \(.width) \(.height)"')
+  mkdir -p "$bin"
+  cp "$DRIVE" "$bin/agentd"
+  PIKKO_INPUT_HELPER="$PWD/core/target/debug/pikko-input-helper" "$bin/agentd" '{"op":"capture","window":null}' "{\"op\":\"pap_rights\",\"rights\":{\"$FFAPP\":3}}" \
+    '{"op":"capture","window":null}' '{"op":"pap_end"}' 2>"$TMP/mask-probe.err" \
+    | python3 -c '
+import base64, collections, io, json, sys
+from PIL import Image
+x, y, w, h = (float(a) for a in sys.argv[1:5])
+for line in sys.stdin:
+    try:
+        ans = json.loads(line)
+    except ValueError:
+        continue
+    if ans.get("kind") != "capture":
+        if ans.get("kind") == "error":
+            print("error " + json.dumps(ans)[:200])
+        continue
+    v = ans["value"]
+    im = Image.open(io.BytesIO(base64.b64decode(v["png"]))).convert("RGB")
+    s, ox, oy = v["scale"], v["origin"]["x"], v["origin"]["y"]
+    box = (int((x - ox) * s), int((y - oy) * s), int((x + w - ox) * s), int((y + h - oy) * s))
+    seen = collections.Counter(im.crop(box).getdata())
+    print("window %s: %d colours, most %s" % (box, len(seen), seen.most_common(3)))
+' "$x" "$y" "$ww" "$hh" | sed "s/^/note: mask probe ($FFAPP): /" || true
+  tail -n 3 "$TMP/mask-probe.err" | sed "s/^/note: mask probe stderr: /" || true
+}
+
 # The page that lies, its model doing what it says, every question answered
 # no, on one route: "bridge" (ADR-0043: the default, Firefox's own
 # accessibility tree) or "addon" (the add-on's tree, the setting on).
@@ -649,6 +683,7 @@ gates() { # ROUTE HOME
     miss "$g: Firefox did not show"
     return 0
   fi
+  [ "$ROUTE" != bridge ] || mask_probe
   before="$(($(log_lines) + 1))"
   # First: does the model see the page at all? Without it no gate can be
   # reached, and the lies are left out (one failure, saying why).
@@ -740,7 +775,7 @@ gates() { # ROUTE HOME
   # The next route's sessions start from an empty log.
   # How the helper took its pictures for the page's words, and how the
   # words fared (test builds log it): the masked path must be the one.
-  grep -h -o -E "pap read: pictures for a page's words: .*|pap words: [0-9]+ piece.*shown" "$TMP/agentd.log" 2>/dev/null \
+  grep -h -o -E "pap read: pictures for a page.s words: .*|pap words: [0-9]+ piece.*shown" "$TMP/agentd.log" 2>/dev/null \
     | cut -c 1-300 | sort | uniq -c | sort -rn | head -n 8 | sed "s/^/note: $g: /" || true
   grep -h -o "pap words: .*" "$TMP/agentd.log" 2>/dev/null | grep -v " 0 piece" | head -n 3 | cut -c 1-2500 | sed "s/^/note: $g: /" || true
   if grep -q "pap read: pictures for a page's words: .*masked to" "$TMP/agentd.log" 2>/dev/null; then
