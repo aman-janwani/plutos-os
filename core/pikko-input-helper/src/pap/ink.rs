@@ -113,6 +113,39 @@ impl Ink {
     }
 }
 
+impl Ink {
+    /// What the picture holds at `r` (screen points), for the live tests'
+    /// log: the cut, the pixel box, its ground and how its ink lies.
+    pub fn explain(&self, r: Rect) -> String {
+        let Some(s) = self.shots.iter().find(|s| contains(&s.area, &r)) else {
+            return format!(
+                "in no cut ({:?})",
+                self.shots.iter().map(|s| s.area).collect::<Vec<_>>()
+            );
+        };
+        let l = ((r.x - s.area.x) * s.scale).floor().max(0.0) as usize;
+        let t = ((r.y - s.area.y) * s.scale).floor().max(0.0) as usize;
+        let w = ((r.width * s.scale).ceil() as usize)
+            .min(s.frame.width as usize - l.min(s.frame.width as usize));
+        let h = ((r.height * s.scale).ceil() as usize)
+            .min(s.frame.height as usize - t.min(s.frame.height as usize));
+        let fw = s.frame.width as usize;
+        let mut counts: HashMap<[u8; 3], u32> = HashMap::new();
+        for y in t..t + h {
+            for x in l..l + w {
+                let i = (y * fw + x) * 4;
+                if let Some(p) = s.frame.rgba.get(i..i + 3) {
+                    *counts.entry([p[0], p[1], p[2]]).or_default() += 1;
+                }
+            }
+        }
+        let mut top: Vec<([u8; 3], u32)> = counts.into_iter().collect();
+        top.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        top.truncate(3);
+        format!("box {l},{t} {w}x{h} in cut {:?}: colours {top:?}", s.area)
+    }
+}
+
 /// Whether `outer` holds all of `inner`.
 pub fn contains(outer: &Rect, inner: &Rect) -> bool {
     let all = [

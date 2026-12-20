@@ -1469,7 +1469,7 @@ fn intersect(a: &Rect, b: &Rect) -> Option<Rect> {
         (a.x + a.width).min(b.x + b.width),
         (a.y + a.height).min(b.y + b.height),
     );
-    (r > l && btm > t).then(|| Rect {
+    (r > l && btm > t).then_some(Rect {
         x: l,
         y: t,
         width: r - l,
