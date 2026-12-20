@@ -29,7 +29,7 @@ use pap::invoke::{Decided, NO_ACT_SITE_WORDS, SiteVerdict, UNKNOWN_SITE_WORDS, s
 use pap::serve::serve;
 use pap_schema::decode_frame;
 use pap_tree::{Mirror, Node, NodeValue, RectI, Risk, Role, Shape, States};
-use pikko::atspi::{AtspiTree, FixtureAtspi, NodeRef};
+use pikko::atspi::{AtspiTree, FixtureAnswer, FixtureAtspi, NodeRef};
 use pikko::windows::CompWindow;
 use pikko_agent::computer::pap::{PapInvokeOutcome, PapRead, PapScope};
 use pikko_agent::computer::{HelperError, NeverShow, Point, Rect};
@@ -486,9 +486,15 @@ fn a_background_tab_is_never_read() {
         &browser_at(Some(ADDRESS), "mail.example.com", None, false),
         Some(&sites(&[(MAIL, YES)])),
     );
-    let p = page(&nodes);
-    assert!(p.states.contains(States::HIDDEN) && p.site.is_none());
+    assert!(
+        !nodes.iter().any(|n| n.role == Role::RootWebArea),
+        "a page not shown is left out whole"
+    );
     assert!(!has_name(&nodes, "Compose"));
+    assert!(
+        !strings(&nodes).iter().any(|s| s.contains(TITLE)),
+        "nor its title"
+    );
     let nodes = read(&browser(Some(ADDRESS), None), Some(&sites(&[(MAIL, YES)])));
     assert!(
         !has_name(&nodes, "Bank - Statements"),
@@ -498,6 +504,139 @@ fn a_background_tab_is_never_read() {
         has_name(&nodes, TITLE),
         "the page shown keeps its tab's title"
     );
+}
+
+/// `json` (a browser from `browser_at`) with a second page beside the
+/// first, not shown: Firefox's new-tab page, loaded out of sight.
+fn with_preloaded_new_tab(json: &str) -> String {
+    let mut v: Value = serde_json::from_str(json).unwrap();
+    let mut hidden_button = el("push button", "Top sites", &["sensitive"], 30, json!([]));
+    hidden_button["actions"] = json!(["press"]);
+    let mut newtab = el(
+        "document web",
+        "New Tab",
+        &["sensitive"],
+        -1,
+        json!([hidden_button]),
+    );
+    newtab["doc_url"] = json!("about:newtab");
+    newtab["extents"] = json!({"x": -1, "y": -1, "width": -1, "height": -1});
+    v["apps"][0]["root"]["children"][0]["children"]
+        .as_array_mut()
+        .unwrap()
+        .push(newtab);
+    v.to_string()
+}
+
+#[test]
+fn firefoxs_hidden_new_tab_page_is_left_out() {
+    // Firefox as it comes keeps a new-tab page loaded and not shown. It is
+    // not on the screen: it is not in the tree, and the page shown is read
+    // and may be used as if it weren't there.
+    let json = with_preloaded_new_tab(&browser(Some(ADDRESS), None));
+    let nodes = read(&json, Some(&sites(&[(MAIL, YES)])));
+    // The pages at the top (the page shown's closed frame aside).
+    let top = |n: &&Node| {
+        matches!(n.role, Role::RootWebArea | Role::Document)
+            && n.name != "Part of this page can't be read"
+    };
+    let pages: Vec<&Node> = nodes.iter().filter(top).collect();
+    assert_eq!(pages.len(), 1, "only the page shown: {pages:#?}");
+    assert_eq!(pages[0].site.as_deref(), Some(MAIL));
+    assert!(!pages[0].states.contains(States::HIDDEN));
+    assert!(has_name(&nodes, "Compose"));
+    assert!(!has_name(&nodes, "Top sites") && !has_name(&nodes, "New Tab"));
+    // What agentd gets, and a click on the page shown: rechecked, not
+    // refused as a page nobody allowed.
+    let mut d = Desktop::new();
+    d.set_sites(Some(sites(&[(MAIL, YES)])));
+    let (m, _) = desktop_read(&mut d, &json);
+    assert_eq!(m.iter().filter(top).count(), 1);
+    let window = m.root().unwrap().children[0];
+    let window_of = |id: u64| (id == window).then_some(5);
+    let shown = m
+        .iter()
+        .find(|n| n.role == Role::RootWebArea)
+        .unwrap()
+        .bounds
+        .unwrap();
+    // The tree's places are on the screen.
+    let at = Point {
+        x: f64::from(shown.x) + 2.0,
+        y: f64::from(shown.y) + 2.0,
+    };
+    let given = sites(&[(MAIL, YES)]);
+    // (Keys aren't tried: the page's closed frame refuses them, as it should.)
+    assert!(matches!(
+        site_refusal(
+            &[firefox_window()],
+            Some(at),
+            &[&m],
+            &window_of,
+            Some(&given),
+            &scope
+        ),
+        SiteVerdict::Recheck { .. }
+    ));
+    // A shown page with no site still closes it (fail closed).
+    let json = with_preloaded_new_tab(&browser(None, None));
+    let nodes = read(&json, Some(&sites(&[(MAIL, YES)])));
+    let p = page(&nodes);
+    assert!(p.states.contains(States::HIDDEN) && p.site.is_none());
+}
+
+#[test]
+fn a_paragraphs_words_are_read_from_its_text() {
+    // Firefox names a paragraph nothing: its words are in its text, with a
+    // mark where a link inside it sits. They are its value, so the text
+    // right covers them as it covers a field's. On a page they are read
+    // only where a picture of the screen shows them (Task 44g,
+    // tests/pap_outside_bridge.rs): with none, as here, nothing is.
+    let mut v: Value = serde_json::from_str(&browser(Some(ADDRESS), None)).unwrap();
+    let mut link = el(
+        "link",
+        "the old map",
+        &["sensitive", "showing"],
+        160,
+        json!([]),
+    );
+    link["actions"] = json!(["jump"]);
+    let mut para = el(
+        "paragraph",
+        "",
+        &["sensitive", "showing"],
+        150,
+        json!([link]),
+    );
+    para["value"] = json!("The iron bridge opened in 1887. See \u{FFFC}.");
+    let mut empty = el("section", "", &["sensitive", "showing"], 180, json!([]));
+    empty["value"] = json!(" \u{FFFC} ");
+    v["apps"][0]["root"]["children"][0]["children"][2]["children"]
+        .as_array_mut()
+        .unwrap()
+        .extend([para, empty]);
+    let json = v.to_string();
+    let nodes = read(&json, Some(&sites(&[(MAIL, YES)])));
+    let p = nodes
+        .iter()
+        .find(|n| n.role == Role::Paragraph)
+        .expect("the paragraph");
+    assert_eq!(p.value, None, "no picture of the screen: no words");
+    assert!(has_name(&nodes, "the old map"));
+    let section = nodes
+        .iter()
+        .find(|n| n.role == Role::GenericContainer && n.bounds.is_some_and(|b| b.y == 180));
+    assert!(
+        section.is_none_or(|n| n.value.is_none()),
+        "only marks: no words"
+    );
+    // A site seen without its text: no words.
+    let nodes = read(&json, Some(&sites(&[(MAIL, 1 | 4)])));
+    let p = nodes
+        .iter()
+        .find(|n| n.role == Role::Paragraph)
+        .expect("the paragraph");
+    assert_eq!(p.value, None);
 }
 
 /// An Epiphany-like browser: its page lives in another process, on another
@@ -1078,6 +1217,64 @@ async fn a_press_on_a_page_needs_its_site_and_the_same_site_still() {
         Some(PapInvokeOutcome::Refused(pap::invoke::CHANGED.into()))
     );
     assert!(gone.tree.lock().unwrap().reader_mut().acted.is_empty());
+}
+
+#[test]
+fn a_pages_field_is_done_only_when_it_holds_the_text() {
+    // Firefox says yes to setting a page field's text and may pass it on
+    // to the page later, or never: the field is focused first, read back,
+    // and only one that holds the text is done.
+    let fresh = || {
+        let mut reader = FixtureAtspi::from_json(&browser(Some(ADDRESS), None)).unwrap();
+        let field = reader.find("entry", "Search mail").unwrap();
+        reader.edit(&field, false, |raw| {
+            raw.states.push("showing".into());
+            raw.editable_text = true;
+        });
+        (reader, field)
+    };
+    let (mut reader, field) = fresh();
+    let doc = reader.find("document web", TITLE).unwrap();
+    let root = reader
+        .find("frame", &format!("{TITLE} - Mozilla Firefox"))
+        .unwrap();
+    let job = BridgeJob {
+        node: field.clone(),
+        window: 5,
+        role: Role::TextInput,
+        name: "Search mail".into(),
+        checked: false,
+        window_root: root,
+        page: Some((doc, MAIL.into())),
+        call: Call::SetText("receipts".into()),
+        wait: Duration::from_secs(1),
+    };
+    assert_eq!(act(&mut reader, &job, &|| false), BusDone::Done);
+    let calls: Vec<&str> = reader.acted.iter().map(|(c, _, _)| *c).collect();
+    assert_eq!(calls, ["GrabFocus", "SetTextContents"]);
+    // It said yes and kept its old text (Firefox): the old text is taken
+    // out and the new one typed in, and read back.
+    let (mut reader, field) = fresh();
+    reader.keeps_text(&field);
+    assert_eq!(act(&mut reader, &job, &|| false), BusDone::Done);
+    let calls: Vec<(&str, String)> = reader
+        .acted
+        .iter()
+        .map(|(c, _, a)| (*c, a.clone()))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            ("GrabFocus", String::new()),
+            ("SetTextContents", "receipts".to_string()),
+            ("DeleteText", "0..7".to_string()),
+            ("InsertText", "receipts".to_string()),
+        ]
+    );
+    // A field that takes no text at all: not done.
+    let (mut reader, field) = fresh();
+    reader.answer(&field, FixtureAnswer::No);
+    assert_eq!(act(&mut reader, &job, &|| false), BusDone::NotDone);
 }
 
 #[test]

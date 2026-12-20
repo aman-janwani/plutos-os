@@ -79,13 +79,17 @@ pub struct Raw {
     pub input_type: Option<String>,
     pub placeholder: Option<String>,
     pub autocomplete: Option<String>,
-    /// A page's static text (a paragraph, a label, a heading: an element
-    /// with a `tag` whose role [`reads_own_text`]) as it is drawn: its own
+    /// A part's words (a paragraph, a label, a heading: [`reads_words`]) as
+    /// they are drawn: its own
     /// text from the `Text` interface, cut at each child object (U+FFFC),
     /// each piece with its extents in the window (`Text.GetRangeExtents`).
     /// Read only in a detailed read; what is sent of it is the bridge's
     /// choice (only what shows on screen).
     pub text_runs: Vec<TextRun>,
+    /// The page gave the element a role of its own (`xml-roles`, which
+    /// Firefox and Chromium give whenever a page sets `role`): its role is
+    /// the page's word, not the browser's.
+    pub page_role: bool,
 }
 
 /// A piece of an object's own text, between its child objects.
@@ -95,31 +99,6 @@ pub struct TextRun {
     /// Where it is drawn, relative to the window, as `rel_extents`. None
     /// when the app didn't say.
     pub extents: Option<Rect>,
-}
-
-/// Roles whose own text a detailed read takes, on a page's element
-/// (Task 44g): what holds words a person reads, never a control or a
-/// field, nor a plain box (a page's `div`, "section"), which can hold
-/// anything a page marks to keep out.
-pub fn reads_own_text(role: &str) -> bool {
-    matches!(
-        role,
-        "paragraph"
-            | "label"
-            | "static"
-            | "heading"
-            | "caption"
-            | "list item"
-            | "table cell"
-            | "table column header"
-            | "table row header"
-            | "column header"
-            | "row header"
-            | "block quote"
-            | "description term"
-            | "description value"
-            | "definition"
-    )
 }
 
 /// At most this many pieces of an object's own text are read.
@@ -259,6 +238,45 @@ pub fn is_secure(role: &str, states: &[String]) -> bool {
     crate::pikko::atspi_roles::is_secure_role(role) || states.iter().any(|s| s == "secure")
 }
 
+/// Whether a detailed read takes the object's words from its own text
+/// (the one reader of words, `Raw::text_runs`): a part whose words are its
+/// text, not its name (Firefox names a paragraph nothing; its words are
+/// only in its `Text`), that is no field and isn't secure, and is a page's
+/// element (`tag`: on a page its name is never trusted, Task 44g) or has
+/// no name. What is sent of them is the bridge's choice: on a page, only
+/// what a picture of the screen shows.
+pub fn reads_words(role: &str, name: &str, tag: Option<&str>, states: &[String]) -> bool {
+    matches!(
+        role,
+        "paragraph"
+            | "section"
+            | "heading"
+            | "static"
+            | "label"
+            | "caption"
+            | "block quote"
+            | "list item"
+            | "table cell"
+            | "table column header"
+            | "table row header"
+            | "column header"
+            | "row header"
+            | "description term"
+            | "description value"
+            | "definition"
+    ) && (tag.is_some() || name.trim().is_empty())
+        && !is_secure(role, states)
+        && !states.iter().any(|s| s == "editable")
+}
+
+/// A part's words from its text: without the marks where its children sit
+/// (U+FFFC), trimmed; None when nothing is left.
+pub fn words_of(text: &str) -> Option<String> {
+    let t: String = text.chars().filter(|c| *c != '\u{FFFC}').collect();
+    let t = t.trim();
+    (!t.is_empty()).then(|| t.to_string())
+}
+
 /// Whether a detailed read may ask for the object's text: only an editable
 /// object that isn't secure. Both readers ask this before `Text.GetText`.
 pub fn may_read_text(role: &str, states: &[String]) -> bool {
@@ -372,6 +390,32 @@ pub trait AtspiRead {
     fn grab_focus(&mut self, _n: &NodeRef, _wait: Duration) -> Result<bool, CallMiss> {
         Err(CallMiss::Error)
     }
+    /// A field's text now (`Text.GetText`), within `wait`. Asked only of an
+    /// object `may_read_text` allows, as the caller has just seen it.
+    fn text_now(&mut self, _n: &NodeRef, _wait: Duration) -> Result<Option<String>, CallMiss> {
+        Err(CallMiss::Error)
+    }
+    /// `EditableText.InsertText(at, text)`, within `wait` (`at` in
+    /// characters).
+    fn insert_at(
+        &mut self,
+        _n: &NodeRef,
+        _at: i32,
+        _text: &str,
+        _wait: Duration,
+    ) -> Result<bool, CallMiss> {
+        Err(CallMiss::Error)
+    }
+    /// `EditableText.DeleteText(start, end)`, within `wait` (in characters).
+    fn delete_text(
+        &mut self,
+        _n: &NodeRef,
+        _start: i32,
+        _end: i32,
+        _wait: Duration,
+    ) -> Result<bool, CallMiss> {
+        Err(CallMiss::Error)
+    }
     /// A document's address now (`Document.GetAttributes`: `DocURL` or
     /// `URI`), within `wait`; None when it gives none (Task 44a: the check
     /// before an action on a page).
@@ -436,6 +480,8 @@ pub struct FixtureAtspi {
     /// "SetCurrentValue" and the number, "GrabFocus").
     pub acted: Vec<(&'static str, NodeRef, String)>,
     answers: HashMap<NodeRef, FixtureAnswer>,
+    /// Objects that say yes to `SetTextContents` and keep their text.
+    keeps_text: HashSet<NodeRef>,
     secure: SecureMemory,
     /// Some events were lost (`miss_events`): the next `changes` can't tell.
     missed: bool,
@@ -610,6 +656,7 @@ impl FixtureAtspi {
                         .collect()
                 })
                 .unwrap_or_default(),
+            page_role: v.get("page_role").and_then(Value::as_bool).unwrap_or(false),
         };
         let unanswered = v
             .get("unanswered")
@@ -702,6 +749,12 @@ impl FixtureAtspi {
         self.answers.insert(n.clone(), a);
     }
 
+    /// `n` says yes to `SetTextContents` and keeps its text as it was (as
+    /// Firefox may with a page's field).
+    pub fn keeps_text(&mut self, n: &NodeRef) {
+        self.keeps_text.insert(n.clone());
+    }
+
     fn act(&mut self, call: &'static str, n: &NodeRef, arg: String) -> Result<bool, CallMiss> {
         let f = self.nodes.get(n).ok_or(CallMiss::Error)?;
         if f.unanswered {
@@ -743,6 +796,7 @@ impl AtspiRead for FixtureAtspi {
             raw.placeholder = None;
             raw.autocomplete = None;
             raw.text_runs.clear();
+            raw.page_role = false;
             self.secure.check(n, &mut raw);
             return Some(raw);
         }
@@ -766,20 +820,31 @@ impl AtspiRead for FixtureAtspi {
             note_wrapped_password();
             self.secure.check(n, &mut raw);
         }
+        // A part's words, as the real reader takes them: its own text in
+        // pieces (here the `text_runs` given, else its `value` cut at its
+        // children's marks, with no place on the screen).
+        if reads_words(&raw.role, &raw.name, raw.tag.as_deref(), &raw.states) {
+            if raw.text_runs.is_empty()
+                && let Some(v) = raw.value.as_deref()
+            {
+                raw.text_runs = own_text_pieces(v)
+                    .into_iter()
+                    .map(|(_, _, text)| TextRun {
+                        text,
+                        extents: None,
+                    })
+                    .collect();
+            }
+            if !raw.text_runs.is_empty() {
+                self.detail_calls.push(("Text.GetText", n.clone()));
+            }
+        } else {
+            raw.text_runs.clear();
+        }
         if may_read_text(&raw.role, &raw.states) {
             self.detail_calls.push(("Text.GetText", n.clone()));
         } else {
             raw.value = None;
-        }
-        // A page's static text, as the real reader takes it: only of an
-        // element whose role holds words, never editable.
-        if raw.tag.is_none()
-            || !reads_own_text(&raw.role)
-            || raw.states.iter().any(|s| s == "editable")
-        {
-            raw.text_runs.clear();
-        } else if !raw.text_runs.is_empty() {
-            self.detail_calls.push(("Text.GetRangeExtents", n.clone()));
         }
         if raw.current_value.is_some() {
             self.detail_calls.push(("Value.CurrentValue", n.clone()));
@@ -897,7 +962,16 @@ impl AtspiRead for FixtureAtspi {
         if self.nodes.get(n).is_none_or(|f| !f.raw.editable_text) {
             return Err(CallMiss::Error);
         }
-        self.act("SetTextContents", n, text.to_string())
+        let said = self.act("SetTextContents", n, text.to_string());
+        // As a real app: a yes holds the text, unless the fixture says the
+        // app keeps it to itself (`keeps_text`).
+        if said == Ok(true)
+            && !self.keeps_text.contains(n)
+            && let Some(f) = self.nodes.get_mut(n)
+        {
+            f.raw.value = Some(text.to_string());
+        }
+        said
     }
 
     fn set_number(&mut self, n: &NodeRef, v: f64, _wait: Duration) -> Result<bool, CallMiss> {
@@ -913,6 +987,61 @@ impl AtspiRead for FixtureAtspi {
 
     fn grab_focus(&mut self, n: &NodeRef, _wait: Duration) -> Result<bool, CallMiss> {
         self.act("GrabFocus", n, String::new())
+    }
+    fn insert_at(
+        &mut self,
+        n: &NodeRef,
+        at: i32,
+        text: &str,
+        _wait: Duration,
+    ) -> Result<bool, CallMiss> {
+        if self.nodes.get(n).is_none_or(|f| !f.raw.editable_text) {
+            return Err(CallMiss::Error);
+        }
+        let said = self.act("InsertText", n, text.to_string());
+        if said == Ok(true)
+            && let Some(f) = self.nodes.get_mut(n)
+        {
+            let old: Vec<char> = f.raw.value.as_deref().unwrap_or("").chars().collect();
+            let at = usize::try_from(at).unwrap_or(0).min(old.len());
+            let mut new: String = old[..at].iter().collect();
+            new.push_str(text);
+            new.extend(&old[at..]);
+            f.raw.value = Some(new);
+        }
+        said
+    }
+    fn delete_text(
+        &mut self,
+        n: &NodeRef,
+        start: i32,
+        end: i32,
+        _wait: Duration,
+    ) -> Result<bool, CallMiss> {
+        if self.nodes.get(n).is_none_or(|f| !f.raw.editable_text) {
+            return Err(CallMiss::Error);
+        }
+        let said = self.act("DeleteText", n, format!("{start}..{end}"));
+        if said == Ok(true)
+            && let Some(f) = self.nodes.get_mut(n)
+        {
+            let old: Vec<char> = f.raw.value.as_deref().unwrap_or("").chars().collect();
+            let a = usize::try_from(start).unwrap_or(0).min(old.len());
+            let b = usize::try_from(end).unwrap_or(0).clamp(a, old.len());
+            f.raw.value = Some(old[..a].iter().chain(&old[b..]).collect());
+        }
+        said
+    }
+    fn text_now(&mut self, n: &NodeRef, _wait: Duration) -> Result<Option<String>, CallMiss> {
+        let f = self.nodes.get(n).ok_or(CallMiss::Error)?;
+        if f.unanswered {
+            return Err(CallMiss::Timeout);
+        }
+        if !may_read_text(&f.raw.role, &f.raw.states) {
+            return Err(CallMiss::Error);
+        }
+        self.detail_calls.push(("Text.GetText", n.clone()));
+        Ok(f.raw.value.clone())
     }
     fn doc_url(&mut self, n: &NodeRef, _wait: Duration) -> Result<Option<String>, CallMiss> {
         let f = self.nodes.get(n).ok_or(CallMiss::Error)?;

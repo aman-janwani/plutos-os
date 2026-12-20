@@ -2388,6 +2388,67 @@ fn a_picture_never_shows_a_pages_address() {
     }));
 }
 
+#[test]
+fn a_picture_never_shows_the_tabs_not_shown() {
+    // The pages of other tabs are not in the tree (the helper leaves out a
+    // page not shown): their tabs' titles are blacked out in a picture, and
+    // the window and its page shown are used as they are.
+    let mut g = gate(Some(&format!(
+        "{BROWSER_SAVED}\n[sites.\"https://mail.example.com\"]\nsee = true\nsee_text = true\nact = true\n"
+    )));
+    let with_tabs = |other: Option<RectI>| {
+        let m = browser_desk(Some(MAIL_SITE), false);
+        let mut nodes: Vec<Node> = m.iter().cloned().collect();
+        for n in &mut nodes {
+            if n.id == 2 {
+                n.children.insert(0, 20);
+            }
+            if n.id == 4 {
+                n.bounds = rect(120, 8, 500, 24);
+            }
+        }
+        nodes.extend([
+            Node {
+                children: vec![21, 22],
+                bounds: rect(0, 0, 800, 8),
+                ..Node::new(20, Role::TabList)
+            },
+            Node {
+                states: States::SELECTED,
+                bounds: rect(0, 0, 200, 8),
+                ..node(21, Role::Tab, "Inbox")
+            },
+            Node {
+                bounds: other,
+                ..node(22, Role::Tab, "")
+            },
+        ]);
+        Mirror::from_tree(0, 1, nodes, Some(5))
+    };
+    let gated = g.gate(&with_tabs(rect(200, 0, 200, 8)));
+    assert_eq!(
+        gated.blackout,
+        vec![
+            RectI {
+                x: 120,
+                y: 8,
+                w: 500,
+                h: 24
+            },
+            RectI {
+                x: 200,
+                y: 0,
+                w: 200,
+                h: 8
+            }
+        ]
+    );
+    assert!(gated.hidden.is_empty() && gated.undecided.is_empty() && !gated.cant_hide);
+    assert!(gated.tree.iter().any(|n| n.name == "Compose"));
+    // A tab with no place: the picture can't hide it.
+    assert!(g.gate(&with_tabs(None)).cant_hide);
+}
+
 // ---- Plutos Browser: every page its own yes (KB ADR-0041) ---------------------
 
 const PLUTOS_BROWSER: &str = "org.pikkoos.Browser";

@@ -199,8 +199,15 @@ The rules below are aimed at those three.
 ### 6.1 Rights per site
 
 - **A site is an exact origin:** `https://mail.example.com` is not
-  `https://example.com`. The name comes from Firefox and is shown in its plain
-  ASCII form when it mixes alphabets.
+  `https://example.com`. The name comes from Firefox.
+- **How a name in another script is shown** (KB ADR-0042). A non-ASCII name
+  is shown in its own letters only when they are the script of a language the
+  person has set in Plutos: a Tamil site in Tamil for a Tamil speaker. Every
+  other non-ASCII name, and every name that mixes scripts, is shown in its
+  plain ASCII form (`xn--…`). An all-Cyrillic look-alike such as `аррӏе.com`
+  is then `xn--…` for a person without Russian, never "apple.com". This holds
+  wherever a site is named: the question, the cards, Settings and the looking
+  dot.
 - **Only `https`,** plus `localhost` for developers. Never `data:`, `blob:`,
   files, or a page with no origin.
 - **Two locks.** Firefox needs its own rights first, then the site. A site can
@@ -483,6 +490,19 @@ add-on:
    A site whose body is a narrower column is read by the bridge instead.
 7. **On the add-on, pressing a product link asked for a picture of it**, which
    a site's rights don't include, so it was handed to the person (3 of 3 runs).
+
+**Measured, and off by default (ADR-0043, 20 December 2026).** Task 44h
+found the add-on short of the bar above, so its route is off by default.
+Pages are read through the bridge, under the same site rights and web rules.
+
+- `browser_addon = true` under `[pap]` in agentd's config file turns the
+  route on. agentd tells the helper, which only then opens the browser's
+  socket. The add-on's native host reads the same key, and connects only
+  when it is on.
+- The add-on declares a page's content as the data it sends by default,
+  for "Summarise this page". The activity on a page and its address are
+  declared optional: the add-on reads no page until the person allows them,
+  which the popup offers once Plutos wants to read one.
 
 ## 11. Decisions, approved 17 December 2026
 

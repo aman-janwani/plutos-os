@@ -85,5 +85,30 @@ async function summarise() {
   }
 }
 
+// Reading pages (ADR-0043: off unless turned on in Plutos): offered only
+// when Plutos wanted to read a page and the person hasn't allowed what that
+// sends. Firefox asks them itself.
+const PAGE_DATA = { data_collection: ["websiteActivity", "browsingActivity"] };
+const pages = document.getElementById("pages");
+const allow = document.getElementById("allow");
+
+async function offerPages() {
+  try {
+    const r = await browser.runtime.sendMessage({ type: "pap-consent" });
+    pages.hidden = !(r && r.wanted === true);
+  } catch (_) {
+    pages.hidden = true;
+  }
+}
+
+allow.addEventListener("click", async () => {
+  try {
+    if (await browser.permissions.request(PAGE_DATA)) pages.hidden = true;
+  } catch (_) {
+    // Firefox said no, or can't ask: the offer stays.
+  }
+});
+
 button.addEventListener("click", summarise);
 showShield();
+offerPages();

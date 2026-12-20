@@ -526,3 +526,23 @@ fn the_looking_dot_names_any_site_a_site_can_be() {
         ]
     );
 }
+
+#[test]
+fn the_looking_dot_takes_a_site_shown_as_xn() {
+    // agentd names a site in another script as `xn--` to a person who
+    // doesn't read it (KB ADR-0042): the dot takes that form too, and shows
+    // a site as the session's scripts would, whichever form came.
+    use pikko_shell_core::pap_rights::reading_list_with_sites;
+    let look_alike = pap_tree::Site::from_url("https://аррӏе.com/").unwrap();
+    let ascii = look_alike.ascii_host().to_string();
+    let list = reading_list_with_sites(
+        [
+            ("firefox", "Firefox", Some(ascii.as_str())),
+            ("chromium", "Chromium", Some("аррӏе.com")),
+        ],
+        &NeverShow::default(),
+    );
+    let sites: Vec<Option<String>> = list.iter().map(|a| a.site.clone()).collect();
+    let shown = Some(look_alike.shown_host());
+    assert_eq!(sites, vec![shown.clone(), shown]);
+}

@@ -57,13 +57,15 @@
 //!     field (`pap_tree::names_secret`, the add-on's list), or its value is
 //!     a card number; the reader remembers it for the session
 //!     (`AtspiTree::mark_secure`);
-//!   - a paragraph, label, heading, cell or other static element is named
-//!     by its own text only (embedded children cut out, so a label never
-//!     carries its field's value), piece by piece, and only the pieces a
-//!     picture of the screen shows as text, inside the page and the window
-//!     and under nothing else ([`super::ink`]). Its name on the bus (hover
-//!     text, the label's whole subtree) is never sent; with no picture,
-//!     none is read;
+//!   - a paragraph's, label's, heading's, cell's or other part's words
+//!     (`reads_words`, the one reader of words) are its value, as a field's
+//!     text is, so the site's text right and the card rule cover them: its
+//!     own text only (embedded children cut out, so a label never carries
+//!     its field's value), piece by piece, and only the pieces a picture of
+//!     the screen shows as text, inside the page and the window and under
+//!     nothing else ([`super::ink`]). Its name on the bus (hover text, the
+//!     label's whole subtree) is never sent; with no picture, no words are
+//!     read, and a plain box's ("section") never are;
 //!   - a description (hover text, a screen reader's hint) is kept only when
 //!     the page shows its words; no name, description or value holds a
 //!     secure field's value, a field's name holds no field's value, and
@@ -89,7 +91,7 @@ use super::ink::{Ink, contains, overlaps};
 use super::sources::SourceRef;
 use crate::logic::window_id;
 use crate::pikko::atspi::{
-    AtspiRead, AtspiTree, NodeRef, Raw, is_document_role, is_secure, reads_own_text,
+    AtspiRead, AtspiTree, NodeRef, Raw, is_document_role, is_secure, reads_words, words_of,
 };
 use crate::pikko::atspi_roles::translate_role_with_states;
 use crate::pikko::read_plan::{MAX_DEPTH, NODE_BUDGET, READ_TIME, plan, private};
@@ -911,6 +913,15 @@ fn build_nodes<R: AtspiRead>(
                     return hidden(Hidden::NeverShow);
                 }
                 let mut node = to_node(raw, (win.rect.width, win.rect.height), shadow);
+                // An app's unnamed paragraph or label: its words are its
+                // value. Never in a browser's window: a page's words go by
+                // the rules for a page that isn't ours (`outside_node`), and
+                // the browser's own parts have none.
+                if !browser && !raw.text_runs.is_empty() && raw.name.trim().is_empty() {
+                    let all: Vec<&str> = raw.text_runs.iter().map(|r| r.text.as_str()).collect();
+                    node.value = words_of(&all.join(" "))
+                        .map(|w| NodeValue::Text(cut(&w, pap_tree::MAX_VALUE_BYTES).to_string()));
+                }
                 // A page that gives no place (Firefox gives a page in the
                 // parent process (-1, -1, -1, -1)) takes its frame's, the
                 // content area, else the window's.
@@ -940,6 +951,17 @@ fn build_nodes<R: AtspiRead>(
                 // A browser's page, by its site (Task 44a).
                 let doc = (browser && is_document_role(&raw.role))
                     .then(|| page_of(raw, page.as_ref(), cx));
+                // A page that isn't shown (a background tab's, or the new-tab
+                // page Firefox keeps loaded out of sight) is not on the
+                // screen: it is left out whole, and nothing of it is read.
+                // Its title and host still go from every other node.
+                if let Some(Doc::Closed { scrub: s, .. }) = &doc
+                    && page.is_none()
+                    && !raw.states.iter().any(|s| s == "showing")
+                {
+                    scrub.extend(s.clone());
+                    continue;
+                }
                 let closed = matches!(doc, Some(Doc::Closed { .. } | Doc::Frame(_)));
                 let in_page = page.is_some() || doc.is_some();
                 // The add-on's tree of this very page goes here (Task 44c).
@@ -1409,9 +1431,19 @@ fn outside_node<R: AtspiRead>(
             note.value = node.value_text().map(str::to_string);
         }
     }
-    if raw.tag.is_some() && reads_own_text(&raw.role) {
-        note.shown = shown_runs(raw, win, shadow, page, cx);
-        node.name = atspi_text(&note.shown.join(" "));
+    // A part's words (a paragraph, a label, a heading…) are its value, as
+    // a field's text is: only those a picture shows, and only with the
+    // site's text right. Its name on the bus (hover text, a label's whole
+    // subtree with its field's text) is never sent. A plain box's words
+    // ("section", a `div`) are never read: there a page's data-pap marks
+    // can't be told apart.
+    if reads_words(&raw.role, &raw.name, raw.tag.as_deref(), &raw.states) && raw.role != "section" {
+        if page.text {
+            note.shown = shown_runs(raw, win, shadow, page, cx);
+        }
+        node.name.clear();
+        node.value = words_of(&note.shown.join(" "))
+            .map(|w| NodeValue::Text(cut(&w, pap_tree::MAX_VALUE_BYTES).to_string()));
     }
     hide_cards(&mut node.name);
     if let Some(NodeValue::Text(t)) = &mut node.value {
@@ -1773,13 +1805,15 @@ pub fn settable_value_role(role: &str) -> bool {
 /// an `<input>` unless the browser itself says it takes text (it has the
 /// editable-text interface, or Firefox's `text-input-type`): its role is
 /// the page's word, so with no such sign it counts as a button, which may
-/// submit a form (Task 44f). A real checkbox or radio `<input>` is then a
-/// button too: fail closed.
+/// submit a form (Task 44f). A checkbox or radio `<input>` the page gave
+/// no role of its own is one by the browser's word (its type), and keeps
+/// its role; one the page gave a role is a button: fail closed.
 pub fn element_role(raw: &Raw, multi_line: bool) -> Role {
     let role = pap_role(&raw.role, multi_line);
+    let by_type = !raw.page_role && matches!(role, Role::CheckBox | Role::RadioButton);
     match raw.tag.as_deref() {
         Some("button") => Role::Button,
-        Some("input") if !(raw.editable_text || raw.text_input) => Role::Button,
+        Some("input") if !(raw.editable_text || raw.text_input || by_type) => Role::Button,
         _ => role,
     }
 }

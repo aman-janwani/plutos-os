@@ -267,6 +267,7 @@ async fn session_start_sends_pap_config() {
             thin_min_nodes: 3,
             tile_px: 32,
             lesson: false,
+            browser_addon: false,
         }],
         "exactly one, from [pap]"
     );
@@ -722,6 +723,35 @@ fn text_loop_is_on_by_default_and_false_turns_it_off() {
         let s = load_pap_settings(&format!("[pap]\ntext_loop = {unclear}\n"));
         assert!(!s.text_loop, "{unclear}");
     }
+}
+
+/// ADR-0043: the Firefox add-on's route for web pages is off unless a
+/// person's config says exactly `true`; the helper hears it in `PapConfig`,
+/// and an older agentd's line (no key) reads as off.
+#[test]
+fn browser_addon_route_is_off_by_default_and_only_true_turns_it_on() {
+    assert!(!PapSettings::default().browser_addon);
+    assert!(!load_pap_settings("").browser_addon);
+    assert!(!load_pap_settings("[pap]\nsettle_ms = 90\n").browser_addon);
+    assert!(
+        !PapSettings::load(std::path::Path::new("/nonexistent/pikko/config.toml")).browser_addon
+    );
+    for unclear in ["false", "\"true\"", "1", "\"on\""] {
+        let s = load_pap_settings(&format!("[pap]\nbrowser_addon = {unclear}\n"));
+        assert!(!s.browser_addon, "{unclear}");
+    }
+    let on = load_pap_settings("[pap]\nbrowser_addon = true\n");
+    assert!(on.browser_addon);
+    assert!(on.helper_config().browser_addon, "the helper hears it");
+    assert!(!PapSettings::default().helper_config().browser_addon);
+    // On the wire: left out when off, and an older agentd's line is off.
+    let off = serde_json::to_value(PapSettings::default().helper_config()).unwrap();
+    assert!(off.get("browser_addon").is_none(), "{off}");
+    let old: PapConfig = serde_json::from_value(serde_json::json!({
+        "invoke_timeout_ms": 2000, "settle_ms": 150, "canvas_fps": 5, "thin_min_nodes": 5, "tile_px": 64
+    }))
+    .unwrap();
+    assert!(!old.browser_addon);
 }
 
 #[test]

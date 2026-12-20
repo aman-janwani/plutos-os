@@ -112,6 +112,12 @@ pub struct PapConfig {
     /// before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lesson: bool,
+    /// `[pap] browser_addon` (ADR-0043): the helper opens the browser
+    /// add-on's socket only with it on; off (the default), web pages are
+    /// read through the accessibility bridge. Left out when false, so an
+    /// older agentd's line reads as off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub browser_addon: bool,
 }
 
 impl Default for PapConfig {
@@ -124,6 +130,7 @@ impl Default for PapConfig {
             thin_min_nodes: 5,
             tile_px: 64,
             lesson: false,
+            browser_addon: false,
         }
     }
 }

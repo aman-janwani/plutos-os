@@ -35,7 +35,7 @@ use zbus::{Connection, Message, MessageStream, OwnedObjectPath, OwnedVariant, Va
 
 use super::{
     AtspiApp, AtspiRead, CallMiss, Changes, Fresh, MAX_OWN_TEXT_CHARS, NodeRef, Raw, SecureMemory,
-    TextRun, is_document_role, may_read_text, own_text_pieces, reads_own_text,
+    TextRun, is_document_role, is_secure, may_read_text, own_text_pieces, reads_words,
 };
 
 pub const CALL_TIMEOUT: Duration = Duration::from_millis(300);
@@ -536,13 +536,9 @@ async fn read_detail(
             known.mark(n, raw);
         }
     }
-    // A page's static text, piece by piece with where each is drawn (Task
-    // 44g): the bridge sends only what shows.
-    if has(IFACE_TEXT)
-        && raw.tag.is_some()
-        && reads_own_text(&raw.role)
-        && !raw.states.iter().any(|s| s == "editable")
-    {
+    // A part's words, piece by piece with where each is drawn (Task 44g):
+    // the one reader of words; the bridge sends only what shows.
+    if has(IFACE_TEXT) && reads_words(&raw.role, &raw.name, raw.tag.as_deref(), &raw.states) {
         raw.text_runs = optional(own_text(conn, n).await)?.unwrap_or_default();
     }
     if has(IFACE_TEXT) && wraps == Wraps::Nothing && may_read_text(&raw.role, &raw.states) {
@@ -599,6 +595,7 @@ struct Attrs {
     input_type: Option<String>,
     placeholder: Option<String>,
     autocomplete: Option<String>,
+    page_role: bool,
 }
 
 impl Attrs {
@@ -608,6 +605,7 @@ impl Attrs {
         raw.input_type = self.input_type;
         raw.placeholder = self.placeholder;
         raw.autocomplete = self.autocomplete;
+        raw.page_role = self.page_role;
     }
 }
 
@@ -615,8 +613,8 @@ impl Attrs {
 const MAX_ATTR_CHARS: usize = 512;
 
 /// An element's tag from `Accessible.GetAttributes` (`tag`), as a browser
-/// gives it for a page's elements (None when there is none), and what its
-/// field says it is for.
+/// gives it for a page's elements (None when there is none), what its
+/// field says it is for, and whether the page gave it a role.
 async fn tag_of(conn: &Connection, n: &NodeRef) -> Result<Attrs, Miss> {
     let m = call(
         conn,
@@ -647,6 +645,8 @@ async fn tag_of(conn: &Connection, n: &NodeRef) -> Result<Attrs, Miss> {
         input_type,
         placeholder: kept("placeholder-text").or_else(|| kept("placeholder")),
         autocomplete: kept("autocomplete"),
+        // The page's own `role` attribute (Firefox and Chromium both give it).
+        page_role: attrs.get("xml-roles").is_some_and(|t| !t.trim().is_empty()),
     })
 }
 
@@ -1003,6 +1003,25 @@ async fn read_now(
     Ok(raw)
 }
 
+/// A field's text now (`AtspiRead::text_now`).
+async fn text_now(conn: &Connection, n: &NodeRef) -> Result<Option<String>, CallMiss> {
+    let count = property(conn, n, IFACE_TEXT, "CharacterCount").await?;
+    let count = i32::try_from(count).map_err(|_| CallMiss::Error)?;
+    if count <= 0 {
+        return Ok(Some(String::new()));
+    }
+    let m = call(
+        conn,
+        &n.bus,
+        &n.path,
+        IFACE_TEXT,
+        "GetText",
+        &(0i32, count.min(MAX_TEXT_CHARS)),
+    )
+    .await?;
+    Ok(m.body().deserialize::<String>().ok())
+}
+
 /// The parents of `n`, nearest first (`Accessible.Parent`), up to its app's
 /// root: at most 64, and none on another bus.
 async fn parents_of(conn: &Connection, n: &NodeRef) -> Result<Vec<NodeRef>, CallMiss> {
@@ -1032,6 +1051,10 @@ fn remember_secure(secure: &mut SecureMemory, n: &NodeRef, raw: &mut Raw) {
     secure.check(n, raw);
     if !may_read_text(&raw.role, &raw.states) {
         raw.value = None;
+    }
+    // A part found secure now keeps none of its words either.
+    if is_secure(&raw.role, &raw.states) {
+        raw.text_runs.clear();
     }
 }
 
@@ -1333,6 +1356,50 @@ impl AtspiRead for ZbusAtspi {
 
     fn remember_secure(&mut self, n: &NodeRef, raw: &Raw) {
         self.secure.remember(n, raw);
+    }
+
+    fn insert_at(
+        &mut self,
+        n: &NodeRef,
+        at: i32,
+        text: &str,
+        wait: Duration,
+    ) -> Result<bool, CallMiss> {
+        let conn = self.conn.clone();
+        let chars = i32::try_from(text.chars().count()).map_err(|_| CallMiss::Error)?;
+        self.rt.block_on(act_call(
+            &conn,
+            n,
+            IFACE_EDITABLE,
+            "InsertText",
+            &(at, text, chars),
+            wait,
+        ))
+    }
+
+    fn delete_text(
+        &mut self,
+        n: &NodeRef,
+        start: i32,
+        end: i32,
+        wait: Duration,
+    ) -> Result<bool, CallMiss> {
+        let conn = self.conn.clone();
+        self.rt.block_on(act_call(
+            &conn,
+            n,
+            IFACE_EDITABLE,
+            "DeleteText",
+            &(start, end),
+            wait,
+        ))
+    }
+
+    fn text_now(&mut self, n: &NodeRef, wait: Duration) -> Result<Option<String>, CallMiss> {
+        let conn = self.conn.clone();
+        self.rt
+            .block_on(tokio::time::timeout(wait, text_now(&conn, n)))
+            .unwrap_or(Err(CallMiss::Timeout))
     }
 }
 

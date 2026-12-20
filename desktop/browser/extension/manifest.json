@@ -1,13 +1,16 @@
 {
   "manifest_version": 3,
   "name": "Plutos page tools",
-  "version": "1.3.0",
-  "description": "Lets Plutos's assistant read and use the websites you allow, and summarise a page when you ask. Counts blocked trackers.",
+  "version": "1.4.0",
+  "description": "Summarises a page with Plutos's assistant when you ask, and counts blocked trackers. Turned on, it reads and uses sites you allow.",
   "browser_specific_settings": {
     "gecko": {
       "id": "browser@pikkoos.org",
       "strict_min_version": "140.0",
-      "data_collection_permissions": { "required": ["websiteContent", "websiteActivity", "browsingActivity"] }
+      "data_collection_permissions": {
+        "required": ["websiteContent"],
+        "optional": ["websiteActivity", "browsingActivity"]
+      }
     }
   },
   "incognito": "not_allowed",

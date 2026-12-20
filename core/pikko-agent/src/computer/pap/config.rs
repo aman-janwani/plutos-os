@@ -21,7 +21,16 @@
 //! bench_log = "/path/to/bench.jsonl"
 //! bench_task = "mail-send"  # the bench's labels for its lines (Task 7)
 //! bench_run = 3
+//! browser_addon = true      # the Firefox add-on's route for web pages (off by default)
 //! ```
+//!
+//! `browser_addon` (ADR-0043) is read twice, from this one file: by agentd,
+//! which tells the helper (`PapConfig`), so the helper opens the browser's
+//! socket only with it on; and by the add-on's native host
+//! (`pikko-browser-host`, [`browser_addon_on`]), which connects to that
+//! socket only with it on. Off, web pages are read through the
+//! accessibility bridge, under the same site rights and web rules. Only
+//! `true` turns it on.
 
 use std::path::{Path, PathBuf};
 
@@ -74,6 +83,10 @@ pub struct PapSettings {
     pub bench_task: String,
     /// `[pap] bench_run`: the benchmark's run number on each line.
     pub bench_run: u32,
+    /// `[pap] browser_addon`: the Firefox add-on's route for web pages
+    /// (Task 44d). Off by default (ADR-0043: Task 44h measured it short of
+    /// its bar); pages are then read through the accessibility bridge.
+    pub browser_addon: bool,
     /// The outline's line budget; `None` is no cap (`max_lines = 0`).
     pub max_lines: Option<u32>,
     /// How many children of one parent the outline shows; `None` is no cap
@@ -97,6 +110,7 @@ impl Default for PapSettings {
             bench_log: None,
             bench_task: String::new(),
             bench_run: 0,
+            browser_addon: false,
             max_lines: Some(DEFAULT_MAX_LINES),
             max_children: Some(DEFAULT_MAX_CHILDREN),
         }
@@ -154,6 +168,8 @@ impl PapSettings {
             }
             (None, None) => {}
         }
+        // Only a plain `true` turns the add-on's route on.
+        s.browser_addon = flag("browser_addon") == Some(true);
         if let Some(v) = int(pap, "fresh_outline_every", 1..=40) {
             s.fresh_outline_every = v;
         }
@@ -228,6 +244,7 @@ impl PapSettings {
             thin_min_nodes: self.thin_min_nodes,
             tile_px: self.tile_px,
             lesson: false,
+            browser_addon: self.browser_addon,
         }
     }
 
@@ -240,4 +257,24 @@ impl PapSettings {
             ..Shape::default()
         }
     }
+}
+
+/// agentd's config file, as agentd finds it: `$XDG_CONFIG_HOME/pikko/config.toml`,
+/// else `~/.config/pikko/config.toml`. None without either variable.
+pub fn config_file() -> Option<PathBuf> {
+    let non_empty = |k: &str| {
+        std::env::var_os(k)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let base =
+        non_empty("XDG_CONFIG_HOME").or_else(|| non_empty("HOME").map(|h| h.join(".config")))?;
+    Some(base.join("pikko").join("config.toml"))
+}
+
+/// Whether the Firefox add-on's route for web pages is on now (`[pap]
+/// browser_addon` in agentd's config file, read afresh). Off when the file
+/// is missing or unreadable.
+pub fn browser_addon_on() -> bool {
+    config_file().is_some_and(|p| PapSettings::load(&p).browser_addon)
 }

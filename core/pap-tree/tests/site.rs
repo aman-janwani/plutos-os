@@ -1,6 +1,6 @@
 //! Sites (Task 44a): the exact origin a browser reports for a page.
 
-use pap_tree::Site;
+use pap_tree::{Scripts, Site};
 
 fn site(url: &str) -> Option<String> {
     Site::from_url(url).map(|s| s.as_str().to_string())
@@ -205,4 +205,60 @@ fn a_page_site_travels_in_snapshots_and_diffs() {
         reader.apply(&frame(seq, seq - 1, Body::Diff(d))).unwrap();
         assert_eq!(reader.node(2).unwrap().site.as_deref(), site);
     }
+}
+
+#[test]
+fn a_look_alike_in_another_script_is_shown_as_xn_to_a_person_without_it() {
+    // KB ADR-0042: an all-Cyrillic "аррӏе.com" is one alphabet, so it is
+    // written in it; shown to a person without Russian, it is `xn--`.
+    let s = Site::from_url("https://аррӏе.com/").expect("a site");
+    assert_eq!(s.host(), "аррӏе.com");
+    let english = Scripts::of_languages(["en_US.UTF-8"]);
+    let shown = s.host_for(&english);
+    assert!(shown.starts_with("xn--"), "{shown}");
+    assert_eq!(shown, s.ascii_host());
+    assert_eq!(s.host_for(&Scripts::of_languages(["C"])), s.ascii_host());
+    // To a Russian speaker it is in Cyrillic.
+    assert_eq!(
+        s.host_for(&Scripts::of_languages(["ru_RU.UTF-8"])),
+        "аррӏе.com"
+    );
+    // A label that mixes alphabets is `xn--` to everyone.
+    let mixed = Site::from_url("https://аpple.com/").unwrap();
+    assert_eq!(
+        mixed.host_for(&Scripts::of_languages(["ru", "en"])),
+        "xn--pple-43d.com"
+    );
+}
+
+#[test]
+fn a_tamil_site_is_shown_in_tamil_to_a_tamil_speaker() {
+    let s = Site::from_url("https://தமிழ்நாடு.இந்தியா:8443/x").expect("a site");
+    assert_eq!(
+        s.host_for(&Scripts::of_languages(["ta_IN.UTF-8"])),
+        "தமிழ்நாடு.இந்தியா:8443"
+    );
+    // Also when Tamil is the person's second language.
+    assert_eq!(
+        s.host_for(&Scripts::of_languages(["en_IN", "ta"])),
+        "தமிழ்நாடு.இந்தியா:8443"
+    );
+    // Not to a person without it: every label `xn--`, the port kept.
+    let shown = s.host_for(&Scripts::of_languages(["en"]));
+    assert_eq!(shown, s.ascii_host());
+    assert!(shown.split('.').all(|l| l.starts_with("xn--")), "{shown}");
+    assert!(shown.ends_with(":8443"));
+    // A Latin name with accents is read by a Latin-script reader only.
+    let b = Site::from_url("https://bücher.de/").unwrap();
+    assert_eq!(b.host_for(&Scripts::of_languages(["de_DE"])), "bücher.de");
+    assert_eq!(
+        b.host_for(&Scripts::of_languages(["ta_IN"])),
+        "xn--bcher-kva.de"
+    );
+    // ASCII is shown as it is to everyone.
+    let m = Site::from_url("https://mail.example.com/").unwrap();
+    assert_eq!(
+        m.host_for(&Scripts::of_languages(["ta_IN"])),
+        "mail.example.com"
+    );
 }
