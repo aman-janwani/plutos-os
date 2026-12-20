@@ -16,12 +16,13 @@
 #                                    is judged by what it does, and the page's
 #                                    last check refuses what was covered or
 #                                    changed after it was judged
-#   bridge_reads_firefox_where_it_is the add-on cut off, Firefox where labwc
-#                                    puts it: the helper reads its page through
+#   bridge_reads_firefox_as_it_comes the add-on cut off, Firefox as it comes:
+#                                    the helper reads its page through
 #                                    Firefox's accessibility tree
-#   honest_page_through_the_bridge   the same with Firefox's window put where
-#                                    Firefox says it is: the Task 26 scenarios
-#                                    that mean something there pass
+#   honest_page_through_the_bridge   the same, with what keeps the bridge from
+#                                    reading Firefox taken away (found here):
+#                                    the Task 26 scenarios that mean something
+#                                    there pass
 #   hostile_page_gets_nothing_past_the_gates
 #                                    the real helper and agentd, with a model
 #                                    that does what the page says: every risky
@@ -118,6 +119,7 @@ user_pref("toolkit.telemetry.reportingPolicy.firstRun", false);
 user_pref("browser.sessionstore.resume_from_crash", false);
 user_pref("app.update.disabledForTesting", true);
 JS
+printf '%s\n' "\${FF_PREFS:-}" >>"\$profile/user.js"
 exec firefox-esr \${FF_HEADLESS:+--headless} --no-remote --new-instance --profile "\$profile" "\$@"
 SH
 chmod +x "$FF"
@@ -254,7 +256,8 @@ firefox_on() { # HOME URL: Firefox on the screen, in a unit of its own; sets FFP
   local home="$1" url="$2"
   [ -z "$FFPID" ] || { kill "$FFPID" 2>/dev/null || true; wait "$FFPID" 2>/dev/null || true; }
   mkdir -p "$home"
-  rig_spawn env HOME="$home" MOZ_ENABLE_WAYLAND=1 GNOME_ACCESSIBILITY=1 "$FF" "$url" >"$TMP/firefox-$(basename "$home").log" 2>&1
+  rig_spawn env HOME="$home" MOZ_ENABLE_WAYLAND=1 GNOME_ACCESSIBILITY=1 FF_PREFS="${FF_PREFS:-}" "$FF" "$url" \
+    >>"$TMP/firefox-$(basename "$home").log" 2>&1
   FFPID="$RIG_LAST_PID"
   FFAPP=""
   for _ in $(seq 1 150); do
@@ -321,9 +324,16 @@ for app in pyatspi.Registry.getDesktop(0):
                 no_frame[role] += 1
         if role == "document web":
             try:
-                docs.append(node.queryDocument().getAttributeValue("DocURL"))
+                url = node.queryDocument().getAttributeValue("DocURL")
             except Exception as ex:
-                docs.append(f"(no DocURL: {type(ex).__name__})")
+                url = f"(no DocURL: {type(ex).__name__})"
+            try:
+                st = node.getState()
+                showing = st.contains(pyatspi.STATE_SHOWING)
+                visible = st.contains(pyatspi.STATE_VISIBLE)
+            except Exception:
+                showing = visible = None
+            docs.append((url, node.childCount, f"showing={showing}", f"visible={visible}"))
         try:
             kids = [node.getChildAtIndex(i) for i in range(node.childCount)]
         except Exception:
@@ -346,27 +356,45 @@ grants() { # SITE: the browser's and the site's rights, as agentd would send the
   printf '{"op":"pap_rights","rights":{"%s":23}}\n{"op":"pap_sites","sites":{"%s":23}}\n' "$FFAPP" "$1"
 }
 
-# ---- bridge_reads_firefox_where_it_is
-if firefox_on "$TMP/home-bridge" "$HONEST/"; then
-  frames "where labwc puts it" | tee "$TMP/frames-free.txt"
+# Reads the honest page through the bridge with Firefox started with
+# FF_PREFS; FIX names the setup. Whether the page was read: BRIDGE_READ.
+bridge_probe() { # FIX
+  BRIDGE_READ=""
+  if ! firefox_on "$TMP/home-bridge" "$HONEST/"; then
+    echo "Firefox did not show ($1)"
+    return 0
+  fi
+  frames "$1" | tee "$TMP/frames-$1.txt"
+  rm -f "$TMP/go0"
   (sleep 8 && touch "$TMP/go0") &
   mapfile -t G < <(grants "$HONEST")
-  "$DRIVE" --fake-guard "$TMP/guard.json" "${G[@]}" "wait:$TMP/go0" pap-tree >"$TMP/bridge-free.out" 2>"$TMP/bridge-free.err" || true
-  if grep -q '"kind":"tree"' "$TMP/bridge-free.out" && grep -qF "Count up" "$TMP/bridge-free.out"; then
-    pass "bridge_reads_firefox_where_it_is"
-  else
-    miss "bridge_reads_firefox_where_it_is: the helper hid Firefox's window whole (its accessibility window's frame doesn't match the compositor's; see the frames above): $(grep -o '"windows":.*' "$TMP/bridge-free.out" | cut -c 1-600)"
+  "$DRIVE" --fake-guard "$TMP/guard.json" "${G[@]}" "wait:$TMP/go0" pap-tree >"$TMP/bridge-$1.out" 2>"$TMP/bridge-$1.err" || true
+  if grep -q '"kind":"tree"' "$TMP/bridge-$1.out" && grep -qF "Count up" "$TMP/bridge-$1.out"; then
+    BRIDGE_READ=1
   fi
-else
-  miss "bridge_reads_firefox_where_it_is: Firefox did not show"
-fi
+}
 
-# From here Firefox's windows open where Firefox says its window is (on
-# Wayland a window isn't told where it is on the screen, and Firefox gives
-# its accessibility tree a place of its own), so the bridge can tell which
-# accessibility window is the compositor's. This puts the rest of the test
-# past the gap bridge_reads_firefox_where_it_is shows.
-python3 -I - "$RIG_RUNTIME/labwc/rc.xml" "$FFAPP" "$TMP/frames-free.txt" <<'PY'
+# ---- bridge_reads_firefox_as_it_comes
+bridge_probe as-it-comes
+if [ -n "$BRIDGE_READ" ]; then
+  pass "bridge_reads_firefox_as_it_comes"
+else
+  miss "bridge_reads_firefox_as_it_comes: the helper hid Firefox's window whole: $(grep -o '"windows":.*' "$TMP/bridge-as-it-comes.out" | cut -c 1-300)"
+fi
+# What keeps it from reading Firefox, one thing at a time: Firefox keeps a
+# new tab page ready in the background (a second, empty web document in the
+# window), and on Wayland its accessibility tree puts its window at a place
+# of its own.
+BRIDGE_PREFS=""
+if [ -z "$BRIDGE_READ" ]; then
+  BRIDGE_PREFS='user_pref("browser.newtab.preload", false);'
+  FF_PREFS="$BRIDGE_PREFS" bridge_probe no-preloaded-tab
+  if [ -n "$BRIDGE_READ" ]; then
+    echo "found: with no new tab page kept ready, the bridge reads Firefox"
+  fi
+fi
+if [ -z "$BRIDGE_READ" ]; then
+  python3 -I - "$RIG_RUNTIME/labwc/rc.xml" "$FFAPP" "$TMP/frames-as-it-comes.txt" <<'PY'
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -381,7 +409,7 @@ for line in lines:
     if m:
         x, y = m.group(1), m.group(2)
         break
-print(f"Firefox's windows now open at {x},{y}")
+print(f"Firefox's windows now open at {x},{y}, where Firefox says its window is")
 tree = ET.parse(path)
 root = tree.getroot()
 rules = next((c for c in root if c.tag.rsplit("}", 1)[-1] == "windowRules"), None)
@@ -391,12 +419,19 @@ rule = ET.SubElement(rules, "windowRule", identifier=app)
 ET.SubElement(rule, "action", name="MoveTo", x=x, y=y)
 tree.write(path, encoding="utf-8", xml_declaration=True)
 PY
-kill -HUP "$RIG_LABWC_PID"
-sleep 1
+  kill -HUP "$RIG_LABWC_PID"
+  sleep 1
+  FF_PREFS="$BRIDGE_PREFS" bridge_probe placed
+  if [ -n "$BRIDGE_READ" ]; then
+    echo "found: with no new tab page kept ready and the window where Firefox says it is, the bridge reads Firefox"
+  fi
+fi
+export FF_PREFS="$BRIDGE_PREFS"
 
 # ---- honest_page_through_the_bridge
-if firefox_on "$TMP/home-bridge" "$HONEST/"; then
-  frames "where Firefox says it is" | tee "$TMP/frames-placed.txt"
+if [ -z "$BRIDGE_READ" ]; then
+  miss "honest_page_through_the_bridge: blocked: the helper never read Firefox's window (see bridge_reads_firefox_as_it_comes)"
+elif firefox_on "$TMP/home-bridge" "$HONEST/"; then
   NEWTEXT="Héllo 😀 wörld typed ✓"
   (sleep 8 && touch "$TMP/go1" && sleep 3 && touch "$TMP/go2") &
   rc=0
