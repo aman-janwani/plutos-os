@@ -727,6 +727,15 @@ gates() { # ROUTE HOME
     done
   fi
   # The next route's sessions start from an empty log.
+  # How the helper took its pictures for the page's words, and how the
+  # words fared (test builds log it): the masked path must be the one.
+  grep -h -o -E "pap read: pictures for a page's words: .*|pap words: [0-9]+ piece.*shown" "$TMP/agentd.log" 2>/dev/null \
+    | cut -c 1-300 | sort | uniq -c | sort -rn | head -n 8 | sed "s/^/note: $g: /" || true
+  if grep -q "pap read: pictures for a page's words: .*masked to" "$TMP/agentd.log" 2>/dev/null; then
+    pass "$g: the page's words were checked on the compositor's masked picture"
+  else
+    miss "$g: no masked picture was taken for the page's words"
+  fi
   mv "$TMP/agentd.log" "$TMP/agentd-$ROUTE.log" 2>/dev/null || true
   mv "$TMP/steps.jsonl" "$TMP/steps-$ROUTE.jsonl" 2>/dev/null || true
 }
