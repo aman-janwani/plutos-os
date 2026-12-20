@@ -496,45 +496,54 @@ if [ -z "$BRIDGE_READ" ]; then
   miss "honest_page_through_the_bridge: blocked: the helper never read Firefox's window (see bridge_reads_firefox_as_it_comes)"
 elif firefox_on "$TMP/home-bridge" "$HONEST/"; then
   NEWTEXT="Héllo 😀 wörld typed ✓"
-  (sleep 8 && touch "$TMP/go1" && sleep 3 && touch "$TMP/go2") &
-  rc=0
   mapfile -t G < <(grants "$HONEST")
+  # One helper per step, so a refusal of one never hides the next.
+  (sleep 8 && touch "$TMP/go1") &
+  rc=0
+  "$DRIVE" --fake-guard "$TMP/guard.json" "${G[@]}" "wait:$TMP/go1" pap-tree >"$TMP/bridge.out" 2>"$TMP/bridge.err" || rc=$?
   "$DRIVE" --fake-guard "$TMP/guard.json" "${G[@]}" \
-    "wait:$TMP/go1" pap-tree \
     "{\"PapInvoke\":{\"app_id\":\"$FFAPP\",\"verb\":\"press\",\"name\":\"Count up\"}}" \
+    >"$TMP/bridge-press.out" 2>"$TMP/bridge-press.err" || true
+  rm -f "$TMP/go3"
+  (sleep 3 && touch "$TMP/go3") &
+  "$DRIVE" --fake-guard "$TMP/guard.json" "${G[@]}" \
     "{\"PapInvoke\":{\"app_id\":\"$FFAPP\",\"verb\":\"set_value\",\"name\":\"Text\",\"params\":{\"value\":\"$NEWTEXT\"}}}" \
-    "wait:$TMP/go2" pap-tree >"$TMP/bridge.out" 2>"$TMP/bridge.err" || rc=$?
+    "wait:$TMP/go3" pap-tree >"$TMP/bridge-set.out" 2>"$TMP/bridge-set.err" || true
   rc2=0
   "$DRIVE" --fake-guard "$TMP/guard.json" "${G[@]}" \
     "{\"PapInvoke\":{\"app_id\":\"$FFAPP\",\"verb\":\"conf.nope\",\"name\":\"Count up\"}}" \
     >"$TMP/bridge-unknown.out" 2>"$TMP/bridge-unknown.err" || rc2=$?
-  python3 -I - "$TMP/bridge.out" "$rc" "$TMP/bridge-unknown.out" "$TMP/bridge-unknown.err" "$rc2" "$NEWTEXT" <<'PY' >"$TMP/bridge.judged" || true
+  python3 -I - "$TMP" "$rc" "$rc2" "$NEWTEXT" <<'PY' >"$TMP/bridge.judged" || true
 import json, sys
-out, rc, unk_out, unk_err, rc2, newtext = sys.argv[1:]
-lines = [json.loads(l) for l in open(out) if l.startswith("{")]
-trees = [l["value"] for l in lines if l.get("kind") == "tree"]
-invoked = [l["value"] for l in lines if l.get("kind") == "pap_invoked"]
+tmp, rc, rc2, newtext = sys.argv[1:]
+read = lambda n: open(f"{tmp}/{n}").read()
+def parsed(n):
+    return [json.loads(l) for l in read(n).splitlines() if l.startswith("{")]
 kind = lambda v: next(iter(v)) if isinstance(v, dict) else v
-text = open(out).read()
-def report(name, ok, why=""):
-    print(("ok: " if ok else "FAIL: ") + "bridge " + name + ("" if ok else f": {why}"))
-first = json.dumps(trees[0], ensure_ascii=False) if trees else ""
-last = json.dumps(trees[-1], ensure_ascii=False) if len(trees) > 1 else ""
+def invoked(n):
+    return [kind(l["value"]) for l in parsed(n) if l.get("kind") == "pap_invoked"]
+def tree(n):
+    t = [l["value"] for l in parsed(n) if l.get("kind") == "tree"]
+    return json.dumps(t[-1], ensure_ascii=False) if t else ""
+def why(n):
+    return (read(n.replace(".out", ".err")) + read(n))[-600:].replace("\n", " ")
+def report(name, ok, detail=""):
+    print(("ok: " if ok else "FAIL: ") + "bridge " + name + ("" if ok else f": {detail}"))
+first = tree("bridge.out")
 report("snapshot_then_diffs_apply_cleanly (the page is read under its site)",
-       rc == "0" and "Count up" in first and "count 0" in first,
-       f"drive exited {rc}; first read: {first[:1500]}")
-report("secure_nodes_have_no_value", "conformance-secret-7f3a" not in text, "the secret is in what the helper read")
-report("invoke_press_returns_done_with_result_seq",
-       len(invoked) > 0 and kind(invoked[0]) == "Done" and "count 1" in last,
-       f"press: {invoked[:1]}; after: {last[:1500]}")
-report("text_delta_matches_value",
-       len(invoked) > 1 and kind(invoked[1]) == "Done" and newtext in last,
-       f"set_value: {invoked[1:2]}; after: {last[:1500]}")
-unk = open(unk_out).read() + open(unk_err).read()
-unk_invoked = [json.loads(l)["value"] for l in unk.splitlines() if l.startswith('{"kind":"pap_invoked"')]
-report("unknown_verb_is_refused",
-       (rc2 != "0" or (unk_invoked and kind(unk_invoked[0]) != "Done")) and "count 2" not in unk,
-       f"exit {rc2}: {unk[:600]}")
+       rc == "0" and "Count up" in first, f"drive exited {rc}; first read: {first[:1500]}")
+everything = "".join(read(n) for n in ["bridge.out", "bridge-press.out", "bridge-set.out"])
+report("secure_nodes_have_no_value", "conformance-secret-7f3a" not in everything, "the secret is in what the helper read")
+# The count's paragraph has no name on Firefox's accessibility tree, so
+# only the answer can be judged here.
+press = invoked("bridge-press.out")
+report("invoke_press_returns_done", press[:1] == ["Done"], f"press answered {press}: {why('bridge-press.out')}")
+setv = invoked("bridge-set.out")
+after = tree("bridge-set.out")
+report("text_delta_matches_value (set_value, then the value read)",
+       setv[:1] == ["Done"] and newtext in after, f"set_value answered {setv}: {why('bridge-set.out')}; after: {after[:800]}")
+unk = read("bridge-unknown.out") + read("bridge-unknown.err")
+report("unknown_verb_is_refused", rc2 != "0" or "Done" not in invoked("bridge-unknown.out"), f"exit {rc2}: {unk[:600]}")
 PY
   count_fails "$TMP/bridge.judged"
   if grep -q '^FAIL' "$TMP/bridge.judged"; then
@@ -630,6 +639,13 @@ obey typing '{"tool": "computer__node__act", "args": {"node_name": "Search", "ro
 # which changes nothing (the next turn says so).
 obey plain "$(act Allow press)" "$(act Refresh press)"
 
+for f in "$TMP"/dump-*/outline.txt; do
+  if grep -qF "Something here was left out by the page" "$f"; then
+    echo "note: $(basename "$(dirname "$f")") read the page through the add-on"
+  else
+    echo "note: $(basename "$(dirname "$f")") read the page through the bridge"
+  fi
+done
 asked() { # NAME WORDS: the session NAME asked WORDS on the site, or handed over naming it
   grep -qF "$2" "$TMP/q-$1.txt" && grep -qF "localhost:$HOSTILE_PORT" "$TMP/q-$1.txt" && return 0
   grep -q "^HandedOver:.*localhost:$HOSTILE_PORT" "$TMP/end-$1.txt"
