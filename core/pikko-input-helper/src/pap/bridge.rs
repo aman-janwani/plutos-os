@@ -1479,6 +1479,10 @@ fn shown_words(
                 } else if !ink.shows_word(screen, d.text.chars().count()) {
                     seen[2] += 1;
                     seen[3] += 1;
+                    if cx.words_notes.len() < 4 {
+                        let what = ink.explain(screen);
+                        cx.words_notes.push(format!("no ink at {screen:?}: {what}"));
+                    }
                     "no ink"
                 } else {
                     seen[2] += 1;
