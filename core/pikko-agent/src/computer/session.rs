@@ -309,14 +309,7 @@ pub fn site_card_words(site: &str) -> String {
     format!("This is on {}.", shown_site(site))
 }
 
-/// Why a send, delete or spend on a web page goes to the person: its card
-/// couldn't show the real button, and a page's words alone can lie.
-pub fn site_hand_over_words(site: &str) -> String {
-    format!(
-        "This needs you: I couldn't show you the real button on {}, so please press it yourself if it's what you want.",
-        shown_site(site)
-    )
-}
+pub use super::rules::site_hand_over_words;
 
 /// The mark of a session that pictured a browser before any tree was read
 /// (Task 44f): a page was read whose site nobody can tell.
