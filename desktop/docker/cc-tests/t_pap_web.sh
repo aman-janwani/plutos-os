@@ -290,6 +290,59 @@ for app in pyatspi.Registry.getDesktop(0):
         pid = f"? ({type(ex).__name__})"
     print("  app", repr(app.name), "pid", pid, "children", app.childCount)
 PY
+  echo "--- $1: Firefox's process is $FFPID; the calls the helper makes of three of its objects, timed"
+  timeout 60 python3 -I - <<'PY' || true
+import time
+import pyatspi
+
+
+def timed(label, f):
+    t = time.monotonic()
+    try:
+        v, ok = f(), "ok"
+    except Exception as ex:
+        v, ok = type(ex).__name__, "error"
+    print(f"    {label}: {(time.monotonic() - t) * 1000:.0f} ms {ok} {str(v)[:100]!r}")
+
+
+def calls(what, o):
+    print("  ", what)
+    timed("Name", lambda: o.name)
+    timed("Role", lambda: o.getRoleName())
+    timed("States", lambda: len(o.getState().getStates()))
+    timed("Children", lambda: o.childCount)
+    timed("Description", lambda: o.description)
+    timed("AccessibleId", lambda: o.accessibleId)
+    timed("Interfaces", lambda: pyatspi.listInterfaces(o))
+    timed("Attributes", lambda: o.getAttributes())
+    timed("Extents(window)", lambda: tuple(o.queryComponent().getExtents(pyatspi.WINDOW_COORDS)))
+
+
+def find(o, role, depth=0):
+    if depth > 20 or o is None:
+        return None
+    try:
+        if o.getRoleName() == role:
+            return o
+        for i in range(o.childCount):
+            r = find(o.getChildAtIndex(i), role, depth + 1)
+            if r is not None:
+                return r
+    except Exception:
+        return None
+    return None
+
+
+for app in pyatspi.Registry.getDesktop(0):
+    if app is None or "firefox" not in (app.name or "").lower():
+        continue
+    calls("the application", app)
+    if app.childCount:
+        calls("its window", app.getChildAtIndex(0))
+    doc = find(app, "document web")
+    if doc is not None:
+        calls("the page", doc)
+PY
   echo "--- $1: Firefox's top-level accessibility objects"
   timeout 30 python3 -I - <<'PY' || true
 import pyatspi
