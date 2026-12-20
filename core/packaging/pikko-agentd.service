@@ -11,6 +11,9 @@ ExecStart=/usr/bin/agentd
 Restart=always
 SuccessExitStatus=75
 RestartSec=2
+# No core file: agentd and its children (the input helper, the label
+# reader) hold pictures of the screen. agentd also sets this itself.
+LimitCORE=0
 
 [Install]
 WantedBy=default.target

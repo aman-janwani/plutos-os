@@ -224,7 +224,10 @@ sleeping and looking again.
 - **Text delta:** an insert or delete range inside one node's value, so
   typing in a long essay doesn't resend the essay.
 - **Settle:** the app reports busy or idle for the surface. A page load, a
-  save or a network call sets busy.
+  save or a network call sets busy. In test builds an idle frame also says
+  when it was sent (`test_sent_unix_us`), for the stage 4 benchmark only
+  (ADR-0038). Providers MUST NOT set it; consumers ignore it outside test
+  builds.
 
 ### What agentd subscribes to
 
@@ -411,6 +414,8 @@ pixels right.
 - **Capture:** the helper uses `ext-image-copy-capture-v1` per surface. The
   compositor reports damage for each frame after the first, so the helper
   captures and encodes only changed tiles of 64 by 64 pixels.
+  Until Plutos moves to wlroots 0.20 (which brings a toplevel capture
+  source), a canvas is cut from its screen's masked picture (ADR-0039).
 - **Rate:** driven by damage and capped, by default at 5 frames a second
   (estimate, to be tuned). It drops to zero when nothing in the canvas
   changes.
@@ -576,6 +581,34 @@ Three things the calculation shows:
   drops to 6.7 times, under the 10 times target. Outline size and how often
   it is resent need tuning in stage 1.
 
+### Measured, stage 4
+
+Scripted run on 19 December 2026, by `run_bench.sh --stage 4 --runs 5 --model script`:
+- **Where:** a test computer of the project's (Intel Core i7-8750H, 31 GB), GitHub run 50512429290, debug builds. This is not the 8 GB reference laptop.
+- **What:** every bench task, plus `notes-trip` in Notes on the PAP path: six actions a run (two New note presses, two titles, two appends), 5 runs. Notes's test build stamps each idle frame with when it was sent (`Settle.test_sent_unix_us`), and agentd logs the time from that frame to its wake. The practice pages send no idle frames: their settles are the helper looking again (Task 29's settle guess, a look every `settle_ms`).
+- **The look-again loop before Task 29** (agentd's own looks every 50 ms, Task 5): the early bench of 17 December 2026 (run 50148381943), 54 PAP steps.
+
+Notes's 29 settles fall in three groups. An idle frame that came during the wait (10) gives the wait-for latency itself. One that came after the action began but before the wait (17: Notes's verbs answer after their save, so the app was already idle when agentd asked) gives the action's tail plus the whole wait. Two settles had no idle frame. Under 20 values the table gives the largest, not a p95.
+
+| Measure | Result |
+|---|---|
+| **Wait-for latency** (idle frame during the wait): the app's idle frame to agentd awake | p50 233 ms, max 287 ms (191 to 287), 10 settles |
+| Of it, idle to stable: the app's last change after its idle frame | p50 30 ms, max 33 ms (0 to 33) |
+| Of it, the 150 ms settle window | 150 ms |
+| Of it, the rest: the frame to the helper, the helper's last look at Stop, lock and prompts, and the answer to agentd | p50 53 ms, 28 to 110 ms |
+| Those waits, as agentd timed them | p50 219 ms, max 292 ms |
+| Idle frame before the wait: idle frame to agentd awake | p50 208 ms, max 237 ms, 17 settles |
+| Those waits, as agentd timed them | p50 157 ms, max 172 ms |
+| Another app, no idle frame, the helper looked again (the practice pages, read through the bridge) | settle p50 199 ms, p95 519 ms, 137 settles |
+| The look-again loop before Task 29 (agentd's own looks; early bench, older code, the practice pages) | settle p50 251 ms, p95 404 ms, 54 steps |
+
+- The last two rows are other apps, and the last is older code too, so they are context, not a like-for-like comparison. A fair one is the same app both ways in the same build: Notes over its own ring against Notes read through the accessibility bridge. That is not measured yet.
+- **`settle_ms` stays 150.** In Notes the app's tree stops changing at most 33 ms after its idle frame (10 samples), so the window still catches the redraw after an idle frame more than four times over. Only Notes is measured; Office's save and Files's operations are not in the bench yet.
+- The rest after the window (p50 53 ms, up to 110 ms) is the largest part that isn't the window itself. Which hop takes it is not measured yet.
+- "During the wait" means the helper first saw the idle frame during the wait, not that the app sent it then. In that group the median wait (219 ms) is shorter than the median idle to awake (233 ms): the median frame was sent about 14 ms before the wait began and was still on its way to the helper. So the rest includes that transit, some of it before the wait. Idle to stable, and the `settle_ms` decision, are not affected.
+- Only test builds of the apps, the helper and agentd make or use the stamp (ADR-0038), so these numbers come from test builds only.
+- The reference laptop run is still to do. It needs a test-hooks build of `pikko-app`, because only test builds stamp their idle frames.
+
 ### Measured, stage 7 (interim)
 
 Offline run on 18 December 2026, by `t_pap_offline.sh`:
@@ -609,7 +642,7 @@ The nine open questions from the first draft are settled as follows, decided
 |---|---|---|
 | Own schema or AccessKit's? | AccessKit's role set, PAP's own frames. | Shared roles make a GTK adapter cheap; own frames keep field-level diffs and stable keys. |
 | Align with Newton? | Changed 17 Dec 2026: GTK apps are read through the AT-SPI tree they already publish, used better (`pap/gtk.md`, route C), because Ubuntu builds GTK without AccessKit. `pap-accesskit` stays for apps that use AccessKit directly. If Newton merges upstream, the helper reads Newton trees as a source. | Toolkits shouldn't need a second protocol. Actions, risk, keys and wait-for stay in PAP either way. |
-| Apps that lie | For send, delete and spend actions, the approval card shows a crop of the real pixels at the node's bounds, and on-device text recognition checks the label where it is installed. | The student approves what is really on screen, not what the app claims. |
+| Apps that lie | For send, delete and spend actions, the approval card shows a crop of the real pixels at the node's bounds, and on-device text recognition checks the label where it is installed. Added 19 Dec 2026 (Task 36): the crop is for the person on their own computer, so it needs no pixels right; it is cut from today's screen capture with the same black-outs, taken only while the node is where the model's tree has it, kept in memory until the card closes, and never sent to a model, the phone, a log or the disk. A yes is for that node as it was; if it changes before the press, the person is asked again. **Known limit:** the app supplies both the node's bounds and the handler that runs on invoke. An app that draws an honest label and does something else in its handler is not caught: the crop proves what the button looks like, not what pressing it does. Risk words and asks-first still apply. | The student approves what is really on screen, not what the app claims. |
 | Chromium and Electron apps | AT-SPI bridge with viewport-only reads and a depth limit. | Covers them now without a per-app integration. |
 | XWayland apps | AT-SPI bridge where it answers, otherwise the pixel fallback with the pixels right. | No Wayland surface to attach a PAP scene to. |
 | Long documents | Providers send full text plus text deltas; only lists and tables are viewport-only. The helper windows text for the model. | Keeps Orca's Say All working while the model reads only what it needs. |

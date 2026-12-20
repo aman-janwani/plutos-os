@@ -1,0 +1,11 @@
+<!doctype html>
+<!-- Test page (Task 45f): a text box with no beforeunload handler. Text typed
+     here must keep the tab awake all the same. -->
+<meta charset="utf-8">
+<title>notes</title>
+<textarea id="t" autofocus rows="6" cols="60"></textarea>
+<script>
+  document.getElementById("t").addEventListener("input", (e) => {
+    document.title = "notes " + e.target.value;
+  });
+</script>

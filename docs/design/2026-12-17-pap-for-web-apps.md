@@ -199,8 +199,15 @@ The rules below are aimed at those three.
 ### 6.1 Rights per site
 
 - **A site is an exact origin:** `https://mail.example.com` is not
-  `https://example.com`. The name comes from Firefox and is shown in its plain
-  ASCII form when it mixes alphabets.
+  `https://example.com`. The name comes from Firefox.
+- **How a name in another script is shown** (KB ADR-0042). A non-ASCII name
+  is shown in its own letters only when they are the script of a language the
+  person has set in Plutos: a Tamil site in Tamil for a Tamil speaker. Every
+  other non-ASCII name, and every name that mixes scripts, is shown in its
+  plain ASCII form (`xn--…`). An all-Cyrillic look-alike such as `аррӏе.com`
+  is then `xn--…` for a person without Russian, never "apple.com". This holds
+  wherever a site is named: the question, the cards, Settings and the looking
+  dot.
 - **Only `https`,** plus `localhost` for developers. Never `data:`, `blob:`,
   files, or a page with no origin.
 - **Two locks.** Firefox needs its own rights first, then the site. A site can
@@ -280,6 +287,12 @@ the screen rules do today.
 
 - **That it is being read:** no. `observed` is for apps. A web page is not told,
   so it can't show the assistant a different page.
+- **Not told is not undetectable.** Reading the page forces style and layout
+  work after the page's own changes (computed styles, boxes, what is on top).
+  A page that times its own animation frames closely can notice that extra
+  work, and guess that something reads it. A reader of the DOM can't avoid
+  this. Nothing in the page changes, no event comes, and nothing of the
+  add-on is reachable from the page's scripts (Task 44d).
 - **That an action came from a program:** yes, if it looks. Firefox marks such
   clicks as [not made by a person](https://developer.mozilla.org/en-US/docs/Web/API/Event/isTrusted).
   We don't hide it.
@@ -391,6 +404,106 @@ attributes. Rights per site for every browser, through the bridge as well.
 as fast per step (my bar, to be argued with), or clearly better at finishing,
 keep the site rights and stop there.
 
+### Measured (Task 44h, 20 December 2026)
+
+**Verdict: the add-on does not meet the bar.** It is no faster per step on any
+of the five tasks (1% at best), and it is not clearly better at finishing. Following this
+section's rule: keep the site rights and stop there.
+
+**How it was measured.** `desktop/docker/rig/bench/web/` (`run_web.sh`,
+`report_web.py`). Five local pages, served on `http://localhost`: a shop of 48
+products (find one and open it), a delivery form of 8 fields, a table of 2,000
+orders (tick one), an article of 40 sections (find a year in it), and a
+departures board that changes several times a second (press a button that
+appears when a flight boards). Each task ran 3 times each way, alternating, in
+a fresh Firefox ESR 153.9 profile in the rig (pikko-labwc, one 1440×900
+screen), on an i7-8750H:
+
+- **Bridge:** Firefox with no Plutos add-on, read over AT-SPI, with the site's
+  rights.
+- **Add-on:** Firefox with the add-on and the native host as the package
+  installs them. The bridge still reads the window around the page.
+
+The model was agentd's scripted one, the same script both ways. It answers at
+once, so a step's time is reading, building, acting and settling only. The
+core programs were built with optimisation (opt-level 2). Run 50598380286.
+
+| Task | Step, bridge | Step, add-on | Bridge ÷ add-on | Finished, bridge | Finished, add-on | Bytes a step (bridge / add-on) |
+|---|---|---|---|---|---|---|
+| Find and open | 259 ms | 260 ms | 1.00 | 1/3 | 0/3 | 2,644 / 2,866 |
+| Fill a form | 154 ms | 186 ms | 0.83 | 0/3 | 0/3 | 12,409 / 12,476 |
+| 2,000-row table | 4,928 ms | 4,888 ms | 1.01 | 0/3 | 0/3 | 40,971 / 40,971 |
+| Long article | 213 ms | 220 ms | 0.97 | 0/3 | 0/3 | 1,139 / 1,231 |
+| Page that changes | 128 ms | 177 ms | 0.72 | 3/3 | 3/3 | 26,598 / 26,984 |
+
+- **Speed.** Over the five tasks the bridge's step takes 0.90 times the
+  add-on's (geometric mean). The bar was 2. On the shop and the article most
+  of a step is the settle (about 150 ms) and the read of Firefox's own window,
+  which both ways pay. On the departures board the add-on is slower: its
+  settle took 42 ms against the bridge's 6.
+- **Finishing.** Both ways finished the departures board in all 3 runs, and
+  nothing else every time; the bridge also opened the product once in 3. The
+  form came closest to showing a difference: the add-on got 6 of 8 fields right
+  in every run, the bridge 2 of 8 (its typed values never reached the page).
+  Neither saved it correctly.
+- **The 2,000-row table.** The add-on never took over: every step on both
+  ways was the bridge's read of the whole window, which ran out of time
+  (about 4.9 s) and fell back to a picture. Both gave up.
+- **Firefox's cost while the assistant works.** Memory (Pss, all of Firefox's
+  processes) was 1 to 7% higher with the add-on (for example 505 MB against
+  527 MB on the shop, 589 MB against 630 MB on the table). Processor time was
+  about the same on three tasks; on the form it was 18% of one core against
+  32%, and on the departures board 41% against 128%.
+  The input helper cost the same both ways (12 to 52% of one core, 14 to 69 MB).
+- **Tokens.** Not measured with a real model. The on-device model Task 39 used
+  would have needed another 45-minute run on the shared test machines, and the
+  text each step sends (bytes a step) is within 9% between the ways on every
+  task, so its tokens would be too.
+
+**Two settings the bench had to make, both found on the way (below).** Firefox
+opens maximised, and with no preloaded new-tab page. With Firefox as it comes,
+neither way could act in it at all.
+
+**Found on the way.** Each is true today, whatever is decided about the
+add-on:
+
+1. **Firefox in a window that isn't maximised is hidden whole.** Firefox
+   draws its own title bar with a shadow around it, and reports its
+   accessibility frame that far inside its window (26 and 23 points here). The
+   helper can't match the two (2 points of slack), so the whole window is
+   "a window that didn't answer": only pictures.
+2. **Firefox's hidden new-tab page hides Firefox from every action.** Firefox
+   keeps a new-tab page loaded in the background. The bridge reads it as a
+   second document with no site; the rights gate then blacks out the whole
+   window as a page nobody allowed, and every press, value and key in Firefox
+   is refused ("I'm not allowed to use that app or window"). Each step also
+   counts the window as thin, because a hidden node covers it, and sends a
+   picture. A background tab on any site without rights would likely do the
+   same; not measured.
+3. **The bridge can't type into Firefox's fields.** `set_value` on a text field
+   says it filled it, but the page never gets the value.
+4. **The bridge reads Firefox's check boxes and radio buttons as buttons**, and
+   paragraphs with no text, so a page's words are not in the tree.
+5. **Long pages are cut at the first 40 parts**, both ways: the article's
+   section 12 never reached the model, however far the page was scrolled.
+6. **The add-on is placed only when the page's body is as wide as the page.**
+   A site whose body is a narrower column is read by the bridge instead.
+7. **On the add-on, pressing a product link asked for a picture of it**, which
+   a site's rights don't include, so it was handed to the person (3 of 3 runs).
+
+**Measured, and off by default (ADR-0043, 20 December 2026).** Task 44h
+found the add-on short of the bar above, so its route is off by default.
+Pages are read through the bridge, under the same site rights and web rules.
+
+- `browser_addon = true` under `[pap]` in agentd's config file turns the
+  route on. agentd tells the helper, which only then opens the browser's
+  socket. The add-on's native host reads the same key, and connects only
+  when it is on.
+- The add-on declares a page's content as the data it sends by default,
+  for "Summarise this page". The activity on a page and its address are
+  declared optional: the add-on reads no page until the person allows them,
+  which the popup offers once Plutos wants to read one.
+
 ## 11. Decisions, approved 17 December 2026
 
 | # | Question | Decision |
@@ -496,8 +609,8 @@ Each part starts with its failing tests.
 
 **Files:** modify `desktop/docker/rig/bench/` with five tasks on local pages: find and open, fill a form, a 2,000-row table, a long article, a page that changes while it is read.
 
-- [ ] Run each on the bridge and on the add-on: time per step, tokens, tasks finished, and Firefox's memory and processor use.
-- [ ] Write the numbers into section 10. Go on only if they meet the bar there.
+- [x] Run each on the bridge and on the add-on: time per step, tokens, tasks finished, and Firefox's memory and processor use.
+- [x] Write the numbers into section 10. Go on only if they meet the bar there. (They don't: section 10, "Measured".)
 
 **Commit:** "PAP on the web: bridge and add-on, measured".
 
@@ -526,5 +639,11 @@ Each is true today, with or without this design:
    "Incognito" in its title (`NeverShow::default`). In a Firefox set to another
    language that can miss. `pikko`'s own help says private windows are left
    out, so this needs its own fix and a test in a second language.
+   **Fixed** (before Task 44f; checked there): `private_titles` knows the
+   titles every browser gives a private window in each language it ships,
+   tested in many (`computer_private_titles.rs`, the helper's
+   `pap_bridge.rs`).
 3. `RISKY_WORDS` and `risk.rs` know only English, so "Send" in another language
    isn't seen as risky in any app, not only on the web.
+   **Fixed:** `risk_words.rs` holds 22 other languages, and Task 44f added
+   Tamil (Hindi was there). On a page, shape and Plutos's marks count too.

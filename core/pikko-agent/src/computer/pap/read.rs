@@ -28,6 +28,21 @@ pub fn fence(window: &str) -> String {
     wrap_untrusted("text on screen", window)
 }
 
+/// As [`fence`], for text of a web page on `site` (Task 44f): the fence
+/// names it.
+pub fn fence_from(window: &str, site: Option<&str>) -> String {
+    match site {
+        Some(site) => wrap_untrusted(
+            &format!(
+                "text on screen, from a web page on {}",
+                crate::computer::rules::shown_site(site)
+            ),
+            window,
+        ),
+        None => fence(window),
+    }
+}
+
 /// As [`read_text`], not yet fenced.
 pub fn read_window(m: &Mirror, id: u64, from: u32, len: u32) -> Result<String, &'static str> {
     let n = m.node(id).ok_or(NOT_THERE)?;

@@ -87,6 +87,82 @@ pub fn redact_image(
     Some(img)
 }
 
+/// What a risky step would press, for this computer's approval card (Task
+/// 36): `area` (in screen points) cut from the picture after the same black
+/// boxes as [`redact`]. `None` when that failed or `area` is off the
+/// picture (then the card shows no picture).
+pub fn crop_redacted(
+    capture: &Capture,
+    elements: &[Element],
+    never_show: &NeverShow,
+    area: &Rect,
+) -> Option<image::RgbaImage> {
+    let img = redact_image(capture, elements, never_show)?;
+    let (w, h) = (img.width() as f64, img.height() as f64);
+    let (x0, y0, x1, y1) = to_pixels(area, capture)?;
+    let (x0, y0) = (
+        x0.floor().clamp(0.0, w) as u32,
+        y0.floor().clamp(0.0, h) as u32,
+    );
+    let (x1, y1) = (
+        x1.ceil().clamp(0.0, w) as u32,
+        y1.ceil().clamp(0.0, h) as u32,
+    );
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    Some(image::imageops::crop_imm(&img, x0, y0, x1 - x0, y1 - y0).to_image())
+}
+
+/// The largest picture an approval card shows, in pixels, and as a PNG.
+pub const CARD_MAX_WIDTH: u32 = 480;
+pub const CARD_MAX_HEIGHT: u32 = 240;
+pub const CARD_MAX_BYTES: usize = 192 * 1024;
+
+/// A card's picture as a PNG, shrunk (never grown) to fit
+/// [`CARD_MAX_WIDTH`] by [`CARD_MAX_HEIGHT`]. `None` if it can't be made or
+/// is still bigger than [`CARD_MAX_BYTES`].
+pub fn card_png(img: &image::RgbaImage) -> Option<Vec<u8>> {
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let scale = (f64::from(CARD_MAX_WIDTH) / f64::from(w))
+        .min(f64::from(CARD_MAX_HEIGHT) / f64::from(h))
+        .min(1.0);
+    let small = if scale < 1.0 {
+        let nw = ((f64::from(w) * scale).round() as u32).max(1);
+        let nh = ((f64::from(h) * scale).round() as u32).max(1);
+        image::imageops::resize(img, nw, nh, image::imageops::FilterType::Triangle)
+    } else {
+        img.clone()
+    };
+    let mut out = Vec::new();
+    small
+        .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+        .ok()?;
+    (out.len() <= CARD_MAX_BYTES).then_some(out)
+}
+
+/// The picture the label check reads: small text grown (up to 4 times,
+/// whole steps) to about 64 pixels high, where it reads best. As a PNG.
+pub fn ocr_png(img: &image::RgbaImage) -> Option<Vec<u8>> {
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let k = (64u32.div_ceil(h)).clamp(1, 4);
+    let big = if k > 1 {
+        image::imageops::resize(img, w * k, h * k, image::imageops::FilterType::Triangle)
+    } else {
+        img.clone()
+    };
+    let mut out = Vec::new();
+    big.write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+        .ok()?;
+    Some(out)
+}
+
 /// The width a phone's picture is shrunk to, and its JPEG quality.
 pub const SNAPSHOT_WIDTH: u32 = 720;
 pub const SNAPSHOT_QUALITY: u8 = 60;

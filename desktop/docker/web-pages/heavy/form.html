@@ -1,0 +1,11 @@
+<!doctype html>
+<!-- Test page (Task 45f): sends a form by POST as soon as it loads. The test
+     server counts every POST to /post and answers "posted N". -->
+<meta charset="utf-8">
+<title>form</title>
+<form id="f" method="post" action="/post">
+  <input name="note" value="hello">
+</form>
+<script>
+  document.getElementById("f").submit();
+</script>

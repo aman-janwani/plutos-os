@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Clippy (-D warnings, with and without the test-hooks feature) for the crates
 # that link GTK, WebKit or Wayland (pikko-session, pikko-web-host, pikko-shell,
-# pikko-lock, pikko-app-host, pikko-terminal), which only build in the rig. ci.yml's
+# pikko-lock, pikko-app-host, pikko-terminal, pikko-browser), which only build in the rig. ci.yml's
 # desktop-lint job runs it on every pull request, and cargo-tests.sh before
 # its tests; locally:
 #   desktop/docker/ui-run.sh npm run build:test
@@ -18,7 +18,7 @@ shell_ui_ready
 M=(--manifest-path desktop/Cargo.toml --locked)
 # pikko-terminal without test-hooks has methods only the hooks use (dead code);
 # it is linted with them below.
-cargo clippy "${M[@]}" -p pikko-session -p pikko-web-host -p pikko-shell -p pikko-lock -p pikko-app-host --all-targets -- -D warnings
-cargo clippy "${M[@]}" -p pikko-shell -p pikko-lock -p pikko-session -p pikko-web-host -p pikko-app-host -p pikko-terminal --features \
-  pikko-shell/test-hooks,pikko-lock/test-hooks,pikko-session/test-hooks,pikko-web-host/test-hooks,pikko-app-host/test-hooks,pikko-terminal/test-hooks --all-targets -- -D warnings
+cargo clippy "${M[@]}" -p pikko-session -p pikko-web-host -p pikko-shell -p pikko-lock -p pikko-app-host -p pikko-browser --all-targets -- -D warnings
+cargo clippy "${M[@]}" -p pikko-shell -p pikko-lock -p pikko-session -p pikko-web-host -p pikko-app-host -p pikko-terminal -p pikko-browser --features \
+  pikko-shell/test-hooks,pikko-lock/test-hooks,pikko-session/test-hooks,pikko-web-host/test-hooks,pikko-app-host/test-hooks,pikko-terminal/test-hooks,pikko-browser/test-hooks --all-targets -- -D warnings
 echo "RIG CLIPPY PASSED"

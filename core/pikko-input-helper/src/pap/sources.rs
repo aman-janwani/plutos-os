@@ -1,14 +1,17 @@
 //! The trees apps send of themselves, as the helper holds them: one
 //! [`NativeSource`] for each scene whose ring the compositor hands over
-//! (`consumer`), and which window or shell surface each one is.
+//! (`consumer`), and which window or shell surface each one is; and one for
+//! each document the browser add-on sends (Task 44c, `browser`), which is
+//! no window's: the desktop places it at the page the bridge read.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use pap_page::browser::InvokeExpect;
 use pap_schema::{Body, Frame, HEADER_LEN, MAX_PART_BYTES, decode_frame, pb};
-use pap_tree::{Applied, Mirror, MirrorError, RectI};
+use pap_tree::{Applied, Mirror, MirrorError, RectI, Site};
 use prost::Message;
 use tokio::sync::{mpsc, oneshot};
 
@@ -105,6 +108,59 @@ pub struct NativeSource {
     /// Invokes on their way to the compositor, with the serial of the tree
     /// they were asked of ([`Self::pass`]).
     asked: HashMap<u64, u64>,
+    /// A browser's document (Task 44c): where the add-on says it is. None
+    /// for a ring's source.
+    pub document: Option<DocInfo>,
+    /// What each invoke to a document was judged as, until it is sent.
+    expects: HashMap<u64, InvokeExpect>,
+    /// What a document's encoder holds for it (its string tables and
+    /// secrecy), counted in its memory (Task 44c).
+    pub encoder: usize,
+}
+
+/// A browser's document, as the add-on reports it (Task 44c). Its address
+/// is for placing its tree only: it is never sent, and never shown by
+/// `Debug` (its site is).
+#[derive(Clone, PartialEq)]
+pub struct DocInfo {
+    /// The browser's process: the one the host's parent is, which owns the
+    /// windows the document may be placed in.
+    pub owner: i32,
+    /// The browser's own number for the window (not the compositor's).
+    pub window: u64,
+    /// The full address.
+    pub url: String,
+    /// Its site; None for an address that has none (never read).
+    pub site: Option<Site>,
+    /// The tab shown in its window.
+    pub front: bool,
+    /// The page's zoom (1.5 for 150%) and the screen's device scale, as
+    /// the browser reports them.
+    pub zoom: f64,
+    pub scale: f64,
+}
+
+impl DocInfo {
+    /// Screen points per CSS pixel of the document's coordinates: its
+    /// zoom, when the browser reported a zoom and a device scale that can
+    /// be true. None: unknown, and the document is never placed.
+    pub fn points_per_css(&self) -> Option<f64> {
+        let sane = |v: f64, lo: f64, hi: f64| v.is_finite() && (lo..=hi).contains(&v);
+        (sane(self.zoom, 0.3, 5.0) && sane(self.scale, 0.5, 4.0)).then_some(self.zoom)
+    }
+}
+
+impl std::fmt::Debug for DocInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DocInfo")
+            .field("owner", &self.owner)
+            .field("window", &self.window)
+            .field("site", &self.site.as_ref().map(Site::as_str))
+            .field("front", &self.front)
+            .field("zoom", &self.zoom)
+            .field("scale", &self.scale)
+            .finish_non_exhaustive()
+    }
 }
 
 /// `plutos_agent_v1` rights: the tree may be read, and the text in it.
@@ -179,10 +235,47 @@ impl NativeSource {
             pending: HashMap::new(),
             unread: false,
             queued: 0,
+            encoder: 0,
             refusals: HashMap::new(),
             presses: super::wait::Presses::default(),
             asked: HashMap::new(),
+            document: None,
+            expects: HashMap::new(),
         }
+    }
+
+    /// A browser document's source (Task 44c): no window's, `app_id` the
+    /// browser's, with the rights of a page that may be read (`see`, and
+    /// `see text`; the helper checks `act` itself before each invoke).
+    pub fn document(
+        info: DocInfo,
+        app_id: String,
+        invoke: mpsc::Sender<pb::Invoke>,
+    ) -> NativeSource {
+        NativeSource {
+            window_id: None,
+            document: Some(info),
+            ..NativeSource::window(0, app_id, SEE | SEE_TEXT, invoke)
+        }
+    }
+
+    /// As [`Self::send_invoke`], for a document: with what the node was
+    /// judged as, which goes with it to the page.
+    pub fn send_invoke_expecting(
+        &mut self,
+        inv: pb::Invoke,
+        expect: InvokeExpect,
+    ) -> Result<oneshot::Receiver<pb::InvokeResult>, InvokeError> {
+        let id = inv.request_id;
+        let rx = self.send_invoke(inv)?;
+        self.expects.retain(|id, _| self.pending.contains_key(id));
+        self.expects.insert(id, expect);
+        Ok(rx)
+    }
+
+    /// What invoke `id` was judged as, once.
+    pub fn take_expect(&mut self, id: u64) -> Option<InvokeExpect> {
+        self.expects.remove(&id)
     }
 
     /// Whether teaching marks may be drawn over this surface: its app's
@@ -264,6 +357,7 @@ impl NativeSource {
             self.refuse(id, Refusal::Gone);
         }
         self.pending.clear();
+        self.expects.clear();
     }
 
     /// Whether invoke `id` is to be passed to the compositor now: somebody
@@ -290,13 +384,14 @@ impl NativeSource {
         self.queued = 0;
         self.pending.clear();
         self.asked.clear();
+        self.expects.clear();
         self.invoke = mpsc::channel(1).0;
         super::wait::applied();
     }
 
     /// About how much memory it takes.
     pub fn memory(&self) -> usize {
-        self.mirror.memory() + self.queued
+        self.mirror.memory() + self.queued + self.encoder
     }
 
     /// The compositor didn't pass invoke `id` on: its asker hears it as
@@ -420,7 +515,9 @@ impl Sources {
             let mut total = 0;
             let mut apps: HashMap<&str, (usize, usize, u32)> = HashMap::new();
             for (&tag, s) in &self.map {
-                if s.unread {
+                // A browser's documents have a budget of their own
+                // (`browser::DocBudget`), and no ring to stop.
+                if s.unread || s.document.is_some() {
                     continue;
                 }
                 let bytes = s.memory();
@@ -442,6 +539,13 @@ impl Sources {
             }
             stopped.push(tag);
         }
+    }
+
+    /// Adds a browser document's source (Task 44c). The browser's stream
+    /// limits how many it has.
+    pub fn add_document(&mut self, tag: u32, s: NativeSource) {
+        self.map.insert(tag, s);
+        super::wait::applied();
     }
 
     pub fn remove(&mut self, tag: u32) -> Option<NativeSource> {

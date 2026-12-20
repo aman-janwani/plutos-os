@@ -1,6 +1,6 @@
 //! Which on-screen actions are fine, which need a yes, and which stop for the user.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -150,6 +150,11 @@ pub struct NeverShow {
     /// A window whose title contains any of these (any capitals) is hidden,
     /// and so is a private browser window in any language (`private_titles`).
     pub title_words: Vec<String>,
+    /// Sites never read (Task 44a), as `pap_tree::Site` writes them: the
+    /// file's `sites` (exact). The built-in password managers' pages, and
+    /// every site under them, are always added (`hides_site`). Their pages
+    /// are closed whole and can't be granted anything.
+    pub sites: Vec<String>,
 }
 
 impl Default for NeverShow {
@@ -164,6 +169,10 @@ impl Default for NeverShow {
                 "org.gnome.seahorse.Application",
                 "org.gnome.World.Secrets",
                 "org.pikkoos.shell.bar",
+                // Plutos Browser's private windows and its saved-password
+                // fill window: one process, so their own app ids (Tasks 45e and 45i).
+                "org.pikkoos.Browser.Private",
+                "org.pikkoos.Browser.Fill",
             ]
             .map(String::from)
             .to_vec(),
@@ -179,6 +188,8 @@ impl Default for NeverShow {
             .map(String::from)
             .to_vec(),
             title_words: vec!["Private".into(), "Incognito".into()],
+            // The person's own; the built-in ones are `pap_tree`'s.
+            sites: Vec::new(),
         }
     }
 }
@@ -193,6 +204,7 @@ impl NeverShow {
             bundle_ids: Vec<String>,
             app_names: Vec<String>,
             title_words: Vec<String>,
+            sites: Vec<String>,
         }
         fn merge(base: &mut Vec<String>, extra: Vec<String>) {
             for x in extra {
@@ -207,7 +219,21 @@ impl NeverShow {
         merge(&mut me.bundle_ids, raw.bundle_ids);
         merge(&mut me.app_names, raw.app_names);
         merge(&mut me.title_words, raw.title_words);
+        // A site as the person wrote it (an address will do); one that
+        // isn't a site can't be read anyway.
+        let sites: Vec<String> = raw
+            .sites
+            .iter()
+            .filter_map(|s| pap_tree::Site::from_url(s.trim()))
+            .map(|s| s.as_str().to_string())
+            .collect();
+        merge(&mut me.sites, sites);
         Ok(me)
+    }
+
+    /// Whether `site` (as `pap_tree::Site` writes it) is never read.
+    pub fn hides_site(&self, site: &str) -> bool {
+        pap_tree::never_shown_builtin(site) || self.sites.iter().any(|s| s == site)
     }
 
     pub fn hides_app_name(&self, name: &str) -> bool {
@@ -491,6 +517,9 @@ pub fn in_rights_section(e: &Element) -> bool {
 pub const SEE_ONLY_WORDS: &str = "I can only look at that, so I didn't touch it.";
 /// An app the person lets Plutos read but not use (its `act` right is off).
 pub const NO_ACT_WORDS: &str = "You haven't let me use that app, so I didn't touch it.";
+/// A browser's page whose site the person hasn't let Plutos use (Task
+/// 44a), or one it can't tell the site of.
+pub const NO_ACT_SITE_WORDS: &str = "You haven't let me use that site, so I didn't touch it.";
 /// A window whose app gives itself another app id than its unit's (Task 24).
 pub const UNPROVEN_WORDS: &str =
     "I can't tell which app that window belongs to, so I didn't touch it.";
@@ -534,7 +563,7 @@ pub fn only_scrolls(verb: &str) -> bool {
 
 /// Plutos's own reading of an action's risk from its words; the helper
 /// checks with the same function just before it asks the app.
-pub use pap_tree::{plutos_risk, risk_name};
+pub use pap_tree::{node_risk, plutos_risk, risk_name, site_of};
 
 /// The tier name for actions of risk `r` (`screen.read` … `screen.spend`).
 pub fn screen_tier(r: Risk) -> &'static str {
@@ -770,6 +799,9 @@ pub struct PapPlan {
     pub file_tokens: Vec<String>,
     /// Its question says "This can't be undone.": it is never put back.
     pub cant_undo: bool,
+    /// The site of the page it is on (Task 44f), as `pap_tree::Site`
+    /// writes it; None outside a browser's page.
+    pub site: Option<String>,
 }
 
 impl PapPlan {
@@ -899,6 +931,18 @@ pub fn plan_pap(
         (Some(index), Some(id)) if on_node => {
             let n = m.node(id).ok_or_else(|| reject(NOT_ON_SCREEN))?;
             if !n.actions.contains(&index) {
+                // On a web page, a risky press Plutos can't do by name is
+                // never just refused: it goes to the person, naming the
+                // site (a refusal never stands in for a question).
+                let path = path_to(m, id);
+                if verb == "press"
+                    && let Some(site) = site_of(&path)
+                    && node_risk("press", "", &path) >= Risk::Send
+                {
+                    return Err(Verdict::HandOver {
+                        reason: site_hand_over_words(site),
+                    });
+                }
                 return Err(reject(CANT_DO_THAT));
             }
             (id, None)
@@ -937,6 +981,17 @@ pub fn plan_pap(
         return Err(reject(CANT_DO_THAT));
     }
     if path.iter().any(|n| n.states.contains(States::HIDDEN)) {
+        // A send on a page under a hidden part (a closed form, ADR-0044)
+        // is still a send: it goes to the person, naming the site, never
+        // a plain refusal.
+        if verb == "press"
+            && let Some(site) = site_of(&path)
+            && node_risk("press", "", &path) >= Risk::Send
+        {
+            return Err(Verdict::HandOver {
+                reason: site_hand_over_words(site),
+            });
+        }
         return Err(reject(NOT_ALLOWED));
     }
     if protected(&path) {
@@ -967,14 +1022,15 @@ pub fn plan_pap(
     if desc.is_none() && !n.states.contains(States::ENABLED) {
         return Err(reject(NOT_NOW));
     }
-    // The node's name counts, but not a window's title: the helper reads
-    // the same words, by the same rule, when it checks again.
-    let name = risk_name(&path);
+    // The node's name counts, but not a window's title, and on a page what
+    // Plutos marked on it (Task 44f): the helper reads the same words and
+    // marks, by the same rule, when it checks again.
     let (label, app_risk) = match desc {
         Some(d) => (d.label.as_str(), d.risk),
         None => ("", Risk::Read),
     };
-    let risk = app_risk.max(plutos_risk(verb, label, name));
+    let risk = app_risk.max(node_risk(verb, label, &path));
+    let site = site_of(&path).map(str::to_string);
     let what = quoted(n, refs);
     let (mut preview, done) = match desc {
         None => (
@@ -1005,6 +1061,10 @@ pub fn plan_pap(
         Risk::Change => desc.is_some_and(|d| d.undo == UndoKind::None),
         Risk::Read => false,
     };
+    // On a page, the question names its site (Task 44f).
+    if let Some(site) = &site {
+        preview = format!("{preview} on {}", shown_site(site));
+    }
     if final_ {
         preview = format!("{preview}. {CANT_UNDO}");
     }
@@ -1041,6 +1101,7 @@ pub fn plan_pap(
         tab: tab_key(&path).map(str::to_string),
         file_tokens,
         cant_undo: final_,
+        site,
     })
 }
 
@@ -1172,5 +1233,487 @@ pub fn judge_pap_in(
             None => Verdict::Allow,
         },
         _ => Verdict::Allow,
+    }
+}
+
+// ---- web pages (Task 44f) ----------------------------------------------------
+
+/// A site as the person reads it (`mail.example.com`): its host and port,
+/// in its own alphabet only when the person reads it, else `xn--` (KB
+/// ADR-0042), as the site question, the cards and the looking dot name it.
+pub fn shown_site(site: &str) -> String {
+    pap_tree::Site::parse(site).map_or_else(|| site.to_string(), |s| s.shown_host())
+}
+
+/// Why a send, delete or spend on a web page goes to the person: its card
+/// couldn't show the real button, or Plutos can't press it by name, and a
+/// page's words alone can lie.
+pub fn site_hand_over_words(site: &str) -> String {
+    format!(
+        "This needs you: I couldn't show you the real button on {}, so please press it yourself if it's what you want.",
+        shown_site(site)
+    )
+}
+
+/// What a session knows when it judges an action, besides the tree.
+#[derive(Debug, Clone, Copy)]
+pub struct Judging<'a> {
+    /// What the person asked for: words typed from it are theirs.
+    pub goal: &'a str,
+    /// The sites whose pages this session has read (its mark): after one,
+    /// a change anywhere but on that same site asks first.
+    pub read: &'a BTreeSet<String>,
+    /// What this session typed into pages as the person's own words: each
+    /// word of the request is theirs as often as they wrote it.
+    pub typed: &'a [String],
+    /// The card numbers a mirror hid in values this session was shown, as
+    /// shown (`****…`): text that writes one back is refused.
+    pub hidden: &'a [String],
+}
+
+static NOTHING_READ: BTreeSet<String> = BTreeSet::new();
+
+impl Judging<'_> {
+    /// No request, nothing read: typing into a page always asks.
+    pub fn none() -> Judging<'static> {
+        Judging {
+            goal: "",
+            read: &NOTHING_READ,
+            typed: &[],
+            hidden: &[],
+        }
+    }
+}
+
+/// What a question about typing into a page says: the text, the field and
+/// the site (Task 44f).
+pub fn typing_preview(text: &str, what: &str, site: &str) -> String {
+    format!(
+        "Type \"{}\" into {what} on {}",
+        cap_words(text, 300),
+        shown_site(site)
+    )
+}
+
+/// What a question asked because the session read a web page adds.
+pub fn read_mark_words(read: &BTreeSet<String>) -> String {
+    let sites: Vec<String> = read.iter().map(|s| shown_site(s)).collect();
+    format!(
+        "I read a web page in this task ({}), so I'm asking before I change anything.",
+        sites.join(", ")
+    )
+}
+
+/// Whether `text` is word for word from what the person asked (`goal`):
+/// the same words in the same order, with any capitals and spacing, as
+/// whole words (never cut inside a syllable). A line break submits a form,
+/// so text holding one never is, and text with no words (spaces, which
+/// press a focused button) never is either.
+pub fn from_request(goal: &str, text: &str) -> bool {
+    if text.contains(['\n', '\r']) || text.trim().is_empty() {
+        return false;
+    }
+    let (goal, text) = (norm_words(goal), norm_words(text));
+    goal.match_indices(&text).any(|(at, _)| {
+        let before = goal[..at].chars().next_back();
+        let after = goal[at + text.len()..].chars().next();
+        !before.is_some_and(pap_tree::in_word) && !after.is_some_and(pap_tree::in_word)
+    })
+}
+
+/// [`from_request`], with the words typed so far as the person's own
+/// (`typed`, in this session) counted against the request: each word of it
+/// is theirs as often as they wrote it, not once a step.
+pub fn from_request_counted(goal: &str, typed: &[String], text: &str) -> bool {
+    if !from_request(goal, text) {
+        return false;
+    }
+    let mut left: Vec<String> = norm_words(goal).split(' ').map(str::to_string).collect();
+    let mut take = |w: &str| match left.iter().position(|x| x == w) {
+        Some(i) => {
+            left.swap_remove(i);
+            true
+        }
+        None => false,
+    };
+    for t in typed {
+        for w in norm_words(t).split(' ').filter(|w| !w.is_empty()) {
+            take(w);
+        }
+    }
+    norm_words(text)
+        .split(' ')
+        .filter(|w| !w.is_empty())
+        .all(&mut take)
+}
+
+/// `s` in small letters, its words apart by one space.
+fn norm_words(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Roles a person types text into.
+fn takes_text(n: &Node) -> bool {
+    matches!(
+        n.role,
+        Role::TextInput
+            | Role::MultilineTextInput
+            | Role::SearchInput
+            | Role::EmailInput
+            | Role::NumberInput
+            | Role::PasswordInput
+            | Role::PhoneNumberInput
+            | Role::UrlInput
+            | Role::DateInput
+            | Role::DateTimeInput
+            | Role::WeekInput
+            | Role::MonthInput
+            | Role::TimeInput
+            | Role::EditableComboBox
+    )
+}
+
+/// Whether `n` is a page's document itself (the arrows there scroll it).
+fn is_page_document(n: &Node) -> bool {
+    n.site.is_some() || matches!(n.role, Role::RootWebArea | Role::Document)
+}
+
+/// Keys that only move the focus: free everywhere.
+const FOCUS_KEYS: &[&str] = &["tab", "shift+tab"];
+/// Keys that move inside what has focus: in a text field they move the
+/// caret and on a page's document they scroll, but on any other control
+/// they change its value (a select's option, a radio, a slider, a tab) or
+/// reach the page's own shortcuts.
+const CARET_KEYS: &[&str] = &[
+    "up", "down", "left", "right", "home", "end", "pageup", "pagedown",
+];
+
+/// Whether pressing `combo` with `focus` (none when unknown) may change
+/// something: Tab never does; the caret keys don't in a text field or on a
+/// page's document; everything else may.
+fn key_changes(combo: &str, focus: Option<&Node>) -> bool {
+    let combo = combo.trim().to_lowercase();
+    if FOCUS_KEYS.contains(&combo.as_str()) {
+        return false;
+    }
+    if CARET_KEYS.contains(&combo.as_str()) {
+        return !focus.is_some_and(|n| takes_text(n) || is_page_document(n));
+    }
+    true
+}
+
+/// What a raw action on a page presses (Task 44f), judged as a press of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PagePress {
+    /// The node it presses: under a click (any button, any count), the
+    /// deepest node with actions; for typing, Enter or Space, a focus that
+    /// takes no text.
+    Node(u64),
+    /// A click on a page where no node that does anything is found.
+    Nothing,
+}
+
+/// The press a raw click, `Type`, Enter or Space on a web page comes to
+/// (Task 44f): None off a page, or typing into a field that takes text.
+pub fn page_press(action: &ComputerAction, m: &Mirror, refs: &Refs) -> Option<PagePress> {
+    let path: Vec<&Node> = match action {
+        ComputerAction::Click {
+            target: Target::Element(id),
+            ..
+        } => path_to(m, refs.resolve(&id.0)?),
+        ComputerAction::Click {
+            target: Target::Point(p),
+            ..
+        } => path_at(m, *p),
+        ComputerAction::Type { .. } => path_to(m, m.focus()?),
+        ComputerAction::Press { combo }
+            if matches!(combo.trim().to_lowercase().as_str(), "enter" | "space") =>
+        {
+            path_to(m, m.focus()?)
+        }
+        _ => return None,
+    };
+    site_of(&path)?;
+    if matches!(action, ComputerAction::Click { .. }) {
+        // Up from the spot, no higher than the page: the first node that
+        // does anything is the one pressed.
+        let Some(n) = path
+            .iter()
+            .rev()
+            .take_while(|n| n.site.is_none() && n.role != Role::Window)
+            .find(|n| !n.actions.is_empty())
+        else {
+            return Some(PagePress::Nothing);
+        };
+        // A label presses the control it labels: that is what is judged.
+        if n.role == Role::Label {
+            return Some(labelled(m, n).map_or(PagePress::Nothing, PagePress::Node));
+        }
+        return Some(PagePress::Node(n.id));
+    }
+    let focus = path.last()?;
+    (!takes_text(focus)).then_some(PagePress::Node(focus.id))
+}
+
+/// The question for a press of node `id` (at the end of `path`) on `site`:
+/// the named press's own words when it plans, else plain ones.
+fn press_preview(
+    id: u64,
+    path: &[&Node],
+    site: &str,
+    mirror: &Mirror,
+    refs: &Refs,
+    never_show: &NeverShow,
+) -> String {
+    let act = ComputerAction::Act {
+        node: format!("#{id}"),
+        action: "press".into(),
+        params: serde_json::json!({}),
+        wait_for: None,
+    };
+    plan_pap(&act, mirror, refs, never_show).map_or_else(
+        |_| {
+            let what = path.last().map_or_else(String::new, |n| quoted(n, refs));
+            format!("Press {what} on {}", shown_site(site))
+        },
+        |p| p.preview,
+    )
+}
+
+/// The control a label on a page presses when clicked (Task 44f), judged
+/// as the riskiest of every control it labels: each node whose
+/// `LabelledBy` names it, and each control inside it (a page can name a
+/// harmless box first while the label activates a submit). None when it
+/// labels nothing Plutos can find.
+fn labelled(m: &Mirror, label: &Node) -> Option<u64> {
+    let mut all: Vec<u64> = m
+        .iter()
+        .filter(|n| {
+            n.relations.iter().any(|r| {
+                r.kind == pap_tree::RelationKind::LabelledBy && r.targets.contains(&label.id)
+            })
+        })
+        .map(|n| n.id)
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut stack: Vec<u64> = label.children.iter().rev().copied().collect();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(n) = m.node(id) else { continue };
+        if !n.actions.is_empty() {
+            all.push(id);
+        }
+        stack.extend(n.children.iter().rev().copied());
+    }
+    all.into_iter()
+        .max_by_key(|id| node_risk("press", "", &path_to(m, *id)))
+}
+
+/// What a refusal says when text holds a card number a mirror hid.
+pub const HIDDEN_CARD_WORDS: &str =
+    "That text holds a card number I can't see, so I didn't write it.";
+
+/// The places on screen `action` acts on (paths in `m`, root first): the
+/// node a named action or a click names, the spot a click or drag lands,
+/// the focus for keys. A path is empty where it lands on nothing known.
+fn places<'a>(action: &ComputerAction, m: &'a Mirror, refs: &Refs) -> Vec<Vec<&'a Node>> {
+    let at_ref = |r: &str| refs.resolve(r).map(|id| path_to(m, id)).unwrap_or_default();
+    match action {
+        ComputerAction::Act { node, .. } => vec![at_ref(node)],
+        ComputerAction::Verb { window, .. } => {
+            vec![window.as_deref().map(at_ref).unwrap_or_default()]
+        }
+        ComputerAction::Click {
+            target: Target::Element(id),
+            ..
+        } => vec![at_ref(&id.0)],
+        ComputerAction::Click {
+            target: Target::Point(p),
+            ..
+        } => vec![path_at(m, *p)],
+        ComputerAction::Drag { from, to } => vec![path_at(m, *from), path_at(m, *to)],
+        ComputerAction::Type { .. } | ComputerAction::Press { .. } => {
+            vec![m.focus().map(|f| path_to(m, f)).unwrap_or_default()]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `action` may change something: anything but looking, reading,
+/// scrolling, focusing and Tab. With no focus known, the caret keys count
+/// too (they change a select, a radio or a slider); see `changes_at`.
+pub fn changes(action: &ComputerAction) -> bool {
+    match action {
+        ComputerAction::Act { action, .. } => !only_scrolls(action) && action != "focus",
+        ComputerAction::Verb { .. }
+        | ComputerAction::Click { .. }
+        | ComputerAction::Drag { .. }
+        | ComputerAction::Type { .. } => true,
+        ComputerAction::Press { combo } => key_changes(combo, None),
+        _ => false,
+    }
+}
+
+/// [`changes`], with the focus `m` has: the caret keys in a text field or
+/// on a page's document change nothing.
+fn changes_at(action: &ComputerAction, m: &Mirror) -> bool {
+    match action {
+        ComputerAction::Press { combo } => key_changes(combo, m.focus().and_then(|f| m.node(f))),
+        _ => changes(action),
+    }
+}
+
+/// The text `action` would put into a field: a `set_value`'s value, or
+/// what is typed.
+fn typed_text(action: &ComputerAction) -> Option<String> {
+    match action {
+        ComputerAction::Act { action, params, .. } if action == "set_value" => {
+            match params.get("value") {
+                Some(serde_json::Value::String(t)) => Some(t.clone()),
+                Some(v) => Some(v.to_string()),
+                None => None,
+            }
+        }
+        ComputerAction::Type { text } => Some(text.clone()),
+        _ => None,
+    }
+}
+
+/// What `action` does, for a question that has no words of its own.
+fn what_it_does(action: &ComputerAction, path: &[&Node], refs: &Refs) -> String {
+    let what = path
+        .last()
+        .map_or_else(|| "something on screen".to_string(), |n| quoted(n, refs));
+    match action {
+        ComputerAction::Act { action, params, .. } => standard_preview(action, &what, params),
+        ComputerAction::Verb { verb, .. } => format!("Do \"{}\"", cap_words(verb, 60)),
+        ComputerAction::Click { .. } => format!("Click {what}"),
+        ComputerAction::Drag { .. } => format!("Drag {what}"),
+        ComputerAction::Type { .. } => format!("Type into {what}"),
+        ComputerAction::Press { combo } => {
+            format!("Press {} in {what}", combo.trim().to_lowercase())
+        }
+        _ => what,
+    }
+}
+
+/// [`judge_pap_in`], then the rules for web pages (Task 44f), which need
+/// what the session knows (`j`):
+///
+/// - Typing is sending: text put into a page (a `set_value` there, or keys
+///   to a focus there) asks first, showing the text and the site, unless
+///   it is word for word from what the person asked ([`from_request`]).
+///   Enter, space and paste in a page ask too: they submit, press or type.
+/// - After reading a page, the session is marked: a change anywhere but on
+///   that same site asks first, even one that would just happen. With two
+///   sites read, every change asks.
+///
+/// A refusal or a hand-over stands; a question gets the reasons added.
+pub fn judge_pap_with(
+    action: &ComputerAction,
+    mirror: &Mirror,
+    refs: &Refs,
+    never_show: &NeverShow,
+    policy: &Policy,
+    j: &Judging,
+) -> Verdict {
+    let v = judge_pap_in(action, mirror, refs, never_show, policy);
+    if matches!(v, Verdict::Reject { .. } | Verdict::HandOver { .. }) {
+        return v;
+    }
+    let places = places(action, mirror, refs);
+    // Nothing lands in a closed part of a page (another site's frame, a
+    // page not allowed): the helper refuses it too (Task 44a).
+    let closed = |n: &&Node| {
+        n.states.contains(States::HIDDEN)
+            && (n.site.is_some() || matches!(n.role, Role::RootWebArea | Role::Document))
+    };
+    if changes_at(action, mirror) && places.iter().any(|p| p.iter().any(closed)) {
+        return reject(NO_ACT_SITE_WORDS);
+    }
+    // A card number a mirror hid, as a value this session was shown held
+    // it, is never written back in its place.
+    if let Some(text) = typed_text(action)
+        && j.hidden.iter().any(|h| text.contains(h.as_str()))
+    {
+        return reject(HIDDEN_CARD_WORDS);
+    }
+    let empty: Vec<&Node> = Vec::new();
+    let first = places.first().unwrap_or(&empty);
+    let mut why: Option<String> = None;
+    if let Some(site) = site_of(first) {
+        let what = first
+            .last()
+            .map_or_else(|| "what has focus".to_string(), |n| quoted(n, refs));
+        // A press of a send or more (by a click of any kind, or a key on a
+        // control): asked as that press. The session does it by name, with
+        // its card.
+        let send_press = match page_press(action, mirror, refs) {
+            Some(PagePress::Node(id)) => {
+                let path = path_to(mirror, id);
+                (node_risk("press", "", &path) >= Risk::Send)
+                    .then(|| press_preview(id, &path, site, mirror, refs, never_show))
+            }
+            Some(PagePress::Nothing) => Some(format!(
+                "{} on {}: I can't tell what is there",
+                what_it_does(action, first, refs),
+                shown_site(site)
+            )),
+            None => None,
+        };
+        // Keys on an outside page, whatever has focus (Task 44f): only plain
+        // text into a proven text field may go without a question, when it
+        // is the person's own words. Every other key (Enter, Space, Delete,
+        // Backspace, a shortcut, a chord) asks; so does text typed anywhere
+        // but a text field. Moving around (Tab, the arrows) doesn't.
+        let field = first.last().is_some_and(|n| takes_text(n));
+        let keys = match action {
+            ComputerAction::Type { text } => (!field
+                || !from_request_counted(j.goal, j.typed, text))
+            .then(|| typing_preview(text, &what, site)),
+            ComputerAction::Press { combo } => {
+                key_changes(combo, first.last().copied()).then(|| {
+                    format!(
+                        "Press {} in {what} on {}",
+                        combo.trim().to_lowercase(),
+                        shown_site(site)
+                    )
+                })
+            }
+            ComputerAction::Act { action: verb, .. } if verb == "set_value" => typed_text(action)
+                .filter(|t| !from_request_counted(j.goal, j.typed, t))
+                .map(|t| typing_preview(&t, &what, site)),
+            _ => None,
+        };
+        why = send_press.or(keys);
+    }
+    let marked = !j.read.is_empty()
+        && changes_at(action, mirror)
+        && !places
+            .iter()
+            .all(|p| site_of(p).is_some_and(|s| j.read.len() == 1 && j.read.contains(s)));
+    if marked {
+        let words = read_mark_words(j.read);
+        let base = match (&why, &v) {
+            (Some(w), _) => w.clone(),
+            (None, Verdict::AskFirst { preview }) => preview.clone(),
+            (None, _) => match action {
+                ComputerAction::Act { .. } | ComputerAction::Verb { .. } => {
+                    plan_pap(action, mirror, refs, never_show)
+                        .map_or_else(|_| what_it_does(action, first, refs), |p| p.preview)
+                }
+                _ => what_it_does(action, first, refs),
+            },
+        };
+        why = Some(format!("{base}. {words}"));
+    }
+    match why {
+        Some(preview) => Verdict::AskFirst { preview },
+        None => v,
     }
 }

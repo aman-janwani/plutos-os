@@ -4,7 +4,7 @@
 //! phone, and is younger than the time limit. The first answer closes it for
 //! everyone. Time is passed in, so the rules can be tested without waiting.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use uuid::Uuid;
@@ -15,6 +15,9 @@ pub const TTL: Duration = Duration::from_secs(10 * 60);
 pub const ALREADY_ANSWERED: &str = "That question was already answered.";
 pub const TOO_LATE: &str = "That question ran out of time. Ask again if you still want it.";
 pub const NOT_SHOWN: &str = "That question isn't one I showed this phone.";
+/// What a phone's yes to a question only this computer may answer gets
+/// (Task 44f: a send, delete or spend on a web page).
+pub use pikko_agent::ipc::APPROVE_ON_COMPUTER;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Closed {
@@ -27,6 +30,9 @@ pub struct Questions {
     open: HashMap<Uuid, Instant>,
     /// Ids seen closed, kept so a late answer gets the right sentence.
     closed: HashMap<Uuid, (Closed, Instant)>,
+    /// Questions whose yes is this computer's alone (their details end
+    /// with `APPROVE_ON_COMPUTER`).
+    computer_only: HashSet<Uuid>,
 }
 
 impl Questions {
@@ -35,6 +41,7 @@ impl Questions {
             ttl,
             open: HashMap::new(),
             closed: HashMap::new(),
+            computer_only: HashSet::new(),
         }
     }
 
@@ -47,6 +54,24 @@ impl Questions {
         self.sweep(now);
         if !self.closed.contains_key(&id) {
             self.open.entry(id).or_insert(now);
+        }
+    }
+
+    /// The question's lines as agentd gave them: one holding
+    /// `APPROVE_ON_COMPUTER` makes its yes this computer's alone.
+    pub fn details(&mut self, id: Uuid, details: &[String]) {
+        if details.iter().any(|d| d == APPROVE_ON_COMPUTER) {
+            self.computer_only.insert(id);
+        }
+    }
+
+    /// Whether a phone may say yes to it: not when only this computer may.
+    /// A no is always the phone's to give.
+    pub fn phone_may_approve(&self, id: Uuid) -> Result<(), &'static str> {
+        if self.computer_only.contains(&id) {
+            Err(APPROVE_ON_COMPUTER)
+        } else {
+            Ok(())
         }
     }
 
@@ -109,6 +134,8 @@ impl Questions {
         // (agentd no longer knows it either).
         self.closed
             .retain(|_, (_, at)| now.saturating_duration_since(*at) < ttl * 2);
+        self.computer_only
+            .retain(|id| self.open.contains_key(id) || self.closed.contains_key(id));
         gone
     }
 

@@ -11,7 +11,13 @@ send post publish buy pay order delete remove erase format uninstall
 confirm submit accept agree transfer
 ```
 
+The same words count in 23 other languages, Tamil and Hindi among them ([`risk_words.rs`](../../core/pap-tree/src/risk_words.rs)).
+
 They count when the assistant clicks or drags the control, or presses Enter or the space bar on it. Enter also counts when the window's title has one of them. More in [Actions that need a yes](risky-actions.md).
+
+On a web page, a button that submits a form counts as send whatever it says (a plain search doesn't), and so does a button with no words Plutos can read. On a page read through the accessibility bus, a button inside a form counts as send, because it may submit the form; any other button is judged by its words, as in apps. A click of any kind, and typing, Enter or Space on something that isn't a field, count as pressing what is there.
+
+Anything typed into a page needs a yes too, unless it is word for word from what the person asked. Each word of the request counts as often as the person wrote it, across the whole task, and spaces alone never do. A phone can't say yes to a send, delete or spend on a web page: that is approved on the computer, which shows the real button.
 
 ## Words that hand over to the person
 
@@ -37,7 +43,7 @@ If your app isn't a terminal, keep these words out of its app id. Otherwise ever
 
 A window is hidden from the assistant as a whole when any of these is true:
 
-- Its title contains `Private` or `Incognito`, in capitals or not.
+- Its title contains `Private` or `Incognito`, in capitals or not, or is a browser's private window title in any language the browser ships.
 - Its app id is on the private list: 1Password, Bitwarden, KeePassXC, GNOME's Passwords and Keys, GNOME's Secrets, and what the person added in `~/.config/pikko/never-show.toml`. The assistant can't open these apps by name either.
 - No app on the accessibility bus belongs to it, or more than one might.
 - It couldn't be read completely.

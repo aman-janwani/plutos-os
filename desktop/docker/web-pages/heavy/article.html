@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- Test page (Task 45f, the measurement): a long article, text only. -->
+<meta charset="utf-8">
+<title>article</title>
+<style>body { font: 17px/1.5 serif; max-width: 40em; margin: 2em auto; }</style>
+<h1>A long article</h1>
+<div id="body"></div>
+<script>
+  const words = "the browser keeps each tab in a process of its own and puts the ones you have not looked at for a while to sleep".split(" ");
+  const out = [];
+  for (let p = 0; p < 400; p++) {
+    let s = [];
+    for (let w = 0; w < 120; w++) s.push(words[(p * 7 + w * 3) % words.length]);
+    out.push("<p>" + s.join(" ") + ".</p>");
+  }
+  document.getElementById("body").innerHTML = out.join("");
+  document.title = "article ready";
+</script>

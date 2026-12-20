@@ -506,6 +506,31 @@ body {
   letter-spacing: var(--ls-caption);
   font-variant-numeric: tabular-nums;
 }
+/* What a risky screen step would press (Task 36): the real pixels, small,
+   never stretched past their size. */
+.card-shot {
+  flex: none;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.card-shot canvas {
+  display: block;
+  max-width: 100%;
+  max-height: 96px;
+  width: auto;
+  height: auto;
+  border-radius: 6px;
+  outline: 1px solid rgba(255, 255, 255, 0.25);
+}
+.card-shot figcaption {
+  color: var(--soft);
+  font-family: var(--font-ui);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
 .not-run {
   flex: none;
   padding: 10px 14px;

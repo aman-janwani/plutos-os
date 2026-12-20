@@ -1,6 +1,15 @@
 //! A narrow door between the Firefox add-on and agentd: two message types,
 //! size caps, no tools, no state. Anything else is refused in plain words.
+//!
+//! The browser's first message says which door: `{"type":"pap"}` opens
+//! `pap` mode ([`pap`], Task 44c, on Linux), the add-on's pages to the
+//! helper, on a port of its own; anything else is the summary door, as it
+//! always was ([`start`]).
 
+#[cfg(target_os = "linux")]
+pub mod pap;
+
+use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -170,6 +179,33 @@ pub fn handle(raw: &[u8], agent: &dyn Agent) -> Value {
             }
         }
     }
+}
+
+/// Serves the browser on its pipe (`r`, `w`, unbuffered: `pap` mode reads
+/// it directly) until it closes it. Its first message says which door.
+pub fn start(r: &mut File, w: &mut File, agent: &dyn Agent) -> io::Result<()> {
+    let first = match read_frame(r, MAX_FRAME) {
+        Ok(raw) => raw,
+        Err(HostError::Eof) => return Ok(()),
+        Err(HostError::TooBig) => return write_frame(w, &error(UNSUPPORTED)),
+        Err(HostError::Io(e)) => return Err(e),
+    };
+    #[cfg(target_os = "linux")]
+    if pap::asks_for_pap(&first) {
+        use std::os::fd::AsRawFd;
+        let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) else {
+            return write_frame(w, &error(NOT_RUNNING));
+        };
+        let socket = pap::socket_in(std::path::Path::new(&runtime));
+        return pap::serve(
+            r.as_raw_fd(),
+            w.as_raw_fd(),
+            &socket,
+            &pikko_agent::computer::pap::browser_addon_on,
+        );
+    }
+    write_frame(w, &handle(&first, agent))?;
+    run(r, w, agent)
 }
 
 /// Serves the browser until it closes the pipe. An oversized or broken frame

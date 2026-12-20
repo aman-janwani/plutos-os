@@ -145,8 +145,57 @@ gst-launch-1.0 -q -e videotestsrc num-buffers=30 ! videoconvert ! vp8enc deadlin
 [ "$(head -c4 /tmp/cam.webm | xxd -p)" = 1a45dfa3 ] || fail "camera smoke: not a WebM"
 echo "camera: JPEG and WebM smoke OK"
 
+# Plutos Browser (Task 45a): only the binary, for `pikko-browser --doctor`; its
+# desktop entry comes with the image (Task 45l). The pikko-browser package is
+# the Firefox add-on's, so pikko-apps owns the binary.
+[ -x /usr/bin/pikko-browser ] || fail "/usr/bin/pikko-browser is missing or not executable"
+dpkg-query -L pikko-apps | grep -qx /usr/bin/pikko-browser || fail "pikko-apps does not own /usr/bin/pikko-browser"
+[ ! -e /usr/share/applications/org.pikkoos.Browser.desktop ] || fail "the browser has a desktop entry before Task 45l"
+# Its AppArmor profile: a conffile that gives userns to /usr/bin/pikko-browser
+# only (never to bwrap, never to another path), and that AppArmor's own parser
+# accepts (-Q: parse and compile without loading).
+P=/etc/apparmor.d/pikko-browser
+[ -f "$P" ] || fail "$P is missing"
+dpkg-query -W -f='${Conffiles}\n' pikko-apps | grep -q " $P " || fail "$P is not a conffile"
+grep -qx 'profile pikko-browser /usr/bin/pikko-browser flags=(unconfined) {' "$P" || fail "$P does not attach to /usr/bin/pikko-browser only"
+[ "$(grep -cE '^[[:space:]]*profile ' "$P")" = 1 ] || fail "$P has more than one profile"
+rules="$(sed -n '/^profile /,/^}/p' "$P" | grep -vE '^[[:space:]]*(#|$)|^profile |^}$')"
+[ "$rules" = "$(printf '  userns,\n  include if exists <local/pikko-browser>')" ] || fail "$P grants more than userns: $rules"
+! grep -v '^[[:space:]]*#' "$P" | grep -q bwrap || fail "$P names bwrap outside its comments"
+apparmor_parser -Q -K "$P" || fail "apparmor_parser does not accept $P"
+# Its web process extension (Task 45f): WebKit loads every library in the
+# folder into each page's web process, so the folder is root's, no one else
+# may write it, and it holds pikko-browser-pages' library alone.
+X=/usr/lib/pikko-browser/web-process-extensions
+[ -d "$X" ] || fail "$X is missing"
+[ "$(stat -c '%U:%G %a' "$X")" = "root:root 755" ] || fail "$X is not root's, or others may write it: $(stat -c '%U:%G %a' "$X")"
+[ "$(ls -A "$X")" = libpikko_browser_pages.so ] || fail "$X holds more than the browser's extension: $(ls -A "$X")"
+[ "$(stat -c '%U:%G %a' "$X/libpikko_browser_pages.so")" = "root:root 644" ] || fail "the extension is not root's 644"
+dpkg-query -L pikko-apps | grep -qx "$X/libpikko_browser_pages.so" || fail "pikko-apps does not own the extension"
+nm -D --defined-only "$X/libpikko_browser_pages.so" | grep -qw webkit_web_process_extension_initialize ||
+  fail "the extension has no WebKit entry point"
+echo "browser: binary and AppArmor profile OK"
+# Its tracker list (ADR-0037): EasyPrivacy as published, and the same rules
+# in WebKit's form, which the browser reads; root's, and credited in the
+# notices with the version that ships.
+F=/usr/share/pikko/browser/filters
+for f in trackers.json easyprivacy.txt; do
+  [ "$(stat -c '%U:%G %a' "$F/$f")" = "root:root 644" ] || fail "$F/$f is missing, or not root's 644"
+  dpkg-query -L pikko-apps | grep -qx "$F/$f" || fail "pikko-apps does not own $F/$f"
+done
+grep -qx '! Title: EasyPrivacy' "$F/easyprivacy.txt" || fail "$F/easyprivacy.txt is not EasyPrivacy"
+n="$(python3 -c 'import json, sys
+r = json.load(open(sys.argv[1]))
+assert all(set(x) == {"trigger", "action"} for x in r)
+print(len(r))' "$F/trackers.json")" || fail "$F/trackers.json is not a list of rules"
+[ "$n" -gt 40000 ] || fail "$F/trackers.json has only $n rules"
+v="$(sed -n 's/^! Version: //p' "$F/easyprivacy.txt")"
+grep -q "^EasyPrivacy $v (GPL-3.0-or-later OR CC-BY-SA-3.0+) <https://easylist.to/>" /usr/share/doc/pikko-apps/THIRD-PARTY-NOTICES.txt ||
+  fail "the notices do not credit EasyPrivacy $v"
+echo "browser: tracker list OK ($n rules, EasyPrivacy $v)"
+
 for b in /usr/bin/pikko-app /usr/bin/pikko-terminal /usr/bin/pikko-drafts /usr/bin/pikko-camera /usr/libexec/pikko/pikko-scan \
-  /usr/libexec/pikko/pikko-ringer; do
+  /usr/libexec/pikko/pikko-ringer /usr/bin/pikko-browser; do
   out="$(ldd "$b" 2>&1)" || fail "ldd $b: $out"
   ! grep -q 'not found' <<<"$out" || fail "$b misses a library: $out"
 done
@@ -156,7 +205,7 @@ done
 # PIKKO_PAP_HELPER_EXE among them: a shipped app talks to the installed
 # helper only).
 HOOKS='AppTest1|TerminalTest1|PIKKO_APP_TEST|PIKKO_TERMINAL_DATA|PIKKO_NOTIFY_AFTER_S|PIKKO_TEST|PIKKO_TEST_APPS_DIR|PIKKO_HIDE_AFTER_S|PIKKO_UI_TESTPAGE|PIKKO_PAP_HELPER_EXE|Plutos test app'
-for b in /usr/bin/pikko-app /usr/bin/pikko-terminal /usr/bin/pikko-drafts /usr/libexec/pikko/pikko-ringer; do
+for b in /usr/bin/pikko-app /usr/bin/pikko-terminal /usr/bin/pikko-drafts /usr/libexec/pikko/pikko-ringer /usr/bin/pikko-browser; do
   n="$(strings "$b" | grep -cE -- "$HOOKS" || true)"
   [ "$n" = 0 ] || fail "$b contains $n test hook strings: $(strings "$b" | grep -oE -- "$HOOKS" | sort -u | tr '\n' ' ')"
 done
@@ -174,9 +223,25 @@ done
 [ "$(strings /usr/bin/pikko-shell | grep -c PIKKO_HIDE_AFTER_S || true)" = 0 ] ||
   fail "pikko-shell reads PIKKO_HIDE_AFTER_S"
 
-# No maintainer scripts: nothing runs on install, upgrade or removal.
-for s in preinst postinst prerm postrm config triggers; do
+# The only maintainer scripts load and unload Plutos Browser's AppArmor
+# profile: postinst loads it, prerm unloads it on removal, postrm cleans its
+# cache on purge. Nothing else runs on install, upgrade or removal.
+for s in preinst config triggers; do
   [ ! -e "/var/lib/dpkg/info/pikko-apps.$s" ] || fail "pikko-apps ships a $s script"
+done
+I=/var/lib/dpkg/info/pikko-apps
+grep -q 'apparmor_parser -r -T -W /etc/apparmor.d/pikko-browser || true' $I.postinst || fail "postinst does not (only) load the browser's profile"
+# It loads nothing when the profile is disabled, in a chroot (an image build)
+# or without AppArmor (aa-enabled), as dh_apparmor's snippet does.
+grep -q '! -e /etc/apparmor.d/disable/pikko-browser' $I.postinst || fail "postinst ignores /etc/apparmor.d/disable/pikko-browser"
+grep -q '! ischroot' $I.postinst || fail "postinst would load the profile from a chroot"
+grep -q 'aa-enabled --quiet' $I.postinst || fail "postinst does not ask aa-enabled"
+grep -q 'apparmor_parser -R /etc/apparmor.d/pikko-browser || true' $I.prerm || fail "prerm does not unload the browser's profile"
+grep -q 'rm -f /var/cache/apparmor/\*/pikko-browser /etc/apparmor.d/local/pikko-browser' $I.postrm || fail "postrm does not clean the profile's cache"
+for s in postinst prerm postrm; do
+  # Every command line is one of the few the scripts need (no systemctl, no /home).
+  bad="$(grep -vE '^[[:space:]]*(#|$|set -e$|exit 0$|if |fi$|then$|apparmor_parser |rm -f /var/cache/apparmor/)' "$I.$s" | grep -v '^#!/bin/sh$' || true)"
+  [ -z "$bad" ] || fail "pikko-apps.$s does more than the AppArmor profile: $bad"
 done
 # snapd is never a dependency (it is installed on the first Snap install,
 # after asking); flatpak is (the App Store's Flathub source).
@@ -249,8 +314,13 @@ R=/usr/libexec/pikko/pikko-ringer
 [ "$(head -c4 /usr/share/pikko/sounds/chime.wav)" = RIFF ] || fail "the chime is missing"
 grep -qx 'Wants=pikko-ringer.service' $U/pikko-session.target.d/pikko-ringer.conf || fail "pikko-ringer's drop-in"
 out="$(XDG_RUNTIME_DIR="$RUNTIME" systemd-analyze verify --user $U/pikko-ringer.service 2>&1)" || fail "systemd-analyze verify pikko-ringer.service: $out"
-out="$(XDG_DATA_HOME="$(mktemp -d)" dbus-run-session -- gdbus call --session --dest org.pikkoos.Ringer1 \
-  --object-path /org/pikkoos/Ringer1 --method org.pikkoos.Ringer1.Ringing 2>&1)" || fail "a call doesn't start pikko-ringer: $out"
+# Into a file, not a pipe, and at most a minute: the ringer the bus starts
+# inherits the bus's output, and a pipe it holds open would never end.
+rc=0
+XDG_DATA_HOME="$(mktemp -d)" timeout -k 5 60 dbus-run-session -- gdbus call --session --dest org.pikkoos.Ringer1 \
+  --object-path /org/pikkoos/Ringer1 --method org.pikkoos.Ringer1.Ringing >/tmp/ringer-call.log 2>&1 </dev/null || rc=$?
+out="$(cat /tmp/ringer-call.log)"
+[ "$rc" = 0 ] || fail "a call doesn't start pikko-ringer (exit $rc): $out"
 grep -q '"rings":\[\]' <<<"$out" || fail "pikko-ringer answered: $out"
 # What it makes the sound with, what the world clock goes by, and where its cities are from.
 grep -qx 'Exec=pikko-app clock' /usr/share/applications/org.pikkoos.Clock.desktop || fail "the Clock entry's Exec"
@@ -265,6 +335,7 @@ apt-get purge -y -qq pikko-apps >/tmp/purge.log 2>&1 || {
   fail "purge"
 }
 [ ! -e /usr/bin/pikko-app ] || fail "purge left /usr/bin/pikko-app"
+[ ! -e /etc/apparmor.d/pikko-browser ] || fail "purge left the browser's AppArmor profile"
 while read -r f; do
   [ ! -e "$f" ] || fail "purge left $f"
 done <<<"$FILES"

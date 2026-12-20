@@ -15,9 +15,13 @@
 //!   nothing to watch: a `#<id>` naming one (or a window the helper read
 //!   whole) is refused before anything is done ([`prepare`]). A `settled`
 //!   counts the apps' frames and busy signals only.
-//! - `pressed` counts the student's own presses (`Activated` with
-//!   `by_user`), never an invoke's, from when the wait began, and only
-//!   when:
+//! - `pressed` counts presses by a real input event (`Activated` with
+//!   `by_user`, an app's trusted click), never an invoke's, from when the
+//!   wait began. A real input event isn't proof it was the person: the
+//!   helper's own injected pointer and keys are real events to the app too.
+//!   So a session that can act must never take a `pressed` after its own
+//!   input (a fallback) as the student's. A lesson (Task 33) never acts, so
+//!   there every real event is the person's. It counts only when:
 //!   - the pressed node is the one the ref names: the same app's same node
 //!     (for a key, the one node with it when the press is heard, or, if it
 //!     went with the press, the one node that had it at the last look), so
@@ -132,6 +136,11 @@ pub trait WaitWatch: Send + Sync {
     /// press it believed (at `press`) stand as that press.
     fn press_over(&self, press: Option<Instant>, within: Duration) {
         let _ = (press, within);
+    }
+    /// This session is a lesson (ADR-0040): the person's mouse works for
+    /// a press too, so the bar doesn't ask for the keyboard.
+    fn lesson(&self) -> bool {
+        false
     }
     /// Shows the student it is their turn: the bar's NeedsYou with
     /// `words` ([`your_turn_words`]).
@@ -289,7 +298,7 @@ pub async fn wait(
     });
     if let Some(pw) = &press_wait {
         pw.watch.expect_press();
-        let words = your_turn_words(press_name.as_deref());
+        let words = your_turn_words(press_name.as_deref(), watch.lesson());
         let _ = bounded(deadline, limits.watch_every, watch.your_turn(&words)).await;
         keys_follow_focus(
             watch,
@@ -523,10 +532,13 @@ const BAR_NAME_CHARS: usize = 60;
 /// or format characters, spaces run together, and at most
 /// [`BAR_NAME_CHARS`] characters. The keyboard is said, as pointer input
 /// pauses the session (its window can't be told).
-pub fn your_turn_words(name: Option<&str>) -> String {
+pub fn your_turn_words(name: Option<&str>, lesson: bool) -> String {
+    // In a lesson the mouse works too (ADR-0040); elsewhere only a key
+    // into the press's window is excused.
+    let how = if lesson { "" } else { " with the keyboard" };
     match name.map(bar_name).filter(|n| !n.is_empty()) {
-        Some(n) => format!("Your turn: press \"{n}\" with the keyboard."),
-        None => "Your turn: press it with the keyboard.".to_string(),
+        Some(n) => format!("Your turn: press \"{n}\"{how}."),
+        None => format!("Your turn: press it{how}."),
     }
 }
 
@@ -982,5 +994,18 @@ impl WaitView for LiveView<'_> {
             g.changes().hash(&mut h);
         }
         h.finish()
+    }
+
+    /// The newest test-stamped idle frame of the apps this wait reads (the
+    /// stage 4 benchmark). A helper built without test hooks ignores the
+    /// stamp, whoever sent it (ADR-0038).
+    fn idle_stamp(&self) -> Option<u64> {
+        if !cfg!(feature = "test-hooks") {
+            return None;
+        }
+        self.scope(None)
+            .iter()
+            .filter_map(|(_, s)| s.mirror.idle_stamp())
+            .max()
     }
 }

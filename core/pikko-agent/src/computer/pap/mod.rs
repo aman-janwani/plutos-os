@@ -9,6 +9,8 @@
 //!   helper at session start, `PapConfig`).
 //! - [`context`]: the text-first loop's turns, what the model reads of
 //!   them, and when a picture goes too (Task 5).
+//! - [`ocr`]: the words on screen against the name an app gave what a
+//!   risky step would press (Task 36).
 //! - [`read`]: `computer.node.read_text`, answered from agentd's own copy
 //!   of the tree.
 //! - [`rights`]: what each app lets the text loop see and do, and its
@@ -21,6 +23,7 @@
 
 pub mod config;
 pub mod context;
+pub mod ocr;
 pub mod read;
 pub mod rights;
 pub mod stream;
@@ -28,19 +31,22 @@ pub mod teach;
 pub mod undo;
 pub mod wire;
 
-pub use config::{PapSettings, load_pap_settings};
+pub use config::{PapSettings, browser_addon_on, config_file, load_pap_settings};
 pub use context::{
-    SettleView, TextContext, Turn, UNANSWERED_WINDOW, canvas_elements, focused_window,
-    hidden_elements, is_thin, is_thin_without_canvas, is_unanswered, node_to_element,
-    tree_elements, turns_text,
+    SettleView, TextContext, Turn, UNANSWERED_WINDOW, canvas_elements, canvas_to_crop,
+    focused_window, hidden_elements, is_thin, is_thin_without_canvas, is_unanswered,
+    node_to_element, tree_elements, turns_text,
+};
+pub use ocr::{
+    LabelCheck, LabelWords, MISMATCH, TesseractCheck, WORDS_MATCH, WORDS_NOT_CHECKED, label_says,
 };
 pub use read::{CANT_READ_FIELD, MAX_READ_CHARS, read_text};
 pub use rights::{Decision, Gated, PapRights};
 pub use stream::PapOut;
 pub use teach::resolve_marks;
 pub use wire::{
-    APP_REFUSED, CANT_INVOKE, CANT_NAME_FILES, CANT_READ_TREES, CANT_TEACH, CHANGED,
-    INVOKE_ANSWER_WITHIN, INVOKE_INPUT_BY, MAX_INVOKE_TIMEOUT_MS, MAX_MARKS, Mark, PapConfig,
-    PapFiles, PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead, PapScope, PapUpdate,
-    marks_problem,
+    APP_REFUSED, CANT_CHECK_TOP, CANT_CROP, CANT_INVOKE, CANT_NAME_FILES, CANT_READ_TREES,
+    CANT_TEACH, CHANGED, COVERED, INVOKE_ANSWER_WITHIN, INVOKE_INPUT_BY, MAX_INVOKE_TIMEOUT_MS,
+    MAX_MARKS, Mark, NO_CANVAS_PIXELS, PapConfig, PapFiles, PapFilesQuery, PapInvoke,
+    PapInvokeOutcome, PapRead, PapScope, PapUpdate, marks_problem,
 };

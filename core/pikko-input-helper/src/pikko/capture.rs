@@ -34,6 +34,7 @@ use super::layout::{
     origin_most, window_pixels,
 };
 use super::teach::{now_ms, without_teach};
+use super::tiles::{self, PxRect};
 use super::toplevels;
 use super::windows::CompWindow;
 use super::wl::{State, WlHandle};
@@ -88,6 +89,9 @@ pub struct Job {
     layout: Option<(u32, u32, u32, Px)>,
     y_invert: bool,
     copying: bool,
+    /// What the compositor said changed since the session's last frame
+    /// (ext-image-copy-capture's `damage`, Task 35).
+    damage: Vec<PxRect>,
 }
 
 impl Job {
@@ -107,7 +111,47 @@ impl Job {
             layout: None,
             y_invert: false,
             copying: false,
+            damage: Vec::new(),
         }
+    }
+
+    /// A kept canvas session (Task 35): its next frame, into the same
+    /// buffer, the whole of it to be written. The compositor answers once
+    /// the screen changed since the last frame.
+    pub fn rearm(&mut self, qh: &QueueHandle<State>) {
+        self.drop_frame();
+        self.result = None;
+        self.damage.clear();
+        let (Some(session), Some(buf), Some((w, h, _, _))) =
+            (&self.session, &self.buf, self.layout)
+        else {
+            self.result = Some(Err(Fail::Other(COPY_FAILED.into())));
+            return;
+        };
+        let frame = session.create_frame(qh, self.id);
+        frame.attach_buffer(&buf.buffer);
+        frame.damage_buffer(
+            0,
+            0,
+            i32::try_from(w).unwrap_or(i32::MAX),
+            i32::try_from(h).unwrap_or(i32::MAX),
+        );
+        frame.capture();
+        self.ext_frame = Some(frame);
+        self.copying = true;
+    }
+
+    /// The frame goes (answered or not); the session and its buffer stay.
+    pub fn drop_frame(&mut self) {
+        if let Some(f) = self.ext_frame.take() {
+            f.destroy();
+        }
+        self.copying = false;
+    }
+
+    /// What changed since the session's last frame, as its frame said.
+    pub fn take_damage(&mut self) -> Vec<PxRect> {
+        std::mem::take(&mut self.damage)
     }
 
     /// Gives every object of this capture back to the compositor.
@@ -236,8 +280,12 @@ fn read_frame(job: &Job) -> Outcome {
     buf.file
         .read_exact_at(&mut data, 0)
         .map_err(|_| Fail::Other("I couldn't read the screen copy.".into()))?;
-    frame_from_shm(&data, w, h, stride, px, job.y_invert)
-        .ok_or_else(|| Fail::Other("The screen copy was not what I expected.".into()))
+    let frame = frame_from_shm(&data, w, h, stride, px, job.y_invert)
+        .ok_or_else(|| Fail::Other("The screen copy was not what I expected.".into()));
+    // The copy's bytes as they came are wiped: only the picture made of
+    // them is kept, by whoever asked.
+    zeroize::Zeroize::zeroize(&mut data);
+    frame
 }
 
 fn gone_or(state: &State, job: &Job, words: &str) -> Fail {
@@ -396,6 +444,16 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, u64> for State {
     ) {
         use ext_image_copy_capture_frame_v1::Event as E;
         with_job(state, *id, |st, job| match event {
+            E::Damage {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let u = |v: i32| u32::try_from(v).unwrap_or(0);
+                job.damage
+                    .push(PxRect::new(u(x), u(y), u(width), u(height)));
+            }
             E::Ready => job.result = Some(read_frame(job)),
             E::Failed { .. } => job.result = Some(Err(gone_or(st, job, COPY_FAILED))),
             _ => {}
@@ -534,6 +592,80 @@ fn words(w: &str) -> HelperError {
     HelperError::Failed(w.to_string())
 }
 
+/// Task 24's black-out of a picture of `out` in a session with decided
+/// rights, by the window list as it was when the copy was taken: only the
+/// windows of apps decided with see and see text (and proven) show, and
+/// nothing does while the focused window isn't one of them. Every picture
+/// of a session goes through it: the screen's, a window's and a canvas's.
+fn keep_seen(
+    frame: &mut RgbaFrame,
+    out: &OutputInfo,
+    decided: &crate::pap::invoke::Decided,
+    list: &[CompWindow],
+) {
+    let (shown, all_black) = seen_by(decided, list);
+    keep_only(frame, out, &shown, all_black);
+}
+
+/// What [`keep_seen`] goes by: each shown window and whether it is
+/// allowed (decided with see and see text, and proven), and whether the
+/// whole picture is black (the focused window isn't allowed).
+fn seen_by(decided: &crate::pap::invoke::Decided, list: &[CompWindow]) -> (Vec<Shown>, bool) {
+    let allowed = |w: &CompWindow| {
+        let (app, unproven) = crate::pap::desktop::identity(w, &super::windows::proc_scope_app_id);
+        !unproven && decided.get(&app).is_some_and(|r| r & 3 == 3)
+    };
+    let shown: Vec<Shown> = list
+        .iter()
+        .filter(|w| !w.minimised())
+        .map(|w| Shown {
+            rect: w.rect,
+            stacking: w.stacking,
+            allowed: allowed(w),
+        })
+        .collect();
+    let all_black = list.iter().any(|w| w.focused() && !allowed(w));
+    (shown, all_black)
+}
+
+/// How long a canvas copy waits for something on the screen to change
+/// before the kept picture stands (Task 35).
+const CANVAS_IDLE_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// `r` (screen points) as pixels of a picture of `out` of `w` by `h`.
+fn px_rect(w: u32, h: u32, out: &OutputInfo, r: Rect) -> Option<PxRect> {
+    let (x, y, pw, ph) = window_pixels(w, h, out, r)?;
+    Some(PxRect::new(x, y, pw, ph))
+}
+
+fn rect_of(b: pap_tree::RectI) -> Rect {
+    Rect {
+        x: f64::from(b.x),
+        y: f64::from(b.y),
+        width: f64::from(b.w),
+        height: f64::from(b.h),
+    }
+}
+
+/// The part of both rectangles (screen points); None when they don't meet.
+fn meet(a: Rect, b: Rect) -> Option<Rect> {
+    let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
+    let (x1, y1) = (
+        (a.x + a.width).min(b.x + b.width),
+        (a.y + a.height).min(b.y + b.height),
+    );
+    if x1 > x0 && y1 > y0 {
+        Some(Rect {
+            x: x0,
+            y: y0,
+            width: x1 - x0,
+            height: y1 - y0,
+        })
+    } else {
+        None
+    }
+}
+
 impl PikkoHelper {
     /// The connection thread, started on first use and again if it ended.
     pub(super) async fn wl(&self) -> Result<Arc<WlHandle>, HelperError> {
@@ -570,6 +702,22 @@ impl PikkoHelper {
             .await?
             .capture(output, self.config.force_screencopy, mask)
             .await
+    }
+
+    /// One picture of the named screen as every picture the helper takes
+    /// is taken: with the shell's teaching marks hidden for it (Task 31; a
+    /// layer over the whole screen, which a mask would paint black), and
+    /// masked by the compositor to the apps in `mask`, if any.
+    pub(super) async fn copy_screen(
+        &self,
+        name: &str,
+        mask: Option<Vec<String>>,
+    ) -> Result<RgbaFrame, HelperError> {
+        let me = self;
+        without_teach(&*self.guard, now_ms, move || {
+            me.capture_output(name, mask.clone())
+        })
+        .await
     }
 
     async fn window_list(&self) -> Result<Vec<CompWindow>, String> {
@@ -643,11 +791,7 @@ impl PikkoHelper {
             }
             // The shell's teaching marks are never in the picture (Task 31),
             // and the compositor masks every app the session may not show.
-            let (me, name): (&Self, &str) = (self, &out.name);
-            let frame = without_teach(&*self.guard, now_ms, move || {
-                me.capture_output(name, mask.clone())
-            })
-            .await?;
+            let frame = self.copy_screen(&out.name, mask).await?;
             let Some(before) = before else {
                 break (frame, None);
             };
@@ -669,22 +813,7 @@ impl PikkoHelper {
         let scale = f64::from(frame.width) / f64::from(out.logical_w.max(1));
         let out = OutputInfo { scale, ..out };
         if let (Some(decided), Some(list)) = (&decided, &after) {
-            let allowed = |w: &CompWindow| {
-                let (app, unproven) =
-                    crate::pap::desktop::identity(w, &super::windows::proc_scope_app_id);
-                !unproven && decided.get(&app).is_some_and(|r| r & 3 == 3)
-            };
-            let shown: Vec<Shown> = list
-                .iter()
-                .filter(|w| !w.minimised())
-                .map(|w| Shown {
-                    rect: w.rect,
-                    stacking: w.stacking,
-                    allowed: allowed(w),
-                })
-                .collect();
-            let all_black = list.iter().any(|w| w.focused() && !allowed(w));
-            keep_only(&mut frame, &out, &shown, all_black);
+            keep_seen(&mut frame, &out, decided, list);
         }
         let (picture, origin) = match crop {
             None => (
@@ -708,9 +837,252 @@ impl PikkoHelper {
                 )
             }
         };
+        // The live tests see whether a picture holds anything (test builds).
+        #[cfg(feature = "test-hooks")]
+        eprintln!(
+            "capture: a {}x{} picture{} holds {} colours",
+            picture.width,
+            picture.height,
+            if decided.is_some() { ", masked," } else { "" },
+            colour_count(&picture)
+        );
         let png = frame_to_png(&picture)?;
         // The latest picture stays in memory, overwritten each time.
         *self.latest.lock().await = Some(picture);
         Ok(Capture { png, origin, scale })
     }
+
+    /// A picture of canvas node `node` alone (Task 35); see
+    /// `InputHelper::pap_canvas`. Only in a session with decided rights,
+    /// for a canvas the helper sent, in a window whose app is decided with
+    /// see, see text and pixels and is proven; else refused, and nothing
+    /// is copied. Each copy goes through what a whole picture does: the
+    /// compositor's mask, the teaching layer hidden, the window lists
+    /// before and after it agreeing, and Task 24's black-out; then the
+    /// tree's secure parts are black, before anything is kept. The canvas's
+    /// session copies only when something changed, at most `canvas_fps` a
+    /// second; otherwise its kept picture is sent again.
+    pub(super) async fn canvas_now(&self, node: u64) -> Result<Capture, HelperError> {
+        use crate::pap::canvas::{CanvasConfig, canvas_in, secure_bounds};
+        use crate::pap::sources::{PIXELS, SEE, SEE_TEXT};
+        use pikko_agent::computer::pap::NO_CANVAS_PIXELS;
+        let refuse = || {
+            #[cfg(feature = "test-hooks")]
+            eprintln!("canvas: refused");
+            HelperError::Failed(NO_CANVAS_PIXELS.into())
+        };
+        // Read before the rights: a change of rights (or the session's end)
+        // after it bumps the epoch, and no copy made under these rights is
+        // then kept or sent, on any try.
+        let epoch = self.canvases.lock().await.epoch();
+        let Some(decided) = self
+            .pap_rights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        else {
+            return Err(refuse());
+        };
+        let cfg = CanvasConfig::of(&self.pap_config.lock().unwrap_or_else(|e| e.into_inner()));
+        // The canvas as the helper last sent it, and its window.
+        let (bounds, window, secure) = {
+            let d = self.desktop.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(m) = d.sent_tree(node) else {
+                return Err(refuse());
+            };
+            let Some((bounds, window_node)) = canvas_in(m, node) else {
+                return Err(refuse());
+            };
+            let Some(window) = d.window_of_node(window_node) else {
+                return Err(refuse());
+            };
+            (rect_of(bounds), window, secure_bounds(m))
+        };
+        // Its window now: decided with see, see text and pixels, proven.
+        let list = self.window_list().await.map_err(|_| cant_hide())?;
+        let Some(w) = list.iter().find(|w| w.id == window && !w.minimised()) else {
+            return Err(refuse());
+        };
+        let (app, unproven) = crate::pap::desktop::identity(w, &super::windows::proc_scope_app_id);
+        let want = SEE | SEE_TEXT | PIXELS;
+        let r = decided.get(&app).map_or(0, |r| u32::from(*r));
+        if unproven || r & want != want {
+            return Err(refuse());
+        }
+        let Some(rect) = meet(bounds, w.rect) else {
+            return Err(refuse());
+        };
+        let outputs = self.wl().await?.outputs().await?;
+        let out = outputs
+            .iter()
+            .find(|o| o.name == w.output)
+            .cloned()
+            .ok_or_else(|| words("I can't tell which screen that window is on."))?;
+        // The canvases' lock is never held across a wait or a copy: each
+        // look at a session is short, and `epoch` tells whether the rights
+        // changed (or the session ended) while the copy was under way.
+        let mut tries = 0;
+        let mut forced = false;
+        loop {
+            let before = self.window_list().await.map_err(|_| cant_hide())?;
+            let mask = crate::pap::invoke::picture_apps(
+                &before,
+                &decided,
+                &super::windows::proc_scope_app_id,
+            );
+            // Where the canvas is in the screen's picture, by the scale the
+            // compositor gives; checked again against the copy.
+            let (fw, fh) = (
+                (f64::from(out.logical_w) * out.scale).round() as u32,
+                (f64::from(out.logical_h) * out.scale).round() as u32,
+            );
+            let area = px_rect(fw, fh, &out, rect)
+                .ok_or_else(|| words("That window is off the screen."))?;
+            let (wait, restart) = {
+                let mut canvases = self.canvases.lock().await;
+                if canvases.epoch() != epoch {
+                    return Err(refuse());
+                }
+                let session = canvases.session(node, area, cfg, &mask);
+                let restart = forced || session.kept().is_none();
+                (session.next_copy_in(std::time::Instant::now()), restart)
+            };
+            // At most `canvas_fps` copies a second: the compositor copies
+            // as soon as the screen changes, so the copy waits its turn.
+            if !wait.is_zero() {
+                tokio::time::sleep(wait).await;
+            }
+            let wl = self.wl().await?;
+            let force = self.config.force_screencopy;
+            let (wl, name, apps): (&super::wl::WlHandle, &str, &[String]) = (&wl, &out.name, &mask);
+            let copy = without_teach(&*self.guard, now_ms, move || {
+                wl.canvas_copy(
+                    name,
+                    force,
+                    Some(apps.to_vec()),
+                    node,
+                    restart,
+                    CANVAS_IDLE_WAIT,
+                )
+            })
+            .await?;
+            let after = self.window_list().await.map_err(|_| cant_hide())?;
+            let mut canvases = self.canvases.lock().await;
+            if canvases.epoch() != epoch {
+                // The rights changed or the session ended meanwhile: the
+                // copy was taken under the old ones. Nothing is kept or sent.
+                return Err(refuse());
+            }
+            if !super::windows::same_windows(&before, &after) {
+                tries += 1;
+                // What changed may have been on the canvas: copy afresh.
+                canvases.forget(node);
+                if tries >= 3 {
+                    return Err(cant_hide());
+                }
+                continue;
+            }
+            // Today's black-out over the canvas (Task 24's rules, by the
+            // list as it is now), which a kept picture must have been
+            // taken under to be sent again.
+            let (shown, all_black) = seen_by(&decided, &after);
+            let seen = crate::pikko::layout::black_out_over(&shown, all_black, rect);
+            let (mut frame, damage) = match copy {
+                super::wl::CanvasCopy::Unchanged => {
+                    let black: Vec<PxRect> = secure
+                        .iter()
+                        .filter_map(|b| px_rect(fw, fh, &out, rect_of(*b)))
+                        .collect();
+                    let session = canvases.session(node, area, cfg, &mask);
+                    if session.kept_for(&seen).is_some() {
+                        #[cfg(feature = "test-hooks")]
+                        eprintln!("canvas: unchanged");
+                        return canvas_capture(session, &out, &black);
+                    }
+                    // Nothing on the screen changed, but what the picture
+                    // may show did (focus, or a window over the canvas):
+                    // a fresh copy, through today's black-out.
+                    #[cfg(feature = "test-hooks")]
+                    eprintln!("canvas: unchanged, but its black-out changed");
+                    canvases.forget(node);
+                    if forced {
+                        // A fresh session's first copy always comes.
+                        return Err(words("The screen didn't answer in time."));
+                    }
+                    forced = true;
+                    continue;
+                }
+                super::wl::CanvasCopy::Frame(f, d) => (f, d),
+            };
+            // Pixels per point, from the picture itself, as for `capture`.
+            let scale = f64::from(frame.width) / f64::from(out.logical_w.max(1));
+            let out = OutputInfo {
+                scale,
+                ..out.clone()
+            };
+            keep_seen(&mut frame, &out, &decided, &after);
+            let area = px_rect(frame.width, frame.height, &out, rect)
+                .ok_or_else(|| words("That window is off the screen."))?;
+            let black: Vec<PxRect> = secure
+                .iter()
+                .filter_map(|b| px_rect(frame.width, frame.height, &out, rect_of(*b)))
+                .collect();
+            let session = canvases.session(node, area, cfg, &mask);
+            let now = std::time::Instant::now();
+            session.damage(&damage);
+            let reuse = session.kept_for(&seen).is_some()
+                && session.due(now) == crate::pap::canvas::Due::Idle;
+            if reuse {
+                #[cfg(feature = "test-hooks")]
+                eprintln!("canvas: copied; nothing on the canvas changed");
+            } else {
+                let changed = session
+                    .take(&frame, &black, now, seen)
+                    .ok_or_else(|| words("That window is off the screen."))?;
+                #[cfg(feature = "test-hooks")]
+                eprintln!("canvas: copied; {} tile(s) changed", changed.len());
+                let _ = changed;
+            }
+            drop(frame);
+            return canvas_capture(session, &out, &black);
+        }
+    }
+}
+
+/// The kept picture of a canvas session as a `Capture`: `secure` (the
+/// tree's secure parts now, in the screen picture's pixels) black too, at
+/// most `SNAPSHOT_WIDTH` pixels wide, placed on the screen of `out`.
+fn canvas_capture(
+    session: &crate::pap::canvas::CanvasSession,
+    out: &OutputInfo,
+    secure: &[PxRect],
+) -> Result<Capture, HelperError> {
+    let mut kept = session
+        .kept()
+        .ok_or_else(|| words("I have no picture of that drawing area."))?
+        .clone();
+    let area = session.area();
+    let black: Vec<PxRect> = secure.iter().filter_map(|r| r.within(&area)).collect();
+    tiles::black_out(&mut kept, &black);
+    let pic = tiles::downscale(&kept, pikko_agent::computer::redact::SNAPSHOT_WIDTH);
+    let shrink = f64::from(pic.width) / f64::from(area.w.max(1));
+    let png = frame_to_png(&pic)?;
+    Ok(Capture {
+        png,
+        origin: Point {
+            x: f64::from(out.x) + f64::from(area.x) / out.scale,
+            y: f64::from(out.y) + f64::from(area.y) / out.scale,
+        },
+        scale: out.scale * shrink,
+    })
+}
+
+/// How many colours a sample of `f` holds (test builds' log).
+#[cfg(feature = "test-hooks")]
+pub(super) fn colour_count(f: &RgbaFrame) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    for i in (0..f.rgba.len() / 4).step_by(37) {
+        seen.insert([f.rgba[i * 4], f.rgba[i * 4 + 1], f.rgba[i * 4 + 2]]);
+    }
+    seen.len()
 }

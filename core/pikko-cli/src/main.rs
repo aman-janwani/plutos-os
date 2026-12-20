@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use clap::{Parser, Subcommand};
 use pikko_agent::Tier;
 use pikko_agent::computer::consent::{GsettingsAccess, ScreenAccess};
-use pikko_agent::ipc::{Request, Response, Where};
+use pikko_agent::ipc::{FEATURE_SHOW_ME, Request, Response, Where};
 use pikko_agent::paths::{SocketPathError, default_socket};
 use pikko_agent::text::strip_control;
 use uuid::Uuid;
@@ -75,6 +75,10 @@ enum Cmd {
         /// Allow this even while the screen is shared or a call is on.
         #[arg(long)]
         even_while_sharing: bool,
+        /// Do it yourself: Pikko points at each step and waits for you to do
+        /// it. It never clicks or types.
+        #[arg(long)]
+        show_me: bool,
         #[arg(required = true, num_args = 1..)]
         goal: Vec<String>,
     },
@@ -220,6 +224,19 @@ const OLD_AGENTD_WORDS: &str = "I didn't understand that request.";
 const NEEDS_UPDATE: &str =
     "This version of Plutos can't show that yet. Update Plutos and try again.";
 
+/// What is said when the assistant can't do show-me.
+const NO_SHOW_ME: &str =
+    "This version of Plutos can't show you the steps yet. Update Plutos and try again.";
+
+/// Whether the assistant takes `show_me` (it lists the feature); else the
+/// words to say. Nothing is started either way.
+fn can_show_me(socket: &PathBuf) -> Result<(), String> {
+    match send(socket, &Request::Status)? {
+        Response::Status(s) if s.features.iter().any(|f| f == FEATURE_SHOW_ME) => Ok(()),
+        _ => Err(NO_SHOW_ME.into()),
+    }
+}
+
 /// An older agentd's "didn't understand" to `pap dump` is a plain line.
 fn dump_reply(resp: Response) -> Response {
     match resp {
@@ -324,6 +341,7 @@ fn show(resp: Response) -> u8 {
         | Response::Progress { .. }
         | Response::Question { .. }
         | Response::QuestionClosed { .. }
+        | Response::QuestionPicture { .. }
         | Response::PapGrant { .. }
         | Response::PapAsk { .. }
         | Response::PapReading { .. }
@@ -463,13 +481,21 @@ fn main() -> ExitCode {
         }
         Cmd::Do {
             even_while_sharing,
+            show_me,
             goal,
         } => {
+            // An assistant from before show-me would read it as an
+            // ordinary `do`, and act: it is asked first.
+            if show_me && let Err(words) = can_show_me(&socket) {
+                eprintln!("{words}");
+                return ExitCode::from(1);
+            }
             // The approval is shown the same way as for `look`: exit 3.
             is_look = true;
             Request::Do {
                 goal: goal.join(" "),
                 allow_while_shared: even_while_sharing,
+                show_me,
             }
         }
         Cmd::Pap {

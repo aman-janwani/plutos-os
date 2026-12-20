@@ -480,7 +480,14 @@ async fn a_frame_that_makes_it_true_wakes_the_wait_once() {
             tokio::time::sleep(ms(40)).await;
             w.change(States::ENABLED, "Saved");
         });
-        assert_eq!(out, Ok(WaitOutcome::True { after_ms: 70 }), "{cond}");
+        assert_eq!(
+            out,
+            Ok(WaitOutcome::True {
+                after_ms: 70,
+                idle: None
+            }),
+            "{cond}"
+        );
         w.change(States::empty(), "Saving");
     }
 }
@@ -509,16 +516,34 @@ async fn settled_counts_the_apps_frames_and_busy_signals() {
             w.change(States::empty(), "Typing");
         }
         // Then a save: busy for 300 ms, no frames meanwhile.
-        w.frame(Body::Settle(pb::Settle { busy: true }));
+        w.frame(Body::Settle(pb::Settle {
+            busy: true,
+            test_sent_unix_us: None,
+        }));
         tokio::time::sleep(ms(300)).await;
-        w.frame(Body::Settle(pb::Settle { busy: false }));
+        w.frame(Body::Settle(pb::Settle {
+            busy: false,
+            test_sent_unix_us: None,
+        }));
     });
     // Quiet for 150 ms after the idle frame, at 500 ms.
-    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 650 }));
+    assert_eq!(
+        out,
+        Ok(WaitOutcome::True {
+            after_ms: 650,
+            idle: None
+        })
+    );
     // In a window: Notes' frames count, and a window it doesn't name
     // has none.
     let out = wait_for(&w, "settled 100 in window.org.pikkoos.Notes", ms(5000)).await;
-    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 100 }));
+    assert_eq!(
+        out,
+        Ok(WaitOutcome::True {
+            after_ms: 100,
+            idle: None
+        })
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -545,7 +570,13 @@ async fn pressed_counts_the_students_presses_only() {
             by_user: true,
         }));
     });
-    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 30 }));
+    assert_eq!(
+        out,
+        Ok(WaitOutcome::True {
+            after_ms: 30,
+            idle: None
+        })
+    );
     // A press before the wait began doesn't count.
     let out = wait_for(&w, "pressed save", ms(100)).await;
     assert_eq!(out, Ok(WaitOutcome::TimedOut));
@@ -559,7 +590,13 @@ async fn pressed_counts_the_students_presses_only() {
             by_user: true,
         }));
     });
-    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 5 }));
+    assert_eq!(
+        out,
+        Ok(WaitOutcome::True {
+            after_ms: 5,
+            idle: None
+        })
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -568,7 +605,10 @@ async fn it_reads_no_more_than_a_read_would_send() {
     // Nothing under a secure node is there.
     assert_eq!(
         wait_for(&w, "gone hint", ms(100)).await,
-        Ok(WaitOutcome::True { after_ms: 0 })
+        Ok(WaitOutcome::True {
+            after_ms: 0,
+            idle: None
+        })
     );
     assert_eq!(
         wait_for(&w, "exists hint", ms(100)).await,
@@ -577,7 +617,10 @@ async fn it_reads_no_more_than_a_read_would_send() {
     // A value is compared only where a read sends it.
     assert_eq!(
         wait_for(&w, r#"value status = "Saving""#, ms(100)).await,
-        Ok(WaitOutcome::True { after_ms: 0 })
+        Ok(WaitOutcome::True {
+            after_ms: 0,
+            idle: None
+        })
     );
     w.desktop.lock().unwrap().set_see_text(NOTES, false);
     assert_eq!(
@@ -593,7 +636,10 @@ async fn it_reads_no_more_than_a_read_would_send() {
     );
     assert_eq!(
         wait_for(&w, "exists save", ms(100)).await,
-        Ok(WaitOutcome::True { after_ms: 0 }),
+        Ok(WaitOutcome::True {
+            after_ms: 0,
+            idle: None
+        }),
         "its tree is still seen"
     );
 }
@@ -607,10 +653,19 @@ async fn a_source_that_goes_takes_its_nodes_with_it() {
         tokio::time::sleep(ms(25)).await;
         w.native.lock().unwrap().remove(1);
     });
-    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 25 }));
+    assert_eq!(
+        out,
+        Ok(WaitOutcome::True {
+            after_ms: 25,
+            idle: None
+        })
+    );
     assert_eq!(
         wait_for(&w, "gone save", ms(100)).await,
-        Ok(WaitOutcome::True { after_ms: 0 })
+        Ok(WaitOutcome::True {
+            after_ms: 0,
+            idle: None
+        })
     );
 }
 
@@ -683,7 +738,13 @@ async fn a_press_on_a_node_that_goes_with_it_still_counts() {
         let f = w.notes.lock().unwrap().change(notes_without_save());
         w.take(&f);
     });
-    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 20 }));
+    assert_eq!(
+        out,
+        Ok(WaitOutcome::True {
+            after_ms: 20,
+            idle: None
+        })
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -715,7 +776,13 @@ async fn a_press_needs_the_students_own_input() {
             press();
         }
     );
-    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 20 }));
+    assert_eq!(
+        out,
+        Ok(WaitOutcome::True {
+            after_ms: 20,
+            idle: None
+        })
+    );
     // A monitor that can't tell doesn't stop it.
     watch.input(None);
     let (out, ()) = tokio::join!(
@@ -725,7 +792,13 @@ async fn a_press_needs_the_students_own_input() {
             press();
         }
     );
-    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 20 }));
+    assert_eq!(
+        out,
+        Ok(WaitOutcome::True {
+            after_ms: 20,
+            idle: None
+        })
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -826,7 +899,7 @@ async fn a_doubted_press_is_held_until_its_input_comes() {
     // Counted at the first check after the input was heard: the next look
     // (100 ms), or sooner when another test's frame wakes the wait (the
     // counter is the helper's, one for the process).
-    let Ok(WaitOutcome::True { after_ms }) = out else {
+    let Ok(WaitOutcome::True { after_ms, .. }) = out else {
         panic!("{out:?}");
     };
     assert!((60..=100).contains(&after_ms), "{after_ms}");
@@ -934,7 +1007,13 @@ async fn bridge_settle_guess_uses_settle_ms() {
     // The same from the start: two equal looks 300 ms apart.
     let watch = watched(vec![(0, bridge_glance("Draft", false))]);
     let out = wait_watched(&w, "settled 300", ms(5000), &watch, ms(1000)).await;
-    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 300 }));
+    assert_eq!(
+        out,
+        Ok(WaitOutcome::True {
+            after_ms: 300,
+            idle: None
+        })
+    );
     assert_eq!(*watch.looks.lock().unwrap(), vec![0, 300]);
     // A change seen at the second look: two more equal looks after it.
     let watch = watched(vec![
@@ -942,18 +1021,36 @@ async fn bridge_settle_guess_uses_settle_ms() {
         (200, bridge_glance("Saved", false)),
     ]);
     let out = wait_watched(&w, "settled 300", ms(5000), &watch, ms(1000)).await;
-    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 600 }));
+    assert_eq!(
+        out,
+        Ok(WaitOutcome::True {
+            after_ms: 600,
+            idle: None
+        })
+    );
     // Busy while a node says so, whatever stays the same.
     let watch = watched(vec![
         (0, bridge_glance("Saving", true)),
         (700, bridge_glance("Saving", false)),
     ]);
     let out = wait_watched(&w, "settled 300", ms(5000), &watch, ms(1000)).await;
-    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 1200 }));
+    assert_eq!(
+        out,
+        Ok(WaitOutcome::True {
+            after_ms: 1200,
+            idle: None
+        })
+    );
     // Nothing read by the bridge: the apps' own frames alone, as before.
     let watch = watched(vec![]);
     let out = wait_watched(&w, "settled 150", ms(5000), &watch, ms(1000)).await;
-    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 150 }));
+    assert_eq!(
+        out,
+        Ok(WaitOutcome::True {
+            after_ms: 150,
+            idle: None
+        })
+    );
     // A wait in one app's window doesn't look at the bridge at all.
     let watch = watched(vec![(0, bridge_glance("Saving", true))]);
     let out = wait_watched(
@@ -964,7 +1061,13 @@ async fn bridge_settle_guess_uses_settle_ms() {
         ms(1000),
     )
     .await;
-    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 100 }));
+    assert_eq!(
+        out,
+        Ok(WaitOutcome::True {
+            after_ms: 100,
+            idle: None
+        })
+    );
     assert!(watch.looks.lock().unwrap().is_empty());
 
     // The guess on its own.
@@ -1040,7 +1143,13 @@ async fn a_press_wait_expects_keys_into_its_window_and_ends_with_its_press() {
             press(&w);
         }
     );
-    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 5000 }));
+    assert_eq!(
+        out,
+        Ok(WaitOutcome::True {
+            after_ms: 5000,
+            idle: None
+        })
+    );
     let log = watch.log.lock().unwrap().clone();
     assert_eq!(log[0], "expect", "{log:?}");
     assert_eq!(
@@ -1222,7 +1331,10 @@ async fn a_session_waits_only_on_the_apps_it_may_see() {
     }
     assert_eq!(
         wait_watched(&w, "gone save", ms(100), &watch, every).await,
-        Ok(WaitOutcome::True { after_ms: 0 }),
+        Ok(WaitOutcome::True {
+            after_ms: 0,
+            idle: None
+        }),
         "gone, as the session's reads show it"
     );
     // Its frames and busy signals don't hold a settle either.
@@ -1233,11 +1345,23 @@ async fn a_session_waits_only_on_the_apps_it_may_see() {
                 tokio::time::sleep(ms(50)).await;
                 w.change(States::empty(), "Typing");
             }
-            w.frame(Body::Settle(pb::Settle { busy: true }));
+            w.frame(Body::Settle(pb::Settle {
+                busy: true,
+                test_sent_unix_us: None,
+            }));
         }
     );
-    assert_eq!(out, Ok(WaitOutcome::True { after_ms: 100 }));
-    w.frame(Body::Settle(pb::Settle { busy: false }));
+    assert_eq!(
+        out,
+        Ok(WaitOutcome::True {
+            after_ms: 100,
+            idle: None
+        })
+    );
+    w.frame(Body::Settle(pb::Settle {
+        busy: false,
+        test_sent_unix_us: None,
+    }));
     w.change(States::empty(), "Saving");
     // A press in it isn't heard: a pressed wait on it can't be waited for.
     assert_eq!(
@@ -1254,17 +1378,26 @@ async fn a_session_waits_only_on_the_apps_it_may_see() {
     *watch.decided.lock().unwrap() = Some(decided(&[(NOTES, 1 | 2 | 4 | 16)]));
     assert_eq!(
         wait_watched(&w, "exists save", ms(100), &watch, every).await,
-        Ok(WaitOutcome::True { after_ms: 0 })
+        Ok(WaitOutcome::True {
+            after_ms: 0,
+            idle: None
+        })
     );
     assert_eq!(
         wait_watched(&w, r#"value status = "Saving""#, ms(100), &watch, every).await,
-        Ok(WaitOutcome::True { after_ms: 0 })
+        Ok(WaitOutcome::True {
+            after_ms: 0,
+            idle: None
+        })
     );
     // No session (today's loop): every readable source, as before.
     *watch.decided.lock().unwrap() = None;
     assert_eq!(
         wait_watched(&w, "exists save", ms(100), &watch, every).await,
-        Ok(WaitOutcome::True { after_ms: 0 })
+        Ok(WaitOutcome::True {
+            after_ms: 0,
+            idle: None
+        })
     );
 }
 
@@ -1311,5 +1444,80 @@ fn a_sessions_bridge_look_leaves_out_the_apps_it_may_not_see() {
     assert!(
         glance(&d, &u, Some(&decided(&[(MAIL, 1 | 4)]))).is_none(),
         "no see text: nothing of it"
+    );
+}
+
+// ---- the stage 4 benchmark (Task 30) ------------------------------------------
+
+/// A test build of an app stamps its idle frame; the wait's outcome carries
+/// the stamp, and how long after it the app's tree last changed, so agentd
+/// can time its wake from the app's idle frame. Test builds of the helper
+/// only.
+#[cfg(feature = "test-hooks")]
+#[tokio::test(start_paused = true)]
+async fn a_stamped_idle_frame_reaches_the_outcome() {
+    use pap_tree::IdleMark;
+    const STAMP: u64 = 1_700_000_000_000_000;
+    let w = world();
+    w.frame(Body::Settle(pb::Settle {
+        busy: true,
+        test_sent_unix_us: None,
+    }));
+    let (out, ()) = tokio::join!(wait_for(&w, "settled 150", ms(5000)), async {
+        tokio::time::sleep(ms(100)).await;
+        w.frame(Body::Settle(pb::Settle {
+            busy: false,
+            test_sent_unix_us: Some(STAMP),
+        }));
+        tokio::time::sleep(ms(30)).await;
+        w.change(States::empty(), "Saved");
+    });
+    assert_eq!(
+        out,
+        Ok(WaitOutcome::True {
+            after_ms: 280,
+            idle: Some(IdleMark {
+                at_us: STAMP,
+                stable_ms: Some(30),
+            }),
+        })
+    );
+    // The next wait: that frame came before it began.
+    let out = wait_for(&w, "settled 100", ms(5000)).await;
+    assert_eq!(
+        out,
+        Ok(WaitOutcome::True {
+            after_ms: 100,
+            idle: Some(IdleMark {
+                at_us: STAMP,
+                stable_ms: None,
+            }),
+        })
+    );
+}
+
+/// A helper built without test hooks ignores the stamp whoever sent it
+/// (ADR-0038): no provider's clock reaches agentd.
+#[cfg(not(feature = "test-hooks"))]
+#[tokio::test(start_paused = true)]
+async fn a_release_helper_drops_a_providers_stamp() {
+    let w = world();
+    w.frame(Body::Settle(pb::Settle {
+        busy: true,
+        test_sent_unix_us: None,
+    }));
+    let (out, ()) = tokio::join!(wait_for(&w, "settled 150", ms(5000)), async {
+        tokio::time::sleep(ms(100)).await;
+        w.frame(Body::Settle(pb::Settle {
+            busy: false,
+            test_sent_unix_us: Some(1_700_000_000_000_000),
+        }));
+    });
+    assert_eq!(
+        out,
+        Ok(WaitOutcome::True {
+            after_ms: 250,
+            idle: None,
+        })
     );
 }

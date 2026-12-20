@@ -117,6 +117,8 @@ struct Factory {
 impl HelperFactory for Factory {
     fn start(&self) -> Result<Arc<dyn InputHelper>, String> {
         self.starts.fetch_add(1, SeqCst);
+        // A new helper process: nothing of the last one's session.
+        self.helper.restarted();
         Ok(self.helper.clone())
     }
 }
@@ -2465,4 +2467,198 @@ mod fd4 {
         assert!(l.pap.is_none());
         assert_eq!(read(l.line), "--fd 3 no four");
     }
+}
+
+/// Do-it-yourself mode (Task 33): its question says what it will and won't
+/// do, and a yes starts a lesson, which can't go on without the apps' trees
+/// (none here): it gives up before any model call, and nothing is done.
+#[tokio::test]
+async fn show_me_asks_in_its_own_words_and_starts_a_lesson() {
+    let r = rig();
+    let mut rx = r.events.subscribe();
+    let ask = r
+        .computer
+        .start_mode("Export the workbook as a PDF".into(), false, true)
+        .await;
+    let Response::NeedsApproval {
+        summary, details, ..
+    } = &ask
+    else {
+        panic!("expected a question, got {ask:?}");
+    };
+    assert_eq!(summary, "Show you how to: Export the workbook as a PDF");
+    assert!(
+        details
+            .iter()
+            .any(|d| d == pikko_agent::computer::service::SHOW_ME_PROMISE),
+        "{details:?}"
+    );
+    r.computer.approve(approval_id(&ask)).await.expect("ours");
+    session_over(&r).await;
+    let seen = views(&mut rx);
+    let last = seen.last().expect("a view");
+    assert_eq!(last.phase, SessionPhase::GaveUp, "{seen:?}");
+    assert!(
+        last.text
+            .starts_with(pikko_agent::computer::session::SHOW_ME_NEEDS_TREES),
+        "{}",
+        last.text
+    );
+    assert!(r.model.calls().is_empty());
+    assert!(r.helper.performed().is_empty());
+    // An ordinary `do` asks as before.
+    let ask = r.computer.start("Export it".into(), false).await;
+    let Response::NeedsApproval {
+        summary, details, ..
+    } = &ask
+    else {
+        panic!("{ask:?}");
+    };
+    assert_eq!(summary, "Use your computer to: Export it");
+    assert!(
+        !details
+            .iter()
+            .any(|d| d == pikko_agent::computer::service::SHOW_ME_PROMISE)
+    );
+}
+
+/// ADR-0040 (fix round 1): a lesson's flag never outlives it. Here the
+/// helper doesn't confirm the end of the lesson (its `pap_end` fails), so
+/// the flag may still be on in it: agentd starts a new helper before
+/// anything else uses one. The next session, today's screenshot loop, can
+/// act, and the person's app Undo still reaches the app.
+#[tokio::test]
+async fn a_lessons_flag_never_outlives_it() {
+    use pap_schema::pb::ParamKind;
+    use pap_tree::{Action, Mirror, Node, ParamSpec, RectI, Risk, Role, States, UndoKind};
+    use pikko_agent::computer::pap::PapInvokeOutcome;
+    use pikko_agent::computer::pap::undo::{AppUndo, ScreenToken};
+    const NOTES: &str = "org.pikkoos.Notes";
+    // Notes (2) offers its own undo.
+    let notes = || {
+        let nodes = vec![
+            Node {
+                key: Some("desktop".into()),
+                children: vec![2],
+                bounds: Some(RectI {
+                    x: 0,
+                    y: 0,
+                    w: 1440,
+                    h: 900,
+                }),
+                ..Node::new(1, Role::Desktop)
+            },
+            Node {
+                key: Some(format!("window.{NOTES}")),
+                name: "Notes".into(),
+                states: States::ENABLED,
+                bounds: Some(RectI {
+                    x: 0,
+                    y: 0,
+                    w: 400,
+                    h: 400,
+                }),
+                actions: vec![121],
+                children: vec![3, 4, 5, 6, 7],
+                ..Node::new(2, Role::Window)
+            },
+            Node {
+                name: "One".into(),
+                actions: vec![1],
+                states: States::ENABLED,
+                ..Node::new(3, Role::Button)
+            },
+            Node {
+                name: "Two".into(),
+                actions: vec![1],
+                states: States::ENABLED,
+                ..Node::new(4, Role::Button)
+            },
+            Node {
+                name: "Three".into(),
+                actions: vec![1],
+                states: States::ENABLED,
+                ..Node::new(5, Role::Button)
+            },
+            Node {
+                name: "Four".into(),
+                actions: vec![1],
+                states: States::ENABLED,
+                ..Node::new(6, Role::Button)
+            },
+            Node {
+                name: "Five".into(),
+                actions: vec![1],
+                states: States::ENABLED,
+                ..Node::new(7, Role::Button)
+            },
+        ];
+        let mut m = Mirror::from_tree(42, 1, nodes, Some(3));
+        m.set_actions(vec![Action {
+            index: 121,
+            id: "notes.undo".into(),
+            label: "Undo in Notes".into(),
+            params: vec![ParamSpec {
+                name: "token".into(),
+                kind: ParamKind::String as i32,
+                choices: vec![],
+            }],
+            risk: Risk::Change,
+            undo: UndoKind::None,
+            shortcut: None,
+        }]);
+        let mut strings = pap_schema::StringTable::default();
+        let parts = m.to_snapshot(&mut strings);
+        pap_schema::encode_parts(m.seq(), &parts)
+    };
+    let r = rig();
+    let config = r.dir.path().join("config.toml");
+    std::fs::write(&config, "[pap]\ntext_loop = true\nsettle_ms = 0\n").unwrap();
+    r.computer.set_pap_config(config.clone());
+    r.helper.push_pap(notes());
+
+    // A lesson, whose end the helper can't confirm.
+    r.helper.fail_pap_end(true);
+    r.model.push(DONE, json!({ "summary": "That's how." }));
+    let ask = r
+        .computer
+        .start_mode("Show me Notes".into(), false, true)
+        .await;
+    r.computer.approve(approval_id(&ask)).await.expect("ours");
+    session_over(&r).await;
+    assert!(r.helper.pap_configs().iter().any(|c| c.lesson), "a lesson");
+    assert!(r.helper.in_lesson(), "the helper may still hold the flag");
+    assert_eq!(r.factory.starts.load(SeqCst), 1);
+    r.helper.fail_pap_end(false);
+
+    // Today's screenshot loop: it can act.
+    std::fs::write(&config, "[pap]\ntext_loop = false\n").unwrap();
+    let ok = el("ok", "AXButton", "Bold", rect(10.0, 10.0, 40.0, 20.0));
+    r.helper.push_step(vec![ok.clone()], cap());
+    r.helper.advance();
+    r.helper.set_element_at(Some(ok));
+    r.model.push(CLICK, json!({ "element": "ok" }));
+    r.model.push(DONE, json!({ "summary": "Clicked." }));
+    let ask = r.computer.start("Make it bold".into(), false).await;
+    r.computer.approve(approval_id(&ask)).await.expect("ours");
+    session_over(&r).await;
+    assert_eq!(r.factory.starts.load(SeqCst), 2, "a new helper first");
+    assert!(!r.helper.in_lesson());
+    assert_eq!(r.helper.performed().len(), 1, "the click was done");
+
+    // The person's app Undo reaches the app.
+    r.helper.push_pap(notes());
+    r.helper.push_invoke(Ok(PapInvokeOutcome::Done {
+        result_seq: 0,
+        undo_token: None,
+    }));
+    let to = ScreenToken {
+        app: NOTES.into(),
+        namespace: "notes".into(),
+        window_key: format!("window.{NOTES}"),
+        tab: None,
+        token: b"k1".to_vec(),
+    };
+    r.computer.undo(&to).await.expect("undone");
+    assert_eq!(r.helper.invokes().last().unwrap().action, "notes.undo");
 }

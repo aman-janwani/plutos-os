@@ -5,6 +5,7 @@
 // an edit is cut into text_delta frames. fitTree first cuts any node too big
 // for a frame alone, in the tree itself, so the provider's copy of the tree
 // is exactly what the host holds.
+import { marksOf } from "./outside";
 import type { FullNode, Tree } from "./nodes";
 import { cpLength, jsonStringBytes, splitText, utf8Bytes } from "./text";
 import {
@@ -99,7 +100,9 @@ export function fitTree(t: Tree, maxBytes: number): void {
     n.relations = [];
     size = sentBytes(n, limit);
     if (size <= budget) continue;
-    n.description = "";
+    // An outside page's node keeps Plutos's marks: its address, shape and
+    // risk floor are what it is judged by.
+    n.description = t.outside ? marksOf(n.description) : "";
     size = sentBytes(n, limit);
     if (size > budget && n.children.length) {
       // Room for rowCount too.

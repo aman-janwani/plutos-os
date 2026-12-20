@@ -37,10 +37,22 @@ backend's (its default). An app on libwayland's backend (wayland-client's
 socket, or the adapter hears nothing. This has not been tried with a winit
 app in the rig yet.
 
-## Tests
+## Tests and CI
+
+`cargo test -p pap-accesskit` runs the tests of the conversion, the invokes
+and the ring, with no compositor.
+The `pap` job in [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)
+runs them on every pull request that is not a draft.
 
 `examples/conformance.rs` is a small AccessKit app with a window that passes
-the PAP conformance app (`core/pap-conformance`); the rig runs it in
-`desktop/docker/cc-tests/t_pap_conformance.sh`.
+the PAP conformance app (`core/pap-conformance`). The rig runs it in
+`desktop/docker/cc-tests/t_pap_conformance.sh`, which the `os-labwc` job runs
+in full runs (pushes to `release/**` and `integration-*` branches). On its
+own: `desktop/docker/rig-run.sh desktop/docker/cc-tests/run.sh pap_conformance`.
+
+## More
 
 - Spec: [`docs/design/2026-12-15-plutos-agent-protocol.md`](../../docs/design/2026-12-15-plutos-agent-protocol.md)
+- Overview and versioning rules: [`docs/design/pap/README.md`](../../docs/design/pap/README.md)
+- Good first issues: [`docs/design/pap/good-first-issues.md`](../../docs/design/pap/good-first-issues.md#pap-accesskit)
+- Licence: Apache-2.0

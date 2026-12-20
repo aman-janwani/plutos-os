@@ -172,6 +172,15 @@ impl FakeVision {
         }
     }
 
+    /// Writes what the model was told of the session's earlier steps to
+    /// `dump/history.txt`, one step a line, if a dump folder was asked for.
+    fn dump_history(&self, history: &[String]) {
+        if let Some(dir) = &self.dump {
+            let _ = fs::create_dir_all(dir);
+            let _ = fs::write(dir.join("history.txt"), history.join("\n"));
+        }
+    }
+
     /// Writes the picture to `dump/last.png`, if a dump folder was asked for.
     fn dump_picture(&self, screenshot_png: &[u8]) {
         if let Some(dir) = &self.dump {
@@ -217,7 +226,8 @@ impl pikko_agent::computer::VisionModel for FakeVision {
 /// what the model was shown (a scroll until a row shows; in the text loop,
 /// its newest line must not say `offscreen`). Looks are answered
 /// by the plain pretend model; the picture each step was shown is dumped like
-/// a look's (`--fake-vision-dump`).
+/// a look's (`--fake-vision-dump`), with the step history it was given
+/// (`history.txt`).
 ///
 /// The text-first loop (`[pap] text_loop`) plays the same script, one step
 /// per call (F27). There `element_name` (and `node_name`, for
@@ -445,6 +455,8 @@ fn turns_show(turns: &[Turn], name: &str) -> bool {
         let text = match t {
             Turn::Outline(o) => o,
             Turn::Step { diff, .. } => diff,
+            // Which sites the turns after it show: no outline lines.
+            Turn::Sites(_) => continue,
         };
         let lines: Vec<OutlineNode> = text.lines().filter_map(outline_node).collect();
         if let Some(n) = lines
@@ -478,6 +490,8 @@ fn turns_ref(turns: &[Turn], name: &str, roles: Option<&[String]>) -> Option<Str
         let text = match t {
             Turn::Outline(o) => o,
             Turn::Step { diff, .. } => diff,
+            // Which sites the turns after it show: no outline lines.
+            Turn::Sites(_) => continue,
         };
         let lines: Vec<OutlineNode> = text.lines().filter_map(outline_node).collect();
         if let Some(n) = lines.iter().find(|n| {
@@ -552,10 +566,11 @@ impl pikko_agent::computer::VisionModel for ScriptedVision {
         _goal: &str,
         screenshot_png: &[u8],
         outline: &str,
-        _history: &[String],
+        history: &[String],
     ) -> Result<(String, Value), ModelError> {
         self.looks.dump_picture(screenshot_png);
         self.looks.dump_outline(outline);
+        self.looks.dump_history(history);
         let (tool, mut args) = self
             .next_step(|name| outline_id(outline, name, None).is_some())
             .await?;
@@ -592,6 +607,17 @@ impl pikko_agent::computer::VisionModel for ScriptedVision {
                 serde_json::json!({ "reason": reason }),
             )),
         }
+    }
+
+    /// A lesson plays the same script (Task 33): the session, not the
+    /// script, keeps it from acting.
+    async fn next_lesson_turns(
+        &self,
+        goal: &str,
+        turns: &[Turn],
+        picture: Option<&[u8]>,
+    ) -> Result<(String, Value), ModelError> {
+        pikko_agent::computer::VisionModel::next_action_turns(self, goal, turns, picture).await
     }
 
     /// The script never says how many tokens it used.

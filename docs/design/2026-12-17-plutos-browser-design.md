@@ -284,9 +284,16 @@ turns them on. Ubuntu's rules turn none of them on.
 
 ## 5. Cost on an 8 GB laptop
 
-- **Per tab: unconfirmed.** Each awake tab is one web process, plus a shared
-  network process. We have no measured figure. Until Task 45f measures it with
-  `pikko-mem`, we assume 150 to 300 MB per busy tab.
+- **Per tab: measured in software rendering.** Each awake tab is one web
+  process, plus a shared network process. Task 45f measured five busy local
+  pages at 39 to 582 MB of PSS each, median 185 MB: a text article 41 MB, a
+  page holding 150 MB 185 MB, a 20,000-row table 582 MB. The network process
+  was 14 MB and the browser's own process 64 MB. Five tabs holding 150 MB
+  each came to 1,050 MB. These figures are `pikko-mem`'s PSS from a release
+  build on WebKitGTK 2.52.6, using software rendering in an 8 GB container on
+  the Ubuntu test PC (`t_browser_mem.sh --report`). With a real GPU, PSS
+  leaves out graphics buffers, so the reference laptop must confirm them
+  (Task 45k).
 - **Target:** with 5 awake tabs, the browser uses under 1.5 GB of PSS.
 - **When tabs sleep:**
   - after 10 minutes in the background;
@@ -298,14 +305,29 @@ turns them on. Ubuntu's rules turn none of them on.
   closes the view and frees its process. A click restores the history and
   reloads, with the note "Reloaded to save memory".
 - **Never asleep:**
-  - a tab playing sound;
-  - the assistant's working tab;
+  - a tab whose media plays, with sound or muted;
+  - a tab using the camera, microphone or screen, even in a silent call;
+  - a tab sending something (an upload);
+  - a tab with text entered in it (a text field or editable content), or a
+    value the assistant set, since its page last loaded, so typed text is
+    never lost. Keys that only scroll or act, such as space, arrows, j and k,
+    don't count;
   - a page that asks before closing
-    ([`try_close`](https://webkitgtk.org/reference/webkitgtk/stable/method.WebView.try_close.html)),
-    so typed text is never lost.
-- **A runaway tab** is stopped by WebKit's limit and kill threshold
+    ([`try_close`](https://webkitgtk.org/reference/webkitgtk/stable/method.WebView.try_close.html));
+  - the assistant's working tab, a pinned tab, and a popup with its opener.
+- **Waking a page that came from a form** never sends the form again. The
+  tab shows "Reload to send the form again?", and only Reload sends it.
+- **A runaway tab** (ruling, 18 December 2026): each web process has a
+  1,024 MB limit
   ([`MemoryPressureSettings`](https://webkitgtk.org/reference/webkitgtk/stable/struct.MemoryPressureSettings.html)).
-  It then shows a Reload button. That is better than the laptop swapping.
+  WebKit frees its caches only near the limit, at 0.8 and 0.9 of it, and
+  never kills a page. A tab in the background that goes over the limit is
+  stopped once it has been in the back for 30 seconds, and its page shows a
+  Reload button. The tab the person is looking at is never stopped. If it goes
+  over the limit, it shows "This page is using a lot of memory". Each page's
+  memory comes from the browser's own web process extension. If that
+  extension is missing, the browser says so, and WebKit kills any page at 1.5
+  times the limit instead.
 - **Firefox open as well** costs its own memory, which is one reason for D2.
 
 ## 6. Mac, later

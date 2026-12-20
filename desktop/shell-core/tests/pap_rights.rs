@@ -310,11 +310,13 @@ fn the_looking_dot_lists_apps_once_by_plain_names() {
         vec![
             ReadingApp {
                 app_id: MAIL.into(),
-                name: "Mail".into()
+                name: "Mail".into(),
+                site: None,
             },
             ReadingApp {
                 app_id: "org.example.Blank".into(),
-                name: "Blank".into()
+                name: "Blank".into(),
+                site: None,
             },
         ]
     );
@@ -373,4 +375,174 @@ fn a_shell_that_meets_agentd_mid_session_keeps_settings_locked() {
     let mut t = table(RightsFile::default());
     t.agent_up(false);
     assert!(!t.running());
+}
+
+// ---- Task 44a: rights per site ----------------------------------------------
+
+const FIREFOX: &str = "firefox";
+const MAIL_SITE: &str = "https://mail.example.com";
+
+#[test]
+fn a_site_always_is_saved_under_sites_with_its_browser() {
+    let dir = folder("site-always");
+    let path = dir.join("pap-rights.toml");
+    let mut t = table(RightsFile::default());
+    let yes = Rights::SEE | Rights::SEE_TEXT | Rights::ACT | Rights::TEACH;
+    // This time: for the session only, never to the compositor.
+    assert_eq!(
+        t.grant_site(MAIL_SITE, FIREFOX, yes, GrantUntil::Session),
+        None
+    );
+    assert_eq!(t.site_rights(MAIL_SITE), Some(yes));
+    assert!(
+        t.sync()
+            .iter()
+            .all(|op| !format!("{op:?}").contains("mail.example.com"))
+    );
+    t.end_session();
+    assert_eq!(t.site_rights(MAIL_SITE), None, "asked again next session");
+    // Always: saved, with the browser it was allowed in.
+    let file = t
+        .grant_site(MAIL_SITE, FIREFOX, yes, GrantUntil::Always)
+        .expect("a file to save");
+    save(&path, &file).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("[sites.\"https://mail.example.com\"]"),
+        "{text}"
+    );
+    assert!(text.contains("browser = \"firefox\""), "{text}");
+    let back = load(&path);
+    assert!(!back.damaged);
+    assert_eq!(back.sites[MAIL_SITE].rights, yes);
+    assert_eq!(back.sites[MAIL_SITE].browser.as_deref(), Some(FIREFOX));
+    // A file with apps only is written as before.
+    assert!(!to_toml(&RightsFile::default()).contains("sites"));
+}
+
+#[test]
+fn a_site_grant_covers_that_site_alone() {
+    let mut t = table(RightsFile::default());
+    t.grant_site(MAIL_SITE, FIREFOX, Rights::SEE, GrantUntil::Session);
+    for other in [
+        "https://example.com",
+        "https://www.mail.example.com",
+        "https://mail.example.com:8443",
+    ] {
+        assert_eq!(t.site_rights(other), None, "{other}");
+    }
+    // Something that isn't a site in its one form is never taken.
+    for bad in [
+        "mail.example.com",
+        "https://Mail.example.com",
+        "http://example.com",
+    ] {
+        assert_eq!(
+            t.grant_site(bad, FIREFOX, Rights::SEE, GrantUntil::Always),
+            None
+        );
+        assert_eq!(t.site_rights(bad), None, "{bad}");
+    }
+    // A site not written as one in the file: damaged, nothing counts.
+    let f = parse("[sites.\"https://Example.com/\"]\nsee = true\n");
+    assert!(f.damaged);
+}
+
+#[test]
+fn a_never_show_site_cannot_be_granted() {
+    let vault = "https://vault.bitwarden.com";
+    let mut t = table(RightsFile::default());
+    assert_eq!(
+        t.grant_site(vault, FIREFOX, Rights::ALL, GrantUntil::Always),
+        None
+    );
+    assert_eq!(t.site_rights(vault), Some(Rights::NONE));
+    assert_eq!(
+        t.set_site_rights(vault, Rights::ALL),
+        Err(pikko_shell_core::pap_rights::NEVER_SHOWN_SITE)
+    );
+    // The person's own, from never-show.toml, written as an address.
+    let ns = NeverShow::from_read(Ok(
+        "sites = [\"https://intranet.example.com/login\"]\n".into()
+    ));
+    assert!(ns.hides_site("https://intranet.example.com"));
+    assert!(ns.hides_site(vault));
+    // A list that can't be read hides every site.
+    assert!(NeverShow::everything().hides_site(MAIL_SITE));
+}
+
+#[test]
+fn settings_changes_a_site_through_the_shell_alone() {
+    let mut saved = RightsFile::default();
+    saved.sites.insert(
+        MAIL_SITE.into(),
+        pikko_shell_core::pap_rights::SavedSite {
+            rights: Rights::SEE,
+            browser: Some(FIREFOX.into()),
+        },
+    );
+    let mut t = table(saved);
+    let file = t
+        .set_site_rights(MAIL_SITE, Rights::SEE | Rights::SEE_TEXT)
+        .unwrap();
+    assert_eq!(file.sites[MAIL_SITE].rights, Rights::SEE | Rights::SEE_TEXT);
+    assert_eq!(
+        file.sites[MAIL_SITE].browser.as_deref(),
+        Some(FIREFOX),
+        "kept"
+    );
+    // Not while a screen session runs, and never on a damaged file.
+    t.set_running(true);
+    assert_eq!(
+        t.set_site_rights(MAIL_SITE, Rights::ALL),
+        Err(pikko_shell_core::pap_rights::STOP_FIRST)
+    );
+    let mut d = table(parse("not toml ["));
+    assert_eq!(d.set_site_rights(MAIL_SITE, Rights::SEE), Err(DAMAGED));
+}
+
+#[test]
+fn the_looking_dot_names_any_site_a_site_can_be() {
+    use pikko_shell_core::pap_rights::reading_list_with_sites;
+    let list = reading_list_with_sites(
+        [
+            ("firefox", "Firefox", Some("bücher.de")),
+            ("chromium", "Chromium", Some("localhost:8080")),
+            ("org.gnome.Epiphany", "Web", Some("xn--pple-43d.com")),
+            ("brave-browser", "Brave", Some("mail.example.com/inbox?x")),
+            ("vivaldi-stable", "Vivaldi", Some("a b")),
+        ],
+        &NeverShow::default(),
+    );
+    let sites: Vec<Option<&str>> = list.iter().map(|a| a.site.as_deref()).collect();
+    assert_eq!(
+        sites,
+        vec![
+            Some("bücher.de"),
+            Some("localhost:8080"),
+            Some("xn--pple-43d.com"),
+            None,
+            None
+        ]
+    );
+}
+
+#[test]
+fn the_looking_dot_takes_a_site_shown_as_xn() {
+    // agentd names a site in another script as `xn--` to a person who
+    // doesn't read it (KB ADR-0042): the dot takes that form too, and shows
+    // a site as the session's scripts would, whichever form came.
+    use pikko_shell_core::pap_rights::reading_list_with_sites;
+    let look_alike = pap_tree::Site::from_url("https://аррӏе.com/").unwrap();
+    let ascii = look_alike.ascii_host().to_string();
+    let list = reading_list_with_sites(
+        [
+            ("firefox", "Firefox", Some(ascii.as_str())),
+            ("chromium", "Chromium", Some("аррӏе.com")),
+        ],
+        &NeverShow::default(),
+    );
+    let sites: Vec<Option<String>> = list.iter().map(|a| a.site.clone()).collect();
+    let shown = Some(look_alike.shown_host());
+    assert_eq!(sites, vec![shown.clone(), shown]);
 }

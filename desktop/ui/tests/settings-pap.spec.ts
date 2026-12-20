@@ -41,6 +41,7 @@ const RIGHTS: AiPapReply = {
     { id: "org.example.Mail", name: "Mail", rights: TEACH_ONLY, never_shown: false, asks_first: true },
     { id: "org.pikkoos.Notes", name: "Notes", rights: BUILT_IN, never_shown: false, asks_first: false },
   ],
+  sites: [],
   damaged: null,
 };
 
@@ -103,6 +104,51 @@ test("five_switches_per_app_with_spec_defaults", async ({ page }) => {
   await expect(app(page, "Mail").getByText("Asks the first time")).toHaveCount(0);
   // Keyed for the assistant to read (the page is see-only to it).
   await expect(sw(page, "Mail", "Read text")).toHaveAttribute("data-pap-key", "settings.ai.pap.org.example.Mail.see_text");
+});
+
+test("sites_are_listed_under_their_browser_and_changed_like_apps", async ({ page }) => {
+  // Task 44a: each site saved, under the browser it was allowed in; a site
+  // whose browser isn't listed goes under "Sites".
+  const MAIL_SITE = { see: true, see_text: true, act: true, pixels: false, teach: true };
+  const withSites: AiPapReply = {
+    ...RIGHTS,
+    apps: [...RIGHTS.apps, { id: "firefox", name: "Firefox", rights: BUILT_IN, never_shown: false, asks_first: false }],
+    sites: [
+      { site: "https://mail.example.com", name: "mail.example.com", browser: "firefox", rights: MAIL_SITE, never_shown: false },
+      { site: "http://localhost:8080", name: "localhost:8080", browser: null, rights: TEACH_ONLY, never_shown: false },
+      { site: "https://vault.bitwarden.com", name: "vault.bitwarden.com", browser: "firefox", rights: NONE, never_shown: true },
+    ],
+  };
+  await open(page, withSites);
+  const inFirefox = section(page).getByRole("list", { name: "Sites in Firefox" });
+  await inFirefox.scrollIntoViewIfNeeded();
+  await expect(inFirefox.getByRole("group")).toHaveText([/mail\.example\.com/, /vault\.bitwarden\.com/]);
+  const others = section(page).getByRole("list", { name: "Sites", exact: true });
+  await expect(others.getByRole("group")).toHaveText([/localhost:8080/]);
+  // Its own five switches; a never-show site is locked, greyed and omitted.
+  const mail = inFirefox.getByRole("group", { name: "mail.example.com" });
+  await expect(mail.getByRole("switch")).toHaveCount(5);
+  await expect(mail.getByRole("switch", { name: "Use", exact: true })).toBeChecked();
+  const vault = inFirefox.getByRole("group", { name: "vault.bitwarden.com" });
+  await expect(vault.getByText("Never shown")).toBeVisible();
+  for (const s of await vault.getByRole("switch").all()) await expect(s).toBeDisabled();
+  await expect(page.locator("li.ai-pap-site.never")).toHaveAttribute("data-pap-omit", "");
+  // Keyed by its host for the assistant to read.
+  await expect(mail.getByRole("switch", { name: "See", exact: true })).toHaveAttribute(
+    "data-pap-key",
+    "settings.ai.pap.site.https___mail.example.com.see",
+  );
+  // http and https on the same host and port are two keys.
+  await expect(others.getByRole("switch", { name: "See", exact: true })).toHaveAttribute(
+    "data-pap-key",
+    "settings.ai.pap.site.http___localhost_8080.see",
+  );
+  // A switch is one call, the site for the id, as for an app.
+  await setReply(page, "ai_pap_set", withSites);
+  await mail.getByRole("switch", { name: "Use", exact: true }).click();
+  await expect
+    .poll(() => calls(page, "ai_pap_set"))
+    .toEqual([{ call: "ai_pap_set", args: { app_id: "https://mail.example.com", rights: { ...MAIL_SITE, act: false } } }]);
 });
 
 test("never_show_rows_cannot_be_switched_on", async ({ page }) => {

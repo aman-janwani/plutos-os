@@ -191,6 +191,44 @@ async fn a_task_a_question_and_one_answer() {
     assert_eq!(approves, 1, "agentd was asked once");
 }
 
+/// A risky screen step's picture is for the computer's own card: a phone
+/// is never sent it, nor told it exists. Its card gets the line instead,
+/// as an event and in the pending list.
+#[tokio::test]
+async fn a_card_picture_never_reaches_a_phone() {
+    let rig = rig().await;
+    let (mut p, _k, _paired) = paired_phone(&rig).await;
+    p.request(1, json!({"type": "subscribe"})).await.unwrap();
+    let (id, png) = rig.agentd.raise_with_picture("Send now on \"Save\"");
+    let q = p
+        .wait_for(T, |m| m["ev"]["type"] == "question")
+        .await
+        .unwrap();
+    assert_eq!(q["ev"]["data"]["id"], id.to_string());
+    assert_eq!(
+        q["ev"]["data"]["details"],
+        json!([pikko_agent::ipc::CHECK_ON_COMPUTER])
+    );
+    let (list, events) = p.request(2, json!({"type": "pending"})).await.unwrap();
+    assert_eq!(
+        list["res"]["data"][0]["details"],
+        json!([pikko_agent::ipc::CHECK_ON_COMPUTER]),
+        "{list}"
+    );
+    assert!(list["res"]["data"][0].get("away_note").is_none(), "{list}");
+    // Nothing of the picture, then or since.
+    let mut seen = events;
+    while let Ok(m) = p.recv(Duration::from_millis(500)).await {
+        seen.push(m);
+    }
+    seen.extend([q, list]);
+    for m in &seen {
+        let text = m.to_string();
+        assert!(!text.contains(&png), "{text}");
+        assert!(!text.contains("question_picture"), "{text}");
+    }
+}
+
 #[tokio::test]
 async fn a_question_nobody_showed_this_phone_cannot_be_answered() {
     let rig = rig().await;
@@ -296,7 +334,7 @@ async fn a_do_cannot_override_the_shared_screen_stop_and_an_ask_is_plain() {
         .unwrap();
     let seen = rig.agentd.inner_seen();
     assert!(seen.iter().any(|r| matches!(r,
-        Request::Do { goal, allow_while_shared: false } if goal == "g")));
+        Request::Do { goal, allow_while_shared: false, show_me: false } if goal == "g")));
     assert!(seen.iter().any(|r| matches!(r,
         Request::Ask { text, stream: false, accept } if text == "t" && accept.is_empty())));
 }

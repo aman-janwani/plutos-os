@@ -1,0 +1,9 @@
+[
+  {"tool": "computer__node__act", "args": {"node_name": "New note", "role": "button", "action": "press"}},
+  {"tool": "computer__app__verb", "args": {"verb": "notes.set_title", "params": {"title": "Trip"}}},
+  {"tool": "computer__app__verb", "args": {"verb": "notes.append", "params": {"text": "tickets\nbags"}}},
+  {"tool": "computer__node__act", "args": {"node_name": "New note", "role": "button", "action": "press"}},
+  {"tool": "computer__app__verb", "args": {"verb": "notes.set_title", "params": {"title": "Train"}}},
+  {"tool": "computer__app__verb", "args": {"verb": "notes.append", "params": {"text": "seats"}}},
+  {"tool": "computer__session__done", "args": {"summary": "I made two notes for the trip."}}
+]

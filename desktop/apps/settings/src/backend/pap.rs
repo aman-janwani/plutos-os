@@ -14,14 +14,18 @@
 //! - A damaged file counts for nothing, as the shell and agentd read it
 //!   (fail closed): the rows show the defaults, the page says so, and
 //!   nothing can be changed until it is mended or deleted.
+//! - Sites (Task 44a): each site saved under `[sites]`, with the browser it
+//!   was allowed in, so the page lists it under that browser. A site is
+//!   changed like an app, the site for the id; a never-show site can't be.
 
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use pikko_app_bridge::{AiPapApp, AiPapReply, AiPapSwitches};
+use pikko_app_bridge::{AiPapApp, AiPapReply, AiPapSite, AiPapSwitches};
 use pikko_shell_core::nevershow::NeverShowFile;
 use pikko_shell_core::pap_rights::{
-    self as rights, DAMAGED, NEVER_SHOWN, Rights, defaults_for, is_builtin, valid_app_id,
+    self as rights, DAMAGED, NEVER_SHOWN, NEVER_SHOWN_SITE, Rights, Site, defaults_for, is_builtin,
+    valid_app_id,
 };
 use pikko_syscore::text::clean_label;
 use serde_json::Value;
@@ -126,8 +130,26 @@ impl PapRights {
                 }
             })
             .collect();
+        let mut sites: Vec<AiPapSite> = saved
+            .sites
+            .iter()
+            .filter_map(|(site, s)| {
+                let name = Site::parse(site)?.shown_host();
+                let never_shown = never.hides_site(site);
+                Some(AiPapSite {
+                    site: site.clone(),
+                    name,
+                    browser: s.browser.clone(),
+                    rights: switches(if never_shown { Rights::NONE } else { s.rights }),
+                    never_shown,
+                })
+            })
+            .collect();
+        sites.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.site.cmp(&b.site)));
+        sites.truncate(MAX_ROWS);
         AiPapReply {
             apps,
+            sites,
             damaged: saved.damaged.then(|| DAMAGED.to_owned()),
         }
     }
@@ -143,6 +165,17 @@ impl PapRights {
         to: AiPapSwitches,
     ) -> Result<Value, String> {
         let now = self.reply();
+        // A site (Task 44a): changed the same way, the site for the id.
+        if let Some(row) = now.sites.iter().find(|s| s.site == app_id) {
+            if row.never_shown {
+                return Err(NEVER_SHOWN_SITE.into());
+            }
+            if now.damaged.is_some() {
+                return Err(DAMAGED.into());
+            }
+            shell.set_rights(app_id, rights_of(to).bits())?;
+            return self.list();
+        }
         let Some(row) = now.apps.iter().find(|a| a.id == app_id) else {
             return Err(NOT_AN_APP.into());
         };
@@ -370,6 +403,49 @@ mod tests {
             Err(DAMAGED.to_owned())
         );
         assert!(shell.set.borrow().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sites_are_listed_with_their_browser_and_set_through_the_shell() {
+        let dir = folder("sites");
+        let file = dir.join("pap-rights.toml");
+        let text = "[sites.\"https://mail.example.com\"]\nsee = true\nsee_text = true\nbrowser = \"firefox\"\n\n\
+                    [sites.\"https://vault.bitwarden.com\"]\nsee = true\n";
+        std::fs::write(&file, text).unwrap();
+        let p = page(&dir);
+        let reply: AiPapReply = serde_json::from_value(p.list().unwrap()).unwrap();
+        let names: Vec<&str> = reply.sites.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["mail.example.com", "vault.bitwarden.com"]);
+        let mail = &reply.sites[0];
+        assert_eq!(mail.site, "https://mail.example.com");
+        assert_eq!(mail.browser.as_deref(), Some("firefox"));
+        assert_eq!(mail.rights, on(true, true, false, false, false));
+        // A never-show site: nothing, and it can't be changed.
+        let vault = &reply.sites[1];
+        assert!(vault.never_shown);
+        assert_eq!(vault.rights, on(false, false, false, false, false));
+        let shell = Shell::default();
+        assert_eq!(
+            p.set(
+                &shell,
+                "https://vault.bitwarden.com",
+                on(true, true, true, false, true)
+            ),
+            Err(NEVER_SHOWN_SITE.to_owned())
+        );
+        // A site's change goes to the shell, the site for the id.
+        p.set(
+            &shell,
+            "https://mail.example.com",
+            on(true, true, true, false, true),
+        )
+        .expect("sent");
+        assert_eq!(
+            *shell.set.borrow(),
+            vec![("https://mail.example.com".to_owned(), 23)]
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -1,0 +1,15 @@
+Name:	pikko-browser
+Umask:	0022
+State:	S (sleeping)
+Tgid:	100
+Ngid:	0
+Pid:	100
+PPid:	1
+NStgid:	100
+NSpid:	100
+NSpgid:	100
+NSsid:	100
+NoNewPrivs:	0
+Seccomp:	0
+Seccomp_filters:	0
+Cpus_allowed_list:	0-7

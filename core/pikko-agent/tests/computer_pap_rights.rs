@@ -207,6 +207,7 @@ fn outline_of(c: &ModelCall) -> String {
         .map(|t| match t {
             Turn::Outline(o) => o.clone(),
             Turn::Step { diff, .. } => diff.clone(),
+            Turn::Sites(_) => String::new(),
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -688,6 +689,7 @@ fn grants(rx: &mut tokio::sync::broadcast::Receiver<Response>) -> Vec<(String, u
             app_id,
             rights,
             until,
+            site: None,
         } = e
         {
             out.push((app_id, rights, until));
@@ -1442,6 +1444,7 @@ async fn the_dot_hears_what_is_read_and_stop_reading_reaches_the_session() {
     let turn = match last.turns.last().expect("a turn") {
         Turn::Outline(o) => o.clone(),
         Turn::Step { diff, .. } => diff.clone(),
+        Turn::Sites(_) => String::new(),
     };
     for gone in ["Practice Mail", "friend@example.org"] {
         assert!(!turn.contains(gone), "{gone} in {turn}");
@@ -1569,5 +1572,1040 @@ fn the_rights_switches_are_refused_in_any_loop_and_the_rest_of_settings_is_as_be
     assert_eq!(
         judge(&on("u"), Some(&other), None, &screens, &never),
         Verdict::Allow
+    );
+}
+
+// ---- Task 44a: rights per site, for every browser ---------------------------
+
+const FIREFOX: &str = "firefox";
+const MAIL_SITE: &str = "https://mail.example.com";
+const BROWSER_SAVED: &str =
+    "[apps.\"firefox\"]\nsee = true\nsee_text = true\nact = true\nteach = true\n";
+
+/// The desktop (1): Firefox's window (2, "Inbox - Mozilla Firefox", at
+/// 0,0 800x600) with its address bar (4) and a page (3, at 0,40 800x560) of
+/// `site` (as the helper names it) holding "Compose" (5, press) and
+/// "Search" (6, holding "invoice"). With `closed`, the page is as the
+/// helper sends one it closed: no name, nothing under it.
+fn browser_desk(site: Option<&str>, closed: bool) -> Mirror {
+    let mut nodes = vec![
+        Node {
+            key: Some("desktop".into()),
+            children: vec![2],
+            bounds: rect(0, 0, 1440, 900),
+            ..Node::new(1, Role::Desktop)
+        },
+        Node {
+            key: Some(format!("window.{FIREFOX}")),
+            name: "Inbox - Mozilla Firefox".into(),
+            bounds: rect(0, 0, 800, 600),
+            children: vec![4, 3],
+            ..Node::new(2, Role::Window)
+        },
+        Node {
+            value: Some(NodeValue::Text("mail.example.com".into())),
+            actions: vec![2, 3],
+            ..node(4, Role::TextInput, "Address")
+        },
+    ];
+    if closed {
+        nodes.push(Node {
+            site: site.map(str::to_string),
+            states: States::HIDDEN,
+            bounds: rect(0, 40, 800, 560),
+            ..Node::new(3, Role::RootWebArea)
+        });
+    } else {
+        nodes.extend([
+            Node {
+                site: site.map(str::to_string),
+                bounds: rect(0, 40, 800, 560),
+                children: vec![5, 6],
+                ..node(3, Role::RootWebArea, "Inbox")
+            },
+            Node {
+                bounds: rect(10, 50, 100, 30),
+                actions: vec![1],
+                ..node(5, Role::Button, "Compose")
+            },
+            Node {
+                value: Some(NodeValue::Text("invoice".into())),
+                bounds: rect(10, 90, 300, 30),
+                actions: vec![2, 3],
+                ..node(6, Role::TextInput, "Search")
+            },
+        ]);
+    }
+    Mirror::from_tree(0, 1, nodes, Some(5))
+}
+
+fn page_of(m: &Mirror) -> &Node {
+    m.node(3).expect("the page node")
+}
+
+#[test]
+fn undecided_site_asks_once() {
+    use pikko_agent::computer::pap::rights::SiteAsk;
+    let mut g = gate(Some(BROWSER_SAVED));
+    let gated = g.gate(&browser_desk(Some(MAIL_SITE), false));
+    // As an undecided app: a picture step, the browser's window blacked out.
+    assert_eq!(gated.undecided, vec![FIREFOX.to_string()]);
+    assert_eq!(
+        gated.blackout,
+        vec![RectI {
+            x: 0,
+            y: 0,
+            w: 800,
+            h: 600
+        }]
+    );
+    assert_eq!(gated.waiting_sites, vec!["mail.example.com".to_string()]);
+    assert!(gated.waiting.is_empty(), "the browser itself is decided");
+    // Its page is closed in the tree, its site kept, its title gone.
+    let p = page_of(&gated.tree);
+    assert!(p.states.contains(States::HIDDEN) && p.children.is_empty());
+    assert_eq!(p.site.as_deref(), Some(MAIL_SITE));
+    assert!(gated.tree.iter().all(|n| n.name != "Compose"));
+    assert_eq!(gated.tree.node(2).unwrap().name, "");
+    // Asked once, about the site, by its browser; never about the browser.
+    assert_eq!(
+        g.take_site_asks(),
+        vec![SiteAsk {
+            browser: FIREFOX.into(),
+            site: MAIL_SITE.into()
+        }]
+    );
+    assert!(g.take_asks().is_empty());
+    g.gate(&browser_desk(Some(MAIL_SITE), false));
+    assert!(g.take_site_asks().is_empty(), "each site once a session");
+    // On the device there is no picture step: the page stays closed and
+    // the step goes on.
+    let mut d = gate(Some(BROWSER_SAVED));
+    let gated = d.gate_for(&browser_desk(Some(MAIL_SITE), false), false);
+    assert!(gated.undecided.is_empty());
+    assert!(page_of(&gated.tree).states.contains(States::HIDDEN));
+    // A yes: the page is read from the next step, and the helper hears it.
+    assert!(g.grant_site(MAIL_SITE, FIRST_USE_YES));
+    let gated = g.gate(&browser_desk(Some(MAIL_SITE), false));
+    assert!(gated.undecided.is_empty());
+    // Only the strip down to the page: its address bar has no place in the
+    // tree (A2).
+    assert_eq!(
+        gated.blackout,
+        vec![RectI {
+            x: 0,
+            y: 0,
+            w: 800,
+            h: 40
+        }]
+    );
+    assert!(gated.tree.iter().any(|n| n.name == "Compose"));
+    assert_eq!(gated.tree.node(2).unwrap().name, "Inbox - Mozilla Firefox");
+    assert_eq!(g.helper_sites().get(MAIL_SITE), Some(&FIRST_USE_YES.bits()));
+}
+
+#[test]
+fn site_never_has_more_than_its_browser() {
+    let site_all = "[sites.\"https://mail.example.com\"]\nsee = true\nsee_text = true\nact = true\npixels = true\nteach = true\n";
+    // The browser may be read but not used: the page can't be used either.
+    let mut g = gate(Some(
+        format!("[apps.\"firefox\"]\nsee = true\nsee_text = true\nteach = true\n\n{site_all}")
+            .as_str(),
+    ));
+    let gated = g.gate(&browser_desk(Some(MAIL_SITE), false));
+    assert!(
+        gated.tree.iter().all(|n| n.actions.is_empty()),
+        "nothing to press"
+    );
+    assert!(
+        gated
+            .tree
+            .node(2)
+            .unwrap()
+            .states
+            .contains(States::SEE_ONLY)
+    );
+    // The browser may not read text: nor may the page.
+    let mut g = gate(Some(
+        format!("[apps.\"firefox\"]\nsee = true\nact = true\nteach = true\n\n{site_all}").as_str(),
+    ));
+    let gated = g.gate(&browser_desk(Some(MAIL_SITE), false));
+    assert!(gated.tree.iter().all(|n| n.value.is_none()));
+    // The browser has no answer yet: it is asked about first, as any app,
+    // and its sites aren't.
+    let mut g = gate(Some(site_all));
+    let gated = g.gate(&browser_desk(Some(MAIL_SITE), false));
+    assert_eq!(gated.waiting, vec![FIREFOX.to_string()]);
+    assert!(gated.waiting_sites.is_empty());
+    assert_eq!(g.take_asks(), vec![FIREFOX.to_string()]);
+    assert!(g.take_site_asks().is_empty());
+    // And the other way: a site that may be read but not used is see-only
+    // in a browser that may do everything.
+    let mut g = gate(Some(
+        format!(
+            "{BROWSER_SAVED}\n[sites.\"https://mail.example.com\"]\nsee = true\nsee_text = true\n"
+        )
+        .as_str(),
+    ));
+    let gated = g.gate(&browser_desk(Some(MAIL_SITE), false));
+    let page = page_of(&gated.tree);
+    assert!(page.states.contains(States::SEE_ONLY));
+    assert!(gated.tree.node(5).unwrap().actions.is_empty());
+    assert_eq!(
+        gated.tree.node(4).unwrap().actions,
+        vec![2, 3],
+        "the browser's own bar is the browser's"
+    );
+}
+
+#[test]
+fn grant_for_one_site_does_not_cover_a_subdomain() {
+    let mut g = gate(Some(format!(
+        "{BROWSER_SAVED}\n[sites.\"https://example.com\"]\nsee = true\nsee_text = true\nact = true\n"
+    ).as_str()));
+    assert!(matches!(
+        g.site_decision("https://example.com"),
+        Decision::Decided(_)
+    ));
+    for other in [
+        MAIL_SITE,
+        "https://evil.example.com",
+        "https://example.com:8443",
+    ] {
+        assert_eq!(g.site_decision(other), Decision::Undecided, "{other}");
+    }
+    assert!(g.grant_site(MAIL_SITE, FIRST_USE_YES));
+    assert_eq!(
+        g.site_decision("https://www.mail.example.com"),
+        Decision::Undecided
+    );
+    let gated = g.gate(&browser_desk(Some("https://evil.example.com"), false));
+    assert!(page_of(&gated.tree).states.contains(States::HIDDEN));
+    assert_eq!(
+        g.take_site_asks()
+            .into_iter()
+            .map(|a| a.site)
+            .collect::<Vec<_>>(),
+        vec!["https://evil.example.com".to_string()]
+    );
+    // A site not written as one in the file makes it damaged: nothing counts.
+    let g = gate(Some(
+        format!("{BROWSER_SAVED}\n[sites.\"https://Example.com/\"]\nsee = true\n").as_str(),
+    ));
+    assert!(g.is_damaged());
+}
+
+#[test]
+fn never_show_site_cannot_be_granted() {
+    let vault = "https://vault.bitwarden.com";
+    let mut g = gate(Some(
+        format!("{BROWSER_SAVED}\n[sites.\"{vault}\"]\nsee = true\nsee_text = true\nact = true\n")
+            .as_str(),
+    ));
+    assert_eq!(g.site_decision(vault), Decision::Decided(Rights::NONE));
+    assert!(!g.grant_site(vault, FIRST_USE_YES));
+    assert_eq!(g.site_decision(vault), Decision::Decided(Rights::NONE));
+    assert!(!g.helper_sites().contains_key(vault));
+    let gated = g.gate(&browser_desk(Some(vault), false));
+    assert!(page_of(&gated.tree).states.contains(States::HIDDEN));
+    assert!(g.take_site_asks().is_empty(), "never asked about");
+    // The person's own never-show sites, written as an address.
+    let ns =
+        NeverShow::from_toml("sites = [\"https://intranet.example.com/login?next=/\"]\n").unwrap();
+    assert!(ns.hides_site("https://intranet.example.com"));
+    assert!(ns.hides_site(vault), "the built-in list stays");
+    let mut g = PapRights::from_text(Some(BROWSER_SAVED), ns);
+    assert!(!g.grant_site("https://intranet.example.com", FIRST_USE_YES));
+}
+
+#[test]
+fn denied_site_is_hidden_and_its_title_too() {
+    let mut g = gate(Some(BROWSER_SAVED));
+    g.gate(&browser_desk(Some(MAIL_SITE), false));
+    assert_eq!(g.take_site_asks().len(), 1, "asked, and the answer is no");
+    assert!(g.grant_site(MAIL_SITE, FIRST_USE_NO));
+    let gated = g.gate(&browser_desk(Some(MAIL_SITE), false));
+    let p = page_of(&gated.tree);
+    assert!(p.states.contains(States::HIDDEN));
+    assert!(p.children.is_empty() && p.name.is_empty());
+    assert!(
+        gated
+            .tree
+            .iter()
+            .all(|n| n.name != "Compose" && n.name != "Inbox")
+    );
+    // The window keeps its place and the browser's own parts, not its title.
+    let w = gated.tree.node(2).unwrap();
+    assert_eq!(w.name, "");
+    assert!(gated.tree.node(4).is_some());
+    // Not a question any more; a picture would black the window out.
+    assert!(gated.undecided.is_empty() && gated.waiting_sites.is_empty());
+    assert_eq!(
+        gated.blackout,
+        vec![RectI {
+            x: 0,
+            y: 0,
+            w: 800,
+            h: 600
+        }]
+    );
+    assert!(g.take_site_asks().is_empty());
+}
+
+#[test]
+fn browser_without_a_document_url_is_hidden_in_the_text_loop() {
+    // The helper closed a page with no site: it stays closed, and nothing
+    // is asked.
+    let mut g = gate(Some(BROWSER_SAVED));
+    let gated = g.gate(&browser_desk(None, true));
+    let p = page_of(&gated.tree);
+    assert!(p.states.contains(States::HIDDEN) && p.site.is_none());
+    assert_eq!(gated.tree.node(2).unwrap().name, "");
+    assert!(g.take_site_asks().is_empty());
+    // Even a page a helper sent open, with no site, is closed here.
+    let gated = g.gate(&browser_desk(None, false));
+    assert!(page_of(&gated.tree).states.contains(States::HIDDEN));
+    assert!(gated.tree.iter().all(|n| n.name != "Compose"));
+    // A page in an app that is no browser is that app's.
+    let mut m = browser_desk(None, false);
+    let mut w = m.node(2).unwrap().clone();
+    w.key = Some(format!("window.{NOTES}"));
+    let nodes: Vec<Node> = m
+        .iter()
+        .map(|n| if n.id == 2 { w.clone() } else { n.clone() })
+        .collect();
+    m = Mirror::from_tree(0, 1, nodes, Some(5));
+    let gated = g.gate(&m);
+    assert!(gated.tree.iter().any(|n| n.name == "Compose"));
+}
+
+/// The service's browser desktop on a 200x150 screen: Firefox (0,0 100x75)
+/// showing a page of mail.example.com, and Notes (built in, 100,0 100x75).
+fn svc_browser_desk() -> Mirror {
+    let nodes = vec![
+        Node {
+            key: Some("desktop".into()),
+            children: vec![2, 30],
+            bounds: rect(0, 0, 200, 150),
+            ..Node::new(1, Role::Desktop)
+        },
+        Node {
+            key: Some(format!("window.{FIREFOX}")),
+            name: "Inbox - Mozilla Firefox".into(),
+            bounds: rect(0, 0, 100, 75),
+            children: vec![3],
+            ..Node::new(2, Role::Window)
+        },
+        Node {
+            site: Some(MAIL_SITE.into()),
+            states: States::HIDDEN,
+            bounds: rect(0, 10, 100, 65),
+            ..Node::new(3, Role::RootWebArea)
+        },
+        Node {
+            key: Some(format!("window.{NOTES}")),
+            name: "Notes".into(),
+            bounds: rect(100, 0, 100, 75),
+            children: vec![31],
+            ..Node::new(30, Role::Window)
+        },
+        Node {
+            bounds: rect(110, 10, 40, 20),
+            actions: vec![1],
+            ..node(31, Role::Button, "New note")
+        },
+    ];
+    Mirror::from_tree(0, 1, nodes, Some(31))
+}
+
+#[tokio::test]
+async fn the_site_question_names_the_site_and_always_reaches_the_shell() {
+    let s = svc(Some(BROWSER_SAVED));
+    let mut rx = s.events.subscribe();
+    let send = el("send", "Send", NOTES, frame(150.0, 40.0, 40.0, 20.0));
+    s.helper.push_step(vec![send.clone()], cap());
+    s.helper.advance();
+    s.helper.set_element_at(Some(send));
+    s.helper.push_pap(snap(&svc_browser_desk(), 10));
+    s.model.push(CLICK, json!({ "element": "send" }));
+    s.model.push(DONE, json!({ "summary": "Sent." }));
+    let ask = s.computer.start("Send the draft".into(), false).await;
+    s.computer.approve(approval_id(&ask)).await.expect("ours");
+    until("both questions", || s.computer.pending().len() == 2).await;
+    let q = rights_question(&s);
+    assert_eq!(q.summary, "Let Plutos read and use mail.example.com?");
+    assert_eq!(
+        q.details,
+        vec![
+            "It will read what the page shows and can press its buttons, asking first for anything risky."
+                .to_string()
+        ]
+    );
+    assert_eq!(q.approve_label.as_deref(), Some("This time"));
+    // Before the yes, the helper was told no site may be read.
+    assert_eq!(s.helper.pap_sites_sent().first(), Some(&Default::default()));
+    match s.computer.approve_always(q.id).await {
+        Response::Done { message, .. } => {
+            assert_eq!(
+                message,
+                "Okay, I'll read and use mail.example.com from now on."
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    let mut seen = Vec::new();
+    while let Ok(e) = rx.try_recv() {
+        if let Response::PapGrant {
+            app_id,
+            rights,
+            until,
+            site,
+        } = e
+        {
+            seen.push((app_id, rights, until, site));
+        }
+    }
+    assert_eq!(
+        seen,
+        vec![(
+            FIREFOX.to_string(),
+            FIRST_USE_YES.bits(),
+            GrantUntil::Always,
+            Some(MAIL_SITE.to_string())
+        )]
+    );
+    s.computer
+        .approve(click_question(&s).id)
+        .await
+        .expect("ours");
+    until("the session to end", || !s.computer.session_active()).await;
+    // The next read went with the site's rights, on their own line.
+    let sent = s.helper.pap_sites_sent();
+    assert_eq!(
+        sent.last().and_then(|m| m.get(MAIL_SITE)),
+        Some(&FIRST_USE_YES.bits()),
+        "{sent:?}"
+    );
+    // The app grants are as before: the browser's own rights are untouched.
+    assert!(
+        s.helper
+            .pap_rights_sent()
+            .iter()
+            .all(|m| m.get(FIREFOX) == Some(&23))
+    );
+}
+
+// ---- Task 44a, fix round 1 ---------------------------------------------------
+
+/// Firefox's window as a read that found no page in it (Epiphany's page
+/// lives in another process): its address bar only.
+fn browser_without_page(app: &str) -> Mirror {
+    let nodes = vec![
+        Node {
+            key: Some("desktop".into()),
+            children: vec![2],
+            bounds: rect(0, 0, 1440, 900),
+            ..Node::new(1, Role::Desktop)
+        },
+        Node {
+            key: Some(format!("window.{app}")),
+            name: "Inbox - Web".into(),
+            bounds: rect(0, 0, 800, 600),
+            children: vec![4],
+            ..Node::new(2, Role::Window)
+        },
+        Node {
+            actions: vec![2, 3],
+            ..node(4, Role::TextInput, "Address")
+        },
+    ];
+    Mirror::from_tree(0, 1, nodes, Some(4))
+}
+
+#[test]
+fn a_browser_whose_page_isnt_found_fails_closed() {
+    let mut g = gate(Some(BROWSER_SAVED));
+    let gated = g.gate(&browser_without_page(FIREFOX));
+    // Nobody can tell which site it shows: blacked out in pictures, no
+    // title, and said so; nothing to ask about.
+    assert_eq!(gated.unknown_sites, vec![FIREFOX.to_string()]);
+    assert_eq!(
+        gated.blackout,
+        vec![RectI {
+            x: 0,
+            y: 0,
+            w: 800,
+            h: 600
+        }]
+    );
+    assert_eq!(gated.hidden, vec![FIREFOX.to_string()]);
+    assert_eq!(gated.tree.node(2).unwrap().name, "");
+    assert!(g.take_site_asks().is_empty());
+    assert!(gated.browsers);
+    // An app that is no browser with no page is just the app.
+    let mut g = gate(None);
+    let gated = g.gate(&browser_without_page(NOTES));
+    assert!(gated.unknown_sites.is_empty() && gated.blackout.is_empty());
+    assert!(!gated.browsers);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_picture_step_with_a_browser_reads_again_before_its_capture() {
+    // The page waits for its answer: a picture step. Its black-out comes from
+    // a read just before the capture, not the step's first read.
+    let r = rig(true, gate(Some(BROWSER_SAVED)));
+    r.helper
+        .push_pap(snap(&browser_desk(Some(MAIL_SITE), false), 10));
+    let mut s = session();
+    step(
+        &r,
+        &mut s,
+        SCROLL,
+        json!({ "direction": "down", "amount": 1 }),
+    )
+    .await;
+    let reads = r
+        .helper
+        .pap_calls()
+        .iter()
+        .filter(|c| **c == "read")
+        .count();
+    assert_eq!(reads, 2, "{:?}", r.helper.pap_calls());
+    assert_eq!(r.helper.captures(), 1);
+    // Without a browser on screen, a picture step reads once, as before.
+    let r = rig(true, gate(None));
+    r.helper.push_pap(snap(&desk(), 10));
+    let mut s = session();
+    step(
+        &r,
+        &mut s,
+        SCROLL,
+        json!({ "direction": "down", "amount": 1 }),
+    )
+    .await;
+    let reads = r
+        .helper
+        .pap_calls()
+        .iter()
+        .filter(|c| **c == "read")
+        .count();
+    assert_eq!(reads, 1, "{:?}", r.helper.pap_calls());
+}
+
+#[test]
+fn the_built_in_never_show_sites_cover_their_subdomains() {
+    let g = gate(Some(BROWSER_SAVED));
+    for s in [
+        "https://acme.1password.com",
+        "https://www.lastpass.com",
+        "https://vault.bitwarden.com",
+    ] {
+        assert_eq!(g.site_decision(s), Decision::Decided(Rights::NONE), "{s}");
+    }
+    // The person's own list is exact.
+    let ns = NeverShow::from_toml("sites = [\"https://intranet.example.com\"]\n").unwrap();
+    assert!(ns.hides_site("https://intranet.example.com"));
+    assert!(!ns.hides_site("https://www.intranet.example.com"));
+}
+
+// ---- approval cards show the real button (Task 36) -----------------------------
+
+use base64::Engine as _;
+use pikko_agent::computer::pap::WORDS_NOT_CHECKED;
+use pikko_agent::ipc::CHECK_ON_COMPUTER;
+
+const MAIL_WITH_PIXELS: &str = "[apps.\"org.example.Mail\"]\nsee = true\nsee_text = true\nact = true\npixels = true\nteach = true\n";
+
+/// Mail (0,0 100x75) with "Send" (6, at 80,10 40x20, `mail.send`), half
+/// over Notes (100,0 100x75, built in: its Pixels switch is off).
+fn card_desk() -> Mirror {
+    card_desk_with(|_| {})
+}
+
+/// `card_desk()` with its nodes changed by `edit` first.
+fn card_desk_with(edit: impl FnOnce(&mut Vec<Node>)) -> Mirror {
+    let mut nodes = vec![
+        Node {
+            key: Some("desktop".into()),
+            children: vec![2, 30],
+            bounds: rect(0, 0, 200, 150),
+            ..Node::new(1, Role::Desktop)
+        },
+        Node {
+            key: Some(format!("window.{MAIL}")),
+            name: "Practice Mail".into(),
+            bounds: rect(0, 0, 100, 75),
+            children: vec![6],
+            ..Node::new(2, Role::Window)
+        },
+        Node {
+            bounds: rect(80, 10, 40, 20),
+            actions: vec![1, 100],
+            ..node(6, Role::Button, "Send")
+        },
+        Node {
+            key: Some(format!("window.{NOTES}")),
+            name: "Notes".into(),
+            bounds: rect(100, 0, 100, 75),
+            children: vec![31],
+            ..Node::new(30, Role::Window)
+        },
+        Node {
+            bounds: rect(110, 10, 40, 20),
+            actions: vec![1],
+            ..node(31, Role::Button, "New note")
+        },
+    ];
+    edit(&mut nodes);
+    let mut m = Mirror::from_tree(0, 1, nodes, Some(6));
+    m.set_actions(vec![pap_tree::Action {
+        index: 100,
+        id: "mail.send".into(),
+        label: "Send".into(),
+        params: vec![],
+        risk: pap_tree::Risk::Send,
+        undo: pap_tree::UndoKind::None,
+        shortcut: None,
+    }]);
+    m
+}
+
+fn screen_px(x: u32, y: u32) -> Rgba<u8> {
+    Rgba([(x % 200) as u8 + 30, (y % 100) as u8 + 60, 200, 255])
+}
+
+fn send_by_name() -> Value {
+    json!({ "node": "#6", "action": "mail.send" })
+}
+
+/// The card's picture is for the person (F19): the Pixels switch, which
+/// is what the assistant may see, changes nothing in it. A password field
+/// in it is black.
+#[tokio::test(start_paused = true)]
+async fn a_card_shows_its_crop_whatever_the_pixels_switch() {
+    for saved in [MAIL_WITH_PIXELS, MAIL_SAVED] {
+        let r = rig(true, gate(Some(saved)));
+        // A password field under the left of "Send".
+        let desk = card_desk_with(|nodes| {
+            nodes[1].children.push(7);
+            nodes.push(Node {
+                states: States::ENABLED | States::SECURE,
+                bounds: rect(80, 10, 10, 20),
+                ..node(7, Role::PasswordInput, "Password")
+            });
+        });
+        r.helper.push_pap(snap(&desk, 10));
+        let mut s = session();
+        let st = step(&r, &mut s, ACT, send_by_name()).await;
+        assert!(matches!(st, SessionState::WaitingApproval { .. }), "{st:?}");
+        let card = s.card().expect("a send shows what it would press");
+        let png = card.picture.as_deref().expect("a picture, Pixels or not");
+        let img = image::load_from_memory_with_format(png, ImageFormat::Png)
+            .unwrap()
+            .to_rgba8();
+        assert_eq!(img.dimensions(), (40, 20));
+        for (x, y, p) in img.enumerate_pixels() {
+            if x < 10 {
+                assert_eq!(*p, Rgba([0, 0, 0, 255]), "password at {x},{y}");
+            } else {
+                assert_eq!(*p, screen_px(80 + x, 10 + y), "{saved}: at {x},{y}");
+            }
+        }
+        assert_eq!(
+            card.notes,
+            vec![WORDS_NOT_CHECKED.to_string(), CHECK_ON_COMPUTER.to_string()]
+        );
+    }
+}
+
+/// "This device only" keeps the card's picture: it never leaves this
+/// computer. The model is still sent none.
+#[tokio::test(start_paused = true)]
+async fn this_device_only_keeps_the_card_picture() {
+    let mut r = rig(true, gate(Some(MAIL_WITH_PIXELS)));
+    r.deps.pictures = false;
+    r.helper.push_pap(snap(&card_desk(), 10));
+    let mut s = session();
+    let st = step(&r, &mut s, ACT, send_by_name()).await;
+    assert!(matches!(st, SessionState::WaitingApproval { .. }), "{st:?}");
+    let card = s.card().expect("a card");
+    assert!(card.picture.is_some(), "the person's picture");
+    assert_eq!(r.helper.captures(), 1, "the card's alone");
+    assert!(r.model.calls().iter().all(|c| c.picture.is_none()));
+}
+
+/// The card's picture goes to this computer's card alone: an event just
+/// before its question, never in the question itself (what `Pending` and
+/// `QuestionDetails` answer, and so what pikko-link shows a phone), and
+/// never to the model. A phone's card gets the line instead.
+#[tokio::test]
+async fn crop_never_goes_to_phone_or_model() {
+    let s = svc(Some(MAIL_WITH_PIXELS));
+    s.computer.set_label_check(None);
+    let mut rx = s.events.subscribe();
+    s.helper.push_pap(snap(&card_desk(), 10));
+    s.model.push(ACT, send_by_name());
+    let ask = s.computer.start("Send the draft".into(), false).await;
+    s.computer.approve(approval_id(&ask)).await.expect("ours");
+    until("the send question", || s.computer.pending().len() == 1).await;
+    let q = s.computer.pending().remove(0);
+    assert!(q.summary.contains("Send"), "{}", q.summary);
+    // The question itself carries its lines, so a card that never gets the
+    // picture (a phone's, or this computer's after a reconnect) still says
+    // to check the screen.
+    let lines = vec![WORDS_NOT_CHECKED.to_string(), CHECK_ON_COMPUTER.to_string()];
+    assert_eq!(q.details, lines);
+    // The events: the picture, then the question it belongs to.
+    let mut events = Vec::new();
+    while let Ok(e) = rx.try_recv() {
+        events.push(e);
+    }
+    let at = |want: &dyn Fn(&Response) -> bool| events.iter().position(want);
+    let pic = at(&|e| matches!(e, Response::QuestionPicture { id, .. } if *id == q.id))
+        .expect("the picture event");
+    let asked = at(&|e| matches!(e, Response::NeedsApproval { id, .. } if *id == q.id))
+        .expect("the question");
+    assert!(pic < asked, "the picture comes first");
+    let Response::NeedsApproval { details, .. } = &events[asked] else {
+        unreachable!()
+    };
+    assert_eq!(details, &lines, "without the picture too");
+    let Response::QuestionPicture { png_base64, .. } = &events[pic] else {
+        unreachable!()
+    };
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(png_base64)
+        .unwrap();
+    let img = image::load_from_memory_with_format(&png, ImageFormat::Png)
+        .unwrap()
+        .to_rgba8();
+    assert_eq!(img.dimensions(), (40, 20));
+    // Nowhere else: not in any other event, not in the question as any
+    // client (a phone included) reads it.
+    for (i, e) in events.iter().enumerate() {
+        if i != pic {
+            let line = serde_json::to_string(e).unwrap();
+            assert!(!line.contains(png_base64.as_str()), "{line}");
+        }
+    }
+    let listed = serde_json::to_string(&Response::Pending(s.computer.pending())).unwrap();
+    assert!(!listed.contains(png_base64.as_str()));
+    assert!(!listed.contains("iVBOR"), "no PNG at all");
+    let one = serde_json::to_string(&s.computer.pending_one(q.id)).unwrap();
+    assert!(!one.contains("iVBOR"));
+    // Never the model's.
+    for c in s.model.calls() {
+        assert_ne!(c.picture.as_ref(), Some(&png));
+        assert_ne!(c.png, png);
+    }
+    s.computer.decline(q.id).expect("ours");
+    until("the session to end", || !s.computer.session_active()).await;
+}
+
+/// A session stopped while its card is open closes the question for every
+/// client: the dock drops the card and its picture on `QuestionClosed`
+/// (shell-core's `a_closed_question_drops_its_picture`), so nothing keeps
+/// or hands them again.
+#[tokio::test]
+async fn stop_closes_an_open_card_question() {
+    let s = svc(Some(MAIL_WITH_PIXELS));
+    s.computer.set_label_check(None);
+    s.helper.push_pap(snap(&card_desk(), 10));
+    s.model.push(ACT, send_by_name());
+    let ask = s.computer.start("Send the draft".into(), false).await;
+    s.computer.approve(approval_id(&ask)).await.expect("ours");
+    until("the send question", || s.computer.pending().len() == 1).await;
+    let q = s.computer.pending().remove(0);
+    let mut rx = s.events.subscribe();
+    s.computer.stop().await;
+    assert!(s.computer.pending().is_empty());
+    let mut closed = Vec::new();
+    while let Ok(e) = rx.try_recv() {
+        if let Response::QuestionClosed { id, .. } = e {
+            closed.push(id);
+        }
+    }
+    assert_eq!(closed, vec![q.id], "the card's question is closed");
+}
+
+#[test]
+fn a_picture_never_shows_a_pages_address() {
+    // A2: in every picture of a browser window the address bar is blacked
+    // out, where the tree places it.
+    let mut g = gate(Some(&format!(
+        "{BROWSER_SAVED}\n[sites.\"https://mail.example.com\"]\nsee = true\nsee_text = true\nact = true\n"
+    )));
+    let placed = {
+        let m = browser_desk(Some(MAIL_SITE), false);
+        let mut nodes: Vec<Node> = m.iter().cloned().collect();
+        for n in &mut nodes {
+            if n.id == 4 {
+                n.bounds = rect(120, 8, 500, 24);
+            }
+        }
+        Mirror::from_tree(0, 1, nodes, Some(5))
+    };
+    let gated = g.gate(&placed);
+    assert_eq!(
+        gated.blackout,
+        vec![RectI {
+            x: 120,
+            y: 8,
+            w: 500,
+            h: 24
+        }]
+    );
+    assert!(gated.undecided.is_empty(), "the page itself is allowed");
+    // Not placed: the strip from the window's top to the page.
+    let gated = g.gate(&browser_desk(Some(MAIL_SITE), false));
+    assert_eq!(
+        gated.blackout,
+        vec![RectI {
+            x: 0,
+            y: 0,
+            w: 800,
+            h: 40
+        }]
+    );
+    // No page placed either: the whole window.
+    let gated = g.gate(&browser_without_page(FIREFOX));
+    assert_eq!(
+        gated.blackout,
+        vec![RectI {
+            x: 0,
+            y: 0,
+            w: 800,
+            h: 600
+        }]
+    );
+    // An app that is no browser loses nothing.
+    let gated = gate(None).gate(&desk());
+    assert!(!gated.blackout.contains(&RectI {
+        x: 0,
+        y: 0,
+        w: 800,
+        h: 40
+    }));
+}
+
+#[test]
+fn a_picture_never_shows_the_tabs_not_shown() {
+    // The pages of other tabs are not in the tree (the helper leaves out a
+    // page not shown): their tabs' titles are blacked out in a picture, and
+    // the window and its page shown are used as they are.
+    let mut g = gate(Some(&format!(
+        "{BROWSER_SAVED}\n[sites.\"https://mail.example.com\"]\nsee = true\nsee_text = true\nact = true\n"
+    )));
+    let with_tabs = |other: Option<RectI>| {
+        let m = browser_desk(Some(MAIL_SITE), false);
+        let mut nodes: Vec<Node> = m.iter().cloned().collect();
+        for n in &mut nodes {
+            if n.id == 2 {
+                n.children.insert(0, 20);
+            }
+            if n.id == 4 {
+                n.bounds = rect(120, 8, 500, 24);
+            }
+        }
+        nodes.extend([
+            Node {
+                children: vec![21, 22],
+                bounds: rect(0, 0, 800, 8),
+                ..Node::new(20, Role::TabList)
+            },
+            Node {
+                states: States::SELECTED,
+                bounds: rect(0, 0, 200, 8),
+                ..node(21, Role::Tab, "Inbox")
+            },
+            Node {
+                bounds: other,
+                ..node(22, Role::Tab, "")
+            },
+        ]);
+        Mirror::from_tree(0, 1, nodes, Some(5))
+    };
+    let gated = g.gate(&with_tabs(rect(200, 0, 200, 8)));
+    assert_eq!(
+        gated.blackout,
+        vec![
+            RectI {
+                x: 120,
+                y: 8,
+                w: 500,
+                h: 24
+            },
+            RectI {
+                x: 200,
+                y: 0,
+                w: 200,
+                h: 8
+            }
+        ]
+    );
+    assert!(gated.hidden.is_empty() && gated.undecided.is_empty() && !gated.cant_hide);
+    assert!(gated.tree.iter().any(|n| n.name == "Compose"));
+    // A tab with no place: the picture can't hide it.
+    assert!(g.gate(&with_tabs(None)).cant_hide);
+}
+
+// ---- Plutos Browser: every page its own yes (KB ADR-0041) ---------------------
+
+const PLUTOS_BROWSER: &str = "org.pikkoos.Browser";
+
+/// Plutos Browser's window from its own ring: its chrome (address bar,
+/// Back), and the web view its page is drawn in; with `page`, a document
+/// with no site holding "Compose".
+fn plutos_browser_desk(page: bool) -> Mirror {
+    let mut kids = vec![4, 7];
+    let mut nodes = vec![
+        Node {
+            key: Some("desktop".into()),
+            children: vec![2],
+            bounds: rect(0, 0, 1440, 900),
+            ..Node::new(1, Role::Desktop)
+        },
+        Node {
+            key: Some(format!("window.{PLUTOS_BROWSER}")),
+            name: "Inbox - Plutos Browser".into(),
+            bounds: rect(0, 0, 800, 600),
+            ..Node::new(2, Role::Window)
+        },
+        Node {
+            bounds: rect(60, 8, 600, 24),
+            actions: vec![2, 3],
+            ..node(4, Role::TextInput, "Address")
+        },
+        Node {
+            bounds: rect(8, 8, 40, 24),
+            actions: vec![1],
+            ..node(7, Role::Button, "Back")
+        },
+    ];
+    if page {
+        kids.push(3);
+        nodes.push(Node {
+            bounds: rect(0, 40, 800, 560),
+            children: vec![5],
+            ..node(3, Role::RootWebArea, "Inbox")
+        });
+        nodes.push(Node {
+            bounds: rect(10, 50, 100, 30),
+            actions: vec![1],
+            ..node(5, Role::Button, "Compose")
+        });
+    }
+    nodes[1].children = kids;
+    Mirror::from_tree(0, 1, nodes, Some(4))
+}
+
+#[test]
+fn a_plutos_browser_page_isnt_read_under_the_browsers_app_rights() {
+    // Built in: the Browser itself may be seen, read and used, with nothing
+    // saved. Its page still needs its own yes.
+    let mut g = gate(None);
+    assert!(
+        matches!(g.decision(PLUTOS_BROWSER), Decision::Decided(r) if r.contains(Rights::SEE | Rights::ACT))
+    );
+    // Its page can't be placed: blacked out in pictures, no title, said so;
+    // its own controls stay in the tree.
+    let gated = g.gate(&plutos_browser_desk(false));
+    assert_eq!(gated.unknown_sites, vec![PLUTOS_BROWSER.to_string()]);
+    assert_eq!(
+        gated.blackout,
+        vec![RectI {
+            x: 0,
+            y: 0,
+            w: 800,
+            h: 600
+        }]
+    );
+    assert_eq!(gated.tree.node(2).unwrap().name, "");
+    assert_eq!(
+        gated.tree.node(7).unwrap().actions,
+        vec![1],
+        "Back is the Browser's"
+    );
+    // A page in its tree with no site the Browser named: closed.
+    let gated = g.gate(&plutos_browser_desk(true));
+    assert!(gated.tree.iter().all(|n| n.name != "Compose"));
+    assert!(gated.tree.node(3).unwrap().states.contains(States::HIDDEN));
+    assert!(g.take_site_asks().is_empty());
+}
+
+// ---- Task 44f: a web send is said yes to on the computer --------------------
+
+/// The service's desktop with mail.example.com open in Firefox (0,0
+/// 100x75), its "Done" (7) submitting a form.
+fn svc_page_desk() -> Mirror {
+    let nodes = vec![
+        Node {
+            key: Some("desktop".into()),
+            children: vec![2],
+            bounds: rect(0, 0, 200, 150),
+            ..Node::new(1, Role::Desktop)
+        },
+        Node {
+            key: Some(format!("window.{FIREFOX}")),
+            name: "Inbox - Mozilla Firefox".into(),
+            bounds: rect(0, 0, 100, 75),
+            children: vec![3],
+            ..Node::new(2, Role::Window)
+        },
+        Node {
+            site: Some(MAIL_SITE.into()),
+            bounds: rect(0, 10, 100, 65),
+            children: vec![7],
+            ..node(3, Role::RootWebArea, "Inbox")
+        },
+        Node {
+            description: "⟦shape: submit⟧".into(),
+            bounds: rect(60, 20, 30, 10),
+            actions: vec![1],
+            ..node(7, Role::Button, "Done")
+        },
+    ];
+    Mirror::from_tree(0, 1, nodes, Some(7))
+}
+
+#[tokio::test]
+async fn a_phone_can_not_say_yes_to_a_web_send() {
+    let saved = format!(
+        "{BROWSER_SAVED}\n[sites.\"{MAIL_SITE}\"]\nsee = true\nsee_text = true\nact = true\nteach = true\n"
+    );
+    let s = svc(Some(&saved));
+    s.helper.push_pap(snap(&svc_page_desk(), 10));
+    s.model
+        .push(ACT, json!({ "node": "#7", "action": "press" }));
+    s.model.push(DONE, json!({ "summary": "Sent." }));
+    let ask = s.computer.start("Send the form".into(), false).await;
+    s.computer.approve(approval_id(&ask)).await.expect("ours");
+    until("the press question", || !s.computer.pending().is_empty()).await;
+    let q = s.computer.pending()[0].clone();
+    assert!(
+        q.summary.starts_with("Press \"Done\" on mail.example.com"),
+        "{q:?}"
+    );
+    assert_eq!(
+        q.details.last().map(String::as_str),
+        Some(pikko_agent::ipc::APPROVE_ON_COMPUTER)
+    );
+    // A phone's yes is refused, and the question stays for the computer.
+    match s.computer.refuses_remote_yes(q.id) {
+        Some(Response::Refused { message, .. }) => {
+            assert_eq!(message, pikko_agent::ipc::APPROVE_ON_COMPUTER)
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(s.computer.pending_one(q.id).is_some());
+    // The computer's yes goes.
+    s.computer.approve(q.id).await.expect("ours");
+    until("the session to end", || !s.computer.session_active()).await;
+    assert_eq!(s.helper.invokes().len(), 1);
+    // Any other question is a phone's to answer.
+    assert!(
+        s.computer
+            .refuses_remote_yes(uuid::Uuid::new_v4())
+            .is_none()
     );
 }
