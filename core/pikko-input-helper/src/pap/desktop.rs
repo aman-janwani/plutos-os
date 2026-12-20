@@ -78,6 +78,7 @@ use super::bridge::{
 };
 pub use super::browser::DocPlace;
 use super::ids::{FIRST_APP_VERB, IdAlloc, KEEP_READS, SourceKey, VerbAlloc};
+use super::ink::Ink;
 pub use super::sources::SourceRef;
 use super::sources::{
     NativeSource, PIXELS, SEE_TEXT, SHELL_KEY, SharedSources, Sources, shell_sources,
@@ -165,6 +166,9 @@ pub struct Desktop {
     /// Each screen's device scale, by output name, as the compositor said
     /// last (Task 44c). Empty: no browser document is placed.
     output_scales: HashMap<String, f64>,
+    /// Pictures of the screens for the next read only (Task 44g): an
+    /// outside page's words are read where they show. None: none are.
+    ink: Option<Ink>,
 }
 
 /// Where a desktop app-verb index goes: the source, its own index, and the
@@ -290,7 +294,15 @@ impl Desktop {
             sites: None,
             doc_places: HashMap::new(),
             output_scales: HashMap::new(),
+            ink: None,
         }
+    }
+
+    /// Pictures of the screens, taken just before the next read, which uses
+    /// them once (Task 44g): an outside page's static words are read only
+    /// where they show as text. None reads none.
+    pub fn set_ink(&mut self, ink: Option<Ink>) {
+        self.ink = ink;
     }
 
     /// Where the document of source `serial` was last placed (Task 44c).
@@ -677,10 +689,23 @@ impl Desktop {
                 });
             }
             let sites = self.sites.clone();
+            // The pictures are this read's only (Task 44g), and what is
+            // drawn over each window: the windows in front, Plutos's own
+            // surfaces.
+            let ink = self.ink.take();
+            let over: HashMap<u32, Vec<Rect>> = on_screen
+                .iter()
+                .enumerate()
+                .map(|(i, w)| {
+                    let front = on_screen[..i].iter().map(|o| o.rect);
+                    (w.id, front.chain(view.protected.iter().copied()).collect())
+                })
+                .collect();
             let mut cx = BridgeCtx::new(view.never_show, view.screens)
                 .with_caps(self.caps.clone())
                 .with_sites(sites.as_ref())
-                .with_docs(claims.docs.clone(), self.output_scales.clone());
+                .with_docs(claims.docs.clone(), self.output_scales.clone())
+                .with_ink(ink.as_ref(), over);
             let mut answers: HashMap<u32, BridgeRead> = if to_read.is_empty() {
                 HashMap::new()
             } else {

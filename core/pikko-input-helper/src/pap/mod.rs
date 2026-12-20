@@ -11,7 +11,8 @@
 //! accessibility actions (Task 41). `canvas` keeps each canvas node's
 //! pictures, damage-driven and capped (Task 35). `browser` is the browser
 //! add-on's guarded way in (Task 44c): each document it sends is a source,
-//! placed at the page the bridge read.
+//! placed at the page the bridge read. `ink` tells whether a page's words
+//! are drawn where the bridge reads them (Task 44g).
 
 pub mod bridge;
 pub mod bridge_act;
@@ -21,6 +22,7 @@ pub mod canvas;
 pub mod consumer;
 pub mod desktop;
 pub mod ids;
+pub mod ink;
 pub mod invoke;
 pub mod pace;
 pub mod scene;

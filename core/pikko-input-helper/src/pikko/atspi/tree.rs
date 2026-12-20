@@ -385,6 +385,20 @@ impl<R: AtspiRead> AtspiTree<R> {
         &mut self.reader
     }
 
+    /// The bridge found `n` secure by its words on an outside page (Task
+    /// 44g): the reader remembers it as a field that was a password, and
+    /// what this read holds of it is secure now, with no text, so a later
+    /// read that keeps it keeps it so.
+    pub fn mark_secure(&mut self, n: &NodeRef) {
+        if let Some(Some(raw)) = self.raws.get_mut(n) {
+            self.reader.remember_secure(n, raw);
+            if !raw.states.iter().any(|s| s == "secure") {
+                raw.states.push("secure".into());
+            }
+            raw.value = None;
+        }
+    }
+
     /// The tree path of the first node under `roots` that has keyboard focus,
     /// numbered as `read_app` numbers it (the root's index among `roots`, then
     /// child indexes), looking at no more than `cap` nodes.

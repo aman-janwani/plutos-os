@@ -34,8 +34,8 @@ use zbus::export::futures_core::Stream;
 use zbus::{Connection, Message, MessageStream, OwnedObjectPath, OwnedVariant, Variant};
 
 use super::{
-    AtspiApp, AtspiRead, CallMiss, Changes, Fresh, NodeRef, Raw, SecureMemory, is_document_role,
-    may_read_text,
+    AtspiApp, AtspiRead, CallMiss, Changes, Fresh, MAX_OWN_TEXT_CHARS, NodeRef, Raw, SecureMemory,
+    TextRun, is_document_role, may_read_text, own_text_pieces, reads_own_text,
 };
 
 pub const CALL_TIMEOUT: Duration = Duration::from_millis(300);
@@ -416,6 +416,7 @@ mod serde_like {
     body!((&str,));
     body!((&str, &str));
     body!((i32, i32));
+    body!((i32, i32, u32));
     body!((i32, &str, i32));
     body!((i32,));
     body!((&str, &str, zbus::Variant<'_>));
@@ -482,9 +483,7 @@ async fn read_detail(
         tag_of(conn, n),
     );
     raw.description = optional(description)?.unwrap_or_default();
-    let (tag, text_input) = optional(tag)?.unwrap_or_default();
-    raw.tag = tag;
-    raw.text_input = text_input;
+    optional(tag)?.unwrap_or_default().fill(raw);
     raw.accessible_id = optional(accessible_id)?.filter(|s| !s.is_empty());
     let interfaces: Vec<String> = optional(interfaces)?
         .and_then(|m| m.body().deserialize().ok())
@@ -537,6 +536,15 @@ async fn read_detail(
             known.mark(n, raw);
         }
     }
+    // A page's static text, piece by piece with where each is drawn (Task
+    // 44g): the bridge sends only what shows.
+    if has(IFACE_TEXT)
+        && raw.tag.is_some()
+        && reads_own_text(&raw.role)
+        && !raw.states.iter().any(|s| s == "editable")
+    {
+        raw.text_runs = optional(own_text(conn, n).await)?.unwrap_or_default();
+    }
     if has(IFACE_TEXT) && wraps == Wraps::Nothing && may_read_text(&raw.role, &raw.states) {
         // Offsets are in characters (code points), as AT-SPI counts them.
         let count = optional(property(conn, n, IFACE_TEXT, "CharacterCount").await)?
@@ -583,9 +591,33 @@ async fn read_detail(
     Some(())
 }
 
+/// What `Accessible.GetAttributes` says of a page's element.
+#[derive(Debug, Default)]
+struct Attrs {
+    tag: Option<String>,
+    text_input: bool,
+    input_type: Option<String>,
+    placeholder: Option<String>,
+    autocomplete: Option<String>,
+}
+
+impl Attrs {
+    fn fill(self, raw: &mut Raw) {
+        raw.tag = self.tag;
+        raw.text_input = self.text_input;
+        raw.input_type = self.input_type;
+        raw.placeholder = self.placeholder;
+        raw.autocomplete = self.autocomplete;
+    }
+}
+
+/// At most this many characters of an attribute are kept.
+const MAX_ATTR_CHARS: usize = 512;
+
 /// An element's tag from `Accessible.GetAttributes` (`tag`), as a browser
-/// gives it for a page's elements; None when there is none.
-async fn tag_of(conn: &Connection, n: &NodeRef) -> Result<(Option<String>, bool), Miss> {
+/// gives it for a page's elements (None when there is none), and what its
+/// field says it is for.
+async fn tag_of(conn: &Connection, n: &NodeRef) -> Result<Attrs, Miss> {
     let m = call(
         conn,
         &n.bus,
@@ -600,10 +632,76 @@ async fn tag_of(conn: &Connection, n: &NodeRef) -> Result<(Option<String>, bool)
         .get("tag")
         .map(|t| t.trim().to_ascii_lowercase())
         .filter(|t| !t.is_empty());
+    let kept = |k: &str| {
+        attrs
+            .get(k)
+            .map(|v| v.chars().take(MAX_ATTR_CHARS).collect::<String>())
+            .filter(|v| !v.trim().is_empty())
+    };
     // Firefox's own word that an `<input>` takes text (its type: text,
     // email, search…), which no ARIA role sets.
-    let text_input = attrs.get("text-input-type").is_some_and(|t| !t.is_empty());
-    Ok((tag, text_input))
+    let input_type = kept("text-input-type");
+    Ok(Attrs {
+        tag,
+        text_input: input_type.is_some(),
+        input_type,
+        placeholder: kept("placeholder-text").or_else(|| kept("placeholder")),
+        autocomplete: kept("autocomplete"),
+    })
+}
+
+/// An object's own text, cut at its child objects, each piece with where
+/// it is drawn in the window (`Text.GetRangeExtents`). Pieces whose
+/// extents don't come back have none (the bridge drops them).
+async fn own_text(conn: &Connection, n: &NodeRef) -> Result<Vec<TextRun>, Miss> {
+    let count = i32::try_from(property(conn, n, IFACE_TEXT, "CharacterCount").await?)
+        .map_err(|_| Miss::Error)?;
+    if count <= 0 {
+        return Ok(Vec::new());
+    }
+    let text: String = call(
+        conn,
+        &n.bus,
+        &n.path,
+        IFACE_TEXT,
+        "GetText",
+        &(0i32, count.min(MAX_OWN_TEXT_CHARS)),
+    )
+    .await?
+    .body()
+    .deserialize()
+    .map_err(|_| Miss::Error)?;
+    let pieces = own_text_pieces(&text);
+    let boxes = join_all(
+        pieces
+            .iter()
+            .map(|(start, end, _)| async move {
+                let m = call(
+                    conn,
+                    &n.bus,
+                    &n.path,
+                    IFACE_TEXT,
+                    "GetRangeExtents",
+                    &(*start, *end, COORD_WINDOW),
+                )
+                .await
+                .ok()?;
+                let (x, y, w, h) = m.body().deserialize::<(i32, i32, i32, i32)>().ok()?;
+                Some(Rect {
+                    x: f64::from(x),
+                    y: f64::from(y),
+                    width: f64::from(w),
+                    height: f64::from(h),
+                })
+            })
+            .collect(),
+    )
+    .await;
+    Ok(pieces
+        .into_iter()
+        .zip(boxes)
+        .map(|((_, _, text), extents)| TextRun { text, extents })
+        .collect())
 }
 
 /// A document's address from `Document.GetAttributes`: Firefox names it
@@ -876,9 +974,7 @@ async fn read_now(
     .unwrap_or_default();
     let has = |i: &str| interfaces.iter().any(|x| x == i);
     raw.editable_text = has(IFACE_EDITABLE);
-    let (tag, text_input) = tag_of(conn, n).await.unwrap_or_default();
-    raw.tag = tag;
-    raw.text_input = text_input;
+    tag_of(conn, n).await.unwrap_or_default().fill(raw);
     if has(IFACE_ACTION) {
         raw.actions = call(conn, &n.bus, &n.path, IFACE_ACTION, "GetActions", &())
             .await?

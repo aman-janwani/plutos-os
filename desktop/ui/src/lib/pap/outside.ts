@@ -58,6 +58,7 @@
 //
 // The host builds an invoke's `expect` from the node it judged with
 // expectFromNode, and the page checks it with the same function.
+import { CARD_AUTOCOMPLETE_SOURCE, CARD_WORDS_SOURCE, SECRET_WORDS_SOURCE } from "../../gen/secretWords";
 import type { Risk } from "./types";
 
 /** What the host judged, sent with an invoke on an outside page, as
@@ -303,34 +304,11 @@ export function riskFloor(el: Element, shape: Shape): Risk {
 // Secure fields
 // ---------------------------------------------------------------------------
 
-const CARD_AUTOCOMPLETE = /\bcc-(number|exp|exp-month|exp-year|csc)\b/i;
+const CARD_AUTOCOMPLETE = new RegExp(CARD_AUTOCOMPLETE_SOURCE, "i");
 /** Names, ids and labels of card and bank fields, in the words pages use.
- * A word ends at anything but a letter, so "card_cvc" and "ccExp" count. */
-const CARD_WORDS = new RegExp(
-  [
-    "card.?(number|no|num)",
-    "cc.?(num|number|no|exp|csc|cvv|cvc)",
-    "(credit|debit).?card",
-    "<pan>",
-    "<c(vc|vv|vn|sc|id)2?>",
-    "security.?code",
-    "card.?(code|verification)",
-    "<expir(y|ation|es)",
-    "<exp.?(date|month|year|mm|yy)",
-    "<exp>",
-    "<mm\\s*/?\\s*yy",
-    "<iban>",
-    "(account|acct).?(number|no|num)",
-    "routing.?(number|no|num)",
-    "sort.?code",
-    "<pin>",
-    "<pin.?(code|number|no)",
-  ]
-    .join("|")
-    .replaceAll("<", "(?<![a-z])")
-    .replaceAll(">", "(?![a-z])"),
-  "i",
-);
+ * A word ends at anything but a letter, so "card_cvc" and "ccExp" count.
+ * The list is the helper's too (core/pap-tree/src/secret_words.rs). */
+const CARD_WORDS = new RegExp(CARD_WORDS_SOURCE, "i");
 
 /** A card number: 13 to 19 digits, spaces or dashes between, that pass the
  * Luhn check. */
@@ -378,47 +356,12 @@ function nearbyWords(el: Element): string[] {
 
 /** Words that name a password or another secret a field holds (a one-time
  * code, a PIN, a recovery phrase), in English and the languages Plutos's
- * risk words ship (core/pap-tree/src/risk_words.rs). Latin-script words
- * marked < > must stand alone as a word ("pin", not "spinner"); the others
- * count anywhere ("user_password", "loginPasswd"). Words are compared in
- * NFKC, in lower case. */
-const SECRET_WORDS = new RegExp(
-  [
-    // English
-    "passw(or)?d", "pwd", "passcode", "pass.?phrase", "secret(?!ar)", "<otp>", "<totp>", "<2fa>", "<mfa>",
-    "one.?time.?(code|pass)", "verification.?code", "auth(entication|enticator)?.?code", "security.?(answer|key)",
-    "recovery.?(code|phrase|key)", "backup.?code", "seed.?phrase", "private.?key", "<pin>",
-    // Czech, Dutch, French, German, Indonesian and Malay, Italian, Polish,
-    // Portuguese, Spanish, Turkish, Vietnamese
-    "<hesl", "ověřovací.?kód", "overovaci.?kod",
-    "wachtwoord", "verificatiecode", "toegangscode", "pincode",
-    "mot.?de.?passe", "code.?secret", "code.?de.?v[ée]rification",
-    "kennwort", "passwort", "geheimzahl", "geheimcode", "best[äa]e?tigungscode", "sicherheitscode",
-    "kata.?sandi", "kata.?laluan", "<sandi>", "kode.?verifikasi", "kod.?pengesahan",
-    "codice.?segreto", "codice.?di.?verifica", "parola.?d.?ordine",
-    "has[łl]o", "kod.?weryfikacyjny",
-    "senha", "palavra.?passe", "c[óo]digo.?de.?verifica[çc][ãa]o",
-    "contrase[ñn]a", "clave.?de.?acceso", "c[óo]digo.?de.?verificaci[óo]n",
-    "[şs]ifre", "<parola>(?!.?chiave)", "do[ğg]rulama.?kodu",
-    "m[ậa]t.?kh[ẩa]u", "m[ãa].?x[áa]c.?(minh|nh[ậa]n)",
-    // Russian and Ukrainian, Arabic, Persian, Hindi, Bengali, Tamil, Thai,
-    // Chinese, Japanese, Korean
-    "пароль", "код.?подтверждения", "код.?підтвердження",
-    "كلمة.?المرور", "كلمة.?السر", "رمز.?التحقق", "الرقم.?السري",
-    "رمز.?عبور", "گذرواژه", "کلمه.?عبور",
-    "पासवर्ड", "ओटीपी",
-    "পাসওয়ার্ড",
-    "கடவுச்சொல்",
-    "รหัสผ่าน",
-    "密码", "密碼", "验证码", "驗證碼", "口令",
-    "パスワード", "暗証番号", "認証コード", "確認コード",
-    "비밀번호", "암호", "인증.?번호", "인증.?코드",
-  ]
-    .join("|")
-    .replaceAll("<", "(?<![\\p{L}])")
-    .replaceAll(">", "(?![\\p{L}])"),
-  "iu",
-);
+ * risk words ship. Latin-script words must stand alone as a word ("pin",
+ * not "spinner"); the others count anywhere ("user_password",
+ * "loginPasswd"). Words are compared in NFKC, in lower case. One list with
+ * the helper's bridge: core/pap-tree/src/secret_words.rs, generated into
+ * src/gen/secretWords.ts. */
+const SECRET_WORDS = new RegExp(SECRET_WORDS_SOURCE, "iu");
 
 /** What may say what a field is for: its autocomplete, name, id,
  * aria-label, placeholder, labels (aria-labelledby too) and the words just

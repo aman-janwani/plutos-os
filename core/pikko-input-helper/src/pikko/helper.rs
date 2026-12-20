@@ -20,7 +20,7 @@ use super::config::PikkoConfig;
 use super::elements::{self, NoShellGuard, Seen, ShellGuard};
 use super::input::{Pad, WlInput};
 use super::keymap::{CANT_TYPE, TypeStep, key_plan, shortcut_plan, type_plan};
-use super::layout::RgbaFrame;
+use super::layout::{OutputInfo, RgbaFrame};
 use super::perform::{self, Act};
 use super::toplevels::LiveSource;
 use super::windows::{CompWindow, proc_scope_app_id};
@@ -30,6 +30,7 @@ use crate::pap::bridge_act::{self, BridgeBus, BridgeJob, BridgeRate, BusDone, Ga
 use crate::pap::browser::{BrowserDoor, HOST_EXE, Owners, PeerRules, socket_in};
 use crate::pap::consumer::Consumer;
 use crate::pap::desktop::{Desktop, SourceRef, View};
+use crate::pap::ink::Ink;
 use crate::pap::invoke::{self, InvokeEnv, RequestIds};
 use crate::pap::serve::{serve, serve_into};
 use crate::pap::sources::{self, SharedSources};
@@ -689,10 +690,18 @@ impl PikkoHelper {
             Ok(wl) => wl.outputs().await.unwrap_or_default(),
             Err(_) => Vec::new(),
         };
-        self.desktop
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .set_output_scales(scales.into_iter().map(|o| (o.name, o.scale)).collect());
+        // Pictures of the screens a browser shows a page on, for this read
+        // only (Task 44g): an outside page's words are read where they show.
+        let ink = if state.system_prompt {
+            None
+        } else {
+            self.ink_now(&scales).await
+        };
+        {
+            let mut desktop = self.desktop.lock().unwrap_or_else(|e| e.into_inner());
+            desktop.set_output_scales(scales.into_iter().map(|o| (o.name, o.scale)).collect());
+            desktop.set_ink(ink);
+        }
         let screens = self.screens_now().await?;
         let native = self.native.clone();
         self.on_desktop(&state, screens, move |desktop, tree, view| {
@@ -700,6 +709,46 @@ impl PikkoHelper {
             f(desktop, tree, view)
         })
         .await?
+    }
+
+    /// A picture of each screen a browser's window is on, masked by the
+    /// compositor to the browsers' own surfaces, to check a page's words
+    /// against (Task 44g). Kept in memory for one read, never sent. None
+    /// when no browser is on screen or no picture could be taken: then no
+    /// page's static words are read.
+    async fn ink_now(&self, outputs: &[OutputInfo]) -> Option<Ink> {
+        let list = windows_now(self.windows.clone()).await.ok()?;
+        let browsers: Vec<&CompWindow> = list
+            .iter()
+            .filter(|w| {
+                !w.minimised()
+                    && (pap_tree::is_browser(&w.app_id)
+                        || proc_scope_app_id(w.pid).is_some_and(|a| pap_tree::is_browser(&a)))
+            })
+            .collect();
+        if browsers.is_empty() {
+            return None;
+        }
+        let mut mask: Vec<String> = browsers
+            .iter()
+            .map(|w| crate::pap::desktop::identity(w, &proc_scope_app_id).0)
+            .collect();
+        mask.sort();
+        mask.dedup();
+        let mut screens = Vec::new();
+        for out in outputs
+            .iter()
+            .filter(|o| browsers.iter().any(|w| w.output == o.name))
+        {
+            match self.capture_output(&out.name, Some(mask.clone())).await {
+                Ok(frame) => screens.push((out.clone(), frame)),
+                Err(e) => eprintln!(
+                    "pap read: no picture of {} for a page's words: {e:?}",
+                    out.name
+                ),
+            }
+        }
+        (!screens.is_empty()).then(|| Ink::new(screens))
     }
 
     /// Lets the accessibility switch go now (the session ended).

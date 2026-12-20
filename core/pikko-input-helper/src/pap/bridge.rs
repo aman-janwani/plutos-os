@@ -48,6 +48,27 @@
 //!   Otherwise (two windows fit, or none, or the address differs) the
 //!   bridge reads the page as before.
 //!
+//! - An open page is a site that isn't ours, and gets the add-on's
+//!   secrecy (Task 44g, design 6.2 and 6.5), failing closed:
+//!   - a field is secure (no value, no `set_value`) when its role, states,
+//!     `text-input-type`, autocomplete, name, description, placeholder, id,
+//!     or the words around it (its parent's own text and name, the words
+//!     just before it) name a password or another secret, or a card or bank
+//!     field (`pap_tree::names_secret`, the add-on's list), or its value is
+//!     a card number; the reader remembers it for the session
+//!     (`AtspiTree::mark_secure`);
+//!   - a paragraph, label, heading, cell or other static element is named
+//!     by its own text only (embedded children cut out, so a label never
+//!     carries its field's value), piece by piece, and only the pieces a
+//!     picture of the screen shows as text, inside the page and the window
+//!     and under nothing else ([`super::ink`]). Its name on the bus (hover
+//!     text, the label's whole subtree) is never sent; with no picture,
+//!     none is read;
+//!   - a description (hover text, a screen reader's hint) is kept only when
+//!     the page shows its words; no name, description or value holds a
+//!     secure field's value, a field's name holds no field's value, and
+//!     card numbers are hidden in all three.
+//!
 //! The output is capped (`Caps`), so agentd's mirror never refuses it: a
 //! node that would pass a cap is left out with everything under it, and its
 //! parent's `row_count` says how many children it really has, the way
@@ -56,14 +77,20 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use pap_tree::{Action, Node, NodeValue, RectI, Role, Site, States, closed_frame_name, is_browser};
+use pap_tree::{
+    Action, Node, NodeValue, RectI, Role, Site, States, card_autocomplete, closed_frame_name,
+    hide_card_numbers, is_browser, names_card_field, names_secret,
+};
 use pikko_agent::computer::pap::SettleView;
 use pikko_agent::computer::{NeverShow, Rect};
 
 use super::ids::{IdAlloc, SourceKey};
+use super::ink::{Ink, contains, overlaps};
 use super::sources::SourceRef;
 use crate::logic::window_id;
-use crate::pikko::atspi::{AtspiRead, AtspiTree, NodeRef, Raw, is_document_role, is_secure};
+use crate::pikko::atspi::{
+    AtspiRead, AtspiTree, NodeRef, Raw, is_document_role, is_secure, reads_own_text,
+};
 use crate::pikko::atspi_roles::translate_role_with_states;
 use crate::pikko::read_plan::{MAX_DEPTH, NODE_BUDGET, READ_TIME, plan, private};
 use crate::pikko::windows::{CompWindow, to_listed};
@@ -308,6 +335,16 @@ pub struct BridgeCtx<'a> {
     /// The addresses of the pages shown in the windows of the app being
     /// read, and how many show each.
     shown: HashMap<String, usize>,
+    /// Pictures of the screens, taken for this read (Task 44g): an outside
+    /// page's static text is read only where they show it. None: none is.
+    pub ink: Option<&'a Ink>,
+    /// What is drawn over each window (by compositor id), in screen
+    /// points: the windows in front of it and Plutos's own surfaces. Words
+    /// under any of it are not read.
+    pub over: HashMap<u32, Vec<Rect>>,
+    /// The fields this read found secure by their words, for the reader to
+    /// remember (Task 44g).
+    secured: Vec<NodeRef>,
 }
 
 /// A browser's document whose tree may be placed at a page (Task 44c): its
@@ -380,7 +417,16 @@ impl<'a> BridgeCtx<'a> {
             docs: Vec::new(),
             placed: HashMap::new(),
             shown: HashMap::new(),
+            ink: None,
+            over: HashMap::new(),
+            secured: Vec::new(),
         }
+    }
+
+    /// The pictures of the screens this read checks an outside page's
+    /// words against, and what is drawn over each window (Task 44g).
+    pub fn with_ink(self, ink: Option<&'a Ink>, over: HashMap<u32, Vec<Rect>>) -> BridgeCtx<'a> {
+        BridgeCtx { ink, over, ..self }
     }
 
     /// The browsers' documents that may be placed (Task 44c), and each
@@ -492,6 +538,31 @@ impl<'a> BridgeCtx<'a> {
         used.bytes += cost;
         used.string_bytes += new_bytes;
         for s in new {
+            used.strings.insert(s.to_string());
+            used.string_log.push(s.to_string());
+        }
+        true
+    }
+
+    /// Takes string `s`, added to a node already taken, into the response
+    /// if it fits the caps.
+    fn charge(&mut self, s: &str) -> bool {
+        let caps = &self.caps;
+        let used = &mut self.used;
+        if s.is_empty() {
+            return true;
+        }
+        let new = !used.strings.contains(s);
+        if s.len() > caps.bytes.saturating_sub(used.bytes)
+            || (new
+                && (used.strings.len() >= caps.strings
+                    || s.len() > caps.string_bytes.saturating_sub(used.string_bytes)))
+        {
+            return false;
+        }
+        used.bytes += s.len();
+        if new {
+            used.string_bytes += s.len();
             used.strings.insert(s.to_string());
             used.string_log.push(s.to_string());
         }
@@ -657,6 +728,10 @@ pub fn bridge_app<R: AtspiRead>(
                     if matches!(read, BridgeRead::Read(..)) {
                         cx.roots.insert(w.id, r.clone());
                     }
+                    // What was found secure by its words stays so (Task 44g).
+                    for n in std::mem::take(&mut cx.secured) {
+                        tree.mark_secure(&n);
+                    }
                     read
                 }
                 _ => {
@@ -802,6 +877,10 @@ fn build_nodes<R: AtspiRead>(
     let mut scrub: Vec<(String, Vec<String>)> = Vec::new();
     let mut open_hosts: Vec<(String, String)> = Vec::new();
     let mut paged: Vec<bool> = Vec::new();
+    // Each node's object, and what an open page's node needs after (Task
+    // 44g).
+    let mut refs: Vec<NodeRef> = Vec::new();
+    let mut notes: Vec<Option<PageNote>> = Vec::new();
     let mut full = false;
     // The shadow a window draws itself (client-side decorations): its own
     // extents start that far into its surface.
@@ -871,7 +950,8 @@ fn build_nodes<R: AtspiRead>(
                     _ => None,
                 };
                 let inside = match doc {
-                    Some(Doc::Open(p)) => {
+                    Some(Doc::Open(mut p)) => {
+                        p.bounds = node.bounds;
                         node.site = Some(p.site.as_str().to_string());
                         // An untitled page is named after its address.
                         node.name = doc_name(&node.name, &p.site);
@@ -912,15 +992,20 @@ fn build_nodes<R: AtspiRead>(
                 if inside.as_ref().is_some_and(|p| !p.text) {
                     node.value = None;
                 }
+                // A page that isn't ours: the add-on's secrecy (Task 44g).
+                let note = inside.as_ref().map(|p| {
+                    let up = parent.map(|i| &refs[i]);
+                    outside_node(tree, n, raw, up, &mut node, p, win, shadow, cx)
+                });
                 if !full && cx.admit(&node, nodes.len()) {
-                    Some((raw, node, inside, closed, in_page, offer))
+                    Some((raw, node, inside, closed, in_page, offer, note))
                 } else {
                     full = true;
                     None
                 }
             }
         };
-        let Some((raw, mut node, inside, closed, in_page, offer)) = taken else {
+        let Some((raw, mut node, inside, closed, in_page, offer, note)) = taken else {
             match parent {
                 Some(p) => kids_of[p].1 = true,
                 // Not even the window node fits: the response is full.
@@ -955,11 +1040,15 @@ fn build_nodes<R: AtspiRead>(
             });
             nodes.push(node);
             paged.push(in_page);
+            refs.push(n.clone());
+            notes.push(note);
             kids_of.push((0, false));
             continue;
         }
         nodes.push(node);
         paged.push(in_page);
+        refs.push(n.clone());
+        notes.push(note);
         // Only children on the window's own bus: the read never followed
         // the others (`AtspiTree::followed`), and an object of another app's
         // that this read did see for that app's own window isn't this one's.
@@ -983,6 +1072,7 @@ fn build_nodes<R: AtspiRead>(
             scrub_node(n, title, hosts);
         }
     }
+    outside_after(&mut nodes, &notes, cx);
     if browser {
         // The browser's own parts (the address bar) show an open page's
         // site, never its whole address; with no open page, no address at
@@ -1002,11 +1092,13 @@ fn build_nodes<R: AtspiRead>(
     BridgeRead::Read(nodes, window)
 }
 
-/// The open page a node is in: its site, and whether its text is read.
+/// The open page a node is in: its site, whether its text is read, and
+/// where it is shown in the window.
 #[derive(Debug, Clone)]
 struct Page {
     site: Site,
     text: bool,
+    bounds: Option<RectI>,
 }
 
 /// What a browser's document is (Task 44a).
@@ -1048,6 +1140,7 @@ fn page_of(raw: &Raw, page: Option<&Page>, cx: &BridgeCtx) -> Doc {
         Some(site) if shown && !never && rights & SITE_SEE != 0 => Doc::Open(Page {
             site,
             text: rights & SITE_SEE_TEXT != 0,
+            bounds: None,
         }),
         site => {
             let title = atspi_text(&raw.name);
@@ -1105,6 +1198,282 @@ fn scrub_node(n: &mut Node, title: &str, hosts: &[String]) {
     }
     if n.value_text().is_some_and(shows) {
         n.value = None;
+    }
+}
+
+// ---- a page that isn't ours (Task 44g) ----------------------------------------
+
+/// What the pass over a read's nodes needs of a node of an open page.
+#[derive(Debug, Default)]
+struct PageNote {
+    /// Its description as the page gave it: sent only if the page shows
+    /// its words.
+    description: String,
+    /// The pieces of its own text a person can see (its name).
+    shown: Vec<String>,
+    /// A field's value as read: never part of a field's name.
+    value: Option<String>,
+    /// A field found secure whose value the reader got before it was known
+    /// to be: never sent, and neither is anything that holds it.
+    secret: Option<String>,
+    /// A field one types into.
+    typed: bool,
+}
+
+/// A text line under this height (in points) is never read, as the add-on
+/// drops text under 4 px.
+const MIN_TEXT_HEIGHT: f64 = 4.0;
+/// At most this many objects before a field are looked at for its words.
+const WORDS_BEFORE: usize = 3;
+
+/// A field one types into: the browser says it takes text, or its role is
+/// a text field.
+fn typed_field(raw: &Raw, role: Role) -> bool {
+    raw.editable_text
+        || raw.text_input
+        || matches!(
+            role,
+            Role::TextInput | Role::MultilineTextInput | Role::PasswordInput
+        )
+}
+
+/// Whether a field (read as `raw`, with the words `around` it) holds a
+/// secret on an outside page: a password by role or state or by Firefox's
+/// `text-input-type`, a card's part by its autocomplete, a password, code
+/// or card field by any of its words, or a card number as its whole value.
+fn secret_field(raw: &Raw, around: &[String]) -> bool {
+    if is_secure(&raw.role, &raw.states)
+        || raw
+            .input_type
+            .as_deref()
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case("password"))
+        || raw
+            .autocomplete
+            .as_deref()
+            .is_some_and(|a| card_autocomplete(a) || names_secret(a))
+    {
+        return true;
+    }
+    let own = [
+        Some(raw.name.as_str()),
+        Some(raw.description.as_str()),
+        raw.placeholder.as_deref(),
+        raw.accessible_id.as_deref(),
+    ];
+    own.into_iter()
+        .flatten()
+        .chain(around.iter().map(String::as_str))
+        .any(|w| names_secret(w) || names_card_field(w))
+        || raw.value.as_deref().is_some_and(is_card_number)
+}
+
+/// Whether `value` is a card number and nothing else (13 to 19 digits,
+/// spaces or dashes between, that pass the card number check), as the
+/// add-on's `looksLikeCard`.
+fn is_card_number(value: &str) -> bool {
+    let v = value.trim();
+    v.len() <= 32
+        && v.chars()
+            .all(|c| c.is_ascii_digit() || c == ' ' || c == '-')
+        && matches!(hide_card_numbers(v), std::borrow::Cow::Owned(_))
+}
+
+/// The words around field `n` (whose parent is `up`): its parent's own text
+/// and name (not a page's: that is its title), and the words of the
+/// nearest object before it that has any.
+fn words_around<R: AtspiRead>(
+    tree: &AtspiTree<R>,
+    n: &NodeRef,
+    up: Option<&NodeRef>,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let Some(parent) = up.and_then(|p| tree.cached(p)) else {
+        return out;
+    };
+    if !is_document_role(&parent.role) {
+        out.push(parent.name.clone());
+    }
+    out.extend(parent.text_runs.iter().map(|r| r.text.clone()));
+    if let Some(at) = parent.children.iter().position(|k| k == n) {
+        for k in parent.children[..at].iter().rev().take(WORDS_BEFORE) {
+            let Some(before) = tree.cached(k) else {
+                continue;
+            };
+            let words: Vec<String> = std::iter::once(before.name.clone())
+                .chain(before.text_runs.iter().map(|r| r.text.clone()))
+                .filter(|w| !w.trim().is_empty())
+                .collect();
+            if !words.is_empty() {
+                out.extend(words);
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// The pieces of `raw`'s own text a person can see (Task 44g): drawn in
+/// the window, inside the page, at least `MIN_TEXT_HEIGHT` tall, under no
+/// other window nor Plutos's own surface, and shown as text by this read's
+/// picture of the screen. Nothing without a picture, or when the object
+/// isn't showing.
+fn shown_runs(
+    raw: &Raw,
+    win: &CompWindow,
+    shadow: (f64, f64),
+    page: &Page,
+    cx: &BridgeCtx,
+) -> Vec<String> {
+    let Some(ink) = cx.ink else {
+        return Vec::new();
+    };
+    if !raw.states.iter().any(|s| s == "showing") {
+        return Vec::new();
+    }
+    let window = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: win.rect.width,
+        height: win.rect.height,
+    };
+    // Within a point of the page's box (rounded), and of the window.
+    let area = page.bounds.map_or(window, |b| Rect {
+        x: f64::from(b.x) - 1.0,
+        y: f64::from(b.y) - 1.0,
+        width: f64::from(b.w) + 2.0,
+        height: f64::from(b.h) + 2.0,
+    });
+    let over = cx.over.get(&win.id);
+    raw.text_runs
+        .iter()
+        .filter_map(|run| {
+            let e = run.extents?;
+            let rel = Rect {
+                x: e.x - shadow.0,
+                y: e.y - shadow.1,
+                ..e
+            };
+            if rel.height < MIN_TEXT_HEIGHT || !contains(&window, &rel) || !contains(&area, &rel) {
+                return None;
+            }
+            let screen = Rect {
+                x: win.rect.x + rel.x,
+                y: win.rect.y + rel.y,
+                ..rel
+            };
+            if over.is_some_and(|o| o.iter().any(|r| overlaps(r, &screen))) {
+                return None;
+            }
+            ink.shows_text(screen).then(|| atspi_text(&run.text))
+        })
+        .filter(|t| !t.trim().is_empty())
+        .collect()
+}
+
+/// `s` with every card number in it hidden.
+fn hide_cards(s: &mut String) {
+    if let std::borrow::Cow::Owned(h) = hide_card_numbers(s) {
+        *s = h;
+    }
+}
+
+/// Node `node` of an open page `page` (object `n`, under `up`), as it may
+/// leave the helper (Task 44g): a field secure by its words is secure, a
+/// static element is named by the words it shows, its description waits
+/// for [`outside_after`]. What that pass needs is returned.
+#[allow(clippy::too_many_arguments)]
+fn outside_node<R: AtspiRead>(
+    tree: &AtspiTree<R>,
+    n: &NodeRef,
+    raw: &Raw,
+    up: Option<&NodeRef>,
+    node: &mut Node,
+    page: &Page,
+    win: &CompWindow,
+    shadow: (f64, f64),
+    cx: &mut BridgeCtx,
+) -> PageNote {
+    let mut note = PageNote {
+        description: std::mem::take(&mut node.description),
+        typed: typed_field(raw, node.role),
+        ..PageNote::default()
+    };
+    if note.typed {
+        if secret_field(raw, &words_around(tree, n, up)) {
+            node.states.insert(States::SECURE);
+            node.value = None;
+            node.actions.retain(|a| *a != VERB_SET_VALUE);
+            note.secret = raw.value.clone().filter(|v| !v.trim().is_empty());
+            cx.secured.push(n.clone());
+        } else {
+            note.value = node.value_text().map(str::to_string);
+        }
+    }
+    if raw.tag.is_some() && reads_own_text(&raw.role) {
+        note.shown = shown_runs(raw, win, shadow, page, cx);
+        node.name = atspi_text(&note.shown.join(" "));
+    }
+    hide_cards(&mut node.name);
+    if let Some(NodeValue::Text(t)) = &mut node.value {
+        hide_cards(t);
+    }
+    note
+}
+
+/// The pass over a read's nodes (`notes`: each one's, for an open page's):
+/// a description comes back only when the page shows its words; a field's
+/// name loses every field's value; nothing holds a secure field's value;
+/// card numbers are hidden.
+fn outside_after(nodes: &mut [Node], notes: &[Option<PageNote>], cx: &mut BridgeCtx) {
+    let shown: Vec<&str> = notes
+        .iter()
+        .flatten()
+        .flat_map(|n| n.shown.iter().map(String::as_str))
+        .collect();
+    let secrets: Vec<&str> = notes
+        .iter()
+        .flatten()
+        .filter_map(|n| n.secret.as_deref().map(str::trim))
+        .filter(|s| s.chars().count() >= 2)
+        .collect();
+    let values: Vec<&str> = notes
+        .iter()
+        .flatten()
+        .filter_map(|n| n.value.as_deref().map(str::trim))
+        .filter(|v| v.chars().count() >= 3)
+        .collect();
+    let holds_secret = |s: &str| secrets.iter().any(|x| s.contains(x));
+    for (node, note) in nodes.iter_mut().zip(notes) {
+        let Some(note) = note else { continue };
+        let words = note.description.trim();
+        if !words.is_empty() && shown.iter().any(|s| s.contains(words)) {
+            let mut d = note.description.clone();
+            hide_cards(&mut d);
+            if cx.charge(&d) {
+                node.description = d;
+            }
+        }
+        if note.typed {
+            for v in &values {
+                if node.name.contains(v) {
+                    node.name = node
+                        .name
+                        .replace(v, " ")
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                }
+            }
+        }
+        if holds_secret(&node.name) {
+            node.name.clear();
+        }
+        if holds_secret(&node.description) {
+            node.description.clear();
+        }
+        if node.value_text().is_some_and(holds_secret) {
+            node.value = None;
+        }
     }
 }
 

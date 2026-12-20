@@ -64,3 +64,33 @@ it can still be found and pressed with a question first.
   that moment. Section 6's gates on risk apply to that press as to any other.
 - **Cost.** Each walk reads the computed style of every element once (and of their `::before` and
   `::after`), and hit-tests five points on every line in the window. This is measured in Task 44h.
+
+## Through the bridge
+
+Without the add-on (ADR-0043's default), the helper reads a page through Firefox's accessibility
+tree (`core/pikko-input-helper/src/pap/bridge.rs`, Task 44g). That tree can't say what a person
+sees, so the bridge fails closed:
+
+- **Words are read only where a picture shows them.** A paragraph's, label's, heading's, list
+  item's or table cell's own words are read piece by piece, each only where a picture of the
+  screen taken for that read (masked to the browser, kept in memory, never sent) shows ink that
+  looks like letters: at a contrast of at least 2 with the ground, spread over rows and columns as
+  letters are, inside the window and the page, at least 4 points tall, and under no other window
+  nor Plutos's own surface. With no picture (no screen copy for the helper, a system prompt open),
+  no page words are read at all.
+- **Ink there is taken for the words.** If the page draws other text where hidden words sit (a
+  visible word laid over a transparent one), the hidden words are read. A box drawn exactly around
+  hidden words can pass as text when its corners make enough strokes.
+- **Words straight in a plain box are not read.** Text directly inside a `div` or `section`, a
+  page's body or a custom element is left out: there the bridge can't tell a part the page marked
+  `data-pap-secure` or `data-pap-omit` from any other, since Firefox's tree doesn't carry those
+  marks. Text in a paragraph, label, heading, list item or cell that is marked that way is read.
+- **A control's name is the one Firefox gives.** A button's or link's name may come from hover
+  text or words a person can't see; only descriptions are dropped unless the page shows them.
+- **Secret fields are found by Firefox's words** for them: role, states, `text-input-type`,
+  autocomplete, name, description, placeholder, id, the parent's words and the words just before
+  the field, with the add-on's lists (`core/pap-tree/src/secret_words.rs`). A field secure once
+  stays secure for the session, by its object, its id and its name. A field named after a password
+  field's text (`aria-labelledby` pointing at it) is cleaned only in the read that got that text.
+- **Same-site frames** are read as the page, through the bridge only.
+

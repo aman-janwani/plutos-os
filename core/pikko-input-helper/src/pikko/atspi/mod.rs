@@ -72,6 +72,88 @@ pub struct Raw {
     /// Firefox's `text-input-type` attribute was there: an `<input>` that
     /// takes text, by the browser's word, not the page's (Task 44f).
     pub text_input: bool,
+    /// What a field says it is for, from `Accessible.GetAttributes`, read
+    /// with `tag`: Firefox's `text-input-type` ("password", "email"), the
+    /// page's placeholder (`placeholder-text`) and `autocomplete`. Only
+    /// for finding a secret field on an outside page; never sent.
+    pub input_type: Option<String>,
+    pub placeholder: Option<String>,
+    pub autocomplete: Option<String>,
+    /// A page's static text (a paragraph, a label, a heading: an element
+    /// with a `tag` whose role [`reads_own_text`]) as it is drawn: its own
+    /// text from the `Text` interface, cut at each child object (U+FFFC),
+    /// each piece with its extents in the window (`Text.GetRangeExtents`).
+    /// Read only in a detailed read; what is sent of it is the bridge's
+    /// choice (only what shows on screen).
+    pub text_runs: Vec<TextRun>,
+}
+
+/// A piece of an object's own text, between its child objects.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TextRun {
+    pub text: String,
+    /// Where it is drawn, relative to the window, as `rel_extents`. None
+    /// when the app didn't say.
+    pub extents: Option<Rect>,
+}
+
+/// Roles whose own text a detailed read takes, on a page's element
+/// (Task 44g): what holds words a person reads, never a control or a
+/// field, nor a plain box (a page's `div`, "section"), which can hold
+/// anything a page marks to keep out.
+pub fn reads_own_text(role: &str) -> bool {
+    matches!(
+        role,
+        "paragraph"
+            | "label"
+            | "static"
+            | "heading"
+            | "caption"
+            | "list item"
+            | "table cell"
+            | "table column header"
+            | "table row header"
+            | "column header"
+            | "row header"
+            | "block quote"
+            | "description term"
+            | "description value"
+            | "definition"
+    )
+}
+
+/// At most this many pieces of an object's own text are read.
+pub const MAX_TEXT_RUNS: usize = 16;
+/// At most this many characters of an object's own text are read.
+pub const MAX_OWN_TEXT_CHARS: i32 = 4_000;
+
+/// `text` cut into its pieces between child objects (U+FFFC): each piece's
+/// start and end in characters (code points, as AT-SPI counts), without
+/// the white space around it, and its text. Empty pieces are left out; at
+/// most [`MAX_TEXT_RUNS`].
+pub fn own_text_pieces(text: &str) -> Vec<(i32, i32, String)> {
+    fn flush(piece: &mut Vec<(i32, char)>, out: &mut Vec<(i32, i32, String)>) {
+        let first = piece.iter().position(|(_, c)| !c.is_whitespace());
+        let last = piece.iter().rposition(|(_, c)| !c.is_whitespace());
+        if let (Some(a), Some(b)) = (first, last) {
+            let text: String = piece[a..=b].iter().map(|(_, c)| *c).collect();
+            out.push((piece[a].0, piece[b].0 + 1, text));
+        }
+        piece.clear();
+    }
+    let mut out = Vec::new();
+    let mut piece: Vec<(i32, char)> = Vec::new();
+    for (i, c) in text.chars().enumerate() {
+        let Ok(at) = i32::try_from(i) else { break };
+        if c == '\u{fffc}' {
+            flush(&mut piece, &mut out);
+        } else {
+            piece.push((at, c));
+        }
+    }
+    flush(&mut piece, &mut out);
+    out.truncate(MAX_TEXT_RUNS);
+    out
 }
 
 /// AT-SPI roles of a document whose address is read (Task 44a).
@@ -131,6 +213,14 @@ impl SecureMemory {
         } else if self.refs.contains(n) || keys.iter().any(|k| self.keys.contains(k)) {
             raw.states.push("secure".into());
         }
+    }
+
+    /// Remembers `n` (as `raw` was read) as secure, whatever its role and
+    /// states say: the bridge found it secure by its words on an outside
+    /// page (Task 44g).
+    pub fn remember(&mut self, n: &NodeRef, raw: &Raw) {
+        self.refs.insert(n.clone());
+        self.keys.extend(SecureMemory::keys_of(n, raw));
     }
 
     /// Adds the `secure` state to `raw` if `n` (or a field known by the
@@ -288,6 +378,10 @@ pub trait AtspiRead {
     fn doc_url(&mut self, _n: &NodeRef, _wait: Duration) -> Result<Option<String>, CallMiss> {
         Err(CallMiss::Error)
     }
+    /// The bridge found `n` (read as `raw`) secure by its words (Task
+    /// 44g): from now on the reader treats it as a field that was a
+    /// password (`SecureMemory`), and never reads its text.
+    fn remember_secure(&mut self, _n: &NodeRef, _raw: &Raw) {}
 }
 
 /// How a made-up object answers an action (`FixtureAtspi::answer`).
@@ -309,8 +403,10 @@ struct FixtureNode {
 /// "default":bool,"children":[NODE..]}`. A node with `"unanswered":true`
 /// answers nothing (as a hung app). Optional keys, given only to a detailed
 /// read: `"description"`, `"value"` (a string is the text, a number the
-/// current value), `"accessible_id"`, `"actions":[name..]` and, on a
-/// document, `"doc_url"` (its address, Task 44a). Nodes get bus
+/// current value), `"accessible_id"`, `"actions":[name..]`, on a
+/// document, `"doc_url"` (its address, Task 44a), and on a page's element
+/// `"tag"`, `"text_input"`, `"input_type"`, `"placeholder"`,
+/// `"autocomplete"` and `"text_runs":[{"text","extents"}..]` (Task 44g). Nodes get bus
 /// `:fixture.<app index>` and the path `/0`, `/0/<child>`,
 /// `/0/<child>/<grandchild>`. A child `{"ref":{"app":i,"path":p}}` names
 /// node `p` of app `i` instead of a node of its own.
@@ -486,6 +582,34 @@ impl FixtureAtspi {
                 .get("text_input")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            input_type: v
+                .get("input_type")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            placeholder: v
+                .get("placeholder")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            autocomplete: v
+                .get("autocomplete")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            text_runs: v
+                .get("text_runs")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .map(|r| TextRun {
+                            text: r
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                            extents: r.get("extents").and_then(rect_of),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
         };
         let unanswered = v
             .get("unanswered")
@@ -615,6 +739,10 @@ impl AtspiRead for FixtureAtspi {
             raw.doc_url = None;
             raw.tag = None;
             raw.text_input = false;
+            raw.input_type = None;
+            raw.placeholder = None;
+            raw.autocomplete = None;
+            raw.text_runs.clear();
             self.secure.check(n, &mut raw);
             return Some(raw);
         }
@@ -642,6 +770,16 @@ impl AtspiRead for FixtureAtspi {
             self.detail_calls.push(("Text.GetText", n.clone()));
         } else {
             raw.value = None;
+        }
+        // A page's static text, as the real reader takes it: only of an
+        // element whose role holds words, never editable.
+        if raw.tag.is_none()
+            || !reads_own_text(&raw.role)
+            || raw.states.iter().any(|s| s == "editable")
+        {
+            raw.text_runs.clear();
+        } else if !raw.text_runs.is_empty() {
+            self.detail_calls.push(("Text.GetRangeExtents", n.clone()));
         }
         if raw.current_value.is_some() {
             self.detail_calls.push(("Value.CurrentValue", n.clone()));
@@ -711,6 +849,7 @@ impl AtspiRead for FixtureAtspi {
         let mut raw = f.raw.clone();
         raw.value = None;
         raw.description.clear();
+        raw.text_runs.clear();
         self.secure.check(n, &mut raw);
         if may_read_text(&raw.role, &raw.states) && self.wraps_password(n, &raw) {
             raw.states.push("secure".into());
@@ -783,5 +922,9 @@ impl AtspiRead for FixtureAtspi {
         self.detail_calls
             .push(("Document.GetAttributes", n.clone()));
         Ok(f.raw.doc_url.clone())
+    }
+
+    fn remember_secure(&mut self, n: &NodeRef, raw: &Raw) {
+        self.secure.remember(n, raw);
     }
 }

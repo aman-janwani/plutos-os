@@ -24,6 +24,7 @@ mod outline;
 mod risk;
 mod risk_words;
 mod roles;
+mod secret_words;
 mod site;
 pub mod waitfor;
 
@@ -44,6 +45,10 @@ pub use risk::{
     risky_list_words, site_of, wire_text,
 };
 pub use roles::{is_control, role_name};
+pub use secret_words::{
+    CARD_AUTOCOMPLETE, CARD_WORDS, SECRET_WORDS, card_autocomplete, card_words_source,
+    names_card_field, names_secret, secret_words_source,
+};
 pub use site::{
     BROWSERS, MAX_SITE_BYTES, NEVER_SHOW_SITES, Site, closed_frame_name, is_browser,
     never_shown_builtin,
