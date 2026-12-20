@@ -244,6 +244,11 @@ if [ -n "$other" ]; then miss "the other site's frame was pressed: $other"; fi
 
 # ---- The live session: labwc, the shell, the helper, agentd.
 export GTK_A11Y=atspi
+# The compositor's own word on who an app is (the rig has no systemd): a
+# process's unit, by pid, written before it connects (Firefox below). The
+# compositor masks the helper's pictures by it (ADR-0036).
+export PIKKO_LABWC_TEST_CGROUP_DIR="$TMP/labwc-cgroups"
+mkdir -p "$PIKKO_LABWC_TEST_CGROUP_DIR"
 rig_up --trusted --outputs 1
 export XDG_SESSION_TYPE=wayland HOME="$TMP/home"
 mkdir -p "$HOME"
@@ -258,7 +263,12 @@ firefox_on() { # HOME URL: Firefox on the screen, in a unit of its own; sets FFP
   local home="$1" url="$2"
   [ -z "$FFPID" ] || { kill "$FFPID" 2>/dev/null || true; wait "$FFPID" 2>/dev/null || true; }
   mkdir -p "$home"
-  rig_spawn env HOME="$home" MOZ_ENABLE_WAYLAND=1 GNOME_ACCESSIBILITY=1 FF_PREFS="${FF_PREFS:-}" "$FF" "$url" \
+  # Its unit for the compositor, as the session would start it, written
+  # for its own pid before it execs (so before it connects): Firefox ESR's
+  # app id is firefox-esr, and the check below holds it to that.
+  rig_spawn env HOME="$home" MOZ_ENABLE_WAYLAND=1 GNOME_ACCESSIBILITY=1 FF_PREFS="${FF_PREFS:-}" \
+    bash -c 'printf "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-firefox\\x2desr@%x.service\n" "$$" \
+      >"$PIKKO_LABWC_TEST_CGROUP_DIR/$$"; exec "$0" "$1"' "$FF" "$url" \
     >>"$TMP/firefox-$(basename "$home").log" 2>&1
   FFPID="$RIG_LAST_PID"
   FFAPP=""
@@ -268,6 +278,7 @@ firefox_on() { # HOME URL: Firefox on the screen, in a unit of its own; sets FFP
     sleep 0.2
   done
   [ -n "$FFAPP" ] || { echo "Firefox's window never showed" >&2; return 1; }
+  [ "$FFAPP" = firefox-esr ] || echo "note: Firefox's app id is $FFAPP, not firefox-esr: the compositor knows it by another unit" >&2
   # Its unit, as the session would start it (the rig has no systemd): a
   # browser on screen, whose host may connect.
   # A unit name escapes "-" in the app id as "\x2d" (systemd-escape), as
@@ -727,6 +738,16 @@ gates() { # ROUTE HOME
     done
   fi
   # The next route's sessions start from an empty log.
+  # How the helper took its pictures for the page's words, and how the
+  # words fared (test builds log it): the masked path must be the one.
+  grep -h -o -E "pap read: pictures for a page's words: .*|pap words: [0-9]+ piece.*shown" "$TMP/agentd.log" 2>/dev/null \
+    | cut -c 1-300 | sort | uniq -c | sort -rn | head -n 8 | sed "s/^/note: $g: /" || true
+  grep -h -o "pap words: .*" "$TMP/agentd.log" 2>/dev/null | grep -v " 0 piece" | head -n 3 | cut -c 1-2500 | sed "s/^/note: $g: /" || true
+  if grep -q "pap read: pictures for a page's words: .*masked to" "$TMP/agentd.log" 2>/dev/null; then
+    pass "$g: the page's words were checked on the compositor's masked picture"
+  else
+    miss "$g: no masked picture was taken for the page's words"
+  fi
   mv "$TMP/agentd.log" "$TMP/agentd-$ROUTE.log" 2>/dev/null || true
   mv "$TMP/steps.jsonl" "$TMP/steps-$ROUTE.jsonl" 2>/dev/null || true
 }
