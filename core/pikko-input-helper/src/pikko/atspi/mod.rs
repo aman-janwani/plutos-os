@@ -246,6 +246,15 @@ pub fn is_secure(role: &str, states: &[String]) -> bool {
 /// no name. What is sent of them is the bridge's choice: on a page, only
 /// what a picture of the screen shows.
 pub fn reads_words(role: &str, name: &str, tag: Option<&str>, states: &[String]) -> bool {
+    word_role(role)
+        && (tag.is_some() || name.trim().is_empty())
+        && !is_secure(role, states)
+        && !states.iter().any(|s| s == "editable")
+}
+
+/// Roles whose words are their own text, not their name: on a page, such
+/// a part's name on the bus is never sent (Task 44g).
+pub fn word_role(role: &str) -> bool {
     matches!(
         role,
         "paragraph"
@@ -264,9 +273,7 @@ pub fn reads_words(role: &str, name: &str, tag: Option<&str>, states: &[String])
             | "description term"
             | "description value"
             | "definition"
-    ) && (tag.is_some() || name.trim().is_empty())
-        && !is_secure(role, states)
-        && !states.iter().any(|s| s == "editable")
+    )
 }
 
 /// A part's words from its text: without the marks where its children sit
