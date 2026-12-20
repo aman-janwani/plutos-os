@@ -800,7 +800,25 @@ impl PikkoHelper {
             frame.rgba.zeroize();
         }
         #[cfg(feature = "test-hooks")]
-        eprintln!("pap read: pictures for a page's words: {}", how.join("; "));
+        {
+            // The app each browser window's scene has, as the compositor
+            // knows it (what its mask goes by).
+            let scenes: Vec<String> = {
+                let all = self.native.lock().unwrap_or_else(|e| e.into_inner());
+                all.iter()
+                    .filter(|(_, s)| {
+                        s.window_id
+                            .is_some_and(|id| browsers.iter().any(|(w, _)| u64::from(w.id) == id))
+                    })
+                    .map(|(_, s)| format!("window {:?} is {}", s.window_id, s.app_id))
+                    .collect()
+            };
+            eprintln!(
+                "pap read: pictures for a page's words: {}; scenes: {}",
+                how.join("; "),
+                scenes.join(", ")
+            );
+        }
         if shots.is_empty() {
             return None;
         }
