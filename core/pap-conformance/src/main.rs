@@ -21,11 +21,21 @@
 //! observes it. A test of a provider reads both
 //! (desktop/docker/cc-tests/t_pap_qt.sh).
 
-// Off Linux only the unit tests use them.
+// Off Linux, and without the test hooks, only the unit tests use them.
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "test-hooks")),
+    allow(dead_code)
+)]
+mod hostile;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod scenarios;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod stream;
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "test-hooks")),
+    allow(dead_code)
+)]
+mod web;
 
 #[cfg(not(target_os = "linux"))]
 fn main() {
