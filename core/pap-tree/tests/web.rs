@@ -179,8 +179,9 @@ fn card_number_in_any_value_is_dropped() {
             "Card: 3782 822463 10005, thanks",
             "Card: **** ****** *****, thanks",
         ),
-        // A card and its code in one run.
-        ("4111 1111 1111 1111 123", "**** **** **** **** 123"),
+        // A card and its code in one run: 19 digits that fail the check, so
+        // left alone (only a whole run of 13 to 19 digits is a card number).
+        ("4111 1111 1111 1111 123", "4111 1111 1111 1111 123"),
         // Not a card: the check fails, it is too short, or one long number.
         ("4111 1111 1111 1112", "4111 1111 1111 1112"),
         ("Call +44 20 7946 0958", "Call +44 20 7946 0958"),
@@ -207,6 +208,33 @@ fn card_number_in_any_value_is_dropped() {
     assert_eq!(
         m.node(2).unwrap().value_text(),
         Some("Pay with **** **** **** ****")
+    );
+}
+
+#[test]
+fn a_number_list_is_not_a_card_number() {
+    // Only a whole run of 13 to 19 digits that passes the Luhn check is a
+    // card number: a list of numbers whose groups happen to pass it, a few
+    // at a time, is left alone (the founder's ruling, Task 44g).
+    let list: String = (0..6000).map(|i| format!("{i:05} ")).collect();
+    assert_eq!(hide_card_numbers(&list), list.as_str());
+    // "00015 00016 00017" passes the check alone; in a longer run it is
+    // part of a list.
+    for text in [
+        "00015 00016 00017 00018",
+        "Rows: 00014 00015 00016 00017 00018",
+    ] {
+        assert_eq!(hide_card_numbers(text), text, "{text}");
+    }
+    // A real card number in the same kind of text is still hidden, alone
+    // in its run.
+    assert_eq!(
+        hide_card_numbers("Rows: 00014 00015, card 4111 1111 1111 1111, rows 00016 00017"),
+        "Rows: 00014 00015, card **** **** **** ****, rows 00016 00017"
+    );
+    assert_eq!(
+        hide_card_numbers("Amex 3782 822463 10005"),
+        "Amex **** ****** *****"
     );
 }
 
