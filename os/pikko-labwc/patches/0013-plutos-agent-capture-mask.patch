@@ -149,7 +149,7 @@ index 9055040..38f4abf 100644
  		return peer_may_bind((struct wl_client *)client,
  			PLUTOS_PRIVILEGED_CONSUMER);
  	}
-@@ -2217,6 +2242,406 @@ admin_bind(struct wl_client *client, void *data, uint32_t version,
+@@ -2217,6 +2242,410 @@ admin_bind(struct wl_client *client, void *data, uint32_t version,
  	wl_resource_set_implementation(resource, &admin_impl, data, NULL);
  }
  
@@ -442,11 +442,15 @@ index 9055040..38f4abf 100644
 +			wl_client_get_credentials(owner, &pid, NULL, NULL);
 +		}
 +		if (e->x2 - e->x1 >= 200 && e->y2 - e->y1 >= 200) {
++			/* Who the client would be if asked now. */
++			char *now = owner ? client_identity(owner) : NULL;
 +			wlr_log(WLR_ERROR, "plutos_agent: mask blacks a %s of app '%s'"
-+				" (pid %d, layer '%s') at %d,%d %dx%d",
++				" (pid %d, now '%s', layer '%s') at %d,%d %dx%d",
 +				node->type == WLR_SCENE_NODE_BUFFER ? "buffer" : "rect",
-+				app_id ? app_id : "(none)", (int)pid, ns, e->x1, e->y1,
++				app_id ? app_id : "(none)", (int)pid,
++				now ? now : "(none)", ns, e->x1, e->y1,
 +				e->x2 - e->x1, e->y2 - e->y1);
++			free(now);
 +		}
 +#endif
 +	}
@@ -556,7 +560,7 @@ index 9055040..38f4abf 100644
  /* ---- view hooks */
  
  void
-@@ -2325,6 +2750,8 @@ handle_display_destroy(struct wl_listener *listener, void *data)
+@@ -2325,6 +2754,8 @@ handle_display_destroy(struct wl_listener *listener, void *data)
  	wl_global_destroy(agent->provider_global);
  	wl_global_destroy(agent->consumer_global);
  	wl_global_destroy(agent->admin_global);
@@ -565,7 +569,7 @@ index 9055040..38f4abf 100644
  	/*
  	 * Clients are destroyed after this signal and their resource
  	 * destructors still use agent, so it is left allocated (the process is
-@@ -2342,6 +2769,7 @@ plutos_agent_create(struct server *server)
+@@ -2342,6 +2773,7 @@ plutos_agent_create(struct server *server)
  	wl_list_init(&agent->shell);
  	wl_list_init(&agent->consumers);
  	wl_list_init(&agent->rights);
@@ -573,7 +577,7 @@ index 9055040..38f4abf 100644
  	agent->provider_global = wl_global_create(server->wl_display,
  		&plutos_agent_provider_v1_interface, PLUTOS_AGENT_VERSION, agent,
  		provider_bind);
-@@ -2351,14 +2779,18 @@ plutos_agent_create(struct server *server)
+@@ -2351,14 +2783,18 @@ plutos_agent_create(struct server *server)
  	agent->admin_global = wl_global_create(server->wl_display,
  		&plutos_agent_admin_v1_interface, PLUTOS_AGENT_VERSION, agent,
  		admin_bind);
