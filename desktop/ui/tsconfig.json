@@ -16,5 +16,5 @@
     "types": [],
     "paths": { "preact": ["./node_modules/preact"], "preact/*": ["./node_modules/preact/*"] }
   },
-  "include": ["src", "../apps/convert/ui", "../apps/hwcheck/ui"]
+  "include": ["src", "../apps/convert/ui", "../apps/hwcheck/ui", "../browser/extension/pap"]
 }

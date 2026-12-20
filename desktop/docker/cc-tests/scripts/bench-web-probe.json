@@ -1,0 +1,10 @@
+[
+  {"tool": "computer__node__act", "args": {"node_name": "Reload", "role": "button", "action": "press"}},
+  {"tool": "computer__screen__look"},
+  {"tool": "computer__node__act", "args": {"node_name": "Full name", "role": "text field", "action": "focus"}},
+  {"tool": "computer__pointer__click", "args": {"element_name": "Email", "role": "text field"}},
+  {"tool": "computer__keyboard__press", "args": {"combo": "tab"}},
+  {"tool": "computer__keyboard__type", "args": {"text": "x"}},
+  {"tool": "computer__screen__look"},
+  {"tool": "computer__session__done", "args": {"summary": "Probed."}}
+]

@@ -1,0 +1,102 @@
+# Sites known to need what Plutos Browser doesn't have yet (Task 45j).
+# On these the browser shows the bar "This site needs features Plutos Browser
+# doesn't have yet. Open in Firefox?". The list ships inside the browser
+# (compiled in) and is never fetched or updated from the network.
+#
+# One [[site]] per entry:
+#   host   a domain in lowercase ASCII (an IDN in its xn-- form), no scheme,
+#          port or path. It matches that exact host and every host below it:
+#          "netflix.com" matches www.netflix.com, never notnetflix.com or
+#          netflix.com.example.
+#   needs  "drm"   encrypted media (WebKitGTK has no Widevine), or
+#          "calls" video and voice calls (WebRTC is off in WebKitGTK).
+#
+# Why each is here: the design's section 4 ("Site compatibility"). Task 45k's
+# 50-site run checks the list and may change it.
+
+# Video and music with DRM.
+[[site]]
+host = "netflix.com"
+needs = "drm"
+
+[[site]]
+host = "disneyplus.com"
+needs = "drm"
+
+[[site]]
+host = "hotstar.com"
+needs = "drm"
+
+[[site]]
+host = "jiohotstar.com"
+needs = "drm"
+
+[[site]]
+host = "primevideo.com"
+needs = "drm"
+
+[[site]]
+host = "sonyliv.com"
+needs = "drm"
+
+[[site]]
+host = "zee5.com"
+needs = "drm"
+
+[[site]]
+host = "hulu.com"
+needs = "drm"
+
+[[site]]
+host = "hbomax.com"
+needs = "drm"
+
+[[site]]
+host = "max.com"
+needs = "drm"
+
+[[site]]
+host = "tv.apple.com"
+needs = "drm"
+
+[[site]]
+host = "music.apple.com"
+needs = "drm"
+
+# Spotify's web player only: spotify.com itself is pages anyone can read.
+[[site]]
+host = "open.spotify.com"
+needs = "drm"
+
+[[site]]
+host = "listen.tidal.com"
+needs = "drm"
+
+# Video calls.
+[[site]]
+host = "meet.google.com"
+needs = "calls"
+
+[[site]]
+host = "teams.microsoft.com"
+needs = "calls"
+
+[[site]]
+host = "teams.live.com"
+needs = "calls"
+
+[[site]]
+host = "teams.cloud.microsoft"
+needs = "calls"
+
+[[site]]
+host = "zoom.us"
+needs = "calls"
+
+[[site]]
+host = "meet.jit.si"
+needs = "calls"
+
+[[site]]
+host = "whereby.com"
+needs = "calls"

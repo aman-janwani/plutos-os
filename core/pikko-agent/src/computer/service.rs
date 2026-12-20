@@ -18,7 +18,11 @@ use uuid::Uuid;
 use super::consent::{PendingStore, QUESTION_TTL, ScreenAccess};
 pub use super::helper::HELPER_STOPPED;
 use super::helper::{BarState, Capture, HelperError, HelperEvent, InputHelper, Permission};
-use super::pap::rights::{ALWAYS, NO, THIS_TIME, app_name, question_details, question_summary};
+use super::pap::ocr::{LabelCheck, TesseractCheck};
+use super::pap::rights::{
+    ALWAYS, NO, THIS_TIME, app_name, question_details, question_summary, site_question_details,
+    site_question_summary,
+};
 use super::pap::undo::{AppUndo, ScreenChanges, ScreenToken};
 use super::pap::{
     APP_REFUSED, CANT_READ_TREES, CHANGED, Mark, PapConfig, PapFiles, PapFilesQuery, PapInvoke,
@@ -26,7 +30,7 @@ use super::pap::{
 };
 use super::redact::{redact, redact_image, to_snapshot_jpeg};
 use super::remote::{ChildLauncher, RemoteHelper, trusted_launcher};
-use super::rules::{NeverShow, path_to, plutos_risk, risk_name, tab_key, undo_verb};
+use super::rules::{NeverShow, node_risk, path_to, tab_key, undo_verb};
 use super::session::{
     CANT_HIDE, Clock, Session, SessionDeps, SessionState, StepLog, outline, start_preview,
 };
@@ -64,6 +68,9 @@ pub const JOB_ENDED: &str = "That job has ended, so nothing changed.";
 pub const NO_ALWAYS: &str =
     "Only a question about letting Plutos see and use an app can be answered with Always.";
 const STOPPED_WORDS: &str = "Stopped. I won't do anything more.";
+/// What a lesson's start question promises (Task 33).
+pub const SHOW_ME_PROMISE: &str =
+    "I'll point to each step on your screen, and you do it yourself. I won't click or type.";
 /// "Stop reading" with no session reading anything (Task 25).
 pub const NOT_READING: &str = "I'm not reading any app right now.";
 const SWITCHED_OFF: &str = "You turned off screen access, so I stopped.";
@@ -173,19 +180,28 @@ enum Question {
         route: VisionRoute,
         estimate: Option<String>,
         allow_shared: bool,
+        /// Do-it-yourself mode (Task 33): it points, the person acts.
+        show_me: bool,
     },
     /// A risky click inside the running session `sid`; the driver waits on `answers`.
     Click {
         sid: u64,
         answers: mpsc::UnboundedSender<Answer>,
+        /// A send, delete or spend on a web page (Task 44f): only this
+        /// computer, whose card shows the real button, may say yes.
+        computer_only: bool,
     },
     /// An app's first-use question in session `sid` (Task 24). The session
-    /// carries on meanwhile, the app on today's screenshot step.
+    /// carries on meanwhile, the app on today's screenshot step. With
+    /// `site` (Task 44a), the question is about that site (as
+    /// `pap_tree::Site` writes it) in browser `app_id`, and `name` is the
+    /// site as people read it.
     Rights {
         sid: u64,
         app_id: String,
         name: String,
         rights: Arc<Mutex<PapRights>>,
+        site: Option<String>,
     },
 }
 
@@ -206,6 +222,9 @@ struct Active {
 #[derive(Default)]
 struct Slot {
     helper: Option<Arc<dyn InputHelper>>,
+    /// A lesson's flag (ADR-0040) may still be on in this helper: its end
+    /// wasn't confirmed. It is replaced before anything uses it again.
+    lesson_stale: bool,
     /// Bumped on every use; an idle timer only closes the helper if no use came after it.
     uses: u64,
 }
@@ -241,6 +260,9 @@ pub struct ComputerService {
     /// `pap-rights.toml` (the shell writes it), read at each session's
     /// start; none: no rights gate (Task 24).
     pap_rights: Mutex<Option<PathBuf>>,
+    /// Reads the words in an approval card's picture (Task 36): tesseract
+    /// when it is installed, else none (no check).
+    label_check: Mutex<Option<Arc<dyn LabelCheck>>>,
 }
 
 impl ComputerService {
@@ -274,7 +296,16 @@ impl ComputerService {
             policy: Mutex::new(None),
             changes: Mutex::new(None),
             pap_rights: Mutex::new(None),
+            label_check: Mutex::new(
+                TesseractCheck::installed().map(|t| Arc::new(t) as Arc<dyn LabelCheck>),
+            ),
         })
+    }
+
+    /// Sessions read the words in approval cards' pictures with this
+    /// (none: no check). By default tesseract, when it is installed.
+    pub fn set_label_check(&self, check: Option<Arc<dyn LabelCheck>>) {
+        *self.label_check.lock().unwrap_or_else(|e| e.into_inner()) = check;
     }
 
     /// Sessions go by the apps' rights saved here (`pap-rights.toml`), read
@@ -426,6 +457,17 @@ impl ComputerService {
 
     /// `do`: the refusals in order, then the question that starts the session.
     pub async fn start(&self, goal: String, allow_while_shared: bool) -> Response {
+        self.start_mode(goal, allow_while_shared, false).await
+    }
+
+    /// `do`, or with `show_me` a lesson (Task 33): the session points at
+    /// each step and waits for the person to do it; it never acts.
+    pub async fn start_mode(
+        &self,
+        goal: String,
+        allow_while_shared: bool,
+        show_me: bool,
+    ) -> Response {
         if let Some(refusal) = self.gate() {
             return refusal;
         }
@@ -456,13 +498,21 @@ impl ComputerService {
             .step_estimate(ESTIMATE_IMAGE_BYTES)
             .map(|c| estimate_text(c * ESTIMATE_STEPS.0, c * ESTIMATE_STEPS.1, DEFAULT_SYMBOL));
         let mut details = vec![start_preview(&goal)];
+        if show_me {
+            details.push(SHOW_ME_PROMISE.into());
+        }
         if route.used == Used::Cloud {
             details.push(CLOUD_LOOK_SENTENCE.into());
         }
         details.extend(estimate.clone());
+        let summary = if show_me {
+            format!("Show you how to: {}", goal.trim())
+        } else {
+            format!("Use your computer to: {}", goal.trim())
+        };
         let question = PendingQuestion {
             id: Uuid::new_v4(),
-            summary: format!("Use your computer to: {}", goal.trim()),
+            summary,
             details,
             approve_label: Some("Start".into()),
             place: Some(place_of(&route)),
@@ -474,6 +524,7 @@ impl ComputerService {
                 route,
                 estimate,
                 allow_shared: allow_while_shared,
+                show_me,
             },
             self.clock.now(),
         );
@@ -496,10 +547,16 @@ impl ComputerService {
         route: VisionRoute,
         estimate: Option<String>,
         allow_shared: bool,
+        show_me: bool,
     ) -> Response {
         let Some(me) = self.me.upgrade() else {
             return Self::refused("I can't start that right now.");
         };
+        // Busy first: fetching the helper may replace one (a lesson's flag
+        // not confirmed ended), which must never be one a session still uses.
+        if self.session_active() {
+            return Self::refused(BUSY_WORDS);
+        }
         let helper = match self.helper() {
             Ok(h) => h,
             Err(words) => return Self::refused(words),
@@ -537,6 +594,7 @@ impl ComputerService {
                 helper,
                 estimate,
                 allow_shared,
+                show_me,
                 stop,
                 rights,
             )
@@ -600,6 +658,7 @@ impl ComputerService {
         helper: Arc<dyn InputHelper>,
         estimate: Option<String>,
         allow_shared: bool,
+        show_me: bool,
         stop: Arc<Notify>,
         rights: Arc<Mutex<PapRights>>,
     ) {
@@ -617,6 +676,11 @@ impl ComputerService {
         deps.bench = super::bench::sink_for(&deps.pap);
         deps.policy = self.session_policy();
         deps.rights = rights.clone();
+        deps.label_check = self
+            .label_check
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if let Some(c) = self
             .changes
             .lock()
@@ -629,6 +693,9 @@ impl ComputerService {
         // picture; on the device's route nothing leaves it.
         let cloud = (place == Where::Cloud).then(|| self.events.cloud_use());
         let mut session = Session::new(&goal);
+        if show_me {
+            session.show_me();
+        }
         session.approve(1);
         let mut last: Option<SessionView> = None;
         self.publish_view(&mut last, &session, &estimate, place);
@@ -652,18 +719,40 @@ impl ComputerService {
             }
             if let SessionState::WaitingApproval { id, preview } = session.state().clone() {
                 let (tx, mut rx) = mpsc::unbounded_channel();
+                // A send, delete or spend by name: what it would press, for
+                // this computer's card only, and its lines, which every card
+                // shows, with the picture or without it (Task 36).
+                let card = session.card().cloned().unwrap_or_default();
+                let computer_only = card
+                    .notes
+                    .iter()
+                    .any(|n| n == crate::ipc::APPROVE_ON_COMPUTER);
                 let question = PendingQuestion {
                     id: Uuid::new_v4(),
                     summary: preview,
-                    details: Vec::new(),
+                    details: card.notes,
                     approve_label: Some("Click".into()),
                     place: Some(place),
                 };
                 self.questions.add(
                     question.clone(),
-                    Question::Click { sid, answers: tx },
+                    Question::Click {
+                        sid,
+                        answers: tx,
+                        computer_only,
+                    },
                     self.clock.now(),
                 );
+                if let Some(png) = &card.picture {
+                    use base64::Engine as _;
+                    // Before the question, as `PapAsk`: the card has it
+                    // when it shows. Never in `Pending` or `QuestionDetails`,
+                    // and held back from subscribers while locked.
+                    self.events.publish(Response::QuestionPicture {
+                        id: question.id,
+                        png_base64: base64::engine::general_purpose::STANDARD.encode(png),
+                    });
+                }
                 self.publish_question(&question);
                 self.publish_view(&mut last, &session, &estimate, place);
                 loop {
@@ -682,8 +771,9 @@ impl ComputerService {
                         }
                     }
                 }
-                self.questions
-                    .remove_where(|q| matches!(q, Question::Click { sid: s, .. } if *s == sid));
+                // Answered, it is gone already; left open by a Stop, it is
+                // closed for every client (the dock drops its picture).
+                self.close_clicks(sid);
             } else {
                 let running = session.state() == &SessionState::Running;
                 {
@@ -735,9 +825,18 @@ impl ComputerService {
             // The bar goes away on every path, and the apps' trees aren't
             // watched with no session to read them.
             let _ = helper.bar(BarState::Hidden).await;
-            if session.read_trees() {
+            if session.read_trees() && !session.lesson_flag_sent() {
                 let _ = helper.pap_end().await;
             }
+        }
+        // A lesson's flag lasts its session (ADR-0040): it is ended even
+        // when a call found the display gone (the helper may still run).
+        // If that isn't confirmed, the helper is replaced before its next use.
+        if session.lesson_flag_sent() && helper.pap_end().await.is_err() {
+            self.slot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .lesson_stale = true;
         }
         let mut view = view_of(&session, &estimate, place);
         if let Some(note) = final_note {
@@ -746,8 +845,7 @@ impl ComputerService {
         if last.as_ref() != Some(&view) {
             self.publish_session(view);
         }
-        self.questions
-            .remove_where(|q| matches!(q, Question::Click { sid: s, .. } if *s == sid));
+        self.close_clicks(sid);
         // An unanswered first-use question goes with its session.
         for id in self
             .questions
@@ -776,19 +874,42 @@ impl ComputerService {
         self.schedule_idle_close();
     }
 
+    /// Closes session `sid`'s open click question, if any, for every client
+    /// (`QuestionClosed`): a Stop, the helper going away or the session's end
+    /// leaves nothing waiting, and the dock drops its card and picture.
+    fn close_clicks(&self, sid: u64) {
+        for id in self
+            .questions
+            .drain_where(|q| matches!(q, Question::Click { sid: s, .. } if *s == sid))
+        {
+            self.events.publish(Response::QuestionClosed {
+                id,
+                how: Settled::Expired,
+            });
+        }
+    }
+
     /// The apps the session reads, when that changed since the shell was
     /// last told (`PapReading`, for the looking dot).
     fn publish_reading(&self, rights: &Arc<Mutex<PapRights>>) {
-        let news = rights
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .reading_news();
+        let news = {
+            let mut r = rights.lock().unwrap_or_else(|e| e.into_inner());
+            r.reading_news().map(|ids| {
+                ids.into_iter()
+                    .map(|app_id| {
+                        let site = r.reading_site(&app_id);
+                        (app_id, site)
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
         if let Some(ids) = news {
             let apps = ids
                 .into_iter()
-                .map(|app_id| PapReadingApp {
+                .map(|(app_id, site)| PapReadingApp {
                     name: app_name(&app_id),
                     app_id,
+                    site,
                 })
                 .collect();
             self.events.publish(Response::PapReading { apps });
@@ -888,6 +1009,23 @@ impl ComputerService {
         }
     }
 
+    /// Why a yes from a phone (a request `OnBehalf` of one) to question `id`
+    /// is refused: a send, delete or spend on a web page is said yes to on
+    /// this computer, which shows the real button (Task 44f). The question
+    /// stays open. None for any other question.
+    pub fn refuses_remote_yes(&self, id: Uuid) -> Option<Response> {
+        let only = self.questions.peek(id, self.clock.now(), |q| {
+            matches!(
+                q,
+                Question::Click {
+                    computer_only: true,
+                    ..
+                }
+            )
+        });
+        (only == Some(true)).then(|| Self::refused(crate::ipc::APPROVE_ON_COMPUTER))
+    }
+
     /// A yes to one of this service's questions. `None` when the id is not
     /// one of ours (unknown, answered already, or expired).
     pub async fn approve(&self, id: Uuid) -> Option<Response> {
@@ -911,10 +1049,11 @@ impl ComputerService {
             app_id,
             name,
             rights,
+            site,
             ..
         } = &what
         {
-            return Some(self.grant(app_id, name, rights, GrantUntil::Session));
+            return Some(self.grant(app_id, site.as_deref(), name, rights, GrantUntil::Session));
         }
         // The switch, the lock and "This device only" are read again: they may have changed while it waited.
         if let Some(refusal) = self.gate() {
@@ -941,7 +1080,11 @@ impl ComputerService {
                 route,
                 estimate,
                 allow_shared,
-            } => self.begin(goal, route, estimate, allow_shared).await,
+                show_me,
+            } => {
+                self.begin(goal, route, estimate, allow_shared, show_me)
+                    .await
+            }
             Question::Click { .. } | Question::Rights { .. } => unreachable!("answered above"),
         })
     }
@@ -964,6 +1107,7 @@ impl ComputerService {
                 app_id,
                 name,
                 rights,
+                site,
                 ..
             },
         )) = self.questions.take(id, now)
@@ -976,7 +1120,7 @@ impl ComputerService {
             id,
             how: Settled::Approved,
         });
-        self.grant(&app_id, &name, &rights, GrantUntil::Always)
+        self.grant(&app_id, site.as_deref(), &name, &rights, GrantUntil::Always)
     }
 
     /// A yes to an app's first-use question: the session reads and uses it
@@ -985,6 +1129,7 @@ impl ComputerService {
     fn grant(
         &self,
         app_id: &str,
+        site: Option<&str>,
         name: &str,
         rights: &Arc<Mutex<PapRights>>,
         until: GrantUntil,
@@ -995,7 +1140,11 @@ impl ComputerService {
             // shell never hears of a grant after it ended the session's.
             let mut r = rights.lock().unwrap_or_else(|e| e.into_inner());
             // The job ended while the answer was on its way: nothing to give.
-            if !r.grant(app_id, FIRST_USE_YES) {
+            let given = match site {
+                Some(site) => r.grant_site(site, FIRST_USE_YES),
+                None => r.grant(app_id, FIRST_USE_YES),
+            };
+            if !given {
                 return Response::Done {
                     message: JOB_ENDED.into(),
                     place: None,
@@ -1013,6 +1162,7 @@ impl ComputerService {
                 app_id: app_id.to_string(),
                 rights: FIRST_USE_YES.bits(),
                 until: until.unwrap_or(GrantUntil::Session),
+                site: site.map(str::to_string),
             });
             until
         };
@@ -1029,15 +1179,37 @@ impl ComputerService {
         }
     }
 
-    /// Asks about each app the session saw with no answer yet (once each).
+    /// Asks about each app, then each site, the session saw with no answer
+    /// yet (once each).
     fn ask_rights(&self, sid: u64, rights: &Arc<Mutex<PapRights>>) {
-        let asks = rights.lock().unwrap_or_else(|e| e.into_inner()).take_asks();
-        for app_id in asks {
+        let (asks, site_asks) = {
+            let mut r = rights.lock().unwrap_or_else(|e| e.into_inner());
+            (r.take_asks(), r.take_site_asks())
+        };
+        let apps = asks.into_iter().map(|app_id| {
             let name = app_name(&app_id);
+            let summary = question_summary(&name);
+            let details = question_details(&name);
+            (app_id, name, None, summary, details)
+        });
+        // A site is named as its browser reported it, never by the page.
+        let sites = site_asks.into_iter().filter_map(|ask| {
+            let site = pap_tree::Site::parse(&ask.site)?;
+            let name = site.shown_host();
+            let summary = site_question_summary(&name);
+            Some((
+                ask.browser,
+                name,
+                Some(ask.site),
+                summary,
+                site_question_details(),
+            ))
+        });
+        for (app_id, name, site, summary, details) in apps.chain(sites) {
             let question = PendingQuestion {
                 id: Uuid::new_v4(),
-                summary: question_summary(&name),
-                details: vec![question_details(&name)],
+                summary,
+                details: vec![details],
                 approve_label: Some(THIS_TIME.into()),
                 place: None,
             };
@@ -1048,6 +1220,7 @@ impl ComputerService {
                     app_id,
                     name,
                     rights: rights.clone(),
+                    site,
                 },
                 self.clock.now(),
             );
@@ -1077,16 +1250,22 @@ impl ComputerService {
                 result: None,
             });
         }
-        // "No": the app is hidden whole for the rest of the session.
+        // "No": the app is hidden whole for the rest of the session; a
+        // site's pages are closed.
         if let Question::Rights {
             app_id,
             name,
             rights,
+            site,
             ..
         } = &what
         {
             let mut r = rights.lock().unwrap_or_else(|e| e.into_inner());
-            if !r.grant(app_id, FIRST_USE_NO) {
+            let given = match site {
+                Some(site) => r.grant_site(site, FIRST_USE_NO),
+                None => r.grant(app_id, FIRST_USE_NO),
+            };
+            if !given {
                 return Some(Response::Done {
                     message: JOB_ENDED.into(),
                     place: None,
@@ -1111,6 +1290,11 @@ impl ComputerService {
 
     fn helper(&self) -> Result<Arc<dyn InputHelper>, String> {
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        // A helper that may still hold a lesson's flag would refuse every
+        // action and the person's Undo: a new one starts without it.
+        if std::mem::take(&mut slot.lesson_stale) {
+            slot.helper = None;
+        }
         if slot.helper.is_none() {
             slot.helper = Some(self.factory.start()?);
         }
@@ -1483,7 +1667,7 @@ fn undo_places(m: &Mirror, to: &ScreenToken) -> Option<Vec<UndoPlace>> {
                 places.push(UndoPlace {
                     node: id,
                     index: a.index,
-                    risk: a.risk.max(plutos_risk(&a.id, &a.label, risk_name(&path))),
+                    risk: a.risk.max(node_risk(&a.id, &a.label, &path)),
                     tab: tab_key(&path).map(str::to_string),
                 });
             }
@@ -1555,6 +1739,7 @@ impl ComputerService {
                     risk: p.risk,
                     wait_for: None,
                     timeout_ms: pap.invoke_timeout_ms,
+                    press_unchecked: false,
                 };
                 let maybe = match helper.pap_invoke(inv).await {
                     Ok(PapInvokeOutcome::Done { .. }) => return Ok(()),
@@ -1878,6 +2063,13 @@ impl InputHelper for Tee {
         let _call = self.call();
         self.note(self.inner.pap_rights(rights).await)
     }
+    async fn pap_sites(
+        &self,
+        sites: std::collections::BTreeMap<String, u8>,
+    ) -> Result<(), HelperError> {
+        let _call = self.call();
+        self.note(self.inner.pap_sites(sites).await)
+    }
     async fn pap_invoke(&self, inv: PapInvoke) -> Result<PapInvokeOutcome, HelperError> {
         let _call = self.call();
         self.note(self.inner.pap_invoke(inv).await)
@@ -1897,5 +2089,9 @@ impl InputHelper for Tee {
     async fn pap_teach(&self, marks: Vec<Mark>) -> Result<(), HelperError> {
         let _call = self.call();
         self.note(self.inner.pap_teach(marks).await)
+    }
+    async fn pap_canvas(&self, node: u64) -> Result<Capture, HelperError> {
+        let _call = self.call();
+        self.note(self.inner.pap_canvas(node).await)
     }
 }

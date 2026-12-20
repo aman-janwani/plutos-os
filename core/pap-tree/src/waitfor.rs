@@ -25,6 +25,10 @@
 //! - A [`WaitView`] is what a waiter reads: one [`Mirror`] (one stream), or
 //!   the helper's view of many apps' trees, whose ids and keys are the
 //!   desktop tree's.
+//! - The stage 4 benchmark (Task 30): a true outcome carries an
+//!   [`IdleMark`] when an app's last idle frame carried the test stamp
+//!   (`Settle.test_sent_unix_us`, test builds only), so agentd can time
+//!   its wake from the app's idle frame.
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -178,9 +182,12 @@ pub fn ref_id(r: &str) -> Option<u64> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitOutcome {
-    /// The condition was true this long after the wait began.
+    /// The condition was true this long after the wait began. `idle` is
+    /// the stage 4 benchmark's mark, from test builds of apps only.
     True {
         after_ms: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        idle: Option<IdleMark>,
     },
     TimedOut,
     /// The student pressed Stop (the helper's bar) during the wait.
@@ -188,6 +195,20 @@ pub enum WaitOutcome {
     /// The student paused, or used the mouse or keyboard, during a wait
     /// that wasn't waiting for them.
     Interrupted,
+}
+
+/// The newest idle frame with the test stamp that the waiter saw (Task 30),
+/// on a true outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdleMark {
+    /// When the app sent it: `Settle.test_sent_unix_us`, microseconds since
+    /// the Unix epoch, by the app's clock (the same machine's).
+    pub at_us: u64,
+    /// From when the waiter saw it to the last change before the screen
+    /// settled (the app's idle to stable). None when the frame came before
+    /// the wait began, or the condition has no `settled` part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stable_ms: Option<u32>,
 }
 
 // ---- the grammar ------------------------------------------------------------
@@ -421,6 +442,12 @@ pub trait WaitView {
     /// A number that changes whenever a frame is applied, on the whole
     /// screen or in the window `window` names.
     fn frames(&self, window: Option<&str>) -> u64;
+    /// The newest test stamp of an app's last idle frame
+    /// ([`Mirror::idle_stamp`]) on the whole screen; None when no app's
+    /// last settle frame carried one.
+    fn idle_stamp(&self) -> Option<u64> {
+        None
+    }
 }
 
 impl WaitView for Mirror {
@@ -464,6 +491,15 @@ impl WaitView for Mirror {
     fn frames(&self, _window: Option<&str>) -> u64 {
         self.seq()
     }
+
+    /// Test builds only: built without test hooks, a waiter never sees a
+    /// stamp (ADR-0038).
+    fn idle_stamp(&self) -> Option<u64> {
+        if !cfg!(feature = "test-hooks") {
+            return None;
+        }
+        Mirror::idle_stamp(self)
+    }
 }
 
 // ---- the waiter -------------------------------------------------------------
@@ -489,6 +525,11 @@ pub struct Waiter {
     settles: Vec<Settle>,
     /// The `pressed` refs the student has pressed since it began.
     pressed: HashSet<String>,
+    /// The newest idle stamp ([`WaitView::idle_stamp`]) at the last check,
+    /// and when a check first saw it if that was after the first check.
+    idle: Option<u64>,
+    idle_seen: Option<Instant>,
+    checked: bool,
     done: bool,
 }
 
@@ -510,6 +551,9 @@ impl Waiter {
             deadline: now + timeout,
             settles,
             pressed: HashSet::new(),
+            idle: None,
+            idle_seen: None,
+            checked: false,
             done: false,
         }
     }
@@ -569,10 +613,18 @@ impl Waiter {
         let cond = self.cond.clone();
         let truth = eval(&cond, v, now, &mut settles, &mut next, &self.pressed);
         self.settles = settles;
+        let stamp = v.idle_stamp();
+        if stamp != self.idle {
+            // One the first check finds came before the wait.
+            self.idle_seen = if self.checked { Some(now) } else { None };
+            self.idle = stamp;
+        }
+        self.checked = true;
         let outcome = if truth {
             let ms = now.saturating_duration_since(self.began).as_millis();
             WaitOutcome::True {
                 after_ms: u32::try_from(ms).unwrap_or(u32::MAX),
+                idle: self.idle_mark(),
             }
         } else if now >= self.deadline {
             WaitOutcome::TimedOut
@@ -581,6 +633,22 @@ impl Waiter {
         };
         self.done = true;
         Some(outcome)
+    }
+
+    /// The newest stamped idle frame, and how long after the waiter saw it
+    /// the screen last changed: the latest of the `settled` parts' quiet
+    /// starts (each part's quiet starts with the frame itself).
+    fn idle_mark(&self) -> Option<IdleMark> {
+        let at_us = self.idle?;
+        let stable = self.settles.iter().map(|s| s.quiet_since).max();
+        let stable_ms = match (self.idle_seen, stable) {
+            (Some(seen), Some(quiet)) => {
+                let ms = quiet.saturating_duration_since(seen).as_millis();
+                Some(u32::try_from(ms).unwrap_or(u32::MAX))
+            }
+            _ => None,
+        };
+        Some(IdleMark { at_us, stable_ms })
     }
 
     /// When to check again if no frame comes before: the timeout, or the

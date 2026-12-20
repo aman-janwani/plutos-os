@@ -7,7 +7,7 @@ use pap_schema::{pb, states};
 pub use pb::{ParamSpec, RelationKind, Role, TextInfo};
 
 bitflags! {
-    /// `Node.states`, bits 0-12 in the spec's order. Bits 13-31 are dropped.
+    /// `Node.states`, bits 0-13 in the spec's order. Bits 14-31 are dropped.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
     pub struct States: u32 {
         const ENABLED = states::ENABLED;
@@ -20,7 +20,8 @@ bitflags! {
         const SECURE = states::SECURE;
         const REQUIRED = states::REQUIRED;
         const INVALID = states::INVALID;
-        /// Set by the helper only, on a window it hides whole (F9).
+        /// Set by the helper only, on a window it hides whole (F9), or a
+        /// web document it closes (Task 44a).
         const HIDDEN = states::HIDDEN;
         /// Set by the provider: the agent may read the node and everything
         /// under it, and act on none of it (scrolling aside).
@@ -28,6 +29,9 @@ bitflags! {
         /// Set by the helper only, on a window whose own app id isn't the
         /// one its unit names (Task 24).
         const UNPROVEN = states::UNPROVEN;
+        /// Set by a web page's provider: the node's name for the agent is
+        /// not what the screen shows for it.
+        const NAME_DIFFERS = states::NAME_DIFFERS;
     }
 }
 
@@ -71,7 +75,7 @@ pub struct Relation {
 ///
 /// In a mirror every node is normalized: a secure node has no value and no
 /// text info, and an all-zero `bounds`, an all-default `text`, a `row_count`
-/// of 0 and an empty `key` or `role_raw` are `None`. That is what lets a
+/// of 0 and an empty `key`, `role_raw` or `site` are `None`. That is what lets a
 /// [`crate::diff`] clear a field.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Node {
@@ -89,6 +93,9 @@ pub struct Node {
     pub relations: Vec<Relation>,
     pub text: Option<TextInfo>,
     pub row_count: Option<u32>,
+    /// A browser's top-level document: the site the browser reports for
+    /// it, as [`crate::Site`] writes it. Set by the helper only.
+    pub site: Option<String>,
 }
 
 /// What a node costs the mirror's byte budget besides its strings and lists:
@@ -125,6 +132,16 @@ impl Node {
             self.value = None;
             self.text = None;
         }
+        // A card number is never kept, whatever holds it (Task 44f).
+        if let Some(NodeValue::Text(t)) = &mut self.value {
+            let hidden = match crate::hide_card_numbers(t) {
+                std::borrow::Cow::Owned(h) => Some(h),
+                std::borrow::Cow::Borrowed(_) => None,
+            };
+            if let Some(h) = hidden {
+                *t = h;
+            }
+        }
         if self.bounds == Some(RectI::default()) {
             self.bounds = None;
         }
@@ -144,6 +161,9 @@ impl Node {
         if self.role_raw.as_deref() == Some("") {
             self.role_raw = None;
         }
+        if self.site.as_deref() == Some("") {
+            self.site = None;
+        }
     }
 
     /// What the node costs the mirror's byte budget.
@@ -151,6 +171,7 @@ impl Node {
         NODE_OVERHEAD
             + opt_str_cost(&self.key)
             + opt_str_cost(&self.role_raw)
+            + opt_str_cost(&self.site)
             + self.name.len()
             + self.description.len()
             + value_cost(&self.value)

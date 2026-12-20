@@ -337,6 +337,8 @@ async fn bench_log_holds_no_screen_text() {
                         "settle_reads",
                         "settle_read_ms",
                         "settle_changes",
+                        "idle_wake_ms",
+                        "idle_stable_ms",
                         "prompt_tokens",
                         "screen_bytes",
                         "picture",
@@ -586,6 +588,8 @@ fn jsonl_sink_appends_one_line_per_step_and_is_private() {
         settle_reads: 4,
         settle_read_ms: 120.5,
         settle_changes: 1,
+        idle_wake_ms: Some(170.5),
+        idle_stable_ms: None,
         prompt_tokens: Some(321),
         screen_bytes: 77,
         picture: false,
@@ -599,7 +603,7 @@ fn jsonl_sink_appends_one_line_per_step_and_is_private() {
         got[0],
         json!({"path":"pap","task":"list-150","run":1,"step":3,"read_ms":1.5,"redact_ms":0.25,
                "model_ms":640.0,"act_ms":4.0,"settle_ms":180.0,"settle_reads":4,"settle_read_ms":120.5,
-               "settle_changes":1,"prompt_tokens":321,
+               "settle_changes":1,"idle_wake_ms":170.5,"idle_stable_ms":null,"prompt_tokens":321,
                "screen_bytes":77,"picture":false,"fallback":"guessed_point"})
     );
     let back: StepTiming = serde_json::from_value(got[1].clone()).unwrap();
@@ -694,4 +698,89 @@ fn system_prompt_for(text_loop: bool) -> String {
     } else {
         system_prompt()
     }
+}
+
+// ---- the stage 4 benchmark (Task 30) ------------------------------------------
+
+fn unix_us() -> u64 {
+    let d = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    u64::try_from(d.as_micros()).unwrap()
+}
+
+/// From an app's idle frame (a test build's stamp) to agentd waking from
+/// its wait, when the app said idle after the step's action began. Test
+/// builds of agentd only.
+#[cfg(feature = "test-hooks")]
+#[tokio::test(start_paused = true)]
+async fn the_wake_after_an_apps_idle_frame_is_logged() {
+    let r = rig(true);
+    r.helper.push_pap(snap(&desk(), 10));
+    // During the wait the app said idle, 40 ms before the wait answered;
+    // its tree last changed 12 ms after that.
+    r.helper.push_wait_with(|| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        Ok(pap_tree::WaitOutcome::True {
+            after_ms: 160,
+            idle: Some(pap_tree::IdleMark {
+                at_us: unix_us() - 40_000,
+                stable_ms: Some(12),
+            }),
+        })
+    });
+    // An idle frame from before this step's action: not its own.
+    r.helper.push_wait(Ok(pap_tree::WaitOutcome::True {
+        after_ms: 150,
+        idle: Some(pap_tree::IdleMark {
+            at_us: 1_000_000,
+            stable_ms: None,
+        }),
+    }));
+    let mut s = session();
+    step(&r, &mut s, SCROLL, scroll()).await;
+    step(&r, &mut s, SCROLL, scroll()).await;
+    step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+    let got = steps(&r.log);
+    assert_eq!(got.len(), 3, "{got:?}");
+    let wake = got[0]["idle_wake_ms"].as_f64().expect("the wake is timed");
+    assert!((40.0..5_000.0).contains(&wake), "{:?}", got[0]);
+    assert_eq!(got[0]["idle_stable_ms"], json!(12.0), "{:?}", got[0]);
+    for l in &got[1..] {
+        assert!(l["idle_wake_ms"].is_null(), "{l}");
+        assert!(l["idle_stable_ms"].is_null(), "{l}");
+    }
+    // Every line has both fields, null or not.
+    for l in &got {
+        assert!(
+            l.get("idle_wake_ms").is_some() && l.get("idle_stable_ms").is_some(),
+            "{l}"
+        );
+    }
+}
+
+/// agentd built without test hooks never uses a stamp, even one a helper
+/// passed on (ADR-0038).
+#[cfg(not(feature = "test-hooks"))]
+#[tokio::test(start_paused = true)]
+async fn a_release_agentd_ignores_an_idle_stamp() {
+    let r = rig(true);
+    r.helper.push_pap(snap(&desk(), 10));
+    r.helper.push_wait_with(|| {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        Ok(pap_tree::WaitOutcome::True {
+            after_ms: 160,
+            idle: Some(pap_tree::IdleMark {
+                at_us: unix_us() - 10_000,
+                stable_ms: Some(12),
+            }),
+        })
+    });
+    let mut s = session();
+    step(&r, &mut s, SCROLL, scroll()).await;
+    step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+    let got = steps(&r.log);
+    assert_eq!(got[0]["settle_reads"], 1, "{:?}", got[0]);
+    assert!(got[0]["idle_wake_ms"].is_null(), "{:?}", got[0]);
+    assert!(got[0]["idle_stable_ms"].is_null(), "{:?}", got[0]);
 }

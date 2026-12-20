@@ -332,6 +332,7 @@ pub fn card_for(r: Result<Response, AgentDown>) -> AgentCard {
                 place,
                 always_label: None,
                 decline_label: None,
+                picture: None,
             }
         }
         Ok(Response::Refused { message, .. }) => AgentCard::Refused {
@@ -387,6 +388,11 @@ pub struct DockAgent {
     /// first-use question), from agentd's `PapAsk`: their Always and
     /// decline words (at most [`MAX_UNANSWERED`]).
     always: Vec<(Uuid, String, String)>,
+    /// What a risky screen step would press, from agentd's
+    /// `QuestionPicture` just before its question: a PNG as base64 text (at
+    /// most [`MAX_UNANSWERED`]), until it moves onto its card or the
+    /// question closes. Only this computer's card shows it.
+    pictures: Vec<(Uuid, String)>,
 }
 
 /// [`DockAgent::chat`]'s answer: the chat's card, and the card the dock
@@ -401,6 +407,20 @@ pub struct ChatAnswer {
 pub const NOT_OFFERED: &str = "That question isn't on the dock.";
 /// "Always" for a question that doesn't offer it.
 pub const NO_ALWAYS: &str = "That question can't be answered with Always.";
+
+/// The longest picture an approval card takes, as base64 text; a longer
+/// one (or one that isn't base64) is left out and the card shows none.
+pub const MAX_CARD_PICTURE: usize = 384 * 1024;
+
+/// True for base64 text a card may show as a PNG: at most
+/// [`MAX_CARD_PICTURE`] long, and nothing but the base64 alphabet.
+pub fn card_picture_ok(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= MAX_CARD_PICTURE
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+}
 
 /// How many unanswered approvals the dock is given again, at most (the
 /// oldest go first; one dropped is never approved, only no longer shown).
@@ -487,6 +507,12 @@ impl DockAgent {
         {
             *always_label = Some(a.clone());
             *decline_label = Some(d.clone());
+        }
+        if let AgentCard::NeedsApproval { id, picture, .. } = &mut card
+            && let Some(at) = self.pictures.iter().position(|(i, _)| i == id)
+        {
+            // The card keeps it from here (a dock made again gets it too).
+            *picture = Some(self.pictures.remove(at).1);
         }
         if let AgentCard::NeedsApproval { id, .. } = &card
             && self.offered.insert(*id, origin).is_none()
@@ -626,6 +652,26 @@ impl DockAgent {
                 ));
                 if self.always.len() > MAX_UNANSWERED {
                     self.always.remove(0);
+                }
+                None
+            }
+            // A question closed (answered anywhere, expired, or its session
+            // ended): its picture is dropped, and its card is never handed
+            // to a dock made again (Task 36).
+            AgentSignal::Event(Response::QuestionClosed { id, .. }) => {
+                self.pictures.retain(|(i, _)| i != id);
+                self.unanswered.retain(
+                    |(_, c)| !matches!(c, AgentCard::NeedsApproval { id: i, .. } if i == id),
+                );
+                None
+            }
+            // The next question shows what it would press (a risky screen step).
+            AgentSignal::Event(Response::QuestionPicture { id, png_base64 }) => {
+                if card_picture_ok(png_base64) {
+                    self.pictures.push((*id, png_base64.clone()));
+                    if self.pictures.len() > MAX_UNANSWERED {
+                        self.pictures.remove(0);
+                    }
                 }
                 None
             }

@@ -93,6 +93,11 @@ pub struct Mirror {
     seq: u64,
     need_snapshot: bool,
     busy: bool,
+    /// The last `Settle` frame's test stamp, when it said idle (test builds
+    /// of a provider only; the stage 4 benchmark). Kept as data: only the
+    /// helper's wait passes it on, and only when built with test hooks
+    /// (ADR-0038).
+    idle_stamp: Option<u64>,
     /// The stream's string table (consumer side).
     strings: StringTable,
     pending: Option<Pending>,
@@ -172,6 +177,7 @@ impl Mirror {
             seq: 0,
             need_snapshot: true,
             busy: false,
+            idle_stamp: None,
             strings: StringTable::default(),
             pending: None,
             held: Held::default(),
@@ -245,6 +251,7 @@ impl Mirror {
             Body::TextDelta(d) => self.apply_delta(h, d).map(|done| out.complete = done),
             Body::Settle(s) => {
                 self.busy = s.busy;
+                self.idle_stamp = s.test_sent_unix_us.filter(|_| !s.busy);
                 self.chain(h);
                 Ok(())
             }
@@ -332,6 +339,14 @@ impl Mirror {
     /// The last `Settle` frame's busy flag.
     pub fn busy(&self) -> bool {
         self.busy
+    }
+
+    /// When the provider sent its last `Settle` frame, in microseconds
+    /// since the Unix epoch, if that frame said idle and carried the test
+    /// stamp (`Settle.test_sent_unix_us`, test builds only). The stage 4
+    /// benchmark times agentd's wake from it.
+    pub fn idle_stamp(&self) -> Option<u64> {
+        self.idle_stamp
     }
 
     /// The action descriptors, by index.
@@ -528,6 +543,7 @@ impl Mirror {
             seq: self.seq,
             need_snapshot: false,
             busy: self.busy,
+            idle_stamp: self.idle_stamp,
             strings: self.strings.clone(),
             pending: None,
             held: Held::default(),
@@ -859,6 +875,18 @@ impl Tree {
             _ => String::new(),
         };
         t.replace_range(a..b, &d.insert);
+        // An edit that completes a card number hides it, as a whole value
+        // does (`Node::normalize`).
+        let hidden = match crate::hide_card_numbers(&t) {
+            std::borrow::Cow::Owned(h) => Some(h),
+            std::borrow::Cow::Borrowed(_) => None,
+        };
+        if let Some(h) = hidden {
+            t = h;
+        }
+        // Hiding keeps the code points; digits of other scripts become one
+        // byte each, so the tree's bytes follow the value as it is kept.
+        let new_bytes = new_bytes.saturating_sub(new_len - t.len());
         n.value = Some(NodeValue::Text(t));
         self.bytes = new_bytes;
         Ok(())
@@ -912,6 +940,7 @@ struct Patch {
     relations: Option<Vec<Relation>>,
     text: Option<Option<TextInfo>>,
     row_count: Option<Option<u32>>,
+    site: Option<Option<String>>,
 }
 
 /// The string behind a ref; `None` for 0. A ref past the table is an error.
@@ -1007,6 +1036,7 @@ impl Patch {
                 .as_ref()
                 .map(|t| (*t != TextInfo::default()).then(|| t.clone())),
             row_count: n.row_count.map(|c| (c != 0).then_some(c)),
+            site: n.site_ref.map(s).transpose()?,
         })
     }
 
@@ -1029,6 +1059,7 @@ impl Patch {
             + pick(&self.role_raw, old, opt_str_cost, |o| {
                 opt_str_cost(&o.role_raw)
             })
+            + pick(&self.site, old, opt_str_cost, |o| opt_str_cost(&o.site))
             + pick(&self.name, old, String::len, |o| o.name.len())
             + pick(&self.description, old, String::len, |o| o.description.len())
             + pick(&self.value, old, value_cost, |o| value_cost(&o.value))
@@ -1092,6 +1123,9 @@ impl Patch {
         }
         if let Some(v) = self.row_count {
             n.row_count = v;
+        }
+        if let Some(v) = self.site {
+            n.site = v;
         }
     }
 }

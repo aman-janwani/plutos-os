@@ -16,7 +16,7 @@ uuid = "~1.29"
 
 [features]
 # Test seams for the rig; never in a shipped build.
-test-hooks = []
+test-hooks = ["pikko-agent/test-hooks"]
 
 [dev-dependencies]
 tempfile = "~3.27"

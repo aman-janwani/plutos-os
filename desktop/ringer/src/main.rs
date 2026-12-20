@@ -2,6 +2,7 @@
 //! `pikko-ringer.service`, and again by the bus when someone calls it.
 
 use std::env;
+use std::future::pending;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -15,6 +16,7 @@ use pikko_ringer::sound::{Sound, Tools, Want};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 use zbus::message::Type;
+use zbus::object_server::SignalEmitter;
 use zbus::{Connection, MatchRule, MessageStream};
 
 const CHIME: &str = "/usr/share/pikko/sounds/chime.wav";
@@ -37,7 +39,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let desk = Arc::new(Desk::open(dir.clone(), wake.clone()));
-    let emitter = match zbus::block_on(serve(desk.clone())) {
+    let emitter = match answer(desk.clone()) {
         Ok(emitter) => emitter,
         Err(e) => {
             eprintln!("pikko-ringer: can't answer on the session bus: {e}");
@@ -99,6 +101,23 @@ fn quit_when_asked(wake: Sender<Wake>) -> std::io::Result<()> {
             }
         })?;
     Ok(())
+}
+
+/// Answers on a thread that never leaves `block_on`. A release is built together with the Camera,
+/// whose ashpd turns on zbus's `tokio` for everything: then a call is answered only while some
+/// thread is in there.
+fn answer(desk: Arc<Desk>) -> zbus::Result<SignalEmitter<'static>> {
+    let (tell, told) = channel();
+    thread::Builder::new()
+        .name("ringer-bus".to_owned())
+        .spawn(move || {
+            zbus::block_on(async {
+                let _ = tell.send(serve(desk).await);
+                pending::<()>().await;
+            });
+        })?;
+    told.recv()
+        .unwrap_or_else(|e| Err(zbus::Error::Failure(e.to_string())))
 }
 
 /// The wait doesn't count time asleep, so the clock is looked at as soon as the computer wakes.

@@ -1,0 +1,12 @@
+<!doctype html>
+<!-- Test page (Task 45f): sends 4 MB to the test server, which takes two
+     minutes to answer: an upload in progress. -->
+<meta charset="utf-8">
+<title>upload</title>
+<script>
+  document.title = "uploading";
+  fetch("/slow-upload", { method: "POST", body: new Uint8Array(4 * 1024 * 1024).fill(7) })
+    .then((r) => r.text())
+    .then(() => { document.title = "uploaded"; })
+    .catch((e) => { document.title = "upload failed " + e.name; });
+</script>

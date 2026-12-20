@@ -6,8 +6,10 @@
 //! These are the languages most web pages are written in after English, and
 //! the ones most people speak: Arabic, Bengali, Chinese (both scripts),
 //! Czech, Dutch, French, German, Hindi, Indonesian and Malay, Italian,
-//! Japanese, Korean, Persian, Polish, Portuguese, Russian, Spanish, Thai,
-//! Turkish, Ukrainian and Vietnamese.
+//! Japanese, Korean, Persian, Polish, Portuguese, Russian, Spanish, Tamil,
+//! Thai, Turkish, Ukrainian and Vietnamese. Tamil is there because Plutos's
+//! own apps speak it (Office), as Hindi is for the people Plutos is made
+//! for.
 //!
 //! The words are the ones browsers put on such buttons (the translations in
 //! Microsoft Edge, Opera and Vivaldi), in the forms buttons use, with the
@@ -86,7 +88,7 @@ pub(crate) const SPACED: &[(&str, Words)] = &[
         [
             "खरीदें|ख़रीदें|खरीदना|भुगतान|पेमेंट|चुकाएं|चुकाएँ|ऑर्डर|ट्रांसफर|ट्रांसफ़र",
             "मिटाएं|मिटाएँ|हटाएं|हटाएँ|निकालें|डिलीट|अनइंस्टॉल|स्थापना रद्द|फ़ॉर्मैट|फ़ॉर्मेट|खारिज",
-            "भेजें|पोस्ट|प्रकाशित|सबमिट|स्वीकार|सहमत|जवाब|उत्तर|अग्रेषित|साझा|शेयर|अपलोड|आमंत्रित|पुष्टि करें",
+            "भेजें|भेजो|भेजिए|भेजिये|पोस्ट|प्रकाशित|सबमिट|जमा करें|स्वीकार|सहमत|जवाब|उत्तर|अग्रेषित|साझा|शेयर|अपलोड|आमंत्रित|पुष्टि करें",
         ],
     ),
     // Indonesian and Malay.
@@ -136,6 +138,16 @@ pub(crate) const SPACED: &[(&str, Words)] = &[
             "купить|оплатить|заплатить|заказать|оформить|перевести|перевод",
             "удалить|стереть|форматировать|отформатировать",
             "отправить|опубликовать|принять|принимаю|согласен|согласна|ответить|переслать|поделиться|пригласить|выгрузить|подтвердить",
+        ],
+    ),
+    // Tamil. A verb's stem (`*`) counts with any ending ("அனுப்பு",
+    // "அனுப்பவும்").
+    (
+        "ta",
+        [
+            "வாங்கு*|வாங்கவும்|செலுத்த*|ஆர்டர்|பரிமாற்ற*",
+            "நீக்க*|அழி*|அகற்ற*|நிராகரி*|குப்பை*",
+            "அனுப்ப*|முன்னனுப்ப*|சமர்ப்பி*|வெளியிட*|இடுகையிட*|பதிவிட*|பகிர*|பதிவேற்ற*|பதில்|பதிலளி*|உறுதிசெய்*|உறுதிப்படுத்த*|ஏற்றுக்கொ*|ஏற்கவும்|ஏற்கிறேன்|ஒப்புக்கொ*",
         ],
     ),
     (

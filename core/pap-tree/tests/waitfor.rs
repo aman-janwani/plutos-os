@@ -46,7 +46,14 @@ fn nothing(seq: u64) -> Frame {
 }
 
 fn settle(seq: u64, busy: bool) -> Frame {
-    frame(seq, seq - 1, Body::Settle(pb::Settle { busy }))
+    frame(
+        seq,
+        seq - 1,
+        Body::Settle(pb::Settle {
+            busy,
+            test_sent_unix_us: None,
+        }),
+    )
 }
 
 fn activated(seq: u64, node: u64, by_user: bool) -> Frame {
@@ -194,7 +201,10 @@ fn settled_needs_idle_and_no_frames_for_ms() {
     );
     assert_eq!(
         w.check(&m, t0 + ms(250)),
-        Some(WaitOutcome::True { after_ms: 250 })
+        Some(WaitOutcome::True {
+            after_ms: 250,
+            idle: None
+        })
     );
     // Woken once.
     assert_eq!(w.check(&m, t0 + ms(300)), None);
@@ -209,7 +219,10 @@ fn settled_needs_idle_and_no_frames_for_ms() {
     assert_eq!(w.check(&m, t0 + ms(1100)), None, "idle just now");
     assert_eq!(
         w.check(&m, t0 + ms(1250)),
-        Some(WaitOutcome::True { after_ms: 1250 })
+        Some(WaitOutcome::True {
+            after_ms: 1250,
+            idle: None
+        })
     );
 
     // A busy node holding the window counts as busy too.
@@ -257,7 +270,10 @@ fn busy_frame_resets_settle_timer() {
     assert_eq!(w.check(&m, t0 + ms(599)), None);
     assert_eq!(
         w.check(&m, t0 + ms(600)),
-        Some(WaitOutcome::True { after_ms: 600 })
+        Some(WaitOutcome::True {
+            after_ms: 600,
+            idle: None
+        })
     );
 }
 
@@ -288,7 +304,10 @@ fn pressed_matches_activated_by_user_only() {
     );
     assert_eq!(
         w.check(&gone, t0 + ms(30)),
-        Some(WaitOutcome::True { after_ms: 30 })
+        Some(WaitOutcome::True {
+            after_ms: 30,
+            idle: None
+        })
     );
 
     // By id, as the outline names a node without a key.
@@ -397,7 +416,11 @@ fn node_value_exists_and_gone_read_the_mirror() {
 #[test]
 fn wait_outcome_wire_shape_is_fixed() {
     assert_eq!(
-        serde_json::to_string(&WaitOutcome::True { after_ms: 12 }).unwrap(),
+        serde_json::to_string(&WaitOutcome::True {
+            after_ms: 12,
+            idle: None
+        })
+        .unwrap(),
         r#"{"true":{"after_ms":12}}"#
     );
     assert_eq!(
@@ -416,4 +439,157 @@ fn wait_outcome_wire_shape_is_fixed() {
     assert!(Cond::Pressed("save".into()).waits_for_the_student());
     assert!(cond("any(settled 150, all(pressed export.pdf))").waits_for_the_student());
     assert!(!cond("all(node save enabled, settled 150)").waits_for_the_student());
+}
+
+// ---- the stage 4 benchmark's idle mark (Task 30) -----------------------------
+
+/// An idle frame as a test build of an app sends it: stamped `at_us`.
+fn idle_at(seq: u64, at_us: u64) -> Frame {
+    frame(
+        seq,
+        seq - 1,
+        Body::Settle(pb::Settle {
+            busy: false,
+            test_sent_unix_us: Some(at_us),
+        }),
+    )
+}
+
+const STAMP: u64 = 1_700_000_000_000_000;
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn an_idle_frame_during_the_wait_marks_the_outcome() {
+    let t0 = Instant::now();
+    let mut m = notes(10, States::ENABLED, "");
+    m.apply(&settle(11, true)).unwrap();
+    let mut w = Waiter::new(cond("settled 150"), ms(5000), t0);
+    assert_eq!(w.check(&m, t0), None);
+    // The app's idle frame, 100 ms in.
+    m.apply(&idle_at(12, STAMP)).unwrap();
+    assert_eq!(m.idle_stamp(), Some(STAMP));
+    assert_eq!(w.check(&m, t0 + ms(100)), None);
+    // Its tree goes on changing for 40 ms after it.
+    m.apply(&nothing(13)).unwrap();
+    assert_eq!(w.check(&m, t0 + ms(140)), None);
+    assert_eq!(m.idle_stamp(), Some(STAMP), "a diff keeps the stamp");
+    assert_eq!(
+        w.check(&m, t0 + ms(290)),
+        Some(WaitOutcome::True {
+            after_ms: 290,
+            idle: Some(IdleMark {
+                at_us: STAMP,
+                stable_ms: Some(40),
+            }),
+        })
+    );
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn an_idle_frame_from_before_the_wait_has_no_stable_time() {
+    let t0 = Instant::now();
+    let mut m = notes(10, States::ENABLED, "");
+    m.apply(&settle(11, true)).unwrap();
+    m.apply(&idle_at(12, STAMP)).unwrap();
+    let mut w = Waiter::new(cond("settled 150"), ms(5000), t0);
+    assert_eq!(w.check(&m, t0), None);
+    assert_eq!(
+        w.check(&m, t0 + ms(150)),
+        Some(WaitOutcome::True {
+            after_ms: 150,
+            idle: Some(IdleMark {
+                at_us: STAMP,
+                stable_ms: None,
+            }),
+        })
+    );
+    // A condition with no settled part: the stamp, no stable time.
+    let mut w = Waiter::new(cond("node save enabled"), ms(5000), t0);
+    assert_eq!(
+        w.check(&m, t0),
+        Some(WaitOutcome::True {
+            after_ms: 0,
+            idle: Some(IdleMark {
+                at_us: STAMP,
+                stable_ms: None,
+            }),
+        })
+    );
+}
+
+#[test]
+fn only_a_stamped_idle_frame_marks_the_outcome() {
+    // An app built without test hooks: idle with no stamp, no mark.
+    let t0 = Instant::now();
+    let mut m = notes(10, States::ENABLED, "");
+    let mut w = Waiter::new(cond("settled 150"), ms(5000), t0);
+    m.apply(&settle(11, true)).unwrap();
+    assert_eq!(w.check(&m, t0), None);
+    m.apply(&settle(12, false)).unwrap();
+    assert_eq!(w.check(&m, t0 + ms(10)), None);
+    assert_eq!(
+        w.check(&m, t0 + ms(160)),
+        Some(WaitOutcome::True {
+            after_ms: 160,
+            idle: None,
+        })
+    );
+    assert_eq!(m.idle_stamp(), None);
+    // A stamp on a busy frame is no idle stamp, and busy again forgets
+    // the last idle one.
+    m.apply(&idle_at(13, STAMP)).unwrap();
+    m.apply(&frame(
+        14,
+        13,
+        Body::Settle(pb::Settle {
+            busy: true,
+            test_sent_unix_us: Some(STAMP + 1),
+        }),
+    ))
+    .unwrap();
+    assert_eq!(m.idle_stamp(), None);
+    // On the wire: the mark only when there is one.
+    let marked = WaitOutcome::True {
+        after_ms: 12,
+        idle: Some(IdleMark {
+            at_us: 5,
+            stable_ms: Some(3),
+        }),
+    };
+    let json = serde_json::to_string(&marked).unwrap();
+    assert_eq!(
+        json,
+        r#"{"true":{"after_ms":12,"idle":{"at_us":5,"stable_ms":3}}}"#
+    );
+    assert_eq!(serde_json::from_str::<WaitOutcome>(&json).unwrap(), marked);
+    assert_eq!(
+        serde_json::from_str::<WaitOutcome>(r#"{"true":{"after_ms":12}}"#).unwrap(),
+        WaitOutcome::True {
+            after_ms: 12,
+            idle: None,
+        }
+    );
+}
+
+/// Built without test hooks, a waiter never sees a stamp (ADR-0038); the
+/// mirror keeps it as data.
+#[cfg(not(feature = "test-hooks"))]
+#[test]
+fn a_release_waiter_ignores_the_stamp() {
+    let t0 = Instant::now();
+    let mut m = notes(10, States::ENABLED, "");
+    m.apply(&settle(11, true)).unwrap();
+    let mut w = Waiter::new(cond("settled 150"), ms(5000), t0);
+    assert_eq!(w.check(&m, t0), None);
+    m.apply(&idle_at(12, STAMP)).unwrap();
+    assert_eq!(m.idle_stamp(), Some(STAMP));
+    assert_eq!(w.check(&m, t0 + ms(100)), None);
+    assert_eq!(
+        w.check(&m, t0 + ms(250)),
+        Some(WaitOutcome::True {
+            after_ms: 250,
+            idle: None,
+        })
+    );
 }

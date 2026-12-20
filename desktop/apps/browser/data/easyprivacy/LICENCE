@@ -1,0 +1,24 @@
+EasyPrivacy, by The EasyList authors (https://easylist.to/)
+
+Plutos Browser blocks trackers with EasyPrivacy. The pikko-apps package
+ships the list as published (/usr/share/pikko/browser/filters/easyprivacy.txt)
+and the same rules in WebKit's content-blocker form (trackers.json beside it).
+The second changes the list's syntax only: the rules WebKit can't express are
+left out.
+
+From https://easylist.to/pages/licence.html:
+
+  Unless otherwise noted, the contents of the EasyList repository
+  (https://github.com/easylist) is dual licensed under the GNU General Public
+  License version 3 of the License, or (at your option) any later version,
+  and Creative Commons Attribution-ShareAlike 3.0 Unported, or (at your
+  option) any later version. You may use and/or modify the files as
+  permitted by either licence; if required, "The EasyList authors
+  (https://easylist.to/)" should be attributed as the source of the
+  material.
+
+Plutos uses the list, and its converted form, under the Creative Commons
+Attribution-ShareAlike 3.0 Unported licence
+(https://creativecommons.org/licenses/by-sa/3.0/legalcode). The GNU General
+Public License version 3 is in /usr/share/common-licenses/GPL-3 on Ubuntu,
+and at https://www.gnu.org/licenses/gpl-3.0.html.

@@ -17,7 +17,16 @@
 // moves the pointer (synthetic events carry no pointer), so the student can
 // keep typing in another window while the agent works. A secure field never
 // gets a value set and is never read.
-import { insideSecure, isSecure, liveNode } from "./nodes";
+//
+// On a page that isn't ours (`outside`, outside.ts), every standard verb but
+// the two scrolls is checked once more as it starts, after the checks above:
+// the element must not be too faint to see, the host's `expect` (what it
+// judged: name, visible words, link or form address, method and target)
+// must still hold exactly ("It changed, so I looked again."), an address must
+// be one that can be compared whole, and the element must be what is on top
+// where a person would press it, with nothing painted over it. An invoke with no expect is refused, and so is an app verb.
+import { insideSecure, isSecure, liveExpect, liveNode } from "./nodes";
+import { Sight, UNCHECKABLE, onTop, readExpect, sameExpect, type InvokeExpect } from "./outside";
 import { isEditableRoot } from "./roles";
 import {
   FIRST_APP_VERB,
@@ -39,6 +48,8 @@ export interface InvokeHost {
   /** Sends the frames for what changed, now (nothing if not observed). */
   flush(): void;
   stopped(): boolean;
+  /** The provider's root element. */
+  root?(): Element;
 }
 
 const VERB_AT = new Map<number, StandardVerb>(
@@ -59,6 +70,7 @@ interface Seen {
 /** An invoke waiting for the one running to finish. */
 interface Waiting {
   inv: PapPageInvoke;
+  expect: unknown;
   deadline: bigint;
   answer: (r: PapPageResult) => void;
   timer: number;
@@ -80,7 +92,11 @@ export class Invoker {
   /** The deadline of the invoke running now. */
   private running: bigint | null = null;
 
-  constructor(private readonly host: InvokeHost) {}
+  /** `outside`: the page isn't ours (outside.ts). */
+  constructor(
+    private readonly host: InvokeHost,
+    private readonly outside = false,
+  ) {}
 
   /**
    * Answers every invoke, at the latest at its deadline, except one whose
@@ -93,8 +109,10 @@ export class Invoker {
    *   refused "busy" at once; the queue is never released while a verb runs;
    * - a queued invoke whose deadline passes while it waits is refused "late"
    *   then, by a timer, and never runs.
+   *
+   * `expect` is what the host judged, for an outside page (outside.ts).
    */
-  invoke(inv: PapPageInvoke): Promise<PapPageResult> {
+  invoke(inv: PapPageInvoke, expect?: InvokeExpect): Promise<PapPageResult> {
     const id = inv && typeof inv === "object" ? readableId(inv.requestId) : undefined;
     if (id === undefined) return Promise.resolve(refusal(0, "Bad invoke."));
     this.forget();
@@ -110,7 +128,7 @@ export class Invoker {
     const entry: Seen = { deadline, result, finished: false };
     this.seen.set(id, entry);
     void result.then(() => (entry.finished = true));
-    const w: Waiting = { inv, deadline, answer, timer: 0 };
+    const w: Waiting = { inv, expect, deadline, answer, timer: 0 };
     const wait = Number(deadline - now()) + 1;
     if (wait <= MAX_TIMER_MS) w.timer = window.setTimeout(() => this.expire(w), wait);
     this.waiting.push(w);
@@ -139,7 +157,7 @@ export class Invoker {
     if (!w) return;
     clearTimeout(w.timer);
     this.running = w.deadline;
-    this.run(w.inv)
+    this.run(w.inv, w.expect)
       .catch((): PapPageResult => ({ requestId: w.inv.requestId, status: "failed", resultSeq: 0, message: "The app could not do it." }))
       .then((r) => {
         w.answer(r);
@@ -148,7 +166,7 @@ export class Invoker {
       });
   }
 
-  private async run(inv: PapPageInvoke): Promise<PapPageResult> {
+  private async run(inv: PapPageInvoke, expect: unknown): Promise<PapPageResult> {
     const start = this.host.seq();
     const reply = (r: VerbResult): PapPageResult => {
       const seq = this.host.seq();
@@ -161,7 +179,7 @@ export class Invoker {
     // Checked as it would start: everything from here to the verb's start is
     // synchronous.
     if (typeof inv.deadlineUnixMs !== "string" || isLate(inv.deadlineUnixMs)) return reply({ status: "refused", message: "late" });
-    const p = this.prepare(inv);
+    const p = this.prepare(inv, expect);
     if ("refused" in p) return reply({ status: "refused", message: p.refused });
     let result: VerbResult;
     try {
@@ -182,7 +200,7 @@ export class Invoker {
     return reply(result);
   }
 
-  private prepare(inv: PapPageInvoke): Prepared {
+  private prepare(inv: PapPageInvoke, expect: unknown): Prepared {
     const { action } = inv;
     const node = inv.node ?? undefined;
     const verb = typeof action === "number" ? VERB_AT.get(action) : undefined;
@@ -190,10 +208,15 @@ export class Invoker {
       if (node === undefined) return { refused: "A standard verb needs a node." };
       const el = typeof node === "number" ? this.host.element(node) : undefined;
       if (!el) return { refused: "Unknown node." };
-      const live = liveNode(el);
+      const sight = this.outside ? new Sight() : undefined;
+      const live = liveNode(el, sight);
       if (!live.actions.includes(action)) return { refused: `The node has no ${verb}.` };
       if (!live.enabled) return { refused: "The node is disabled." };
       if (typeof el.checkVisibility === "function" && !el.checkVisibility()) return { refused: "The node is not shown." };
+      if (sight && verb !== "scroll_into_view" && verb !== "scroll_by") {
+        const why = this.outsideRefusal(el, expect, sight);
+        if (why) return { refused: why };
+      }
       let params: unknown = inv.params;
       const value = (params as Record<string, unknown> | undefined)?.value;
       if (verb === "set_value" && typeof value === "number" && Number.isFinite(value)) {
@@ -204,6 +227,7 @@ export class Invoker {
       return { start: async () => runStandard(verb, el, c.ok) };
     }
     if (typeof action === "number" && action >= FIRST_APP_VERB) {
+      if (this.outside) return { refused: "Unknown verb." };
       const reg = verbAt(action);
       if (!reg) return { refused: "Unknown verb." };
       if (node !== undefined) return { refused: "An app verb takes no node." };
@@ -212,6 +236,18 @@ export class Invoker {
       return { start: async () => verbReply(reg.descriptor, await reg.run(c.ok)) };
     }
     return { refused: "Unknown action." };
+  }
+
+  /** Why an outside page's verb on `el` must not start now, or null. */
+  private outsideRefusal(el: Element, expect: unknown, sight: Sight): string | null {
+    if (sight.faint(el)) return "The node is not shown.";
+    const judged = readExpect(expect);
+    if (!judged) return "Nothing to check it against: it wasn't judged.";
+    const now = liveExpect(el, el === this.host.root?.(), sight);
+    if (now.address === UNCHECKABLE) return "Its address can't be checked.";
+    if (!sameExpect(judged, now)) return "It changed, so I looked again.";
+    if (!onTop(el, sight)) return "Something else is on top of it.";
+    return null;
   }
 }
 

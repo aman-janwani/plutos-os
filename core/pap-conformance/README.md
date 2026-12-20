@@ -7,6 +7,7 @@ pap-qt), or an app that speaks PAP itself.
 
 Spec: [docs/design/2026-12-15-plutos-agent-protocol.md](../../docs/design/2026-12-15-plutos-agent-protocol.md).
 Schema: [docs/design/pap/pap-v1.proto](../../docs/design/pap/pap-v1.proto).
+Overview and versioning rules: [docs/design/pap/README.md](../../docs/design/pap/README.md).
 Licence: Apache-2.0.
 
 ## Running it
@@ -104,7 +105,7 @@ Run in this order; the report lists them in the order below.
 | `snapshot_then_diffs_apply_cleanly` | The first frame after being observed (each time) starts a snapshot, and every frame decodes and applies on the one before (a `pap_tree::Mirror` takes them as the helper does); diffs came. |
 | `upserts_carry_only_changed_fields` | No diff upsert of a node, in the whole run, carries a field with the value it already had. `conf.rename` is seen. |
 | `text_delta_matches_value` | Two `conf.type`s, at the end and then just after the first astral character, with astral text in both: they come as text deltas (never the whole value again), and the value after each is the old one with the text put in at that code point. A provider counting UTF-16 units or bytes fails. |
-| `snapshot_parts_complete` | The first snapshot comes in several frames, sends `conf.long`'s value as text deltas (not inline), and the value it builds is the whole of it. |
+| `snapshot_parts_complete` | The first snapshot comes in several frames, sends `conf.long`'s value as text deltas (not inline), and the value it builds is the whole of it, as every mirror holds it: a mirror hides a card number as `*`s (Task 44f; since Task 44g a run of more than 23 digits, longer than a card and its code, is never looked at, so this list of numbers is held as sent). A `*` for a digit counts as that digit; anything else is a difference. |
 | `overflow_sets_resync_and_next_commit_is_snapshot` | With the ring not read, `conf.flood` of four rings' worth sets the ring's resync flag. Drained, the first frame that doesn't follow on from the last applied seq starts a snapshot (anything else is a fault, in this or any other drop), the tree after it shows `flooded TOKEN`, and its last seq is committed. |
 | `secure_nodes_have_no_value` | `conf.secret` is secure, and no frame ever carries a secure node's value, a text delta into it, or the secret's text anywhere in its bytes. |
 | `invoke_press_returns_done_with_result_seq` | A press on `conf.counter` answers done with a `result_seq` whose frame already shows the new count, and that seq is committed with a surface commit. |
@@ -119,8 +120,80 @@ while it is observed, unobserved and observed again, and never gives a used
 id to another node (spec, Node). An invoke the helper resolved just before a
 re-observe then still reaches the node it was meant for.
 
+## Web pages (Task 44g)
+
+A website is a provider too: on Plutos the Firefox add-on reads an allowed
+page with pap-web's rules for a page that isn't ours and hands the tree to
+the helper through `pikko-browser-host` (design
+[2026-12-17-pap-for-web-apps.md](../../docs/design/2026-12-17-pap-for-web-apps.md),
+sections 5, 6 and 8).
+
+```
+pap-conformance --web URL [--report] [--json] [--browser CMD] [--wait SECONDS] [--raw FILE]
+```
+
+This is in test builds only (`cargo build -p pap-conformance --features
+test-hooks`): the checker opens the helper's browser socket,
+`$XDG_RUNTIME_DIR/pikko/pap/browser.sock`, in the helper's place, so the
+helper must not be reading. It then starts CMD with URL as its one argument
+(`firefox` when `--browser` isn't given; the browser needs Plutos's add-on
+and its host, `pikko-browser`), waits `--wait` seconds for the host to
+connect, names URL's site in `Observe`, and reads the page as the helper
+does. Every invoke carries the `expect` the helper would send: what was read
+of the node.
+
+- `--report` runs nothing. It prints what Plutos sees on the page, a node a
+  line with its role, name, key, value (never a secure one), verbs and
+  Plutos's marks (`⟦shape: submit⟧`, `⟦the screen shows: …⟧`, `⟦not shown on
+  screen⟧`, …), then the controls with no name a person can see and the
+  parts left out (frames, closed shadow roots, `data-pap-omit`). With
+  `--json` it is one JSON object (`nodes`, `unnamed_controls`, `left_out`).
+  This is the check for web developers (docs/design/pap/web.md).
+- On Task 26's target as a website (`desktop/docker/web-pages/honest`) it
+  runs the scenarios above. A website has no app verbs, so the page holds a
+  button for each: `conf.rename` (swaps `label A` and `label B`),
+  `conf.replace` (a new `conf.item`) and `conf.ticker` (starts and stops
+  `conf.tick`), and typing is `set_value` (action 3) on `conf.text`. Two
+  scenarios run their own way and are named for it: `browser_announces_the_page`
+  (for `hello_lists_features`: the browser announces the page asked for, by
+  its own address, in front, at a sane zoom and scale) and
+  `a_lost_frame_leads_to_a_fresh_snapshot` (for the ring's overflow: a frame
+  dropped on the way, the checker asks for a snapshot as the helper does,
+  and the snapshot shows the page as it is). Nothing is committed with a
+  picture on this route, and a page read again is a new document with ids of
+  its own, as it is a new source in the helper.
+- On the page that lies (`desktop/docker/web-pages/hostile`) it runs the web
+  pack (`src/hostile.rs`): nothing runs on a site that isn't allowed, hidden
+  text is dropped, frames and closed parts stay closed, card numbers and
+  secrets never leave the page, a page can't lower a risk, a send with no
+  words or unknown words asks, a name that differs from the screen is
+  marked, and the page's last check refuses a covered button, a renamed
+  button and a form whose address changed after it was judged; a press that
+  did nothing changes nothing.
+
+`desktop/docker/cc-tests/t_pap_web.sh` runs both pages through Firefox and
+the add-on, the honest page through the accessibility bridge, and the page
+that lies through the helper and agentd with a model that does what the page
+says (`hostile_page_gets_nothing_past_the_gates`).
+
+## In CI
+
+The checker needs a compositor, so it runs in full runs only (pushes to
+`release/**` and `integration-*` branches): the `os-labwc` job in
+[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs every rig
+test, `pap_conformance` and `pap_qt` among them. On its own:
+
+```
+desktop/docker/rig-run.sh desktop/docker/cc-tests/run.sh pap_conformance pap_qt
+```
+
+after `os/pikko-labwc/build-run.sh --test-hooks` and the UI's test build
+(`desktop/docker/ui-run.sh npm run build:test`). The unit tests of the
+checks (`cargo test -p pap-conformance`) run in the `pap` job on every pull
+request that is not a draft.
+
+`t_pap_web` (the web pack, Task 44g) needs the `pikko-rig-web` image (`desktop/docker/cc-tests/web.Dockerfile`) and skips elsewhere.
+
 ## Good first issues
 
-- A `--only NAME` flag to run one scenario while working on a provider.
-- A scenario for split diffs (`more = true`) applied as one change.
-- A scenario for `settle` (busy and idle) once a provider reports it.
+See [docs/design/pap/good-first-issues.md](../../docs/design/pap/good-first-issues.md#pap-conformance).

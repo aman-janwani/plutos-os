@@ -3172,8 +3172,9 @@ impl Host {
         match s {
             AgentSignal::Event(Response::PapReading { apps }) => {
                 let never_show = self.menubar.borrow().never_show_now();
-                let list = pikko_shell_core::pap_rights::reading_list(
-                    apps.iter().map(|a| (a.app_id.as_str(), a.name.as_str())),
+                let list = pikko_shell_core::pap_rights::reading_list_with_sites(
+                    apps.iter()
+                        .map(|a| (a.app_id.as_str(), a.name.as_str(), a.site.as_deref())),
                     &never_show,
                 );
                 self.set_reading(list);
@@ -3203,6 +3204,10 @@ impl Host {
         let card = self.dock_agent.borrow_mut().on_signal(s);
         if let Some(card) = card {
             self.card_to_dock(Event::AgentCardPushed(card));
+        }
+        // A closed question's picture goes from the dock page too (Task 36).
+        if let AgentSignal::Event(Response::QuestionClosed { id, .. }) = s {
+            self.card_to_dock(Event::AgentCardClosed { id: *id });
         }
     }
 

@@ -16,4 +16,8 @@ always_label?: string,
 /**
  * The decline button's words, when not "Not now".
  */
-decline_label?: string, } | { "kind": "refused", message: string, } | { "kind": "error", message: string, } | { "kind": "assistant_off", safe_mode: string | null, } | { "kind": "assistant_too_old" };
+decline_label?: string, 
+/**
+ * What a risky screen step would press, as on screen now (PNG, base64).
+ */
+picture?: string, } | { "kind": "refused", message: string, } | { "kind": "error", message: string, } | { "kind": "assistant_off", safe_mode: string | null, } | { "kind": "assistant_too_old" };

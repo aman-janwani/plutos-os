@@ -39,6 +39,7 @@ const TITLES = {
   testpage: "Plutos test page",
   wallpaper: "Wallpaper",
   // The apps' (dist/apps/<name>).
+  browser: "Plutos Browser",
   calculator: "Calculator",
   camera: "Camera",
   clock: "Clock",
@@ -58,8 +59,40 @@ const TITLES = {
   convert: "Make Plutos your desktop",
   hwcheck: "Hardware check",
   "viewer/pdf": "PDF viewer",
+  browser: "Plutos Browser",
+  "browser/popover": "Browser menu",
   "testapp/pap-conformance": "PAP conformance",
 };
+
+// The Firefox add-on's PAP scripts (Task 44d): desktop/browser/extension/pap/
+// {background,page}.ts, bundled with lib/pap into dist-addon/pap/, outside
+// dist/ (the shell embeds dist/ and must never serve them). Not minified:
+// Mozilla reviews what ships, and wants to read it. desktop/browser/
+// stage-extension.sh puts them into the add-on. PIKKO_UI_ONLY=addon builds
+// these alone (the Firefox test image, the signing job).
+const ADDON_SRC = "../browser/extension/pap";
+const ADDON_OUT = "dist-addon/pap";
+async function buildAddon() {
+  rmSync("dist-addon", { recursive: true, force: true });
+  mkdirSync(ADDON_OUT, { recursive: true });
+  await esbuild.build({
+    entryPoints: { background: `${ADDON_SRC}/background.ts`, page: `${ADDON_SRC}/page.ts` },
+    outdir: ADDON_OUT,
+    bundle: true,
+    format: "iife",
+    target: "firefox140",
+    minify: false,
+    nodePaths: [resolve("node_modules")],
+    legalComments: "inline",
+    charset: "utf8",
+    logLevel: "warning",
+  });
+}
+await buildAddon();
+if (process.env.PIKKO_UI_ONLY === "addon") {
+  console.log(`built the add-on's scripts in ${ADDON_OUT}`);
+  process.exit(0);
+}
 
 const withTestPage = process.env.PIKKO_UI_TESTPAGE === "1";
 const folders = (dir, keep) =>
@@ -94,10 +127,11 @@ const extraEntries = (name) =>
   name === "madeapp" ? { capability: "src/apps/madeapp/capability.ts" } : {};
 
 // A page of an app that has more than one (the Viewer's PDF page, dist/apps/viewer/pdf,
-// served with its own policy: Task 23).
+// served with its own policy: Task 23; the browser's popover, dist/apps/browser/popover, the
+// small chrome view its menus open in: Task 45d).
 // The test app's PAP conformance target (dist/apps/testapp/pap-conformance,
 // Task 26) is one too, in test builds only.
-const subpages = ["viewer/pdf", ...(withTestPage ? ["testapp/pap-conformance"] : [])].filter((p) =>
+const subpages = ["viewer/pdf", "browser/popover", ...(withTestPage ? ["testapp/pap-conformance"] : [])].filter((p) =>
   existsSync(`src/apps/${p}/index.tsx`),
 );
 

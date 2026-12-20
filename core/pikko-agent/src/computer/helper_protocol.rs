@@ -97,6 +97,11 @@ pub enum Request {
     PapRights {
         rights: std::collections::BTreeMap<String, u8>,
     },
+    /// The sites' rights the text loop decided (`InputHelper::pap_sites`,
+    /// Task 44a), on their own line.
+    PapSites {
+        sites: std::collections::BTreeMap<String, u8>,
+    },
     /// One named action (Task 17).
     PapInvoke {
         invoke: PapInvoke,
@@ -115,6 +120,10 @@ pub enum Request {
     /// empty list takes them away.
     PapTeach {
         marks: Vec<Mark>,
+    },
+    /// A picture of one canvas node alone (Task 35), answered as `Capture`.
+    PapCanvas {
+        node: u64,
     },
 }
 
@@ -285,6 +294,10 @@ pub enum Response {
         outcome: pap_tree::WaitOutcome,
     },
     Done,
+    /// The answer to a lesson's `PapConfig` (ADR-0040): the helper now
+    /// expects the person's input and refuses the assistant's own. An
+    /// older helper answers `Done`, and no lesson starts.
+    LessonOn,
     Error(HelperError),
 }
 
@@ -340,9 +353,19 @@ pub async fn handle(helper: &dyn InputHelper, req: Request) -> Response {
             .map(|u| Response::PapFrames {
                 frames: u.to_base64(),
             }),
-        Request::PapConfig { config } => helper.pap_config(config).await.map(|()| Response::Done),
+        Request::PapConfig { config } => {
+            let lesson = config.lesson;
+            helper.pap_config(config).await.map(|()| {
+                if lesson {
+                    Response::LessonOn
+                } else {
+                    Response::Done
+                }
+            })
+        }
         Request::PapEnd => helper.pap_end().await.map(|()| Response::Done),
         Request::PapRights { rights } => helper.pap_rights(rights).await.map(|()| Response::Done),
+        Request::PapSites { sites } => helper.pap_sites(sites).await.map(|()| Response::Done),
         Request::PapInvoke { invoke } => helper.pap_invoke(invoke).await.map(Response::PapInvoked),
         Request::PapFiles { query } => helper.pap_files(query).await.map(Response::PapFiles),
         Request::PapWait { cond, timeout_ms } => helper
@@ -350,6 +373,10 @@ pub async fn handle(helper: &dyn InputHelper, req: Request) -> Response {
             .await
             .map(|outcome| Response::PapWaited { outcome }),
         Request::PapTeach { marks } => helper.pap_teach(marks).await.map(|()| Response::Done),
+        Request::PapCanvas { node } => helper
+            .pap_canvas(node)
+            .await
+            .map(|c| Response::Capture(c.into())),
     };
     answer.unwrap_or_else(Response::Error)
 }

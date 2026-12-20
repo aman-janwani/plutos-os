@@ -68,7 +68,7 @@ const MAX_INSTALLED: usize = 1000;
 /// The built-in never-show apps, as the assistant's screen helper has them
 /// (`NeverShow::default` in pikko-agent). Shown by name, and never written to
 /// the file: the helper adds them again whatever the file holds.
-pub const DEFAULT_IDS: [&str; 8] = [
+pub const DEFAULT_IDS: [&str; 10] = [
     "com.1password.1password",
     "com.bitwarden.desktop",
     "org.keepassxc.KeePassXC",
@@ -77,6 +77,9 @@ pub const DEFAULT_IDS: [&str; 8] = [
     "org.gnome.seahorse.Application",
     "org.gnome.World.Secrets",
     "org.pikkoos.shell.bar",
+    // Plutos Browser's private windows and fill choice (Task 45e).
+    "org.pikkoos.Browser.Private",
+    "org.pikkoos.Browser.Fill",
 ];
 pub const DEFAULT_NAMES: [&str; 7] = [
     "1Password",
@@ -658,4 +661,41 @@ pub fn streams_in_use(dump: &str) -> (Vec<String>, Vec<String>) {
         l.truncate(IN_USE_MAX);
     }
     (camera, mic)
+}
+
+#[cfg(test)]
+mod never_show_copies {
+    use super::{DEFAULT_IDS, DEFAULT_NAMES};
+    use pikko_shell_core::nevershow::{BUILT_IN_IDS, BUILT_IN_NAMES};
+
+    /// pikko-agent's `NeverShow::default()`, the list the helper enforces.
+    /// It is in the other Cargo workspace (core/), so it is read as source.
+    const AGENT_RULES: &str = include_str!("../../../../../core/pikko-agent/src/computer/rules.rs");
+
+    /// The quoted strings in the `key: [ ... ]` list of `NeverShow::default()`.
+    fn agent_list(key: &str) -> Vec<String> {
+        let start = AGENT_RULES
+            .find("impl Default for NeverShow")
+            .expect("NeverShow::default in pikko-agent");
+        let body = &AGENT_RULES[start..];
+        let open = body.find(&format!("{key}: [")).expect("the list") + key.len() + 3;
+        let close = open + body[open..].find(']').expect("the list's end");
+        body[open..close]
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with('"'))
+            .map(|l| l.trim_end_matches(',').trim_matches('"').to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn the_three_never_show_copies_agree() {
+        // Settings', the shell's and the helper's built-in lists: one list.
+        assert_eq!(DEFAULT_IDS, BUILT_IN_IDS);
+        assert_eq!(DEFAULT_NAMES, BUILT_IN_NAMES);
+        assert_eq!(agent_list("bundle_ids"), BUILT_IN_IDS.to_vec());
+        assert_eq!(agent_list("app_names"), BUILT_IN_NAMES.to_vec());
+        assert!(BUILT_IN_IDS.contains(&"org.pikkoos.Browser.Private"));
+        assert!(BUILT_IN_IDS.contains(&"org.pikkoos.Browser.Fill"));
+    }
 }

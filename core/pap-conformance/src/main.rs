@@ -20,12 +20,36 @@
 //! --observe-after it waits that long after the window shows before it
 //! observes it. A test of a provider reads both
 //! (desktop/docker/cc-tests/t_pap_qt.sh).
+//!
+//!   pap-conformance --web URL [--report] [--json] [--browser CMD] [--wait SECONDS]
+//!                   [--raw FILE]
+//!
+//! The web route (Task 44g, web.rs), in a test build only (`--features
+//! test-hooks`): it opens the browser's socket in the helper's place, starts
+//! the browser (CMD with the address as its one argument; `firefox` when not
+//! given) with Plutos's add-on, and reads the page through them. On Task
+//! 26's target as a website (desktop/docker/web-pages/honest) it runs the
+//! same scenarios; on the page that lies (web-pages/hostile) the web pack
+//! (hostile.rs). With --report it runs nothing: it prints what Plutos sees
+//! on the page, the controls with no name a person can see, and what was
+//! left out. --raw writes every message from the browser to FILE, a line
+//! each.
 
-// Off Linux only the unit tests use them.
+// Off Linux, and without the test hooks, only the unit tests use them.
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "test-hooks")),
+    allow(dead_code)
+)]
+mod hostile;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod scenarios;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod stream;
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "test-hooks")),
+    allow(dead_code)
+)]
+mod web;
 
 #[cfg(not(target_os = "linux"))]
 fn main() {
@@ -75,10 +99,15 @@ mod linux {
         dump: Option<u64>,
         raw: Option<String>,
         observe_after: u64,
+        web: Option<String>,
+        report: bool,
+        browser: Option<String>,
     }
 
     const USAGE: &str = "usage: pap-conformance --provider CMD [--json] [--app-id ID] [--wait SECONDS] \
-                         [--dump SECONDS [--raw FILE] [--observe-after SECONDS]]";
+                         [--dump SECONDS [--raw FILE] [--observe-after SECONDS]]\n       \
+                         pap-conformance --web URL [--report] [--json] [--browser CMD] \
+                         [--wait SECONDS] [--raw FILE]";
 
     fn args() -> Result<Args, String> {
         let mut out = Args {
@@ -89,6 +118,9 @@ mod linux {
             dump: None,
             raw: None,
             observe_after: 0,
+            web: None,
+            report: false,
+            browser: None,
         };
         let mut it = std::env::args().skip(1);
         while let Some(a) = it.next() {
@@ -106,10 +138,25 @@ mod linux {
                 "--observe-after" => {
                     out.observe_after = it.next().and_then(|s| s.parse().ok()).ok_or(USAGE)?;
                 }
+                "--web" => out.web = Some(it.next().ok_or(USAGE)?),
+                "--report" => out.report = true,
+                "--browser" => out.browser = Some(it.next().ok_or(USAGE)?),
                 _ => return Err(USAGE.to_string()),
             }
         }
+        if out.web.is_some() {
+            if !out.provider.is_empty()
+                || out.dump.is_some()
+                || out.app_id.is_some()
+                || out.observe_after > 0
+            {
+                return Err(USAGE.to_string());
+            }
+            return Ok(out);
+        }
         if out.provider.is_empty()
+            || out.report
+            || out.browser.is_some()
             || ((out.raw.is_some() || out.observe_after > 0) && out.dump.is_none())
         {
             return Err(USAGE.to_string());
@@ -569,11 +616,19 @@ mod linux {
                 .iter()
                 .map(|o| serde_json::json!({ "name": o.name, "pass": o.pass, "detail": o.detail }))
                 .collect();
-            let report = serde_json::json!({
-                "provider": a.provider,
+            let checked = match &a.web {
+                Some(url) => serde_json::json!({ "page": url }),
+                None => serde_json::json!({ "provider": a.provider }),
+            };
+            let mut report = serde_json::json!({
                 "passed": outcomes.iter().all(|o| o.pass),
                 "scenarios": scenarios,
             });
+            if let (Some(r), Some(c)) = (report.as_object_mut(), checked.as_object()) {
+                for (k, v) in c {
+                    r.insert(k.clone(), v.clone());
+                }
+            }
             println!("{report}");
             return;
         }
@@ -629,6 +684,139 @@ mod linux {
         0
     }
 
+    #[cfg(not(feature = "test-hooks"))]
+    fn web_main(_: &Args) -> i32 {
+        eprintln!(
+            "pap-conformance: --web opens the browser's socket in the helper's place, which only a \
+             test build may do (cargo build -p pap-conformance --features test-hooks)"
+        );
+        2
+    }
+
+    /// --web: the page at its address, through the browser and its add-on.
+    #[cfg(feature = "test-hooks")]
+    fn web_main(a: &Args) -> i32 {
+        use crate::web::driver::Web;
+
+        let Some(url) = a.web.clone() else {
+            return 2;
+        };
+        let Some(site) = pap_tree::Site::from_url(&url) else {
+            eprintln!(
+                "pap-conformance: {url} is not a site Plutos reads (https, or http on localhost)"
+            );
+            return 2;
+        };
+        let mut w = match Web::open(&url, site.as_str()) {
+            Ok(w) => w,
+            Err(e) => {
+                eprintln!("pap-conformance: {e}");
+                return 2;
+            }
+        };
+        let browser = a.browser.clone().unwrap_or_else(|| "firefox".to_string());
+        match spawn_browser(&browser, &url) {
+            Ok(child) => w.set_browser(child),
+            Err(e) => {
+                eprintln!("pap-conformance: {e}");
+                return 2;
+            }
+        }
+        let rc = web_run(a, &mut w, &url);
+        if let Some(path) = &a.raw
+            && let Err(e) = std::fs::write(path, &w.raw)
+        {
+            eprintln!("pap-conformance: {path}: {e}");
+        }
+        w.close();
+        if let Some(mut child) = w.take_browser() {
+            stop(&mut child);
+        }
+        rc
+    }
+
+    #[cfg(feature = "test-hooks")]
+    fn web_run(a: &Args, w: &mut crate::web::driver::Web, url: &str) -> i32 {
+        use crate::hostile;
+
+        let started = w.connect(a.wait).and_then(|()| {
+            let not_allowed = hostile::run::not_allowed(w);
+            w.announce()?;
+            if w.first_snapshot(30_000, 1_000) {
+                Ok(not_allowed)
+            } else {
+                Err("the page's tree never came (no whole snapshot within 30 s)".to_string())
+            }
+        });
+        if a.report {
+            return match started {
+                Ok(_) => {
+                    let site = w.site.clone();
+                    let m = &w.stream().mirror;
+                    if a.json {
+                        println!("{}", crate::web::report_json(m, url, &site));
+                    } else {
+                        print!("{}", crate::web::report_text(m, url, &site));
+                    }
+                    0
+                }
+                Err(why) => {
+                    eprintln!("pap-conformance: {why}");
+                    1
+                }
+            };
+        }
+        let outcomes = match started {
+            Err(why) => {
+                eprintln!("pap-conformance: {why}");
+                SCENARIOS
+                    .iter()
+                    .map(|&name| Outcome {
+                        name: scenarios::report_name(scenarios::Route::Page, name),
+                        pass: false,
+                        detail: why.clone(),
+                    })
+                    .collect()
+            }
+            Ok(not_allowed) => {
+                if hostile::keyed(&w.stream().mirror, hostile::keys::SEND).is_some() {
+                    hostile::run::run(w, not_allowed)
+                } else {
+                    scenarios::run(w)
+                }
+            }
+        };
+        print(a, &outcomes);
+        if !w.bad.is_empty() {
+            eprintln!("pap-conformance: messages out of shape: {:?}", w.bad);
+        }
+        if outcomes.iter().all(|o| o.pass) {
+            0
+        } else {
+            1
+        }
+    }
+
+    /// Starts the browser on `url` in a process group of its own, its output
+    /// on our stderr.
+    #[cfg(feature = "test-hooks")]
+    fn spawn_browser(cmd: &str, url: &str) -> Result<Child, String> {
+        let err = std::io::stderr()
+            .as_fd()
+            .try_clone_to_owned()
+            .map_err(|e| format!("stderr: {e}"))?;
+        Command::new("sh")
+            .arg("-c")
+            .arg(format!("{cmd} \"$1\""))
+            .arg("sh")
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(err))
+            .process_group(0)
+            .spawn()
+            .map_err(|e| format!("cannot start the browser: {e}"))
+    }
+
     pub fn main() -> i32 {
         let a = match args() {
             Ok(a) => a,
@@ -637,6 +825,9 @@ mod linux {
                 return 2;
             }
         };
+        if a.web.is_some() {
+            return web_main(&a);
+        }
         if let Some(secs) = a.dump {
             return match start(&a) {
                 Ok(mut s) => {

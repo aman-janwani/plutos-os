@@ -22,7 +22,7 @@ echo "$HOUT" | grep -q "I need the Plutos desktop session" || fail "selftest wit
 [ "$(dpkg-deb -c "$DEB" | grep -c -E ' \./home/| home/')" = 0 ] || fail "the deb has a file under /home"
 # R25: no test seam in a shipped binary.
 for bin in /usr/bin/pikko-input-helper /usr/bin/agentd; do
-    for s in fake-guard PIKKO_HELPER_DELAY_BEFORE_COPY_MS fake-vision-dump fake-vision-script PIKKO_CC_IDLE_CLOSE_MS; do
+    for s in fake-guard PIKKO_HELPER_DELAY_BEFORE_COPY_MS PIKKO_HELPER_TEST_INVOKE_IN_NEXT_WAIT_MS fake-vision-dump fake-vision-script PIKKO_CC_IDLE_CLOSE_MS; do
         ! strings -a "$bin" | grep -q -- "$s" || fail "$bin contains the test seam $s"
     done
 done

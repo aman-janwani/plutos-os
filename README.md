@@ -108,7 +108,7 @@ These figures are **calculated in the [specification](docs/design/2026-12-15-plu
 
 **Make your app work with it.** The [developer documentation](docs/developers/README.md) starts with a small app, shows you what the assistant sees, and has the exact rules and limits. It works today, with any Linux app.
 
-**Build with us.** PAP is an open draft under Apache-2.0, and it isn't tied to Plutos's own apps. We're looking for people to own a [GTK, Qt or web provider, or the conformance tests](docs/design/2026-12-15-plutos-agent-protocol.md#projects-for-open-source-contributors). Start with the [specification](docs/design/2026-12-15-plutos-agent-protocol.md), the [wire format](docs/design/pap/pap-v1.proto) and [`core/pap-schema`](core/pap-schema/).
+**Build with us.** PAP is an open draft under Apache-2.0, and it isn't tied to Plutos's own apps. We're looking for people to own a [GTK, Qt or web provider, or the conformance tests](docs/design/pap/README.md#projects-for-contributors). Start with [`docs/design/pap`](docs/design/pap/README.md): the specification, the wire format, the conformance app and [good first issues](docs/design/pap/good-first-issues.md).
 
 ## Install
 

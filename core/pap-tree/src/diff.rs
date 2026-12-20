@@ -77,6 +77,7 @@ fn lost_strings(new: &Mirror, d: &pb::Diff) -> bool {
                 || lost(u.role_raw_ref, n.role_raw.as_deref())
                 || lost(u.name_ref, Some(&n.name))
                 || lost(u.description_ref, Some(&n.description))
+                || lost(u.site_ref, n.site.as_deref())
         })
     }) || d.actions.iter().any(|a| {
         new.action(a.index)
@@ -140,6 +141,7 @@ pub(crate) fn node_to_pb(n: &Node, strings: &mut StringTable) -> pb::Node {
         relations: (!n.relations.is_empty()).then(|| relations_pb(n)),
         text: n.text.clone(),
         row_count: n.row_count,
+        site_ref: n.site.as_deref().map(|s| intern(strings, s)),
     }
 }
 
@@ -191,6 +193,9 @@ fn changed(o: &Node, n: &Node, strings: &mut StringTable) -> Option<pb::Node> {
     }
     if o.row_count != n.row_count {
         u.row_count = Some(n.row_count.unwrap_or(0));
+    }
+    if o.site != n.site {
+        u.site_ref = Some(n.site.as_deref().map_or(0, |s| intern(strings, s)));
     }
     let unchanged = pb::Node {
         id: n.id,

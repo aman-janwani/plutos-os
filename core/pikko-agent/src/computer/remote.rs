@@ -25,8 +25,8 @@ use super::helper_protocol::{
 use super::pap::stream::{FrameReader, NotTaken};
 use super::pap::wire::{CANT_WAIT_HERE, MAX_PRESS_WAIT_MS, MAX_WAIT_MS};
 use super::pap::{
-    CANT_INVOKE, CANT_NAME_FILES, CANT_READ_TREES, CANT_TEACH, INVOKE_ANSWER_WITHIN, Mark,
-    PapConfig, PapFiles, PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead, PapUpdate,
+    CANT_CROP, CANT_INVOKE, CANT_NAME_FILES, CANT_READ_TREES, CANT_TEACH, INVOKE_ANSWER_WITHIN,
+    Mark, PapConfig, PapFiles, PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead, PapUpdate,
 };
 
 const SLOW: &str = "The screen helper took too long to answer.";
@@ -561,7 +561,24 @@ impl InputHelper for RemoteHelper {
         }
     }
     async fn pap_config(&self, config: PapConfig) -> Result<(), HelperError> {
-        old_helper(self.ask(&Request::PapConfig { config }, done).await)
+        if !config.lesson {
+            return old_helper(self.ask(&Request::PapConfig { config }, done).await);
+        }
+        // A lesson must be confirmed (ADR-0040): a helper that answers a
+        // plain Done (an older one) neither expects the person's input nor
+        // refuses the assistant's.
+        let on = self
+            .ask(&Request::PapConfig { config }, |r| match r {
+                Response::LessonOn => Some(true),
+                Response::Done => Some(false),
+                _ => None,
+            })
+            .await;
+        match old_helper(on) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(HelperError::Failed(super::pap::wire::NO_LESSON_HERE.into())),
+            Err(e) => Err(e),
+        }
     }
     async fn pap_rights(
         &self,
@@ -569,6 +586,17 @@ impl InputHelper for RemoteHelper {
     ) -> Result<(), HelperError> {
         match self.ask(&Request::PapRights { rights }, done).await {
             // A helper from before it keeps input out by rights.
+            Err(HelperError::Failed(w)) if w == BAD_REQUEST => Ok(()),
+            other => other,
+        }
+    }
+    async fn pap_sites(
+        &self,
+        sites: std::collections::BTreeMap<String, u8>,
+    ) -> Result<(), HelperError> {
+        match self.ask(&Request::PapSites { sites }, done).await {
+            // A helper from before sites: it reads no page by site, and
+            // agentd's gate still closes what it must.
             Err(HelperError::Failed(w)) if w == BAD_REQUEST => Ok(()),
             other => other,
         }
@@ -600,6 +628,21 @@ impl InputHelper for RemoteHelper {
         timeout: Duration,
     ) -> Result<pap_tree::WaitOutcome, HelperError> {
         self.wait(cond, timeout).await
+    }
+    async fn pap_canvas(&self, node: u64) -> Result<Capture, HelperError> {
+        let r = self
+            .ask(&Request::PapCanvas { node }, |r| match r {
+                Response::Capture(c) => Some(c.into_capture()),
+                _ => None,
+            })
+            .await;
+        match r {
+            // A helper from before canvases are pictured on their own.
+            Err(HelperError::Failed(w)) if w == BAD_REQUEST => {
+                Err(HelperError::Failed(CANT_CROP.into()))
+            }
+            other => other,
+        }
     }
     async fn pap_teach(&self, marks: Vec<Mark>) -> Result<(), HelperError> {
         // No helper runs: nothing is drawn, and none is started to clear.

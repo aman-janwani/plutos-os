@@ -175,6 +175,8 @@ pub fn vet(level: Level, req: &Value) -> Result<Vetted, Refusal> {
         "do" => Vetted::Send(Request::Do {
             goal: text_field(req, "goal", MAX_GOAL_CHARS)?,
             allow_while_shared: false,
+            // Show-me is started at the computer, by the person who does the steps.
+            show_me: false,
         }),
         "stop" => Vetted::Send(Request::Stop),
         "status" => Vetted::Send(Request::Status),

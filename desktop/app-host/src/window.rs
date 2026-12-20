@@ -396,6 +396,7 @@ fn title_of(app: AppId) -> &'static str {
         AppId::Camera => "Camera",
         AppId::Settings => "Settings",
         AppId::Office => "Office",
+        AppId::Browser => "Plutos Browser",
         AppId::Clock => "Clock",
     }
 }

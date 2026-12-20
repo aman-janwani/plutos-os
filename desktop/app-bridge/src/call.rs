@@ -7,7 +7,7 @@
 //! is a plain number on the wire, never `bigint` (ruling P10).
 
 use pikko_appsrc::Source;
-use pikko_bridge::{AgentCard, WhereTs};
+use pikko_bridge::{AgentCard, Rect, WhereTs};
 use pikko_ipc::Where;
 pub use pikko_syscore::prefs::PrefKey;
 use pikko_syscore::prefs::PrefValue as SysValue;
@@ -15,6 +15,7 @@ use pikko_syscore::prefs::PrefValue as SysValue;
 use crate::ai::{AiEvent, AiPapSwitches, AiPrefChoice, AiTierChoice};
 use crate::apps::{DefaultKind, PermTable};
 use crate::bluetooth::BtPromptView;
+use crate::browser::TabOp;
 use crate::clock::ClockPress;
 use crate::displays::DisplayHeadView;
 use crate::files::SmartFolder;
@@ -63,6 +64,9 @@ pub enum AppId {
     /// Alarms, timers, a stopwatch and the time in other cities. What rings
     /// is kept by `pikko-ringer`, not here.
     Clock,
+    /// Plutos Browser's chrome (its own buttons). Decoded only by the separate
+    /// `pikko-browser` binary, never by `pikko-app`.
+    Browser,
 }
 
 impl AppId {
@@ -86,6 +90,7 @@ impl AppId {
             AppId::Settings => "org.pikkoos.Settings",
             AppId::Office => "org.pikkoos.Office",
             AppId::Clock => "org.pikkoos.Clock",
+            AppId::Browser => "org.pikkoos.Browser",
         }
     }
 }
@@ -177,11 +182,11 @@ pub enum AppCall {
     /// PAP: one frame of the page's tree (`desktop/ui/src/lib/pap`). The
     /// host checks it, encodes it and passes it on.
     PapFrame {
-        frame: crate::pap::PapPageFrame,
+        frame: pap_page::PapPageFrame,
     },
     /// PAP: how an invoke the host sent (`pap_invoke`) went.
     PapResult {
-        result: crate::pap::PapPageResult,
+        result: pap_page::PapPageResult,
     },
     /// Ask the assistant (Files only).
     AgentAsk {
@@ -996,6 +1001,92 @@ pub enum AppCall {
     },
     /// Camera: throw the pages grabbed so far away.
     CameraScanDiscard,
+    /// Browser: the chrome has drawn; the reply is the `BrowserState`, and a
+    /// `browser_state` event follows every change.
+    BrowserReady,
+    /// Browser: open what the person typed in the address bar: an address,
+    /// or a search with the chosen engine (`? words` always searches). The
+    /// one call that carries an address, because the person typed it: the
+    /// browser opens only `http` and `https`, and searches for anything else.
+    /// At most `MAX_BROWSER_INPUT_BYTES`.
+    BrowserNavigate {
+        input: String,
+    },
+    /// Browser: the front tab goes back a page.
+    BrowserBack,
+    /// Browser: the front tab goes forward a page.
+    BrowserForward,
+    /// Browser: load the front tab's page again.
+    BrowserReload,
+    /// Browser: stop loading the front tab's page.
+    BrowserStop,
+    /// Browser: where the page goes, in the window's logical pixels (the
+    /// chrome's page area). The browser keeps the page view there.
+    BrowserPageArea {
+        rect: Rect,
+    },
+    /// Browser: start Firefox (the refusal screen's button). Nothing of the
+    /// browser's goes with it.
+    BrowserOpenFirefox,
+    /// Browser: a change to the tab strip.
+    BrowserTab {
+        op: TabOp,
+    },
+    /// Browser: what to suggest under the address bar for `text`
+    /// (`Vec<Suggestion>`, from this computer's history and bookmarks only).
+    BrowserSuggest {
+        text: String,
+    },
+    /// Browser: the search engine chosen at first run (an id of the list the
+    /// `browser_first_run` event gave).
+    BrowserFirstRun {
+        engine: String,
+    },
+    /// Browser: restart now to finish an update; the tabs come back.
+    BrowserRestart,
+    /// Browser: the answer to `browser_resend` ("Send the form again?") for
+    /// the tab that asked.
+    BrowserResend {
+        send: bool,
+    },
+    /// Browser: a menu item (Task 45d). The menu itself opens in a small
+    /// chrome view over the page, never in the page.
+    BrowserMenu {
+        item: crate::browser::MenuItem,
+    },
+    /// Browser: the star, and the bookmarks list.
+    BrowserBookmark {
+        op: crate::browser::BookmarkOp,
+    },
+    /// Browser: the downloads list.
+    BrowserDownloads {
+        op: crate::browser::DownloadOp,
+    },
+    /// Browser: find `text` in the front tab (the next match, or the one
+    /// before with `backwards`); empty text closes the find bar.
+    BrowserFind {
+        text: String,
+        backwards: bool,
+    },
+    /// Browser: the front tab's zoom, kept for its site (0.3 to 3.0).
+    BrowserZoom {
+        level: f64,
+    },
+    /// Browser: the person's answer to the site's question in the
+    /// permission bar; `remember` keeps it for that exact site.
+    BrowserPermission {
+        allow: bool,
+        remember: bool,
+    },
+    /// Browser (Task 45i): the answer to the save bar ("Save sign-in for
+    /// <site>?"): "Save" or "Not now". It names nothing: the browser knows
+    /// which page offered.
+    BrowserSaveSignIn {
+        save: bool,
+    },
+    /// Browser (Task 45i): the key icon in the address bar was clicked; the
+    /// fill window opens for the front tab's site.
+    BrowserKey,
     /// Made app: the value kept under `key` (`{"value": <json or null>}`).
     /// `key` is `^[a-z0-9_-]{1,40}$`; the host checks it.
     MadeDataGet {
@@ -2066,6 +2157,8 @@ pub enum AppNs {
     Sys,
     /// PAP's calls: the page's tree and its invoke results.
     Pap,
+    /// Plutos Browser's chrome: its buttons and address bar. Only the browser's.
+    Browser,
 }
 
 /// What the Convert app's page may ask for: a fixed list, mirroring
@@ -2283,6 +2376,27 @@ impl AppCall {
             | AppCall::CameraScanAdd
             | AppCall::CameraScanFinish { .. }
             | AppCall::CameraScanDiscard => AppNs::Camera,
+            AppCall::BrowserReady
+            | AppCall::BrowserNavigate { .. }
+            | AppCall::BrowserBack
+            | AppCall::BrowserForward
+            | AppCall::BrowserReload
+            | AppCall::BrowserStop
+            | AppCall::BrowserPageArea { .. }
+            | AppCall::BrowserOpenFirefox
+            | AppCall::BrowserTab { .. }
+            | AppCall::BrowserSuggest { .. }
+            | AppCall::BrowserFirstRun { .. }
+            | AppCall::BrowserRestart
+            | AppCall::BrowserResend { .. }
+            | AppCall::BrowserMenu { .. }
+            | AppCall::BrowserBookmark { .. }
+            | AppCall::BrowserDownloads { .. }
+            | AppCall::BrowserFind { .. }
+            | AppCall::BrowserZoom { .. }
+            | AppCall::BrowserPermission { .. }
+            | AppCall::BrowserSaveSignIn { .. }
+            | AppCall::BrowserKey => AppNs::Browser,
             AppCall::MadeDataGet { .. }
             | AppCall::MadeDataSet { .. }
             | AppCall::MadeDataList
@@ -2448,6 +2562,9 @@ pub fn allowed(a: AppId, ns: AppNs) -> bool {
         AppId::Clock => matches!(ns, AppNs::App | AppNs::Clock),
         AppId::MadeApp => matches!(ns, AppNs::App | AppNs::MadeApp),
         AppId::Camera => matches!(ns, AppNs::App | AppNs::Camera),
+        // The browser's chrome: its own calls and the app's. No `Agent`: the
+        // assistant reaches pages through PAP and the helper, never here.
+        AppId::Browser => matches!(ns, AppNs::App | AppNs::Browser),
         AppId::Settings => matches!(
             ns,
             AppNs::App

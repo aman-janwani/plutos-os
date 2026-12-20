@@ -739,6 +739,7 @@ struct Seen<'a> {
     row_count: Option<u32>,
     states: States,
     disabled: bool,
+    site: Option<&'a str>,
 }
 
 fn seen_key(n: &Node) -> Seen<'_> {
@@ -759,6 +760,7 @@ fn seen_key(n: &Node) -> Seen<'_> {
         row_count: n.row_count,
         states,
         disabled: disabled(n),
+        site: n.site.as_deref(),
     }
 }
 
@@ -807,6 +809,11 @@ fn write_line(out: &mut String, n: &Node, refname: &str, details: bool, enabled:
     }
     if let Some(rows) = n.row_count {
         let _ = write!(out, " {rows} rows");
+    }
+    // A web page's site, as its browser reports it (Task 44a).
+    if let Some(site) = n.site.as_deref() {
+        out.push_str(" site ");
+        quoted(out, site, TEXT_CAP);
     }
 }
 

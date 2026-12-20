@@ -2,9 +2,14 @@
 //! every frame is held to, are in stream.rs.
 //!
 //! [`run`] drives one provider through the scenarios with a [`Driver`] (the
-//! Wayland side, in `main.rs`). It needs nothing but PAP from the provider:
-//! everything it makes happen, it asks for with invokes of the target's app
-//! verbs (README.md, "The target").
+//! Wayland side, in `main.rs`, or the browser's, in `web.rs`). It needs
+//! nothing but PAP from the provider: everything it makes happen, it asks
+//! for with invokes of the target's app verbs (README.md, "The target").
+//!
+//! A web page has no app verbs and no ring (Task 44g, [`Route::Page`]): there
+//! each change is a press of a button of the page's own, the browser's
+//! announcement of the page stands in for the hello, and a frame lost on
+//! the way stands in for a ring that overflowed.
 
 use std::collections::{HashMap, HashSet};
 
@@ -44,6 +49,29 @@ pub const UNOBSERVED: &str = "no_frames_while_unobserved";
 pub const IDS: &str = "ids_never_reused";
 pub const ROLE: &str = "unknown_role_keeps_raw_string";
 
+/// The web route's names for the two scenarios it runs its own way.
+pub const ANNOUNCED: &str = "browser_announces_the_page";
+pub const LOST: &str = "a_lost_frame_leads_to_a_fresh_snapshot";
+
+/// The name `name` has in the report of a check on `route`.
+pub fn report_name(route: Route, name: &'static str) -> &'static str {
+    match (route, name) {
+        (Route::Page, HELLO) => ANNOUNCED,
+        (Route::Page, OVERFLOW) => LOST,
+        _ => name,
+    }
+}
+
+/// How the checker reaches the provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+pub enum Route {
+    /// A window's ring, through the compositor (Task 26).
+    Ring,
+    /// A web page, through the browser's add-on and its host (Task 44g).
+    Page,
+}
+
 /// The features the checker says it has (all of PAP's).
 pub const FEATURES: &str = "text_delta,wait_for,teach,canvas,snapshot_parts";
 /// The features a provider must list: the checker tests both.
@@ -61,6 +89,10 @@ pub mod keys {
     pub const TICK: &str = "conf.tick";
     pub const STATUS: &str = "conf.status";
     pub const LONG: &str = "conf.long";
+    /// The web page's buttons for what app verbs do elsewhere (Task 44g).
+    pub const RENAME: &str = "conf.rename";
+    pub const REPLACE: &str = "conf.replace";
+    pub const TICKER: &str = "conf.ticker";
 }
 
 /// The target's app verbs.
@@ -84,11 +116,32 @@ pub const TYPED: &str = " typed ✓ 😀 ünï";
 pub const TYPED_MID: &str = "«mid 🎉»";
 /// The standard verb `press`.
 pub const PRESS_VERB: u32 = 1;
+/// The standard verb `set_value`.
+pub const SET_VALUE_VERB: u32 = 3;
+/// The first app verb's index: on a web page, every one is unknown.
+pub const FIRST_APP_VERB: u32 = 100;
 
 /// The value of the node keyed `conf.long`: "00000 00001 … 05999 ", 36,000
 /// bytes, over `LONG_VALUE_BYTES`, so a snapshot sends it as text deltas.
 pub fn long_value() -> String {
     (0..6000).map(|i| format!("{i:05} ")).collect()
+}
+
+/// Where a value a mirror holds first differs from the value `sent`, if it
+/// does. Every mirror, the checker's included, hides a card number as `*`s
+/// (Task 44f, `pap_tree::hide_card_numbers`; since Task 44g a run of more
+/// than 23 digits is never looked at, so `conf.long`, a list of numbers, is
+/// held as sent).
+/// A `*` for a digit is the same; anything else is not.
+pub fn first_difference(held: &str, sent: &str) -> Option<usize> {
+    let mut sent_chars = sent.chars();
+    for (i, h) in held.chars().enumerate() {
+        match sent_chars.next() {
+            Some(s) if h == s || (h == '*' && s.is_ascii_digit()) => {}
+            _ => return Some(i),
+        }
+    }
+    sent_chars.next().map(|_| held.chars().count())
 }
 
 /// How long the checker waits for things (ms).
@@ -139,6 +192,19 @@ pub trait Driver {
     fn hello(&mut self) -> Result<String, String>;
     /// Wall-clock Unix time in ms.
     fn now_ms(&self) -> u64;
+    /// How the checker reaches the provider.
+    fn route(&self) -> Route {
+        Route::Ring
+    }
+    /// The web route: whether the browser announced the page it was asked
+    /// to read, as the browser itself gives it (its address, in front). The
+    /// stand-in for the hello.
+    fn announce(&mut self) -> Verdict {
+        Err("only a web page is announced by its browser".to_string())
+    }
+    /// The web route: the next frame of the tree is dropped on the way, as a
+    /// frame lost between the browser and the helper is.
+    fn lose_next_frame(&mut self) {}
 }
 
 /// Pumps until `done` says so or `ms` pass; whether it did.
@@ -163,7 +229,12 @@ pub fn run(d: &mut dyn Driver) -> Vec<Outcome> {
     let mut verdicts: HashMap<&'static str, Verdict> = HashMap::new();
     // What the ring held before anybody observed it counts too.
     d.pump(200);
-    verdicts.insert(HELLO, hello(d));
+    let route = d.route();
+    let announced = match route {
+        Route::Ring => hello(d),
+        Route::Page => d.announce(),
+    };
+    verdicts.insert(HELLO, announced);
 
     let first = observe(d);
     match first {
@@ -183,7 +254,11 @@ pub fn run(d: &mut dyn Driver) -> Vec<Outcome> {
             verdicts.insert(SECURE, secure(d));
             verdicts.insert(ROLE, role(d));
             verdicts.insert(UNOBSERVED, unobserved(d));
-            verdicts.insert(OVERFLOW, overflow(d));
+            let resynced = match route {
+                Route::Ring => overflow(d),
+                Route::Page => lost_frame(d),
+            };
+            verdicts.insert(OVERFLOW, resynced);
             let applied = if d.stream().diffs_applied == 0 {
                 Err("no diff came".to_string())
             } else {
@@ -207,7 +282,7 @@ pub fn run(d: &mut dyn Driver) -> Vec<Outcome> {
                 (Err(a), Err(b)) => Err(format!("{a}; {b}")),
             };
             Outcome {
-                name,
+                name: report_name(route, name),
                 pass: detail.is_ok(),
                 detail: detail.err().unwrap_or_default(),
             }
@@ -253,9 +328,14 @@ fn observe(d: &mut dyn Driver) -> Verdict {
         ));
     }
     let long = long_value().len();
+    let page = d.route() == Route::Page;
     wait(d, OBSERVE_WITHIN, |s| {
         s.key(keys::COUNTER).is_some()
-            && s.verb(verbs::TICK).is_some()
+            && (if page {
+                s.key(keys::TICKER).is_some()
+            } else {
+                s.verb(verbs::TICK).is_some()
+            })
             && s.key(keys::LONG)
                 .and_then(Node::value_text)
                 .is_some_and(|v| v.len() == long)
@@ -344,6 +424,18 @@ fn is(r: &pb::InvokeResult, s: pb::InvokeStatus) -> bool {
     r.status == s as i32
 }
 
+/// Presses the node keyed `key` (a web page's button) and waits for it to
+/// be done.
+fn press_key(d: &mut dyn Driver, key: &str) -> Verdict {
+    let id = node(d, key)?;
+    let r = call(d, Some(id), PRESS_VERB, Vec::new(), DEADLINE as i64)?;
+    if is(&r, pb::InvokeStatus::Done) {
+        Ok(())
+    } else {
+        Err(format!("a press of {key} answered {}", status(&r)))
+    }
+}
+
 /// Calls verb `id` with `params` and waits for it to be done.
 fn run_verb(d: &mut dyn Driver, id: &str, params: Vec<pb::ParamValue>) -> Verdict {
     let index = verb(d, id)?;
@@ -364,12 +456,15 @@ fn parts(d: &mut dyn Driver) -> Verdict {
     let long = s
         .key(keys::LONG)
         .ok_or_else(|| format!("the target has no node keyed {}", keys::LONG))?;
-    if long.value_text() != Some(long_value().as_str()) {
+    let sent = long_value();
+    let got = long.value_text().unwrap_or_default();
+    if let Some(first) = first_difference(got, &sent) {
         return Err(format!(
-            "after the snapshot, {}'s value is {} code points, not the {} the target holds",
+            "after the snapshot, {}'s value is {} code points, not the {} the target holds \
+             (the first difference at code point {first})",
             keys::LONG,
-            long.value_text().map_or(0, |v| v.chars().count()),
-            long_value().chars().count()
+            got.chars().count(),
+            sent.chars().count()
         ));
     }
     if !snap.inline_long.is_empty() {
@@ -436,7 +531,9 @@ fn press(d: &mut dyn Driver) -> Verdict {
             ));
         }
     }
-    if !committed(d, seq) {
+    // A web page is drawn by its browser: no picture is committed to the
+    // compositor with a seq.
+    if d.route() == Route::Ring && !committed(d, seq) {
         return Err(format!(
             "result_seq {seq} was never committed with a picture (newest commit {:?})",
             d.committed()
@@ -498,7 +595,11 @@ fn unknown_verb(d: &mut dyn Driver) -> Verdict {
         .unwrap_or_default();
     let label = d.stream().name(keys::LABEL).unwrap_or_default();
     let lacking = (2..=9).find(|v| !offered.contains(v)).unwrap_or(5);
-    let rename = verb(d, verbs::RENAME)?;
+    // A web page has no app verbs: any app verb's index, asked of a node.
+    let rename = match d.route() {
+        Route::Ring => verb(d, verbs::RENAME)?,
+        Route::Page => FIRST_APP_VERB,
+    };
     for (action, what, params) in [
         (
             lacking,
@@ -545,7 +646,11 @@ fn rename(d: &mut dyn Driver) -> Verdict {
     } else {
         "label B"
     };
-    run_verb(d, verbs::RENAME, vec![text("name", want)])?;
+    match d.route() {
+        Route::Ring => run_verb(d, verbs::RENAME, vec![text("name", want)])?,
+        // The page's own button swaps "label A" and "label B".
+        Route::Page => press_key(d, keys::RENAME)?,
+    }
     if !wait(d, ANSWER_WITHIN, |s| {
         s.mirror.node(label).is_some_and(|n| n.name == want)
     }) {
@@ -591,11 +696,31 @@ fn typing(d: &mut dyn Driver) -> Verdict {
         .map_or(0, |i| i + 1);
     let second = insert_at(&first, mid, TYPED_MID);
     for (at, typed, want) in [(end, TYPED, &first), (mid, TYPED_MID, &second)] {
-        run_verb(
-            d,
-            verbs::TYPE,
-            vec![text("text", typed), number("at", at as f64)],
-        )?;
+        match d.route() {
+            Route::Ring => run_verb(
+                d,
+                verbs::TYPE,
+                vec![text("text", typed), number("at", at as f64)],
+            )?,
+            // A web page's field takes its whole new value (`set_value`), as
+            // typing gives it; the page sends what changed.
+            Route::Page => {
+                let r = call(
+                    d,
+                    Some(field),
+                    SET_VALUE_VERB,
+                    vec![text("value", want)],
+                    DEADLINE as i64,
+                )?;
+                if !is(&r, pb::InvokeStatus::Done) {
+                    return Err(format!(
+                        "set_value of {} answered {}",
+                        keys::TEXT,
+                        status(&r)
+                    ));
+                }
+            }
+        }
         if !wait(d, ANSWER_WITHIN, |s| {
             value(s).as_deref() == Some(want.as_str())
         }) {
@@ -641,7 +766,10 @@ fn replace(d: &mut dyn Driver) -> Verdict {
     for round in 1..=2 {
         let old = node(d, keys::ITEM)?;
         let seen: HashSet<u64> = d.stream().ever.clone();
-        run_verb(d, verbs::REPLACE, Vec::new())?;
+        match d.route() {
+            Route::Ring => run_verb(d, verbs::REPLACE, Vec::new())?,
+            Route::Page => press_key(d, keys::REPLACE)?,
+        }
         if !wait(d, ANSWER_WITHIN, |s| {
             s.key(keys::ITEM).is_some_and(|n| n.id != old)
         }) {
@@ -691,6 +819,9 @@ fn role(d: &mut dyn Driver) -> Verdict {
 }
 
 fn unobserved(d: &mut dyn Driver) -> Verdict {
+    if d.route() == Route::Page {
+        return unobserved_page(d);
+    }
     let tick = verb(d, verbs::TICK)?;
     node(d, keys::TICK)?;
     let r = call(d, None, tick, vec![flag("on", true)], DEADLINE as i64)?;
@@ -715,6 +846,79 @@ fn unobserved(d: &mut dyn Driver) -> Verdict {
         return Err("observed again, it sent no fresh snapshot".to_string());
     }
     off.map(|_| ())
+}
+
+/// The web route's: the page's ticker button starts and stops the tick. Not
+/// observed, the browser stops reading the page; observed again, it reads it
+/// as a new document, with a fresh snapshot.
+fn unobserved_page(d: &mut dyn Driver) -> Verdict {
+    node(d, keys::TICK)?;
+    press_key(d, keys::TICKER)?;
+    let changes = |s: &mut Stream| s.names.get(keys::TICK).map_or(0, Vec::len);
+    let at = changes(d.stream());
+    if !wait(d, ANSWER_WITHIN, |s| changes(s) >= at + 2) {
+        return Err(format!("{} does not tick while observed", keys::TICK));
+    }
+    let snapshots = d.stream().snapshots.len();
+    d.subscribe(false);
+    d.stream().unobserved(UNOBSERVED_GRACE);
+    d.pump(UNOBSERVED_GRACE + UNOBSERVED_WATCH);
+    // A frame in that time is a fault of this scenario (Stream::ingest).
+    d.stream().observed();
+    d.subscribe(true);
+    let fresh = wait(d, OBSERVE_WITHIN, |s| {
+        s.snapshots.len() > snapshots && s.key(keys::TICKER).is_some()
+    });
+    let off = press_key(d, keys::TICKER);
+    if !fresh {
+        return Err("observed again, it sent no fresh snapshot".to_string());
+    }
+    off
+}
+
+/// The web route's stand-in for a ring that overflowed: a frame of the tree
+/// is lost on the way. The reader asks for a snapshot (as the helper does
+/// when a frame doesn't follow on), and the snapshot that comes shows the
+/// page as it is.
+fn lost_frame(d: &mut dyn Driver) -> Verdict {
+    node(d, keys::COUNT)?;
+    let before = d.stream().name(keys::COUNT).unwrap_or_default();
+    let n = count_of(&before).ok_or_else(|| format!("{} says \"{before}\"", keys::COUNT))?;
+    let (snapshots, resyncs) = {
+        let s = d.stream();
+        (s.snapshots.len(), s.resyncs)
+    };
+    d.lose_next_frame();
+    press_key(d, keys::COUNTER)?;
+    let mut want = format!("count {}", n + 1);
+    // The loss shows only when a frame after it comes: when the press made
+    // just the one, a second press makes another.
+    if !wait(d, 2_000, |s| s.snapshots.len() > snapshots) {
+        press_key(d, keys::COUNTER)?;
+        want = format!("count {}", n + 2);
+    }
+    let back = wait(d, RESYNC_WITHIN, |s| {
+        s.resyncs > resyncs
+            && s.snapshots.len() > snapshots
+            && s.name(keys::COUNT).as_deref() == Some(want.as_str())
+    });
+    let s = d.stream();
+    if s.resyncs == resyncs {
+        return Err("no frame was lost: the page sent nothing to lose".to_string());
+    }
+    if s.snapshots.len() == snapshots {
+        return Err(format!(
+            "no snapshot came within {} s of the lost frame",
+            RESYNC_WITHIN / 1000
+        ));
+    }
+    if !back {
+        return Err(format!(
+            "after the snapshot the count says {:?}, not \"{want}\"",
+            s.name(keys::COUNT)
+        ));
+    }
+    Ok(())
 }
 
 fn flag(name: &str, on: bool) -> pb::ParamValue {

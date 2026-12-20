@@ -19,14 +19,21 @@
 //!   ([`reading_list`], from agentd's `PapReading`); its "Stop reading
 //!   <App>" takes that app's `see` away for the session, and with it see
 //!   text, act and pixels ([`RightsTable::stop_reading`]). Nothing is saved.
+//! - Sites (Task 44a): a browser's page has its site's rights too, under
+//!   `[sites."https://…"]` with the browser it was allowed in. The shell
+//!   writes them ("Always" to a site's question, Settings' changes through
+//!   `SetRights` with the site for the id) and agentd reads them; the
+//!   compositor isn't told (a page is no surface). A never-show site can't
+//!   be granted anything.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+pub use pap_tree::Site;
 pub use pikko_ipc::pap_rights::{
-    AppEntry, BUILTIN_APPS, FIRST_USE_YES, GrantUntil, MAX_APPS, Rights, RightsDoc, defaults_for,
-    is_builtin, valid_app_id,
+    AppEntry, BUILTIN_APPS, FIRST_USE_YES, GrantUntil, MAX_APPS, MAX_SITES, Rights, RightsDoc,
+    SavedSite, defaults_for, is_builtin, valid_app_id,
 };
 
 use crate::menubar::plain_text;
@@ -46,6 +53,8 @@ pub const DAMAGED: &str =
     "The list of apps the assistant can use isn't written correctly, so I left it as it is.";
 /// Settings named an app id the compositor wouldn't take.
 pub const BAD_APP: &str = "That isn't an app I know.";
+/// Settings asked for a never-show site (Task 44a).
+pub const NEVER_SHOWN_SITE: &str = "That site is never shown to the assistant.";
 /// `SetRights` from anything but Settings.
 pub const SETTINGS_ONLY: &str = "Only Settings can change this.";
 /// `SetRights` while a screen session runs.
@@ -57,6 +66,8 @@ pub const NOT_READY: &str = "The apps' rights aren't ready yet.";
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RightsFile {
     pub apps: BTreeMap<String, Rights>,
+    /// The sites' saved rights, by site (Task 44a).
+    pub sites: BTreeMap<String, SavedSite>,
     /// The file is there but can't be read, or isn't written correctly:
     /// nothing in it counts, and it is never written over.
     pub damaged: bool,
@@ -77,12 +88,14 @@ pub fn default_path() -> Option<PathBuf> {
 
 /// The file's text read.
 pub fn parse(text: &str) -> RightsFile {
-    match toml::from_str::<RightsDoc>(text)
-        .ok()
-        .and_then(|d| d.saved())
-    {
-        Some(apps) => RightsFile {
+    let read = toml::from_str::<RightsDoc>(text).ok().and_then(|d| {
+        let sites = d.saved_sites(|s| Site::parse(s).is_some())?;
+        Some((d.saved()?, sites))
+    });
+    match read {
+        Some((apps, sites)) => RightsFile {
             apps,
+            sites,
             damaged: false,
         },
         None => damaged(),
@@ -91,8 +104,8 @@ pub fn parse(text: &str) -> RightsFile {
 
 fn damaged() -> RightsFile {
     RightsFile {
-        apps: BTreeMap::new(),
         damaged: true,
+        ..RightsFile::default()
     }
 }
 
@@ -113,7 +126,7 @@ pub fn load(path: &Path) -> RightsFile {
 
 /// The file's text for `f`.
 pub fn to_toml(f: &RightsFile) -> String {
-    let body = toml::to_string(&RightsDoc::of(&f.apps)).unwrap_or_default();
+    let body = toml::to_string(&RightsDoc::with_sites(&f.apps, &f.sites)).unwrap_or_default();
     format!(
         "# Which apps Plutos's assistant may see and use. The shell writes this\n\
          # file (Settings, and \"Always\" when you are asked).\n{body}"
@@ -161,6 +174,8 @@ pub struct RightsTable {
     builtin: BTreeSet<String>,
     never_show: NeverShow,
     session: BTreeMap<String, Rights>,
+    /// This screen session's answers about sites (Task 44a).
+    session_sites: BTreeMap<String, Rights>,
     pushed: BTreeMap<String, (u8, u32)>,
     /// A screen session runs: Settings can't change the rights until it
     /// ends (Task 25: the assistant must never change its own rights).
@@ -174,6 +189,7 @@ impl RightsTable {
             builtin: BUILTIN_APPS.iter().map(|s| s.to_string()).collect(),
             never_show,
             session: BTreeMap::new(),
+            session_sites: BTreeMap::new(),
             pushed: BTreeMap::new(),
             running: false,
         }
@@ -281,9 +297,89 @@ impl RightsTable {
         Some(file)
     }
 
+    /// A site's grant from agentd (`PapGrant` with a site, Task 44a), in
+    /// browser `browser`. For always, the file to save, if it can be: not a
+    /// damaged file, a never-show site, a site not written as one or a bad
+    /// browser id. A site never has more than its browser: that is agentd's
+    /// and the helper's to keep, as they read both.
+    pub fn grant_site(
+        &mut self,
+        site: &str,
+        browser: &str,
+        rights: Rights,
+        until: GrantUntil,
+    ) -> Option<RightsFile> {
+        if Site::parse(site).is_none() || self.never_show.hides_site(site) {
+            return None;
+        }
+        let rights = Rights::from_bits(rights.bits());
+        self.session_sites.insert(site.to_string(), rights);
+        if until != GrantUntil::Always || self.saved.damaged {
+            return None;
+        }
+        if self.saved.sites.len() >= MAX_SITES && !self.saved.sites.contains_key(site) {
+            return None;
+        }
+        let mut file = self.saved.clone();
+        file.sites.insert(
+            site.to_string(),
+            SavedSite {
+                rights,
+                browser: valid_app_id(browser).then(|| browser.to_string()),
+            },
+        );
+        Some(file)
+    }
+
+    /// Where `site` stands for this session: its answer, else what is
+    /// saved; None when neither says (asked on first use). A never-show
+    /// site has nothing.
+    pub fn site_rights(&self, site: &str) -> Option<Rights> {
+        if self.never_show.hides_site(site) {
+            return Some(Rights::NONE);
+        }
+        self.session_sites
+            .get(site)
+            .copied()
+            .or_else(|| self.saved.sites.get(site).map(|s| s.rights))
+    }
+
+    /// Settings' `SetRights` for a site (Task 44a): the file to save, with
+    /// `site` set to `rights` from now on (this session too). Refused while
+    /// a screen session runs, as for an app.
+    pub fn set_site_rights(
+        &mut self,
+        site: &str,
+        rights: Rights,
+    ) -> Result<RightsFile, &'static str> {
+        if self.running {
+            return Err(STOP_FIRST);
+        }
+        if Site::parse(site).is_none() {
+            return Err(BAD_APP);
+        }
+        if self.never_show.hides_site(site) {
+            return Err(NEVER_SHOWN_SITE);
+        }
+        if self.saved.damaged {
+            return Err(DAMAGED);
+        }
+        if self.saved.sites.len() >= MAX_SITES && !self.saved.sites.contains_key(site) {
+            return Err(DAMAGED);
+        }
+        let rights = Rights::from_bits(rights.bits());
+        self.session_sites.remove(site);
+        let mut file = self.saved.clone();
+        let browser = file.sites.get(site).and_then(|s| s.browser.clone());
+        file.sites
+            .insert(site.to_string(), SavedSite { rights, browser });
+        Ok(file)
+    }
+
     /// The screen session ended: its grants go.
     pub fn end_session(&mut self) {
         self.session.clear();
+        self.session_sites.clear();
         self.running = false;
     }
 
@@ -366,6 +462,29 @@ pub const MAX_READING_NAME: usize = 40;
 pub struct ReadingApp {
     pub app_id: String,
     pub name: String,
+    /// For a browser, the site of the page read, as people read it
+    /// (`mail.example.com`, Task 44a).
+    pub site: Option<String>,
+}
+
+/// The longest site the looking dot names (a host and a port).
+pub const MAX_READING_SITE: usize = 260;
+
+/// A site as the looking dot names it: a host and maybe a port, nothing
+/// else, as agentd shows it to the person (KB ADR-0042: in a script of the
+/// person's own languages, else `xn--`). The dot shows it as
+/// [`Site::host_for`] the session's scripts would: a name in another form
+/// is shown in that one.
+fn reading_site(site: &str) -> Option<String> {
+    if site.len() > MAX_READING_SITE {
+        return None;
+    }
+    // Exactly the host (and port) of a site in one of its forms.
+    ["https://", "http://"].iter().find_map(|scheme| {
+        let s = Site::from_url(&format!("{scheme}{site}/"))?;
+        (s.host() == site || s.ascii_host() == site || s.shown_host() == site)
+            .then(|| s.shown_host())
+    })
 }
 
 /// The looking dot's list from agentd's `PapReading` (`(app id, name)`
@@ -376,8 +495,17 @@ pub fn reading_list<'a>(
     apps: impl IntoIterator<Item = (&'a str, &'a str)>,
     never_show: &NeverShow,
 ) -> Vec<ReadingApp> {
+    reading_list_with_sites(apps.into_iter().map(|(a, n)| (a, n, None)), never_show)
+}
+
+/// [`reading_list`] with each browser's site (Task 44a): a site that isn't
+/// a plain host (and port) is left out.
+pub fn reading_list_with_sites<'a>(
+    apps: impl IntoIterator<Item = (&'a str, &'a str, Option<&'a str>)>,
+    never_show: &NeverShow,
+) -> Vec<ReadingApp> {
     let mut out: Vec<ReadingApp> = Vec::new();
-    for (id, name) in apps {
+    for (id, name, site) in apps {
         if out.len() >= MAX_READING {
             break;
         }
@@ -394,6 +522,7 @@ pub fn reading_list<'a>(
         out.push(ReadingApp {
             app_id: id.to_string(),
             name,
+            site: site.and_then(reading_site),
         });
     }
     out

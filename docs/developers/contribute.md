@@ -8,7 +8,7 @@ The [Plutos Agent Protocol](protocol.md) needs a library for each toolkit. Each 
 
 | Project | What it does | Start when |
 |---|---|---|
-| **pap-gtk** | Lets GTK 4 apps speak the protocol, through AccessKit | Now |
+| **pap-gtk** | A library a GTK 4 app can link to add its own commands, risks and undo. Plutos already reads GTK apps through the accessibility tree they publish (AT-SPI), as [gtk.md](../design/pap/gtk.md) explains | Now |
 | **pap-qt** | The same for Qt 6 | Now |
 | **pap-web** | The same for web pages and Electron, from the page's own structure and ARIA labels. Plutos's own apps use a first version | Now |
 | **pap-conformance** | A test app and a checker that every library has to pass | Now |

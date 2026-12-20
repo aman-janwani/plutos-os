@@ -28,6 +28,8 @@ zbus.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+# As in a release: the Camera's ashpd turns this on for every program it is built with.
+zbus = { workspace = true, features = ["tokio"] }
 
 # Packaged inside pikko-apps (desktop/app-host/Cargo.toml [package.metadata.deb]).
 

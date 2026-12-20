@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Plutos Browser
+GenericName=Web browser
+Comment=Open websites
+Exec=pikko-browser
+Icon=org.pikkoos.Browser
+Terminal=false
+Categories=Network;WebBrowser;
+Keywords=web;internet;website;browser;
+StartupNotify=true
+StartupWMClass=org.pikkoos.Browser
+DBusActivatable=false
+X-Pikko-Builtin=true

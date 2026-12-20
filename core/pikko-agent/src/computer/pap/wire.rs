@@ -104,6 +104,20 @@ pub struct PapConfig {
     pub canvas_fps: u8,
     pub thin_min_nodes: u16,
     pub tile_px: u16,
+    /// This session is a lesson (Task 33, ADR-0040): the helper expects the
+    /// person's clicks and typing all session (they end a step's wait, and
+    /// never pause it), and refuses every `Perform` and `PapInvoke` itself.
+    /// It lasts the session: `pap_end` clears it, and so does a helper
+    /// restart. Left out when false, so an older helper reads the line as
+    /// before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lesson: bool,
+    /// `[pap] browser_addon` (ADR-0043): the helper opens the browser
+    /// add-on's socket only with it on; off (the default), web pages are
+    /// read through the accessibility bridge. Left out when false, so an
+    /// older agentd's line reads as off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub browser_addon: bool,
 }
 
 impl Default for PapConfig {
@@ -115,6 +129,8 @@ impl Default for PapConfig {
             canvas_fps: 5,
             thin_min_nodes: 5,
             tile_px: 64,
+            lesson: false,
+            browser_addon: false,
         }
     }
 }
@@ -122,9 +138,28 @@ impl Default for PapConfig {
 /// What a helper without named actions answers `pap_invoke` with.
 pub const CANT_INVOKE: &str = "This helper can't use apps' named actions.";
 
+/// What a helper answers the assistant's own input during a lesson
+/// (ADR-0040): a lesson only points; the person does each step.
+pub const LESSON_REFUSES: &str = "This is a lesson, so I don't use the screen myself.";
+
+/// A helper that doesn't confirm a lesson's config (an older one): it
+/// wouldn't refuse the assistant's input or expect the person's, so no
+/// lesson starts.
+pub const NO_LESSON_HERE: &str =
+    "This screen helper can't run a lesson. Update Plutos and try again.";
+
 /// What the helper answers when the node, its verb or its risk is no
 /// longer what was judged in the tree `pap_seq` names.
 pub const CHANGED: &str = "It changed since you saw it, so I didn't do it.";
+
+/// What the helper answers when something else is on top of a web page's
+/// button where it would be pressed (Task 44f): it is never pressed through.
+pub const COVERED: &str = "Something else on the page is on top of it, so I didn't press it.";
+
+/// What the helper answers when it couldn't check what is on top of a web
+/// page's button before a press (Task 44f): agentd then asks first, and
+/// a yes sends the press again with `press_unchecked`.
+pub const CANT_CHECK_TOP: &str = "I couldn't check that nothing on the page is on top of it.";
 
 /// What the helper answers when the app itself was asked and said no. Every
 /// other [`PapInvokeOutcome::Refused`] is the helper's (or the compositor's)
@@ -167,6 +202,11 @@ pub struct PapInvoke {
     #[serde(default)]
     pub wait_for: Option<String>,
     pub timeout_ms: u32,
+    /// The person said yes to pressing a web page's button though nothing
+    /// could check what is on top of it ([`CANT_CHECK_TOP`]). Left off the
+    /// wire when false, so the pinned shape stays.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub press_unchecked: bool,
 }
 
 /// What came of a [`PapInvoke`].
@@ -247,6 +287,17 @@ pub const MAX_PRESS_WAIT_MS: u32 = 300_000;
 /// What a helper without teaching marks answers `pap_teach` with (an old
 /// helper, the Mac helper, a test stand-in) (Task 32).
 pub const CANT_TEACH: &str = "This helper can't show teaching marks.";
+
+/// What a helper that can't picture one canvas on its own answers
+/// `pap_canvas` with (an old helper, the Mac helper, a test stand-in)
+/// (Task 35). The step then goes on without a picture.
+pub const CANT_CROP: &str = "This helper can't show a drawing area on its own.";
+
+/// What the helper answers `pap_canvas` with for a node it may not
+/// picture: not a canvas it sent, gone, under a hidden or secure node, or
+/// in a window whose app isn't decided with `see`, `see text` and `pixels`
+/// (or is unproven) (Task 35). Nothing is copied.
+pub const NO_CANVAS_PIXELS: &str = "I may not look at that drawing area.";
 
 /// The most marks shown at once, counting each step of a `steps` mark and a
 /// canvas point's note (the shell draws at most this many).

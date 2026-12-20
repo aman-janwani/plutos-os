@@ -12,5 +12,9 @@ path = "src/main.rs"
 [dependencies]
 pikko-agent = { path = "../pikko-agent" }
 pikko-ipc = { path = "../pikko-ipc" }
+pap-page = { path = "../pap-page" }
 serde = { version = "~1.0", features = ["derive"] }
 serde_json = "~1.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "~0.2"

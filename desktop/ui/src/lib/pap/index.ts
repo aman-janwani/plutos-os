@@ -14,3 +14,4 @@ export {
   type VerbResult,
 } from "./verbs";
 export * from "./types";
+export { expectFromNode, type InvokeExpect } from "./outside";

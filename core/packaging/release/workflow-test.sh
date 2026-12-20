@@ -270,7 +270,7 @@ done
 # The unit jobs (what gates a merge) run on GitHub's runner, so a pull request
 # never waits behind the remote tests that fill our computers; ci.yml asks for
 # no hetzner runner at all.
-for job in changes no-attribution test packaging-scripts notices desktop-logic desktop-lint core-office core-appsrc; do
+for job in changes no-attribution test packaging-scripts notices desktop-logic desktop-lint core-office core-appsrc pap; do
     job_text "$job" | grep -Eqx '    runs-on: (ubuntu-24.04|\$\{\{ matrix\.os \}\})' || fail "ci.yml: the unit job $job does not run on GitHub's runner"
 done
 if grep -v '^[[:space:]]*#' "$ci" | grep -q '"hetzner"'; then fail "ci.yml asks for a hetzner runner"; fi
@@ -288,9 +288,14 @@ fi
 awk '/^  [a-z][a-z0-9-]*:[ \t]*$/ { job = $1 } /^    if: / { cond[job] = $0 } /^    runs-on: .*"integration"/ { if (cond[job] !~ /needs\.changes\.outputs\.full == .true./) { print job; bad = 1 } } END { exit bad }' "$ci" \
     || fail "ci.yml: a job reaches integration outside a full run"
 # The unit jobs gate a merge: they run on every pull request with code changes.
-for job in test packaging-scripts notices desktop-logic desktop-lint core-office core-appsrc; do
+for job in test packaging-scripts notices desktop-logic desktop-lint core-office core-appsrc pap; do
     job_text "$job" | grep -q "^    if: needs.changes.outputs.code == 'true'" || fail "ci.yml: $job is not a unit job"
 done
+# The PAP conformance app runs in the full run: os-labwc runs every cc-test,
+# t_pap_conformance.sh among them (docs/design/pap/README.md).
+job_text os-labwc | grep -qx '      - run: RIG_OUT=/src/test-artifacts/rig desktop/docker/rig-run.sh desktop/docker/cc-tests/run.sh' \
+    || fail "ci.yml: os-labwc no longer runs every cc-test (pap_conformance among them)"
+[ -f "$root/desktop/docker/cc-tests/t_pap_conformance.sh" ] || fail "the PAP conformance cc-test is gone"
 grep -q "^    branches: \[main, 'release/\*\*', 'integration-\*'\]$" "$ci" || fail "ci.yml does not run on pushes to main, release/** and integration-*"
 if grep -E "^    - cron: " "$ci" | grep -vq "'17 6 \* \* 1'"; then fail "ci.yml has a schedule other than Monday's labwc-upstream"; fi
 job_text full-report | grep -q 'tools/ci-full-run.py report' || fail "full-report does not report"

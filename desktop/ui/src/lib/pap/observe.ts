@@ -9,8 +9,17 @@
 //
 // It also runs the invokes the host sends (actions.ts has the rules): one at
 // a time, in order, each at most once.
+//
+// A press of a node by a real input event (a trusted click: a mouse button,
+// or Enter or Space on a button) goes as an `activated` frame with `byUser`,
+// so a wait for the student's press can end (do-it-yourself mode). A click a
+// script makes (an invoke's, or the page's own) isn't trusted and sends
+// nothing. `byUser` means "a real input event", not "the person": the
+// helper's own injected pointer and keys are real events to the page too.
+// A lesson never acts, so there every real event is the person's; a session
+// that can act must never take a press after its own input as theirs.
 import { Invoker } from "./actions";
-import { TreeBuilder, type FullNode, type Tree } from "./nodes";
+import { TreeBuilder, markSecure, type FullNode, type Tree } from "./nodes";
 import { Settle } from "./settle";
 import { deltaFrames, fitTree, longLimit, splitDiff, splitSnapshot, wire, type OutFrame } from "./parts";
 import { jsonStringBytes, textDelta } from "./text";
@@ -25,6 +34,7 @@ import {
   type PapValueJson,
 } from "./types";
 import { onVerbsChanged, verbDescriptors } from "./verbs";
+import { flatContains, wasSecret, type InvokeExpect } from "./outside";
 
 export interface ProviderOptions {
   /** Takes each frame, in order (the host's carrier). */
@@ -40,6 +50,9 @@ export interface ProviderOptions {
    * snapshot (the host turns them into paths). Call `snapshot()` when they
    * change. */
   documents?: () => string[];
+  /** The page isn't ours (a website, through the browser add-on): it is read
+   * and acted on by outside.ts's rules. Our own pages never set it. */
+  outside?: boolean;
 }
 
 export interface Provider {
@@ -59,8 +72,9 @@ export interface Provider {
   settle(busy: boolean): void;
   /** Runs an action the host sends: a standard verb on a node, or an app
    * verb (verbs.ts). A late invoke never runs (`refused`, "late"); the reply
-   * names the frame that shows the result. */
-  invoke(inv: PapPageInvoke): Promise<PapPageResult>;
+   * names the frame that shows the result. On an outside page, `expect` is
+   * what the host judged (outside.ts); a verb that acts needs it. */
+  invoke(inv: PapPageInvoke, expect?: InvokeExpect): Promise<PapPageResult>;
 }
 
 /** A list, grid or table past this many rows is sent viewport-only. */
@@ -101,32 +115,41 @@ class WebProvider implements Provider {
   private readonly maxNodes: number;
   private readonly viewportRows: number;
   private readonly busy: Settle;
+  private readonly outside: boolean;
+  /** Shadow roots whose changes are watched. */
+  private watched = new WeakSet<ShadowRoot>();
 
   constructor(private readonly opts: ProviderOptions) {
     this.root = opts.root ?? document.body;
+    this.outside = opts.outside === true;
     this.maxBytes = clamp(opts.maxPartBytes ?? MAX_PART_BYTES, 8 * 1024, MAX_PART_BYTES);
     this.maxNodes = clamp(opts.maxPartNodes ?? MAX_PART_NODES, 1, MAX_PART_NODES);
     this.viewportRows = Math.max(0, opts.viewportRows ?? VIEWPORT_ROWS);
     this.busy = new Settle(this.root, (busy) => {
       if (this.on) this.emit({ kind: "settle", busy });
     });
-    this.invoker = new Invoker({
-      element: (id) => this.element(id),
-      seq: () => this.seq,
-      flush: () => this.flush(),
-      stopped: () => this.stopped,
-    });
+    this.invoker = new Invoker(
+      {
+        element: (id) => this.element(id),
+        seq: () => this.seq,
+        flush: () => this.flush(),
+        stopped: () => this.stopped,
+        root: () => this.root,
+      },
+      this.outside,
+    );
   }
 
-  invoke(inv: PapPageInvoke): Promise<PapPageResult> {
-    return this.invoker.invoke(inv);
+  invoke(inv: PapPageInvoke, expect?: InvokeExpect): Promise<PapPageResult> {
+    return this.invoker.invoke(inv, expect);
   }
 
   /** The element of node `id` as the host knows it (the last frames sent),
    * if it is still in the page. */
   private element(id: number): Element | undefined {
     const el = this.last?.els.get(id);
-    return el && el.isConnected && this.root.contains(el) ? el : undefined;
+    if (!el || !el.isConnected) return undefined;
+    return this.root.contains(el) || (this.outside && flatContains(this.root, el)) ? el : undefined;
   }
 
   observed(on: boolean) {
@@ -205,11 +228,25 @@ class WebProvider implements Provider {
     this.last = next;
   };
 
+  /** What the MutationObserver watches: on an outside page, old attribute
+   * values too, so a field that was a password a moment ago stays secure. */
+  private watch(): MutationObserverInit {
+    return { subtree: true, childList: true, attributes: true, characterData: true, ...(this.outside ? { attributeOldValue: true } : {}) };
+  }
+
+  /** An outside page changed: a field it just took out of password stays
+   * secure for good, before any walk reads it. */
+  private readonly changed = (records: MutationRecord[]) => {
+    for (const r of records) if (wasSecret(r)) markSecure(r.target as Element);
+    this.schedule();
+  };
+
   private listen() {
-    this.mo = new MutationObserver(this.schedule);
-    this.mo.observe(this.root, { subtree: true, childList: true, attributes: true, characterData: true });
+    this.mo = new MutationObserver(this.outside ? this.changed : this.schedule);
+    this.mo.observe(this.root, this.watch());
     const doc = this.root.ownerDocument;
     for (const e of EVENTS) doc.addEventListener(e, this.schedule, { capture: true, passive: true });
+    doc.addEventListener("click", this.pressed, { capture: true, passive: true });
     window.addEventListener("resize", this.schedule, { passive: true });
     this.observeFrame();
     this.newVerbs = [];
@@ -238,10 +275,12 @@ class WebProvider implements Provider {
   private unlisten() {
     this.mo?.disconnect();
     this.mo = null;
+    this.watched = new WeakSet();
     this.ro?.disconnect();
     this.ro = null;
     const doc = this.root.ownerDocument;
     for (const e of EVENTS) doc.removeEventListener(e, this.schedule, { capture: true });
+    doc.removeEventListener("click", this.pressed, { capture: true });
     window.removeEventListener("resize", this.schedule);
     this.unverbs?.();
     this.unverbs = null;
@@ -252,13 +291,24 @@ class WebProvider implements Provider {
    * `last` is exactly what the host holds. */
   private build(): Tree | null {
     try {
-      const t = this.builder.build(this.root, {
-        viewportRows: this.viewportRows,
-        maxNodes: MAX_TREE_NODES,
-        maxVisits: MAX_VISITS,
-        maxDepth: MAX_DEPTH,
-      });
+      const t = this.builder.build(
+        this.root,
+        {
+          viewportRows: this.viewportRows,
+          maxNodes: MAX_TREE_NODES,
+          maxVisits: MAX_VISITS,
+          maxDepth: MAX_DEPTH,
+        },
+        this.outside,
+      );
       fitTree(t, this.maxBytes);
+      // An outside page's open shadow roots change out of the root's sight.
+      for (const sr of t.shadows) {
+        if (this.mo && !this.watched.has(sr)) {
+          this.watched.add(sr);
+          this.mo.observe(sr, this.watch());
+        }
+      }
       return t;
     } catch (e) {
       // A bug here must not break the app; the next change tries again.
@@ -282,6 +332,35 @@ class WebProvider implements Provider {
       console.error("pap: could not list the open documents", e);
       return [];
     }
+  }
+
+  /** The person pressed something: the nearest node the host has, by them.
+   * Only a trusted click counts; nothing is said of where it was. */
+  private readonly pressed = (e: Event) => {
+    if (!this.on || this.stopped || !e.isTrusted) return;
+    const node = this.nodeOf(e.target);
+    if (node === undefined) return;
+    try {
+      this.emit({ kind: "activated", node, byUser: true });
+    } catch (err) {
+      // The host's copy is unknown now: the next change goes as a snapshot.
+      this.last = null;
+      console.error("pap: could not send a press", err);
+    }
+  };
+
+  /** The node of `target`, or of the nearest element around it, in what the
+   * host holds (the last frames sent). */
+  private nodeOf(target: EventTarget | null): number | undefined {
+    const t = this.last;
+    if (!t) return undefined;
+    let el: Element | null =
+      target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+    for (; el && this.root.contains(el); el = el.parentElement) {
+      const id = this.builder.peek(el);
+      if (id !== undefined && t.els.get(id) === el) return id;
+    }
+    return undefined;
   }
 
   /** A frame the host's send refused keeps no seq. */

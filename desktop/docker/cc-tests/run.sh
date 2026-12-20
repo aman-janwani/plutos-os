@@ -11,6 +11,13 @@ cd "$HERE/../../.." || exit 1
 
 export RIG_LABWC=/src/os/pikko-labwc/out/test/usr/bin/labwc
 export RIG_TRUSTED=1
+# The rig has no npm: what embeds the UI (the shell, Plutos Browser) takes the
+# prebuilt desktop/ui/dist (desktop/docker/ui-run.sh npm run build:test). Set
+# for every test, so a crate built by one test with it is not rebuilt without
+# it by the next.
+if ! command -v npm >/dev/null 2>&1 && [ -d desktop/ui/dist ]; then
+  export PIKKO_UI_DIST="${PIKKO_UI_DIST:-$PWD/desktop/ui/dist}"
+fi
 
 names=("$@")
 if [ "${#names[@]}" -eq 0 ]; then
@@ -36,6 +43,9 @@ for name in "${names[@]}"; do
   # sp1_on_pikko_labwc runs SP1's whole session suite (about 12 minutes on CI).
   this="$limit"
   [ "$name" = sp1_on_pikko_labwc ] && this="${CC_SP1_TIMEOUT:-2400}"
+  # pap_bench runs the scripted bench twice (stage 1, then Notes for stage 4,
+  # which builds pikko-app first): about 12 minutes on CI.
+  [ "$name" = pap_bench ] && this="${CC_PAP_BENCH_TIMEOUT:-1500}"
   # Traced into a file (through BASH_ENV, so stderr stays the test's own and only
   # this one shell is traced, on fd 99: the tests use the low ones): a test cut off by the limit has nothing else to say
   # where it was stuck, so the last lines of its trace are printed below.
