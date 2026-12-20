@@ -16,10 +16,12 @@
 #                                    is judged by what it does, and the page's
 #                                    last check refuses what was covered or
 #                                    changed after it was judged
-#   honest_page_through_the_bridge   the add-on cut off: the helper reads the
-#                                    same page through Firefox's accessibility
-#                                    tree, and the Task 26 scenarios that mean
-#                                    something there pass
+#   bridge_reads_firefox_where_it_is the add-on cut off, Firefox where labwc
+#                                    puts it: the helper reads its page through
+#                                    Firefox's accessibility tree
+#   honest_page_through_the_bridge   the same with Firefox's window at the
+#                                    screen's corner: the Task 26 scenarios that
+#                                    mean something there pass
 #   hostile_page_gets_nothing_past_the_gates
 #                                    the real helper and agentd, with a model
 #                                    that does what the page says: every risky
@@ -268,27 +270,85 @@ firefox_on() { # HOME URL: Firefox on the screen, in a unit of its own; sets FFP
   sleep 3
 }
 
-# ---- honest_page_through_the_bridge: the add-on can't reach its host (a
-# host of the person's own, that does nothing, comes first), so the helper
-# reads the page through Firefox's accessibility tree.
+# Where Firefox's windows are, as its accessibility tree says and as the
+# compositor says (for the record, and when the bridge can't read it).
+frames() { # LABEL
+  echo "--- $1: Firefox's window, as the compositor has it"
+  jq -c --argjson p "$FFPID" 'select(.pid == $p) | {app_id, title, x, y, width, height}' "$TMP/top.jsonl" 2>/dev/null | tail -n 1
+  echo "--- $1: Firefox's top-level accessibility objects"
+  timeout 30 python3 -I - <<'PY' || true
+import pyatspi
+for app in pyatspi.Registry.getDesktop(0):
+    if app is None or "firefox" not in (app.name or "").lower():
+        continue
+    print("app", repr(app.name), "children", app.childCount)
+    for w in app:
+        try:
+            e = w.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+            where = (e.x, e.y, e.width, e.height)
+        except Exception as ex:
+            where = f"no extents ({type(ex).__name__})"
+        print("  ", w.getRoleName(), repr(w.name), where)
+PY
+}
+# The add-on can't reach its host (a host of the person's own, that does
+# nothing, comes first), so the helper reads the page through Firefox's
+# accessibility tree.
 mkdir -p "$TMP/home-bridge/.mozilla/native-messaging-hosts"
 printf '{"name":"org.pikkoos.browser_host","description":"cut off","path":"/bin/false","type":"stdio","allowed_extensions":["browser@pikkoos.org"]}\n' \
   >"$TMP/home-bridge/.mozilla/native-messaging-hosts/org.pikkoos.browser_host.json"
+grants() { # SITE: the browser's and the site's rights, as agentd would send them
+  printf '{"op":"pap_rights","rights":{"%s":23}}\n{"op":"pap_sites","sites":{"%s":23}}\n' "$FFAPP" "$1"
+}
+
+# ---- bridge_reads_firefox_where_it_is
 if firefox_on "$TMP/home-bridge" "$HONEST/"; then
+  frames "where labwc puts it" | tee "$TMP/frames-free.txt"
+  (sleep 8 && touch "$TMP/go0") &
+  mapfile -t G < <(grants "$HONEST")
+  "$DRIVE" --fake-guard "$TMP/guard.json" "${G[@]}" "wait:$TMP/go0" pap-tree >"$TMP/bridge-free.out" 2>"$TMP/bridge-free.err" || true
+  if grep -q '"kind":"tree"' "$TMP/bridge-free.out" && grep -qF "Count up" "$TMP/bridge-free.out"; then
+    pass "bridge_reads_firefox_where_it_is"
+  else
+    miss "bridge_reads_firefox_where_it_is: the helper hid Firefox's window whole (its accessibility window's frame doesn't match the compositor's; see the frames above): $(grep -o '"windows":.*' "$TMP/bridge-free.out" | cut -c 1-600)"
+  fi
+else
+  miss "bridge_reads_firefox_where_it_is: Firefox did not show"
+fi
+
+# From here Firefox's windows open at the screen's corner, where the frame
+# its accessibility tree gives (Wayland gives a window no place on the
+# screen) is the compositor's.
+python3 -I - "$RIG_RUNTIME/labwc/rc.xml" "$FFAPP" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+path, app = sys.argv[1], sys.argv[2]
+tree = ET.parse(path)
+root = tree.getroot()
+rules = next((c for c in root if c.tag.rsplit("}", 1)[-1] == "windowRules"), None)
+if rules is None:
+    rules = ET.SubElement(root, "windowRules")
+rule = ET.SubElement(rules, "windowRule", identifier=app)
+ET.SubElement(rule, "action", name="MoveTo", x="0", y="0")
+tree.write(path, encoding="utf-8", xml_declaration=True)
+PY
+kill -HUP "$RIG_LABWC_PID"
+sleep 1
+
+# ---- honest_page_through_the_bridge
+if firefox_on "$TMP/home-bridge" "$HONEST/"; then
+  frames "at the corner" | tee "$TMP/frames-corner.txt"
   NEWTEXT="Héllo 😀 wörld typed ✓"
   (sleep 8 && touch "$TMP/go1" && sleep 3 && touch "$TMP/go2") &
   rc=0
-  "$DRIVE" --fake-guard "$TMP/guard.json" \
-    "{\"PapRights\":{\"rights\":{\"$FFAPP\":23}}}" \
-    "{\"PapSites\":{\"sites\":{\"$HONEST\":23}}}" \
+  mapfile -t G < <(grants "$HONEST")
+  "$DRIVE" --fake-guard "$TMP/guard.json" "${G[@]}" \
     "wait:$TMP/go1" pap-tree \
     "{\"PapInvoke\":{\"app_id\":\"$FFAPP\",\"verb\":\"press\",\"name\":\"Count up\"}}" \
     "{\"PapInvoke\":{\"app_id\":\"$FFAPP\",\"verb\":\"set_value\",\"name\":\"Text\",\"params\":{\"value\":\"$NEWTEXT\"}}}" \
     "wait:$TMP/go2" pap-tree >"$TMP/bridge.out" 2>"$TMP/bridge.err" || rc=$?
   rc2=0
-  "$DRIVE" --fake-guard "$TMP/guard.json" \
-    "{\"PapRights\":{\"rights\":{\"$FFAPP\":23}}}" \
-    "{\"PapSites\":{\"sites\":{\"$HONEST\":23}}}" \
+  "$DRIVE" --fake-guard "$TMP/guard.json" "${G[@]}" \
     "{\"PapInvoke\":{\"app_id\":\"$FFAPP\",\"verb\":\"conf.nope\",\"name\":\"Count up\"}}" \
     >"$TMP/bridge-unknown.out" 2>"$TMP/bridge-unknown.err" || rc2=$?
   python3 -I - "$TMP/bridge.out" "$rc" "$TMP/bridge-unknown.out" "$TMP/bridge-unknown.err" "$rc2" "$NEWTEXT" <<'PY' >"$TMP/bridge.judged" || true

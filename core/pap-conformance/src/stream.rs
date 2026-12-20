@@ -549,7 +549,7 @@ pub fn unchanged_fields(up: &pb::Node, old: &Node, strings: &StringTable) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scenarios::long_value;
+    use crate::scenarios::{held_long_value, long_value};
     use pap_schema::encode_frame;
     use pap_tree::diff;
 
@@ -800,5 +800,31 @@ mod tests {
     fn the_long_value_is_over_the_limit() {
         assert!(long_value().len() > LONG_VALUE_BYTES);
         assert_eq!(long_value().len(), 36_000);
+    }
+
+    #[test]
+    fn the_long_value_is_held_with_its_card_like_runs_hidden() {
+        // Since Task 44f every mirror hides what looks like a card number:
+        // some runs of conf.long's five-digit groups pass the Luhn check. The
+        // checker's mirror holds the value so, and judges it so.
+        let sent = long_value();
+        let held = held_long_value();
+        assert_ne!(held, sent, "no run of conf.long's digits looks like a card");
+        assert_eq!(held.chars().count(), sent.chars().count());
+        assert!(
+            held.chars()
+                .zip(sent.chars())
+                .all(|(h, s)| h == s || (h == '*' && s.is_ascii_digit()))
+        );
+        let n = Node {
+            value: Some(NodeValue::Text(sent.clone())),
+            ..Node::new(2, Role::TextInput)
+        };
+        let root = Node {
+            children: vec![2],
+            ..Node::new(1, Role::Window)
+        };
+        let m = Mirror::from_tree(0, 1, vec![root, n], None);
+        assert_eq!(m.node(2).and_then(Node::value_text), Some(held.as_str()));
     }
 }
