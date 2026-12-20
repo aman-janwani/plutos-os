@@ -77,6 +77,18 @@ pub struct StepTiming {
     /// settle is a wait in the helper (Task 29).
     #[serde(default)]
     pub settle_changes: u32,
+    /// Wait-for latency (stage 4, Task 30): from the app's idle frame to
+    /// agentd waking from its wait, when an app said idle after this step's
+    /// action began. Only test builds of apps stamp their idle frames
+    /// (`Settle.test_sent_unix_us`), and only test builds of agentd and the
+    /// helper use the stamp (ADR-0038), so this is null anywhere else. When
+    /// a step waits more than once, its last wait with a stamp counts.
+    #[serde(default)]
+    pub idle_wake_ms: Option<f64>,
+    /// From that idle frame to the screen's last change before it settled,
+    /// when the frame came during the wait (null when it came before).
+    #[serde(default)]
+    pub idle_stable_ms: Option<f64>,
     /// The model's input tokens, when it said.
     pub prompt_tokens: Option<u64>,
     /// What the step sent the model about the screen: the picture and the

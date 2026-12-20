@@ -639,6 +639,25 @@ test("looking_dot_lists_the_apps_read_and_stops_one", async ({ page }) => {
   await expect(page.locator('[data-part="looking"]')).toHaveCount(0);
 });
 
+test("looking_dot_names_the_site_a_browser_shows", async ({ page }) => {
+  // Task 44a: a browser's entry says the page's site, as the browser gave it.
+  const withSite: Event = {
+    event: "pap_reading",
+    data: { apps: [{ app_id: "firefox", name: "Firefox", site: "mail.example.com" }, { app_id: "org.pikkoos.Notes", name: "Notes" }] },
+  };
+  await open(page);
+  await emit(page, withSite);
+  const dot = page.getByRole("button", { name: "Plutos is reading Firefox, mail.example.com, Notes" });
+  await expect(dot).toBeVisible();
+  await dot.click();
+  const card = page.getByRole("dialog", { name: "Plutos is reading" });
+  await expect(card.getByText("Firefox shows mail.example.com")).toBeVisible();
+  await expect(card.getByRole("button", { name: /^Stop reading/ })).toHaveText(["Stop reading Firefox", "Stop reading Notes"]);
+  await clearCalls(page);
+  await card.getByRole("button", { name: "Stop reading Firefox" }).click();
+  expect(await calls(page)).toEqual([{ call: "shell_stop_reading", args: { app_id: "firefox" } }]);
+});
+
 test("looking_dot_says_the_hosts_refusal", async ({ page }) => {
   await mount(page, "menubar", [BAR, indicator("device"), reading(["org.example.Mail", "Mail"])], {
     replies: { shell_stop_reading: { err: "Plutos isn't reading that app now." } },

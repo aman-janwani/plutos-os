@@ -16,6 +16,11 @@
 //!   only writer; agentd reads it.
 //! - An app is named by its identity: the desktop id of the unit it runs in
 //!   (`app-pikko-<id>@<n>.service`), a Flatpak or Snap id.
+//! - A web page in a browser has the rights of its site too (Task 44a):
+//!   `[sites."https://mail.example.com"] see = true …`, with the browser it
+//!   was allowed in (for Settings' list). A site's rights hold in every
+//!   browser and never give more than the browser itself has. Sites are
+//!   written in the one form `pap_tree::Site` gives; the readers check it.
 
 use std::collections::BTreeMap;
 use std::ops::BitOr;
@@ -95,6 +100,9 @@ pub enum GrantUntil {
 /// crate keeps the two the same).
 pub const BUILTIN_APPS: &[&str] = &[
     "org.pikkoos.AppStore",
+    // Plutos Browser's ordinary windows. Its private and fill windows have app
+    // ids of their own, which are never shown.
+    "org.pikkoos.Browser",
     "org.pikkoos.Calculator",
     "org.pikkoos.Camera",
     "org.pikkoos.Clock",
@@ -172,13 +180,79 @@ impl AppEntry {
     }
 }
 
-/// `pap-rights.toml` as written: `[apps."<id>"] see = true …`. Anything
-/// else in the file (a misspelt right, a table it doesn't know) makes it
-/// damaged.
+/// One site's line in `pap-rights.toml` (Task 44a): its rights, and the
+/// browser it was allowed in. A right left out is off.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SiteEntry {
+    pub see: bool,
+    pub see_text: bool,
+    pub act: bool,
+    pub pixels: bool,
+    pub teach: bool,
+    /// The browser's app id, for Settings' list only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser: Option<String>,
+}
+
+impl SiteEntry {
+    pub fn rights(&self) -> Rights {
+        AppEntry {
+            see: self.see,
+            see_text: self.see_text,
+            act: self.act,
+            pixels: self.pixels,
+            teach: self.teach,
+        }
+        .rights()
+    }
+
+    pub fn of(r: Rights, browser: Option<String>) -> SiteEntry {
+        let a = AppEntry::of(r);
+        SiteEntry {
+            see: a.see,
+            see_text: a.see_text,
+            act: a.act,
+            pixels: a.pixels,
+            teach: a.teach,
+            browser,
+        }
+    }
+}
+
+/// A site's saved rights and the browser it was allowed in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedSite {
+    pub rights: Rights,
+    pub browser: Option<String>,
+}
+
+/// The most sites the file holds.
+pub const MAX_SITES: usize = 4096;
+/// The longest site written, in bytes (`pap_tree::MAX_SITE_BYTES`): a
+/// longer address has no site.
+pub const MAX_SITE: usize = 255;
+
+/// A site as a file or message may carry it: `https://` or `http://`
+/// then a host (which may be in its own alphabet), no spaces or control
+/// characters, at most [`MAX_SITE`] bytes. Only its shape:
+/// `pap_tree::Site::parse` is the full check.
+pub fn valid_site_text(s: &str) -> bool {
+    s.len() <= MAX_SITE
+        && !s.chars().any(|c| c.is_control() || c.is_whitespace())
+        && (s.strip_prefix("https://").is_some_and(|h| !h.is_empty())
+            || s.strip_prefix("http://").is_some_and(|h| !h.is_empty()))
+}
+
+/// `pap-rights.toml` as written: `[apps."<id>"] see = true …` and
+/// `[sites."<site>"] see = true …`. Anything else in the file (a misspelt
+/// right, a table it doesn't know) makes it damaged.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RightsDoc {
     pub apps: BTreeMap<String, AppEntry>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub sites: BTreeMap<String, SiteEntry>,
 }
 
 impl RightsDoc {
@@ -204,6 +278,49 @@ impl RightsDoc {
                 .iter()
                 .map(|(id, r)| (id.clone(), AppEntry::of(*r)))
                 .collect(),
+            sites: BTreeMap::new(),
+        }
+    }
+
+    /// The saved rights by site, or None when the file is damaged: a site
+    /// not written as one (`valid` is the reader's full check), a browser
+    /// id the compositor wouldn't take, or more sites than it holds.
+    pub fn saved_sites(&self, valid: impl Fn(&str) -> bool) -> Option<BTreeMap<String, SavedSite>> {
+        let bad = |(site, e): (&String, &SiteEntry)| {
+            !valid_site_text(site)
+                || !valid(site)
+                || e.browser.as_deref().is_some_and(|b| !valid_app_id(b))
+        };
+        if self.sites.len() > MAX_SITES || self.sites.iter().any(bad) {
+            return None;
+        }
+        Some(
+            self.sites
+                .iter()
+                .map(|(site, e)| {
+                    (
+                        site.clone(),
+                        SavedSite {
+                            rights: e.rights(),
+                            browser: e.browser.clone(),
+                        },
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// The file for these apps and sites.
+    pub fn with_sites(
+        saved: &BTreeMap<String, Rights>,
+        sites: &BTreeMap<String, SavedSite>,
+    ) -> RightsDoc {
+        RightsDoc {
+            sites: sites
+                .iter()
+                .map(|(s, e)| (s.clone(), SiteEntry::of(e.rights, e.browser.clone())))
+                .collect(),
+            ..RightsDoc::of(saved)
         }
     }
 }
@@ -229,6 +346,32 @@ mod tests {
             let r = Rights(bits);
             assert_eq!(AppEntry::of(r).rights(), r);
         }
+    }
+
+    #[test]
+    fn sites_read_and_write_under_their_own_table() {
+        let text = r#"{"apps":{"firefox":{"see":true}},"sites":{"https://mail.example.com":{"see":true,"see_text":true,"browser":"firefox"}}}"#;
+        let doc: RightsDoc = serde_json::from_str(text).unwrap();
+        let sites = doc.saved_sites(|_| true).unwrap();
+        let mail = &sites["https://mail.example.com"];
+        assert_eq!(mail.rights, Rights::SEE | Rights::SEE_TEXT);
+        assert_eq!(mail.browser.as_deref(), Some("firefox"));
+        let again = RightsDoc::with_sites(&doc.saved().unwrap(), &sites);
+        assert_eq!(again, doc);
+        // A file without sites is written as before.
+        let apps = RightsDoc::of(&doc.saved().unwrap());
+        assert!(!serde_json::to_string(&apps).unwrap().contains("sites"));
+        // Anything else under a site, or a site not written as one, is damage.
+        assert!(
+            serde_json::from_str::<RightsDoc>(r#"{"sites":{"https://a.example":{"seen":true}}}"#)
+                .is_err()
+        );
+        for bad in ["mail.example.com", "ftp://x", "https://", "https://a b"] {
+            let mut d = doc.clone();
+            d.sites.insert(bad.into(), SiteEntry::default());
+            assert_eq!(d.saved_sites(|_| true), None, "{bad}");
+        }
+        assert_eq!(doc.saved_sites(|_| false), None);
     }
 
     #[test]

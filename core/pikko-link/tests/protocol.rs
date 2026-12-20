@@ -8,7 +8,9 @@ use pikko_agent::secrets::SecretStore;
 use pikko_link::allow::Level;
 use pikko_link::frame::{self, Joined, MAX_MESSAGE, PIECE, Reassembler};
 use pikko_link::noise::{self, Channel};
-use pikko_link::questions::{ALREADY_ANSWERED, NOT_SHOWN, Questions, TOO_LATE};
+use pikko_link::questions::{
+    ALREADY_ANSWERED, APPROVE_ON_COMPUTER, NOT_SHOWN, Questions, TOO_LATE,
+};
 use pikko_link::store::{PushPlatform, PushToken, SECRET_NAME, Store, hex, unhex};
 use proptest::prelude::*;
 use uuid::Uuid;
@@ -316,4 +318,36 @@ fn a_record_saved_before_protocol_3_still_reads_and_saves_without_a_token_field(
     assert_eq!(store.phones().len(), 1);
     assert_eq!(store.phones()[0].push, None);
     assert!(!secrets.get(SECRET_NAME).unwrap().contains("push"));
+}
+
+/// A send, delete or spend on a web page is said yes to on the computer,
+/// which shows the real button (Task 44f): a phone's yes is refused and the
+/// question stays open; its no still counts.
+#[test]
+fn a_web_send_is_approved_on_the_computer_only() {
+    let t0 = Instant::now();
+    let mut q = Questions::new(Duration::from_secs(600));
+    let web = Uuid::new_v4();
+    q.opened(web, t0);
+    q.details(
+        web,
+        &[
+            "This is on mail.example.com.".to_string(),
+            APPROVE_ON_COMPUTER.to_string(),
+        ],
+    );
+    assert_eq!(q.phone_may_approve(web), Err(APPROVE_ON_COMPUTER));
+    assert!(q.remaining(web, t0).is_some(), "still open");
+    assert_eq!(
+        q.take_for_answer(web, true, t0),
+        Ok(()),
+        "a no may close it"
+    );
+    let other = Uuid::new_v4();
+    q.opened(other, t0);
+    q.details(
+        other,
+        &["Check the screen on your computer before you approve.".to_string()],
+    );
+    assert_eq!(q.phone_may_approve(other), Ok(()));
 }

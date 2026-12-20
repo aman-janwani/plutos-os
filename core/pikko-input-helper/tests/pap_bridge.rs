@@ -1048,3 +1048,94 @@ fn the_same_object_under_two_windows_appears_once() {
     assert_eq!(shared, 1);
     assert_eq!(b[0].row_count, Some(1), "window Two says it has one child");
 }
+
+/// A window that draws its own shadow, as Firefox does on Wayland: its own
+/// extents start at (26, 23) in its surface, its objects' too; the
+/// compositor's window is the one without the shadow.
+fn shadowed(page_extents: Value) -> String {
+    shadowed_wide(page_extents, 480)
+}
+
+fn shadowed_wide(page_extents: Value, width: u32) -> String {
+    let mut button = node("push button", "Compose", &["sensitive", "showing"], 0);
+    button["extents"] = json!({"x": 36, "y": 93, "width": 100, "height": 20});
+    let mut page = node("document web", "Inbox", &["sensitive", "showing"], 0);
+    page["extents"] = page_extents;
+    page["children"] = json!([button]);
+    let mut content = node("internal frame", "", &["sensitive", "showing"], 0);
+    content["extents"] = json!({"x": 26, "y": 83, "width": 480, "height": 300});
+    content["children"] = json!([page]);
+    json!({"apps": [{"name": "made-up", "pid": 7, "root": {
+        "role": "application", "name": "made-up", "states": [], "extents": null,
+        "children": [{
+            "role": "frame", "name": "Made up", "states": ["sensitive", "showing"],
+            "extents": {"x": 26, "y": 23, "width": width, "height": 360},
+            "children": [content]
+        }]
+    }}]})
+    .to_string()
+}
+
+#[test]
+fn a_window_that_draws_its_own_shadow_is_read() {
+    let mut ids = IdAlloc::new();
+    let page = json!({"x": 26, "y": 83, "width": 480, "height": 300});
+    let (nodes, _) = only_read(bridge(&shadowed(page), &[made_up_window()], &mut ids));
+    // Placed from the window, not from the shadow's corner.
+    assert_eq!(
+        nodes[0].bounds,
+        Some(RectI {
+            x: 0,
+            y: 0,
+            w: 480,
+            h: 360
+        })
+    );
+    let compose = named(&nodes, Role::Button, "Compose");
+    assert_eq!(
+        compose.bounds,
+        Some(RectI {
+            x: 10,
+            y: 70,
+            w: 100,
+            h: 20
+        })
+    );
+    assert!(!compose.states.contains(States::OFFSCREEN));
+}
+
+#[test]
+fn a_page_with_no_place_takes_its_frames() {
+    // Firefox gives a page in its parent process (-1, -1, -1, -1).
+    let mut ids = IdAlloc::new();
+    let none = json!({"x": -1, "y": -1, "width": -1, "height": -1});
+    let (nodes, _) = only_read(bridge(&shadowed(none), &[made_up_window()], &mut ids));
+    let page = nodes.iter().find(|n| n.name == "Inbox").expect("the page");
+    assert_eq!(
+        page.bounds,
+        Some(RectI {
+            x: 0,
+            y: 60,
+            w: 480,
+            h: 300
+        })
+    );
+    assert!(!page.states.contains(States::OFFSCREEN));
+    assert!(
+        nodes.iter().any(|n| n.name == "Compose"),
+        "what is in it is read"
+    );
+}
+
+#[test]
+fn a_window_whose_size_isnt_the_compositors_stays_hidden() {
+    // Failing closed: a window that can't be matched is hidden whole.
+    let mut ids = IdAlloc::new();
+    let page = json!({"x": 26, "y": 83, "width": 480, "height": 300});
+    let json = shadowed_wide(page, 600);
+    let out = bridge(&json, &[made_up_window()], &mut ids);
+    assert!(
+        matches!(out[0].1, BridgeRead::HiddenWhole { .. }),
+        "{out:?}"
+    );
+}

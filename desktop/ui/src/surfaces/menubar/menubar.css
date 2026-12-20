@@ -542,6 +542,16 @@
   outline: var(--focus-ring);
   outline-offset: 2px;
 }
+/* A browser's page: the site, as the browser gave it (Task 44a). */
+.reading-site {
+  margin: 0 0 4px;
+  color: var(--on-dark);
+  opacity: 0.72;
+  font-family: var(--font-ui);
+  font-size: var(--fs-footnote);
+  line-height: var(--lh-footnote);
+  overflow-wrap: anywhere;
+}
 
 /* While the bar holds the keyboard (Super+M): a clear layer over the
    screen takes the click that gives it back. */

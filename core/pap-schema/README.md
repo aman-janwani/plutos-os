@@ -6,7 +6,27 @@ parts and the JSON debug mirror.
 
 - Schema: [`docs/design/pap/pap-v1.proto`](../../docs/design/pap/pap-v1.proto)
 - Spec: [`docs/design/2026-12-15-plutos-agent-protocol.md`](../../docs/design/2026-12-15-plutos-agent-protocol.md)
+- Overview, versioning rules and the contributor projects: [`docs/design/pap/README.md`](../../docs/design/pap/README.md)
+- Licence: Apache-2.0
 
 `src/gen/` is generated from the schema and committed. After changing the
 schema, regenerate it with `PAP_REGEN=1 cargo test -p pap-schema --test regen`;
 no system `protoc` is needed.
+
+## Tests and CI
+
+`cargo test -p pap-schema` runs the codec and ring tests, `regen` (the
+committed `src/gen/` matches the schema) and `frozen` (no field or enum number
+in `tests/frozen-fields.txt` changed). When you add a field, freeze its number
+with `PAP_FREEZE=1 cargo test -p pap-schema --test frozen`.
+
+The `pap` job in [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)
+runs these tests on every pull request that is not a draft, and checks the C
+bindings made from the same schema (`desktop/pap-qt/regen.sh --check`). The
+conformance app ([`core/pap-conformance`](../pap-conformance)) needs a
+compositor, so it runs in full runs only: the `os-labwc` job, rig tests
+`pap_conformance` and `pap_qt`.
+
+## Good first issues
+
+See [`docs/design/pap/good-first-issues.md`](../../docs/design/pap/good-first-issues.md#pap-schema).

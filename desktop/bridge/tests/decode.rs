@@ -254,10 +254,23 @@ fn the_menu_bar_can_ask_to_stop_reading_one_app() {
             apps: vec![PapReadingView {
                 app_id: "org.example.Mail".into(),
                 name: "Mail".into(),
+                site: None,
             }],
         })
         .unwrap(),
         serde_json::json!({"event":"pap_reading","data":{"apps":[{"app_id":"org.example.Mail","name":"Mail"}]}})
+    );
+    // A browser's entry names the page's site (Task 44a).
+    assert_eq!(
+        serde_json::to_value(Event::PapReading {
+            apps: vec![PapReadingView {
+                app_id: "firefox".into(),
+                name: "Firefox".into(),
+                site: Some("mail.example.com".into()),
+            }],
+        })
+        .unwrap(),
+        serde_json::json!({"event":"pap_reading","data":{"apps":[{"app_id":"firefox","name":"Firefox","site":"mail.example.com"}]}})
     );
 }
 
@@ -3143,6 +3156,7 @@ fn a_queued_chat_card_has_its_own_event() {
         place: Some(pikko_ipc::Where::Device),
         always_label: None,
         decline_label: None,
+        picture: None,
     };
     let v = serde_json::to_value(Event::AgentCardQueued(card.clone())).unwrap();
     assert_eq!(v["event"], "agent_card_queued");

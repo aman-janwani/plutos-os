@@ -1,0 +1,13 @@
+#!/bin/sh
+# Loads Plutos Browser's AppArmor profile (/etc/apparmor.d/pikko-browser),
+# which lets WebKit's sandbox make its user namespaces. As dh_apparmor's
+# snippet does, it loads nothing when the profile is disabled
+# (/etc/apparmor.d/disable/pikko-browser), in a chroot (an image being built:
+# AppArmor loads it at boot) or when AppArmor is off. Never fails the install.
+set -e
+if [ "$1" = "configure" ] && [ ! -e /etc/apparmor.d/disable/pikko-browser ] && ! ischroot 2>/dev/null; then
+    if command -v aa-enabled >/dev/null 2>&1 && aa-enabled --quiet 2>/dev/null && command -v apparmor_parser >/dev/null 2>&1; then
+        apparmor_parser -r -T -W /etc/apparmor.d/pikko-browser || true
+    fi
+fi
+exit 0

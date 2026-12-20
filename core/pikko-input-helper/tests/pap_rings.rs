@@ -372,7 +372,10 @@ fn a_snapshot_that_stops_half_way_is_asked_for_again() {
 fn an_unknown_kind_is_skipped_and_the_stream_goes_on() {
     let now = Instant::now();
     let (mut st, mut s, mut p) = started(&["Save"], now);
-    let mut odd = p.frame(Body::Settle(pb::Settle { busy: false }));
+    let mut odd = p.frame(Body::Settle(pb::Settle {
+        busy: false,
+        test_sent_unix_us: None,
+    }));
     odd[6..8].copy_from_slice(&99u16.to_le_bytes());
     let next = p.change(&["Open"]);
     st.frame(&mut s, odd, now);

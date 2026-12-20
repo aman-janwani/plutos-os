@@ -1,0 +1,19 @@
+[package]
+name = "pikko-browser-pages"
+description = "Plutos Browser's web process extension: tells the browser how much memory each page's web process uses. Reads no page content and runs no script. Linux only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+build = "build.rs"
+
+[lib]
+# WebKit loads it into every page's web process (from the folder the page
+# context names; 45l installs it in /usr/lib/pikko-browser/web-process-extensions).
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+glib-sys = "0.22"
+gobject-sys = "0.22"

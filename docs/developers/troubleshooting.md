@@ -31,7 +31,7 @@ pikko pap dump | jq -r '.[].nodes[] | select(.role == "Window") | .name'
 Plutos hides a window that it can't read completely. Go through these in order.
 
 1. **Is it minimised?** Minimised windows aren't read.
-2. **Is the word "Private" or "Incognito" in its title?** Then it's hidden on purpose, also when it's part of a longer title.
+2. **Is the word "Private" or "Incognito" in its title, or is it a browser's private window in another language?** Then it's hidden on purpose, also when the word is part of a longer title.
 3. **Is it on the person's own list?** Look in `~/.config/pikko/never-show.toml`.
 4. **Does the app answer?** If it does slow work on its main thread, it can't answer in time. Move that work to another thread.
 5. **Is it very large?** A table that puts every row in the window can go over the [limits](limits-and-rules.md#reading-a-window). Use a control that makes only the visible rows.

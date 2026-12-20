@@ -37,6 +37,7 @@ pub mod layout;
 pub mod read_plan;
 #[cfg(target_os = "linux")]
 pub mod selftest;
+pub mod tiles;
 #[cfg(target_os = "linux")]
 pub mod toplevels;
 pub mod windows;

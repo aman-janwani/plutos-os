@@ -553,6 +553,208 @@ pub fn risk_name<'a>(path: &[&'a Node]) -> &'a str {
     }
 }
 
+// ---- a page that isn't Plutos's (Task 44f) ------------------------------------
+
+/// What opens one of Plutos's marks in a node's description (Task 44e).
+/// A page can't write it: every string read from a page is scrubbed of it.
+pub const MARK_OPEN: char = '\u{27e6}';
+/// What closes a mark.
+pub const MARK_CLOSE: char = '\u{27e7}';
+
+/// What Plutos said about a node of an outside page, in the marks at the
+/// front of its description (Task 44e's `outside.ts`). Every mark only
+/// ever adds a reason to ask, so one written by anybody else (on a route
+/// that doesn't scrub them) can't make anything ask less.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageMarks {
+    /// "the screen shows: WORDS": the words a person sees on it, when its
+    /// name says something else.
+    pub screen_shows: Option<String>,
+    /// "not shown on screen": the control shows no words; its name is a
+    /// label for screen readers.
+    pub not_shown: bool,
+    /// "shape: submit|search|link": what it does, whatever it says.
+    pub shape: Option<String>,
+    /// "risk at least: RISK": the page's own word and the shape, a floor.
+    /// A risk word Plutos doesn't know reads as send.
+    pub floor: Risk,
+    /// "goes to: SITE" (Task 44c: a link's or a form's site, never its
+    /// path; the helper keeps the whole address), or 44e's "form sends to:
+    /// URL": where it goes, as written.
+    pub goes_to: Option<String>,
+    /// "link to this site", "link to another site", "form to this site",
+    /// "form to another site" (Task 44c): what it is ("link" or "form")
+    /// and whether it leaves the page's site.
+    pub leads: Option<(String, bool)>,
+}
+
+impl PageMarks {
+    /// True when the description held any mark.
+    pub fn any(&self) -> bool {
+        self.screen_shows.is_some()
+            || self.not_shown
+            || self.shape.is_some()
+            || self.floor > Risk::Read
+            || self.goes_to.is_some()
+            || self.leads.is_some()
+    }
+}
+
+/// The marks in `description` (see [`PageMarks`]).
+pub fn page_marks(description: &str) -> PageMarks {
+    let mut out = PageMarks {
+        screen_shows: None,
+        not_shown: false,
+        shape: None,
+        floor: Risk::Read,
+        goes_to: None,
+        leads: None,
+    };
+    let mut rest = description;
+    while let Some(at) = rest.find(MARK_OPEN) {
+        let inside = &rest[at + MARK_OPEN.len_utf8()..];
+        let Some(end) = inside.find(MARK_CLOSE) else {
+            break;
+        };
+        // A mark ends at its own close: one opened inside it starts again.
+        let mark = match inside[..end].rfind(MARK_OPEN) {
+            Some(i) => &inside[i + MARK_OPEN.len_utf8()..end],
+            None => &inside[..end],
+        };
+        rest = &inside[end + MARK_CLOSE.len_utf8()..];
+        if let Some(words) = mark.strip_prefix("the screen shows: ") {
+            let words = match out.screen_shows.take() {
+                Some(before) => format!("{before} {words}"),
+                None => words.to_string(),
+            };
+            out.screen_shows = Some(words);
+        } else if mark == "not shown on screen" {
+            out.not_shown = true;
+        } else if let Some(shape) = mark.strip_prefix("shape: ") {
+            let shape = shape.trim().to_lowercase();
+            // Submit wins over anything else said.
+            if out.shape.as_deref() != Some("submit") {
+                out.shape = Some(shape);
+            }
+        } else if let Some(to) = mark
+            .strip_prefix("goes to: ")
+            .or_else(|| mark.strip_prefix("form sends to: "))
+        {
+            out.goes_to = Some(to.trim().to_string());
+        } else if let Some((what, place)) = mark.split_once(" to ")
+            && matches!(what, "link" | "form")
+            && matches!(place, "this site" | "another site")
+        {
+            let elsewhere = place == "another site";
+            // Once said to leave the site, it leaves it.
+            let before = out.leads.as_ref().is_some_and(|(_, e)| *e);
+            out.leads = Some((what.to_string(), elsewhere || before));
+            // A form that sends to another site sends what it holds there.
+            if what == "form" && elsewhere {
+                out.floor = out.floor.max(Risk::Send);
+            }
+        } else if let Some(r) = mark.strip_prefix("risk at least: ") {
+            let r = match r.trim().to_lowercase().as_str() {
+                "read" => Risk::Read,
+                "change" => Risk::Change,
+                "send" => Risk::Send,
+                "delete" => Risk::Delete,
+                "spend" => Risk::Spend,
+                _ => Risk::Send,
+            };
+            out.floor = out.floor.max(r);
+        }
+    }
+    out
+}
+
+/// The site of the page the last node of `path` (root first) is on: the
+/// nearest node with one (Task 44a). None outside a browser's page.
+pub fn site_of<'a>(path: &[&'a Node]) -> Option<&'a str> {
+    path.iter().rev().find_map(|n| n.site.as_deref())
+}
+
+/// Whether `c` is part of a word: a letter or digit of any script, a
+/// combining mark (a Tamil or Hindi vowel sign, a virama) or a joiner, so a
+/// word is never cut inside a syllable.
+pub fn in_word(c: char) -> bool {
+    c.is_alphanumeric() || is_combining_mark(c) || matches!(c, '\u{200c}' | '\u{200d}')
+}
+
+/// Whether `text` has a word Plutos can read: a letter of any script.
+/// Symbols, pictures and digits alone aren't words.
+pub fn has_words(text: &str) -> bool {
+    readings(text)
+        .iter()
+        .any(|t| t.chars().any(char::is_alphabetic))
+}
+
+/// Plutos's own reading of how risky `verb` (an app verb's id and `label`,
+/// or a standard verb) on the last node of `path` is: [`plutos_risk`] on
+/// the node's name ([`risk_name`]), and on a node of an outside page also
+/// what Plutos said of it there (Task 44f), for any verb but the two
+/// scrolls and focus, which change nothing on the page:
+///
+/// - its marks ([`page_marks`]): their floor, a submit is send whatever it
+///   says (a plain search is its own shape), and the words the screen
+///   shows are read as its name is;
+/// - on a page (a node with a site above it), a control whose name, or the
+///   words it shows, have no word Plutos can read, whose name nobody sees,
+///   or whose words on screen differ from its name, is send: it asks first
+///   and shows its pixels. Typing has its own rule (agentd's);
+/// - on a page, a press of a button inside a form whose shape no mark says
+///   (the bridge's route) is send (ADR-0044).
+///
+/// agentd judges with it, and the helper checks again with it on the tree
+/// that was judged, so both read the same marks.
+pub fn node_risk(verb: &str, label: &str, path: &[&Node]) -> Risk {
+    let risk = plutos_risk(verb, label, risk_name(path));
+    let Some(n) = path.last() else {
+        return risk;
+    };
+    if matches!(verb, "scroll_into_view" | "scroll_by" | "focus") {
+        return risk;
+    }
+    let marks = page_marks(&n.description);
+    let on_page = site_of(path).is_some();
+    if !marks.any() && !on_page {
+        return risk;
+    }
+    let mut risk = risk.max(marks.floor);
+    if marks.shape.as_deref() == Some("submit") {
+        risk = risk.max(Risk::Send);
+    }
+    if let Some(words) = &marks.screen_shows {
+        risk = risk.max(plutos_risk("", "", words));
+    }
+    // Either its name or the words it shows without words: a mark can
+    // only add a reason to ask, never take the name's away.
+    let unreadable = marks.not_shown
+        || !has_words(&n.name)
+        || marks.screen_shows.as_deref().is_some_and(|w| !has_words(w));
+    // Words on screen other than its name: it can't be judged by either
+    // alone, so it asks too (with the higher risk of the two, above).
+    let two_faced = marks.screen_shows.is_some();
+    if on_page && verb != "set_value" && (unreadable || two_faced) && n.role != Role::Window {
+        risk = risk.max(Risk::Send);
+    }
+    // A button pressed on a page inside a form (a form ancestor in the
+    // tree, hidden or closed or not) may submit it, so it is a send
+    // whatever it says, unless the add-on's route said its shape (a plain
+    // search, or `other`). Any other button is judged by its words and
+    // shape, as in apps (ADR-0044); an unreadable one asks (above).
+    let in_form = path[..path.len() - 1].iter().any(|a| a.role == Role::Form);
+    if on_page
+        && verb == "press"
+        && matches!(n.role, Role::Button | Role::DefaultButton)
+        && in_form
+        && marks.shape.is_none()
+    {
+        risk = risk.max(Risk::Send);
+    }
+    risk
+}
+
 /// `text`'s words, in small letters. With `marks`, a combining mark is part
 /// of its word (Hindi and Bengali can't be written without them).
 fn words(text: &str, marks: bool) -> Vec<String> {

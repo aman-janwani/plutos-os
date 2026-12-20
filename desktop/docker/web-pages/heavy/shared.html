@@ -1,0 +1,25 @@
+<!doctype html>
+<!-- Test page (Task 45f): uses a shared worker and a service worker of its
+     site. The title shows the worker's count ("shared N") and the service
+     worker's own count ("sw M"); both keep rising while each worker lives. -->
+<meta charset="utf-8">
+<title>shared</title>
+<script>
+  let n = 0;
+  let m = "-";
+  const show = () => { document.title = "shared " + n + " sw " + m; };
+  const w = new SharedWorker("shared-worker.js");
+  w.port.onmessage = (e) => { n = e.data; show(); };
+  w.port.start();
+  navigator.serviceWorker.register("sw.js").catch(() => { m = "none"; });
+  setInterval(async () => {
+    if (navigator.serviceWorker.controller) {
+      try {
+        m = await (await fetch("/sw-ping")).text();
+      } catch (e) {
+        m = "x";
+      }
+    }
+    show();
+  }, 500);
+</script>

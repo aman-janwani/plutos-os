@@ -4,4 +4,9 @@
  * One app the looking dot lists: its id, which "Stop reading" names, and
  * its name as shown (plain text).
  */
-export type PapReadingView = { app_id: string, name: string, };
+export type PapReadingView = { app_id: string, name: string, 
+/**
+ * For a browser, the site of the page read (`mail.example.com`, as
+ * people read it), so the dot names it (Task 44a).
+ */
+site?: string, };

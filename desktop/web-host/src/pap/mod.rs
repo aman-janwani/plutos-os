@@ -248,6 +248,21 @@ fn system_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// The app's busy or idle frame. In test builds an idle one says when it
+/// was sent (`Settle.test_sent_unix_us`): the stage 4 benchmark times
+/// agentd's wake from it (Task 30). Other builds never stamp it.
+fn settle_frame(busy: bool) -> Body {
+    let stamp = (cfg!(feature = "test-hooks") && !busy).then(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
+    });
+    Body::Settle(pb::Settle {
+        busy,
+        test_sent_unix_us: stamp,
+    })
+}
+
 /// Something that reached the surface from its carrier, handled once the
 /// surface is free (a carrier may call back while the surface is busy).
 enum Queued {
@@ -739,7 +754,10 @@ impl Inner {
         if self.sources.values().all(|s| s.root.is_none()) {
             return;
         }
-        let busy = Body::Settle(pb::Settle { busy: self.busy });
+        let busy = Body::Settle(pb::Settle {
+            busy: self.busy,
+            test_sent_unix_us: None,
+        });
         if let Err(e) = self
             .rebuild(Change::Keep)
             .and_then(|()| self.send_checked(vec![busy], None).map(|_| ()))
@@ -1125,7 +1143,7 @@ impl Inner {
             return Ok(());
         }
         self.busy = any;
-        self.send_one(source, &[seq], Body::Settle(pb::Settle { busy: any }))
+        self.send_one(source, &[seq], settle_frame(any))
     }
 
     fn send_one(&mut self, source: u16, seqs: &[u64], body: Body) -> Result<(), String> {
@@ -1197,7 +1215,7 @@ impl Inner {
         let any = self.sources.values().any(|s| s.busy);
         if any != self.busy {
             self.busy = any;
-            if let Err(e) = self.send_checked(vec![Body::Settle(pb::Settle { busy: any })], None) {
+            if let Err(e) = self.send_checked(vec![settle_frame(any)], None) {
                 eprintln!("pap: {} could not settle: {e}", self.app_id);
             }
         }

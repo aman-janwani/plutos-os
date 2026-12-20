@@ -159,6 +159,9 @@ fn node(n: &pb::Node, strings: &StringTable) -> Value {
     if let Some(c) = n.row_count {
         m.insert("row_count".into(), json!(c));
     }
+    if let Some(r) = n.site_ref {
+        put_ref(&mut m, "site", r, strings);
+    }
     Value::Object(m)
 }
 

@@ -1,0 +1,9 @@
+#!/bin/sh
+# On purge, removes what loading Plutos Browser's AppArmor profile left
+# behind: its compiled cache and a local override, if any (dpkg removes the
+# profile itself, a conffile). Never fails.
+set -e
+if [ "$1" = "purge" ]; then
+    rm -f /var/cache/apparmor/*/pikko-browser /etc/apparmor.d/local/pikko-browser || true
+fi
+exit 0

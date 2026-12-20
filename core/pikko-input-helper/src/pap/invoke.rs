@@ -39,9 +39,17 @@
 //!   what came of it.
 //!
 //! The risk is the higher of the app's and Plutos's own reading of the
-//! verb's words (`plutos_risk`, the same function agentd judged with, on
+//! verb's words (`node_risk`, the same function agentd judged with, on
 //! the same words): an app can't make a send look like a save. A fallback
 //! goes by the higher of that and what agentd judged.
+//!
+//! A node of a browser's document (Task 44c, `browser`) takes the standard
+//! verbs only; its name and description must be what was judged, and the
+//! invoke carries what was judged (`expect`, read off the node as agentd
+//! saw it), which the page checks again as the action starts. The
+//! compositor never sees it, so the helper's own gate comes first
+//! (`browser::document_gate`): the lock, the browser's and the site's
+//! `act`, the rate, and the page read again (its site, the tab shown).
 
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -50,30 +58,31 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use pap_schema::pb;
-use pap_tree::{Action, Mirror, Node, ParamSpec, Risk, Role, States};
+use pap_tree::{Action, Mirror, Node, ParamSpec, Risk, Role, States, node_risk};
 use pikko_agent::computer::bench::Fallback;
 use pikko_agent::computer::helper::INPUT_CUT_SHORT;
-pub use pikko_agent::computer::pap::{APP_REFUSED, CHANGED};
+pub use pikko_agent::computer::pap::{APP_REFUSED, CANT_CHECK_TOP, CHANGED};
 use pikko_agent::computer::pap::{
     INVOKE_INPUT_BY, PapFiles, PapFilesQuery, PapInvoke, PapInvokeOutcome,
 };
 use pikko_agent::computer::rules::{
-    CANT_DO_THAT, SETTINGS_APP, only_scrolls, path_to, plutos_risk, risk_name, standard_verb,
-    window_app,
+    CANT_DO_THAT, SETTINGS_APP, only_scrolls, path_to, standard_verb, window_app,
 };
 pub use pikko_agent::computer::rules::{
-    NO_ACT_WORDS, SEE_ONLY_WORDS, SETTINGS_WORDS, UNPROVEN_WORDS,
+    NO_ACT_SITE_WORDS, NO_ACT_WORDS, SEE_ONLY_WORDS, SETTINGS_WORDS, UNPROVEN_WORDS,
 };
 use pikko_agent::computer::{HelperError, Point};
 use serde_json::Value;
 
 use super::bridge::label;
 use super::bridge_act::{self, BridgeBus, BridgeJob};
+use super::browser::{DocPlace, document_gate, judged, site_only};
 use super::desktop::{Desktop, NodeOrigin, SourceRef};
 use super::ids::{FIRST_ID_HIGH, FIRST_ID_LOW, MAX_ID, boot_random};
-use super::sources::{ACT, InvokeError, Refusal, SharedSources, Sources, window_sources};
+use super::sources::{ACT, DocInfo, InvokeError, Refusal, SharedSources, Sources, window_sources};
 use super::wait::{NoWatch, WaitLimits, WaitWatch, prepare, wait};
 use crate::pikko::windows::CompWindow;
+use pap_page::browser::InvokeExpect;
 
 /// What a change that wasn't answered in time says.
 pub const TIMED_OUT: &str = "It didn't answer in time; it may or may not have happened.";
@@ -174,6 +183,9 @@ enum Plan {
         /// The desktop node to press if it falls back (a press only), and
         /// its name in the tree that was judged.
         press: Option<Press>,
+        /// A browser's document (Task 44c): where it is, where its tree was
+        /// placed, and what the node was judged as.
+        doc: Option<Box<DocInvoke>>,
     },
     /// A node the bridge read: its app's accessibility action when the
     /// helper knows its object (`job`), else, or when the app can't, input
@@ -182,9 +194,19 @@ enum Plan {
         risk: Risk,
         press: Option<Press>,
         job: Option<Box<BridgeJob>>,
+        /// On a browser's page: a press there is hit-tested first.
+        on_page: bool,
     },
     /// Nothing to do: the answer.
     Answer(PapInvokeOutcome),
+}
+
+/// An invoke on a browser's document (Task 44c).
+#[derive(Debug)]
+struct DocInvoke {
+    info: DocInfo,
+    place: Option<DocPlace>,
+    expect: InvokeExpect,
 }
 
 /// A node to press: its desktop id and the name it was judged by.
@@ -332,7 +354,7 @@ fn plan_now(desktop: &Desktop, sources: &Sources, inv: &PapInvoke) -> Plan {
         let Some(live) = s.mirror.action(r.index) else {
             return refused(CHANGED);
         };
-        return native(&s.mirror, r.source, s.mirror.root_id(), "", live, inv);
+        return native(&s.mirror, r.source, s.mirror.root_id(), &[], live, inv);
     };
     // The node as it was judged.
     let Some(was) = seen.node(id) else {
@@ -340,14 +362,15 @@ fn plan_now(desktop: &Desktop, sources: &Sources, inv: &PapInvoke) -> Plan {
     };
     let seen_path = path_to(seen, id);
     // The words judged: the node's name as the model saw it, never a
-    // window's title (the rule agentd judged by).
-    let risk_words = risk_name(&seen_path);
+    // window's title, and on a page what Plutos marked on it (`node_risk`,
+    // the rule agentd judged by).
     let in_settings = window_app(&seen_path) == Some(SETTINGS_APP);
     match desktop.node_origin(id) {
         NodeOrigin::Gone => gone(),
         NodeOrigin::Helper => refused(CANT_DO_THAT),
         NodeOrigin::Bridge => match bridge_act::plan(desktop, seen, id, was, inv) {
             Ok(b) => Plan::Bridge {
+                on_page: b.on_page,
                 risk: b.risk,
                 press: b.press.then_some(Press { id, name: b.name }),
                 job: b.job.map(Box::new),
@@ -365,12 +388,32 @@ fn plan_now(desktop: &Desktop, sources: &Sources, inv: &PapInvoke) -> Plan {
             if !only_scrolls(verb) && (in_settings || s.app_id == SETTINGS_APP) {
                 return refused(SETTINGS_WORDS);
             }
+            // A browser's document: standard verbs only, on a node that
+            // still says what was judged, its addresses cut to their sites
+            // as agentd saw them. The expectation is filled here, from the
+            // document's mirror, full addresses and all (the page checks it
+            // again); agentd never sees it.
+            let doc = match &s.document {
+                None => None,
+                Some(_) if standard.is_none() => return refused(CANT_DO_THAT),
+                Some(info)
+                    if site_only(&label(&n.description), info.site.as_ref()) != was.description =>
+                {
+                    return refused(CHANGED);
+                }
+                Some(info) => Some(Box::new(DocInvoke {
+                    info: info.clone(),
+                    place: desktop.doc_place(src.serial).cloned(),
+                    expect: judged(&was.name, &label(&n.description)),
+                })),
+            };
             if !only_scrolls(verb) && see_only(m, own) {
                 return refused(SEE_ONLY_WORDS);
             }
             // The window's name is the compositor's title; any other node's
             // is the app's, and must be what was judged.
-            let is_window = own == m.root_id();
+            // A browser's document is no window: its root's name counts.
+            let is_window = own == m.root_id() && s.document.is_none();
             if !is_window && label(&n.name) != was.name {
                 return refused(CHANGED);
             }
@@ -382,7 +425,12 @@ fn plan_now(desktop: &Desktop, sources: &Sources, inv: &PapInvoke) -> Plan {
                     if !n.actions.contains(&index) {
                         return refused(CHANGED);
                     }
-                    standard_native(n, src, own, index, (id, was, risk_words), inv)
+                    let mut planned =
+                        standard_native(n, src, own, index, (id, was, seen_path.as_slice()), inv);
+                    if let Plan::Native { doc: d, .. } = &mut planned {
+                        *d = doc;
+                    }
+                    planned
                 }
                 None => {
                     // The verb on the node as judged, then the same verb at
@@ -408,7 +456,7 @@ fn plan_now(desktop: &Desktop, sources: &Sources, inv: &PapInvoke) -> Plan {
                     if !is_window && !n.actions.contains(&r.index) {
                         return refused(CHANGED);
                     }
-                    native(m, src, own, risk_words, live, inv)
+                    native(m, src, own, &seen_path, live, inv)
                 }
             }
         }
@@ -416,13 +464,13 @@ fn plan_now(desktop: &Desktop, sources: &Sources, inv: &PapInvoke) -> Plan {
 }
 
 /// A standard verb on provider node `n`: desktop id `id`, judged as `was`
-/// with `name` its words for the risk (see `risk_name`).
+/// at the end of `path` (the judged tree's), which `node_risk` reads.
 fn standard_native(
     n: &Node,
     src: SourceRef,
     own: u64,
     index: u32,
-    (id, was, name): (u64, &Node, &str),
+    (id, was, path): (u64, &Node, &[&Node]),
     inv: &PapInvoke,
 ) -> Plan {
     let verb = inv.action.as_str();
@@ -438,23 +486,25 @@ fn standard_native(
         node: Some(own),
         action: index,
         params,
-        risk: plutos_risk(verb, "", name),
+        risk: node_risk(verb, "", path),
         shortcut: None,
         press: (verb == "press").then(|| Press {
             id,
             name: was.name.clone(),
         }),
+        doc: None,
     }
 }
 
 /// App verb `desc` of the source (its descriptor now), asked on provider
-/// node `own`, whose `name` counts for the risk (`risk_name`: empty for a
-/// window or no node, as agentd counts it).
+/// node `own`, at the end of `path` in the judged tree (empty for no node),
+/// which counts for the risk (`node_risk`: a window's title never does, as
+/// agentd counts it).
 fn native(
     m: &Mirror,
     src: SourceRef,
     own: u64,
-    name: &str,
+    path: &[&Node],
     desc: &Action,
     inv: &PapInvoke,
 ) -> Plan {
@@ -471,9 +521,10 @@ fn native(
         node: None,
         action: desc.index,
         params,
-        risk: desc.risk.max(plutos_risk(&desc.id, &desc.label, name)),
+        risk: desc.risk.max(node_risk(&desc.id, &desc.label, path)),
         shortcut: desc.shortcut.clone().filter(|s| !s.trim().is_empty()),
         press: None,
+        doc: None,
     }
 }
 
@@ -570,11 +621,26 @@ async fn invoke_once(
         let s = lock(native);
         plan(&d, &s, &inv)
     };
-    let (src, node, action, params, risk, shortcut, press) = match planned {
+    let (src, node, action, params, risk, shortcut, press, doc) = match planned {
         Plan::Answer(o) => return Ok(o),
-        Plan::Bridge { risk, press, job } => {
+        Plan::Bridge {
+            risk,
+            press,
+            job,
+            on_page,
+        } => {
             let risk = risk.max(inv.risk);
             let mut tried = false;
+            // A press on a page with no way to check what is on top of it
+            // (its object isn't known, or no bus) is never done by the
+            // mouse unchecked: agentd asks first (Task 44f).
+            if on_page
+                && press.is_some()
+                && !inv.press_unchecked
+                && (job.is_none() || env.bridge().is_none())
+            {
+                return Ok(PapInvokeOutcome::Refused(CANT_CHECK_TOP.into()));
+            }
             if let (Some(job), Some(bus)) = (job, env.bridge()) {
                 // Nothing lands over what the person is typing.
                 if env.user_active_since(began).await? {
@@ -608,8 +674,18 @@ async fn invoke_once(
             risk,
             shortcut,
             press,
-        } => (src, node, action, params, risk, shortcut, press),
+            doc,
+        } => (src, node, action, params, risk, shortcut, press, doc),
     };
+    // A browser's document: the helper is its only gate (Task 44c).
+    if let Some(d) = &doc {
+        let Some(bus) = env.bridge() else {
+            return Ok(PapInvokeOutcome::Refused(CANT_DO_THAT.into()));
+        };
+        if let Err(o) = document_gate(bus, &d.info, d.place.as_ref()).await? {
+            return Ok(o);
+        }
+    }
     // `wait_for` stays here: the app never sees it.
     let request_id = ids.take();
     let msg = pb::Invoke {
@@ -621,7 +697,10 @@ async fn invoke_once(
         deadline_unix_ms: env.now_unix_ms().saturating_add(u64::from(inv.timeout_ms)),
     };
     let sent = match lock(native).by_ref_mut(&src) {
-        Some(s) => s.send_invoke(msg),
+        Some(s) => match doc {
+            Some(d) => s.send_invoke_expecting(msg, d.expect),
+            None => s.send_invoke(msg),
+        },
         None => return Ok(PapInvokeOutcome::Gone),
     };
     let rx = match sent {
@@ -951,6 +1030,204 @@ fn refusal_at(
     };
     hit.then_some(SEE_ONLY_WORDS)
 }
+
+/// What the site rules say of a click or keystroke of a text-loop session
+/// (Task 44a).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SiteVerdict {
+    /// Not on a browser's page: the other rules decide.
+    Fine,
+    /// Refused, in these words.
+    Refuse(&'static str),
+    /// It lands on (or types into) page node `page`, whose site `site` may
+    /// be used: the page's address is read again just before, and the input
+    /// goes only if it is still that site.
+    Recheck { page: u64, site: String },
+}
+
+/// The site rules for a click at `at` (None for keys: the focused window's
+/// focus) of a text-loop session (Task 44a), told by `sent` (the trees sent,
+/// newest first), `window_of` (which compositor window a tree's window node
+/// is) and `sites` (the sites' rights decided). In a browser's window:
+/// - a closed page, a page whose site has no `act`, and a closed frame
+///   inside an open page (another site's) are refused;
+/// - a window no tree read, and one whose read found no page at all (its
+///   page lives where the reader can't see, as WebKit's), are refused
+///   except at the browser's own controls ("can't tell which website");
+/// - keys go only to a focus known to be in the window, and outside every
+///   refused part;
+/// - a page that may be used is to be checked again ([`SiteVerdict::Recheck`]).
+pub fn site_refusal(
+    windows: &[CompWindow],
+    at: Option<Point>,
+    sent: &[&Mirror],
+    window_of: &dyn Fn(u64) -> Option<u32>,
+    sites: Option<&Decided>,
+    scope_of: &dyn Fn(i32) -> Option<String>,
+) -> SiteVerdict {
+    let Some(w) = window_at(windows, at) else {
+        return SiteVerdict::Fine;
+    };
+    let browser = pap_tree::is_browser(&w.app_id)
+        || scope_of(w.pid).is_some_and(|a| pap_tree::is_browser(&a));
+    if !browser {
+        return SiteVerdict::Fine;
+    }
+    // The newest tree that read the window.
+    let found = sent.iter().find_map(|m| {
+        let win = m.root()?.children.iter().copied().find(|c| {
+            window_of(*c) == Some(w.id) && m.node(*c).is_some_and(|n| !n.children.is_empty())
+        })?;
+        Some((*m, win))
+    });
+    let Some((m, win)) = found else {
+        return SiteVerdict::Refuse(UNKNOWN_SITE_WORDS);
+    };
+    let is_page =
+        |n: &Node| matches!(n.role, Role::RootWebArea | Role::Document) || n.site.is_some();
+    let may = |n: &Node| {
+        !n.states.contains(States::HIDDEN)
+            && n.site.as_deref().is_some_and(|s| {
+                sites
+                    .and_then(|d| d.get(s))
+                    .is_some_and(|r| u32::from(*r) & ACT != 0)
+            })
+    };
+    // The window's pages (the first document on each path down), and inside
+    // an open one, every closed frame.
+    let mut blocked: Vec<u64> = Vec::new();
+    let mut open: Vec<u64> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut stack: Vec<(u64, bool)> = m
+        .node(win)
+        .map(|n| n.children.iter().map(|c| (*c, false)).collect())
+        .unwrap_or_default();
+    while let Some((id, inside)) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(n) = m.node(id) else { continue };
+        if inside {
+            if is_page(n) && n.states.contains(States::HIDDEN) {
+                blocked.push(id);
+                continue;
+            }
+        } else if is_page(n) {
+            if may(n) {
+                open.push(id);
+                stack.extend(n.children.iter().map(|c| (*c, true)));
+            } else {
+                blocked.push(id);
+            }
+            continue;
+        }
+        stack.extend(n.children.iter().map(|c| (*c, inside)));
+    }
+    let within = |id: u64, p: Point| {
+        m.node(id).is_none_or(|n| {
+            n.bounds.is_none_or(|b| {
+                p.x >= f64::from(b.x)
+                    && p.x < f64::from(b.x) + f64::from(b.w)
+                    && p.y >= f64::from(b.y)
+                    && p.y < f64::from(b.y) + f64::from(b.h)
+            })
+        })
+    };
+    let recheck = |page: u64| SiteVerdict::Recheck {
+        page,
+        site: m
+            .node(page)
+            .and_then(|n| n.site.clone())
+            .unwrap_or_default(),
+    };
+    // Each node's parent, for the focus.
+    let parents: std::collections::HashMap<u64, u64> = m
+        .iter()
+        .flat_map(|p| p.children.iter().map(move |c| (*c, p.id)))
+        .collect();
+    // The focus, the window's own, and the parts it is inside.
+    let focus_path = || -> Option<Vec<u64>> {
+        let f = m.focus().filter(|f| *f != win)?;
+        let mut path = vec![f];
+        let mut at = f;
+        for _ in 0..=m.len() {
+            if at == win {
+                return Some(path);
+            }
+            at = *parents.get(&at)?;
+            path.push(at);
+        }
+        None
+    };
+    // No page found at all: only the browser's own controls may be used.
+    if open.is_empty() && blocked.is_empty() {
+        let chrome = match at {
+            Some(p) => m.iter().any(|n| {
+                n.id != win
+                    && pap_tree::is_control(n.role)
+                    && n.bounds.is_some()
+                    && within(n.id, p)
+                    && parents_reach(&parents, n.id, win)
+            }),
+            // Keys only to one of the browser's own controls (its address
+            // bar, a button): never to the place the page is drawn in.
+            None => focus_path().is_some_and(|path| {
+                m.node(path[0])
+                    .is_some_and(|n| pap_tree::is_control(n.role))
+            }),
+        };
+        return if chrome {
+            SiteVerdict::Fine
+        } else {
+            SiteVerdict::Refuse(UNKNOWN_SITE_WORDS)
+        };
+    }
+    match at {
+        Some(p) => {
+            if blocked.iter().any(|id| within(*id, p)) {
+                SiteVerdict::Refuse(NO_ACT_SITE_WORDS)
+            } else if let Some(page) = open.iter().copied().find(|id| within(*id, p)) {
+                recheck(page)
+            } else {
+                SiteVerdict::Fine
+            }
+        }
+        // Keys: only to a focus known to be in the window and outside every
+        // refused part; on an open page, checked again.
+        None => match focus_path() {
+            None if blocked.is_empty() && open.len() == 1 => recheck(open[0]),
+            None => SiteVerdict::Refuse(NO_ACT_SITE_WORDS),
+            Some(path) if path.iter().any(|id| blocked.contains(id)) => {
+                SiteVerdict::Refuse(NO_ACT_SITE_WORDS)
+            }
+            Some(path) => match path.iter().find(|id| open.contains(id)) {
+                Some(page) => recheck(*page),
+                None => SiteVerdict::Fine,
+            },
+        },
+    }
+}
+
+/// Whether `id` is under `top` (by `parents`).
+fn parents_reach(parents: &std::collections::HashMap<u64, u64>, id: u64, top: u64) -> bool {
+    let mut at = id;
+    for _ in 0..=parents.len() {
+        if at == top {
+            return true;
+        }
+        match parents.get(&at) {
+            Some(p) => at = *p,
+            None => return false,
+        }
+    }
+    false
+}
+
+/// A browser window whose page the session can't place (Task 44a).
+pub const UNKNOWN_SITE_WORDS: &str =
+    "Plutos can't tell which website this is, so I didn't touch it.";
+/// A page that moved to another site since it was read (Task 44a).
+pub const SITE_CHANGED_WORDS: &str = "That page is on another site now, so I didn't touch it.";
 
 /// Every node of `m` that is see-only or under one.
 fn see_only_nodes(m: &Mirror) -> HashSet<u64> {

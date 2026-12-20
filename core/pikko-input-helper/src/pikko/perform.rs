@@ -65,6 +65,11 @@ pub trait Surface: Send + Sync {
         let _ = (state, screens, r, pap_seq);
         Ok(None)
     }
+    /// The window that has the keyboard right now, as (its own app id, its
+    /// title); None when none has, and from a helper that can't tell.
+    async fn focused_window(&self) -> Result<Option<(String, String)>, HelperError> {
+        Ok(None)
+    }
     /// Why no click or keystroke may land at `at` (screen points; None for
     /// keys, which go to the focused window): a Settings window or a
     /// see-only part (`pap::invoke::input_refusal`). None when it may, and
@@ -402,6 +407,14 @@ async fn perform_checked(
     }
     // Whatever the loop, nothing lands on what Plutos may see and use.
     refuse_rights_section(surface, &state, &screens, &act).await?;
+    // Keys go to whatever has the keyboard when they are sent, which may not
+    // be what had it when the action was judged.
+    if matches!(act, Act::Type(_) | Act::Press(_) | Act::Shortcut(_))
+        && let Some((app_id, title)) = surface.focused_window().await?
+        && let Some(refused) = logic::refuse_keys_to(&app_id, &title, surface.never_show())
+    {
+        return Err(refused);
+    }
     surface.run(act, screens).await
 }
 
@@ -435,6 +448,8 @@ mod tests {
         pap_reads: Mutex<usize>,
         /// Where input is refused, and with what words; None for keys.
         refuse: Vec<(Option<Rect>, &'static str)>,
+        /// The window that has the keyboard as keys are sent.
+        focused: Mutex<Option<(String, String)>>,
     }
     impl FakeSurface {
         fn new(elements: Vec<Element>) -> Self {
@@ -447,6 +462,7 @@ mod tests {
                 pap_seen: None,
                 pap_reads: Mutex::new(0),
                 refuse: vec![],
+                focused: Mutex::new(None),
             }
         }
         fn ran(&self) -> Vec<Act> {
@@ -485,6 +501,9 @@ mod tests {
                 .pap
                 .as_ref()
                 .and_then(|now| crate::pap::desktop::ref_element_seen(now, seen, r)))
+        }
+        async fn focused_window(&self) -> Result<Option<(String, String)>, HelperError> {
+            Ok(self.focused.lock().unwrap().clone())
         }
         async fn input_refusal(
             &self,
@@ -665,6 +684,41 @@ mod tests {
         let typed = perform(&g, &s, &ComputerAction::Type { text: " ".into() }).await;
         assert_eq!(words(typed.unwrap_err()), RIGHTS_WORDS);
         assert_eq!(s.ran().len(), 2, "nothing more ran");
+    }
+
+    /// ADR-0037: keys are judged against the window that has the keyboard
+    /// when they are sent. Plutos Browser's fill window (or a private
+    /// window) that took the keyboard after the action was judged gets none.
+    #[tokio::test]
+    async fn keys_never_reach_a_never_shown_window_that_took_the_keyboard() {
+        let s = FakeSurface::new(vec![]);
+        let g = FakeGuard::new(GuardState::default());
+        let enter = ComputerAction::Press {
+            combo: "enter".into(),
+        };
+        let typed = ComputerAction::Type { text: "ada".into() };
+        for (app_id, title) in [
+            ("org.pikkoos.Browser.Fill", ""),
+            ("ORG.PIKKOOS.BROWSER.PRIVATE", "Private window"),
+            ("org.example.Other", "New Incognito tab"),
+        ] {
+            *s.focused.lock().unwrap() = Some((app_id.into(), title.into()));
+            for a in [&enter, &typed] {
+                assert_eq!(
+                    words(perform(&g, &s, a).await.unwrap_err()),
+                    "I'm not allowed to use that app or window.",
+                    "{app_id}"
+                );
+            }
+        }
+        assert!(s.ran().is_empty(), "no key was sent");
+        // The browser's ordinary window takes them.
+        *s.focused.lock().unwrap() = Some((
+            "org.pikkoos.Browser".into(),
+            "Example – Plutos Browser".into(),
+        ));
+        perform(&g, &s, &enter).await.unwrap();
+        assert_eq!(s.ran(), vec![Act::Press("enter".into())]);
     }
 
     /// Fix round 2: anywhere in the section's area (between a label and its

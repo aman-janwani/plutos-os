@@ -1154,6 +1154,8 @@ async fn pap_config_round_trips_and_is_recorded() {
         canvas_fps: 4,
         thin_min_nodes: 7,
         tile_px: 32,
+        lesson: false,
+        browser_addon: false,
     };
     remote.pap_config(c.clone()).await.unwrap();
     assert_eq!(fake.pap_configs(), vec![c]);
@@ -1165,6 +1167,8 @@ async fn pap_config_round_trips_and_is_recorded() {
             canvas_fps: 5,
             thin_min_nodes: 5,
             tile_px: 64,
+            lesson: false,
+            browser_addon: false,
         },
         "the [pap] defaults"
     );
@@ -1314,6 +1318,7 @@ async fn pap_invoke_round_trips_and_is_recorded() {
         risk: pap_tree::Risk::Change,
         wait_for: Some("settled 150".into()),
         timeout_ms: 2000,
+        press_unchecked: false,
     };
     // With nothing scripted, the fake answers done.
     assert_eq!(
@@ -1354,6 +1359,7 @@ async fn pap_invoke_round_trips_and_is_recorded() {
                 risk: pap_tree::Risk::Send,
                 wait_for: None,
                 timeout_ms: 2000,
+                press_unchecked: false,
             },
         },
     })
@@ -1396,6 +1402,7 @@ async fn old_helper_says_it_cant_use_named_actions() {
         risk: pap_tree::Risk::Read,
         wait_for: None,
         timeout_ms: 2000,
+        press_unchecked: false,
     };
     assert_eq!(
         remote.pap_invoke(inv).await,
@@ -1437,6 +1444,7 @@ async fn agentd_waits_for_an_invoke_past_the_helpers_last_input() {
         risk: pap_tree::Risk::Read,
         wait_for: None,
         timeout_ms: 2000,
+        press_unchecked: false,
     };
     assert_eq!(remote.pap_invoke(inv).await, Ok(PapInvokeOutcome::Gone));
     assert!(
@@ -1455,16 +1463,25 @@ async fn pap_wait_round_trips_and_is_recorded() {
         remote
             .pap_wait("settled 150", Duration::from_millis(1000))
             .await,
-        Ok(WaitOutcome::True { after_ms: 0 })
+        Ok(WaitOutcome::True {
+            after_ms: 0,
+            idle: None
+        })
     );
-    fake.push_wait(Ok(WaitOutcome::True { after_ms: 40 }));
+    fake.push_wait(Ok(WaitOutcome::True {
+        after_ms: 40,
+        idle: None,
+    }));
     fake.push_wait(Ok(WaitOutcome::TimedOut));
     fake.push_wait(Err(HelperError::Failed(CANT_WAIT.into())));
     assert_eq!(
         remote
             .pap_wait("node save enabled", Duration::from_millis(800))
             .await,
-        Ok(WaitOutcome::True { after_ms: 40 })
+        Ok(WaitOutcome::True {
+            after_ms: 40,
+            idle: None
+        })
     );
     assert_eq!(
         remote.pap_wait("gone #4", Duration::from_secs(2)).await,
@@ -1500,7 +1517,10 @@ async fn pap_wait_round_trips_and_is_recorded() {
     );
     assert_eq!(
         serde_json::to_string(&Response::PapWaited {
-            outcome: WaitOutcome::True { after_ms: 40 }
+            outcome: WaitOutcome::True {
+                after_ms: 40,
+                idle: None
+            }
         })
         .unwrap(),
         r#"{"kind":"pap_waited","value":{"outcome":{"true":{"after_ms":40}}}}"#
@@ -1614,4 +1634,71 @@ fn the_longest_wait_is_one_number() {
     let at = |v: u64| load_pap_settings(&format!("[pap]\nsettle_max_ms = {v}\n")).settle_max_ms;
     assert_eq!(at(u64::from(MAX_WAIT_MS)), MAX_WAIT_MS);
     assert_eq!(at(u64::from(MAX_WAIT_MS) + 1), 1000, "past it: the default");
+}
+
+/// ADR-0040: a lesson needs a helper that confirms it (it then refuses the
+/// assistant's own input). An older helper answers a lesson's config with
+/// a plain Done: no lesson is started.
+#[tokio::test]
+async fn an_older_helper_cant_start_a_lesson() {
+    use pikko_agent::computer::pap::PapConfig;
+    use pikko_agent::computer::pap::wire::NO_LESSON_HERE;
+    let lesson = PapConfig {
+        lesson: true,
+        ..PapConfig::default()
+    };
+    let launcher = Arc::new(Scripted {
+        launches: AtomicUsize::new(0),
+        what: |_, s| answer_each_request_with(s, r#""kind":"done""#),
+    });
+    let remote = RemoteHelper::new(Box::new(ArcLaunch(launcher.clone())));
+    assert_eq!(
+        remote.pap_config(lesson.clone()).await,
+        Err(HelperError::Failed(NO_LESSON_HERE.into()))
+    );
+    // An ordinary session's config is as before.
+    assert_eq!(remote.pap_config(PapConfig::default()).await, Ok(()));
+    // Today's helper confirms it.
+    let fake = Arc::new(FakeHelper::new());
+    let (remote, _) = in_process(fake.clone());
+    assert_eq!(remote.pap_config(lesson).await, Ok(()));
+    assert!(fake.in_lesson());
+}
+
+/// ADR-0040: a lesson's config that agentd gave up on (the call was
+/// cancelled, so whether the helper took the flag is unknown) takes the
+/// helper with it: the child is killed, and the next call starts a new one.
+#[tokio::test]
+async fn a_cancelled_lesson_config_kills_the_helper() {
+    use pikko_agent::computer::pap::PapConfig;
+    let launcher = Arc::new(SilentThenFake {
+        fake: Arc::new(FakeHelper::new()),
+        launches: AtomicUsize::new(0),
+        silent_pid: Mutex::new(None),
+        held: Mutex::new(Vec::new()),
+    });
+    let remote = RemoteHelper::new(Box::new(ArcLaunch(launcher.clone())));
+    let lesson = PapConfig {
+        lesson: true,
+        ..PapConfig::default()
+    };
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), remote.pap_config(lesson))
+            .await
+            .is_err(),
+        "the call is given up on"
+    );
+    let pid = launcher
+        .silent_pid
+        .lock()
+        .unwrap()
+        .expect("the child was started");
+    let start = std::time::Instant::now();
+    while alive(pid) && start.elapsed() < Duration::from_secs(3) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!alive(pid), "the helper that may hold the flag was killed");
+    // The next call starts a new helper, without the flag.
+    assert_eq!(remote.pap_config(PapConfig::default()).await, Ok(()));
+    assert_eq!(launcher.launches.load(Ordering::SeqCst), 2);
 }

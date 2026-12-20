@@ -1,0 +1,17 @@
+# Plutos Browser (pikko-browser). Ubuntu limits unprivileged user namespaces
+# with AppArmor, and WebKit's sandbox (bubblewrap) needs one for every web
+# process. As Ubuntu does for its own WebKit browser (epiphany), this profile
+# gives the browser's own binary a name and the userns permission, and
+# nothing else: it confines nothing, it is not for bwrap in general, and it
+# never lifts the limit for the whole system.
+# Installed by pikko-apps; its postinst loads it, its prerm unloads it.
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile pikko-browser /usr/bin/pikko-browser flags=(unconfined) {
+  userns,
+
+  # Site-specific additions and overrides. See local/README for details.
+  include if exists <local/pikko-browser>
+}

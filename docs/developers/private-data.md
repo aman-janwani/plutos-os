@@ -25,10 +25,10 @@ When a window's title has "Sign in", "Log in", "Two-factor", "2FA", "Captcha" or
 Plutos hides a whole window from the assistant when:
 
 - the app is a password manager on Plutos's list, such as KeePassXC, Bitwarden or 1Password;
-- the window's title contains "Private" or "Incognito";
+- the window's title contains "Private" or "Incognito", or is the title a browser gives a private window in any of its languages;
 - the person added the app to their own list.
 
-Be careful with that second rule. It looks for the letters anywhere in the title, so a window called "Private lessons" is hidden as well.
+Be careful with that second rule. It looks for the two English words anywhere in the title, so a window called "Private lessons" is hidden as well. The other languages' words count only where the browsers put them.
 
 People add their own apps in `~/.config/pikko/never-show.toml`:
 

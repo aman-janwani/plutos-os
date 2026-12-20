@@ -162,12 +162,41 @@ test('approval shows exact details and label "Free up 22 GB"', async ({ page }) 
   await expect(card(page)).toContainText("Not run yet");
   await expect(approve(page)).toBeVisible();
   await expect(card(page)).toContainText("on this device");
+  // No picture: no box for one.
+  await expect(card(page).locator('[data-part="shot"]')).toHaveCount(0);
   // No "always allow" anywhere.
   await expect(page.getByText(/always/i)).toHaveCount(0);
   await ready(page);
   await page.getByRole("button", { name: "Not now" }).click();
   expect(await named(page, "agent_decline")).toEqual([{ call: "agent_decline", args: { id: ID } }]);
   expect(await named(page, "agent_approve")).toEqual([]);
+});
+
+/** A 3 by 2 PNG: red in its first column, blue in the rest. */
+const SHOT = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAEUlEQVR4nGP4z8AAQhCMzAEAk4YL9RtJXg0AAAAASUVORK5CYII=";
+
+test("a risky screen step's card shows what it would press, from its own bytes", async ({ page }) => {
+  await open(page, [
+    pushed({
+      event: "agent_card",
+      data: { ...APPROVAL.data, summary: 'Send now on "Save"', details: [], not_run: [], picture: SHOT },
+    } as Event),
+  ]);
+  const shot = card(page).locator('[data-part="shot"]');
+  await expect(shot).toBeVisible();
+  await expect(shot).toContainText("On your screen when I asked");
+  const canvas = shot.getByRole("img", { name: "The button, as on your screen when I asked" });
+  await expect(canvas).toHaveAttribute("data-drawn", "true");
+  const px = await canvas.evaluate((c: HTMLCanvasElement) => {
+    const d = c.getContext("2d")?.getImageData(0, 0, c.width, c.height).data ?? new Uint8ClampedArray(8);
+    return { w: c.width, h: c.height, first: Array.from(d.slice(0, 4)), second: Array.from(d.slice(4, 8)) };
+  });
+  expect(px).toEqual({ w: 3, h: 2, first: [255, 0, 0, 255], second: [0, 0, 255, 255] });
+  // It loads nothing: no image element, no URL.
+  await expect(card(page).locator("img")).toHaveCount(0);
+  // The question closed (answered elsewhere, expired, or its session ended): the picture goes.
+  await emit(page, { event: "agent_card_closed", data: { id: ID } } as Event);
+  await expect(card(page).locator('[data-part="shot"]')).toHaveCount(0);
 });
 
 test("approval lists stay text", async ({ page }) => {

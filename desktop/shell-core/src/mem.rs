@@ -14,6 +14,8 @@
 //!   below bubblewrap, so not always as direct children). Another app's
 //!   WebKit processes are Other.
 //! - Assistant: `agentd`.
+//! - Browser ("Plutos Browser"): `pikko-browser`, and `WebKitWebProcess` /
+//!   `WebKitNetworkProcess` whose ancestor is `pikko-browser`.
 //! - Other: everything else the user runs.
 //!
 //! Figures are kept in kB and shown in MB rounded to the nearest. The desktop
@@ -43,16 +45,18 @@ pub enum Group {
     WebPages,
     WebNetwork,
     Assistant,
+    Browser,
     Other,
 }
 
 impl Group {
-    pub const ALL: [Group; 6] = [
+    pub const ALL: [Group; 7] = [
         Group::Compositor,
         Group::Shell,
         Group::WebPages,
         Group::WebNetwork,
         Group::Assistant,
+        Group::Browser,
         Group::Other,
     ];
 
@@ -64,6 +68,7 @@ impl Group {
             Group::WebPages => "web_pages",
             Group::WebNetwork => "web_network",
             Group::Assistant => "assistant",
+            Group::Browser => "browser",
             Group::Other => "other",
         }
     }
@@ -93,6 +98,7 @@ pub const SYSTEM_GATE_NAME: &str = "system";
 const WEB_PROCESS: &str = "WebKitWebProces";
 const NETWORK_PROCESS: &str = "WebKitNetworkPr";
 const SHELL: &str = "pikko-shell";
+const BROWSER: &str = "pikko-browser";
 
 /// kB to MB, rounded to the nearest.
 pub fn mb(kb: u64) -> u64 {
@@ -138,14 +144,19 @@ pub fn summarize(procs: &[ProcMem], shell_pid: Option<u32>) -> MemSummary {
             .map(|p| p.pid)
             .collect(),
     };
+    let browsers: HashSet<u32> = procs
+        .iter()
+        .filter(|p| p.comm == BROWSER)
+        .map(|p| p.pid)
+        .collect();
     // Walks up the parents, at most as many steps as there are processes
     // (a loop in made-up data ends there).
-    let under_shell = |pid: u32| {
+    let under = |pid: u32, tops: &HashSet<u32>| {
         let mut cur = parent.get(&pid).copied();
         for _ in 0..procs.len() {
             match cur {
                 Some(p) if p != 0 => {
-                    if shells.contains(&p) {
+                    if tops.contains(&p) {
                         return true;
                     }
                     cur = parent.get(&p).copied();
@@ -155,6 +166,8 @@ pub fn summarize(procs: &[ProcMem], shell_pid: Option<u32>) -> MemSummary {
         }
         false
     };
+    let under_shell = |pid: u32| under(pid, &shells);
+    let under_browser = |pid: u32| under(pid, &browsers);
 
     let mut by_group: BTreeMap<Group, u64> = Group::ALL.iter().map(|&g| (g, 0)).collect();
     let mut other: Vec<(String, u64)> = Vec::new();
@@ -163,8 +176,14 @@ pub fn summarize(procs: &[ProcMem], shell_pid: Option<u32>) -> MemSummary {
             "labwc" | "pikko-labwc" => Group::Compositor,
             SHELL if shell_pid.is_none_or(|s| s == p.pid) => Group::Shell,
             "agentd" => Group::Assistant,
+            BROWSER => Group::Browser,
             c if c.starts_with(WEB_PROCESS) && under_shell(p.pid) => Group::WebPages,
             c if c.starts_with(NETWORK_PROCESS) && under_shell(p.pid) => Group::WebNetwork,
+            c if (c.starts_with(WEB_PROCESS) || c.starts_with(NETWORK_PROCESS))
+                && under_browser(p.pid) =>
+            {
+                Group::Browser
+            }
             _ => Group::Other,
         };
         *by_group.entry(g).or_insert(0) += p.pss_kb;
@@ -192,6 +211,12 @@ pub fn words(s: &MemSummary) -> String {
         s.mb(Group::WebNetwork),
         s.mb(Group::Assistant),
     );
+    if s.kb(Group::Browser) > 0 {
+        out.push_str(&format!(
+            " Plutos Browser is using {} MB.",
+            s.mb(Group::Browser)
+        ));
+    }
     if let Some((name, kb)) = s.top_other.first()
         && *kb > NAME_OTHER_ABOVE_KB
     {

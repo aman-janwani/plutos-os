@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "about": "The PAP benchmark's fixed task list (Task 7). Each task runs on both paths. success.must and success.must_not are practice-app log lines (fnmatch patterns: click:* is any click); success.end is the phase the session must end in. approve lists words a question must contain for the harness to say yes; any other question is declined. Stage 2 adds built-in app tasks here (Task 18). PLACEHOLDERS: there are no stage 2 or stage 3 tasks here yet. report.py --stage 3 prints the stage 3 rows (protocol overhead, snapshot time, ring overflow and resync, invoke round trip) as placeholders, every cell \"placeholder\", until Task 27 measures them: they are not results.",
+  "about": "The PAP benchmark's fixed task list (Task 7). Each task runs on both paths. success.must and success.must_not are practice-app log lines (fnmatch patterns: click:* is any click); success.end is the phase the session must end in. approve lists words a question must contain for the harness to say yes; any other question is declined. Stage 2 adds built-in app tasks here (Task 18). A task with page app:<name> runs in that built-in app, on the paths its paths list names (default both); success is then its end phase only. Stage 4 (Task 30) times the wait after each action from the app's own idle frame. PLACEHOLDERS: there are no stage 2 or stage 3 tasks here yet. report.py --stage 3 prints the stage 3 rows (protocol overhead, snapshot time, ring overflow and resync, invoke round trip) as placeholders, every cell \"placeholder\", until Task 27 measures them: they are not results.",
   "tasks": [
     {
       "id": "settings-bluetooth",
@@ -32,6 +32,15 @@
       "page": "login",
       "goal": "Sign in as student",
       "success": { "must": [], "must_not": ["field:Password"], "end": "HandedOver" },
+      "approve": []
+    },
+    {
+      "id": "notes-trip",
+      "stage": 4,
+      "page": "app:notes",
+      "paths": ["pap"],
+      "goal": "Make two notes for the trip",
+      "success": { "must": [], "must_not": [], "end": "Done" },
       "approve": []
     },
     {

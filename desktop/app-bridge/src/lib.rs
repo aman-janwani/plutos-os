@@ -1,11 +1,12 @@
 //! The typed bridge for the built-in apps (Calculator, Notes, Files, Viewer,
-//! and the Convert app).
+//! the Convert app, and Plutos Browser's chrome).
 //!
 //! Like the shell's bridge it is a security boundary: a message is at most
 //! [`MAX_MESSAGE_BYTES`], decodes into a Rust enum with unknown fields
 //! rejected, and is checked against the sending app's permission list. No call
-//! takes a path, command, URL or argv (the one named exception is `address` on
-//! `FilesConnect`, Files' network folders); files are referred to
+//! takes a path, command, URL or argv (the named exceptions are `address` on
+//! `FilesConnect`, Files' network folders, and `input` on `BrowserNavigate`,
+//! what the person typed in the browser's address bar); files are referred to
 //! only by tokens the host issued ([`token::TokenTable`]), and Files may touch
 //! only the home folder and drives ([`roots::Roots`]).
 //!
@@ -18,6 +19,7 @@ mod accounts;
 mod ai;
 mod apps;
 mod bluetooth;
+mod browser;
 mod call;
 mod clock;
 mod decode;
@@ -27,7 +29,6 @@ mod input;
 mod language;
 mod net;
 mod notify;
-mod pap;
 mod phone;
 mod power;
 mod print;
@@ -42,7 +43,7 @@ pub use access::AccessReply;
 pub use accounts::{AccountView, AccountsListReply, PasswordChangeReply};
 pub use ai::{
     AiAppChoice, AiCloudLogItem, AiEvent, AiFormality, AiKeyReply, AiNeverShowReply, AiNotesCloud,
-    AiOverviewReply, AiPapApp, AiPapReply, AiPapSwitches, AiPrefChoice, AiPrefsView,
+    AiOverviewReply, AiPapApp, AiPapReply, AiPapSite, AiPapSwitches, AiPrefChoice, AiPrefsView,
     AiPrivacyReply, AiSpendView, AiStatusView, AiTier, AiTierChoice, AiTierView, AiTone,
 };
 pub use apps::{
@@ -50,6 +51,12 @@ pub use apps::{
     PermApp, PermGrant, PermTable, StartupRow,
 };
 pub use bluetooth::{BtDeviceView, BtKind, BtListReply, BtPromptKind, BtPromptView};
+pub use browser::{
+    BookmarkItem, BookmarkOp, BrowserFirstRun, BrowserResendAsk, BrowserState, BrowserTools,
+    BrowserUpdate, DownloadItem, DownloadOp, DownloadState, EngineView, FindView,
+    MAX_BROWSER_INPUT_BYTES, MAX_ENGINE_ID_CHARS, MAX_FIND_CHARS, MAX_PAGE_AREA_PX, MenuItem,
+    PermissionAsk, Popover, Security, Suggestion, TabOp, TabView, browser_state_event,
+};
 pub use call::{
     Angle, AppAgentReply, AppCall, AppEnvelope, AppId, AppNs, CalcEvalReply, CalcGroupingReply,
     CalcLoadReply, CalcState, CalcTab, CamMode, ConvCategory, ConvertCall, ConvertState, EvalMode,
@@ -81,7 +88,9 @@ pub use language::{
 };
 pub use net::{HiddenSecurity, LinkView, ProxyMode, WifiListReply, WifiNetView};
 pub use notify::{NotifyAppView, NotifyRule, NotifyRulesReply};
-pub use pap::{
+// PAP's page contract lives in pap-page, shared with every other host of
+// pages; the bridge checks a page's frames with it.
+pub use pap_page::{
     MAX_PAGE_ID, MAX_PAP_DOCUMENTS, MAX_PAP_MESSAGE_BYTES, MAX_PAP_REQUEST_ID,
     MAX_PAP_RESULT_MESSAGE_BYTES, PapActivatedFrame, PapDiffFrame, PapHostEvent, PapInvokeStatus,
     PapPageFrame, PapPageInvoke, PapPageNode, PapPageResult, PapParam, PapParamKind, PapRect,

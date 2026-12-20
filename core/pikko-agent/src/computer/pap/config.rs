@@ -12,6 +12,7 @@
 //! settle_ms = 150           # quiet this long after an action
 //! settle_max_ms = 1000      # but wait no longer than this
 //! press_wait_ms = 60000     # a wait for the student's own press, at most
+//! show_me_step_ms = 300000  # show-me: how long a step waits for the student
 //! invoke_timeout_ms = 2000  # how long an app has to answer
 //! canvas_fps = 5            # the pixel cap (helper)
 //! tile_px = 64              # damage tiles (helper)
@@ -20,7 +21,16 @@
 //! bench_log = "/path/to/bench.jsonl"
 //! bench_task = "mail-send"  # the bench's labels for its lines (Task 7)
 //! bench_run = 3
+//! browser_addon = true      # the Firefox add-on's route for web pages (off by default)
 //! ```
+//!
+//! `browser_addon` (ADR-0043) is read twice, from this one file: by agentd,
+//! which tells the helper (`PapConfig`), so the helper opens the browser's
+//! socket only with it on; and by the add-on's native host
+//! (`pikko-browser-host`, [`browser_addon_on`]), which connects to that
+//! socket only with it on. Off, web pages are read through the
+//! accessibility bridge, under the same site rights and web rules. Only
+//! `true` turns it on.
 
 use std::path::{Path, PathBuf};
 
@@ -53,6 +63,10 @@ pub struct PapSettings {
     /// `pressed …`): it waits for a person. 1000 to `MAX_PRESS_WAIT_MS`
     /// (300000); 60000 by default.
     pub press_wait_ms: u32,
+    /// Do-it-yourself mode (Task 33): how long one step waits for the
+    /// student to do it before the lesson pauses. 1000 to
+    /// `MAX_PRESS_WAIT_MS` (300000); 300000 (5 minutes) by default.
+    pub show_me_step_ms: u32,
     /// `[pap] invoke_timeout_ms`: how long an app has to answer a named
     /// action (Task 17). 2000 by default; 100 to 10000 (the helper answers
     /// within its 15 s).
@@ -69,6 +83,10 @@ pub struct PapSettings {
     pub bench_task: String,
     /// `[pap] bench_run`: the benchmark's run number on each line.
     pub bench_run: u32,
+    /// `[pap] browser_addon`: the Firefox add-on's route for web pages
+    /// (Task 44d). Off by default (ADR-0043: Task 44h measured it short of
+    /// its bar); pages are then read through the accessibility bridge.
+    pub browser_addon: bool,
     /// The outline's line budget; `None` is no cap (`max_lines = 0`).
     pub max_lines: Option<u32>,
     /// How many children of one parent the outline shows; `None` is no cap
@@ -85,12 +103,14 @@ impl Default for PapSettings {
             settle_ms: 150,
             settle_max_ms: 1000,
             press_wait_ms: 60_000,
+            show_me_step_ms: 300_000,
             invoke_timeout_ms: 2000,
             canvas_fps: 5,
             tile_px: 64,
             bench_log: None,
             bench_task: String::new(),
             bench_run: 0,
+            browser_addon: false,
             max_lines: Some(DEFAULT_MAX_LINES),
             max_children: Some(DEFAULT_MAX_CHILDREN),
         }
@@ -148,6 +168,8 @@ impl PapSettings {
             }
             (None, None) => {}
         }
+        // Only a plain `true` turns the add-on's route on.
+        s.browser_addon = flag("browser_addon") == Some(true);
         if let Some(v) = int(pap, "fresh_outline_every", 1..=40) {
             s.fresh_outline_every = v;
         }
@@ -162,6 +184,9 @@ impl PapSettings {
         }
         if let Some(v) = int(pap, "press_wait_ms", 1000..=i64::from(MAX_PRESS_WAIT_MS)) {
             s.press_wait_ms = v;
+        }
+        if let Some(v) = int(pap, "show_me_step_ms", 1000..=i64::from(MAX_PRESS_WAIT_MS)) {
+            s.show_me_step_ms = v;
         }
         if let Some(v) = int(
             pap,
@@ -218,6 +243,8 @@ impl PapSettings {
             canvas_fps: self.canvas_fps,
             thin_min_nodes: self.thin_min_nodes,
             tile_px: self.tile_px,
+            lesson: false,
+            browser_addon: self.browser_addon,
         }
     }
 
@@ -230,4 +257,24 @@ impl PapSettings {
             ..Shape::default()
         }
     }
+}
+
+/// agentd's config file, as agentd finds it: `$XDG_CONFIG_HOME/pikko/config.toml`,
+/// else `~/.config/pikko/config.toml`. None without either variable.
+pub fn config_file() -> Option<PathBuf> {
+    let non_empty = |k: &str| {
+        std::env::var_os(k)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let base =
+        non_empty("XDG_CONFIG_HOME").or_else(|| non_empty("HOME").map(|h| h.join(".config")))?;
+    Some(base.join("pikko").join("config.toml"))
+}
+
+/// Whether the Firefox add-on's route for web pages is on now (`[pap]
+/// browser_addon` in agentd's config file, read afresh). Off when the file
+/// is missing or unreadable.
+pub fn browser_addon_on() -> bool {
+    config_file().is_some_and(|p| PapSettings::load(&p).browser_addon)
 }

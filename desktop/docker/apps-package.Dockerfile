@@ -60,11 +60,15 @@ RUN --mount=type=cache,id=pikko-sccache-apps,target=/sccache,sharing=locked \
 # same folder at once.
 RUN cd desktop/ui && npm ci && node build.mjs
 ENV PIKKO_UI_DIST=/src/desktop/ui/dist
+# Then Plutos Browser's tracker list, EasyPrivacy (ADR-0037): fetched at its
+# pinned version and checked by its sha256 (easyprivacy.sh) before pikko-apps
+# is packed.
 RUN --mount=type=cache,id=pikko-sccache-apps,target=/sccache,sharing=locked \
     if [ -n "$PIKKO_SCCACHE" ]; then export RUSTC_WRAPPER=sccache SCCACHE_DIR=/sccache SCCACHE_CACHE_SIZE=10G; fi \
  && if [ -n "$PIKKO_CARGO_JOBS" ]; then export CARGO_BUILD_JOBS="$PIKKO_CARGO_JOBS"; fi \
  && cargo build --release --locked --manifest-path desktop/Cargo.toml \
-      -p pikko-shell -p pikko-session -p pikko-app-host -p pikko-terminal -p pikko-ringer -p pikko-camera -p pikko-camera-core \
+      -p pikko-shell -p pikko-session -p pikko-app-host -p pikko-terminal -p pikko-ringer -p pikko-camera -p pikko-camera-core -p pikko-browser -p pikko-browser-pages \
+ && desktop/apps/browser/data/easyprivacy/easyprivacy.sh build desktop/target/tracker-list \
  && cargo deb --manifest-path desktop/Cargo.toml -p pikko-shell --no-build --output /out/ \
  && cargo deb --manifest-path desktop/Cargo.toml -p pikko-app-host --no-build --output /out/ \
  && if [ -n "$PIKKO_SCCACHE" ]; then sccache --show-stats | grep -E "^(Compile requests|Cache hits|Cache misses) " || true; sccache --stop-server >/dev/null 2>&1 || true; echo "memory peak: $(( $(cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo 0) / 1048576 )) MB"; fi
@@ -76,7 +80,7 @@ FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da0
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      binutils desktop-file-utils gstreamer1.0-tools libglib2.0-bin lintian procps python3 xxd \
+      apparmor binutils desktop-file-utils gstreamer1.0-tools libglib2.0-bin lintian procps python3 xxd \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/ /debs/
 COPY desktop/docker/apps-package-test.sh /apps-package-test.sh

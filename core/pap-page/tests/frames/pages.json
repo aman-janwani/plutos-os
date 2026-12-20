@@ -1,0 +1,54 @@
+[
+  {"kind": "snapshot", "seq": 1, "root": 1, "more": true, "documents": ["doc-token"],
+   "nodes": [
+     {"id": 1, "role": "Window", "name": "Notes", "description": "A note",
+      "children": [2, 3, 4, 5, 6], "bounds": {"x": 0, "y": 0, "w": 800, "h": 600},
+      "states": 1, "actions": [100, 101]},
+     {"id": 2, "key": "save", "role": "Button", "name": "Save", "actions": [1],
+      "states": 1025, "relations": [{"kind": "controls", "targets": [4]}]},
+     {"id": 3, "role": "Slider", "roleRaw": "slider", "name": "Size",
+      "value": {"number": 0.5}, "bounds": {"x": -3, "y": 2, "w": 10, "h": 5}}
+   ],
+   "actions": [
+     {"index": 100, "id": "note.pin", "label": "Pin", "params": [], "risk": "change",
+      "undo": "app", "shortcut": "Ctrl+P"},
+     {"index": 101, "id": "note.send", "label": "Send to", "risk": "send", "undo": "none",
+      "params": [{"name": "to", "kind": "string"},
+                 {"name": "how", "kind": "one_of", "choices": ["mail", "chat"]},
+                 {"name": "n", "kind": "number"},
+                 {"name": "ok", "kind": "boolean"},
+                 {"name": "file", "kind": "file_token"}]}
+   ]},
+  {"kind": "snapshot", "seq": 2, "root": 1, "more": false, "focus": 4,
+   "nodes": [
+     {"id": 4, "role": "MultilineTextInput", "name": "Body", "value": {"text": "milk\neggs"},
+      "text": {"caret": 4, "selectionStart": 0, "selectionEnd": 4, "lineStarts": [0, 5]},
+      "states": 3},
+     {"id": 5, "role": "PasswordInput", "name": "Password", "value": {"text": "hunter2"},
+      "states": 128},
+     {"id": 6, "role": "Table", "name": "List", "rowCount": 40,
+      "relations": [{"kind": "labelled_by", "targets": [3]},
+                    {"kind": "error_message", "targets": [2]}]}
+   ]},
+  {"kind": "diff", "seq": 3, "more": false, "focus": 7, "removed": [6],
+   "upserts": [
+     {"id": 1, "name": "Notes: milk", "children": [2, 3, 4, 5, 7]},
+     {"id": 7, "role": "Link", "name": "Help", "actions": [1, 2]},
+     {"id": 5, "value": {"text": "hunter3"}},
+     {"id": 4, "value": {"text": "milk\neggs\nbread"}, "text": {"caret": 15, "lineStarts": [0, 5, 10]}}
+   ],
+   "actions": [
+     {"index": 100, "id": "note.pin", "label": "Unpin", "params": [], "risk": "change",
+      "undo": "files", "shortcut": "Ctrl+P"}
+   ]},
+  {"kind": "text_delta", "seq": 4, "node": 4, "start": 15, "deleteLen": 0, "insert": "\nbutter"},
+  {"kind": "settle", "seq": 5, "busy": true},
+  {"kind": "activated", "seq": 6, "node": 2, "byUser": true},
+  {"kind": "diff", "seq": 7, "more": true, "removed": [],
+   "upserts": [{"id": 3, "role": "PasswordInput", "value": {"text": "s3cret"}}]},
+  {"kind": "diff", "seq": 8, "more": false, "focus": 0, "removed": [],
+   "upserts": [{"id": 3, "name": "PIN", "description": ""}]},
+  {"kind": "diff", "seq": 9, "more": false, "removed": [], "upserts": [],
+   "actions": [{"index": 70000, "id": "far.away", "label": "Far", "params": [],
+                "risk": "read", "undo": "none"}]}
+]

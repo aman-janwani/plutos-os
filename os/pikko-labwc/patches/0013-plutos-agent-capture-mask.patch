@@ -149,7 +149,7 @@ index 9055040..38f4abf 100644
  		return peer_may_bind((struct wl_client *)client,
  			PLUTOS_PRIVILEGED_CONSUMER);
  	}
-@@ -2184,6 +2209,339 @@ admin_bind(struct wl_client *client, void *data, uint32_t version,
+@@ -2217,6 +2242,406 @@ admin_bind(struct wl_client *client, void *data, uint32_t version,
  	wl_resource_set_implementation(resource, &admin_impl, data, NULL);
  }
  
@@ -347,9 +347,48 @@ index 9055040..38f4abf 100644
 +}
 +
 +/*
++ * The surface of the window a node belongs to: a surface's own toplevel, a
++ * popup's (up its parents), or, for what labwc draws for a window, the view
++ * whose tree holds it. NULL for the compositor's own.
++ */
++static struct wlr_surface *
++node_toplevel_surface(struct server *server, struct wlr_scene_node *node)
++{
++	if (node->type == WLR_SCENE_NODE_BUFFER) {
++		struct wlr_scene_surface *scene_surface =
++			wlr_scene_surface_try_from_buffer(
++				wlr_scene_buffer_from_node(node));
++		struct wlr_surface *s = scene_surface && scene_surface->surface
++			? wlr_surface_get_root_surface(scene_surface->surface) : NULL;
++		for (int depth = 0; s && depth < 16; depth++) {
++			struct wlr_xdg_popup *popup =
++				wlr_xdg_popup_try_from_wlr_surface(s);
++			if (!popup) {
++				break;
++			}
++			s = popup->parent
++				? wlr_surface_get_root_surface(popup->parent) : NULL;
++		}
++		if (s && wlr_xdg_toplevel_try_from_wlr_surface(s)) {
++			return s;
++		}
++	}
++	struct view *view;
++	wl_list_for_each(view, &server->views, link) {
++		if (view->surface && view->scene_tree
++				&& node_is_under(node, view->scene_tree)) {
++			return view->surface;
++		}
++	}
++	return NULL;
++}
++
++/*
 + * Adds to black, in layout coordinates, what each enabled node the masked
 + * client may not see gives to the picture: the node's visible region (its
-+ * area less what opaque nodes in front cover), as wlr_scene drew it.
++ * area less what opaque nodes in front cover), as wlr_scene drew it. A node
++ * of a window whose own xdg app id is never readable is black whatever its
++ * app (toplevel_id_never_readable): that only ever adds black.
 + */
 +static void
 +mask_collect(struct plutos_agent *agent, struct wl_client *client,
@@ -380,8 +419,36 @@ index 9055040..38f4abf 100644
 +	}
 +	struct wl_client *owner = node_owner(agent->server, node);
 +	const char *app_id = owner ? client_record(owner)->identity : NULL;
-+	if (!mask_allows(agent, client, app_id)) {
++	if (!mask_allows(agent, client, app_id)
++			|| toplevel_id_never_readable(agent,
++				node_toplevel_surface(agent->server, node))) {
 +		pixman_region32_union(black, black, visible);
++#ifdef PIKKO_TEST_HOOKS
++		/* The live tests see what a mask paints black, by app and layer. */
++		const pixman_box32_t *e = pixman_region32_extents(visible);
++		const char *ns = "";
++		if (node->type == WLR_SCENE_NODE_BUFFER) {
++			struct wlr_scene_surface *ss = wlr_scene_surface_try_from_buffer(
++				wlr_scene_buffer_from_node(node));
++			struct wlr_layer_surface_v1 *ls = ss && ss->surface
++				? wlr_layer_surface_v1_try_from_wlr_surface(ss->surface)
++				: NULL;
++			if (ls && ls->namespace) {
++				ns = ls->namespace;
++			}
++		}
++		pid_t pid = 0;
++		if (owner) {
++			wl_client_get_credentials(owner, &pid, NULL, NULL);
++		}
++		if (e->x2 - e->x1 >= 200 && e->y2 - e->y1 >= 200) {
++			wlr_log(WLR_ERROR, "plutos_agent: mask blacks a %s of app '%s'"
++				" (pid %d, layer '%s') at %d,%d %dx%d",
++				node->type == WLR_SCENE_NODE_BUFFER ? "buffer" : "rect",
++				app_id ? app_id : "(none)", (int)pid, ns, e->x1, e->y1,
++				e->x2 - e->x1, e->y2 - e->y1);
++		}
++#endif
 +	}
 +}
 +
@@ -489,7 +556,7 @@ index 9055040..38f4abf 100644
  /* ---- view hooks */
  
  void
-@@ -2292,6 +2650,8 @@ handle_display_destroy(struct wl_listener *listener, void *data)
+@@ -2325,6 +2750,8 @@ handle_display_destroy(struct wl_listener *listener, void *data)
  	wl_global_destroy(agent->provider_global);
  	wl_global_destroy(agent->consumer_global);
  	wl_global_destroy(agent->admin_global);
@@ -498,7 +565,7 @@ index 9055040..38f4abf 100644
  	/*
  	 * Clients are destroyed after this signal and their resource
  	 * destructors still use agent, so it is left allocated (the process is
-@@ -2309,6 +2669,7 @@ plutos_agent_create(struct server *server)
+@@ -2342,6 +2769,7 @@ plutos_agent_create(struct server *server)
  	wl_list_init(&agent->shell);
  	wl_list_init(&agent->consumers);
  	wl_list_init(&agent->rights);
@@ -506,7 +573,7 @@ index 9055040..38f4abf 100644
  	agent->provider_global = wl_global_create(server->wl_display,
  		&plutos_agent_provider_v1_interface, PLUTOS_AGENT_VERSION, agent,
  		provider_bind);
-@@ -2318,14 +2679,18 @@ plutos_agent_create(struct server *server)
+@@ -2351,14 +2779,18 @@ plutos_agent_create(struct server *server)
  	agent->admin_global = wl_global_create(server->wl_display,
  		&plutos_agent_admin_v1_interface, PLUTOS_AGENT_VERSION, agent,
  		admin_bind);

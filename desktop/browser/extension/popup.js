@@ -45,9 +45,16 @@ async function summarise() {
   button.setAttribute("aria-busy", "true");
   try {
     const tab = await activeTab();
+    // The page's visible text, read by a script put into the page only now,
+    // because the person pressed the button: the add-on keeps no script in
+    // any page.
     let page;
     try {
-      page = await browser.tabs.sendMessage(tab.id, { type: "page-text" });
+      const [run] = await browser.scripting.executeScript({
+        target: { tabId: tab.id, frameIds: [0] },
+        func: () => ({ title: document.title || "", text: document.body ? document.body.innerText || "" : "" }),
+      });
+      page = run && run.result;
     } catch (_) {
       show("This page can't be summarised.");
       return;
@@ -78,5 +85,30 @@ async function summarise() {
   }
 }
 
+// Reading pages (ADR-0043: off unless turned on in Plutos): offered only
+// when Plutos wanted to read a page and the person hasn't allowed what that
+// sends. Firefox asks them itself.
+const PAGE_DATA = { data_collection: ["websiteActivity", "browsingActivity"] };
+const pages = document.getElementById("pages");
+const allow = document.getElementById("allow");
+
+async function offerPages() {
+  try {
+    const r = await browser.runtime.sendMessage({ type: "pap-consent" });
+    pages.hidden = !(r && r.wanted === true);
+  } catch (_) {
+    pages.hidden = true;
+  }
+}
+
+allow.addEventListener("click", async () => {
+  try {
+    if (await browser.permissions.request(PAGE_DATA)) pages.hidden = true;
+  } catch (_) {
+    // Firefox said no, or can't ask: the offer stays.
+  }
+});
+
 button.addEventListener("click", summarise);
 showShield();
+offerPages();

@@ -44,6 +44,9 @@ struct Inner {
     expect: Option<Expect>,
     /// Whether the activity feed is connected. Until it is, nothing is known.
     watching: bool,
+    /// This session is a lesson (ADR-0040): every input is the person's
+    /// work, expected, never latched or counted.
+    lesson: bool,
     queue: EventQueue,
 }
 
@@ -106,6 +109,20 @@ impl PauseLatch {
         self.lock().watching = on;
     }
 
+    /// A lesson begins (or a session that isn't one, or the session ends):
+    /// while it is on, the person's clicks and typing are expected, so
+    /// none of them latches, queues a Pause or counts for `since`. The bar's
+    /// own Pause and Stop work as ever. Nothing the assistant does is
+    /// excused by it: in a lesson the helper refuses all of its input.
+    pub fn set_lesson(&self, on: bool) {
+        self.lock().lesson = on;
+    }
+
+    /// Whether this session is a lesson.
+    pub fn lesson(&self) -> bool {
+        self.lock().lesson
+    }
+
     /// The compositor's `last` answer: how long ago the last hardware input was.
     pub fn seed_last(&self, now: Instant, age: Option<std::time::Duration>) {
         if let Some(t) = age.and_then(|a| now.checked_sub(a)) {
@@ -161,6 +178,9 @@ impl PauseLatch {
     pub fn press_over(&self, press: Option<Instant>, within: std::time::Duration) {
         let mut i = self.lock();
         i.expect = None;
+        if i.lesson {
+            return; // in a lesson all of it was theirs, and stays so
+        }
         for h in i.heard.iter_mut().filter(|h| h.expected) {
             let near = press.is_some_and(|p| {
                 h.t <= p + within && p.checked_sub(within).is_none_or(|from| h.t >= from)
@@ -230,10 +250,10 @@ impl PauseLatch {
         eprintln!("wait-trace {}: input heard, kind {kind}", wall_ms());
         let mut i = self.lock();
         i.last_hw = Some(now);
-        let expected = kind == KIND_KEY && i.expect.is_some_and(|e| e.keys);
+        let expected = i.lesson || (kind == KIND_KEY && i.expect.is_some_and(|e| e.keys));
         i.hear(now, expected);
         if expected {
-            return false; // the press a wait asked the student for
+            return false; // the press a wait asked the student for, or a lesson's
         }
         if i.shown != Some(Shown::Session) || i.latched {
             return false; // a look only reads; hidden is nobody's session; already paused
@@ -530,6 +550,41 @@ mod tests {
 
     fn hw(l: &PauseLatch, g: &FakeGuard) {
         rt().block_on(l.on_hardware_input(Instant::now(), g));
+    }
+
+    /// ADR-0040: in a lesson the person's clicks and typing are expected
+    /// all session: none latches, queues a Pause or counts for `since`,
+    /// and a press wait's end gives none of them back. Outside a lesson,
+    /// input pauses as ever.
+    #[test]
+    fn a_lesson_expects_the_persons_input_all_session() {
+        let ms = Duration::from_millis;
+        let (l, flag) = latch();
+        l.bar_sent(&BarState::Working);
+        assert!(!l.lesson());
+        l.set_lesson(true);
+        assert!(l.lesson());
+        let t0 = Instant::now();
+        assert!(
+            !l.note_kind(t0 + ms(10), KIND_UNKNOWN),
+            "a click doesn't pause"
+        );
+        assert!(!l.note_kind(t0 + ms(20), KIND_KEY), "nor typing");
+        assert!(!l.latched());
+        assert!(!flag.is_tripped());
+        assert!(l.take_events().is_empty());
+        assert_eq!(l.since(t0), Some(false));
+        // It is still heard, so a press is believed.
+        assert_eq!(l.input_between(t0, t0 + ms(30)), Some(true));
+        // A wait for a press, and its end: still theirs.
+        l.expect_press();
+        l.note_kind(t0 + ms(40), KIND_UNKNOWN);
+        l.press_over(None, ms(1000));
+        assert_eq!(l.since(t0), Some(false));
+        // The lesson is over: input pauses again.
+        l.set_lesson(false);
+        assert!(l.note_kind(t0 + ms(50), KIND_UNKNOWN));
+        assert_eq!(l.take_events(), vec![HelperEvent::Pause]);
     }
 
     /// The watcher waits with no timer (Task 8: an idle helper woke 5 times

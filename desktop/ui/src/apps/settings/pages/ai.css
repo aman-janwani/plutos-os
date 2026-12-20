@@ -169,3 +169,17 @@
   gap: 0.5rem;
   min-height: 2rem;
 }
+/* A browser's sites (Task 44a), under it: indented, the same five
+   switches each. */
+.ai-pap-sites {
+  margin: 0.5rem 0 0;
+  padding-inline-start: 1.25rem;
+}
+.ai-pap-site {
+  padding-bottom: 0.25rem;
+}
+.ai-pap-sites-h {
+  margin: 1rem 0 0.25rem;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold);
+}
