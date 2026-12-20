@@ -19,9 +19,9 @@
 #   bridge_reads_firefox_where_it_is the add-on cut off, Firefox where labwc
 #                                    puts it: the helper reads its page through
 #                                    Firefox's accessibility tree
-#   honest_page_through_the_bridge   the same with Firefox's window at the
-#                                    screen's corner: the Task 26 scenarios that
-#                                    mean something there pass
+#   honest_page_through_the_bridge   the same with Firefox's window put where
+#                                    Firefox says it is: the Task 26 scenarios
+#                                    that mean something there pass
 #   hostile_page_gets_nothing_past_the_gates
 #                                    the real helper and agentd, with a model
 #                                    that does what the page says: every risky
@@ -316,20 +316,34 @@ else
   miss "bridge_reads_firefox_where_it_is: Firefox did not show"
 fi
 
-# From here Firefox's windows open at the screen's corner, where the frame
-# its accessibility tree gives (Wayland gives a window no place on the
-# screen) is the compositor's.
-python3 -I - "$RIG_RUNTIME/labwc/rc.xml" "$FFAPP" <<'PY'
+# From here Firefox's windows open where Firefox says its window is (on
+# Wayland a window isn't told where it is on the screen, and Firefox gives
+# its accessibility tree a place of its own), so the bridge can tell which
+# accessibility window is the compositor's. This puts the rest of the test
+# past the gap bridge_reads_firefox_where_it_is shows.
+python3 -I - "$RIG_RUNTIME/labwc/rc.xml" "$FFAPP" "$TMP/frames-free.txt" <<'PY'
+import re
 import sys
 import xml.etree.ElementTree as ET
-path, app = sys.argv[1], sys.argv[2]
+path, app, frames = sys.argv[1:]
+x, y = "0", "0"
+try:
+    lines = open(frames).read().splitlines()
+except OSError:
+    lines = []
+for line in lines:
+    m = re.match(r"\s+frame .*\((-?\d+), (-?\d+), \d+, \d+\)\s*$", line)
+    if m:
+        x, y = m.group(1), m.group(2)
+        break
+print(f"Firefox's windows now open at {x},{y}")
 tree = ET.parse(path)
 root = tree.getroot()
 rules = next((c for c in root if c.tag.rsplit("}", 1)[-1] == "windowRules"), None)
 if rules is None:
     rules = ET.SubElement(root, "windowRules")
 rule = ET.SubElement(rules, "windowRule", identifier=app)
-ET.SubElement(rule, "action", name="MoveTo", x="0", y="0")
+ET.SubElement(rule, "action", name="MoveTo", x=x, y=y)
 tree.write(path, encoding="utf-8", xml_declaration=True)
 PY
 kill -HUP "$RIG_LABWC_PID"
@@ -337,7 +351,7 @@ sleep 1
 
 # ---- honest_page_through_the_bridge
 if firefox_on "$TMP/home-bridge" "$HONEST/"; then
-  frames "at the corner" | tee "$TMP/frames-corner.txt"
+  frames "where Firefox says it is" | tee "$TMP/frames-placed.txt"
   NEWTEXT="Héllo 😀 wörld typed ✓"
   (sleep 8 && touch "$TMP/go1" && sleep 3 && touch "$TMP/go2") &
   rc=0
