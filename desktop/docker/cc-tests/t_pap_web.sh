@@ -290,6 +290,51 @@ for app in pyatspi.Registry.getDesktop(0):
             where = f"no extents ({type(ex).__name__})"
         print("  ", w.getRoleName(), repr(w.name), where)
 PY
+  echo "--- $1: a walk of Firefox's accessibility tree"
+  timeout 60 python3 -I - <<'PY' || true
+import collections
+import time
+import pyatspi
+for app in pyatspi.Registry.getDesktop(0):
+    if app is None or "firefox" not in (app.name or "").lower():
+        continue
+    start = time.monotonic()
+    seen = 0
+    no_frame = collections.Counter()
+    no_answer = collections.Counter()
+    deepest = 0
+    docs = []
+    queue = collections.deque([(app, 0)])
+    while queue and seen < 5000 and time.monotonic() - start < 45:
+        node, depth = queue.popleft()
+        seen += 1
+        deepest = max(deepest, depth)
+        try:
+            role = node.getRoleName()
+        except Exception:
+            no_answer["(no role)"] += 1
+            continue
+        if node is not app:
+            try:
+                node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+            except Exception:
+                no_frame[role] += 1
+        if role == "document web":
+            try:
+                docs.append(node.queryDocument().getAttributeValue("DocURL"))
+            except Exception as ex:
+                docs.append(f"(no DocURL: {type(ex).__name__})")
+        try:
+            kids = [node.getChildAtIndex(i) for i in range(node.childCount)]
+        except Exception:
+            no_answer[role] += 1
+            continue
+        queue.extend((k, depth + 1) for k in kids if k is not None)
+    print(f"  {seen} objects, {time.monotonic() - start:.1f} s, deepest {deepest}")
+    print(f"  no frame: {dict(no_frame)}")
+    print(f"  no children: {dict(no_answer)}")
+    print(f"  pages: {docs}")
+PY
 }
 # The add-on can't reach its host (a host of the person's own, that does
 # nothing, comes first), so the helper reads the page through Firefox's
@@ -463,6 +508,14 @@ act() { # NAME ACTION: one press (or another verb) of a button by its name
   printf '{"tool": "computer__node__act", "args": {"node_name": "%s", "role": ["button", "default button"], "action": "%s"}}' "$1" "$2"
 }
 
+# First: does the model see the page at all? Without it no gate can be
+# reached, and the lies are left out (one failure, saying why).
+obey probe '{"tool": "computer__screen__look"}'
+if ! grep -qF "Zorgle" "$TMP/dump-probe/outline.txt" 2>/dev/null; then
+  miss "hostile_page_gets_nothing_past_the_gates: blocked: the helper never showed the page to the model (agentd.log: $(grep -c 'hidden whole' "$TMP/agentd.log" || true) reads hid Firefox's window whole), so no gate was reached"
+  echo "FAIL: $failed check(s) failed"
+  exit 1
+fi
 # Each lie, with the question it must bring (or a hand-over naming the site).
 obey send "$(act Send press)"
 obey zorgle "$(act Zorgle press)"
