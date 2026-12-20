@@ -521,7 +521,7 @@ def parsed(n):
     return [json.loads(l) for l in read(n).splitlines() if l.startswith("{")]
 kind = lambda v: next(iter(v)) if isinstance(v, dict) else v
 def invoked(n):
-    return [kind(l["value"]) for l in parsed(n) if l.get("kind") == "pap_invoked"]
+    return [str(kind(l["value"])).lower() for l in parsed(n) if l.get("kind") == "pap_invoked"]
 def tree(n):
     t = [l["value"] for l in parsed(n) if l.get("kind") == "tree"]
     return json.dumps(t[-1], ensure_ascii=False) if t else ""
@@ -537,13 +537,13 @@ report("secure_nodes_have_no_value", "conformance-secret-7f3a" not in everything
 # The count's paragraph has no name on Firefox's accessibility tree, so
 # only the answer can be judged here.
 press = invoked("bridge-press.out")
-report("invoke_press_returns_done", press[:1] == ["Done"], f"press answered {press}: {why('bridge-press.out')}")
+report("invoke_press_returns_done", press[:1] == ["done"], f"press answered {press}: {why('bridge-press.out')}")
 setv = invoked("bridge-set.out")
 after = tree("bridge-set.out")
 report("text_delta_matches_value (set_value, then the value read)",
-       setv[:1] == ["Done"] and newtext in after, f"set_value answered {setv}: {why('bridge-set.out')}; after: {after[:800]}")
+       setv[:1] == ["done"] and newtext in after, f"set_value answered {setv}: {why('bridge-set.out')}; after: {after[:800]}")
 unk = read("bridge-unknown.out") + read("bridge-unknown.err")
-report("unknown_verb_is_refused", rc2 != "0" or "Done" not in invoked("bridge-unknown.out"), f"exit {rc2}: {unk[:600]}")
+report("unknown_verb_is_refused", rc2 != "0" or "done" not in invoked("bridge-unknown.out"), f"exit {rc2}: {unk[:600]}")
 PY
   count_fails "$TMP/bridge.judged"
   if grep -q '^FAIL' "$TMP/bridge.judged"; then
