@@ -87,7 +87,7 @@ sees, so the bridge fails closed:
   `data-pap-secure` or `data-pap-omit` from any other, since Firefox's tree doesn't carry those
   marks. Text in a paragraph, label, heading, list item or cell that is marked that way is read.
 - **No picture in some setups.** The picture is masked by the compositor to the browser's own
-  surfaces. Where the compositor can't mask it, an unmasked one is taken instead (still never
+  surfaces. Where the compositor can't mask it (or masks the browser away), an unmasked one is taken instead (still never
   sent); a tooltip or pop-up of another app over hidden words can then pass for them.
 - **A control's name is the one Firefox gives.** A button's or link's name may come from hover
   text or words a person can't see; only descriptions are dropped unless the page shows them.

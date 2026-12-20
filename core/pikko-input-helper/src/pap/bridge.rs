@@ -91,7 +91,7 @@ use super::ink::{Ink, contains, overlaps};
 use super::sources::SourceRef;
 use crate::logic::window_id;
 use crate::pikko::atspi::{
-    AtspiRead, AtspiTree, NodeRef, Raw, is_document_role, is_secure, reads_words, words_of,
+    AtspiRead, AtspiTree, NodeRef, Raw, is_document_role, is_secure, word_role, words_of,
 };
 use crate::pikko::atspi_roles::translate_role_with_states;
 use crate::pikko::read_plan::{MAX_DEPTH, NODE_BUDGET, READ_TIME, plan, private};
@@ -347,6 +347,11 @@ pub struct BridgeCtx<'a> {
     /// The fields this read found secure by their words, for the reader to
     /// remember (Task 44g).
     secured: Vec<NodeRef>,
+    /// How a read's page words fared, for the live tests' log (test builds
+    /// print it): pieces looked at, with a place, in the page and window,
+    /// under nothing, shown; and the first few that weren't, where.
+    words_seen: [usize; 5],
+    words_notes: Vec<String>,
 }
 
 /// A browser's document whose tree may be placed at a page (Task 44c): its
@@ -422,6 +427,8 @@ impl<'a> BridgeCtx<'a> {
             ink: None,
             over: HashMap::new(),
             secured: Vec::new(),
+            words_seen: [0; 5],
+            words_notes: Vec::new(),
         }
     }
 
@@ -651,6 +658,15 @@ pub fn bridge_windows<R: AtspiRead>(
                 }
             }
         }
+    }
+    #[cfg(feature = "test-hooks")]
+    if cx.words_seen[0] > 0 {
+        let [all, placed, inside, uncovered, shown] = cx.words_seen;
+        eprintln!(
+            "pap words: {all} piece(s), {placed} with a place, {inside} inside, {uncovered} uncovered, {shown} shown; picture {}; {}",
+            cx.ink.map_or("none".to_string(), Ink::describe),
+            cx.words_notes.join(" | ")
+        );
     }
     plan.on_screen
         .iter()
@@ -1345,7 +1361,7 @@ fn shown_runs(
     win: &CompWindow,
     shadow: (f64, f64),
     page: &Page,
-    cx: &BridgeCtx,
+    cx: &mut BridgeCtx,
 ) -> Vec<String> {
     let Some(ink) = cx.ink else {
         return Vec::new();
@@ -1366,31 +1382,53 @@ fn shown_runs(
         width: f64::from(b.w) + 2.0,
         height: f64::from(b.h) + 2.0,
     });
-    let over = cx.over.get(&win.id);
-    raw.text_runs
-        .iter()
-        .filter_map(|run| {
-            let e = run.extents?;
-            let rel = Rect {
-                x: e.x - shadow.0,
-                y: e.y - shadow.1,
-                ..e
-            };
+    let over = cx.over.get(&win.id).cloned().unwrap_or_default();
+    let mut out = Vec::new();
+    for run in &raw.text_runs {
+        let seen = &mut cx.words_seen;
+        seen[0] += 1;
+        let Some(e) = run.extents else { continue };
+        seen[1] += 1;
+        let rel = Rect {
+            x: e.x - shadow.0,
+            y: e.y - shadow.1,
+            ..e
+        };
+        let screen = Rect {
+            x: win.rect.x + rel.x,
+            y: win.rect.y + rel.y,
+            ..rel
+        };
+        let why =
             if rel.height < MIN_TEXT_HEIGHT || !contains(&window, &rel) || !contains(&area, &rel) {
-                return None;
-            }
-            let screen = Rect {
-                x: win.rect.x + rel.x,
-                y: win.rect.y + rel.y,
-                ..rel
+                "outside"
+            } else if over.iter().any(|r| overlaps(r, &screen)) {
+                seen[2] += 1;
+                "covered"
+            } else if !ink.shows_text(screen) {
+                seen[2] += 1;
+                seen[3] += 1;
+                "no ink"
+            } else {
+                seen[2] += 1;
+                seen[3] += 1;
+                seen[4] += 1;
+                out.push(atspi_text(&run.text));
+                continue;
             };
-            if over.is_some_and(|o| o.iter().any(|r| overlaps(r, &screen))) {
-                return None;
-            }
-            ink.shows_text(screen).then(|| atspi_text(&run.text))
-        })
-        .filter(|t| !t.trim().is_empty())
-        .collect()
+        if cx.words_notes.len() < 4 {
+            cx.words_notes.push(format!(
+                "{why}: {} chars at {:?} in window {:?} (page {:?}, shadow {:?})",
+                run.text.chars().count(),
+                rel,
+                win.rect,
+                page.bounds,
+                shadow
+            ));
+        }
+    }
+    out.retain(|t| !t.trim().is_empty());
+    out
 }
 
 /// `s` with every card number in it hidden.
@@ -1438,7 +1476,7 @@ fn outside_node<R: AtspiRead>(
     // subtree with its field's text) is never sent. A plain box's words
     // ("section", a `div`) are never read: there a page's data-pap marks
     // can't be told apart.
-    if reads_words(&raw.role, &raw.name, raw.tag.as_deref(), &raw.states) && raw.role != "section" {
+    if word_role(&raw.role) && raw.role != "section" {
         if page.text {
             note.shown = shown_runs(raw, win, shadow, page, cx);
         }

@@ -18,6 +18,8 @@ use crate::pikko::layout::{OutputInfo, RgbaFrame, window_pixels};
 #[derive(Default)]
 pub struct Ink {
     screens: Vec<(OutputInfo, RgbaFrame)>,
+    /// How the pictures were taken, for the live tests' log.
+    pub how: String,
 }
 
 /// The least contrast with its ground a pixel needs to count as ink (as
@@ -28,7 +30,34 @@ const MAX_PIXELS: u64 = 4_000_000;
 
 impl Ink {
     pub fn new(screens: Vec<(OutputInfo, RgbaFrame)>) -> Ink {
-        Ink { screens }
+        Ink {
+            screens,
+            how: String::new(),
+        }
+    }
+
+    /// The pictures in a few words, for the live tests' log: each screen's
+    /// size and scale, and how many colours a sample of it holds.
+    pub fn describe(&self) -> String {
+        let each: Vec<String> = self
+            .screens
+            .iter()
+            .map(|(out, f)| {
+                let mut colours = std::collections::HashSet::new();
+                for i in (0..f.rgba.len() / 4).step_by(997) {
+                    colours.insert([f.rgba[i * 4], f.rgba[i * 4 + 1], f.rgba[i * 4 + 2]]);
+                }
+                format!(
+                    "{} {}x{} at {} ({} colours)",
+                    out.name,
+                    f.width,
+                    f.height,
+                    out.scale,
+                    colours.len()
+                )
+            })
+            .collect();
+        format!("{} {}", self.how, each.join(", "))
     }
 
     pub fn is_empty(&self) -> bool {

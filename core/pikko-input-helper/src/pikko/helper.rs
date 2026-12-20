@@ -753,6 +753,7 @@ impl PikkoHelper {
         mask.sort();
         mask.dedup();
         let mut screens = Vec::new();
+        let mut how: Vec<String> = Vec::new();
         for out in outputs
             .iter()
             .filter(|o| browsers.iter().any(|w| w.output == o.name))
@@ -761,8 +762,20 @@ impl PikkoHelper {
             // screen shows it (never sent, and what lies over a browser's
             // window is left out by the window list).
             let frame = match self.capture_output(&out.name, Some(mask.clone())).await {
-                Ok(f) => Ok(f),
-                Err(_) => self.capture_output(&out.name, None).await,
+                // A browser that comes out blank was masked away (the
+                // compositor knows it by another name): as the screen shows.
+                Ok(f) if !browsers_blank(&f, out, &browsers) => {
+                    how.push(format!("{} masked to {mask:?}", out.name));
+                    Ok(f)
+                }
+                Ok(_) => {
+                    how.push(format!("{} unmasked (masked blank)", out.name));
+                    self.capture_output(&out.name, None).await
+                }
+                Err(e) => {
+                    how.push(format!("{} unmasked ({e:?})", out.name));
+                    self.capture_output(&out.name, None).await
+                }
             };
             match frame {
                 Ok(frame) => screens.push((out.clone(), frame)),
@@ -772,7 +785,12 @@ impl PikkoHelper {
                 ),
             }
         }
-        (!screens.is_empty()).then(|| Ink::new(screens))
+        if screens.is_empty() {
+            return None;
+        }
+        let mut ink = Ink::new(screens);
+        ink.how = how.join("; ");
+        Some(ink)
     }
 
     /// Lets the accessibility switch go now (the session ended).
@@ -1426,6 +1444,31 @@ impl Owners for LiveOwners {
         out.dedup();
         out
     }
+}
+
+/// Whether every browser window on screen `out` is one colour in `frame`
+/// (a sample of it): masked away, as nothing a browser draws is.
+fn browsers_blank(frame: &RgbaFrame, out: &OutputInfo, browsers: &[&CompWindow]) -> bool {
+    let mut colours = std::collections::HashSet::new();
+    for w in browsers.iter().filter(|w| w.output == out.name) {
+        let Some((l, t, bw, bh)) =
+            super::layout::window_pixels(frame.width, frame.height, out, w.rect)
+        else {
+            continue;
+        };
+        for y in (t..t + bh).step_by(5) {
+            for x in (l..l + bw).step_by(5) {
+                let i = (y as usize * frame.width as usize + x as usize) * 4;
+                if let Some(px) = frame.rgba.get(i..i + 3) {
+                    colours.insert([px[0], px[1], px[2]]);
+                }
+            }
+            if colours.len() > 1 {
+                return false;
+            }
+        }
+    }
+    colours.len() <= 1
 }
 
 /// The helper's live side, as `invoke` sees it (Task 17).
