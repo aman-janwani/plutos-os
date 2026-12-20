@@ -34,8 +34,9 @@ use zbus::export::futures_core::Stream;
 use zbus::{Connection, Message, MessageStream, OwnedObjectPath, OwnedVariant, Variant};
 
 use super::{
-    AtspiApp, AtspiRead, CallMiss, Changes, Fresh, MAX_OWN_TEXT_CHARS, NodeRef, Raw, SecureMemory,
-    TextRun, is_document_role, is_secure, may_read_text, own_text_pieces, reads_words,
+    AtspiApp, AtspiRead, CallMiss, Changes, Drawn, Fresh, MAX_DRAWN_WORDS, MAX_OWN_TEXT_CHARS,
+    NodeRef, Raw, SecureMemory, hidden_by_attrs, is_document_role, may_read_text, own_text_pieces,
+    reads_words, words_of,
 };
 
 pub const CALL_TIMEOUT: Duration = Duration::from_millis(300);
@@ -417,6 +418,7 @@ mod serde_like {
     body!((&str, &str));
     body!((i32, i32));
     body!((i32, i32, u32));
+    body!((i32, bool));
     body!((i32, &str, i32));
     body!((i32,));
     body!((&str, &str, zbus::Variant<'_>));
@@ -533,11 +535,6 @@ async fn read_detail(
             known.mark(n, raw);
         }
     }
-    // A part's words, piece by piece with where each is drawn (Task 44g):
-    // the one reader of words; the bridge sends only what shows.
-    if has(IFACE_TEXT) && reads_words(&raw.role, &raw.name, raw.tag.as_deref(), &raw.states) {
-        raw.text_runs = optional(own_text(conn, n).await)?.unwrap_or_default();
-    }
     if has(IFACE_TEXT) && wraps == Wraps::Nothing && may_read_text(&raw.role, &raw.states) {
         // Offsets are in characters (code points), as AT-SPI counts them.
         let count = optional(property(conn, n, IFACE_TEXT, "CharacterCount").await)?
@@ -580,6 +577,14 @@ async fn read_detail(
                 None => raw.value = None,
             }
         }
+    } else if has(IFACE_TEXT) && reads_words(&raw.role, &raw.name, &raw.states) {
+        // A paragraph's words (to the end: -1), cut as a field's are.
+        raw.value =
+            optional(call(conn, &n.bus, &n.path, IFACE_TEXT, "GetText", &(0i32, -1i32)).await)?
+                .and_then(|m| m.body().deserialize::<String>().ok())
+                .map(|t| t.chars().take(MAX_TEXT_CHARS as usize).collect::<String>())
+                .as_deref()
+                .and_then(words_of);
     }
     Some(())
 }
@@ -677,10 +682,13 @@ async fn tag_of(conn: &Connection, n: &NodeRef) -> Result<Attrs, Miss> {
     })
 }
 
-/// An object's own text, cut at its child objects, each piece with where
-/// it is drawn in the window (`Text.GetRangeExtents`). Pieces whose
-/// extents don't come back have none (the bridge drops them).
-async fn own_text(conn: &Connection, n: &NodeRef) -> Result<Vec<TextRun>, Miss> {
+/// An object's words as they are drawn (`AtspiRead::words_drawn`): its own
+/// text, cut at its child objects into at most `MAX_TEXT_RUNS` pieces, each
+/// cut again where its text attributes change (`Text.GetAttributeRun`),
+/// hidden where they say so ([`hidden_by_attrs`]), and each word with its
+/// own box in the window (`Text.GetRangeExtents`): at most
+/// `MAX_DRAWN_WORDS` words; the rest aren't read.
+async fn words_drawn(conn: &Connection, n: &NodeRef) -> Result<Vec<Drawn>, Miss> {
     let count = i32::try_from(property(conn, n, IFACE_TEXT, "CharacterCount").await?)
         .map_err(|_| Miss::Error)?;
     if count <= 0 {
@@ -698,11 +706,54 @@ async fn own_text(conn: &Connection, n: &NodeRef) -> Result<Vec<TextRun>, Miss> 
     .body()
     .deserialize()
     .map_err(|_| Miss::Error)?;
-    let pieces = own_text_pieces(&text);
+    let chars: Vec<char> = text.chars().collect();
+    // (start, end, piece, hidden): each piece cut at its attribute runs.
+    let mut runs: Vec<(i32, i32, usize, bool)> = Vec::new();
+    for (piece, (start, end, _)) in own_text_pieces(&text).into_iter().enumerate() {
+        let mut at = start;
+        while at < end && runs.len() < MAX_DRAWN_WORDS {
+            let (attrs, _, run_end): (HashMap<String, String>, i32, i32) = call(
+                conn,
+                &n.bus,
+                &n.path,
+                IFACE_TEXT,
+                "GetAttributeRun",
+                &(at, true),
+            )
+            .await?
+            .body()
+            .deserialize()
+            .map_err(|_| Miss::Error)?;
+            let stop = run_end.clamp(at + 1, end);
+            runs.push((at, stop, piece, hidden_by_attrs(&attrs)));
+            at = stop;
+        }
+    }
+    // Each run's words: (start, end, piece, hidden).
+    let mut words: Vec<(i32, i32, usize, bool)> = Vec::new();
+    for (start, end, piece, hidden) in runs {
+        let mut word: Option<i32> = None;
+        for at in start..=end {
+            let blank = at == end
+                || usize::try_from(at)
+                    .ok()
+                    .and_then(|i| chars.get(i))
+                    .is_none_or(|c| c.is_whitespace());
+            match (word, blank) {
+                (None, false) => word = Some(at),
+                (Some(w), true) => {
+                    words.push((w, at, piece, hidden));
+                    word = None;
+                }
+                _ => {}
+            }
+        }
+    }
+    words.truncate(MAX_DRAWN_WORDS);
     let boxes = join_all(
-        pieces
+        words
             .iter()
-            .map(|(start, end, _)| async move {
+            .map(|(start, end, _, _)| async move {
                 let m = call(
                     conn,
                     &n.bus,
@@ -724,10 +775,15 @@ async fn own_text(conn: &Connection, n: &NodeRef) -> Result<Vec<TextRun>, Miss> 
             .collect(),
     )
     .await;
-    Ok(pieces
+    Ok(words
         .into_iter()
         .zip(boxes)
-        .map(|((_, _, text), extents)| TextRun { text, extents })
+        .map(|((start, end, piece, hidden), rect)| Drawn {
+            text: chars[start as usize..end as usize].iter().collect(),
+            rect,
+            hidden,
+            piece,
+        })
         .collect())
 }
 
@@ -1071,12 +1127,8 @@ async fn parents_of(conn: &Connection, n: &NodeRef) -> Result<Vec<NodeRef>, Call
 /// text read alongside a field known as a password in the same batch.
 fn remember_secure(secure: &mut SecureMemory, n: &NodeRef, raw: &mut Raw) {
     secure.check(n, raw);
-    if !may_read_text(&raw.role, &raw.states) {
+    if !(may_read_text(&raw.role, &raw.states) || reads_words(&raw.role, &raw.name, &raw.states)) {
         raw.value = None;
-    }
-    // A part found secure now keeps none of its words either.
-    if is_secure(&raw.role, &raw.states) {
-        raw.text_runs.clear();
     }
 }
 
@@ -1378,6 +1430,17 @@ impl AtspiRead for ZbusAtspi {
 
     fn remember_secure(&mut self, n: &NodeRef, raw: &Raw) {
         self.secure.remember(n, raw);
+    }
+
+    fn words_drawn(&mut self, n: &NodeRef, wait: Duration) -> Result<Vec<Drawn>, CallMiss> {
+        let conn = self.conn.clone();
+        match self
+            .rt
+            .block_on(tokio::time::timeout(wait, words_drawn(&conn, n)))
+        {
+            Ok(r) => r.map_err(CallMiss::from),
+            Err(_) => Err(CallMiss::Timeout),
+        }
     }
 
     fn insert_at(

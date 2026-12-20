@@ -30,11 +30,12 @@ use crate::pap::bridge_act::{self, BridgeBus, BridgeJob, BridgeRate, BusDone, Ga
 use crate::pap::browser::{BrowserDoor, HOST_EXE, Owners, PeerRules, socket_in};
 use crate::pap::consumer::Consumer;
 use crate::pap::desktop::{Desktop, SourceRef, View};
-use crate::pap::ink::Ink;
+use crate::pap::ink::{Ink, Shot};
 use crate::pap::invoke::{self, InvokeEnv, RequestIds};
 use crate::pap::serve::{serve, serve_into};
 use crate::pap::sources::{self, SharedSources};
 use crate::pap::teach::{Drawn, Pinned, Scene, marks_json, resolve};
+use zeroize::Zeroize;
 
 /// Says how many windows and shell surfaces have their app's own tree
 /// (counts only); `Desktop::build` reads those from it (Task 16). Only
@@ -707,88 +708,103 @@ impl PikkoHelper {
             Ok(wl) => wl.outputs().await.unwrap_or_default(),
             Err(_) => Vec::new(),
         };
-        // Pictures of the screens a browser shows a page on, for this read
-        // only (Task 44g): an outside page's words are read where they show.
+        // Pictures of the browsers' pages, masked by the compositor, for
+        // this read only (Task 44g): an outside page's words are read where
+        // they show. Handed to the read itself, so a read that stops
+        // before it lets them go (wiped) with it.
         let ink = if state.system_prompt {
             None
         } else {
             self.ink_now(&scales).await
         };
-        {
-            let mut desktop = self.desktop.lock().unwrap_or_else(|e| e.into_inner());
-            desktop.set_output_scales(scales.into_iter().map(|o| (o.name, o.scale)).collect());
-            desktop.set_ink(ink);
-        }
+        self.desktop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_output_scales(scales.into_iter().map(|o| (o.name, o.scale)).collect());
         let screens = self.screens_now().await?;
         let native = self.native.clone();
         self.on_desktop(&state, screens, move |desktop, tree, view| {
             log_native(&native, view);
-            f(desktop, tree, view)
+            desktop.set_ink(ink);
+            let out = f(desktop, tree, view);
+            desktop.set_ink(None);
+            out
         })
         .await?
     }
 
-    /// A picture of each screen a browser's window is on, masked by the
-    /// compositor to the browsers' own surfaces where it can, to check a page's words
-    /// against (Task 44g). Kept in memory for one read, never sent. None
-    /// when no browser is on screen or no picture could be taken: then no
-    /// page's static words are read.
+    /// Pictures of the browsers' open pages to check a page's words against
+    /// (Task 44g): each screen a browser window is on, copied masked by the
+    /// compositor to the browsers (ADR-0036, by the app each is to the
+    /// compositor: its unit's), cut to each window's page as last read
+    /// (else its window), the rest wiped at once. Taken only when some
+    /// site has its text right, of browsers in a unit that names them
+    /// (proven), that the session may see with their text. A copy the
+    /// compositor can't mask is not taken: None, and no page's words are
+    /// read. Kept in memory for one read, never sent, wiped when let go.
     async fn ink_now(&self, outputs: &[OutputInfo]) -> Option<Ink> {
+        let areas = {
+            let d = self.desktop.lock().unwrap_or_else(|e| e.into_inner());
+            if !d.sites_with_text() {
+                return None;
+            }
+            d.page_areas().clone()
+        };
+        let decided = self
+            .pap_rights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let list = windows_now(self.windows.clone()).await.ok()?;
-        let browsers: Vec<&CompWindow> = list
+        let browsers: Vec<(&CompWindow, String)> = list
             .iter()
-            .filter(|w| {
-                !w.minimised()
-                    && (pap_tree::is_browser(&w.app_id)
-                        || proc_scope_app_id(w.pid).is_some_and(|a| pap_tree::is_browser(&a)))
+            .filter(|w| !w.minimised())
+            .filter_map(|w| {
+                let who = crate::pap::desktop::identify(w, &proc_scope_app_id);
+                let seen = decided
+                    .as_ref()
+                    .is_none_or(|d| d.get(&who.app).is_some_and(|r| r & 3 == 3));
+                (who.in_unit && !who.unproven && pap_tree::is_browser(&who.app) && seen)
+                    .then_some((w, who.app))
             })
             .collect();
         if browsers.is_empty() {
             return None;
         }
-        let mut mask: Vec<String> = browsers
-            .iter()
-            .map(|w| crate::pap::desktop::identity(w, &proc_scope_app_id).0)
-            .collect();
+        let mut mask: Vec<String> = browsers.iter().map(|(_, app)| app.clone()).collect();
         mask.sort();
         mask.dedup();
-        let mut screens = Vec::new();
+        let mut shots = Vec::new();
         let mut how: Vec<String> = Vec::new();
         for out in outputs
             .iter()
-            .filter(|o| browsers.iter().any(|w| w.output == o.name))
+            .filter(|o| browsers.iter().any(|(w, _)| w.output == o.name))
         {
-            // Masked to the browsers when the compositor can; else as the
-            // screen shows it (never sent, and what lies over a browser's
-            // window is left out by the window list).
-            let frame = match self.capture_output(&out.name, Some(mask.clone())).await {
-                // A browser that comes out blank was masked away (the
-                // compositor knows it by another name): as the screen shows.
-                Ok(f) if !browsers_blank(&f, out, &browsers) => {
-                    how.push(format!("{} masked to {mask:?}", out.name));
-                    Ok(f)
-                }
-                Ok(_) => {
-                    how.push(format!("{} unmasked (masked blank)", out.name));
-                    self.capture_output(&out.name, None).await
-                }
+            let mut frame = match self.capture_output(&out.name, Some(mask.clone())).await {
+                Ok(f) => f,
                 Err(e) => {
-                    how.push(format!("{} unmasked ({e:?})", out.name));
-                    self.capture_output(&out.name, None).await
+                    how.push(format!("{}: no masked copy ({e:?})", out.name));
+                    continue;
                 }
             };
-            match frame {
-                Ok(frame) => screens.push((out.clone(), frame)),
-                Err(e) => eprintln!(
-                    "pap read: no picture of {} for a page's words: {e:?}",
-                    out.name
-                ),
+            how.push(format!("{} masked to {mask:?}", out.name));
+            for (w, _) in browsers.iter().filter(|(w, _)| w.output == out.name) {
+                let area = areas
+                    .get(&w.id)
+                    .and_then(|a| intersect(a, &w.rect))
+                    .unwrap_or(w.rect);
+                if let Some(shot) = cut_shot(&frame, out, area) {
+                    shots.push(shot);
+                }
             }
+            frame.rgba.zeroize();
         }
-        if screens.is_empty() {
+        #[cfg(feature = "test-hooks")]
+        eprintln!("pap read: pictures for a page's words: {}", how.join("; "));
+        if shots.is_empty() {
             return None;
         }
-        let mut ink = Ink::new(screens);
+        let mut ink = Ink::new(shots);
         ink.how = how.join("; ");
         Some(ink)
     }
@@ -1446,29 +1462,36 @@ impl Owners for LiveOwners {
     }
 }
 
-/// Whether every browser window on screen `out` is one colour in `frame`
-/// (a sample of it): masked away, as nothing a browser draws is.
-fn browsers_blank(frame: &RgbaFrame, out: &OutputInfo, browsers: &[&CompWindow]) -> bool {
-    let mut colours = std::collections::HashSet::new();
-    for w in browsers.iter().filter(|w| w.output == out.name) {
-        let Some((l, t, bw, bh)) =
-            super::layout::window_pixels(frame.width, frame.height, out, w.rect)
-        else {
-            continue;
-        };
-        for y in (t..t + bh).step_by(5) {
-            for x in (l..l + bw).step_by(5) {
-                let i = (y as usize * frame.width as usize + x as usize) * 4;
-                if let Some(px) = frame.rgba.get(i..i + 3) {
-                    colours.insert([px[0], px[1], px[2]]);
-                }
-            }
-            if colours.len() > 1 {
-                return false;
-            }
-        }
-    }
-    colours.len() <= 1
+/// The part of `a` inside `b`, if any.
+fn intersect(a: &Rect, b: &Rect) -> Option<Rect> {
+    let (l, t) = (a.x.max(b.x), a.y.max(b.y));
+    let (r, btm) = (
+        (a.x + a.width).min(b.x + b.width),
+        (a.y + a.height).min(b.y + b.height),
+    );
+    (r > l && btm > t).then(|| Rect {
+        x: l,
+        y: t,
+        width: r - l,
+        height: btm - t,
+    })
+}
+
+/// The part of `frame` (all of screen `out`) at `area` (screen points), as
+/// a cut that knows where it is.
+fn cut_shot(frame: &RgbaFrame, out: &OutputInfo, area: Rect) -> Option<Shot> {
+    let (left, top, w, h) = super::layout::window_pixels(frame.width, frame.height, out, area)?;
+    let cut = super::layout::crop_window(frame, out, area)?;
+    Some(Shot {
+        area: Rect {
+            x: f64::from(out.x) + f64::from(left) / out.scale,
+            y: f64::from(out.y) + f64::from(top) / out.scale,
+            width: f64::from(w) / out.scale,
+            height: f64::from(h) / out.scale,
+        },
+        scale: out.scale,
+        frame: cut,
+    })
 }
 
 /// The helper's live side, as `invoke` sees it (Task 17).

@@ -107,28 +107,34 @@ tree (`core/pikko-input-helper/src/pap/bridge.rs`, Task 44g). That tree can't sa
 sees, so the bridge fails closed:
 
 - **Words are read only where a picture shows them.** A paragraph's, label's, heading's, list
-  item's or table cell's own words (its value, so the site's text right covers them) are read piece
-  by piece, each only where a picture of the
-  screen taken for that read (masked to the browser, kept in memory, never sent) shows ink that
-  looks like letters: at a contrast of at least 2 with the ground, spread over rows and columns as
-  letters are, inside the window and the page, at least 4 points tall, and under no other window
-  nor Plutos's own surface. With no picture (no screen copy for the helper, a system prompt open),
-  no page words are read at all.
-- **Ink there is taken for the words.** If the page draws other text where hidden words sit (a
-  visible word laid over a transparent one), the hidden words are read. A box drawn exactly around
-  hidden words can pass as text when its corners make enough strokes.
+  item's or table cell's own words (its value, so the site's text right covers them) are read
+  word by word. A word is cut out where its text attributes change (`Text.GetAttributeRun`) and
+  dropped when they hide it: `invisible`, a font under 5 points, or a colour within a contrast of
+  1.5 of its ground. Then it is kept only where a picture of the screen shows ink that looks like
+  letters across its own box (every slice of it): at a contrast of at least 2 with the ground,
+  inside the window and the page, at least 4 points tall, and under no other window nor Plutos's
+  own surface.
+- **The picture is the compositor's masked copy only** (ADR-0036): every app but the browser
+  black, taken only when some site has its text right and the browser's app is proven and may be
+  seen with its text, cut to the page and wiped when the read lets it go. Where the compositor
+  can't mask a copy (a 10-bit screen, the magnifier on, a helper that isn't the consumer), no
+  picture is taken and no page words are read at all.
+- **Ink there is taken for the word.** A transparent word laid exactly over visible text (or over a
+  picture of text) of its own length is read. A ground that isn't one colour (a photo, a gradient)
+  usually drops the words on it; one that mimics strokes may not. Nothing reads the letters
+  themselves (no OCR).
 - **Words straight in a plain box are not read.** Text directly inside a `div` or `section`, a
   page's body or a custom element is left out: there the bridge can't tell a part the page marked
   `data-pap-secure` or `data-pap-omit` from any other, since Firefox's tree doesn't carry those
   marks. Text in a paragraph, label, heading, list item or cell that is marked that way is read.
-- **No picture in some setups.** The picture is masked by the compositor to the browser's own
-  surfaces. Where the compositor can't mask it (or masks the browser away), an unmasked one is taken instead (still never
-  sent); a tooltip or pop-up of another app over hidden words can then pass for them.
-- **A control's name is the one Firefox gives.** A button's or link's name may come from hover
-  text or words a person can't see; only descriptions are dropped unless the page shows them.
+- **Names.** A button's, link's, menu item's or tab's name that isn't the words it shows is marked
+  `the screen shows: …`; a control or picture that shows no words and whose name isn't on the page
+  is marked `not shown on screen`. Any other part's name the page doesn't show is dropped. No
+  description is sent: the bridge can't tell which words on the page describe a part.
 - **Secret fields are found by Firefox's words** for them: role, states, `text-input-type`,
   autocomplete, name, description, placeholder, id, the parent's words and the words just before
   the field, with the add-on's lists (`core/pap-tree/src/secret_words.rs`). A field secure once
   stays secure for the session, by its object, its id and its name. A field named after a password
   field's text (`aria-labelledby` pointing at it) is cleaned only in the read that got that text.
+- **A long part** is read up to 16 pieces between its children and 256 words.
 - **Same-site frames** are read as the page, through the bridge only.

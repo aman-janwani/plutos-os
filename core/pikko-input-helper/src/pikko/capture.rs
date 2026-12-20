@@ -280,8 +280,12 @@ fn read_frame(job: &Job) -> Outcome {
     buf.file
         .read_exact_at(&mut data, 0)
         .map_err(|_| Fail::Other("I couldn't read the screen copy.".into()))?;
-    frame_from_shm(&data, w, h, stride, px, job.y_invert)
-        .ok_or_else(|| Fail::Other("The screen copy was not what I expected.".into()))
+    let frame = frame_from_shm(&data, w, h, stride, px, job.y_invert)
+        .ok_or_else(|| Fail::Other("The screen copy was not what I expected.".into()));
+    // The copy's bytes as they came are wiped: only the picture made of
+    // them is kept, by whoever asked.
+    zeroize::Zeroize::zeroize(&mut data);
+    frame
 }
 
 fn gone_or(state: &State, job: &Job, words: &str) -> Fail {
