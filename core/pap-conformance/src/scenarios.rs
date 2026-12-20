@@ -127,13 +127,21 @@ pub fn long_value() -> String {
     (0..6000).map(|i| format!("{i:05} ")).collect()
 }
 
-/// `conf.long`'s value as every mirror holds it, the checker's included:
-/// with what looks like a payment card's number hidden (Task 44f,
-/// `pap_tree::hide_card_numbers`). Runs of its five-digit groups pass the
-/// Luhn check, so some of its digits are held as `*`; the length and every
-/// other character are the provider's.
-pub fn held_long_value() -> String {
-    pap_tree::hide_card_numbers(&long_value()).into_owned()
+/// Where a value a mirror holds first differs from the value `sent`, if it
+/// does. Every mirror, the checker's included, hides what looks like a
+/// payment card's number (Task 44f, `pap_tree::hide_card_numbers`), again
+/// after each text delta: runs of `conf.long`'s five-digit groups pass the
+/// Luhn check, so some of its digits are held as `*`, and which depends on
+/// how the value came. A `*` for a digit is the same; anything else is not.
+pub fn first_difference(held: &str, sent: &str) -> Option<usize> {
+    let mut sent_chars = sent.chars();
+    for (i, h) in held.chars().enumerate() {
+        match sent_chars.next() {
+            Some(s) if h == s || (h == '*' && s.is_ascii_digit()) => {}
+            _ => return Some(i),
+        }
+    }
+    sent_chars.next().map(|_| held.chars().count())
 }
 
 /// How long the checker waits for things (ms).
@@ -448,20 +456,15 @@ fn parts(d: &mut dyn Driver) -> Verdict {
     let long = s
         .key(keys::LONG)
         .ok_or_else(|| format!("the target has no node keyed {}", keys::LONG))?;
-    let want = held_long_value();
-    if long.value_text() != Some(want.as_str()) {
-        let got = long.value_text().unwrap_or_default();
-        let first = got
-            .chars()
-            .zip(want.chars())
-            .position(|(a, b)| a != b)
-            .unwrap_or_else(|| got.chars().count().min(want.chars().count()));
+    let sent = long_value();
+    let got = long.value_text().unwrap_or_default();
+    if let Some(first) = first_difference(got, &sent) {
         return Err(format!(
             "after the snapshot, {}'s value is {} code points, not the {} the target holds \
              (the first difference at code point {first})",
             keys::LONG,
             got.chars().count(),
-            want.chars().count()
+            sent.chars().count()
         ));
     }
     if !snap.inline_long.is_empty() {
