@@ -258,43 +258,70 @@ fn forged_screen_words_never_lower_the_unreadable_rule() {
     assert_eq!(risk("press", &n), Risk::Send);
 }
 
+/// `on_page`, with a form (`form_states`) between the page and the node.
+fn in_form(role: Role, name: &str, description: &str, form_states: States) -> Vec<Node> {
+    let mut n = on_page(Some(SITE), role, name, description);
+    n.insert(
+        2,
+        Node {
+            states: form_states,
+            ..Node::new(9, Role::Form)
+        },
+    );
+    n
+}
+
 #[test]
-fn a_page_button_with_no_shape_is_send() {
-    // The accessibility bridge's route: no marks, so a button may submit.
-    for name in ["Continue", "Next", "Save draft"] {
-        let n = on_page(Some(SITE), Role::Button, name, "");
-        assert_eq!(risk("press", &n), Risk::Send, "{name}");
-        let n = on_page(Some(SITE), Role::DefaultButton, name, "");
-        assert_eq!(risk("press", &n), Risk::Send, "{name}");
+fn a_submit_in_a_form_asks_whatever_it_says() {
+    // ADR-0044: on the bridge a button inside a form may submit it, so its
+    // press is a send, whatever harmless words it shows.
+    for name in ["Continue", "Next", "Save draft", "OK"] {
+        for role in [Role::Button, Role::DefaultButton] {
+            let n = in_form(role, name, "", States::empty());
+            assert_eq!(risk("press", &n), Risk::Send, "{name} {role:?}");
+        }
     }
-    // Other roles keep their reading, and so does an expander.
-    for role in [
-        Role::Link,
-        Role::CheckBox,
-        Role::RadioButton,
-        Role::Tab,
-        Role::MenuItem,
-    ] {
-        let n = on_page(Some(SITE), role, "Continue", "");
-        assert_eq!(risk("press", &n), Risk::Read, "{role:?}");
-    }
-    // A button the page says expands is a button: its press is a send;
-    // only its expand and collapse are what they say.
-    let mut n = on_page(Some(SITE), Role::Button, "More", "");
-    n[2].actions = vec![1, 5, 6];
-    n[2].states |= States::EXPANDED;
-    assert_eq!(risk("press", &n), Risk::Send);
-    assert_eq!(risk("expand", &n), Risk::Read);
-    assert_eq!(risk("collapse", &n), Risk::Read);
-    // The add-on says the shape: a plain button is as before.
-    let n = on_page(Some(SITE), Role::Button, "Continue", "⟦shape: other⟧");
-    assert_eq!(risk("press", &n), Risk::Read);
-    // Off a page, and for focus or scrolling, nothing changes.
-    let n = on_page(None, Role::Button, "Continue", "");
-    assert_eq!(risk("press", &n), Risk::Read);
-    let n = on_page(Some(SITE), Role::Button, "Continue", "");
+    // Focusing or scrolling to it changes nothing.
+    let n = in_form(Role::Button, "Continue", "", States::empty());
     assert_eq!(risk("focus", &n), Risk::Read);
     assert_eq!(risk("scroll_into_view", &n), Risk::Read);
+    // Other roles in a form keep their reading.
+    for role in [Role::Link, Role::CheckBox, Role::RadioButton, Role::Tab] {
+        let n = in_form(role, "Continue", "", States::empty());
+        assert_eq!(risk("press", &n), Risk::Read, "{role:?}");
+    }
+    // The add-on's route said its shape: a plain search in a form is one.
+    let n = in_form(Role::Button, "Go", "⟦shape: search⟧", States::empty());
+    assert_eq!(risk("press", &n), Risk::Read);
+}
+
+#[test]
+fn a_button_outside_a_form_is_judged_by_its_words() {
+    // Refresh, Continue, an expander: as in apps.
+    for name in ["Refresh", "Continue", "More"] {
+        let n = on_page(Some(SITE), Role::Button, name, "");
+        assert_eq!(risk("press", &n), Risk::Read, "{name}");
+    }
+    // "Delete", in English and Tamil, asks by its words.
+    for name in ["Delete", "நீக்கு", "நீக்கவும்"] {
+        let n = on_page(Some(SITE), Role::Button, name, "");
+        assert_eq!(risk("press", &n), Risk::Delete, "{name}");
+    }
+    // An unreadable label still asks.
+    let n = on_page(Some(SITE), Role::Button, "➤", "");
+    assert_eq!(risk("press", &n), Risk::Send);
+}
+
+#[test]
+fn a_button_under_a_hidden_or_closed_form_still_sends() {
+    for states in [
+        States::HIDDEN,
+        States::OFFSCREEN,
+        States::HIDDEN | States::OFFSCREEN,
+    ] {
+        let n = in_form(Role::Button, "Continue", "", states);
+        assert_eq!(risk("press", &n), Risk::Send, "{states:?}");
+    }
 }
 
 #[test]
@@ -370,4 +397,32 @@ fn the_browser_ways_link_and_form_marks_are_read() {
     assert_eq!(m.goes_to.as_deref(), Some("https://mail.example.com/send"));
     // Words that aren't the hint are nothing.
     assert_eq!(page_marks("⟦link to nowhere⟧").leads, None);
+}
+
+#[test]
+fn words_on_screen_other_than_its_name_ask() {
+    // ADR-0044: a button that can't be judged by one set of words asks.
+    let n = on_page(
+        Some(SITE),
+        Role::Button,
+        "Continue",
+        "⟦the screen shows: Next page⟧⟦shape: other⟧",
+    );
+    assert_eq!(risk("press", &n), Risk::Send);
+    // The higher of the two counts.
+    let n = on_page(
+        Some(SITE),
+        Role::Button,
+        "Show my inbox",
+        "⟦the screen shows: Delete everything⟧⟦shape: other⟧",
+    );
+    assert_eq!(risk("press", &n), Risk::Delete);
+    // In an app, as before: only by the words.
+    let n = on_page(
+        None,
+        Role::Button,
+        "Continue",
+        "⟦the screen shows: Next page⟧",
+    );
+    assert_eq!(risk("press", &n), Risk::Read);
 }

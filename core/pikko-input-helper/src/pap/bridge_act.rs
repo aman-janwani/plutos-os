@@ -41,7 +41,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use pap_tree::{Mirror, Node, Risk, Role, Site};
 use pikko_agent::computer::HelperError;
-use pikko_agent::computer::pap::{CHANGED, PapInvoke, PapInvokeOutcome};
+use pikko_agent::computer::pap::{CANT_CHECK_TOP, CHANGED, COVERED, PapInvoke, PapInvokeOutcome};
 use pikko_agent::computer::rules::{
     CANT_DO_THAT, SEE_ONLY_WORDS, SETTINGS_APP, SETTINGS_WORDS, path_to, standard_verb, window_app,
 };
@@ -102,6 +102,9 @@ pub struct BridgeJob {
     pub call: Call,
     /// How long the app has to answer.
     pub wait: Duration,
+    /// A press on a page may go without the hit test before it, when that
+    /// can't be done: the person said yes knowing (`press_unchecked`).
+    pub unchecked_ok: bool,
 }
 
 /// What came of a job on the bus.
@@ -127,6 +130,12 @@ pub enum BusDone {
     Unanswered,
     /// The person used the mouse or keyboard: nothing was asked.
     Paused,
+    /// Something else is on top of the page's button where it would be
+    /// pressed: nothing was asked.
+    Covered,
+    /// What is on top of the page's button couldn't be checked: nothing
+    /// was asked.
+    TopUnchecked,
 }
 
 /// What a look that wasn't answered in time answers.
@@ -176,6 +185,18 @@ pub fn act<R: AtspiRead>(r: &mut R, job: &BridgeJob, typing: &dyn Fn() -> bool) 
             Ok(true) => {}
             Ok(false) => return BusDone::Changed,
             Err(_) => return BusDone::Unanswered,
+        }
+    }
+    // A press on a page lands only where the button is on top, at its
+    // middle (Task 44f): never through something drawn over it.
+    if job.call == Call::Press
+        && let Some((doc, _)) = &job.page
+    {
+        match on_top(r, &job.node, doc, &left) {
+            Ok(true) => {}
+            Ok(false) => return BusDone::Covered,
+            Err(_) if job.unchecked_ok => {}
+            Err(_) => return BusDone::TopUnchecked,
         }
     }
     if left().is_zero() {
@@ -307,6 +328,48 @@ fn holds<R: AtspiRead>(
     Ok(Some(last))
 }
 
+/// Whether `node` is what a hit test inside page `doc` finds at its middle
+/// (it, or something inside it: its text, its icon). Err when it can't be
+/// told: no extents, or the hit test failed or wasn't answered.
+fn on_top<R: AtspiRead>(
+    r: &mut R,
+    node: &NodeRef,
+    doc: &NodeRef,
+    left: &dyn Fn() -> Duration,
+) -> Result<bool, CallMiss> {
+    let b = r.extents(node, left())?.ok_or(CallMiss::Error)?;
+    let x = (b.x + b.width / 2.0).floor() as i32;
+    let y = (b.y + b.height / 2.0).floor() as i32;
+    // Firefox answers with the document alone until it has the page's
+    // boxes to hand, which the first ask of them starts (seen on 153 ESR):
+    // asked again a few times, then it is a hit test that failed.
+    for tries in (0..HIT_TRIES).rev() {
+        let mut at = doc.clone();
+        for _ in 0..64 {
+            match r.at_point(&at, x, y, left())? {
+                Some(next) if next != at => at = next,
+                _ => break,
+            }
+        }
+        if at == *node {
+            return Ok(true);
+        }
+        if at != *doc {
+            return Ok(r.ancestors(&at, left())?.contains(node));
+        }
+        if tries == 0 || left() <= HIT_PAUSE {
+            break;
+        }
+        std::thread::sleep(HIT_PAUSE);
+    }
+    Err(CallMiss::Error)
+}
+
+/// How often a hit test that lands on the page itself is asked (Task 44f),
+/// and the pause between.
+const HIT_TRIES: u32 = 6;
+const HIT_PAUSE: Duration = Duration::from_millis(100);
+
 /// Whether page `doc` is still on `site` and still the tab shown (Task
 /// 44a): its address and its states are read again, within `wait`. A page
 /// gone, with no site now, or in a background tab is not. Err: it didn't
@@ -363,6 +426,8 @@ pub fn page_is_at<R: AtspiRead>(
 /// What a named action on a bridge node comes to before anything is done.
 #[derive(Debug)]
 pub struct BridgePlan {
+    /// The node is on a browser's page: a press there is hit-tested first.
+    pub on_page: bool,
     /// Plutos's reading of the verb's words on the node, and of what it
     /// marked on a page's node (`node_risk`).
     pub risk: Risk,
@@ -472,8 +537,10 @@ pub fn plan(
             page,
             call,
             wait: Duration::from_millis(u64::from(inv.timeout_ms)),
+            unchecked_ok: inv.press_unchecked,
         });
     Ok(BridgePlan {
+        on_page: page.is_some(),
         risk: pap_tree::node_risk(verb, "", &path),
         press: index == VERB_PRESS,
         name: was.name.clone(),
@@ -649,6 +716,9 @@ pub async fn run(
         // Nothing was asked, and an app that doesn't answer isn't clicked.
         BusDone::Unanswered => Some(refused(UNANSWERED)),
         BusDone::Paused => Some(PapInvokeOutcome::Paused),
+        // Never pressed through, nor by the mouse in its place.
+        BusDone::Covered => Some(refused(COVERED)),
+        BusDone::TopUnchecked => Some(refused(CANT_CHECK_TOP)),
         BusDone::Late if risk >= Risk::Send => {
             Some(PapInvokeOutcome::HandOver(LATE_HAND_OVER.into()))
         }
