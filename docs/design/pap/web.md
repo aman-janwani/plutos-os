@@ -91,9 +91,21 @@ risky, and it checks the control again at the moment of the press.
 
 ## Check your page
 
-`pap-conformance --web <url> --report` prints what Plutos sees on your page: the nodes, their
-names and risks, and what was left out and why. This arrives with Task 44g, so it isn't there yet.
-Until then, read the page as a person would: could someone who sees only the words on the screen
+`pap-conformance --web <url> --report` prints what Plutos sees on your page: a node a line, with
+its role, name, value and what it can do, and the marks Plutos puts on it (its shape, a name the
+screen doesn't show, where a link or a form goes); then the controls with no name a person can
+see, and what was left out (frames, closed shadow roots, `data-pap-omit` parts). `--json` gives the
+same as one JSON object.
+
+It came with Task 44g. It opens the socket Plutos's input helper uses for the browser, so it runs
+from a test build of the checker (`cargo build -p pap-conformance --features test-hooks`, in
+`core/`), with Firefox and Plutos's add-on installed (`pikko-browser`), and not while Plutos's
+assistant is reading. It starts Firefox on your address; `--browser CMD` starts another command
+instead, with the address as its one argument. An address must be `https`, or `http` on
+`localhost`. Fix every control in the list of ones with no name: Plutos asks before it presses
+one, and the person can't tell from the question what it is.
+
+Without it, read the page as a person would: could someone who sees only the words on the screen
 tell every control apart?
 
 ## More
