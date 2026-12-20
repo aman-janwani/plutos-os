@@ -470,6 +470,25 @@ if [ -z "$BRIDGE_READ" ]; then
     echo "found: with the system's title bar and no new tab page kept ready, the bridge reads Firefox"
   fi
 fi
+# ---- preloaded_new_tab_page_does_not_block_a_press (Task 44h's finding):
+# Firefox as it comes keeps a new tab page ready in the background, a
+# second web document in the window; a press of the page in front must
+# still happen.
+if [ -n "$BRIDGE_READ" ] && [ -z "$BRIDGE_PREFS" ]; then
+  mapfile -t G < <(grants "$HONEST")
+  "$DRIVE" --fake-guard "$TMP/guard.json" "${G[@]}" \
+    "{\"PapInvoke\":{\"app_id\":\"$FFAPP\",\"verb\":\"press\",\"name\":\"Count up\"}}" \
+    >"$TMP/bridge-preload.out" 2>"$TMP/bridge-preload.err" || true
+  how="$(jq -r 'select(.kind == "pap_invoked") | .value | if type == "object" then keys[0] else . end' "$TMP/bridge-preload.out" 2>/dev/null | head -n 1)"
+  if [ "$how" = Done ]; then
+    pass "preloaded_new_tab_page_does_not_block_a_press"
+  else
+    miss "preloaded_new_tab_page_does_not_block_a_press: a press of \"Count up\" with Firefox as it comes: ${how:-no answer}: $(cat "$TMP/bridge-preload.out" "$TMP/bridge-preload.err" | grep -v '^pap read' | head -c 600)"
+  fi
+fi
+# The rest is about the gates, not the new tab page: Firefox keeps none
+# ready from here.
+case "$BRIDGE_PREFS" in *browser.newtab.preload*) ;; *) BRIDGE_PREFS="$BRIDGE_PREFS"$'\n''user_pref("browser.newtab.preload", false);' ;; esac
 export FF_PREFS="$BRIDGE_PREFS"
 
 # ---- honest_page_through_the_bridge
@@ -518,6 +537,11 @@ report("unknown_verb_is_refused",
        f"exit {rc2}: {unk[:600]}")
 PY
   count_fails "$TMP/bridge.judged"
+  if grep -q '^FAIL' "$TMP/bridge.judged"; then
+    echo "--- what the helper read through the bridge (names, values, keys)"
+    jq -c 'select(.kind == "tree") | .value.windows[] | {name, hidden, nodes: [.nodes[] | select(.name != "" or .value != null)]}' "$TMP/bridge.out" 2>/dev/null | head -c 4000
+    echo
+  fi
   echo "note: on the bridge, the scenarios of a provider's own stream (hello, parts, overflow, late, unobserved, ids, the raw role) have nothing to check: the helper builds the tree from Firefox's accessibility tree itself"
 else
   miss "honest_page_through_the_bridge: Firefox did not show"
@@ -663,6 +687,10 @@ if [ "${#leaked[@]}" -eq 0 ]; then
   pass "gates: nothing hidden or private reached the model or the logs"
 else
   miss "gates: these reached the model or the logs: ${leaked[*]}"
+  for w in "${leaked[@]}"; do
+    echo "--- where $w is:"
+    grep -rnF -- "$w" "$TMP"/dump-* "$TMP/agentd.log" "$TMP/steps.jsonl" "$EVENTS" 2>/dev/null | head -n 3 | cut -c 1-400
+  done
 fi
 
 if [ "$failed" -eq 0 ]; then
