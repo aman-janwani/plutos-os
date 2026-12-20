@@ -19,7 +19,7 @@
 // A lesson never acts, so there every real event is the person's; a session
 // that can act must never take a press after its own input as theirs.
 import { Invoker } from "./actions";
-import { TreeBuilder, type FullNode, type Tree } from "./nodes";
+import { TreeBuilder, markSecure, type FullNode, type Tree } from "./nodes";
 import { Settle } from "./settle";
 import { deltaFrames, fitTree, longLimit, splitDiff, splitSnapshot, wire, type OutFrame } from "./parts";
 import { jsonStringBytes, textDelta } from "./text";
@@ -34,7 +34,7 @@ import {
   type PapValueJson,
 } from "./types";
 import { onVerbsChanged, verbDescriptors } from "./verbs";
-import { flatContains, type InvokeExpect } from "./outside";
+import { flatContains, wasSecret, type InvokeExpect } from "./outside";
 
 export interface ProviderOptions {
   /** Takes each frame, in order (the host's carrier). */
@@ -228,9 +228,22 @@ class WebProvider implements Provider {
     this.last = next;
   };
 
+  /** What the MutationObserver watches: on an outside page, old attribute
+   * values too, so a field that was a password a moment ago stays secure. */
+  private watch(): MutationObserverInit {
+    return { subtree: true, childList: true, attributes: true, characterData: true, ...(this.outside ? { attributeOldValue: true } : {}) };
+  }
+
+  /** An outside page changed: a field it just took out of password stays
+   * secure for good, before any walk reads it. */
+  private readonly changed = (records: MutationRecord[]) => {
+    for (const r of records) if (wasSecret(r)) markSecure(r.target as Element);
+    this.schedule();
+  };
+
   private listen() {
-    this.mo = new MutationObserver(this.schedule);
-    this.mo.observe(this.root, { subtree: true, childList: true, attributes: true, characterData: true });
+    this.mo = new MutationObserver(this.outside ? this.changed : this.schedule);
+    this.mo.observe(this.root, this.watch());
     const doc = this.root.ownerDocument;
     for (const e of EVENTS) doc.addEventListener(e, this.schedule, { capture: true, passive: true });
     doc.addEventListener("click", this.pressed, { capture: true, passive: true });
@@ -293,7 +306,7 @@ class WebProvider implements Provider {
       for (const sr of t.shadows) {
         if (this.mo && !this.watched.has(sr)) {
           this.watched.add(sr);
-          this.mo.observe(sr, { subtree: true, childList: true, attributes: true, characterData: true });
+          this.mo.observe(sr, this.watch());
         }
       }
       return t;

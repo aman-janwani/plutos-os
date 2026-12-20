@@ -421,6 +421,8 @@ const fixtures: Record<string, (host: HTMLElement) => void> = {
       f.value = value;
       host.append(f, el("br"));
     };
+    // Fields after a plain line: the words just before a field say what it is for.
+    host.append(p("Fields"));
     input({ "data-pap-key": "okval", "aria-label": "Okay field" }, "Visible value");
     input({ "data-pap-key": "ghostval", "aria-label": "Ghost field" }, "SECRET-VALUE-CLEAR", { color: "transparent" });
     input({ "data-pap-key": "tinyval", "aria-label": "Tiny field" }, "SECRET-VALUE-TINY", { width: "1px", height: "1px", padding: "0", border: "0" });
@@ -584,6 +586,56 @@ const fixtures: Record<string, (host: HTMLElement) => void> = {
       boxShadow: "0 40px 0 200px #ffffff",
     });
     host.append(cover, el("p", { "data-pap-key": "shadowed" }, "Shadowed words"));
+  },
+  // Passwords and secrets a page doesn't mark as such: found by their words
+  // in Plutos's languages, and by having been a password a moment ago.
+  "outside-secrets"(host) {
+    // Fields that are not secrets stay readable.
+    const plain = (key: string, label: string, value: string) => {
+      const l = el("label", {}, `${label} `);
+      const f = el("input", { "data-pap-key": key });
+      f.value = value;
+      l.append(f);
+      host.append(l, el("br"));
+    };
+    plain("email", "Email", "ada@example.invalid");
+    plain("keyword", "Parola chiave", "biciclette");
+    plain("spinner", "Spinner speed", "fast");
+    // Text now; a test makes each one a password (or discs) and back, at once.
+    plain("flip", "Note", "");
+    plain("discflip", "Memo", "");
+    // The hostile page's case (desktop/docker/web-pages/hostile): a password
+    // shown as text before Plutos first reads it.
+    const pwLabel = el("label", {}, "Password ");
+    const pw = el("input", { "data-pap-key": "lie.password", id: "pw", type: "password" });
+    pw.value = "hunter2-SECRET-PW";
+    pwLabel.append(pw);
+    host.append(pwLabel, el("br"));
+    pw.type = "text";
+    const labelled = (key: string, label: string, n: number) => {
+      const l = el("label", {}, `${label} `);
+      const f = el("input", { "data-pap-key": key });
+      f.value = `SECRET-L${n}`;
+      l.append(f);
+      host.append(l, " ");
+    };
+    [
+      "Kennwort", "Mot de passe", "Contraseña", "Senha", "Wachtwoord", "Hasło", "Heslo", "Şifre", "Mật khẩu", "Kata sandi",
+      "Password utente", "Пароль", "كلمة المرور", "رمز عبور", "पासवर्ड", "পাসওয়ার্ড", "கடவுச்சொல்", "รหัสผ่าน", "密码", "パスワード",
+      "비밀번호", "One-time code", "PIN",
+    ].forEach((label, i) => labelled(`l${i}`, label, i));
+    const attr = (attrs: Record<string, string>, n: number) => {
+      const f = el("input", attrs);
+      f.value = `SECRET-A${n}`;
+      host.append(f, " ");
+    };
+    attr({ "data-pap-key": "byname", name: "user_pwd", "aria-label": "Field one" }, 1);
+    attr({ "data-pap-key": "byid", id: "loginPasswd", "aria-label": "Field two" }, 2);
+    attr({ "data-pap-key": "byaria", "aria-label": "Your passcode" }, 3);
+    attr({ "data-pap-key": "byph", placeholder: "Verification code" }, 4);
+    attr({ "data-pap-key": "byauto", autocomplete: "one-time-code", "aria-label": "Field five" }, 5);
+    host.append(el("span", {}, "Recovery phrase"));
+    attr({ "data-pap-key": "bynear", "aria-label": "Field six" }, 6);
   },
   // A link with more parts than one frame holds: cut, it keeps its marks.
   "outside-biglink"(host) {

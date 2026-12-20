@@ -665,6 +665,17 @@ impl Desktop {
                     .into_iter()
                     .filter(|w| !no_unit(w) || private(w, view.never_show))
                     .collect();
+            for w in &chosen {
+                crate::walk::explain(|| {
+                    format!(
+                        "window {}: native {}, in a unit {}, read by the bridge {}",
+                        w.id,
+                        native.contains_key(&w.id),
+                        !no_unit(w),
+                        to_read.iter().any(|r| r.id == w.id)
+                    )
+                });
+            }
             let sites = self.sites.clone();
             let mut cx = BridgeCtx::new(view.never_show, view.screens)
                 .with_caps(self.caps.clone())
@@ -764,6 +775,9 @@ impl Desktop {
                         // Its source went during the read (the bridge reads
                         // it next time), or not even its window node fits.
                         None => {
+                            crate::walk::explain(|| {
+                                format!("window {}: its native tree went", w.id)
+                            });
                             out.hidden_unread += 1;
                             vec![Node {
                                 key: keys.window_key(&id_of(w)),
@@ -775,8 +789,13 @@ impl Desktop {
                         }
                     }
                 } else {
-                    let answer = answers.remove(&w.id).unwrap_or(BridgeRead::HiddenWhole {
-                        reason: Hidden::Unread,
+                    let answer = answers.remove(&w.id).unwrap_or_else(|| {
+                        crate::walk::explain(|| {
+                            format!("window {}: the bridge gave no answer", w.id)
+                        });
+                        BridgeRead::HiddenWhole {
+                            reason: Hidden::Unread,
+                        }
                     });
                     match answer {
                         BridgeRead::Read(read, _) => {

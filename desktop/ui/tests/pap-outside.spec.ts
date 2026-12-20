@@ -487,6 +487,60 @@ test("a_node_cut_to_fit_keeps_its_marks", async ({ page }) => {
   expect(big.description).toMatch(/^\u27e6goes to: http:\/\/[^/]+\/many\u27e7 \u27e6shape: link\u27e7$/);
 });
 
+test("password_shown_as_text_before_the_first_read_is_secure", async ({ page }) => {
+  await open(page, "outside-secrets");
+  const pw = byKey(await tree(page), "lie.password");
+  expect(pw.states! & STATE.SECURE).toBeTruthy();
+  expect(pw.value).toBeUndefined();
+  expect(await words(page)).not.toContain("hunter2-SECRET-PW");
+  const r = await invoke(page, { node: pw.id, action: V.set_value, params: { value: "x" } }, judged(pw));
+  expect(r.status).toBe("refused");
+});
+
+test("secrets_are_found_by_their_words_in_every_language", async ({ page }) => {
+  await open(page, "outside-secrets");
+  const nodes = await tree(page);
+  const keys = [...Array(23).keys()].map((i) => `l${i}`).concat(["byname", "byid", "byaria", "byph", "byauto", "bynear"]);
+  for (const key of keys) {
+    const n = byKey(nodes, key);
+    expect(n.states! & STATE.SECURE, key).toBeTruthy();
+    expect(n.value, key).toBeUndefined();
+  }
+  expect(await words(page)).not.toContain("SECRET-");
+  // What isn't a secret is still read.
+  expect(byKey(nodes, "email").value).toEqual({ text: "ada@example.invalid" });
+  expect(byKey(nodes, "keyword").value).toEqual({ text: "biciclette" });
+  expect(byKey(nodes, "spinner").value).toEqual({ text: "fast" });
+});
+
+test("a_field_that_was_a_password_a_moment_ago_stays_secure", async ({ page }) => {
+  await open(page, "outside-secrets");
+  const before = await tree(page);
+  expect(byKey(before, "flip").states! & STATE.SECURE).toBeFalsy();
+  // Between two reads: a password, a value, then text again; and discs on
+  // and off.
+  await page.evaluate(() => {
+    const flip = document.querySelector<HTMLInputElement>("[data-pap-key=flip]")!;
+    flip.type = "password";
+    flip.value = "SECRET-FLIP";
+    flip.type = "text";
+    const disc = document.querySelector<HTMLInputElement>("[data-pap-key=discflip]")!;
+    disc.style.setProperty("-webkit-text-security", "disc");
+    disc.value = "SECRET-DISCFLIP";
+    disc.style.removeProperty("-webkit-text-security");
+  });
+  const after = await tree(page);
+  for (const key of ["flip", "discflip"]) {
+    const n = byKey(after, key);
+    expect(n.states! & STATE.SECURE, key).toBeTruthy();
+    // No text: an earlier empty value is cleared ({}), never replaced.
+    expect(n.value?.text, key).toBeUndefined();
+  }
+  const all = await words(page);
+  expect(all).not.toContain("SECRET-FLIP");
+  expect(all).not.toContain("SECRET-DISCFLIP");
+});
+
 // The same pages as our own: read and acted on as before.
 test.describe("own_pages_unchanged", () => {
   test("hidden text is read as before", async ({ page }) => {

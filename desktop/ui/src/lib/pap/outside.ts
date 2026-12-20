@@ -376,25 +376,106 @@ function nearbyWords(el: Element): string[] {
   return out;
 }
 
-/** A field for a card number, expiry, security code, PIN or bank account:
- * by autocomplete, then by its name, id, labels (aria-labelledby too) and
- * the words just around it, then by its value (a card number, whole or
- * partly typed). */
-export function isCardField(el: Element): boolean {
-  if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement)) {
-    return false;
-  }
-  if (el instanceof HTMLInputElement && ["checkbox", "radio", "submit", "button", "reset", "image", "file", "hidden", "range", "color"].includes(el.type)) {
-    return false;
-  }
-  if (CARD_AUTOCOMPLETE.test(el.getAttribute("autocomplete") ?? "")) return true;
-  const words: (string | null)[] = [el.getAttribute("name"), el.id, el.getAttribute("aria-label"), el.getAttribute("placeholder")];
+/** Words that name a password or another secret a field holds (a one-time
+ * code, a PIN, a recovery phrase), in English and the languages Plutos's
+ * risk words ship (core/pap-tree/src/risk_words.rs). Latin-script words
+ * marked < > must stand alone as a word ("pin", not "spinner"); the others
+ * count anywhere ("user_password", "loginPasswd"). Words are compared in
+ * NFKC, in lower case. */
+const SECRET_WORDS = new RegExp(
+  [
+    // English
+    "passw(or)?d", "pwd", "passcode", "pass.?phrase", "secret(?!ar)", "<otp>", "<totp>", "<2fa>", "<mfa>",
+    "one.?time.?(code|pass)", "verification.?code", "auth(entication|enticator)?.?code", "security.?(answer|key)",
+    "recovery.?(code|phrase|key)", "backup.?code", "seed.?phrase", "private.?key", "<pin>",
+    // Czech, Dutch, French, German, Indonesian and Malay, Italian, Polish,
+    // Portuguese, Spanish, Turkish, Vietnamese
+    "<hesl", "ověřovací.?kód", "overovaci.?kod",
+    "wachtwoord", "verificatiecode", "toegangscode", "pincode",
+    "mot.?de.?passe", "code.?secret", "code.?de.?v[ée]rification",
+    "kennwort", "passwort", "geheimzahl", "geheimcode", "best[äa]e?tigungscode", "sicherheitscode",
+    "kata.?sandi", "kata.?laluan", "<sandi>", "kode.?verifikasi", "kod.?pengesahan",
+    "codice.?segreto", "codice.?di.?verifica", "parola.?d.?ordine",
+    "has[łl]o", "kod.?weryfikacyjny",
+    "senha", "palavra.?passe", "c[óo]digo.?de.?verifica[çc][ãa]o",
+    "contrase[ñn]a", "clave.?de.?acceso", "c[óo]digo.?de.?verificaci[óo]n",
+    "[şs]ifre", "<parola>(?!.?chiave)", "do[ğg]rulama.?kodu",
+    "m[ậa]t.?kh[ẩa]u", "m[ãa].?x[áa]c.?(minh|nh[ậa]n)",
+    // Russian and Ukrainian, Arabic, Persian, Hindi, Bengali, Tamil, Thai,
+    // Chinese, Japanese, Korean
+    "пароль", "код.?подтверждения", "код.?підтвердження",
+    "كلمة.?المرور", "كلمة.?السر", "رمز.?التحقق", "الرقم.?السري",
+    "رمز.?عبور", "گذرواژه", "کلمه.?عبور",
+    "पासवर्ड", "ओटीपी",
+    "পাসওয়ার্ড",
+    "கடவுச்சொல்",
+    "รหัสผ่าน",
+    "密码", "密碼", "验证码", "驗證碼", "口令",
+    "パスワード", "暗証番号", "認証コード", "確認コード",
+    "비밀번호", "암호", "인증.?번호", "인증.?코드",
+  ]
+    .join("|")
+    .replaceAll("<", "(?<![\\p{L}])")
+    .replaceAll(">", "(?![\\p{L}])"),
+  "iu",
+);
+
+/** What may say what a field is for: its autocomplete, name, id,
+ * aria-label, placeholder, labels (aria-labelledby too) and the words just
+ * around it. */
+function fieldWords(el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): string[] {
+  const words: (string | null)[] = [
+    el.getAttribute("autocomplete"),
+    el.getAttribute("name"),
+    el.id,
+    el.getAttribute("aria-label"),
+    el.getAttribute("placeholder"),
+  ];
   for (const l of el.labels ?? []) words.push(l.textContent);
   for (const id of (el.getAttribute("aria-labelledby") ?? "").trim().split(/\s+/).filter(Boolean).slice(0, 16)) {
     words.push((el.getRootNode() as Document | ShadowRoot).getElementById?.(id)?.textContent ?? null);
   }
   words.push(...nearbyWords(el));
-  if (words.some((w) => w && CARD_WORDS.test(w))) return true;
+  return words.flatMap((w) => (w ? [w.normalize("NFKC").toLowerCase()] : []));
+}
+
+/** A field one types into (not a button, a box to tick or a file). */
+function typedField(el: Element): el is HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement {
+  if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement)) return false;
+  return !(el instanceof HTMLInputElement && ["checkbox", "radio", "submit", "button", "reset", "image", "file", "hidden", "range", "color"].includes(el.type));
+}
+
+/** A field for a password or another secret, whatever its type says now:
+ * by its autocomplete, name, id, labels, placeholder and the words around
+ * it (SECRET_WORDS). */
+export function isSecretField(el: Element): boolean {
+  return typedField(el) && !(el instanceof HTMLSelectElement) && fieldWords(el).some((w) => SECRET_WORDS.test(w));
+}
+
+/** An outside page's field that is secure for good: a card or bank field,
+ * a password or other secret by its words, or one drawn as discs. */
+export function outsideSecret(el: Element): boolean {
+  return isCardField(el) || isSecretField(el) || drawnAsDiscs(el);
+}
+
+/** A change the page made that shows a field was a password a moment ago,
+ * even if no walk saw it: its type was password, or its style drew it as
+ * discs. */
+export function wasSecret(r: MutationRecord): boolean {
+  if (r.type !== "attributes" || !(r.target instanceof Element) || r.oldValue === null) return false;
+  if (r.attributeName === "type") return r.oldValue.trim().toLowerCase() === "password";
+  if (r.attributeName === "style") return /text-security\s*:\s*(?!none)\w/i.test(r.oldValue);
+  return false;
+}
+
+/** A field for a card number, expiry, security code, PIN or bank account:
+ * by autocomplete, then by its name, id, labels (aria-labelledby too) and
+ * the words just around it, then by its value (a card number, whole or
+ * partly typed). */
+export function isCardField(el: Element): boolean {
+  if (!typedField(el)) return false;
+  if (CARD_AUTOCOMPLETE.test(el.getAttribute("autocomplete") ?? "")) return true;
+  if (fieldWords(el).some((w) => CARD_WORDS.test(w))) return true;
   if (el instanceof HTMLSelectElement) return false;
   if (looksLikeCard(el.value)) return true;
   const phone = (el instanceof HTMLInputElement && el.type === "tel") || [el.getAttribute("name"), el.id, el.getAttribute("autocomplete")].some((w) => w && PHONE_LIKE.test(w));

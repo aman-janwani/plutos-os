@@ -188,6 +188,7 @@ impl<T: Tree> Walker<'_, '_, T> {
         glancing: bool,
     ) -> (bool, Option<Rect>) {
         if self.budget.spent() {
+            explain(|| format!("budget spent at {path:?}"));
             return (false, None);
         }
         self.budget.nodes_left -= 1;
@@ -195,6 +196,9 @@ impl<T: Tree> Walker<'_, '_, T> {
             // A child of a container that says it is off screen, glanced at
             // only in case it is on screen after all: if it won't answer,
             // it is taken to be off screen with its parent.
+            if !glancing {
+                explain(|| format!("no answer at {path:?}"));
+            }
             return (glancing, None);
         };
         let frame = info.frame;
@@ -211,6 +215,7 @@ impl<T: Tree> Walker<'_, '_, T> {
                 // A private window: listed whole so it is blacked out; nothing
                 // inside is read. Without a frame it can't be covered.
                 if frame.is_none() {
+                    explain(|| format!("private window with no frame at {path:?}"));
                     return (false, None);
                 }
                 self.found.push(Element {
@@ -236,11 +241,13 @@ impl<T: Tree> Walker<'_, '_, T> {
             window = Some(&sheet_own);
         }
         if info.secure && frame.is_none() {
+            explain(|| format!("secure with no frame at {path:?}"));
             return (false, None);
         }
         // A web area with nothing in it is web content accessibility can't
         // see (N7): its window is hidden whole, in every app.
         if info.role == "AXWebArea" && kids.is_empty() {
+            explain(|| format!("empty web area at {path:?} frame {frame:?}"));
             return (false, frame);
         }
 
@@ -273,6 +280,7 @@ impl<T: Tree> Walker<'_, '_, T> {
             return (true, frame);
         }
         if !kids.is_empty() && path.len() >= self.ctx.max_depth {
+            explain(|| format!("too deep at {path:?}"));
             return (false, frame);
         }
         for (i, kid) in kids.iter().enumerate() {
@@ -310,6 +318,19 @@ pub struct ListedWindow {
     pub exe: String,
     /// 0 means fully transparent.
     pub alpha: f64,
+}
+
+/// Why a read left something out, said only in a test build with
+/// `PIKKO_HELPER_EXPLAIN` set (to find why a real app's window is hidden;
+/// never in a shipped build, and never a name or a value).
+pub fn explain(why: impl FnOnce() -> String) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        cfg!(feature = "test-hooks") && std::env::var_os("PIKKO_HELPER_EXPLAIN").is_some()
+    });
+    if on {
+        eprintln!("explain: {}", why());
+    }
 }
 
 /// What a window hidden because it couldn't be read is called in the list.
@@ -370,6 +391,7 @@ pub fn hide_unread_windows(
         if numbered.is_empty() {
             by_frame.push(w);
         } else if numbered.iter().any(|s| !s.complete) {
+            explain(|| format!("window {} has an incomplete numbered surface", w.number));
             unread.push(w);
         }
     }
@@ -391,6 +413,20 @@ pub fn hide_unread_windows(
         let accounted =
             !group.is_empty() && group.iter().all(|s| s.complete) && group.len() >= group_windows;
         if !accounted {
+            explain(|| {
+                format!(
+                    "window {} at {:?} unaccounted: {} surfaces close ({} complete), {} windows alike; surfaces {:?}",
+                    w.number,
+                    w.bounds,
+                    group.len(),
+                    group.iter().filter(|s| s.complete).count(),
+                    group_windows,
+                    loose
+                        .iter()
+                        .map(|s| (s.frame, s.complete))
+                        .collect::<Vec<_>>()
+                )
+            });
             unread.push(w);
         }
     }

@@ -513,10 +513,7 @@ impl<R: AtspiRead> AtspiTree<R> {
         });
         if let Some(w) = claimed {
             return window_origin_ok(w.rect, (rel.width, rel.height)).then_some(Place {
-                origin: Some(Point {
-                    x: w.rect.x,
-                    y: w.rect.y,
-                }),
+                origin: Some(surface_origin(w.rect, rel)),
                 page: None,
             });
         }
@@ -547,12 +544,23 @@ impl<R: AtspiRead> AtspiTree<R> {
             return None;
         }
         Some(Place {
-            origin: Some(Point {
-                x: first.rect.x,
-                y: first.rect.y,
-            }),
+            origin: Some(surface_origin(first.rect, rel)),
             page: None,
         })
+    }
+}
+
+/// Where the surface a window's objects count from is on screen. A window
+/// that draws its own shadow (client-side decorations, as Firefox's) gives
+/// its own extents from the shadow's corner, `(26, 23)` say, while the
+/// compositor's rectangle is the window without it: the surface starts that
+/// far up and left of the compositor's window. A window with none gives
+/// `(0, 0)`, and the two are the same.
+fn surface_origin(window: Rect, rel: Rect) -> Point {
+    let shadow = |v: f64| if v.is_finite() && v > 0.0 { v } else { 0.0 };
+    Point {
+        x: window.x - shadow(rel.x),
+        y: window.y - shadow(rel.y),
     }
 }
 

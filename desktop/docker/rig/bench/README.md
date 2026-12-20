@@ -15,6 +15,38 @@ and is reused in stages 2 to 7. The report's rows are the Benchmarks rows of
 | `../../cc-tests/scripts/bench-<task>-<path>.json` | The scripted model's answers, one file per task and path |
 | `../../cc-tests/t_pap_bench.sh` | The CI smoke: one scripted run of everything |
 
+## The web bench (Task 44h)
+
+`web/` compares the two ways the assistant reads a page in Firefox: the
+accessibility bridge, and the Plutos add-on with its native host. Five tasks
+on local pages (`web/serve.py`): find and open, fill a form, a 2,000-row
+table, a long article, and a page that changes while it is read. Each runs
+in a fresh Firefox ESR profile, both ways, alternating, with agentd's bench
+log on and the helper and Firefox's whole process tree sampled.
+`web/report_web.py` prints the tables and says whether the add-on meets the
+bar in section 10 of `docs/design/2026-12-17-pap-for-web-apps.md`.
+
+```sh
+desktop/docker/ui-run.sh bash -c "npm ci && PIKKO_UI_ONLY=addon node build.mjs && npm run build:test"
+os/pikko-labwc/build-run.sh --test-hooks
+desktop/docker/rig-run.sh true
+docker build -t pikko-rig-webbench -f desktop/docker/rig/bench/web/firefox.Dockerfile os/image/apt
+RIG_IMAGE=pikko-rig-webbench desktop/docker/rig-run.sh desktop/docker/rig/bench/web/run_web.sh --runs 3
+```
+
+`--model local` uses the on-device model Task 39 measured instead of the
+scripted one (`PAP_WEB_MODEL=DIR`, filled by `rig/offline/fetch_model.sh`).
+The scripts for the scripted model are `cc-tests/scripts/bench-web-<task>.json`,
+the same for both ways.
+
+Firefox opens maximised and without its preloaded new-tab page: as it comes,
+neither way can act in it (design section 10, "Found on the way").
+`PAP_WEB_UNMAXIMISED=1` and `PAP_WEB_PRELOAD=1` put Firefox's defaults back.
+`PAP_WEB_DIAG=1` prints the windows, the accessibility apps, the native
+host's traffic and the add-on's messages (on a copy of the add-on that logs
+them; never shipped). `--tasks probe` runs a task that only tries a few
+actions, to see what each way allows.
+
 ## Running it
 
 ### Scripted, in the rig (CI, or any machine with Docker)
