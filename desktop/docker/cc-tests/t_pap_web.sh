@@ -648,7 +648,7 @@ mask_probe() {
   read -r x y ww hh < <(echo "$w" | jq -r '"\(.x) \(.y) \(.width) \(.height)"')
   mkdir -p "$bin"
   cp "$DRIVE" "$bin/agentd"
-  "$bin/agentd" '{"op":"capture","window":null}' "{\"op\":\"pap_rights\",\"rights\":{\"$FFAPP\":3}}" \
+  PIKKO_INPUT_HELPER="$PWD/core/target/debug/pikko-input-helper" "$bin/agentd" '{"op":"capture","window":null}' "{\"op\":\"pap_rights\",\"rights\":{\"$FFAPP\":3}}" \
     '{"op":"capture","window":null}' '{"op":"pap_end"}' 2>"$TMP/mask-probe.err" \
     | python3 -c '
 import base64, collections, io, json, sys
@@ -775,7 +775,7 @@ gates() { # ROUTE HOME
   # The next route's sessions start from an empty log.
   # How the helper took its pictures for the page's words, and how the
   # words fared (test builds log it): the masked path must be the one.
-  grep -h -o -E "pap read: pictures for a page's words: .*|pap words: [0-9]+ piece.*shown" "$TMP/agentd.log" 2>/dev/null \
+  grep -h -o -E "pap read: pictures for a page.s words: .*|pap words: [0-9]+ piece.*shown" "$TMP/agentd.log" 2>/dev/null \
     | cut -c 1-300 | sort | uniq -c | sort -rn | head -n 8 | sed "s/^/note: $g: /" || true
   grep -h -o "pap words: .*" "$TMP/agentd.log" 2>/dev/null | grep -v " 0 piece" | head -n 3 | cut -c 1-2500 | sed "s/^/note: $g: /" || true
   if grep -q "pap read: pictures for a page's words: .*masked to" "$TMP/agentd.log" 2>/dev/null; then
