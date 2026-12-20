@@ -1840,6 +1840,7 @@ mod lesson_tests {
             risk: pap_tree::Risk::Read,
             wait_for: None,
             timeout_ms: 2000,
+            press_unchecked: false,
         };
         *h.held_invoke.lock().unwrap() = Some((inv, std::time::Duration::from_millis(1)));
         h.pap_config(PapConfig {
@@ -1876,6 +1877,7 @@ mod lesson_tests {
             risk: pap_tree::Risk::Read,
             wait_for: None,
             timeout_ms: 2000,
+            press_unchecked: false,
         };
         let h = helper();
         assert!(!refused(h.perform(&click).await), "no lesson yet");

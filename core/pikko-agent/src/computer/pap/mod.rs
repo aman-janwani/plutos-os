@@ -45,8 +45,8 @@ pub use rights::{Decision, Gated, PapRights};
 pub use stream::PapOut;
 pub use teach::resolve_marks;
 pub use wire::{
-    APP_REFUSED, CANT_CROP, CANT_INVOKE, CANT_NAME_FILES, CANT_READ_TREES, CANT_TEACH, CHANGED,
-    INVOKE_ANSWER_WITHIN, INVOKE_INPUT_BY, MAX_INVOKE_TIMEOUT_MS, MAX_MARKS, Mark,
-    NO_CANVAS_PIXELS, PapConfig, PapFiles, PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead,
-    PapScope, PapUpdate, marks_problem,
+    APP_REFUSED, CANT_CHECK_TOP, CANT_CROP, CANT_INVOKE, CANT_NAME_FILES, CANT_READ_TREES,
+    CANT_TEACH, CHANGED, COVERED, INVOKE_ANSWER_WITHIN, INVOKE_INPUT_BY, MAX_INVOKE_TIMEOUT_MS,
+    MAX_MARKS, Mark, NO_CANVAS_PIXELS, PapConfig, PapFiles, PapFilesQuery, PapInvoke,
+    PapInvokeOutcome, PapRead, PapScope, PapUpdate, marks_problem,
 };

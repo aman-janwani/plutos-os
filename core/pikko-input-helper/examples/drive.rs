@@ -597,6 +597,7 @@ impl Named {
                     risk: plan.risk,
                     wait_for: None,
                     timeout_ms: self.timeout_ms,
+                    press_unchecked: false,
                 };
                 return Ok(Request::PapInvoke { invoke });
             }

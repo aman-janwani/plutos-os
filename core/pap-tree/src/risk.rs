@@ -699,11 +699,11 @@ pub fn has_words(text: &str) -> bool {
 ///   says (a plain search is its own shape), and the words the screen
 ///   shows are read as its name is;
 /// - on a page (a node with a site above it), a control whose name, or the
-///   words it shows, have no word Plutos can read, or whose name nobody
-///   sees, is send: it asks first and shows its pixels. Typing has its own
-///   rule (agentd's);
-/// - on a page, a press of a button whose shape no mark says (the bridge's
-///   route) is send.
+///   words it shows, have no word Plutos can read, whose name nobody sees,
+///   or whose words on screen differ from its name, is send: it asks first
+///   and shows its pixels. Typing has its own rule (agentd's);
+/// - on a page, a press of a button inside a form whose shape no mark says
+///   (the bridge's route) is send (ADR-0044).
 ///
 /// agentd judges with it, and the helper checks again with it on the tree
 /// that was judged, so both read the same marks.
@@ -732,19 +732,22 @@ pub fn node_risk(verb: &str, label: &str, path: &[&Node]) -> Risk {
     let unreadable = marks.not_shown
         || !has_words(&n.name)
         || marks.screen_shows.as_deref().is_some_and(|w| !has_words(w));
-    if on_page && verb != "set_value" && unreadable && n.role != Role::Window {
+    // Words on screen other than its name: it can't be judged by either
+    // alone, so it asks too (with the higher risk of the two, above).
+    let two_faced = marks.screen_shows.is_some();
+    if on_page && verb != "set_value" && (unreadable || two_faced) && n.role != Role::Window {
         risk = risk.max(Risk::Send);
     }
-    // A button pressed on a page whose shape nobody said (the accessibility
-    // bridge's route, which has no marks): it may submit a form, so it is
-    // a send whatever it says, `aria-expanded` or not (its expand and
-    // collapse aren't a press). Every other role (links, boxes, tabs, menu
-    // items) keeps its own reading; the bridge makes a `<button>` and a
-    // button `<input>` a button whatever role the page gives it, and the
-    // add-on's route says the shape of every button (`shape: other`).
+    // A button pressed on a page inside a form (a form ancestor in the
+    // tree, hidden or closed or not) may submit it, so it is a send
+    // whatever it says, unless the add-on's route said its shape (a plain
+    // search, or `other`). Any other button is judged by its words and
+    // shape, as in apps (ADR-0044); an unreadable one asks (above).
+    let in_form = path[..path.len() - 1].iter().any(|a| a.role == Role::Form);
     if on_page
         && verb == "press"
         && matches!(n.role, Role::Button | Role::DefaultButton)
+        && in_form
         && marks.shape.is_none()
     {
         risk = risk.max(Risk::Send);

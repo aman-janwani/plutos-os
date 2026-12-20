@@ -1177,6 +1177,7 @@ async fn a_press_on_a_page_needs_its_site_and_the_same_site_still() {
         page: Some((doc.clone(), MAIL.into())),
         call: Call::Press,
         wait: Duration::from_secs(2),
+        unchecked_ok: false,
     };
     let bus = |acts: &[&str], reader: FixtureAtspi| Bus {
         tree: Mutex::new(AtspiTree::new(reader, vec![firefox_window()])),
@@ -1251,6 +1252,7 @@ fn a_pages_field_is_done_only_when_it_holds_the_text() {
         page: Some((doc, MAIL.into())),
         call: Call::SetText("receipts".into()),
         wait: Duration::from_secs(1),
+        unchecked_ok: false,
     };
     assert_eq!(act(&mut reader, &job, &|| false), BusDone::Done);
     let calls: Vec<&str> = reader.acted.iter().map(|(c, _, _)| *c).collect();
@@ -1310,4 +1312,105 @@ fn plutos_browser_is_a_browser_its_page_area_refused() {
         SiteVerdict::Fine
     );
     assert_eq!(verdict(None, 5), SiteVerdict::Fine);
+}
+
+/// A press on a page is hit-tested at the button's middle first (Task
+/// 44f): with something else on top it is refused, never pressed through;
+/// when the hit test can't be done it is refused for agentd to ask, and
+/// after that yes (`unchecked_ok`) it goes.
+#[tokio::test]
+async fn a_page_press_is_hit_tested_first() {
+    let setup = |edit: &dyn Fn(&mut FixtureAtspi)| {
+        let mut reader = FixtureAtspi::from_json(&browser(Some(ADDRESS), None)).unwrap();
+        edit(&mut reader);
+        let compose = reader.find("push button", "Compose").unwrap();
+        let doc = reader.find("document web", TITLE).unwrap();
+        let root = reader
+            .find("frame", &format!("{TITLE} - Mozilla Firefox"))
+            .unwrap();
+        let job = BridgeJob {
+            node: compose,
+            window: 5,
+            role: Role::Button,
+            name: "Compose".into(),
+            checked: false,
+            window_root: root,
+            page: Some((doc, MAIL.into())),
+            call: Call::Press,
+            wait: Duration::from_secs(2),
+            unchecked_ok: false,
+        };
+        let bus = Bus {
+            tree: Mutex::new(AtspiTree::new(reader, vec![firefox_window()])),
+            acts: [MAIL.to_string()].into_iter().collect(),
+            rate: BridgeRate::default(),
+        };
+        (bus, job)
+    };
+    // Nothing over it: pressed.
+    let (bus, job) = setup(&|_| {});
+    let out = run(&bus, job, Risk::Change, Instant::now()).await.unwrap();
+    assert!(
+        matches!(out, Some(PapInvokeOutcome::Done { .. })),
+        "{out:?}"
+    );
+    // The other site's frame drawn over its middle: refused, not pressed.
+    let cover = |r: &mut FixtureAtspi| {
+        let frame = r.find("internal frame", "").unwrap();
+        r.edit(&frame, false, |raw| {
+            raw.rel_extents = Some(Rect {
+                x: 10.0,
+                y: 25.0,
+                width: 400.0,
+                height: 30.0,
+            });
+        });
+    };
+    let (bus, job) = setup(&cover);
+    let out = run(&bus, job, Risk::Change, Instant::now()).await.unwrap();
+    assert_eq!(
+        out,
+        Some(PapInvokeOutcome::Refused(
+            pikko_agent::computer::pap::COVERED.into()
+        ))
+    );
+    assert!(bus.tree.lock().unwrap().reader_mut().acted.is_empty());
+    // Firefox answers with the page alone at first: asked again, pressed.
+    let (bus, job) = setup(&|r: &mut FixtureAtspi| r.blind_hit_test(2));
+    let out = run(&bus, job, Risk::Change, Instant::now()).await.unwrap();
+    assert!(
+        matches!(out, Some(PapInvokeOutcome::Done { .. })),
+        "{out:?}"
+    );
+    // ... and never anything else: it couldn't be checked.
+    let (bus, job) = setup(&|r: &mut FixtureAtspi| r.blind_hit_test(u32::MAX));
+    let out = run(&bus, job, Risk::Change, Instant::now()).await.unwrap();
+    assert_eq!(
+        out,
+        Some(PapInvokeOutcome::Refused(
+            pap::invoke::CANT_CHECK_TOP.into()
+        ))
+    );
+    assert!(bus.tree.lock().unwrap().reader_mut().acted.is_empty());
+    // The hit test fails: refused, for agentd to ask; after the yes, pressed.
+    let (bus, job) = setup(&|r: &mut FixtureAtspi| r.fail_hit_test());
+    let out = run(&bus, job.clone(), Risk::Change, Instant::now())
+        .await
+        .unwrap();
+    assert_eq!(
+        out,
+        Some(PapInvokeOutcome::Refused(
+            pap::invoke::CANT_CHECK_TOP.into()
+        ))
+    );
+    assert!(bus.tree.lock().unwrap().reader_mut().acted.is_empty());
+    let job = BridgeJob {
+        unchecked_ok: true,
+        ..job
+    };
+    let out = run(&bus, job, Risk::Change, Instant::now()).await.unwrap();
+    assert!(
+        matches!(out, Some(PapInvokeOutcome::Done { .. })),
+        "{out:?}"
+    );
 }

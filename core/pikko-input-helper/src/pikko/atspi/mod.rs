@@ -76,6 +76,10 @@ pub struct Raw {
     /// Firefox and Chromium give whenever a page sets `role`): its role is
     /// the page's word, not the browser's.
     pub page_role: bool,
+    /// A button's own visible text (`Text.GetText` of a push button), read
+    /// in a detailed read: what a person sees on it, to compare with its
+    /// name (Task 44f, ADR-0044). None when it has no Text interface.
+    pub shown: Option<String>,
 }
 
 /// AT-SPI roles of a document whose address is read (Task 44a).
@@ -315,6 +319,23 @@ pub trait AtspiRead {
     fn grab_focus(&mut self, _n: &NodeRef, _wait: Duration) -> Result<bool, CallMiss> {
         Err(CallMiss::Error)
     }
+    /// The object's extents now, in window coordinates
+    /// (`Component.GetExtents`), within `wait`; None when it has none.
+    fn extents(&mut self, _n: &NodeRef, _wait: Duration) -> Result<Option<Rect>, CallMiss> {
+        Err(CallMiss::Error)
+    }
+    /// The object inside `n` at (`x`, `y`) in window coordinates
+    /// (`Component.GetAccessibleAtPoint`), within `wait`: what is on top
+    /// there. None when nothing is.
+    fn at_point(
+        &mut self,
+        _n: &NodeRef,
+        _x: i32,
+        _y: i32,
+        _wait: Duration,
+    ) -> Result<Option<NodeRef>, CallMiss> {
+        Err(CallMiss::Error)
+    }
     /// A field's text now (`Text.GetText`), within `wait`. Asked only of an
     /// object `may_read_text` allows, as the caller has just seen it.
     fn text_now(&mut self, _n: &NodeRef, _wait: Duration) -> Result<Option<String>, CallMiss> {
@@ -404,6 +425,11 @@ pub struct FixtureAtspi {
     secure: SecureMemory,
     /// Some events were lost (`miss_events`): the next `changes` can't tell.
     missed: bool,
+    /// `at_point` answers with an error (`fail_hit_test`).
+    hit_fails: bool,
+    /// So many `at_point` calls answer with the node asked of
+    /// (`blind_hit_test`).
+    hit_blind: u32,
 }
 
 fn rect_of(v: &Value) -> Option<Rect> {
@@ -548,6 +574,7 @@ impl FixtureAtspi {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             page_role: v.get("page_role").and_then(Value::as_bool).unwrap_or(false),
+            shown: v.get("shown").and_then(Value::as_str).map(str::to_string),
         };
         let unanswered = v
             .get("unanswered")
@@ -600,6 +627,17 @@ impl FixtureAtspi {
                 self.changed.insert(n.clone());
             }
         }
+    }
+
+    /// Every hit test (`at_point`) answers with an error from now on.
+    pub fn fail_hit_test(&mut self) {
+        self.hit_fails = true;
+    }
+
+    /// The next `calls` hit tests answer with the object asked of, as
+    /// Firefox does before it has a page's boxes.
+    pub fn blind_hit_test(&mut self, calls: u32) {
+        self.hit_blind = calls;
     }
 
     /// Makes a node stop answering.
@@ -683,6 +721,7 @@ impl AtspiRead for FixtureAtspi {
             raw.doc_url = None;
             raw.tag = None;
             raw.text_input = false;
+            raw.shown = None;
             raw.page_role = false;
             self.secure.check(n, &mut raw);
             return Some(raw);
@@ -855,6 +894,48 @@ impl AtspiRead for FixtureAtspi {
 
     fn grab_focus(&mut self, n: &NodeRef, _wait: Duration) -> Result<bool, CallMiss> {
         self.act("GrabFocus", n, String::new())
+    }
+    fn extents(&mut self, n: &NodeRef, _wait: Duration) -> Result<Option<Rect>, CallMiss> {
+        let f = self.nodes.get(n).ok_or(CallMiss::Error)?;
+        if f.unanswered {
+            return Err(CallMiss::Timeout);
+        }
+        Ok(f.raw.rel_extents)
+    }
+    /// The deepest object under `n` whose extents hold the point, the last
+    /// of siblings (drawn on top) first; `n` itself when none of its own
+    /// does.
+    fn at_point(
+        &mut self,
+        n: &NodeRef,
+        x: i32,
+        y: i32,
+        _wait: Duration,
+    ) -> Result<Option<NodeRef>, CallMiss> {
+        if self.hit_fails {
+            return Err(CallMiss::Error);
+        }
+        if self.hit_blind > 0 {
+            self.hit_blind -= 1;
+            return Ok(Some(n.clone()));
+        }
+        let (px, py) = (f64::from(x), f64::from(y));
+        let holds = |r: &Rect| px >= r.x && px < r.x + r.width && py >= r.y && py < r.y + r.height;
+        let mut at = n.clone();
+        for _ in 0..64 {
+            let Some(f) = self.nodes.get(&at) else { break };
+            let next = f.raw.children.iter().rev().find(|c| {
+                self.nodes
+                    .get(*c)
+                    .and_then(|k| k.raw.rel_extents)
+                    .is_some_and(|r| holds(&r))
+            });
+            match next {
+                Some(c) => at = c.clone(),
+                None => break,
+            }
+        }
+        Ok(Some(at))
     }
     fn insert_at(
         &mut self,

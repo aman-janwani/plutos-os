@@ -981,6 +981,17 @@ pub fn plan_pap(
         return Err(reject(CANT_DO_THAT));
     }
     if path.iter().any(|n| n.states.contains(States::HIDDEN)) {
+        // A send on a page under a hidden part (a closed form, ADR-0044)
+        // is still a send: it goes to the person, naming the site, never
+        // a plain refusal.
+        if verb == "press"
+            && let Some(site) = site_of(&path)
+            && node_risk("press", "", &path) >= Risk::Send
+        {
+            return Err(Verdict::HandOver {
+                reason: site_hand_over_words(site),
+            });
+        }
         return Err(reject(NOT_ALLOWED));
     }
     if protected(&path) {

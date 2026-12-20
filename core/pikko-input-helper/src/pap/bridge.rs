@@ -1269,7 +1269,7 @@ fn to_node(raw: &Raw, window: (f64, f64), shadow: (f64, f64)) -> Node {
         role,
         role_raw: (role == Role::Unknown && !raw.role.is_empty()).then(|| label(&raw.role)),
         name: atspi_text(&raw.name),
-        description: atspi_text(&raw.description),
+        description: shown_marks(raw, role) + &atspi_text(&raw.description),
         value,
         states,
         bounds: rel.and_then(rect_i),
@@ -1283,6 +1283,58 @@ fn to_node(raw: &Raw, window: (f64, f64), shadow: (f64, f64)) -> Node {
 /// cut `plutos_risk` reads through, `pap_tree::wire_text`).
 pub(crate) fn label(s: &str) -> String {
     pap_tree::wire_text(s).to_string()
+}
+
+/// Plutos's own marks on a button, from the words it shows (its Text) and
+/// its name (Task 44f, ADR-0044), put in front of its description after the
+/// page's strings were scrubbed of mark brackets, so they are Plutos's:
+/// - no visible words at all (an icon, a picture): `not shown on screen`,
+///   as its name is only a label for screen readers;
+/// - visible words other than its name: `the screen shows: WORDS`.
+///
+/// Either makes a press on a page ask (`node_risk`), with the higher risk
+/// of the two. Nothing when the button has no Text to read.
+fn shown_marks(raw: &Raw, role: Role) -> String {
+    if !matches!(role, Role::Button | Role::DefaultButton) {
+        return String::new();
+    }
+    let Some(shown) = raw.shown.as_deref() else {
+        return String::new();
+    };
+    // The embedded-object character stands for a child (an icon), and
+    // Firefox's stray byte-order mark is no word.
+    let shown: String = shown
+        .chars()
+        .filter(|c| !matches!(c, '\u{fffc}' | '\u{feff}'))
+        .collect();
+    let norm = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    if !pap_tree::has_words(&shown) {
+        return format!(
+            "{}not shown on screen{}",
+            pap_tree::MARK_OPEN,
+            pap_tree::MARK_CLOSE
+        );
+    }
+    let shown = atspi_text(&shown);
+    if norm(&shown) == norm(&atspi_text(&raw.name)) {
+        return String::new();
+    }
+    format!(
+        "{}the screen shows: {}{}",
+        pap_tree::MARK_OPEN,
+        norm_spaces(&shown),
+        pap_tree::MARK_CLOSE
+    )
+}
+
+/// `s` with its runs of spaces and line breaks as one space.
+fn norm_spaces(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Brackets that open and close Plutos's marks (Task 44e), and the ones

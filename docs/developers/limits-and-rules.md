@@ -15,7 +15,7 @@ The same words count in 23 other languages, Tamil and Hindi among them ([`risk_w
 
 They count when the assistant clicks or drags the control, or presses Enter or the space bar on it. Enter also counts when the window's title has one of them. More in [Actions that need a yes](risky-actions.md).
 
-On a web page, a button that submits a form counts as send whatever it says (a plain search doesn't), and so does a button with no words Plutos can read. A page read through the accessibility bus says no button's shape, so every button pressed there counts as send; links, boxes, tabs, menu items and expanders don't. A click of any kind, and typing, Enter or Space on something that isn't a field, count as pressing what is there.
+On a web page, a button that submits a form counts as send whatever it says (a plain search doesn't), and so does a button with no words Plutos can read. On a page read through the accessibility bus, a button inside a form counts as send, because it may submit the form; any other button is judged by its words, as in apps. A click of any kind, and typing, Enter or Space on something that isn't a field, count as pressing what is there.
 
 Anything typed into a page needs a yes too, unless it is word for word from what the person asked. Each word of the request counts as often as the person wrote it, across the whole task, and spaces alone never do. A phone can't say yes to a send, delete or spend on a web page: that is approved on the computer, which shows the real button.
 

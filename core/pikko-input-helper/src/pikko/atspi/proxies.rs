@@ -69,6 +69,13 @@ const WRAPPED_CHILDREN: usize = 8;
 const IFACE_PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 /// `Component.GetExtents` coord type WINDOW.
 const COORD_WINDOW: u32 = 1;
+/// Coord type SCREEN, for the hit test: Firefox answers
+/// `GetAccessibleAtPoint` in WINDOW coordinates with the document alone, in
+/// SCREEN ones with what is really there (seen on 153 ESR, Task 44f).
+/// Extents and point are asked in the same frame.
+const COORD_SCREEN: u32 = 0;
+/// At most this much of a button's visible text is read (Task 44f).
+const MAX_SHOWN_CHARS: i32 = 512;
 
 /// AT-SPI state bit numbers (`AtspiStateType`) to state names. Only the
 /// ones the helper looks at are named; the rest keep their numbers out.
@@ -416,6 +423,7 @@ mod serde_like {
     body!((&str,));
     body!((&str, &str));
     body!((i32, i32));
+    body!((i32, i32, u32));
     body!((i32, &str, i32));
     body!((i32,));
     body!((&str, &str, zbus::Variant<'_>));
@@ -522,6 +530,33 @@ async fn read_detail(
         raw.current_value = optional(value)?
             .and_then(|v| f64::try_from(v).ok())
             .filter(|x| x.is_finite());
+    }
+    // A button's own visible text, to compare with its name (Task 44f,
+    // ADR-0044): what a person sees on it.
+    if has(IFACE_TEXT)
+        && matches!(
+            raw.role.as_str(),
+            "push button" | "toggle button" | "button" | "push button menu"
+        )
+    {
+        let count = optional(property(conn, n, IFACE_TEXT, "CharacterCount").await)?
+            .and_then(|v| i32::try_from(v).ok());
+        raw.shown = match count {
+            Some(0) => Some(String::new()),
+            Some(c) if c > 0 => optional(
+                call(
+                    conn,
+                    &n.bus,
+                    &n.path,
+                    IFACE_TEXT,
+                    "GetText",
+                    &(0i32, c.min(MAX_SHOWN_CHARS)),
+                )
+                .await,
+            )?
+            .and_then(|m| m.body().deserialize::<String>().ok()),
+            _ => None,
+        };
     }
     // A text field around a password field (a toolkit may wrap one so) is a
     // password field too: it is marked secure and its text is never asked
@@ -1280,6 +1315,56 @@ impl AtspiRead for ZbusAtspi {
         let conn = self.conn.clone();
         self.rt
             .block_on(act_call(&conn, n, IFACE_COMPONENT, "GrabFocus", &(), wait))
+    }
+
+    fn extents(&mut self, n: &NodeRef, wait: Duration) -> Result<Option<Rect>, CallMiss> {
+        let conn = self.conn.clone();
+        let m = self.rt.block_on(call_within(
+            &conn,
+            (n.bus.as_str(), n.path.as_str()),
+            IFACE_COMPONENT,
+            "GetExtents",
+            &(COORD_SCREEN,),
+            wait,
+        ))?;
+        Ok(m.body()
+            .deserialize::<(i32, i32, i32, i32)>()
+            .ok()
+            .filter(|(_, _, w, h)| *w > 0 && *h > 0)
+            .map(|(x, y, w, h)| Rect {
+                x: f64::from(x),
+                y: f64::from(y),
+                width: f64::from(w),
+                height: f64::from(h),
+            }))
+    }
+
+    fn at_point(
+        &mut self,
+        n: &NodeRef,
+        x: i32,
+        y: i32,
+        wait: Duration,
+    ) -> Result<Option<NodeRef>, CallMiss> {
+        let conn = self.conn.clone();
+        let m = self.rt.block_on(call_within(
+            &conn,
+            (n.bus.as_str(), n.path.as_str()),
+            IFACE_COMPONENT,
+            "GetAccessibleAtPoint",
+            &(x, y, COORD_SCREEN),
+            wait,
+        ))?;
+        let (bus, path): (String, OwnedObjectPath) =
+            m.body().deserialize().map_err(|_| CallMiss::Error)?;
+        // The null object: nothing there.
+        if path.as_str() == "/org/a11y/atspi/null" || bus.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(NodeRef {
+            bus,
+            path: path.to_string(),
+        }))
     }
 
     fn doc_url(&mut self, n: &NodeRef, wait: Duration) -> Result<Option<String>, CallMiss> {

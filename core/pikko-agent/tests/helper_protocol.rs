@@ -1318,6 +1318,7 @@ async fn pap_invoke_round_trips_and_is_recorded() {
         risk: pap_tree::Risk::Change,
         wait_for: Some("settled 150".into()),
         timeout_ms: 2000,
+        press_unchecked: false,
     };
     // With nothing scripted, the fake answers done.
     assert_eq!(
@@ -1358,6 +1359,7 @@ async fn pap_invoke_round_trips_and_is_recorded() {
                 risk: pap_tree::Risk::Send,
                 wait_for: None,
                 timeout_ms: 2000,
+                press_unchecked: false,
             },
         },
     })
@@ -1400,6 +1402,7 @@ async fn old_helper_says_it_cant_use_named_actions() {
         risk: pap_tree::Risk::Read,
         wait_for: None,
         timeout_ms: 2000,
+        press_unchecked: false,
     };
     assert_eq!(
         remote.pap_invoke(inv).await,
@@ -1441,6 +1444,7 @@ async fn agentd_waits_for_an_invoke_past_the_helpers_last_input() {
         risk: pap_tree::Risk::Read,
         wait_for: None,
         timeout_ms: 2000,
+        press_unchecked: false,
     };
     assert_eq!(remote.pap_invoke(inv).await, Ok(PapInvokeOutcome::Gone));
     assert!(
