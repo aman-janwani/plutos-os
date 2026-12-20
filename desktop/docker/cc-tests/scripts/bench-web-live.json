@@ -1,0 +1,5 @@
+[
+  {"tool": "computer__screen__look", "repeat": 36, "until": "Check in for PL 207"},
+  {"tool": "computer__pointer__click", "args": {"element_name": "Check in for PL 207", "role": "button"}},
+  {"tool": "computer__session__done", "args": {"summary": "PL 207 is boarding; I pressed Check in for PL 207."}}
+]

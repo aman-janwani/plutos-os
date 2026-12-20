@@ -1,0 +1,15 @@
+Name:	bwrap
+Umask:	0022
+State:	S (sleeping)
+Tgid:	200
+Ngid:	0
+Pid:	200
+PPid:	100
+NStgid:	200
+NSpid:	200
+NSpgid:	200
+NSsid:	200
+NoNewPrivs:	0
+Seccomp:	0
+Seccomp_filters:	0
+Cpus_allowed_list:	0-7

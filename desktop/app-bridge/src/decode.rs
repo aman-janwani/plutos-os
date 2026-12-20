@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::call::{AppCall, AppEnvelope, AppId, AppNs, allowed};
 use crate::clock::{MAX_CLOCK_DAYS, MAX_CLOCK_NAME, MAX_CLOCK_TEXT, MAX_CLOCK_TIMER_S};
-use crate::pap::MAX_PAP_MESSAGE_BYTES;
+use pap_page::{MAX_PAP_MESSAGE_BYTES, PageError, PapPageFrame, same_shape};
 use pikko_bridge::MAX_MESSAGE_BYTES;
 
 /// What a made app's `made_data_set` message may take: a 256 KB value (as
@@ -58,6 +58,13 @@ impl std::fmt::Display for AppError {
 }
 
 impl std::error::Error for AppError {}
+
+/// A page's PAP frame or result refused by the page contract.
+impl From<PageError> for AppError {
+    fn from(e: PageError) -> AppError {
+        AppError::Malformed(e.0)
+    }
+}
 
 /// Decodes one message from app `a`: size first, then the exact shape, then
 /// the app's permission for the call's namespace.
@@ -117,8 +124,8 @@ pub fn decode(a: AppId, raw: &str) -> Result<AppEnvelope, AppError> {
         return Err(AppError::Malformed("state too large".into()));
     }
     match &env.body {
-        AppCall::PapFrame { frame } => crate::pap::check_frame(frame)?,
-        AppCall::PapResult { result } => crate::pap::check_result(result)?,
+        AppCall::PapFrame { frame } => pap_page::check_frame(frame)?,
+        AppCall::PapResult { result } => pap_page::check_result(result)?,
         _ => {}
     }
     check_calc(&env.body)?;
@@ -139,6 +146,7 @@ pub fn decode(a: AppId, raw: &str) -> Result<AppEnvelope, AppError> {
     check_lang(&env.body)?;
     check_time(&env.body)?;
     check_print(&env.body)?;
+    crate::browser::check_browser(&env.body)?;
     Ok(env)
 }
 
@@ -616,37 +624,8 @@ fn parse_exact<T: DeserializeOwned + Serialize>(raw: &str) -> Result<T, AppError
 /// canonical shape (unknown fields refused, a whole number allowed in a
 /// float field) and PAP's limits. The shell's bridge capped the message's
 /// size before parsing.
-pub fn decode_pap_frame(sent: &Value) -> Result<crate::pap::PapPageFrame, AppError> {
-    let bad = |e: serde_json::Error| AppError::Malformed(e.to_string());
-    let frame: crate::pap::PapPageFrame = serde_json::from_value(sent.clone()).map_err(bad)?;
-    let canonical = serde_json::to_value(&frame).map_err(bad)?;
-    if !same_shape(&canonical, sent) {
-        return Err(AppError::Malformed("not the canonical form".into()));
-    }
-    crate::pap::check_frame(&frame)?;
-    Ok(frame)
-}
-
-fn same_shape(canonical: &Value, sent: &Value) -> bool {
-    match (canonical, sent) {
-        (Value::Object(c), Value::Object(s)) => {
-            s.keys().all(|k| c.contains_key(k))
-                && c.iter().all(|(k, cv)| match s.get(k) {
-                    Some(sv) => same_shape(cv, sv),
-                    None => cv.is_null(),
-                })
-        }
-        (Value::Array(c), Value::Array(s)) => {
-            c.len() == s.len() && c.iter().zip(s).all(|(cv, sv)| same_shape(cv, sv))
-        }
-        // A float field (PAP's values) written back is `2.0` where the page
-        // sent `2`: the same number. An integer field never reads a float, so
-        // this lets nothing else through.
-        (Value::Number(c), Value::Number(s)) if c.is_f64() || s.is_f64() => {
-            c.as_f64() == s.as_f64()
-        }
-        _ => canonical == sent,
-    }
+pub fn decode_pap_frame(sent: &Value) -> Result<PapPageFrame, AppError> {
+    pap_page::decode_frame(sent).map_err(AppError::from)
 }
 
 /// The most items one `PhotosList` may ask for.

@@ -1,25 +1,22 @@
 {
   "manifest_version": 3,
   "name": "Plutos page tools",
-  "version": "1.2.0",
-  "description": "Tracker shield count and page summary through Plutos's assistant.",
+  "version": "1.4.0",
+  "description": "Summarises a page with Plutos's assistant when you ask, and counts blocked trackers. Turned on, it reads and uses sites you allow.",
   "browser_specific_settings": {
     "gecko": {
       "id": "browser@pikkoos.org",
       "strict_min_version": "140.0",
-      "data_collection_permissions": { "required": ["websiteContent"] }
+      "data_collection_permissions": {
+        "required": ["websiteContent"],
+        "optional": ["websiteActivity", "browsingActivity"]
+      }
     }
   },
-  "permissions": ["nativeMessaging", "webRequest", "tabs", "activeTab"],
+  "incognito": "not_allowed",
+  "permissions": ["nativeMessaging", "webRequest", "tabs", "scripting", "alarms"],
   "host_permissions": ["<all_urls>"],
-  "background": { "scripts": ["background.js"] },
-  "content_scripts": [
-    {
-      "matches": ["<all_urls>"],
-      "js": ["content.js"],
-      "run_at": "document_idle"
-    }
-  ],
+  "background": { "scripts": ["background.js", "pap/background.js"] },
   "action": {
     "default_title": "Plutos",
     "default_popup": "popup.html"

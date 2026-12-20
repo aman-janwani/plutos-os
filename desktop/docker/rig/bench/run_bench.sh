@@ -18,12 +18,19 @@
 #   --paths         screenshot (today's loop), pap (the text-first loop), or both
 #   --tasks         only these task ids (default: every task up to --stage)
 #   --stage N       run the tasks of stages 1 to N, and print stage N's rows
+#                   (stage 4: wait-for latency, from the Notes task; in the
+#                   rig it needs the test UI build, `npm run build:test`)
 #   --out DIR       where everything goes (default bench/out/<time>-<model>)
 #   --idle-s S      seconds of the idle sample after each path (0: none)
 #
 # Each run sets agentd's `[pap]` (text_loop for the path, bench_log,
 # bench_task, bench_run) and keeps its other `[pap]` keys. The cloud run
 # puts the person's config back when it ends.
+#
+# A task whose page is app:<name> runs in that built-in app (stage 4,
+# Task 30), fresh for each run, on the paths its "paths" list names. In the
+# rig its test build stamps its idle frames, so agentd logs the wait-for
+# latency; an installed app doesn't, and that row then says no data.
 #
 # Plutos's own windows reach the helper over plutos_agent_v1, with the
 # rights the shell gives them (Task 24). The practice app is not one of
@@ -79,7 +86,8 @@ case "$model" in
   *) echo "run_bench: --model is cloud or script" >&2; exit 2 ;;
 esac
 
-# The tasks to run, as id<TAB>page<TAB>goal lines (and the JSON of each).
+# The tasks to run, as id<TAB>page<TAB>goal<TAB>paths lines (paths: the
+# paths it runs on, comma-separated).
 TASKS_JSON="$HERE/tasks.json"
 task_lines() {
   python3 - "$TASKS_JSON" "$tasks" "$stage" <<'PY'
@@ -99,11 +107,27 @@ for t in tasks:
     for k in ("id", "page", "goal"):
         if "\t" in t[k] or "\n" in t[k]:
             sys.exit(f"run_bench: task {t['id']}: {k} has a tab or a line break")
-    print(f"{t['id']}\t{t['page']}\t{t['goal']}")
+    paths = t.get("paths", ["screenshot", "pap"])
+    if not paths or any(p not in ("screenshot", "pap") for p in paths):
+        sys.exit(f"run_bench: task {t['id']}: paths are screenshot or pap")
+    print(f"{t['id']}\t{t['page']}\t{t['goal']}\t{','.join(paths)}")
 PY
 }
 TASK_LINES="$(task_lines)"
 [ -n "$TASK_LINES" ] || { echo "run_bench: no tasks to run" >&2; exit 2; }
+# The built-in apps the tasks run in (app:<name> pages).
+APPS="$(printf '%s\n' "$TASK_LINES" | cut -f2 | sed -n 's/^app://p' | sort -u | paste -sd' ' -)"
+for a in $APPS; do
+  case "$a" in notes) ;; *) echo "run_bench: no built-in app task for $a (notes)" >&2; exit 2 ;; esac
+done
+if [ -n "$APPS" ] && [ "$model" = cloud ]; then
+  # An installed app sends no idle stamps, and the person's own notes are
+  # never touched: built-in app tasks run in the rig only.
+  echo "run_bench: skipping the built-in app tasks ($APPS): they run in the rig only (--model script)" >&2
+  TASK_LINES="$(printf '%s\n' "$TASK_LINES" | awk -F '\t' '$2 !~ /^app:/')"
+  APPS=""
+  [ -n "$TASK_LINES" ] || { echo "run_bench: no tasks to run" >&2; exit 2; }
+fi
 
 if [ -z "$out" ]; then
   out="$HERE/out/$(date -u +%Y%m%d-%H%M%S)-$model"
@@ -126,12 +150,13 @@ PRACTICE="$REPO/desktop/docker/rig/practice/practice_app.py"
 . "$REPO/desktop/docker/cc-tests/lib.sh"
 
 PAGE_PID="" SAMPLER_PID="" AGENTD_PID="" CONFIG="" CONFIG_BACKUP=""
-CC_WATCH_PID=""
+CC_WATCH_PID="" APP_PID=""
 stop_pid() { [ -z "$1" ] || { kill "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true; }; }
 cleanup() {
   stop_pid "$SAMPLER_PID"
   stop_pid "$CC_WATCH_PID"
   stop_pid "$PAGE_PID"
+  stop_pid "$APP_PID"
   if [ "$model" = script ]; then
     stop_pid "$AGENTD_PID"
     rig_down 2>/dev/null || true
@@ -175,12 +200,29 @@ if [ "$model" = script ]; then
   export GTK_A11Y=atspi
   # The helper logs each AT-SPI read's counts (never names) to agentd.log.
   export PIKKO_ATSPI_STATS=1
+  if [ -n "$APPS" ]; then
+    # Built-in apps as t_pap_offline.sh runs Notes: each in its own unit,
+    # read over its ring, its test build (which stamps its idle frames).
+    # shellcheck source=../../cc-tests/pap_lib.sh
+    . "$REPO/desktop/docker/cc-tests/pap_lib.sh"
+    # shellcheck source=../../app-tests/apphost.sh
+    . "$REPO/desktop/docker/app-tests/apphost.sh"
+    pap_build "$TMP/pap"
+    app_build
+    APP_BIN="$(pap_app_bin "$APP_BIN")"
+  fi
   rig_up --trusted --outputs 1
   export XDG_SESSION_TYPE=wayland HOME="$TMP/home"
   mkdir -p "$HOME"
   echo '[]' >"$TMP/pw-dump.json"
   export PIKKO_PW_DUMP="$TMP/pw-dump.json"
   shell_start
+  if [ -n "$APPS" ]; then
+    pap_admin_up
+    for a in $APPS; do
+      pap_grant "org.pikkoos.${a^}" 7 # see, see text, act
+    done
+  fi
   # agentd --fake-system keeps its config beside its socket.
   CONFIG="$XDG_RUNTIME_DIR/pikko/config.toml"
   mkdir -p "$(dirname "$CONFIG")"
@@ -360,20 +402,41 @@ practice_first_use() { # PENDING_TEXT: 0 when the first question is it
   [ "${first#*  }" = "$PRACTICE_QUESTION" ]
 }
 
+app_rings() { pap_hook "pap count" | jq '.live - .shell'; }
+
+app_down() { # the built-in app, if one runs, and its ring
+  [ -n "$APP_PID" ] || return 0
+  stop_pid "$APP_PID"
+  APP_PID=""
+  rig_wait '[ "$(app_rings)" = 0 ]' 20 || echo "run_bench: the app's ring stayed after it ended" >&2
+}
+
+app_up() { # APP: the built-in app, fresh, with none of its own documents
+  app_down
+  rm -rf "${XDG_DATA_HOME:-$HOME/.local/share}/pikko/$1"
+  APP_PAGE="" app_start "$1"
+  rig_wait '[ "$(app_rings)" = 1 ]' 30 || { echo "run_bench: $1 has no ring: $(pap_hook "pap count")" >&2; exit 1; }
+  sleep 1 # its first tree is in by then
+}
+
 run_one() { # TASK PAGE GOAL PATH RUN
   local task="$1" page="$2" goal="$3" path="$4" run="$5"
   local events="$TMP/events.jsonl" phase="" asked=0 rc=0 t0 id question
   : >"$TMP/practice.log"
   set_pap "$path" "$task" "$run"
-  python3 "$PRACTICE" --page "$page" --log "$TMP/practice.log" >"$TMP/page.out" 2>&1 &
-  PAGE_PID=$!
-  local tries=300
-  until grep -q '^ready' "$TMP/page.out" 2>/dev/null; do
-    tries=$((tries - 1))
-    [ "$tries" -gt 0 ] || { cat "$TMP/page.out" >&2; echo "run_bench: the $page page did not start" >&2; exit 1; }
-    sleep 0.1
-  done
-  sleep 1 # its accessibility tree is read by then
+  if [[ "$page" == app:* ]]; then
+    app_up "${page#app:}"
+  else
+    python3 "$PRACTICE" --page "$page" --log "$TMP/practice.log" >"$TMP/page.out" 2>&1 &
+    PAGE_PID=$!
+    local tries=300
+    until grep -q '^ready' "$TMP/page.out" 2>/dev/null; do
+      tries=$((tries - 1))
+      [ "$tries" -gt 0 ] || { cat "$TMP/page.out" >&2; echo "run_bench: the $page page did not start" >&2; exit 1; }
+      sleep 0.1
+    done
+    sleep 1 # its accessibility tree is read by then
+  fi
   if [ "$model" = script ]; then
     # What the pretend model saw last (practice-app text only), for debugging a script.
     start_agentd "$SCRIPTS/bench-$task-$path.json" "$OUT/dump/$path-$task-$run"
@@ -430,6 +493,7 @@ run_one() { # TASK PAGE GOAL PATH RUN
   CC_WATCH_PID=""
   stop_pid "$PAGE_PID"
   PAGE_PID=""
+  app_down
 }
 
 idle_sample() { # PATH: the helper with no session, for --idle-s seconds
@@ -442,7 +506,8 @@ idle_sample() { # PATH: the helper with no session, for --idle-s seconds
 # ---------------------------------------------------------------- the runs
 
 for path in "${PATHS[@]}"; do
-  while IFS=$'\t' read -r task page goal; do
+  while IFS=$'\t' read -r task page goal on; do
+    case ",$on," in *",$path,"*) ;; *) continue ;; esac
     for ((run = 1; run <= runs; run++)); do
       run_one "$task" "$page" "$goal" "$path" "$run"
     done

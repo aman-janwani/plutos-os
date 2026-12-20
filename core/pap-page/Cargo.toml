@@ -1,0 +1,15 @@
+[package]
+name = "pap-page"
+description = "Plutos Agent Protocol for pages: the contract between a page's provider and its host, and the encoder from one page's frames to PAP, shared by every host of pages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pap-schema = { path = "../pap-schema" }
+prost = "~0.14"
+serde = { version = "~1.0", features = ["derive"] }
+serde_json = "~1.0"
+# The contract's TypeScript twins, generated into desktop/ui/src/gen/apps/.
+ts-rs = { version = "~12.0", features = ["no-serde-warnings"] }

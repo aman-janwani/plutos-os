@@ -11,9 +11,10 @@ use image::{ImageFormat, Rgba, RgbaImage};
 use pap_schema::{Body, StringTable, encode_frame, encode_parts};
 use pap_tree::{Mirror, Node, NodeValue, RectI, Refs, Role, States};
 use pikko_agent::computer::pap::{
-    PapConfig, PapRights, PapScope, PapSettings, TextContext, Turn, is_thin, load_pap_settings,
-    node_to_element,
+    CANT_CROP, NO_CANVAS_PIXELS, PapConfig, PapRights, PapScope, PapSettings, TextContext, Turn,
+    canvas_to_crop, is_thin, load_pap_settings, node_to_element, turns_text,
 };
+use pikko_agent::computer::session::CANVAS_NOT_SHOWN;
 use pikko_agent::computer::*;
 use pikko_agent::ipc::pap_rights::Rights;
 use serde_json::{Value, json};
@@ -265,6 +266,8 @@ async fn session_start_sends_pap_config() {
             canvas_fps: 7,
             thin_min_nodes: 3,
             tile_px: 32,
+            lesson: false,
+            browser_addon: false,
         }],
         "exactly one, from [pap]"
     );
@@ -720,6 +723,35 @@ fn text_loop_is_on_by_default_and_false_turns_it_off() {
         let s = load_pap_settings(&format!("[pap]\ntext_loop = {unclear}\n"));
         assert!(!s.text_loop, "{unclear}");
     }
+}
+
+/// ADR-0043: the Firefox add-on's route for web pages is off unless a
+/// person's config says exactly `true`; the helper hears it in `PapConfig`,
+/// and an older agentd's line (no key) reads as off.
+#[test]
+fn browser_addon_route_is_off_by_default_and_only_true_turns_it_on() {
+    assert!(!PapSettings::default().browser_addon);
+    assert!(!load_pap_settings("").browser_addon);
+    assert!(!load_pap_settings("[pap]\nsettle_ms = 90\n").browser_addon);
+    assert!(
+        !PapSettings::load(std::path::Path::new("/nonexistent/pikko/config.toml")).browser_addon
+    );
+    for unclear in ["false", "\"true\"", "1", "\"on\""] {
+        let s = load_pap_settings(&format!("[pap]\nbrowser_addon = {unclear}\n"));
+        assert!(!s.browser_addon, "{unclear}");
+    }
+    let on = load_pap_settings("[pap]\nbrowser_addon = true\n");
+    assert!(on.browser_addon);
+    assert!(on.helper_config().browser_addon, "the helper hears it");
+    assert!(!PapSettings::default().helper_config().browser_addon);
+    // On the wire: left out when off, and an older agentd's line is off.
+    let off = serde_json::to_value(PapSettings::default().helper_config()).unwrap();
+    assert!(off.get("browser_addon").is_none(), "{off}");
+    let old: PapConfig = serde_json::from_value(serde_json::json!({
+        "invoke_timeout_ms": 2000, "settle_ms": 150, "canvas_fps": 5, "thin_min_nodes": 5, "tile_px": 64
+    }))
+    .unwrap();
+    assert!(!old.browser_addon);
 }
 
 #[test]
@@ -1296,12 +1328,17 @@ async fn a_pressed_wait_waits_for_a_person_and_other_input_still_pauses() {
     r.helper.push_pap(snap(&desk(), 10));
     let mut s = session();
     // A step before it: the bar shows Working.
-    r.helper
-        .push_wait(Ok(pap_tree::WaitOutcome::True { after_ms: 0 }));
+    r.helper.push_wait(Ok(pap_tree::WaitOutcome::True {
+        after_ms: 0,
+        idle: None,
+    }));
     step(&r, &mut s, SCROLL, scroll()).await;
     let (helper, at) = (r.helper.clone(), clock.clone());
     r.helper.push_wait_doing(
-        Ok(pap_tree::WaitOutcome::True { after_ms: 5000 }),
+        Ok(pap_tree::WaitOutcome::True {
+            after_ms: 5000,
+            idle: None,
+        }),
         move || {
             // Input the helper didn't excuse, during the wait.
             at.advance(Duration::from_millis(5000));
@@ -1536,8 +1573,6 @@ fn black_at(picture: &[u8], x: u32, y: u32) -> bool {
     *img.get_pixel(x, y) == Rgba([0, 0, 0, 255])
 }
 
-/// Until each canvas is captured on its own (Task 35), a canvas's pixels
-/// reach the model only when its app has the pixels right.
 /// A rights gate (Task 24) with each of `apps` decided as given: the
 /// pixels right comes from these decided rights.
 fn granted(apps: &[(&str, Rights)]) -> Arc<std::sync::Mutex<PapRights>> {
@@ -1563,7 +1598,8 @@ async fn canvas_pixels_go_only_with_the_pixels_right() {
     assert!(black_at(&look, 50, 120), "the canvas is blacked out");
     assert!(!black_at(&look, 150, 60), "the rest shows");
     assert_eq!(r.helper.captures(), 1);
-    // With the right: the thin step sends the picture, canvas and all.
+    // With the right: the thin step sends the canvas's own picture (Task
+    // 35), never the whole screen.
     let mut r = rig(text_on());
     r.deps.rights = granted(&[(APP, Rights::ALL)]);
     r.helper.push_pap(snap(&big_canvas(), 10));
@@ -1571,6 +1607,8 @@ async fn canvas_pixels_go_only_with_the_pixels_right() {
     step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
     let picture = r.model.calls()[0].picture.clone().expect("a picture");
     assert!(!black_at(&picture, 50, 120), "the canvas shows");
+    assert_eq!(r.helper.canvases(), vec![20]);
+    assert_eq!(r.helper.captures(), 0);
     // Another app's right is not this one's.
     let mut r = rig(text_on());
     let no_pixels = Rights::SEE | Rights::SEE_TEXT | Rights::ACT | Rights::TEACH;
@@ -1579,6 +1617,156 @@ async fn canvas_pixels_go_only_with_the_pixels_right() {
     let mut s = session();
     step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
     assert!(r.model.calls()[0].picture.is_none());
+}
+
+/// A canvas's own picture as the helper sends it (Task 35): 160 by 80
+/// pixels of `big_canvas`'s canvas (800 by 400 points at 0, 100).
+fn canvas_crop() -> Capture {
+    let img = RgbaImage::from_fn(160, 80, |_, _| Rgba([40, 200, 90, 255]));
+    let mut png = Vec::new();
+    img.write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+        .unwrap();
+    Capture {
+        png,
+        origin: Point { x: 0.0, y: 100.0 },
+        scale: 0.2,
+    }
+}
+
+fn size_of(picture: &[u8]) -> (u32, u32) {
+    let img = image::load_from_memory(picture).unwrap();
+    (img.width(), img.height())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_thin_canvas_step_sends_the_canvas_alone() {
+    // Important 1 of Task 34's review: a window thin only because of its
+    // canvas (a video, a drawing) sends that canvas's picture, not the screen.
+    let mut r = rig(text_on());
+    r.deps.rights = granted(&[(APP, Rights::ALL)]);
+    r.helper.answer_canvas(Ok(canvas_crop()));
+    // A password box over the canvas, at 100,150 (100 by 50 points).
+    let m = desk_with(5, |n| {
+        n[1].children.extend([20, 21]);
+        n.push(Node {
+            bounds: rect(0, 100, 800, 400),
+            ..node(20, Role::Canvas, "Video")
+        });
+        n.push(Node {
+            bounds: rect(100, 150, 100, 50),
+            ..node(21, Role::PasswordInput, "Pin")
+        });
+    });
+    r.helper.push_pap(snap(&m, 10));
+    let mut s = session();
+    step(&r, &mut s, LOOK, json!({})).await;
+    step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+    let calls = r.model.calls();
+    let crop = calls[0].picture.clone().expect("the canvas's picture");
+    assert_eq!(size_of(&crop), (160, 80), "the crop as it came, no bigger");
+    assert!(!black_at(&crop, 100, 60), "the canvas shows");
+    // The password box is black in it, as in a picture of the screen.
+    assert!(black_at(&crop, 30, 15));
+    assert_eq!(r.helper.canvases(), vec![20]);
+    // A look the model asks for is of the screen, as before.
+    let look = calls[1].picture.clone().expect("the look");
+    assert_eq!(size_of(&look), (200, 150));
+    assert_eq!(r.helper.captures(), 1);
+    assert_eq!(r.helper.canvases(), vec![20], "no crop for the look");
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_crop_is_taken_on_the_device_or_without_the_right() {
+    // "This device only": no crop is ever taken; the canvas is its node.
+    let mut r = rig(text_on());
+    r.deps.rights = granted(&[(APP, Rights::ALL)]);
+    r.deps.pictures = false;
+    r.helper.push_pap(snap(&big_canvas(), 10));
+    let mut s = session();
+    step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+    assert!(r.model.calls()[0].picture.is_none());
+    assert!(r.helper.canvases().is_empty());
+    assert_eq!(r.helper.captures(), 0);
+    // Without the pixels right: none either.
+    let mut r = rig(text_on());
+    let no_pixels = Rights::SEE | Rights::SEE_TEXT | Rights::ACT | Rights::TEACH;
+    r.deps.rights = granted(&[(APP, no_pixels)]);
+    r.helper.push_pap(snap(&big_canvas(), 10));
+    let mut s = session();
+    step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+    assert!(r.helper.canvases().is_empty());
+    assert_eq!(r.helper.captures(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_crop_the_helper_refuses_is_never_the_screen_instead() {
+    for words in [CANT_CROP, NO_CANVAS_PIXELS] {
+        let mut r = rig(text_on());
+        r.deps.rights = granted(&[(APP, Rights::ALL)]);
+        r.helper
+            .answer_canvas(Err(HelperError::Failed(words.to_string())));
+        r.helper.push_pap(snap(&big_canvas(), 10));
+        let mut s = session();
+        let state = step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+        assert!(r.model.calls()[0].picture.is_none(), "{words}");
+        assert_eq!(r.helper.captures(), 0, "{words}");
+        assert_eq!(r.helper.canvases(), vec![20]);
+        assert!(logs(&s).iter().any(|l| l == words), "{:?}", logs(&s));
+        assert!(!matches!(state, SessionState::GaveUp { .. }), "{state:?}");
+        // The model is told, in plain words, that the canvas wasn't shown.
+        let call = &r.model.calls()[0];
+        let told = turns_text("", &call.turns);
+        assert!(told.contains(CANVAS_NOT_SHOWN), "{told}");
+        assert!(!told.contains(words), "the helper's words stay in the log");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_window_thin_for_more_than_its_canvas_sends_the_screen() {
+    // Only the canvas in the window: thin whatever the canvas, so the
+    // picture is of the screen, as before Task 35.
+    let mut r = rig(text_on());
+    r.deps.rights = granted(&[(APP, Rights::ALL)]);
+    let m = desk_with(20, |n| {
+        n[1].children = vec![20];
+        n.retain(|x| !(5..=10).contains(&x.id));
+        n.push(Node {
+            bounds: rect(0, 100, 800, 400),
+            ..node(20, Role::Canvas, "Video")
+        });
+    });
+    r.helper.push_pap(snap(&m, 10));
+    let mut s = session();
+    step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+    assert!(r.model.calls()[0].picture.is_some());
+    assert_eq!(r.helper.captures(), 1);
+    assert!(r.helper.canvases().is_empty());
+}
+
+#[test]
+fn the_biggest_shown_canvas_is_cropped() {
+    let m = desk_with(5, |n| {
+        n[1].children.extend([20, 22, 23]);
+        n.push(Node {
+            bounds: rect(0, 450, 200, 100),
+            ..node(20, Role::Canvas, "Small")
+        });
+        n.push(Node {
+            bounds: rect(0, 100, 800, 300),
+            ..node(22, Role::Canvas, "Big")
+        });
+        // Bigger still, but under a secure group: never.
+        let mut group = node(23, Role::Group, "");
+        group.states.insert(States::SECURE);
+        group.children = vec![24];
+        n.push(group);
+        n.push(Node {
+            bounds: rect(0, 0, 800, 600),
+            ..node(24, Role::Canvas, "Hidden")
+        });
+    });
+    assert_eq!(canvas_to_crop(&m, 2), Some(22));
+    assert_eq!(canvas_to_crop(&m, 30), None, "Notes has none");
 }
 
 #[test]

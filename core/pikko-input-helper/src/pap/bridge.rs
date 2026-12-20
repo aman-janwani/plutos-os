@@ -22,6 +22,59 @@
 //!   can be set, and a slider, spin button or dial, also have `focus` and
 //!   `set_value` (3), unless secure (Task 41).
 //!
+//! Browsers' pages (Task 44a). In a browser's window (`pap_tree::is_browser`,
+//! by the window's app id or its unit's) each document's address is read
+//! (`DocURL` or `URI`, `Raw::doc_url`) and only its site leaves the helper:
+//! - a top-level page carries its site (`Node::site`); it is read only when
+//!   the session's site rights (`BridgeCtx::sites`) give that site `see`.
+//!   Otherwise (no rights yet, a no, a never-show site, no address, not
+//!   https) it is one closed node: `HIDDEN`, its site when it has one (none
+//!   for a never-show site), no name and nothing under it. Its title goes
+//!   too, from every name in the window that shows it (the window, its tab),
+//!   and so does its host from every name and value (the address bar).
+//!   Without `see text` for its site, nothing in it has a value;
+//! - a document inside a page that is another site's (an ad, a payment
+//!   form, a sign-in), or has none, is one closed node named for its site
+//!   ("Part of this page belongs to ads.example.net"); a yes to the page is
+//!   never a yes to it. One of the page's own site is read as the page.
+//! - Nothing of a closed document is read into the tree, and the full
+//!   address is never sent or logged.
+//! - A page the browser's add-on sends a tree of (Task 44c, `browser`) is
+//!   not walked: the page's node is kept, and the desktop puts the add-on's
+//!   tree under it ([`BridgeCtx::placed`]). Only when exactly one of the
+//!   browser's own documents ([`DocOffer`]: its process, the tab shown,
+//!   with a tree) has the very address the page has on the accessibility
+//!   bus, and only one window of that browser shows a page at that address.
+//!   Otherwise (two windows fit, or none, or the address differs) the
+//!   bridge reads the page as before.
+//!
+//! - An open page is a site that isn't ours, and gets the add-on's
+//!   secrecy (Task 44g, design 6.2 and 6.5), failing closed:
+//!   - a field is secure (no value, no `set_value`) when its role, states,
+//!     `text-input-type`, autocomplete, name, description, placeholder, id,
+//!     or the words around it (its parent's own text and name, the words
+//!     just before it) name a password or another secret, or a card or bank
+//!     field (`pap_tree::names_secret`, the add-on's list), or its value is
+//!     a card number; the reader remembers it for the session
+//!     (`AtspiTree::mark_secure`);
+//!   - a paragraph's, label's, heading's, cell's or other part's words are
+//!     its value, as a field's text is, so the site's text right and the
+//!     card rule cover them. Its name on the bus (hover text, a label's
+//!     whole subtree with its field's text) is never sent. Its words are
+//!     read as drawn (`AtspiRead::words_drawn`): word by word, cut where
+//!     the text attributes change, dropped where they hide it, and kept
+//!     only where this read's picture of the screen (the compositor's
+//!     masked copy, ADR-0036) shows letters across the word's own box,
+//!     inside the page and the window and under nothing else
+//!     ([`super::ink`]). No picture, no words; a plain box's ("section")
+//!     never;
+//!   - a control's name that isn't what it shows is marked "the screen
+//!     shows"; a control or picture showing no words, whose name the page
+//!     doesn't show, "not shown on screen"; any other part's name the page
+//!     doesn't show goes, and no description is sent; no name or value
+//!     holds a secure field's value, a field's name holds no field's
+//!     value, and card numbers are hidden.
+//!
 //! The output is capped (`Caps`), so agentd's mirror never refuses it: a
 //! node that would pass a cap is left out with everything under it, and its
 //! parent's `row_count` says how many children it really has, the way
@@ -30,13 +83,20 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use pap_tree::{Action, Node, NodeValue, RectI, Role, States};
+use pap_tree::{
+    Action, MARK_CLOSE, MARK_OPEN, Node, NodeValue, RectI, Role, Site, States, card_autocomplete,
+    closed_frame_name, hide_card_numbers, is_browser, is_control, names_card_field, names_secret,
+};
 use pikko_agent::computer::pap::SettleView;
 use pikko_agent::computer::{NeverShow, Rect};
 
 use super::ids::{IdAlloc, SourceKey};
+use super::ink::{Ink, contains, overlaps};
+use super::sources::SourceRef;
 use crate::logic::window_id;
-use crate::pikko::atspi::{AtspiRead, AtspiTree, NodeRef, Raw, is_secure};
+use crate::pikko::atspi::{
+    AtspiRead, AtspiTree, Drawn, NodeRef, Raw, is_document_role, is_secure, word_role,
+};
 use crate::pikko::atspi_roles::translate_role_with_states;
 use crate::pikko::read_plan::{MAX_DEPTH, NODE_BUDGET, READ_TIME, plan, private};
 use crate::pikko::windows::{CompWindow, to_listed};
@@ -267,6 +327,89 @@ pub struct BridgeCtx<'a> {
     /// The AT-SPI window object each read window was read from (Task 41:
     /// an action checks its node is still inside it).
     pub roots: HashMap<u32, NodeRef>,
+    /// The sites' rights the session decided (Task 44a), by site: a page
+    /// whose site has no `see` here is closed. None: no page is read.
+    pub sites: Option<&'a HashMap<String, u8>>,
+    /// The windows (compositor ids) whose app is a browser.
+    browsers: HashSet<u32>,
+    /// The browsers' documents that may be placed (Task 44c).
+    pub docs: Vec<DocOffer>,
+    /// Each screen's device scale, by output name, as the compositor says.
+    pub scales: HashMap<String, f64>,
+    /// The pages this read placed a document at, by compositor window.
+    pub placed: HashMap<u32, Vec<Placed>>,
+    /// The addresses of the pages shown in the windows of the app being
+    /// read, and how many show each.
+    shown: HashMap<String, usize>,
+    /// Pictures of the screens, taken for this read (Task 44g): an outside
+    /// page's static text is read only where they show it. None: none is.
+    pub ink: Option<&'a Ink>,
+    /// What is drawn over each window (by compositor id), in screen
+    /// points: the windows in front of it and Plutos's own surfaces. Words
+    /// under any of it are not read.
+    pub over: HashMap<u32, Vec<Rect>>,
+    /// The fields this read found secure by their words, for the reader to
+    /// remember (Task 44g).
+    secured: Vec<NodeRef>,
+    /// Where each window's open page is, in screen points (Task 44g).
+    pub page_areas: HashMap<u32, Rect>,
+    /// How a read's page words fared, for the live tests' log (test builds
+    /// print it): pieces looked at, with a place, in the page and window,
+    /// under nothing, shown; and the first few that weren't, where.
+    words_seen: [usize; 5],
+    words_notes: Vec<String>,
+}
+
+/// A browser's document whose tree may be placed at a page (Task 44c): its
+/// browser's process, its full address (for matching only) and its
+/// source.
+#[derive(Clone, PartialEq)]
+pub struct DocOffer {
+    pub owner: i32,
+    pub url: String,
+    pub src: SourceRef,
+    /// Its root's width in screen points, at the zoom the browser reports.
+    pub width: f64,
+    /// The device scale the browser reports for its screen.
+    pub scale: f64,
+}
+
+/// Whether a device scale the browser reports is the screen's own, as the
+/// compositor gives it (`wl_output`'s mode over its logical size): within
+/// 0.02, for fractional scales rounded either way.
+pub fn same_scale(reported: f64, screen: f64) -> bool {
+    reported.is_finite() && screen.is_finite() && (reported - screen).abs() <= 0.02
+}
+
+/// The slack between a document's width at its zoom and its page's, in
+/// points: a scroll bar's width, or 3% of the page.
+pub const FIT_SLACK: f64 = 16.0;
+
+/// Whether a document `width` points wide (its CSS width at its zoom) fits
+/// a page `page_w` points wide: within [`FIT_SLACK`] or 3%.
+pub fn fits(width: f64, page_w: i32) -> bool {
+    let page_w = f64::from(page_w);
+    width.is_finite() && (width - page_w).abs() <= FIT_SLACK.max(page_w * 0.03)
+}
+
+impl std::fmt::Debug for DocOffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DocOffer")
+            .field("owner", &self.owner)
+            .field("src", &self.src)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A page a document is placed at: the page node's id and object, its
+/// site, whether its text is read, and the document's source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placed {
+    pub page_id: u64,
+    pub page: NodeRef,
+    pub site: String,
+    pub text: bool,
+    pub src: SourceRef,
 }
 
 impl<'a> BridgeCtx<'a> {
@@ -281,11 +424,83 @@ impl<'a> BridgeCtx<'a> {
             caps: Caps::desktop(),
             used: Used::default(),
             roots: HashMap::new(),
+            sites: None,
+            browsers: HashSet::new(),
+            scales: HashMap::new(),
+            docs: Vec::new(),
+            placed: HashMap::new(),
+            shown: HashMap::new(),
+            ink: None,
+            over: HashMap::new(),
+            secured: Vec::new(),
+            page_areas: HashMap::new(),
+            words_seen: [0; 5],
+            words_notes: Vec::new(),
+        }
+    }
+
+    /// The pictures of the screens this read checks an outside page's
+    /// words against, and what is drawn over each window (Task 44g).
+    pub fn with_ink(self, ink: Option<&'a Ink>, over: HashMap<u32, Vec<Rect>>) -> BridgeCtx<'a> {
+        BridgeCtx { ink, over, ..self }
+    }
+
+    /// The browsers' documents that may be placed (Task 44c), and each
+    /// screen's device scale by output name.
+    pub fn with_docs(self, docs: Vec<DocOffer>, scales: HashMap<String, f64>) -> BridgeCtx<'a> {
+        BridgeCtx {
+            docs,
+            scales,
+            ..self
+        }
+    }
+
+    /// The one document to place at a page at `url`, `page_w` points wide,
+    /// in window `win`: exactly one of its browser's documents has that
+    /// address, only one window of the app shows a page at it, the document
+    /// fits the page at its zoom ([`fits`]), and the device scale the
+    /// browser reports is that of the screen the window is on
+    /// ([`same_scale`]; a screen whose scale isn't known places nothing).
+    fn offer_for(
+        &self,
+        win: &CompWindow,
+        url: Option<&str>,
+        page_w: Option<i32>,
+    ) -> Option<SourceRef> {
+        let pid = win.pid;
+        let screen = *self.scales.get(&win.output)?;
+        let url = url?;
+        let page_w = page_w?;
+        if self.shown.get(url).copied() != Some(1) {
+            return None;
+        }
+        let mut same = self.docs.iter().filter(|d| d.owner == pid && d.url == url);
+        match (same.next(), same.next()) {
+            (Some(one), None) if fits(one.width, page_w) && same_scale(one.scale, screen) => {
+                Some(one.src.clone())
+            }
+            _ => None,
         }
     }
 
     pub fn with_caps(self, caps: Caps) -> BridgeCtx<'a> {
         BridgeCtx { caps, ..self }
+    }
+
+    /// The session's sites' rights (Task 44a).
+    pub fn with_sites(self, sites: Option<&'a HashMap<String, u8>>) -> BridgeCtx<'a> {
+        BridgeCtx { sites, ..self }
+    }
+
+    /// The rights decided for `site`: none unless told.
+    fn site_rights(&self, site: &Site) -> u8 {
+        if self.never_show.hides_site(site.as_str()) {
+            return 0;
+        }
+        self.sites
+            .and_then(|m| m.get(site.as_str()))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Takes `n` into the response if it fits every cap, as the
@@ -307,6 +522,7 @@ impl<'a> BridgeCtx<'a> {
             Some(n.description.as_str()),
             n.key.as_deref(),
             n.role_raw.as_deref(),
+            n.site.as_deref(),
         ];
         let mut new: Vec<&str> = Vec::new();
         for s in strs.into_iter().flatten() {
@@ -324,6 +540,7 @@ impl<'a> BridgeCtx<'a> {
             + n.description.len()
             + n.key.as_ref().map_or(0, String::len)
             + n.role_raw.as_ref().map_or(0, String::len)
+            + n.site.as_ref().map_or(0, String::len)
             + value
             + 4 * n.actions.len()
             + extra;
@@ -337,6 +554,31 @@ impl<'a> BridgeCtx<'a> {
         used.bytes += cost;
         used.string_bytes += new_bytes;
         for s in new {
+            used.strings.insert(s.to_string());
+            used.string_log.push(s.to_string());
+        }
+        true
+    }
+
+    /// Takes string `s`, added to a node already taken, into the response
+    /// if it fits the caps.
+    fn charge(&mut self, s: &str) -> bool {
+        let caps = &self.caps;
+        let used = &mut self.used;
+        if s.is_empty() {
+            return true;
+        }
+        let new = !used.strings.contains(s);
+        if s.len() > caps.bytes.saturating_sub(used.bytes)
+            || (new
+                && (used.strings.len() >= caps.strings
+                    || s.len() > caps.string_bytes.saturating_sub(used.string_bytes)))
+        {
+            return false;
+        }
+        used.bytes += s.len();
+        if new {
+            used.string_bytes += s.len();
             used.strings.insert(s.to_string());
             used.string_log.push(s.to_string());
         }
@@ -393,11 +635,19 @@ pub fn bridge_windows<R: AtspiRead>(
     cx: &mut BridgeCtx,
 ) -> Vec<(u32, BridgeRead)> {
     let plan = plan(tree.as_deref_mut(), windows, cx.never_show, scope, true);
+    // A browser by the app id the window gives, or its unit's: a page in
+    // either is a site (an app calling itself a browser only gets less).
+    cx.browsers = windows
+        .iter()
+        .filter(|w| is_browser(&w.app_id) || scope(w.pid).is_some_and(|a| is_browser(&a)))
+        .map(|w| w.id)
+        .collect();
     let mut answers: HashMap<u32, BridgeRead> = HashMap::new();
     for &w in &plan.private {
         answers.insert(w, hidden(Hidden::NeverShow));
     }
     for &w in &plan.unmatched {
+        crate::walk::explain(|| format!("window {w}: no accessibility app matches it"));
         answers.insert(w, hidden(Hidden::Unmatched));
     }
     if let Some(tree) = tree {
@@ -409,14 +659,29 @@ pub fn bridge_windows<R: AtspiRead>(
             let pid = plan.apps[ai].pid.unwrap_or(first.pid);
             match &plan.roots[ai] {
                 Some(roots) => answers.extend(bridge_app(tree, roots, pid, &theirs, ids, cx)),
-                None => answers.extend(theirs.iter().map(|w| (w.id, hidden(Hidden::Unread)))),
+                None => {
+                    crate::walk::explain(|| format!("app {ai}: its roots weren't read"));
+                    answers.extend(theirs.iter().map(|w| (w.id, hidden(Hidden::Unread))))
+                }
             }
         }
+    }
+    #[cfg(feature = "test-hooks")]
+    if cx.words_seen[0] > 0 {
+        let [all, placed, inside, uncovered, shown] = cx.words_seen;
+        eprintln!(
+            "pap words: {all} piece(s), {placed} with a place, {inside} inside, {uncovered} uncovered, {shown} shown; picture {}; {}",
+            cx.ink.map_or("none".to_string(), Ink::describe),
+            cx.words_notes.join(" | ")
+        );
     }
     plan.on_screen
         .iter()
         .map(|w| {
-            let a = answers.remove(&w.id).unwrap_or(hidden(Hidden::Unread));
+            let a = answers.remove(&w.id).unwrap_or_else(|| {
+                crate::walk::explain(|| format!("window {}: no app read it", w.id));
+                hidden(Hidden::Unread)
+            });
             (w.id, a)
         })
         .collect()
@@ -463,6 +728,18 @@ pub fn bridge_app<R: AtspiRead>(
             }
         })
         .collect();
+    // The pages each browser window shows, for placing documents (Task
+    // 44c): an address two windows show is placed in neither.
+    cx.shown.clear();
+    if !cx.docs.is_empty() {
+        for (w, root) in windows.iter().zip(&found) {
+            if let Some(r) = root.as_ref().filter(|_| cx.browsers.contains(&w.id)) {
+                for url in shown_pages(tree, r) {
+                    *cx.shown.entry(url).or_default() += 1;
+                }
+            }
+        }
+    }
     windows
         .iter()
         .zip(&found)
@@ -476,9 +753,24 @@ pub fn bridge_app<R: AtspiRead>(
                     if matches!(read, BridgeRead::Read(..)) {
                         cx.roots.insert(w.id, r.clone());
                     }
+                    // What was found secure by its words stays so (Task 44g).
+                    for n in std::mem::take(&mut cx.secured) {
+                        tree.mark_secure(&n);
+                    }
                     read
                 }
-                _ => hidden(Hidden::Unread),
+                _ => {
+                    crate::walk::explain(|| {
+                        format!(
+                            "window {} at {:?}: unread {}, its accessibility window {:?}, shared {shared}",
+                            w.id,
+                            w.rect,
+                            is_unread(w),
+                            root
+                        )
+                    });
+                    hidden(Hidden::Unread)
+                }
             };
             (w.id, answer)
         })
@@ -529,7 +821,7 @@ fn window_root<R: AtspiRead>(
 /// are left out like cut ones. A window that ends up hidden gives back what
 /// it took of the caps.
 fn build<R: AtspiRead>(
-    tree: &AtspiTree<R>,
+    tree: &mut AtspiTree<R>,
     root: &NodeRef,
     win: &CompWindow,
     ids: &mut IdAlloc,
@@ -539,8 +831,34 @@ fn build<R: AtspiRead>(
     let read = build_nodes(tree, root, win, ids, cx);
     if matches!(read, BridgeRead::HiddenWhole { .. }) {
         cx.used.rollback(mark);
+        cx.placed.remove(&win.id);
     }
     read
+}
+
+/// The addresses of the pages shown in the window read from `root` (as the
+/// walker cached it): each top document's, on the window's own bus, that
+/// shows.
+fn shown_pages<R: AtspiRead>(tree: &AtspiTree<R>, root: &NodeRef) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen: HashSet<&NodeRef> = HashSet::new();
+    let mut queue: VecDeque<&NodeRef> = VecDeque::from([root]);
+    while let Some(n) = queue.pop_front() {
+        if !seen.insert(n) {
+            continue;
+        }
+        let Some(raw) = tree.cached(n) else { continue };
+        if is_document_role(&raw.role) {
+            if raw.states.iter().any(|s| s == "showing")
+                && let Some(url) = &raw.doc_url
+            {
+                out.push(url.clone());
+            }
+            continue;
+        }
+        queue.extend(raw.children.iter().filter(|k| k.bus == root.bus));
+    }
+    out
 }
 
 /// How many levels below a node a password field makes it secure.
@@ -564,7 +882,7 @@ fn holds_secure<R: AtspiRead>(
 }
 
 fn build_nodes<R: AtspiRead>(
-    tree: &AtspiTree<R>,
+    tree: &mut AtspiTree<R>,
     root: &NodeRef,
     win: &CompWindow,
     ids: &mut IdAlloc,
@@ -574,9 +892,31 @@ fn build_nodes<R: AtspiRead>(
     // Per node: how many children it has in the tree, and whether any of
     // them was left out.
     let mut kids_of: Vec<(usize, bool)> = Vec::new();
-    let mut queue: VecDeque<(&NodeRef, Option<usize>)> = VecDeque::from([(root, None)]);
+    // Each queued node with its parent and the page it is in (Task 44a).
+    let mut queue: VecDeque<(&NodeRef, Option<usize>, Option<Page>)> =
+        VecDeque::from([(root, None, None)]);
+    let browser = cx.browsers.contains(&win.id);
+    // The closed pages' titles and hosts, taken out of the window after;
+    // the open pages' hosts, whose addresses are cut to them; and which
+    // nodes are a page's own.
+    let mut scrub: Vec<(String, Vec<String>)> = Vec::new();
+    let mut open_hosts: Vec<(String, String)> = Vec::new();
+    let mut paged: Vec<bool> = Vec::new();
+    // Each node's object, and what an open page's node needs after (Task
+    // 44g).
+    let mut refs: Vec<NodeRef> = Vec::new();
+    let mut notes: Vec<Option<PageNote>> = Vec::new();
     let mut full = false;
-    while let Some((n, parent)) = queue.pop_front() {
+    // The shadow a window draws itself (client-side decorations): its own
+    // extents start that far into its surface.
+    let shadow = tree
+        .cached(root)
+        .and_then(|r| r.rel_extents)
+        .map_or((0.0, 0.0), |r| {
+            let v = |x: f64| if x.is_finite() && x > 0.0 { x } else { 0.0 };
+            (v(r.x), v(r.y))
+        });
+    while let Some((n, parent, page)) = queue.pop_front() {
         let raw = tree.cached(n).filter(|_| !cx.used.seen.contains(n));
         let taken = match raw {
             None => None,
@@ -595,7 +935,24 @@ fn build_nodes<R: AtspiRead>(
                 {
                     return hidden(Hidden::NeverShow);
                 }
-                let mut node = to_node(raw, (win.rect.width, win.rect.height));
+                let mut node = to_node(raw, (win.rect.width, win.rect.height), shadow);
+                // A page that gives no place (Firefox gives a page in the
+                // parent process (-1, -1, -1, -1)) takes its frame's, the
+                // content area, else the window's.
+                if is_document_role(&raw.role) && node.bounds.is_none_or(|b| b.w <= 0 || b.h <= 0) {
+                    node.bounds = parent
+                        .and_then(|p: usize| nodes[p].bounds)
+                        .filter(|b| b.w > 0 && b.h > 0)
+                        .or_else(|| {
+                            rect_i(Rect {
+                                x: 0.0,
+                                y: 0.0,
+                                width: win.rect.width,
+                                height: win.rect.height,
+                            })
+                        });
+                    node.states.remove(States::OFFSCREEN);
+                }
                 // A field that holds a password field (a toolkit may wrap one
                 // in an outer text field, one or two levels up) is secure
                 // too: its text, if the reader got any, never leaves the
@@ -605,19 +962,104 @@ fn build_nodes<R: AtspiRead>(
                     node.value = None;
                     node.actions.retain(|a| *a != VERB_SET_VALUE);
                 }
+                // A browser's page, by its site (Task 44a).
+                let doc = (browser && is_document_role(&raw.role))
+                    .then(|| page_of(raw, page.as_ref(), cx));
+                // A page that isn't shown (a background tab's, or the new-tab
+                // page Firefox keeps loaded out of sight) is not on the
+                // screen: it is left out whole, and nothing of it is read.
+                // Its title and host still go from every other node.
+                if let Some(Doc::Closed { scrub: s, .. }) = &doc
+                    && page.is_none()
+                    && !raw.states.iter().any(|s| s == "showing")
+                {
+                    scrub.extend(s.clone());
+                    continue;
+                }
+                let closed = matches!(doc, Some(Doc::Closed { .. } | Doc::Frame(_)));
+                let in_page = page.is_some() || doc.is_some();
+                // The add-on's tree of this very page goes here (Task 44c).
+                let offer = match &doc {
+                    Some(Doc::Open(_)) => {
+                        cx.offer_for(win, raw.doc_url.as_deref(), node.bounds.map(|b| b.w))
+                    }
+                    _ => None,
+                };
+                let inside = match doc {
+                    Some(Doc::Open(mut p)) => {
+                        p.bounds = node.bounds;
+                        if let Some(b) = node.bounds {
+                            cx.page_areas.insert(
+                                win.id,
+                                Rect {
+                                    x: win.rect.x + f64::from(b.x),
+                                    y: win.rect.y + f64::from(b.y),
+                                    width: f64::from(b.w),
+                                    height: f64::from(b.h),
+                                },
+                            );
+                        }
+                        node.site = Some(p.site.as_str().to_string());
+                        // An untitled page is named after its address.
+                        node.name = doc_name(&node.name, &p.site);
+                        open_hosts
+                            .push((p.site.host().to_string(), p.site.ascii_host().to_string()));
+                        Some(p)
+                    }
+                    Some(Doc::Closed { site, scrub: s }) => {
+                        node = Node {
+                            role: node.role,
+                            states: States::HIDDEN,
+                            bounds: node.bounds,
+                            site,
+                            ..Node::default()
+                        };
+                        scrub.extend(s);
+                        None
+                    }
+                    Some(Doc::Frame(name)) => {
+                        node = Node {
+                            role: node.role,
+                            name,
+                            states: States::HIDDEN,
+                            bounds: node.bounds,
+                            ..Node::default()
+                        };
+                        None
+                    }
+                    Some(Doc::Same) => {
+                        // An untitled frame too (most are).
+                        if let Some(p) = &page {
+                            node.name = doc_name(&node.name, &p.site);
+                        }
+                        page.clone()
+                    }
+                    None => page.clone(),
+                };
+                if inside.as_ref().is_some_and(|p| !p.text) {
+                    node.value = None;
+                }
+                // A page that isn't ours: the add-on's secrecy (Task 44g).
+                let note = inside.as_ref().map(|p| {
+                    let up = parent.map(|i| &refs[i]);
+                    outside_node(tree, n, raw, up, &mut node, p, cx)
+                });
                 if !full && cx.admit(&node, nodes.len()) {
-                    Some((raw, node))
+                    Some((raw, node, inside, closed, in_page, offer, note))
                 } else {
                     full = true;
                     None
                 }
             }
         };
-        let Some((raw, mut node)) = taken else {
+        let Some((raw, mut node, inside, closed, in_page, offer, note)) = taken else {
             match parent {
                 Some(p) => kids_of[p].1 = true,
                 // Not even the window node fits: the response is full.
-                None => return hidden(Hidden::Unread),
+                None => {
+                    crate::walk::explain(|| format!("window {}: no room for its node", win.id));
+                    return hidden(Hidden::Unread);
+                }
             }
             continue;
         };
@@ -633,30 +1075,732 @@ fn build_nodes<R: AtspiRead>(
             nodes[p].children.push(node.id);
         }
         let at = nodes.len();
+        // A page the add-on's tree goes under: nothing of the bridge's
+        // under it (the desktop places the tree, Task 44c).
+        if let (Some(src), Some(p)) = (offer, inside.as_ref()) {
+            cx.placed.entry(win.id).or_default().push(Placed {
+                page_id: node.id,
+                page: n.clone(),
+                site: p.site.as_str().to_string(),
+                text: p.text,
+                src,
+            });
+            nodes.push(node);
+            paged.push(in_page);
+            refs.push(n.clone());
+            notes.push(note);
+            kids_of.push((0, false));
+            continue;
+        }
         nodes.push(node);
+        paged.push(in_page);
+        refs.push(n.clone());
+        notes.push(note);
         // Only children on the window's own bus: the read never followed
         // the others (`AtspiTree::followed`), and an object of another app's
         // that this read did see for that app's own window isn't this one's.
+        // A closed document has nothing under it: not even a count.
+        if closed {
+            kids_of.push((0, false));
+            continue;
+        }
         let (own, foreign): (Vec<&NodeRef>, Vec<&NodeRef>) =
             raw.children.iter().partition(|k| k.bus == root.bus);
         kids_of.push((raw.children.len(), !foreign.is_empty()));
-        queue.extend(own.into_iter().map(|k| (k, Some(at))));
+        queue.extend(own.into_iter().map(|k| (k, Some(at), inside.clone())));
     }
     for (n, (count, cut)) in nodes.iter_mut().zip(kids_of) {
         if cut && n.row_count.is_none() {
             n.row_count = Some(u32::try_from(count).unwrap_or(u32::MAX));
         }
     }
+    for (title, hosts) in &scrub {
+        for n in nodes.iter_mut() {
+            scrub_node(n, title, hosts);
+        }
+    }
+    // An outside page's words, as they are drawn (Task 44g): only within
+    // the read's time; what isn't read in time is not shown.
+    for (i, note) in notes.iter_mut().enumerate() {
+        let Some(note) = note.as_mut().filter(|n| n.draw) else {
+            continue;
+        };
+        let Some(page) = note.page.clone() else {
+            continue;
+        };
+        if cx.ink.is_none() {
+            continue;
+        }
+        let left = cx
+            .budget
+            .deadline
+            .map_or(DRAWN_WAIT, |d| d.saturating_duration_since(Instant::now()));
+        if left.is_zero() {
+            break;
+        }
+        if let Ok(drawn) = tree
+            .reader_mut()
+            .words_drawn(&refs[i], left.min(DRAWN_WAIT))
+        {
+            note.shown = shown_words(&drawn, win, shadow, &page, cx);
+        }
+    }
+    outside_after(&mut nodes, &notes, cx);
+    if browser {
+        // The browser's own parts (the address bar) show an open page's
+        // site, never its whole address; with no open page, no address at
+        // all. A tab that isn't the one shown has no title (its site may be
+        // one the person never allowed).
+        for (n, p) in nodes.iter_mut().zip(&paged) {
+            if !*p {
+                chrome_address(n, &open_hosts);
+                if n.role == Role::Tab && !n.states.contains(States::SELECTED) {
+                    n.name.clear();
+                    n.description.clear();
+                }
+            }
+        }
+    }
     let window = nodes[0].id;
     BridgeRead::Read(nodes, window)
 }
 
+/// The open page a node is in: its site, whether its text is read, and
+/// where it is shown in the window.
+#[derive(Debug, Clone)]
+struct Page {
+    site: Site,
+    text: bool,
+    bounds: Option<RectI>,
+}
+
+/// What a browser's document is (Task 44a).
+enum Doc {
+    /// A top-level page whose site may be seen: read, with its site.
+    Open(Page),
+    /// A top-level page that may not be: closed, with its site (none for a
+    /// never-show site or no site), and its title and host to take out of
+    /// the window.
+    Closed {
+        site: Option<String>,
+        scrub: Option<(String, Vec<String>)>,
+    },
+    /// A document of the page's own site, inside it: read as the page.
+    Same,
+    /// A document inside the page of another site, or none: closed, named
+    /// for its site.
+    Frame(String),
+}
+
+/// Document `raw`, in page `page` (None: at the top), as the session's
+/// site rights in `cx` take it. Only its site is kept of its address.
+fn page_of(raw: &Raw, page: Option<&Page>, cx: &BridgeCtx) -> Doc {
+    let site = raw.doc_url.as_deref().and_then(Site::from_url);
+    let never = site
+        .as_ref()
+        .is_some_and(|s| cx.never_show.hides_site(s.as_str()));
+    if let Some(page) = page {
+        return match site {
+            Some(s) if s == page.site => Doc::Same,
+            s => Doc::Frame(closed_frame_name(s.filter(|_| !never).as_ref())),
+        };
+    }
+    let rights = site.as_ref().map_or(0, |s| cx.site_rights(s));
+    // Only the page shown is read (6.4): a background tab's page is closed,
+    // and not even its site is named (nobody is asked about it).
+    let shown = raw.states.iter().any(|s| s == "showing");
+    match site {
+        Some(site) if shown && !never && rights & SITE_SEE != 0 => Doc::Open(Page {
+            site,
+            text: rights & SITE_SEE_TEXT != 0,
+            bounds: None,
+        }),
+        site => {
+            let title = atspi_text(&raw.name);
+            let mut hosts: Vec<String> = site
+                .iter()
+                .flat_map(|s| [s.host().to_string(), s.ascii_host().to_string()])
+                .collect();
+            // The address's own host and port too, site or not (an intranet
+            // host with no dot, a port, an underscore, an IPv6 address).
+            hosts.extend(raw.doc_url.as_deref().and_then(authority));
+            Doc::Closed {
+                site: site
+                    .filter(|_| shown && !never)
+                    .map(|s| s.as_str().to_string()),
+                scrub: (!title.trim().is_empty() || !hosts.is_empty()).then_some((title, hosts)),
+            }
+        }
+    }
+}
+
+/// The host (and port) part of address `url`, as people would see it in a
+/// tab: after the scheme and any sign-in, before the first `/`, `?` or `#`,
+/// in lower case. None when there is none worth matching (under 2 bytes).
+fn authority(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    let auth = &rest[..end];
+    let host = auth
+        .rsplit_once('@')
+        .map_or(auth, |(_, h)| h)
+        .to_lowercase();
+    (host.len() >= 2).then_some(host)
+}
+
+/// The rights bits a page's site needs (`plutos_agent_v1`'s).
+const SITE_SEE: u8 = 1;
+const SITE_SEE_TEXT: u8 = 2;
+
+/// Takes a closed page's `title` (and its host, in both its forms) out of
+/// node `n`: a name that is the title or holds it (a title of four or more
+/// letters), and any name, description or value that holds the host. The
+/// closed page itself has none to take.
+fn scrub_node(n: &mut Node, title: &str, hosts: &[String]) {
+    let title = title.trim();
+    let shows = |s: &str| {
+        let lower = s.to_lowercase();
+        (!title.is_empty() && (s == title || (title.chars().count() >= 4 && s.contains(title))))
+            || hosts.iter().any(|h| lower.contains(h.as_str()))
+    };
+    if shows(&n.name) {
+        n.name.clear();
+    }
+    if shows(&n.description) {
+        n.description.clear();
+    }
+    if n.value_text().is_some_and(shows) {
+        n.value = None;
+    }
+}
+
+// ---- a page that isn't ours (Task 44g) ----------------------------------------
+
+/// What a page's node is, for its words and name (Task 44g).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Its words are its text (a paragraph, a label, a heading…).
+    Words,
+    /// A control or a picture: its name may be a label for screen readers.
+    Control,
+    /// The page itself: its name is its title.
+    Page,
+    /// Anything else: its name is kept only when the page shows it.
+    #[default]
+    Named,
+}
+
+/// What the pass over a read's nodes needs of a node of an open page.
+#[derive(Debug, Default)]
+struct PageNote {
+    kind: Kind,
+    /// Its words are read as drawn (`AtspiRead::words_drawn`).
+    draw: bool,
+    /// The page it is in.
+    page: Option<Page>,
+    /// The pieces of its own text a person can see.
+    shown: Vec<String>,
+    /// A field's value as read: never part of a field's name.
+    value: Option<String>,
+    /// A field found secure whose value the reader got before it was known
+    /// to be: never sent, and neither is anything that holds it.
+    secret: Option<String>,
+    /// A field one types into.
+    typed: bool,
+    /// A button whose own text has no words (ADR-0044).
+    no_words: bool,
+}
+
+/// The longest one part's words as drawn are waited for.
+const DRAWN_WAIT: Duration = Duration::from_secs(1);
+/// A text line under this height (in points) is never read, as the add-on
+/// drops text under 4 px.
+const MIN_TEXT_HEIGHT: f64 = 4.0;
+/// At most this many objects before a field are looked at for its words.
+const WORDS_BEFORE: usize = 3;
+
+/// A field one types into: its text can be edited now (Firefox gives a
+/// button the editable-text interface too), the browser says it takes
+/// text, or its role is a text field.
+fn typed_field(raw: &Raw, role: Role) -> bool {
+    raw.states.iter().any(|s| s == "editable")
+        || raw.text_input
+        || matches!(
+            role,
+            Role::TextInput | Role::MultilineTextInput | Role::PasswordInput
+        )
+}
+
+/// Whether a field (read as `raw`, with the words `around` it) holds a
+/// secret on an outside page: a password by role or state or by Firefox's
+/// `text-input-type`, a card's part by its autocomplete, a password, code
+/// or card field by any of its words, or a card number as its whole value.
+fn secret_field(raw: &Raw, around: &[String]) -> bool {
+    if is_secure(&raw.role, &raw.states)
+        || raw
+            .input_type
+            .as_deref()
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case("password"))
+        || raw
+            .autocomplete
+            .as_deref()
+            .is_some_and(|a| card_autocomplete(a) || names_secret(a))
+    {
+        return true;
+    }
+    let own = [
+        Some(raw.name.as_str()),
+        Some(raw.description.as_str()),
+        raw.placeholder.as_deref(),
+        raw.accessible_id.as_deref(),
+    ];
+    own.into_iter()
+        .flatten()
+        .chain(around.iter().map(String::as_str))
+        .any(|w| names_secret(w) || names_card_field(w))
+        || raw.value.as_deref().is_some_and(is_card_number)
+}
+
+/// Whether `value` is a card number and nothing else (13 to 19 digits,
+/// spaces or dashes between, that pass the card number check), as the
+/// add-on's `looksLikeCard`.
+fn is_card_number(value: &str) -> bool {
+    let v = value.trim();
+    v.len() <= 32
+        && v.chars()
+            .all(|c| c.is_ascii_digit() || c == ' ' || c == '-')
+        && matches!(hide_card_numbers(v), std::borrow::Cow::Owned(_))
+}
+
+/// The words around field `n` (whose parent is `up`): its parent's own text
+/// and name (not a page's: that is its title), and the words of the
+/// nearest object before it that has any.
+fn words_around<R: AtspiRead>(
+    tree: &AtspiTree<R>,
+    n: &NodeRef,
+    up: Option<&NodeRef>,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let Some(parent) = up.and_then(|p| tree.cached(p)) else {
+        return out;
+    };
+    if !is_document_role(&parent.role) {
+        out.push(parent.name.clone());
+    }
+    out.extend(parent.value.clone());
+    if let Some(at) = parent.children.iter().position(|k| k == n) {
+        for k in parent.children[..at].iter().rev().take(WORDS_BEFORE) {
+            let Some(before) = tree.cached(k) else {
+                continue;
+            };
+            let words: Vec<String> = std::iter::once(before.name.clone())
+                .chain(before.value.clone())
+                .filter(|w| !w.trim().is_empty())
+                .collect();
+            if !words.is_empty() {
+                out.extend(words);
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Roles whose own words a page part shows, read as drawn to compare with
+/// its name (Task 44g): a button's, a link's, a menu item's or a tab's.
+fn shows_own_words(role: Role) -> bool {
+    matches!(
+        role,
+        Role::Button
+            | Role::DefaultButton
+            | Role::Link
+            | Role::MenuItem
+            | Role::MenuItemCheckBox
+            | Role::MenuItemRadio
+            | Role::Tab
+    )
+}
+
+/// The words of `drawn` a person can see (Task 44g), each piece's words
+/// joined: a word is kept only when its attributes don't hide it, it is
+/// drawn in the window and inside the page, at least `MIN_TEXT_HEIGHT`
+/// tall, under no other window nor Plutos's own surface, and this read's
+/// picture of the screen shows letters across its own box
+/// ([`Ink::shows_word`]).
+fn shown_words(
+    drawn: &[Drawn],
+    win: &CompWindow,
+    shadow: (f64, f64),
+    page: &Page,
+    cx: &mut BridgeCtx,
+) -> Vec<String> {
+    let Some(ink) = cx.ink else {
+        return Vec::new();
+    };
+    let window = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: win.rect.width,
+        height: win.rect.height,
+    };
+    // Within a point of the page's box (rounded), and of the window.
+    let area = page.bounds.map_or(window, |b| Rect {
+        x: f64::from(b.x) - 1.0,
+        y: f64::from(b.y) - 1.0,
+        width: f64::from(b.w) + 2.0,
+        height: f64::from(b.h) + 2.0,
+    });
+    let over = cx.over.get(&win.id).cloned().unwrap_or_default();
+    let mut pieces: Vec<(usize, Vec<String>)> = Vec::new();
+    for d in drawn {
+        let seen = &mut cx.words_seen;
+        seen[0] += 1;
+        let why = match d.rect {
+            _ if d.hidden => "hidden by its attributes",
+            None => "no place",
+            Some(e) => {
+                seen[1] += 1;
+                let rel = Rect {
+                    x: e.x - shadow.0,
+                    y: e.y - shadow.1,
+                    ..e
+                };
+                let screen = Rect {
+                    x: win.rect.x + rel.x,
+                    y: win.rect.y + rel.y,
+                    ..rel
+                };
+                if rel.height < MIN_TEXT_HEIGHT
+                    || !contains(&window, &rel)
+                    || !contains(&area, &rel)
+                {
+                    "outside"
+                } else if over.iter().any(|r| overlaps(r, &screen)) {
+                    seen[2] += 1;
+                    "covered"
+                } else if !ink.shows_word(screen, d.text.chars().count()) {
+                    seen[2] += 1;
+                    seen[3] += 1;
+                    if cx.words_notes.len() < 4 {
+                        let what = ink.explain(screen);
+                        cx.words_notes.push(format!("no ink at {screen:?}: {what}"));
+                    }
+                    "no ink"
+                } else {
+                    seen[2] += 1;
+                    seen[3] += 1;
+                    seen[4] += 1;
+                    match pieces.last_mut() {
+                        Some((p, words)) if *p == d.piece => words.push(atspi_text(&d.text)),
+                        _ => pieces.push((d.piece, vec![atspi_text(&d.text)])),
+                    }
+                    continue;
+                }
+            }
+        };
+        if cx.words_notes.len() < 4 {
+            cx.words_notes.push(format!(
+                "{why}: {} chars at {:?} in window {:?} (page {:?}, shadow {:?})",
+                d.text.chars().count(),
+                d.rect,
+                win.rect,
+                page.bounds,
+                shadow
+            ));
+        }
+    }
+    pieces
+        .into_iter()
+        .map(|(_, words)| words.join(" "))
+        .filter(|t| !t.trim().is_empty())
+        .collect()
+}
+
+/// `s` with every card number in it hidden.
+fn hide_cards(s: &mut String) {
+    if let std::borrow::Cow::Owned(h) = hide_card_numbers(s) {
+        *s = h;
+    }
+}
+
+/// `s` with its white space as single spaces, in lower case: how a name
+/// and the words a page shows are compared.
+fn plain(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Node `node` of an open page `page` (object `n`, under `up`), as it may
+/// leave the helper (Task 44g), before its words are read as drawn: a
+/// field secure by its words is secure; a part whose words are its text
+/// (a paragraph, a label…) has no name and, until shown, no words; no
+/// description is kept (hover text or a hint no one can be sure shows).
+/// What the pass after needs is returned.
+#[allow(clippy::too_many_arguments)]
+fn outside_node<R: AtspiRead>(
+    tree: &AtspiTree<R>,
+    n: &NodeRef,
+    raw: &Raw,
+    up: Option<&NodeRef>,
+    node: &mut Node,
+    page: &Page,
+    cx: &mut BridgeCtx,
+) -> PageNote {
+    // A button that shows no words at all (ADR-0044's mark, from its own
+    // text) keeps saying so; any other word about what a page part shows
+    // comes only from what the picture shows (`outside_after`).
+    let no_words = pap_tree::page_marks(&node.description).not_shown;
+    node.description.clear();
+    let typed = typed_field(raw, node.role);
+    let mut note = PageNote {
+        typed,
+        no_words,
+        page: Some(page.clone()),
+        ..PageNote::default()
+    };
+    if typed {
+        if secret_field(raw, &words_around(tree, n, up)) {
+            node.states.insert(States::SECURE);
+            node.value = None;
+            node.actions.retain(|a| *a != VERB_SET_VALUE);
+            note.secret = raw.value.clone().filter(|v| !v.trim().is_empty());
+            cx.secured.push(n.clone());
+        } else {
+            note.value = node.value_text().map(str::to_string);
+        }
+    }
+    let secure = node.states.contains(States::SECURE);
+    let showing = raw.states.iter().any(|s| s == "showing");
+    note.kind = if word_role(&raw.role) && raw.role != "section" {
+        // Its name on the bus may hold its field's text or hover text,
+        // and its words aren't known to show yet.
+        node.name.clear();
+        node.value = None;
+        Kind::Words
+    } else if is_document_role(&raw.role) {
+        Kind::Page
+    } else if typed || is_control(node.role) || node.role == Role::Image {
+        Kind::Control
+    } else {
+        // A plain box's words are never read (a part a page marked
+        // data-pap-secure or data-pap-omit can't be told apart).
+        if raw.role == "section" {
+            node.value = None;
+        }
+        Kind::Named
+    };
+    note.draw = page.text
+        && showing
+        && !secure
+        && (note.kind == Kind::Words || (note.kind == Kind::Control && shows_own_words(node.role)));
+    hide_cards(&mut node.name);
+    if let Some(NodeValue::Text(t)) = &mut node.value {
+        hide_cards(t);
+    }
+    note
+}
+
+/// The pass over a read's nodes once their words are read as drawn
+/// (`notes`: each one's, for an open page's): a part's shown words are
+/// its value; a control whose name isn't what it shows says what the
+/// screen shows, and one that shows no words and whose name isn't on the
+/// page says its name isn't shown; any other part's name that the page
+/// doesn't show goes. A field's name loses every field's value; nothing
+/// holds a secure field's value; card numbers are hidden.
+fn outside_after(nodes: &mut [Node], notes: &[Option<PageNote>], cx: &mut BridgeCtx) {
+    let shown: Vec<String> = notes
+        .iter()
+        .flatten()
+        .flat_map(|n| n.shown.iter().map(|s| plain(s)))
+        .collect();
+    let on_page = |name: &str| {
+        let name = plain(name);
+        !name.is_empty() && shown.iter().any(|s| s.contains(&name))
+    };
+    let secrets: Vec<&str> = notes
+        .iter()
+        .flatten()
+        .filter_map(|n| n.secret.as_deref().map(str::trim))
+        .filter(|s| s.chars().count() >= 2)
+        .collect();
+    let values: Vec<&str> = notes
+        .iter()
+        .flatten()
+        .filter_map(|n| n.value.as_deref().map(str::trim))
+        .filter(|v| v.chars().count() >= 3)
+        .collect();
+    let holds_secret = |s: &str| secrets.iter().any(|x| s.contains(x));
+    for (node, note) in nodes.iter_mut().zip(notes) {
+        let Some(note) = note else { continue };
+        let mut own = note.shown.join(" ");
+        hide_cards(&mut own);
+        match note.kind {
+            Kind::Words => {
+                let v = cut(&own, pap_tree::MAX_VALUE_BYTES).to_string();
+                if !v.is_empty() && cx.charge(&v) {
+                    node.value = Some(NodeValue::Text(v));
+                }
+            }
+            Kind::Control if !node.name.trim().is_empty() => {
+                let mark = if !own.trim().is_empty() {
+                    (plain(&own) != plain(&node.name))
+                        .then(|| format!("{MARK_OPEN}the screen shows: {own}{MARK_CLOSE}"))
+                } else if note.no_words || !on_page(&node.name) {
+                    Some(format!("{MARK_OPEN}not shown on screen{MARK_CLOSE}"))
+                } else {
+                    None
+                };
+                if let Some(mut m) = mark {
+                    hide_cards(&mut m);
+                    if cx.charge(&m) {
+                        node.description = m;
+                    } else {
+                        // No room to say so: not the name either.
+                        node.name.clear();
+                    }
+                }
+            }
+            Kind::Named if !on_page(&node.name) => node.name.clear(),
+            _ => {}
+        }
+        if note.typed {
+            for v in &values {
+                if node.name.contains(v) {
+                    node.name = node
+                        .name
+                        .replace(v, " ")
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                }
+            }
+        }
+        if holds_secret(&node.name) {
+            node.name.clear();
+        }
+        if holds_secret(&node.description) {
+            node.description.clear();
+        }
+        if node.value_text().is_some_and(holds_secret) {
+            node.value = None;
+        }
+    }
+}
+
+/// Whether `s` looks like an address (or a part of one): a path, a query,
+/// a fragment or a scheme. A bare host ("mail.example.com") doesn't.
+fn address_like(s: &str) -> bool {
+    s.contains(['/', '?', '#', '\\']) || s.contains("://") || {
+        // A scheme ("data:", "file:"), not a port ("localhost:8080").
+        s.split_once(':')
+            .is_some_and(|(_, rest)| !rest.starts_with(|c: char| c.is_ascii_digit()))
+    }
+}
+
+/// Whether `s` holds an address: a scheme ("data:…", "about:blank", not
+/// "Re: lunch" or "10:30"), a `://`, or a host with a path, query or
+/// fragment ("mail.example.com/inbox?x", as Chromium writes a tab).
+fn url_like(s: &str) -> bool {
+    if s.contains("://") {
+        return true;
+    }
+    s.split_whitespace().any(|t| {
+        let scheme = t.split_once(':').is_some_and(|(h, r)| {
+            !r.is_empty()
+                && !r.starts_with(|c: char| c.is_ascii_digit())
+                && h.starts_with(|c: char| c.is_ascii_alphabetic())
+                && h.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+        });
+        let path = t.find(['/', '?', '#']).is_some_and(|at| {
+            let host = &t[..at];
+            (host.contains('.') || host.starts_with("localhost"))
+                && host
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | ':'))
+        });
+        scheme || path
+    })
+}
+
+/// A document's name, as it may leave the helper: a browser names an
+/// untitled document after its address, which becomes the site's host.
+fn doc_name(name: &str, site: &Site) -> String {
+    if url_like(name) {
+        site.host().to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+/// The browser's own node `n` (the address bar, a tooltip) never carries a
+/// page's address: a value that looks like one becomes the host of the
+/// open page it starts with (`open`: each host as shown and as the network
+/// writes it), else nothing; a name or description that looks like one, or
+/// holds an open page's host and more, goes.
+fn chrome_address(n: &mut Node, open: &[(String, String)]) {
+    let bare = |s: &str| {
+        let lower = s.trim().to_lowercase();
+        let lower = lower
+            .strip_prefix("https://")
+            .or_else(|| lower.strip_prefix("http://"))
+            .map(str::to_string)
+            .unwrap_or(lower);
+        lower
+            .strip_prefix("www.")
+            .map(str::to_string)
+            .unwrap_or(lower)
+    };
+    let host_of = |s: &str| {
+        let b = bare(s);
+        open.iter()
+            .find(|(shown, ascii)| {
+                [shown, ascii].iter().any(|h| {
+                    b.strip_prefix(h.as_str())
+                        .is_some_and(|r| r.is_empty() || r.starts_with(['/', '?', '#']))
+                })
+            })
+            .map(|(shown, _)| shown.clone())
+    };
+    if let Some(v) = n.value_text()
+        && address_like(v)
+    {
+        n.value = host_of(v).map(NodeValue::Text);
+    }
+    let goes = |s: &str| {
+        let lower = s.to_lowercase();
+        (address_like(s) && host_of(s).is_some())
+            || url_like(s)
+            || open.iter().any(|(shown, ascii)| {
+                [shown, ascii]
+                    .iter()
+                    .any(|h| lower.contains(h.as_str()) && lower.trim() != h.as_str())
+            })
+    };
+    if goes(&n.name) {
+        n.name.clear();
+    }
+    if goes(&n.description) {
+        n.description.clear();
+    }
+}
+
 /// One AT-SPI object as a node (id 0, no children yet). `window` is the
-/// window's size, for `OFFSCREEN`.
-fn to_node(raw: &Raw, window: (f64, f64)) -> Node {
+/// window's size, for `OFFSCREEN`; `shadow` how far the window's own
+/// extents start from its surface's corner (a shadow it draws itself),
+/// taken off every object's.
+fn to_node(raw: &Raw, window: (f64, f64), shadow: (f64, f64)) -> Node {
     let has = |s: &str| raw.states.iter().any(|x| x == s);
+    // Counted from the window, not from the shadow a window draws itself.
+    let rel = raw.rel_extents.map(|r| Rect {
+        x: r.x - shadow.0,
+        y: r.y - shadow.1,
+        ..r
+    });
     let secure = is_secure(&raw.role, &raw.states);
-    let role = pap_role(&raw.role, has("multi line"));
+    let role = element_role(raw, has("multi line"));
     let mut states = States::empty();
     for (on, bit) in [
         (has("sensitive") || has("enabled"), States::ENABLED),
@@ -668,19 +1812,22 @@ fn to_node(raw: &Raw, window: (f64, f64)) -> Node {
         (secure, States::SECURE),
         (has("required"), States::REQUIRED),
         (has("invalid entry"), States::INVALID),
-        (
-            raw.rel_extents.is_some_and(|r| outside(&r, window)),
-            States::OFFSCREEN,
-        ),
+        (rel.is_some_and(|r| outside(&r, window)), States::OFFSCREEN),
     ] {
         states.set(bit, on);
     }
     let value = if secure {
         None
     } else {
+        // Firefox puts a stray U+FEFF after a character outside the BMP
+        // ("😀"): it is no part of what the field holds.
         raw.value
             .as_deref()
-            .map(|t| NodeValue::Text(cut(t, pap_tree::MAX_VALUE_BYTES).to_string()))
+            .map(|t| {
+                NodeValue::Text(
+                    cut(&t.replace('\u{feff}', ""), pap_tree::MAX_VALUE_BYTES).to_string(),
+                )
+            })
             .or(raw.current_value.map(NodeValue::Number))
     };
     Node {
@@ -691,11 +1838,11 @@ fn to_node(raw: &Raw, window: (f64, f64)) -> Node {
             .filter(|k| !k.is_empty()),
         role,
         role_raw: (role == Role::Unknown && !raw.role.is_empty()).then(|| label(&raw.role)),
-        name: label(&raw.name),
-        description: label(&raw.description),
+        name: atspi_text(&raw.name),
+        description: shown_marks(raw, role) + &atspi_text(&raw.description),
         value,
         states,
-        bounds: raw.rel_extents.and_then(rect_i),
+        bounds: rel.and_then(rect_i),
         actions: node_verbs(raw, states.contains(States::EXPANDED)),
         ..Node::default()
     }
@@ -706,6 +1853,81 @@ fn to_node(raw: &Raw, window: (f64, f64)) -> Node {
 /// cut `plutos_risk` reads through, `pap_tree::wire_text`).
 pub(crate) fn label(s: &str) -> String {
     pap_tree::wire_text(s).to_string()
+}
+
+/// Plutos's own marks on a button, from the words it shows (its Text) and
+/// its name (Task 44f, ADR-0044), put in front of its description after the
+/// page's strings were scrubbed of mark brackets, so they are Plutos's:
+/// - no visible words at all (an icon, a picture): `not shown on screen`,
+///   as its name is only a label for screen readers;
+/// - visible words other than its name: `the screen shows: WORDS`.
+///
+/// Either makes a press on a page ask (`node_risk`), with the higher risk
+/// of the two. Nothing when the button has no Text to read.
+fn shown_marks(raw: &Raw, role: Role) -> String {
+    if !matches!(role, Role::Button | Role::DefaultButton) {
+        return String::new();
+    }
+    let Some(shown) = raw.shown.as_deref() else {
+        return String::new();
+    };
+    // The embedded-object character stands for a child (an icon), and
+    // Firefox's stray byte-order mark is no word.
+    let shown: String = shown
+        .chars()
+        .filter(|c| !matches!(c, '\u{fffc}' | '\u{feff}'))
+        .collect();
+    let norm = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    if !pap_tree::has_words(&shown) {
+        return format!(
+            "{}not shown on screen{}",
+            pap_tree::MARK_OPEN,
+            pap_tree::MARK_CLOSE
+        );
+    }
+    let shown = atspi_text(&shown);
+    if norm(&shown) == norm(&atspi_text(&raw.name)) {
+        return String::new();
+    }
+    format!(
+        "{}the screen shows: {}{}",
+        pap_tree::MARK_OPEN,
+        norm_spaces(&shown),
+        pap_tree::MARK_CLOSE
+    )
+}
+
+/// `s` with its runs of spaces and line breaks as one space.
+fn norm_spaces(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Brackets that open and close Plutos's marks (Task 44e), and the ones
+/// that look like them: as `outside.ts` scrubs them from a page's strings.
+const MARK_LOOKALIKES: &[char] = &[
+    '\u{27e6}', '\u{27e7}', '\u{301a}', '\u{301b}', '\u{27ea}', '\u{27eb}', '\u{27ec}', '\u{27ed}',
+    '\u{2772}', '\u{2773}', '\u{2983}', '\u{2984}', '\u{3010}', '\u{3011}', '\u{3016}', '\u{3017}',
+    '\u{3018}', '\u{3019}', '\u{298b}', '\u{298c}',
+];
+
+/// A string an app (or a page) gave the accessibility bus, as a node
+/// carries it: [`label`], with no mark brackets or look-alikes (each a
+/// space), so only Plutos's own route (the add-on) ever brings a mark, and
+/// a page read through the bridge can't write one (Task 44f).
+pub(crate) fn atspi_text(s: &str) -> String {
+    if !s.contains(MARK_LOOKALIKES) {
+        return label(s);
+    }
+    let clean: String = s
+        .chars()
+        .map(|c| if MARK_LOOKALIKES.contains(&c) { ' ' } else { c })
+        .collect();
+    label(&clean)
 }
 
 /// `s` cut to at most `max` bytes at a character boundary.
@@ -814,6 +2036,26 @@ pub fn is_checked(raw: &Raw) -> bool {
 /// Roles whose `Value.CurrentValue` is a setting, not a reading.
 pub fn settable_value_role(role: &str) -> bool {
     matches!(role, "slider" | "spin button" | "dial")
+}
+
+/// An object's role as a node carries it: [`pap_role`], except that a page's
+/// `<button>` is a button whatever ARIA role the page gives it, and so is
+/// an `<input>` unless the browser itself says it takes text (its text
+/// can be edited now, or Firefox's `text-input-type`): its role is
+/// the page's word, so with no such sign it counts as a button, which may
+/// submit a form (Task 44f). A checkbox or radio `<input>` the page gave
+/// no role of its own is one by the browser's word (its type), and keeps
+/// its role; one the page gave a role is a button: fail closed.
+pub fn element_role(raw: &Raw, multi_line: bool) -> Role {
+    let role = pap_role(&raw.role, multi_line);
+    let by_type = !raw.page_role && matches!(role, Role::CheckBox | Role::RadioButton);
+    match raw.tag.as_deref() {
+        Some("button") => Role::Button,
+        // Firefox gives a button the editable-text interface too: a field
+        // is one whose text can be edited now (`editable`).
+        Some("input") if !(takes_text(raw) || raw.text_input || by_type) => Role::Button,
+        _ => role,
+    }
 }
 
 /// An AT-SPI role name (as libatspi names it) as an AccessKit role. A

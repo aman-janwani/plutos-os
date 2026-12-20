@@ -1,6 +1,6 @@
 //! One computer-control job: look, decide, check, act, until done or stopped.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,27 +14,31 @@ use super::bench::{BenchPath, BenchSink, Fallback, NoBench, StepTiming};
 use super::helper::{
     BarState, HELPER_STOPPED, HelperError, HelperEvent, INPUT_CUT_SHORT, InputHelper,
 };
-use super::pap::read::{fence, read_window};
+use super::pap::ocr::{LabelCheck, LabelWords, label_words};
+use super::pap::read::{fence_from, read_window};
 use super::pap::rights::app_name;
 use super::pap::undo::{CANT_UNDO_THIS, NoChanges, ScreenChanges, ScreenStep, ScreenToken};
-use super::pap::wire::CANT_WAIT_HERE;
+use super::pap::wire::{CANT_WAIT_HERE, MAX_PRESS_WAIT_MS, MAX_WAIT_MS, NO_LESSON_HERE};
 use super::pap::{
-    CANT_INVOKE, CANT_READ_TREES, Mark, PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead,
-    PapRights, PapScope, PapSettings, PapUpdate, TextContext, Turn, canvas_elements,
-    focused_window, hidden_elements, is_thin, is_thin_without_canvas, is_unanswered,
-    node_to_element, resolve_marks, tree_elements,
+    CANT_CHECK_TOP, CANT_CROP, CANT_INVOKE, CANT_READ_TREES, Mark, NO_CANVAS_PIXELS, PapConfig,
+    PapFilesQuery, PapInvoke, PapInvokeOutcome, PapRead, PapRights, PapScope, PapSettings,
+    PapUpdate, TextContext, Turn, canvas_elements, canvas_to_crop, focused_window, hidden_elements,
+    is_thin, is_thin_without_canvas, is_unanswered, node_to_element, resolve_marks, tree_elements,
 };
-use super::redact::{is_notification_owner, redact};
+use super::redact::{card_png, crop_redacted, is_notification_owner, ocr_png, redact};
 use super::rules::{
-    LIMITED_UNDO, NO_ACT_WORDS, NeverShow, PapPlan, RIGHTS_WORDS, SEE_ONLY_WORDS, SETTINGS_WORDS,
-    UNPROVEN_WORDS, Verdict, input_refused, judge, judge_pap_in, judge_text, namespace, path_at,
-    path_to, plan_pap,
+    Judging, LIMITED_UNDO, NO_ACT_SITE_WORDS, NO_ACT_WORDS, NeverShow, PagePress, PapPlan,
+    RIGHTS_WORDS, SEE_ONLY_WORDS, SETTINGS_WORDS, UNPROVEN_WORDS, Verdict, changes,
+    from_request_counted, input_refused, judge, judge_pap_with, judge_text, namespace, node_risk,
+    page_press, path_at, path_to, plan_pap, read_mark_words, shown_site, site_of,
 };
+use super::show_me;
 use crate::ipc::pap_rights::Rights;
+use crate::ipc::{APPROVE_ON_COMPUTER, CHECK_ON_COMPUTER};
 use crate::model::{ModelError, Usage};
 use crate::tier::Policy;
 use pap_tree::{
-    CANT_WAIT, Mirror, Refs, Risk, Role, UndoKind, WaitOutcome, compact_outline_finding,
+    CANT_WAIT, Mirror, Refs, Risk, Role, States, UndoKind, WaitOutcome, compact_outline_finding,
     is_element_id, outline_diff,
 };
 
@@ -75,6 +79,20 @@ pub trait VisionModel: Send + Sync {
     /// did and changed; see `pap::turns_text`), and a picture only when one
     /// is given. A model without it can't be used there.
     async fn next_action_turns(
+        &self,
+        goal: &str,
+        turns: &[Turn],
+        picture: Option<&[u8]>,
+    ) -> Result<(String, Value), ModelError> {
+        let _ = (goal, turns, picture);
+        Err(ModelError::BadReply)
+    }
+
+    /// Picks the next step of a lesson (do-it-yourself mode, Task 33):
+    /// the text loop's turns, with only the lesson's tools
+    /// (`show_me::tool_schemas`: teach, session and look; nothing that
+    /// acts) and its instructions. A model without it can't teach.
+    async fn next_lesson_turns(
         &self,
         goal: &str,
         turns: &[Turn],
@@ -157,7 +175,11 @@ impl Budget for NoBudget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub max_steps: u32,
+    /// The assistant's own time. In a lesson, time spent waiting for the
+    /// person doesn't count (ADR-0040).
     pub max_time: Duration,
+    /// A whole lesson, on the wall clock (ADR-0040).
+    pub max_lesson_time: Duration,
 }
 
 impl Default for Limits {
@@ -165,6 +187,7 @@ impl Default for Limits {
         Self {
             max_steps: 40,
             max_time: Duration::from_secs(10 * 60),
+            max_lesson_time: Duration::from_secs(60 * 60),
         }
     }
 }
@@ -197,10 +220,14 @@ pub struct SessionDeps {
     /// first-use questions to ask; the service answers them. By default no
     /// gate.
     pub rights: Arc<Mutex<PapRights>>,
-    /// False: no picture is ever taken ("This device only", Task 38). The
-    /// text loop goes on without one where it would send one, and today's
-    /// screenshot loop is never run.
+    /// False: no picture is ever taken for the model ("This device only",
+    /// Task 38). The text loop goes on without one where it would send one,
+    /// and today's screenshot loop is never run. An approval card's picture
+    /// (Task 36) is still taken: it never leaves this computer.
     pub pictures: bool,
+    /// Reads the words in an approval card's picture (Task 36); none: no
+    /// check. agentd's sessions use tesseract when it is installed.
+    pub label_check: Option<Arc<dyn LabelCheck>>,
 }
 
 impl SessionDeps {
@@ -233,6 +260,7 @@ impl SessionDeps {
             changes: Arc::new(NoChanges),
             rights: Arc::new(Mutex::new(PapRights::open())),
             pictures: true,
+            label_check: None,
         }
     }
 }
@@ -249,6 +277,63 @@ pub enum SessionState {
     LimitReached { which: Limit },
 }
 
+/// What the question about a send, delete or spend step by name shows
+/// besides its words (Task 36): the thing it would press as it is on screen,
+/// so an app that names a button one thing and draws another is caught.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ApprovalCard {
+    /// A PNG cut from today's picture of the screen at the node's bounds,
+    /// with the same black-outs as any look, taken while the node was where
+    /// the model's tree has it. It is for the person on this computer, so
+    /// it needs no Pixels switch (that is what the assistant may see, F19).
+    /// Only this computer's card shows it, from memory: never a model, a
+    /// request, a phone, a log or the disk.
+    pub picture: Option<Vec<u8>>,
+    /// The question's details, on every card (with the picture or without
+    /// it): what the label check found, or why there is no picture, then
+    /// "Check the screen on your computer before you approve."
+    pub notes: Vec<String>,
+}
+
+/// Why a card has no picture: no place on screen, a tree that can't be
+/// read again, or a picture that couldn't be taken or hidden.
+pub const CANT_SHOW_BUTTON: &str = "I can't show the button here.";
+
+/// Why a card has no picture: the node wasn't where the model's tree has
+/// it, just before or just after the picture was taken.
+pub const BUTTON_MOVED: &str = "The button moved while I looked, so I can't show it here.";
+
+/// The card's first line for a press on a web page (Task 44f): the site,
+/// as its browser gives it, so a page can't pass for another.
+pub fn site_card_words(site: &str) -> String {
+    format!("This is on {}.", shown_site(site))
+}
+
+pub use super::rules::site_hand_over_words;
+
+/// The card's line for a button whose words on screen differ from its
+/// name (Task 44f): both are shown.
+pub fn shows_words(words: &str) -> String {
+    format!("The button shows \"{}\".", one_line(words))
+}
+
+/// The mark of a session that pictured a browser before any tree was read
+/// (Task 44f): a page was read whose site nobody can tell.
+pub const UNPLACED_PAGE: &str = "a page whose site I couldn't tell";
+
+/// What the log says when a press on a web page changed nothing in it.
+pub const PAGE_DID_NOT_REACT: &str = "The page didn't react.";
+
+/// What the log says when the focus left the place typing was judged for
+/// (Task 44f): nothing is typed, and the next step looks again.
+pub const FOCUS_MOVED: &str =
+    "The place I was typing into changed before I typed, so I didn't. I'll look again.";
+
+/// The log's line when what the person said yes to changed before it was
+/// pressed: nothing is pressed, and they are asked again.
+pub const CHANGED_AFTER_YES: &str =
+    "What you said yes to changed on screen before I pressed it, so I didn't. I'll ask again.";
+
 /// What one step did, in words. Never holds a picture.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct StepLog {
@@ -261,6 +346,28 @@ struct Pending {
     preview: String,
     /// Earlier questions about this same action that already got a yes.
     agreed: Vec<String>,
+    /// The node a card's picture showed, as it was then (Task 36): the yes
+    /// is for it, and only while it is still so.
+    bound: Option<(u64, NodeSig)>,
+}
+
+/// What must not change about a node between its card's picture and the
+/// press: where it is, what it is and what it is called.
+#[derive(Debug, Clone, PartialEq)]
+struct NodeSig {
+    bounds: Option<pap_tree::RectI>,
+    role: Role,
+    name: String,
+}
+
+impl NodeSig {
+    fn of(n: &pap_tree::Node) -> NodeSig {
+        NodeSig {
+            bounds: n.bounds,
+            role: n.role,
+            name: n.name.clone(),
+        }
+    }
 }
 
 pub struct Session {
@@ -310,6 +417,19 @@ pub struct Session {
     fallback: Option<Fallback>,
     /// The task's file copy (Task 17a), once its first change took it.
     task: Option<String>,
+    /// Do-it-yourself mode (Task 33): the model only points, and each step
+    /// waits for the person to do it. Nothing is ever done on screen.
+    show_me: bool,
+    /// A lesson's time spent waiting for the person: its steps' waits, and
+    /// while it was paused or handed over (ADR-0040).
+    waited: Duration,
+    /// Since when a lesson has been waiting for the person to resume it.
+    idle_since: Option<Instant>,
+    /// A lesson's config went to the helper (ADR-0040): its flag must be
+    /// ended with the session, or the helper replaced.
+    lesson_flag_sent: bool,
+    /// The open question's picture and lines (Task 36), if it has them.
+    card: Option<ApprovalCard>,
 }
 
 /// One step's timings and what it sent (Task 7).
@@ -325,6 +445,11 @@ struct Lap {
     settle_reads: u32,
     settle_read: Duration,
     settle_changes: u32,
+    /// When this step's action began (wall clock, Unix microseconds), and
+    /// the stage 4 benchmark's times from an app's idle frame after it.
+    act_began_us: Option<u64>,
+    idle_wake: Option<Duration>,
+    idle_stable: Option<Duration>,
     tokens: Option<u64>,
     screen_bytes: usize,
     picture: bool,
@@ -345,12 +470,23 @@ impl Lap {
             settle_reads: 0,
             settle_read: Duration::ZERO,
             settle_changes: 0,
+            act_began_us: None,
+            idle_wake: None,
+            idle_stable: None,
             tokens: None,
             screen_bytes: 0,
             picture: false,
             open: false,
         }
     }
+}
+
+/// Now on the wall clock, in microseconds since the Unix epoch (the clock
+/// the apps' idle stamps use).
+fn unix_us() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
 }
 
 /// The text-first loop (Task 5): agentd's copy of the helper's desktop
@@ -380,6 +516,27 @@ struct TextLoop {
     rights_sent: Option<std::collections::BTreeMap<String, u8>>,
     /// Apps on screen whose first-use question has no answer yet.
     waiting: Vec<String>,
+    /// The sites' rights last sent to the helper (`pap_sites`, Task 44a).
+    sites_sent: Option<std::collections::BTreeMap<String, u8>>,
+    /// Sites on screen (as people read them) whose first-use question has
+    /// no answer yet.
+    waiting_sites: Vec<String>,
+    /// Browsers on screen whose page nobody can place (Task 44a).
+    unknown_sites: Vec<String>,
+    /// The last read had a browser's window: a picture step reads again
+    /// just before its capture.
+    browsers: bool,
+    /// The sites whose pages this session has shown the model (Task 44f):
+    /// its mark. It goes with the session.
+    read_sites: BTreeSet<String>,
+    /// An action just done on a web page: the page's node and the page as
+    /// it was, to tell at the next read whether it reacted.
+    react: Option<(u64, Vec<pap_tree::Node>)>,
+    /// What this session typed into pages as the person's own words.
+    typed: Vec<String>,
+    /// The card numbers a mirror hid in the values this session was shown
+    /// (as shown, `****…`): never written back (Task 44f).
+    hidden: Vec<String>,
 }
 
 /// What the text-first step did.
@@ -445,7 +602,51 @@ impl Session {
             lap: Lap::new(BenchPath::Screenshot),
             fallback: None,
             task: None,
+            show_me: false,
+            waited: Duration::ZERO,
+            idle_since: None,
+            lesson_flag_sent: false,
+            card: None,
         }
+    }
+
+    /// Makes this a lesson (do-it-yourself mode, Task 33): the model is
+    /// offered only the teach, session and look tools, each step waits for
+    /// the person to do it, and nothing is ever clicked, typed or invoked.
+    /// It needs the apps' trees: without them the lesson gives up.
+    pub fn show_me(&mut self) {
+        self.show_me = true;
+    }
+
+    /// True for a lesson.
+    pub fn is_show_me(&self) -> bool {
+        self.show_me
+    }
+
+    /// Whether a lesson's config was sent to the helper (ADR-0040): the
+    /// session's end must then end the lesson's flag in it, or replace it.
+    pub fn lesson_flag_sent(&self) -> bool {
+        self.lesson_flag_sent
+    }
+
+    /// A lesson past its wall-clock cap (ADR-0040) ends, whatever state it
+    /// is in: paused or handed over too. True when it ended it.
+    fn lesson_cap(&mut self, deps: &SessionDeps) -> bool {
+        if !self.show_me || !self.begun || self.is_over() {
+            return false;
+        }
+        let elapsed = deps.clock.now().saturating_duration_since(self.started);
+        if elapsed < deps.limits.max_lesson_time {
+            return false;
+        }
+        let mins = deps.limits.max_lesson_time.as_secs() / 60;
+        let _ = self.limit(
+            Limit::Time,
+            format!(
+                "I stopped because this lesson has gone on for {mins} minutes, the longest a lesson can take."
+            ),
+        );
+        true
     }
 
     /// The PAP tree the model is shown for its next action (the text loop,
@@ -470,6 +671,15 @@ impl Session {
         &self.state
     }
 
+    /// The open question's picture and lines (Task 36): a send, delete or
+    /// spend step by name has one; any other question none.
+    pub fn card(&self) -> Option<&ApprovalCard> {
+        match self.state {
+            SessionState::WaitingApproval { .. } => self.card.as_ref(),
+            _ => None,
+        }
+    }
+
     /// Says yes to the question with this id. Any other id does nothing.
     pub fn approve(&mut self, id: u64) {
         if !matches!(&self.state, SessionState::WaitingApproval { id: waiting, .. } if *waiting == id)
@@ -477,6 +687,7 @@ impl Session {
             return;
         }
         self.approved = self.pending.take();
+        self.card = None;
         self.state = SessionState::Running;
         self.since = None;
     }
@@ -489,6 +700,7 @@ impl Session {
             return;
         }
         self.pending = None;
+        self.card = None;
         self.log("You said no, so I skipped it.".into());
         self.state = SessionState::Running;
         self.since = None;
@@ -506,6 +718,7 @@ impl Session {
         }
         self.pending = None;
         self.approved = None;
+        self.card = None;
         self.pause_held = false;
     }
 
@@ -570,6 +783,12 @@ impl Session {
     /// Only a running session looks or acts. Every action the model picks is
     /// treated as coming after untrusted screen content: risky clicks always ask.
     pub async fn step(&mut self, deps: &SessionDeps) -> SessionState {
+        // The lesson's hour holds while it is paused or handed over too:
+        // the driver calls this all along (ADR-0040).
+        if self.lesson_cap(deps) {
+            self.show_bar(deps).await;
+            return self.state.clone();
+        }
         if let Err(e) = self.run(deps).await {
             // The step's line is still the bench's, though the session ends
             // here (a read or an action the helper failed).
@@ -582,6 +801,15 @@ impl Session {
                 other => other.to_string(),
             };
             self.end(SessionState::GaveUp { reason });
+        }
+        // A lesson that waits for the person to resume it: their time.
+        if self.show_me
+            && self.begun
+            && !self.is_over()
+            && self.state != SessionState::Running
+            && self.idle_since.is_none()
+        {
+            self.idle_since = Some(deps.clock.now());
         }
         self.show_bar(deps).await;
         self.state.clone()
@@ -600,6 +828,9 @@ impl Session {
             // The clock starts at the yes, not while the question was open.
             self.begun = true;
             self.started = now;
+        }
+        if let Some(t) = self.idle_since.take() {
+            self.waited += now.saturating_duration_since(t);
         }
         if let Some(t) = self.since
             && deps.helper.user_active_since(t).await?
@@ -629,8 +860,14 @@ impl Session {
             self.acted = false;
             self.wait_for = None;
             self.fallback = None;
-            self.check_and_act(deps, yes.action, &elements, &agreed, now)
-                .await?;
+            // A yes to a card's picture is for that node as it was then.
+            if self.still_as_shown(deps, yes.bound.as_ref()).await {
+                self.lap.act_began_us = Some(unix_us());
+                self.check_and_act(deps, yes.action, &elements, &agreed, now)
+                    .await?;
+            } else {
+                self.ask_again(deps, yes.action, now).await?;
+            }
             self.lap.act = t.elapsed();
             if text && std::mem::take(&mut self.acted) {
                 let t = Instant::now();
@@ -649,12 +886,23 @@ impl Session {
                 format!("I stopped after {n} steps, the most I take for one job."),
             );
         }
-        if now.duration_since(self.started) >= deps.limits.max_time {
+        let elapsed = now.duration_since(self.started);
+        if self.lesson_cap(deps) {
+            return Ok(());
+        }
+        // In a lesson the person's time doesn't count: only the assistant's.
+        if elapsed.saturating_sub(self.waited) >= deps.limits.max_time {
             let mins = deps.limits.max_time.as_secs() / 60;
-            return self.limit(
-                Limit::Time,
-                format!("I stopped because I'd been at it for {mins} minutes, the longest I take for one job."),
-            );
+            let note = if self.show_me {
+                format!(
+                    "I stopped because I'd spent {mins} minutes of my own time on this lesson, the longest I take."
+                )
+            } else {
+                format!(
+                    "I stopped because I'd been at it for {mins} minutes, the longest I take for one job."
+                )
+            };
+            return self.limit(Limit::Time, note);
         }
         if !self.calibrated {
             self.calibrated = true;
@@ -663,6 +911,13 @@ impl Session {
             }
         }
         let mut waiting_answer = false;
+        if self.show_me && !self.text_on(deps) {
+            // A lesson points at parts of apps' trees and waits on them.
+            self.end(SessionState::GaveUp {
+                reason: SHOW_ME_NEEDS_TREES.into(),
+            });
+            return Ok(());
+        }
         let mut unread = false;
         // A picture step of the text loop for a slow read: still the PAP
         // path's in the bench log, its tree read counted in its read time.
@@ -670,6 +925,22 @@ impl Session {
         if self.text_on(deps) {
             match self.run_text(deps, now).await? {
                 TextStep::Done => return Ok(()),
+                TextStep::NoTrees if self.show_me => {
+                    self.end(SessionState::GaveUp {
+                        reason: SHOW_ME_NEEDS_TREES.into(),
+                    });
+                    return Ok(());
+                }
+                // A lesson has no picture step, which would offer the model
+                // tools that act: it looks again, a moment later. Each try
+                // counts as a step, so the step limit bounds it.
+                TextStep::Screenshot | TextStep::Unread | TextStep::Slow if self.show_me => {
+                    self.decisions += 1;
+                    self.log(SHOW_ME_READ_AGAIN.into());
+                    let pause = u64::from(deps.pap.settle_max_ms.max(deps.pap.settle_ms));
+                    tokio::time::sleep(Duration::from_millis(pause)).await;
+                    return Ok(());
+                }
                 // The helper can't read app trees (an old helper, the
                 // Mac's): today's loop, from this step on (F25).
                 TextStep::NoTrees => self.text.off = true,
@@ -702,6 +973,14 @@ impl Session {
             });
             return Ok(());
         }
+        // A browser's page may have moved to another site since the read:
+        // read again, and black out what that read says (Task 44a).
+        if !unread {
+            self.refresh_picture_gate(deps).await?;
+            if self.state != SessionState::Running {
+                return Ok(());
+            }
+        }
         let never_show = self.never_show_now(deps);
         // Look. The picture stays in memory and is dropped at the end of the step.
         // A window the model asked for applies to this one look only.
@@ -727,6 +1006,14 @@ impl Session {
             .filter(|e| !self.in_blackout(e) && seen(e))
             .cloned()
             .collect();
+        // A browser in a picture before any tree was read: its page counts
+        // as read, whatever site it is (Task 44f).
+        if deps.pap.text_loop
+            && !self.text.have_tree
+            && elements.iter().any(|e| pap_tree::is_browser(&e.app_bundle))
+        {
+            self.text.read_sites.insert(UNPLACED_PAGE.to_string());
+        }
         for e in all_elements.iter_mut() {
             if !seen(e) {
                 e.secure = true;
@@ -839,13 +1126,38 @@ impl Session {
         let t = Instant::now();
         if !self.text.config_sent {
             // Once, before the first read (F28).
-            match h.pap_config(deps.pap.helper_config()).await {
+            // A lesson says so: the helper then expects the person's input
+            // and refuses the assistant's own (ADR-0040).
+            let config = PapConfig {
+                lesson: self.show_me,
+                ..deps.pap.helper_config()
+            };
+            // Asked, so it must be ended, whatever the answer says.
+            self.lesson_flag_sent |= self.show_me;
+            match h.pap_config(config).await {
                 Ok(()) => self.text.config_sent = true,
                 Err(HelperError::Failed(w)) if w == CANT_READ_TREES => {
                     return Ok(TextStep::NoTrees);
                 }
+                // An older helper can't run a lesson: none starts.
+                Err(HelperError::Failed(w)) if w == NO_LESSON_HERE => {
+                    self.end(SessionState::GaveUp { reason: w });
+                    return Ok(TextStep::Done);
+                }
                 Err(e) => return Err(e),
             }
+        }
+        // The sites' rights (Task 44a), on their own line, before the read:
+        // the helper closes every page whose site it has no `see` for.
+        let sites = {
+            let r = deps.rights.lock().unwrap_or_else(|e| e.into_inner());
+            (!r.is_open()).then(|| r.helper_sites())
+        };
+        if let Some(sites) = sites
+            && self.text.sites_sent.as_ref() != Some(&sites)
+        {
+            h.pap_sites(sites.clone()).await?;
+            self.text.sites_sent = Some(sites);
         }
         match self.read_tree(deps).await {
             Ok(true) => {}
@@ -861,12 +1173,22 @@ impl Session {
             Err(e) => return Err(e),
         }
         self.lap.read = t.elapsed();
+        // An action on a web page counts only with a change in it (Task
+        // 44f): otherwise the step says the page didn't react.
+        if let Some((page, before)) = self.text.react.take()
+            && page_now(&self.text.mirror, page).as_ref() == Some(&before)
+        {
+            self.log(PAGE_DID_NOT_REACT.into());
+        }
         // The apps' rights (Task 24): what the model may be shown of each
         // window, and whether an app on screen waits for its first answer.
         let (gated, open) = {
             let mut rights = deps.rights.lock().unwrap_or_else(|e| e.into_inner());
             (
-                rights.gate_for(&self.text.mirror, deps.pictures),
+                // A lesson has no picture step to black an unanswered app
+                // out (it would offer tools that act), so such an app is
+                // hidden whole in its tree, as on the device, and asked about.
+                rights.gate_for(&self.text.mirror, deps.pictures && !self.show_me),
                 rights.is_open(),
             )
         };
@@ -874,12 +1196,18 @@ impl Session {
         self.text.blackout = gated.blackout;
         self.text.no_act = gated.no_act;
         self.text.waiting = gated.waiting;
+        self.text.waiting_sites = gated.waiting_sites;
+        self.text.unknown_sites = gated.unknown_sites;
+        self.text.browsers = gated.browsers;
         if gated.cant_hide {
             self.end(SessionState::GaveUp {
                 reason: CANT_HIDE.into(),
             });
             return Ok(TextStep::Done);
         }
+        // The pages this step shows, as text or in a picture, mark the
+        // session (Task 44f).
+        self.mark_read(&gated.tree);
         // The helper keeps input out of every window whose app isn't
         // decided with `act` (or is unproven), in any step of this session.
         // The apps whose canvases' pixels may be shown (Task 34): those
@@ -897,7 +1225,9 @@ impl Session {
         // An app waits for its answer: a screenshot step with it blacked
         // out; on the device (no pictures) the tree hides it and the step
         // goes on.
-        if !gated.undecided.is_empty() && deps.pictures {
+        // A lesson has no screenshot step: its gate hid the app whole in the
+        // tree, as on the device.
+        if !gated.undecided.is_empty() && deps.pictures && !self.show_me {
             return Ok(TextStep::Screenshot);
         }
         let t = Instant::now();
@@ -913,20 +1243,42 @@ impl Session {
         let refs = Refs::new(&tree);
         // A picture only when the tree can't show enough, or the model
         // asked; and never on the device, where the model is told so. A
-        // window thin only because of its canvases sends their pixels only
-        // with its app's pixels right (Task 34; Task 35 crops each canvas).
+        // window thin only because of its canvases sends the pixels of its
+        // biggest canvas alone, never the whole screen, and only with its
+        // app's pixels right (Tasks 34 and 35).
         let may_capture = |app: &str| pixels.contains(app);
         let min = deps.pap.thin_min_nodes;
-        let thin = focus.is_none_or(|w| {
-            is_thin_without_canvas(&tree, w, min)
-                || (is_thin(&tree, w, min)
-                    && tree
-                        .node(w)
-                        .and_then(|n| n.key.as_deref()?.strip_prefix("window."))
-                        .is_some_and(may_capture))
+        let crop = focus.and_then(|w| {
+            let only_canvas = !is_thin_without_canvas(&tree, w, min) && is_thin(&tree, w, min);
+            let app_may = tree
+                .node(w)
+                .and_then(|n| n.key.as_deref()?.strip_prefix("window."))
+                .is_some_and(may_capture);
+            (only_canvas && app_may)
+                .then(|| canvas_to_crop(&tree, w))
+                .flatten()
         });
+        let thin = crop.is_some() || focus.is_none_or(|w| is_thin_without_canvas(&tree, w, min));
         let look = std::mem::take(&mut self.look_next);
         let no_picture = (thin || look) && !deps.pictures;
+        // A thin step's canvas is pictured alone (Task 35), before the turn
+        // is written: a crop the helper refuses is said in it. A look the
+        // model asked for is of the screen (or the window it named).
+        let crop = crop.filter(|_| !look);
+        let crop_started = Instant::now();
+        let (canvas, not_shown) = match crop.filter(|_| deps.pictures) {
+            Some(node) => match h.pap_canvas(node).await {
+                Ok(c) => (Some(c), None),
+                // An older helper, or a canvas it may not show: no picture,
+                // never the whole screen in its place.
+                Err(HelperError::Failed(w)) if w == CANT_CROP || w == NO_CANVAS_PIXELS => {
+                    (None, Some(w))
+                }
+                Err(e) => return Err(e),
+            },
+            None => (None, None),
+        };
+        let crop_read = crop_started.elapsed();
 
         // The turn: a whole outline, or what changed since the last one shown.
         let moved = self
@@ -950,14 +1302,29 @@ impl Session {
         if no_picture {
             notes.push(PICTURE_NEEDS_CLOUD.to_string());
         }
-        if !deps.pictures {
+        if not_shown.is_some() {
+            notes.push(CANVAS_NOT_SHOWN.to_string());
+        }
+        if !deps.pictures || self.show_me {
             notes.extend(
                 self.text
                     .waiting
                     .iter()
                     .map(|app| waiting_hidden_words(&app_name(app))),
             );
+            notes.extend(
+                self.text
+                    .waiting_sites
+                    .iter()
+                    .map(|site| waiting_site_words(site.as_str())),
+            );
         }
+        notes.extend(
+            self.text
+                .unknown_sites
+                .iter()
+                .map(|app| unknown_site_words(&app_name(app))),
+        );
         let read = (!notes.is_empty()).then(|| notes.join("\n"));
         let with_read = |text: String| match &read {
             Some(r) if text.is_empty() => r.clone(),
@@ -965,6 +1332,8 @@ impl Session {
             None => text,
         };
         let before = self.pap.as_ref().map(|v| &v.mirror);
+        // The fences around a turn that shows web pages name their sites.
+        let sites = open_sites(&tree);
         let ctx = self
             .text
             .ctx
@@ -973,6 +1342,7 @@ impl Session {
             Some(before) if !ctx.needs_fresh(moved) => {
                 let diff = with_read(outline_diff(before, &tree, &refs, &shape));
                 let n = diff.len();
+                ctx.show_sites(sites);
                 ctx.push_step(did, diff);
                 n
             }
@@ -981,6 +1351,7 @@ impl Session {
                     // Its words stay in the history.
                     ctx.push_step(did, String::new());
                 }
+                ctx.show_sites(sites);
                 // A long list keeps the rows near the focus and selection,
                 // the rows on screen, and the rows the goal names.
                 let find = [self.goal.clone()];
@@ -990,13 +1361,27 @@ impl Session {
                 n
             }
         };
-        self.lap.redact = t.elapsed();
+        // The crop counts as reading, not as writing the turn.
+        self.lap.redact = t.elapsed().saturating_sub(crop_read);
         self.lap.screen_bytes = screen;
 
         let window = self.window.take();
+        self.lap.read += crop_read;
         let picture = if (thin || look) && deps.pictures {
+            match crop {
+                Some(_) => canvas,
+                None => {
+                    let t = Instant::now();
+                    let capture = h.capture(window.as_deref()).await?;
+                    self.lap.read += t.elapsed();
+                    Some(capture)
+                }
+            }
+        } else {
+            None
+        };
+        let picture = if let Some(capture) = picture {
             let t = Instant::now();
-            let capture = h.capture(window.as_deref()).await?;
             let mut hide = h.elements().await?;
             self.lap.read += t.elapsed();
             let t = Instant::now();
@@ -1034,14 +1419,23 @@ impl Session {
             // In the log, and not in the next turn's history: this turn says it.
             self.log(PICTURE_NEEDS_CLOUD.into());
         }
+        if let Some(w) = not_shown {
+            // The helper's words, in the log only: this turn says it.
+            self.log(w);
+        }
         self.lap.open = true;
         self.text.logged_upto = self.steps.len();
         let turns = self.text.ctx.as_ref().map_or(&[][..], |c| c.turns());
         let t = Instant::now();
-        let reply = deps
-            .model
-            .next_action_turns(&self.goal, turns, picture.as_deref())
-            .await;
+        let reply = if self.show_me {
+            deps.model
+                .next_lesson_turns(&self.goal, turns, picture.as_deref())
+                .await
+        } else {
+            deps.model
+                .next_action_turns(&self.goal, turns, picture.as_deref())
+                .await
+        };
         self.lap.model = t.elapsed();
         self.lap.tokens = deps.model.last_usage().map(|u| u.prompt_tokens);
         drop(picture);
@@ -1050,6 +1444,7 @@ impl Session {
         self.wait_for = None;
         self.fallback = None;
         let t = Instant::now();
+        self.lap.act_began_us = Some(unix_us());
         self.act_on_reply(deps, reply, &elements, now).await?;
         self.lap.act = t.elapsed();
         if std::mem::take(&mut self.acted) && self.state == SessionState::Running {
@@ -1085,6 +1480,71 @@ impl Session {
         Ok(())
     }
 
+    /// Before a picture step's capture in the text loop, when the last read
+    /// had a browser's window: the tree is read again and the rights gate
+    /// decides the black-out anew (a page may have moved to another site).
+    /// A read that fails leaves the last decision.
+    async fn refresh_picture_gate(&mut self, deps: &SessionDeps) -> Result<(), HelperError> {
+        if !self.text_on(deps) || !self.text.browsers {
+            return Ok(());
+        }
+        match self.read_tree(deps).await {
+            Ok(true) => {}
+            Ok(false) => return Ok(()),
+            // The read failed: nobody knows the browsers' pages now, so
+            // every browser window of the last read is blacked out (as the
+            // step after a failed first read hides every browser).
+            Err(HelperError::Failed(w)) if w == CANT_READ_SCREEN => {
+                self.black_out_browsers();
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        }
+        let gated = deps
+            .rights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .gate_for(&self.text.mirror, deps.pictures && !self.show_me);
+        self.mark_read(&gated.tree);
+        self.text.hidden_apps = gated.hidden;
+        self.text.blackout = gated.blackout;
+        self.text.no_act = gated.no_act;
+        self.text.browsers = gated.browsers;
+        if gated.cant_hide {
+            self.end(SessionState::GaveUp {
+                reason: CANT_HIDE.into(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Every browser window of the last tree read: hidden and blacked out.
+    fn black_out_browsers(&mut self) {
+        let Some(root) = self.text.mirror.root() else {
+            return;
+        };
+        for w in root
+            .children
+            .iter()
+            .filter_map(|c| self.text.mirror.node(*c))
+        {
+            let Some(app) = w.key.as_deref().and_then(|k| k.strip_prefix("window.")) else {
+                continue;
+            };
+            if !pap_tree::is_browser(app) {
+                continue;
+            }
+            if !self.text.hidden_apps.iter().any(|a| a == app) {
+                self.text.hidden_apps.push(app.to_string());
+            }
+            if let Some(b) = w.bounds
+                && !self.text.blackout.contains(&b)
+            {
+                self.text.blackout.push(b);
+            }
+        }
+    }
+
     /// True when the element's middle is in a window a picture blacks out.
     fn in_blackout(&self, e: &Element) -> bool {
         let p = centre(&e.frame);
@@ -1094,6 +1554,131 @@ impl Session {
                 && p.y >= f64::from(b.y)
                 && p.y < f64::from(b.y) + f64::from(b.h)
         })
+    }
+
+    /// The card of a send, delete or spend question by name (Task 36):
+    /// the node cut from a picture of the screen taken now, through the
+    /// same black-outs as any look, and the label check. The tree is read
+    /// again just before and just after the picture: unless the node is
+    /// where the model's tree has it both times, no picture is shown. The
+    /// node as it was is given back with a picture, for the yes. When it
+    /// can't be shown, the card says so. It never fails the step.
+    async fn approval_card(
+        &mut self,
+        deps: &SessionDeps,
+        t: CardTarget,
+    ) -> (ApprovalCard, Option<(u64, NodeSig)>) {
+        let check = CHECK_ON_COMPUTER.to_string();
+        let without = |why: &str| {
+            (
+                ApprovalCard {
+                    picture: None,
+                    notes: vec![why.to_string(), check.clone()],
+                },
+                None,
+            )
+        };
+        let Some(b) = t.bounds.filter(|b| b.w > 0 && b.h > 0) else {
+            return without(CANT_SHOW_BUTTON);
+        };
+        match self.node_now(deps, t.id).await {
+            None => return without(CANT_SHOW_BUTTON),
+            Some(now) if now != t.sig => return without(BUTTON_MOVED),
+            Some(_) => {}
+        }
+        let area = Rect {
+            x: f64::from(b.x),
+            y: f64::from(b.y),
+            width: f64::from(b.w),
+            height: f64::from(b.h),
+        };
+        let Ok(capture) = deps.helper.capture(None).await else {
+            return without(CANT_SHOW_BUTTON);
+        };
+        let Ok(mut hide) = deps.helper.elements().await else {
+            return without(CANT_SHOW_BUTTON);
+        };
+        match self.node_now(deps, t.id).await {
+            None => return without(CANT_SHOW_BUTTON),
+            Some(now) if now != t.sig => return without(BUTTON_MOVED),
+            Some(_) => {}
+        }
+        hide.extend(t.hide);
+        hide.extend(self.blackout_elements());
+        let crop = crop_redacted(&capture, &hide, &self.never_show_now(deps), &area);
+        drop(capture);
+        let Some(png) = crop.as_ref().and_then(card_png) else {
+            return without(CANT_SHOW_BUTTON);
+        };
+        // A window's name is its title, not words on a button.
+        let mut words = LabelWords::NotChecked;
+        if !t.window
+            && let Some(reader) = deps.label_check.clone()
+            && let Some(read) = crop.as_ref().and_then(ocr_png)
+        {
+            let name = t.sig.name.clone();
+            words = tokio::task::spawn_blocking(move || label_words(&*reader, &read, &name))
+                .await
+                .unwrap_or(LabelWords::NotChecked);
+        }
+        let card = ApprovalCard {
+            picture: Some(png),
+            notes: vec![words.line().to_string(), check],
+        };
+        (card, Some((t.id, t.sig)))
+    }
+
+    /// Node `id` as the helper's tree has it now (agentd's copy read
+    /// again), or `None` when the tree can't be read or the node is gone.
+    async fn node_now(&mut self, deps: &SessionDeps, id: u64) -> Option<NodeSig> {
+        match self.read_tree(deps).await {
+            Ok(true) => self.text.mirror.node(id).map(NodeSig::of),
+            _ => None,
+        }
+    }
+
+    /// True when nothing binds the yes, or the node its card showed is
+    /// still as it was. A tree that can't be read counts as changed.
+    async fn still_as_shown(&mut self, deps: &SessionDeps, bound: Option<&(u64, NodeSig)>) -> bool {
+        let Some((id, sig)) = bound else {
+            return true;
+        };
+        self.node_now(deps, *id).await.as_ref() == Some(sig)
+    }
+
+    /// What the person said yes to changed before it was pressed: the yes
+    /// is set aside, and they are asked again about the node where it is
+    /// now, with a new picture (in the tree just read, as the next step
+    /// would show it). If that tree can't be shown as it is (an app waits
+    /// for its answer, its rights changed), the next step looks again.
+    async fn ask_again(
+        &mut self,
+        deps: &SessionDeps,
+        action: ComputerAction,
+        step_start: Instant,
+    ) -> Result<(), HelperError> {
+        self.log(CHANGED_AFTER_YES.into());
+        if !self.text.have_tree {
+            return Ok(());
+        }
+        let (gated, open) = {
+            let mut rights = deps.rights.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                rights.gate_for(&self.text.mirror, deps.pictures && !self.show_me),
+                rights.is_open(),
+            )
+        };
+        let same_rights = open || self.text.rights_sent.as_ref() == Some(&gated.decided);
+        if !same_rights || !gated.undecided.is_empty() || gated.cant_hide {
+            return Ok(());
+        }
+        self.mark_read(&gated.tree);
+        self.text.hidden_apps = gated.hidden;
+        self.text.blackout = gated.blackout;
+        self.text.no_act = gated.no_act;
+        self.text.waiting = gated.waiting;
+        self.show_tree(gated.tree);
+        self.act_by_name(deps, action, &[], step_start, false).await
     }
 
     /// Secure stand-ins for the windows a picture must black out (Task 24).
@@ -1131,6 +1716,86 @@ impl Session {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .never_show_with(&deps.never_show, &self.text.hidden_apps)
+    }
+
+    /// What the session knows when it judges an action (Task 44f).
+    fn judging(&self) -> Judging<'_> {
+        Judging {
+            goal: &self.goal,
+            read: &self.text.read_sites,
+            typed: &self.text.typed,
+            hidden: &self.text.hidden,
+        }
+    }
+
+    /// A raw action on a web page that presses a send or more (Task 44f):
+    /// `Ok`, that press by name; `Err(site)`, a node with no press, which
+    /// goes to the person. None for anything else.
+    fn page_send_press(&self, action: &ComputerAction) -> Option<Result<ComputerAction, String>> {
+        let v = self.pap.as_ref()?;
+        let Some(PagePress::Node(id)) = page_press(action, &v.mirror, &v.refs) else {
+            return None;
+        };
+        let path = path_to(&v.mirror, id);
+        let site = site_of(&path)?.to_string();
+        if node_risk("press", "", &path) < Risk::Send {
+            return None;
+        }
+        let n = path.last()?;
+        if n.actions.contains(&1) {
+            return Some(Ok(ComputerAction::Act {
+                node: format!("#{id}"),
+                action: "press".into(),
+                params: Value::Object(Default::default()),
+                wait_for: None,
+            }));
+        }
+        // Keys into what presses nothing ask as typing (the rules).
+        if matches!(action, ComputerAction::Type { .. }) {
+            return None;
+        }
+        Some(Err(site))
+    }
+
+    /// Marks the session with the site of every page `tree` (as the model
+    /// is shown it) has open (Task 44f). A closed page isn't read.
+    fn mark_read(&mut self, tree: &Mirror) {
+        self.text.read_sites.extend(open_sites(tree));
+        // And the card numbers hidden in what it shows, in any app.
+        for n in tree.iter() {
+            if let Some(v) = n.value_text() {
+                for span in pap_tree::hidden_card_spans(v) {
+                    if !self.text.hidden.contains(&span) {
+                        self.text.hidden.push(span);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Before keys go to a web page (Task 44f, the 44a review's A3): the
+    /// tree is read again, and the focus must still be node `focus`, on
+    /// `site`, outside any closed part. A page's script may have moved it
+    /// (into another site's frame) since the step was judged and said yes
+    /// to. The helper keeps keys out of closed parts by the tree read here.
+    async fn focus_still(
+        &mut self,
+        deps: &SessionDeps,
+        focus: u64,
+        site: &str,
+    ) -> Result<bool, HelperError> {
+        match self.read_tree(deps).await {
+            Ok(true) => {}
+            Ok(false) => return Ok(false),
+            Err(HelperError::Failed(w)) if w == CANT_READ_SCREEN => return Ok(false),
+            Err(e) => return Err(e),
+        }
+        let m = &self.text.mirror;
+        if m.focus() != Some(focus) {
+            return Ok(false);
+        }
+        let path = path_to(m, focus);
+        Ok(site_of(&path) == Some(site) && !path.iter().any(|n| n.states.contains(States::HIDDEN)))
     }
 
     /// Reads the desktop tree into agentd's copy: a diff from where the copy
@@ -1244,6 +1909,21 @@ impl Session {
         let out = deps.helper.pap_wait(cond, timeout).await;
         self.lap.settle_reads += 1;
         self.lap.settle_read += t.elapsed();
+        // Stage 4's wait-for latency: an app's idle frame since the action
+        // began (a test build's stamp) to this wake. Test builds only: a
+        // shipped agentd never uses a stamp (ADR-0038).
+        if cfg!(feature = "test-hooks")
+            && let Ok(WaitOutcome::True {
+                idle: Some(mark), ..
+            }) = &out
+            && self.lap.act_began_us.is_some_and(|a| mark.at_us >= a)
+        {
+            let woke = unix_us();
+            self.lap.idle_wake = Some(Duration::from_micros(woke.saturating_sub(mark.at_us)));
+            self.lap.idle_stable = mark
+                .stable_ms
+                .map(|ms| Duration::from_millis(u64::from(ms)));
+        }
         if theirs {
             // The helper's NeedsYou is on the bar: agentd's goes up again.
             self.bar = None;
@@ -1286,11 +1966,174 @@ impl Session {
         if self.state != SessionState::Running {
             return Ok(());
         }
+        if self.show_me {
+            return self.lesson_step(deps, &name, &args, elements, now).await;
+        }
         match parse_action(&name, &args) {
             Ok(action) => self.check_and_act(deps, action, elements, &[], now).await?,
             Err(reason) => self.log(format!("Skipped: {reason}")),
         }
         self.since = Some(deps.clock.now());
+        Ok(())
+    }
+
+    /// One step of a lesson (Task 33): only what the lesson offers is
+    /// done, and nothing of it acts on screen. After a mark is shown, the
+    /// person's turn: [`Session::lesson_wait`].
+    async fn lesson_step(
+        &mut self,
+        deps: &SessionDeps,
+        name: &str,
+        args: &Value,
+        elements: &[Element],
+        now: Instant,
+    ) -> Result<(), HelperError> {
+        if !show_me::offered(name) {
+            self.log(show_me::SHOW_ME_NO_ACT.into());
+            self.since = Some(deps.clock.now());
+            return Ok(());
+        }
+        // What shows the step done, from the tree the model was shown.
+        let cond = (name == show_me::TEACH_SHOW).then(|| {
+            show_me::step_condition(args, self.pap.as_ref().map(|v| (&v.mirror, &v.refs)))
+        });
+        // The step is waited for only once its marks are on screen (Task
+        // 32 says so in the log); else the model is told why next turn.
+        let logged = self.steps.len();
+        match parse_action(name, args) {
+            Ok(action) => self.check_and_act(deps, action, elements, &[], now).await?,
+            Err(reason) => self.log(format!("Skipped: {reason}")),
+        }
+        let shown = self.steps[logged..]
+            .iter()
+            .any(|l| l.text.starts_with(TEACH_SHOWN));
+        // Input from here on is the person's: a lesson's helper expects
+        // all of it (ADR-0040), so it never pauses the lesson. A helper
+        // that can't tell keeps Task 29's rule: only the press is excused.
+        self.since = Some(deps.clock.now());
+        if self.state != SessionState::Running {
+            return Ok(());
+        }
+        match cond {
+            None => Ok(()),
+            Some(Err(words)) => {
+                self.log(words.into());
+                Ok(())
+            }
+            Some(Ok(_)) if !shown => Ok(()),
+            Some(Ok(cond)) => self.lesson_wait(deps, &cond).await,
+        }
+    }
+
+    /// The person's turn in a lesson: the helper waits, for at most
+    /// `show_me_step_ms`, for `cond` (their press, or what the model said
+    /// shows the step done). Only then does the lesson go on.
+    ///
+    /// - A press: the helper shows NeedsYou with the part's name, and
+    ///   counts only the person's own press, never an invoke's.
+    /// - Anything else: the bar says it is their turn. The helper waits at
+    ///   most `MAX_WAIT_MS` at a time for it, so it is asked again until
+    ///   the step's time is up.
+    /// - Their clicks and typing are expected all lesson (ADR-0040: the
+    ///   helper told so at session start): they end a step's wait, never
+    ///   pause it. The bar's Pause pauses it, and Resume goes on from what
+    ///   the screen shows then. Stop ends it.
+    /// - The wait is the person's time: it doesn't count toward the
+    ///   10-minute limit (a lesson has a 60-minute cap instead).
+    /// - Nothing done in the step's time pauses it too.
+    /// - A step the helper can't watch (an app the accessibility bridge
+    ///   reads, an older helper) is handed over: they press Resume when
+    ///   they have done it.
+    async fn lesson_wait(&mut self, deps: &SessionDeps, cond: &str) -> Result<(), HelperError> {
+        let theirs = pap_tree::parse(cond).is_ok_and(|c| c.waits_for_the_student());
+        let step_ms = deps.pap.show_me_step_ms;
+        // Never past the lesson's hour (ADR-0040), and no "Your turn" for
+        // a step there is no time left for.
+        let left = deps
+            .limits
+            .max_lesson_time
+            .saturating_sub(deps.clock.now().saturating_duration_since(self.started));
+        let step = Duration::from_millis(u64::from(step_ms)).min(left);
+        if step.is_zero() {
+            return Ok(()); // the next step ends the lesson at its hour
+        }
+        if !theirs {
+            let bar = BarState::NeedsYou(SHOW_ME_YOUR_TURN.into());
+            let _ = deps.helper.bar(bar.clone()).await;
+            self.bar = Some(bar);
+        }
+        // How long the helper waits at most each time it is asked.
+        let each = if theirs {
+            MAX_PRESS_WAIT_MS
+        } else {
+            MAX_WAIT_MS
+        };
+        let rounds = step_ms.div_ceil(each).max(1);
+        let began = deps.clock.now();
+        let mut out = Ok(WaitOutcome::TimedOut);
+        // How many times the helper was asked.
+        let mut asked = 0;
+        for _ in 0..rounds {
+            let left = step.saturating_sub(deps.clock.now().saturating_duration_since(began));
+            if left.is_zero() {
+                break;
+            }
+            let t = Instant::now();
+            asked += 1;
+            out = deps.helper.pap_wait(cond, left).await;
+            self.lap.settle_reads += 1;
+            self.lap.settle_read += t.elapsed();
+            if !matches!(out, Ok(WaitOutcome::TimedOut)) {
+                break;
+            }
+        }
+        // The person's time (ADR-0040): it doesn't count toward the limit.
+        self.waited += deps.clock.now().saturating_duration_since(began);
+        // agentd's own bar goes up again after the wait.
+        self.bar = None;
+        match out {
+            // True as the first wait began: so already (it changed since
+            // the model looked), not the student's step. Their press can't
+            // be. On a later round it is their change, made between rounds.
+            Ok(WaitOutcome::True { after_ms: 0, .. }) if !theirs && asked == 1 => {
+                self.log(show_me::SHOW_ME_ALREADY.into());
+            }
+            Ok(WaitOutcome::True { .. }) => {
+                self.log(format!("You did this step ({}).", capped(cond)));
+            }
+            Ok(WaitOutcome::TimedOut) => {
+                let mins = step.as_secs().div_ceil(60);
+                let s = if mins == 1 { "" } else { "s" };
+                self.pause(&format!(
+                    "I waited {mins} minute{s} for you to do this step, so I paused."
+                ));
+            }
+            Ok(WaitOutcome::Stopped) => {
+                self.drain_events(deps, false).await?;
+                if !self.is_over() {
+                    self.stop();
+                }
+            }
+            Ok(WaitOutcome::Interrupted) => {
+                self.drain_events(deps, false).await?;
+                if matches!(
+                    self.state,
+                    SessionState::Running | SessionState::Paused { .. }
+                ) {
+                    self.pause(SHOW_ME_PAUSED);
+                }
+            }
+            Err(HelperError::Failed(w)) if w == CANT_WAIT || w == CANT_WAIT_HERE => {
+                self.log(format!(
+                    "I can't tell when you've done this step: {}",
+                    capped(cond)
+                ));
+                self.state = SessionState::HandedOver {
+                    reason: SHOW_ME_CANT_TELL.into(),
+                };
+            }
+            Err(e) => return Err(e),
+        }
         Ok(())
     }
 
@@ -1306,6 +2149,23 @@ impl Session {
         step_start: Instant,
     ) -> Result<(), HelperError> {
         let never_show = self.never_show_now(deps);
+        // A lesson never acts, whatever reaches here (Task 33).
+        // Only what points, looks or ends the lesson; any kind added later
+        // is refused until it is listed here.
+        if self.show_me
+            && !matches!(
+                action,
+                ComputerAction::Look { .. }
+                    | ComputerAction::Done { .. }
+                    | ComputerAction::GiveUp { .. }
+                    | ComputerAction::AskUser { .. }
+                    | ComputerAction::TeachShow { .. }
+                    | ComputerAction::TeachClear
+            )
+        {
+            self.log(show_me::SHOW_ME_NO_ACT.into());
+            return Ok(());
+        }
         match &action {
             ComputerAction::Done { summary } => {
                 self.log(format!("Finished: {}", capped(summary)));
@@ -1341,10 +2201,24 @@ impl Session {
             _ => {}
         }
 
+        // On a web page, a click (any button, any count, or a label), or
+        // typing, Enter or Space on what isn't a field, that presses a send
+        // or more is done as that press by name: its card, or the person,
+        // and never the mouse or the keys (Task 44f).
+        let (action, converted) = match self.page_send_press(&action) {
+            Some(Ok(press)) => (press, true),
+            Some(Err(site)) => {
+                let reason = site_hand_over_words(&site);
+                self.log(reason.clone());
+                self.state = SessionState::HandedOver { reason };
+                return Ok(());
+            }
+            None => (action, false),
+        };
         // A click on something with a press is that press, by name (Task 17).
         let (action, converted) = match self.pap.as_ref().and_then(|v| as_press(v, &action)) {
             Some(press) => (press, true),
-            None => (action, false),
+            None => (action, converted),
         };
         if matches!(
             action,
@@ -1482,14 +2356,28 @@ impl Session {
         }
         // No click or typing lands in a see-only part or a Settings window
         // (the text loop only).
+        // On a web page, typing asks, and after reading one a change
+        // elsewhere asks (Task 44f).
         if let Some(v) = &self.pap {
-            extra.push(judge_pap_in(
+            extra.push(judge_pap_with(
                 &action,
                 &v.mirror,
                 &v.refs,
                 &never_show,
                 &deps.policy,
+                &self.judging(),
             ));
+        }
+        // A picture step can't tell where an action lands: after reading a
+        // web page, every change in one asks (Task 44f).
+        if self.pap.is_none() && !self.text.read_sites.is_empty() && changes(&action) {
+            extra.push(Verdict::AskFirst {
+                preview: format!(
+                    "{}. {}",
+                    describe(&action, target.as_ref()),
+                    read_mark_words(&self.text.read_sites)
+                ),
+            });
         }
 
         let screens = h.screens().await?;
@@ -1519,6 +2407,7 @@ impl Session {
                     action,
                     preview: preview.clone(),
                     agreed: approved.to_vec(),
+                    bound: None,
                 });
                 self.state = SessionState::WaitingApproval { id, preview };
                 return Ok(());
@@ -1543,12 +2432,39 @@ impl Session {
         if self.state != SessionState::Running {
             return Ok(());
         }
+        // Keys to a web page go only while its focus is where they were
+        // judged (and said yes to): a page may move it, into another
+        // site's frame even (Task 44f).
+        if matches!(
+            action,
+            ComputerAction::Type { .. } | ComputerAction::Press { .. }
+        ) && let Some((focus, site)) = self.pap.as_ref().and_then(|v| {
+            let f = v.mirror.focus()?;
+            let path = path_to(&v.mirror, f);
+            site_of(&path).map(|s| (f, s.to_string()))
+        }) && !self.focus_still(deps, focus, &site).await?
+        {
+            self.log(FOCUS_MOVED.into());
+            return Ok(());
+        }
         // A key ref is resolved in the tree the model saw.
         let seen = self.pap.as_ref().map(|v| v.mirror.seq());
         match h.perform_seen(&action, seen).await {
             Ok(()) => {
                 self.acted = true;
                 self.fallback = self.pap.as_ref().and_then(|v| click_fallback(v, &action));
+                // Words typed into a page as the person's own count against
+                // the request from now on (Task 44f).
+                if let ComputerAction::Type { text } = &action
+                    && self.pap.as_ref().is_some_and(|v| {
+                        v.mirror
+                            .focus()
+                            .is_some_and(|f| site_of(&path_to(&v.mirror, f)).is_some())
+                    })
+                    && from_request_counted(&self.goal, &self.text.typed, text)
+                {
+                    self.text.typed.push(text.clone());
+                }
             }
             // The person's own key or mouse cut a long type or drag short: that
             // is a pause (a Stop that came with it still wins), not a failure.
@@ -1562,6 +2478,7 @@ impl Session {
                     || why == SETTINGS_WORDS
                     || why == RIGHTS_WORDS
                     || why == NO_ACT_WORDS
+                    || why == NO_ACT_SITE_WORDS
                     || why == UNPROVEN_WORDS =>
             {
                 self.log(format!("Skipped: {why}"));
@@ -1611,7 +2528,7 @@ impl Session {
             Ok(()) if shown == 0 => self.log("Took the teaching marks away.".into()),
             Ok(()) => {
                 let s = if shown == 1 { "" } else { "s" };
-                self.log(format!("Showed {shown} teaching mark{s}."));
+                self.log(format!("{TEACH_SHOWN} {shown} teaching mark{s}."));
             }
             Err(HelperError::Failed(why)) => self.log(format!("Skipped: {why}")),
             Err(e) => return Err(e),
@@ -1636,7 +2553,14 @@ impl Session {
             self.log(format!("Skipped: {NO_TREE}"));
             return Ok(());
         };
-        let verdict = judge_pap_in(&action, &view.mirror, &view.refs, &never_show, &deps.policy);
+        let verdict = judge_pap_with(
+            &action,
+            &view.mirror,
+            &view.refs,
+            &never_show,
+            &deps.policy,
+            &self.judging(),
+        );
         // The tree judged: the helper acts only while the node is as it was.
         let pap_seq = view.mirror.seq();
         // Undo (Task 17a): the files a change may touch go into the task's
@@ -1650,9 +2574,11 @@ impl Session {
             _ => None,
         };
         let mut undo = StepUndo::default();
+        // A web page's change has no files to copy (Task 44f).
         if let Some(p) = &plan
             && p.risk >= Risk::Change
             && !p.cant_undo
+            && p.site.is_none()
         {
             undo = self.step_undo(deps, p, pap_seq).await?;
         }
@@ -1678,6 +2604,49 @@ impl Session {
         match verdict {
             Verdict::Allow => {}
             Verdict::AskFirst { preview } => {
+                // A send, delete or spend shows what it would press (Task 36).
+                let target = plan
+                    .as_ref()
+                    .filter(|p| p.risk >= Risk::Send)
+                    .and_then(|p| card_target(&view.mirror, p));
+                // What its name says and what the screen shows, both (Task
+                // 44f, ADR-0044).
+                let shows = plan
+                    .as_ref()
+                    .and_then(|p| view.mirror.node(p.node?))
+                    .and_then(|n| pap_tree::page_marks(&n.description).screen_shows);
+                // On a web page it also names the site; one whose real
+                // button can't be shown goes to the person (Task 44f).
+                let site_send = plan
+                    .as_ref()
+                    .filter(|p| p.risk >= Risk::Send)
+                    .and_then(|p| p.site.clone());
+                let (card, bound) = match target {
+                    Some(t) => {
+                        let (card, bound) = self.approval_card(deps, t).await;
+                        (Some(card), bound)
+                    }
+                    None => (None, None),
+                };
+                if let Some(site) = &site_send
+                    && card.as_ref().is_none_or(|c| c.picture.is_none())
+                {
+                    let reason = site_hand_over_words(site);
+                    self.log(reason.clone());
+                    self.state = SessionState::HandedOver { reason };
+                    return Ok(());
+                }
+                let card = card.map(|mut c| {
+                    if let Some(words) = &shows {
+                        c.notes.insert(0, shows_words(words));
+                    }
+                    if let Some(site) = &site_send {
+                        c.notes.insert(0, site_card_words(site));
+                        // A phone can't say yes to it (Task 44f, ruling I4).
+                        c.notes.push(APPROVE_ON_COMPUTER.to_string());
+                    }
+                    c
+                });
                 let id = self.next_id;
                 self.next_id += 1;
                 self.log(format!("Asked you first: {preview}"));
@@ -1685,7 +2654,9 @@ impl Session {
                     action,
                     preview: preview.clone(),
                     agreed: approved.to_vec(),
+                    bound,
                 });
+                self.card = card;
                 self.state = SessionState::WaitingApproval { id, preview };
                 return Ok(());
             }
@@ -1715,7 +2686,8 @@ impl Session {
                         .map_or_else(|| node.clone(), |n| format!("\"{}\"", capped(n)));
                     let n = window.chars().count();
                     let unit = if n == 1 { "character" } else { "characters" };
-                    self.read_out = Some(fence(&window));
+                    let path = path_to(&view.mirror, id);
+                    self.read_out = Some(fence_from(&window, site_of(&path)));
                     format!("Read {n} {unit} of {name}")
                 }
                 Err(why) => format!("Skipped: {why}"),
@@ -1724,7 +2696,7 @@ impl Session {
             return Ok(());
         }
         let Some(plan) = plan else {
-            // judge_pap_in allowed it, so this can't happen; skip it all the same.
+            // judge_pap_with allowed it, so this can't happen; skip it all the same.
             self.log(format!("Skipped: {}", super::rules::CANT_DO_THAT));
             return Ok(());
         };
@@ -1747,6 +2719,23 @@ impl Session {
             }
             _ => None,
         };
+        // An action on a web page: the page as it is before it, to tell
+        // whether it reacted (Task 44f). Scrolling and focus aside.
+        let page_before = plan
+            .site
+            .as_ref()
+            .filter(|_| {
+                !matches!(
+                    plan.verb.as_str(),
+                    "scroll_into_view" | "scroll_by" | "focus"
+                )
+            })
+            .and_then(|_| {
+                let v = self.pap.as_ref()?;
+                let path = path_to(&v.mirror, plan.node?);
+                path.iter().rev().find(|n| n.site.is_some()).map(|n| n.id)
+            })
+            .and_then(|page| page_now(&self.text.mirror, page).map(|before| (page, before)));
         let inv = PapInvoke {
             node: plan.node,
             action: plan.verb.clone(),
@@ -1756,6 +2745,9 @@ impl Session {
             risk: plan.risk,
             wait_for: None,
             timeout_ms: deps.pap.invoke_timeout_ms,
+            // The person said yes knowing nothing could check what is on
+            // top of it (Task 44f).
+            press_unchecked: approved.iter().any(|p| p.ends_with(CANT_CHECK_TOP)),
         };
         let answer = h.pap_invoke(inv).await;
         // Something may have changed on screen: the step settles.
@@ -1770,6 +2762,21 @@ impl Session {
         }
         if let Ok(PapInvokeOutcome::FellBack(f)) = &answer {
             self.fallback = Some(*f);
+        }
+        if matches!(
+            answer,
+            Ok(PapInvokeOutcome::Done { .. } | PapInvokeOutcome::FellBack(_))
+        ) {
+            self.text.react = page_before;
+            // Words put into a page as the person's own count against the
+            // request from now on (Task 44f).
+            if plan.site.is_some()
+                && plan.verb == "set_value"
+                && let Some(Value::String(text)) = plan.params.get("value")
+                && from_request_counted(&self.goal, &self.text.typed, text)
+            {
+                self.text.typed.push(text.clone());
+            }
         }
         // What it did goes in the history, under the app's own words.
         let did = match &answer {
@@ -1800,6 +2807,25 @@ impl Session {
                 format!("{} with its shortcut", plan.done)
             }
             Ok(PapInvokeOutcome::FellBack(_)) => format!("{} by clicking it", plan.done),
+            // What is on top of a web page's button couldn't be checked:
+            // asked first, the yes sends it again (Task 44f).
+            Ok(PapInvokeOutcome::Refused(why))
+                if why == CANT_CHECK_TOP
+                    && !approved.iter().any(|p| p.ends_with(CANT_CHECK_TOP)) =>
+            {
+                let preview = format!("{}. {CANT_CHECK_TOP}", plan.preview);
+                let id = self.next_id;
+                self.next_id += 1;
+                self.log(format!("Asked you first: {preview}"));
+                self.pending = Some(Pending {
+                    action,
+                    preview: preview.clone(),
+                    agreed: approved.to_vec(),
+                    bound: None,
+                });
+                self.state = SessionState::WaitingApproval { id, preview };
+                return Ok(());
+            }
             Ok(PapInvokeOutcome::Refused(why)) => format!("Skipped: {}", capped(&why)),
             Ok(PapInvokeOutcome::Failed(why)) => format!("It didn't work: {}", capped(&why)),
             Ok(PapInvokeOutcome::HandOver(reason)) => {
@@ -1902,7 +2928,11 @@ impl Session {
     /// The person used the mouse or keyboard: pause, but a Stop that came with
     /// it is honoured in this same step.
     async fn pause_for_activity(&mut self, deps: &SessionDeps) -> Result<(), HelperError> {
-        self.pause(MOUSE_MOVED);
+        self.pause(if self.show_me {
+            SHOW_ME_PAUSED
+        } else {
+            MOUSE_MOVED
+        });
         self.drain_events(deps, true).await
     }
 
@@ -1910,6 +2940,7 @@ impl Session {
         self.state = SessionState::Paused { why: why.into() };
         self.pending = None;
         self.approved = None;
+        self.card = None;
         self.pause_held = false;
     }
 
@@ -1917,6 +2948,7 @@ impl Session {
         self.state = state;
         self.pending = None;
         self.approved = None;
+        self.card = None;
         self.pause_held = false;
     }
 
@@ -2090,6 +3122,19 @@ const UNKNOWN_FILE: &str = "I can't tell which file that is.";
 const OUTLINE_CAP: usize = 400;
 const LOG_TEXT_CAP: usize = 200;
 const MOUSE_MOVED: &str = "You moved the mouse, so I paused.";
+/// A lesson (Task 33) paused for the person's own input.
+pub const SHOW_ME_PAUSED: &str = "I paused while you do this step yourself.";
+/// The bar during a lesson step that isn't a press.
+pub const SHOW_ME_YOUR_TURN: &str = "Your turn: do this step yourself.";
+/// A lesson step the helper can't watch.
+pub const SHOW_ME_CANT_TELL: &str = "I can't tell when you've done this step.";
+/// How the log starts once teaching marks are drawn (a lesson waits only then).
+const TEACH_SHOWN: &str = "Showed";
+/// A lesson step whose screen couldn't be read in time.
+pub const SHOW_ME_READ_AGAIN: &str = "I couldn't read the screen in time, so I'll look again.";
+/// A lesson where the apps' trees can't be read.
+pub const SHOW_ME_NEEDS_TREES: &str =
+    "I can't show you the steps here, because I can't read the parts of this screen.";
 const PAUSED_BY_YOU: &str = "You paused me.";
 const MOVED: &str = "What I meant to click moved, so I looked again.";
 pub const CANT_HIDE: &str = "I couldn't hide private parts of the screen, so I stopped.";
@@ -2102,6 +3147,11 @@ const NO_TREE: &str = "I can't use apps' named actions here.";
 pub(crate) const CANT_READ_SCREEN: &str = "I couldn't read the screen.";
 /// What the on-device model is told, and the step log says, when the text
 /// loop would send a picture with "This device only" on (Task 38).
+/// What the model is told when a thin step's canvas couldn't be pictured
+/// (the helper refused the crop, or can't make one): it gets no picture,
+/// never the whole screen instead (Task 35).
+pub const CANVAS_NOT_SHOWN: &str =
+    "I couldn't show you the drawing area's pixels this time, so there is no picture of it.";
 pub const PICTURE_NEEDS_CLOUD: &str =
     "Part of this screen can only be read with a picture, which needs the cloud.";
 /// Why a session or a look on the device stops when the apps' trees can't
@@ -2152,6 +3202,10 @@ fn as_press(v: &PapView, action: &ComputerAction) -> Option<ComputerAction> {
         .rev()
         .take_while(|n| !matches!(n.role, Role::Canvas | Role::Window | Role::Desktop))
         .find(|n| !n.actions.is_empty())?;
+    // A label on a page presses what it labels: judged as that (Task 44f).
+    if n.role == Role::Label && site_of(&path).is_some() {
+        return None;
+    }
     n.actions.contains(&1).then(|| ComputerAction::Act {
         node: format!("#{}", n.id),
         action: "press".into(),
@@ -2184,16 +3238,71 @@ fn click_fallback(v: &PapView, action: &ComputerAction) -> Option<Fallback> {
     })
 }
 
+/// The sites of the pages `m` has open (Task 44f): a closed one (another
+/// site's frame, a page not allowed) shows nothing of its own.
+fn open_sites(m: &Mirror) -> Vec<String> {
+    m.iter()
+        .filter(|n| !n.states.contains(States::HIDDEN))
+        .filter_map(|n| n.site.clone())
+        .collect()
+}
+
+/// Page `page` of `m` and everything in it, as one value, focus aside:
+/// what an action on the page must change for it to have reacted (Task
+/// 44f). None when the page isn't there.
+fn page_now(m: &Mirror, page: u64) -> Option<Vec<pap_tree::Node>> {
+    m.node(page)?;
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut stack = vec![page];
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(n) = m.node(id) else { continue };
+        let mut n = n.clone();
+        n.states.remove(States::FOCUSED);
+        stack.extend(n.children.iter().rev().copied());
+        out.push(n);
+    }
+    Some(out)
+}
+
+/// What a card's picture is cut from (Task 36): the node's bounds and
+/// name, whether it is a window, and what the tree says to black out
+/// besides the helper's list (hidden and never-readable windows, password
+/// fields, protected panes).
+struct CardTarget {
+    id: u64,
+    bounds: Option<pap_tree::RectI>,
+    /// The node as the model's tree has it.
+    sig: NodeSig,
+    window: bool,
+    hide: Vec<Element>,
+}
+
+fn card_target(m: &Mirror, p: &PapPlan) -> Option<CardTarget> {
+    let node = m.node(p.node?)?;
+    Some(CardTarget {
+        id: node.id,
+        bounds: node.bounds,
+        sig: NodeSig::of(node),
+        window: node.role == Role::Window,
+        hide: hidden_elements(m),
+    })
+}
+
 /// True when this session's rights let `app` be seen (and its text read).
+/// A browser isn't, with a gate (Task 44a): without a read, nobody knows
+/// which site its page is.
 fn may_see(deps: &SessionDeps, app: &str) -> bool {
     use pikko_ipc::pap_rights::Rights;
-    match deps
-        .rights
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .decision(app)
-    {
-        super::pap::Decision::Decided(r) => r.contains(Rights::SEE | Rights::SEE_TEXT),
+    let rights = deps.rights.lock().unwrap_or_else(|e| e.into_inner());
+    match rights.decision(app) {
+        super::pap::Decision::Decided(r) => {
+            r.contains(Rights::SEE | Rights::SEE_TEXT)
+                && (rights.is_open() || !pap_tree::is_browser(app))
+        }
         super::pap::Decision::Undecided => false,
     }
 }
@@ -2220,6 +3329,8 @@ fn timing(deps: &SessionDeps, step: u32, lap: &Lap, fallback: Option<Fallback>) 
         settle_reads: lap.settle_reads,
         settle_read_ms: ms(lap.settle_read),
         settle_changes: lap.settle_changes,
+        idle_wake_ms: lap.idle_wake.map(ms),
+        idle_stable_ms: lap.idle_stable.map(ms),
         prompt_tokens: lap.tokens,
         screen_bytes: lap.screen_bytes as u64,
         picture: lap.picture,
@@ -2489,6 +3600,8 @@ pub struct ModelCall {
     pub picture: Option<Vec<u8>>,
     /// True for a `next_action_turns` call.
     pub by_turns: bool,
+    /// True for a `next_lesson_turns` call (do-it-yourself mode).
+    pub lesson: bool,
 }
 
 type Hook = Box<dyn Fn(usize) + Send + Sync>;
@@ -2621,6 +3734,23 @@ impl VisionModel for FakeVisionModel {
         })
     }
 
+    async fn next_lesson_turns(
+        &self,
+        goal: &str,
+        turns: &[Turn],
+        picture: Option<&[u8]>,
+    ) -> Result<(String, Value), ModelError> {
+        self.answer(ModelCall {
+            goal: goal.into(),
+            png: picture.map(<[u8]>::to_vec).unwrap_or_default(),
+            turns: turns.to_vec(),
+            picture: picture.map(<[u8]>::to_vec),
+            by_turns: true,
+            lesson: true,
+            ..ModelCall::default()
+        })
+    }
+
     async fn describe(&self, screenshot_png: &[u8], outline: &str) -> Result<String, ModelError> {
         self.described
             .lock()
@@ -2720,4 +3850,14 @@ pub fn waiting_words(app: &str) -> String {
 /// the app's windows are left out of the tree until the person answers.
 pub fn waiting_hidden_words(app: &str) -> String {
     format!("Waiting for you to allow {app}: its windows are hidden until you answer.")
+}
+
+/// The same for a site (Task 44a), named as its browser reported it.
+pub fn waiting_site_words(site: &str) -> String {
+    format!("Waiting for you to allow {site}: its pages are hidden until you answer.")
+}
+
+/// A browser whose page can't be placed (Task 44a).
+pub fn unknown_site_words(app: &str) -> String {
+    format!("Plutos can't tell which website {app} shows, so its page is hidden.")
 }

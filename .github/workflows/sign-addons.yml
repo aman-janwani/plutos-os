@@ -23,6 +23,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      # The page tools' PAP scripts, built from TypeScript and not minified.
+      - name: Build the add-on's scripts
+        working-directory: desktop/ui
+        run: npm ci && PIKKO_UI_ONLY=addon node build.mjs
       - name: Sign the add-ons (unsigned if the secrets are absent)
         env:
           WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}

@@ -206,6 +206,33 @@ pub fn keep_only(frame: &mut RgbaFrame, out: &OutputInfo, windows: &[Shown], all
     }
 }
 
+/// What decides a picture's black-out over one area (Task 35): whether
+/// the whole picture is black (the focused window isn't allowed), and
+/// every window that reaches into `area` (layout points), with its place
+/// in the stack and whether it is allowed. A canvas's kept picture is
+/// sent again only while this is the same as when it was taken: a change
+/// of focus or of an overlapping window draws nothing on the canvas, yet
+/// changes what [`keep_only`] leaves of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlackOut {
+    pub all_black: bool,
+    pub over: Vec<Shown>,
+}
+
+/// [`BlackOut`] of `windows` (and `all_black`) over `area`, in stacking
+/// order.
+pub fn black_out_over(windows: &[Shown], all_black: bool, area: Rect) -> BlackOut {
+    let meets = |r: &Rect| {
+        r.x < area.x + area.width
+            && area.x < r.x + r.width
+            && r.y < area.y + area.height
+            && area.y < r.y + r.height
+    };
+    let mut over: Vec<Shown> = windows.iter().filter(|s| meets(&s.rect)).cloned().collect();
+    over.sort_by_key(|s| s.stacking);
+    BlackOut { all_black, over }
+}
+
 /// The output at the layout's origin-most position: leftmost, then topmost.
 pub fn origin_most(outputs: &[OutputInfo]) -> Option<&OutputInfo> {
     outputs
@@ -216,6 +243,41 @@ pub fn origin_most(outputs: &[OutputInfo]) -> Option<&OutputInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_black_out_over_a_canvas_follows_focus_and_overlaps() {
+        let r = |x: f64, y: f64, w: f64, h: f64| Rect {
+            x,
+            y,
+            width: w,
+            height: h,
+        };
+        let canvas = r(200.0, 150.0, 600.0, 400.0);
+        let shown = |rect, stacking, allowed| Shown {
+            rect,
+            stacking,
+            allowed,
+        };
+        let windows = vec![
+            shown(r(200.0, 150.0, 600.0, 400.0), 0, true),
+            shown(r(100.0, 100.0, 300.0, 200.0), 1, false),
+            shown(r(1000.0, 600.0, 200.0, 150.0), 2, false),
+        ];
+        let now = black_out_over(&windows, false, canvas);
+        assert_eq!(now.over.len(), 2, "the far window isn't over it");
+        // Focus moved to a window that isn't allowed, far from the canvas:
+        // the picture is black whole, so the key differs.
+        assert_ne!(black_out_over(&windows, true, canvas), now);
+        // The far window moving changes nothing over the canvas.
+        let mut moved = windows.clone();
+        moved[2].rect.x = 1100.0;
+        assert_eq!(black_out_over(&moved, false, canvas), now);
+        // One over it going in front does.
+        let mut raised = windows;
+        raised[1].stacking = 0;
+        raised[0].stacking = 1;
+        assert_ne!(black_out_over(&raised, false, canvas), now);
+    }
 
     fn out(name: &str, x: i32, w: i32, h: i32, scale: f64) -> OutputInfo {
         OutputInfo {

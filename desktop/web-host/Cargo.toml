@@ -14,9 +14,11 @@ test-hooks = []
 
 [dependencies]
 pikko-bridge = { path = "../bridge" }
-# PAP (src/pap/): the page frames' types, the wire format, and the helper's
-# own mirror, which checks every frame before it is sent.
+# PAP (src/pap/): the page frames' types and their encoder (pap-page), the
+# wire format, and the helper's own mirror, which checks every frame before
+# it is sent.
 pikko-app-bridge = { path = "../app-bridge" }
+pap-page = { path = "../../core/pap-page" }
 pap-schema = { path = "../../core/pap-schema" }
 pap-tree = { path = "../../core/pap-tree" }
 prost = "~0.14"

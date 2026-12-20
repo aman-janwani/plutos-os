@@ -45,14 +45,17 @@ pub struct Node {
     /// State bits (bit n is 1 << n), set by the producer: bit 0 enabled,
     /// 1 focused, 2 selected, 3 checked, 4 expanded, 5 busy, 6 offscreen,
     /// 7 secure, 8 required, 9 invalid, 10 hidden, 11 see only. Hidden is set
-    /// only by the helper, on a window it hides whole (no children, no title);
-    /// the helper clears it in anything a provider sends. See only is set by
+    /// only by the helper, on a window it hides whole (no children, no title)
+    /// or a web document it closes (no children); the helper clears it in
+    /// anything a provider sends. See only is set by
     /// the provider on a node the agent may read but never act on, and covers
     /// everything under it: no verb but scrolling is invoked there, and no
     /// input fallback, click or typing lands inside it. Bit 12 unproven is set
     /// only by the helper, on a window whose own app id differs from the one
-    /// its unit names; that window counts as unanswered. Bits 13-31 are
-    /// unassigned and ignored by consumers.
+    /// its unit names; that window counts as unanswered. Bit 13 name differs is
+    /// set by a web page's provider on a node whose name for the assistant is
+    /// not the words the screen shows for it; acting on it asks first. Bits
+    /// 14-31 are unassigned and ignored by consumers.
     #[prost(uint32, optional, tag = "8")]
     pub states: ::core::option::Option<u32>,
     /// Where the node is, in surface pixels relative to the surface's top-left
@@ -79,6 +82,14 @@ pub struct Node {
     /// then not sent.
     #[prost(uint32, optional, tag = "14")]
     pub row_count: ::core::option::Option<u32>,
+    /// The site of a web document: its exact origin (the scheme, the host and
+    /// a port other than the usual one), from the address the browser gives.
+    /// Set only by the helper, on a browser's top-level document node, and
+    /// never taken from a page or a provider: the helper clears it in anything
+    /// a provider sends. The full address never leaves the helper. String-table
+    /// ref; 0 clears it.
+    #[prost(uint32, optional, tag = "15")]
+    pub site_ref: ::core::option::Option<u32>,
 }
 /// A node's value: text or a number. A Value with neither set means the node
 /// has no value now.
@@ -263,6 +274,11 @@ pub struct TextDelta {
 pub struct Settle {
     #[prost(bool, tag = "1")]
     pub busy: bool,
+    /// Test builds only (the stage 4 benchmark, ADR-0038): when the provider
+    /// sent this idle frame, in microseconds since the Unix epoch. Providers
+    /// MUST NOT set it; consumers ignore it outside test builds.
+    #[prost(uint64, optional, tag = "2")]
+    pub test_sent_unix_us: ::core::option::Option<u64>,
 }
 /// Frame kind 1, for a carrier with no hello of its own (plutos_agent_v1 has
 /// one, so nothing sends this today). Feature names the sender supports: "text_delta", "wait_for", "teach", "canvas", "snapshot_parts".

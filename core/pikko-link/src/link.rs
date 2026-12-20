@@ -627,6 +627,12 @@ impl Link {
                     return Flow::Reply(refused(id, crate::approval::COULD_NOT_CHECK));
                 }
                 let shown = lock(&sess.shown).contains(&qid);
+                // A send, delete or spend on a web page is said yes to on
+                // the computer, which shows the real button (Task 44f). The
+                // question stays open there.
+                if yes && let Err(why) = lock(&self.inner.questions).phone_may_approve(qid) {
+                    return Flow::Reply(refused(id, why));
+                }
                 let ok = lock(&self.inner.questions).take_for_answer(qid, shown, now);
                 if let Err(why) = ok {
                     return Flow::Reply(refused(id, why));
@@ -713,13 +719,21 @@ impl Link {
     fn phone_reply(&self, id: Option<u64>, r: Response, shown: &Arc<Mutex<HashSet<Uuid>>>) -> Out {
         let now = Instant::now();
         match &r {
-            Response::NeedsApproval { id: qid, .. } => {
-                lock(&self.inner.questions).opened(*qid, now);
+            Response::NeedsApproval {
+                id: qid, details, ..
+            } => {
+                let mut qs = lock(&self.inner.questions);
+                qs.opened(*qid, now);
+                qs.details(*qid, details);
+                drop(qs);
                 lock(shown).insert(*qid);
             }
             Response::Pending(items) => {
                 for q in items {
-                    lock(&self.inner.questions).opened(q.id, now);
+                    let mut qs = lock(&self.inner.questions);
+                    qs.opened(q.id, now);
+                    qs.details(q.id, &q.details);
+                    drop(qs);
                     lock(shown).insert(q.id);
                 }
             }
@@ -756,7 +770,9 @@ impl Link {
                 {
                     let now = Instant::now();
                     for q in items {
-                        lock(&self.inner.questions).opened(q.id, now);
+                        let mut qs = lock(&self.inner.questions);
+                        qs.opened(q.id, now);
+                        qs.details(q.id, &q.details);
                     }
                 }
                 loop {
@@ -797,6 +813,9 @@ impl Link {
                     let _ = self.inner.events.send(v);
                 }
             }
+            // What a risky screen step would press is for the computer's own
+            // card alone: never sent on, not even to say it exists.
+            Response::QuestionPicture { .. } => {}
             // Everything else (changes, cloud use, settled results) stays on the computer.
             _ => {}
         }
@@ -814,9 +833,11 @@ impl Link {
             return None;
         };
         let q: PendingQuestion = items.pop()?;
-        let left = lock(&self.inner.questions)
-            .remaining(id, Instant::now())
-            .unwrap_or_default();
+        let left = {
+            let mut qs = lock(&self.inner.questions);
+            qs.details(id, &q.details);
+            qs.remaining(id, Instant::now()).unwrap_or_default()
+        };
         Some(json!({"type": "question", "data": {
             "id": q.id,
             "summary": q.summary,

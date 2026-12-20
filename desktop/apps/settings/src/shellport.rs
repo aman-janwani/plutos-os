@@ -7,7 +7,7 @@
 use gio::glib::prelude::ToVariant;
 use pikko_shell_core::outputs::{Head, heads_from_json};
 use pikko_shell_core::pap_rights::{
-    BAD_APP, DAMAGED, NEVER_SHOWN, NOT_READY, SETTINGS_ONLY, STOP_FIRST,
+    BAD_APP, DAMAGED, NEVER_SHOWN, NEVER_SHOWN_SITE, NOT_READY, SETTINGS_ONLY, STOP_FIRST,
 };
 use pikko_shell_core::shellctl::{
     BUS_NAME, CANNED_ASK, HEADS, INTERFACE, PATH, REAPPLY_DISPLAYS, SET_RIGHTS,
@@ -38,6 +38,7 @@ pub fn wire_name(kind: CannedAsk) -> String {
 pub fn set_rights_words(message: &str) -> String {
     [
         NEVER_SHOWN,
+        NEVER_SHOWN_SITE,
         DAMAGED,
         BAD_APP,
         SETTINGS_ONLY,

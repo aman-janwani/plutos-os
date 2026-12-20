@@ -99,6 +99,7 @@ impl AgentSignal {
             place: *place,
             always_label: None,
             decline_label: None,
+            picture: None,
         })
     }
 }

@@ -829,7 +829,8 @@ fn old_client_lines_still_parse_with_v3_types() {
         serde_json::from_str::<Request>(r#"{"type":"do","goal":"g"}"#).unwrap(),
         Request::Do {
             goal: "g".into(),
-            allow_while_shared: false
+            allow_while_shared: false,
+            show_me: false,
         }
     );
     // Optional fields at their defaults are left out of the JSON.
@@ -837,7 +838,8 @@ fn old_client_lines_still_parse_with_v3_types() {
     assert_eq!(
         json(&Request::Do {
             goal: "g".into(),
-            allow_while_shared: false
+            allow_while_shared: false,
+            show_me: false,
         }),
         r#"{"type":"do","goal":"g"}"#
     );
@@ -856,6 +858,12 @@ fn look_do_stop_pending_round_trip() {
         Request::Do {
             goal: "open the thing".into(),
             allow_while_shared: true,
+            show_me: false,
+        },
+        Request::Do {
+            goal: "export it as a PDF".into(),
+            allow_while_shared: false,
+            show_me: true,
         },
         Request::Stop,
         Request::Pending,
@@ -1437,6 +1445,7 @@ fn approve_always_and_pap_grant_round_trip_and_old_lines_stay() {
         app_id: "org.example.Mail".into(),
         rights: 23,
         until: GrantUntil::Always,
+        site: None,
     };
     assert_eq!(
         json(&grant),
@@ -1450,8 +1459,42 @@ fn approve_always_and_pap_grant_round_trip_and_old_lines_stay() {
         app_id: "org.example.Mail".into(),
         rights: 23,
         until: GrantUntil::Session,
+        site: None,
     };
     assert!(json(&session).contains(r#""until":"session""#));
+}
+
+/// Task 44a: a site's grant rides on `PapGrant` with its site; a grant
+/// without one is the line every older shell knows, byte for byte.
+#[test]
+fn pap_grant_carries_a_site_and_old_lines_stay() {
+    let site = Response::PapGrant {
+        app_id: "firefox".into(),
+        rights: 23,
+        until: GrantUntil::Session,
+        site: Some("https://mail.example.com".into()),
+    };
+    let line = r#"{"type":"pap_grant","data":{"app_id":"firefox","rights":23,"until":"session","site":"https://mail.example.com"}}"#;
+    assert_eq!(json(&site), line);
+    assert_eq!(serde_json::from_str::<Response>(line).unwrap(), site);
+    let old =
+        r#"{"type":"pap_grant","data":{"app_id":"org.example.Mail","rights":23,"until":"always"}}"#;
+    match serde_json::from_str::<Response>(old).unwrap() {
+        Response::PapGrant { site, .. } => assert_eq!(site, None),
+        other => panic!("{other:?}"),
+    }
+    // The looking dot names a browser's site; an app without one is as before.
+    let reading = Response::PapReading {
+        apps: vec![PapReadingApp {
+            app_id: "firefox".into(),
+            name: "Firefox".into(),
+            site: Some("mail.example.com".into()),
+        }],
+    };
+    assert_eq!(
+        json(&reading),
+        r#"{"type":"pap_reading","data":{"apps":[{"app_id":"firefox","name":"Firefox","site":"mail.example.com"}]}}"#
+    );
 }
 
 #[test]
@@ -1470,6 +1513,74 @@ fn pap_ask_round_trips() {
     assert!(serde_json::from_str::<v030::Response>(&json(&ask)).is_err());
 }
 
+// ------------------------------------------------- approval card pictures (Task 36)
+
+/// A risky screen step's picture is an event of its own, for the
+/// computer's card. The question it belongs to is the line it always was.
+#[test]
+fn question_picture_round_trips_and_questions_are_unchanged() {
+    let pic = Response::QuestionPicture {
+        id: Uuid::nil(),
+        png_base64: "iVBORw0K".into(),
+    };
+    assert_eq!(
+        json(&pic),
+        r#"{"type":"question_picture","data":{"id":"00000000-0000-0000-0000-000000000000","png_base64":"iVBORw0K"}}"#
+    );
+    assert_eq!(serde_json::from_str::<Response>(&json(&pic)).unwrap(), pic);
+    // An older client doesn't know it, and shows the question without it.
+    assert!(serde_json::from_str::<v030::Response>(&json(&pic)).is_err());
+
+    let q = PendingQuestion {
+        id: Uuid::nil(),
+        summary: "Send now on \"Save\"".into(),
+        details: vec![CHECK_ON_COMPUTER.into()],
+        approve_label: Some("Click".into()),
+        place: Some(Where::Cloud),
+    };
+    let line = r#"{"id":"00000000-0000-0000-0000-000000000000","summary":"Send now on \"Save\"","details":["Check the screen on your computer before you approve."],"approve_label":"Click","where":"cloud"}"#;
+    assert_eq!(json(&q), line, "byte for byte as before");
+    assert_eq!(serde_json::from_str::<PendingQuestion>(line).unwrap(), q);
+}
+
+// ------------------------------------------------------------ show-me (Task 33)
+
+/// A `do` without show-me is the line every older client sends, byte for
+/// byte, and that line still reads as an ordinary `do`.
+#[test]
+fn old_do_line_is_byte_identical() {
+    assert_eq!(PROTOCOL_VERSION, 6);
+    let plain = Request::Do {
+        goal: "open the calculator".into(),
+        allow_while_shared: false,
+        show_me: false,
+    };
+    let line = r#"{"type":"do","goal":"open the calculator"}"#;
+    assert_eq!(json(&plain), line);
+    assert_eq!(serde_json::from_str::<Request>(line).unwrap(), plain);
+    let shared = Request::Do {
+        goal: "g".into(),
+        allow_while_shared: true,
+        show_me: false,
+    };
+    assert_eq!(
+        json(&shared),
+        r#"{"type":"do","goal":"g","allow_while_shared":true}"#
+    );
+}
+
+#[test]
+fn show_me_rides_on_do() {
+    let lesson = Request::Do {
+        goal: "export as PDF".into(),
+        allow_while_shared: false,
+        show_me: true,
+    };
+    let line = r#"{"type":"do","goal":"export as PDF","show_me":true}"#;
+    assert_eq!(json(&lesson), line);
+    assert_eq!(serde_json::from_str::<Request>(line).unwrap(), lesson);
+}
+
 /// The looking dot (Task 25): what a session reads, and "Stop reading".
 #[test]
 fn pap_reading_and_stop_reading_round_trip() {
@@ -1477,6 +1588,7 @@ fn pap_reading_and_stop_reading_round_trip() {
         apps: vec![PapReadingApp {
             app_id: "org.example.Mail".into(),
             name: "Mail".into(),
+            site: None,
         }],
     };
     assert_eq!(

@@ -20,19 +20,22 @@ use super::config::PikkoConfig;
 use super::elements::{self, NoShellGuard, Seen, ShellGuard};
 use super::input::{Pad, WlInput};
 use super::keymap::{CANT_TYPE, TypeStep, key_plan, shortcut_plan, type_plan};
-use super::layout::RgbaFrame;
+use super::layout::{OutputInfo, RgbaFrame};
 use super::perform::{self, Act};
 use super::toplevels::LiveSource;
 use super::windows::{CompWindow, proc_scope_app_id};
 use super::wl::WlHandle;
 use super::xkb::XkbLookup;
 use crate::pap::bridge_act::{self, BridgeBus, BridgeJob, BridgeRate, BusDone, Gate};
+use crate::pap::browser::{BrowserDoor, HOST_EXE, Owners, PeerRules, socket_in};
 use crate::pap::consumer::Consumer;
 use crate::pap::desktop::{Desktop, SourceRef, View};
+use crate::pap::ink::{Ink, Shot};
 use crate::pap::invoke::{self, InvokeEnv, RequestIds};
 use crate::pap::serve::{serve, serve_into};
 use crate::pap::sources::{self, SharedSources};
 use crate::pap::teach::{Drawn, Pinned, Scene, marks_json, resolve};
+use zeroize::Zeroize;
 
 /// Says how many windows and shell surfaces have their app's own tree
 /// (counts only); `Desktop::build` reads those from it (Task 16). Only
@@ -101,13 +104,20 @@ pub struct PikkoHelper {
     /// AT-SPI reader listens to the apps' events meanwhile, and only then.
     listening: Arc<std::sync::atomic::AtomicBool>,
     /// The PAP desktop tree's ids and the trees sent lately (Task 4).
-    desktop: Arc<std::sync::Mutex<Desktop>>,
+    pub(super) desktop: Arc<std::sync::Mutex<Desktop>>,
     /// agentd's `[pap]` values, from its last `PapConfig`.
-    // Kept now, read from Task 29 (the settle stage).
-    pap_config: std::sync::Mutex<PapConfig>,
+    // Kept now, read from Task 29 (the settle stage) and Task 35 (canvases).
+    pub(super) pap_config: std::sync::Mutex<PapConfig>,
+    /// Each canvas node's pictures (Task 35), until the rights change or
+    /// the session ends.
+    pub(super) canvases: tokio::sync::Mutex<crate::pap::canvas::Canvases>,
     /// The apps' rights the text-loop session decided (Task 24), until
     /// `pap_end`; None: today's loop, input goes by the other rules only.
     pub(super) pap_rights: Arc<std::sync::Mutex<Option<invoke::Decided>>>,
+    /// The sites' rights the text-loop session decided (Task 44a), until
+    /// `pap_end`: a browser's page is read only with its site's `see`, and
+    /// used only with its `act`.
+    pub(super) pap_sites: Arc<std::sync::Mutex<Option<invoke::Decided>>>,
     /// Teaching marks pinned to nodes (PAP Task 32), the task that follows
     /// them while there are any, and the lock that sends one push at a time.
     teach: Arc<std::sync::Mutex<Pinned>>,
@@ -123,6 +133,13 @@ pub struct PikkoHelper {
     /// The connection that brings apps' rings, only while somebody reads
     /// trees.
     rings: tokio::sync::Mutex<Rings>,
+    /// The browser add-on's way in (Task 44c): its socket, only while a
+    /// session that decided sites reads.
+    browser_door: tokio::sync::Mutex<Option<BrowserDoor>>,
+    /// The sites the add-on may read: those the session gave `see`.
+    browser_sites: tokio::sync::watch::Sender<Vec<String>>,
+    /// The browser's way in couldn't be opened, and that was said once.
+    browser_said: std::sync::atomic::AtomicBool,
     /// Wait between choosing the output and requesting the copy.
     #[cfg(feature = "test-hooks")]
     pub(super) delay_before_copy: Option<std::time::Duration>,
@@ -130,6 +147,15 @@ pub struct PikkoHelper {
     /// second read of the window list.
     #[cfg(feature = "test-hooks")]
     pub(super) delay_after_copy: Option<std::time::Duration>,
+    /// With `PIKKO_HELPER_TEST_INVOKE_IN_NEXT_WAIT_MS` (test builds): the
+    /// named action asked last, held to run that long into the next wait.
+    /// One helper answers one request at a time, so this is the only way a
+    /// rig test can have the agent press something during a wait.
+    #[cfg(feature = "test-hooks")]
+    held_invoke: std::sync::Mutex<Option<(PapInvoke, std::time::Duration)>>,
+    /// How many held actions ran (test builds).
+    #[cfg(feature = "test-hooks")]
+    held_runs: std::sync::atomic::AtomicUsize,
     /// The connection thread to the trusted display, started on first use.
     pub(super) wl: tokio::sync::Mutex<Option<Arc<WlHandle>>>,
     /// The latest screen picture, in memory only and overwritten by the next.
@@ -232,7 +258,74 @@ fn a11y_release(
     }
 }
 
+use pikko_agent::computer::pap::wire::LESSON_REFUSES;
+
 impl PikkoHelper {
+    /// Every canvas's kept picture goes, and the canvas copies' session
+    /// closes (Task 35): the rights changed, or the session ended.
+    async fn end_canvases(&self) {
+        self.canvases.lock().await.clear();
+        if let Some(wl) = self.wl.lock().await.as_ref() {
+            wl.canvas_end();
+        }
+    }
+}
+
+impl PikkoHelper {
+    /// A named action (Task 17), done now.
+    async fn invoke_now(&self, inv: PapInvoke) -> Result<PapInvokeOutcome, HelperError> {
+        if !self.display_reachable() {
+            return Err(HelperError::Unreachable);
+        }
+        // The shell is asked first (R5): a locked or shared screen is refused,
+        // and while a system prompt is open nothing is done.
+        let state = elements::check(&*self.guard).await?;
+        if state.system_prompt {
+            return Ok(PapInvokeOutcome::HandOver(SYSTEM_PROMPT_OPEN.into()));
+        }
+        let mut inv = inv;
+        // agentd bounds it too; the helper's own bounds stand whoever asks.
+        inv.timeout_ms = inv.timeout_ms.clamp(100, MAX_INVOKE_TIMEOUT_MS);
+        invoke::invoke(
+            &self.desktop,
+            &self.native,
+            &self.request_ids,
+            &LiveEnv(self),
+            inv,
+        )
+        .await
+    }
+
+    /// A wait for a condition (Task 28), begun now.
+    async fn wait_now(
+        &self,
+        cond: &str,
+        timeout: std::time::Duration,
+    ) -> Result<pap_tree::WaitOutcome, HelperError> {
+        if !self.display_reachable() {
+            return Err(HelperError::Unreachable);
+        }
+        // A locked or shared screen is refused, as for any read, and while
+        // a system prompt is open nothing is read.
+        let state = elements::check(&*self.guard).await?;
+        if state.system_prompt {
+            return Err(HelperError::Failed(SYSTEM_PROMPT_OPEN.into()));
+        }
+        // A wait before any read still watches the apps' own trees, and
+        // the student's own input.
+        self.follow_rings().await;
+        self.ensure_activity();
+        crate::pap::serve::serve_wait(
+            &self.desktop,
+            &self.native,
+            cond,
+            timeout,
+            self,
+            &self.config.waits,
+        )
+        .await
+    }
+
     pub fn new(config: PikkoConfig) -> Self {
         let windows: Arc<dyn WindowSource> = Arc::new(LiveSource::new(config.display.clone()));
         let break_flag = BreakFlag::new();
@@ -255,7 +348,9 @@ impl PikkoHelper {
             listening: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             desktop: Arc::new(std::sync::Mutex::new(Desktop::new())),
             pap_config: std::sync::Mutex::new(PapConfig::default()),
+            canvases: tokio::sync::Mutex::new(crate::pap::canvas::Canvases::default()),
             pap_rights: Arc::new(std::sync::Mutex::new(None)),
+            pap_sites: Arc::new(std::sync::Mutex::new(None)),
             teach: Arc::default(),
             teach_task: std::sync::Mutex::new(None),
             teach_one: Arc::default(),
@@ -263,6 +358,9 @@ impl PikkoHelper {
             request_ids: RequestIds::new(),
             native: SharedSources::default(),
             rings: tokio::sync::Mutex::default(),
+            browser_door: tokio::sync::Mutex::new(None),
+            browser_sites: tokio::sync::watch::Sender::new(Vec::new()),
+            browser_said: std::sync::atomic::AtomicBool::new(false),
             bridge_rate: BridgeRate::default(),
             linger: Arc::new(std::sync::Mutex::new(None)),
             releaser: std::sync::atomic::AtomicBool::new(false),
@@ -276,6 +374,10 @@ impl PikkoHelper {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .map(std::time::Duration::from_millis),
+            #[cfg(feature = "test-hooks")]
+            held_invoke: std::sync::Mutex::new(None),
+            #[cfg(feature = "test-hooks")]
+            held_runs: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -522,6 +624,67 @@ impl PikkoHelper {
         }
     }
 
+    /// Opens the browser's way in (Task 44c), if agentd turned the add-on's
+    /// route on (`[pap] browser_addon`, ADR-0043: off by default), a session
+    /// that decided sites reads, and it isn't open yet. Without
+    /// `$XDG_RUNTIME_DIR` there is none. Without it, the bridge reads every
+    /// page.
+    async fn open_browser_door(&self) {
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|d| !d.is_empty())
+            .map(std::path::PathBuf::from);
+        self.open_browser_door_in(runtime.as_deref()).await;
+    }
+
+    async fn open_browser_door_in(&self, runtime: Option<&std::path::Path>) {
+        if !self
+            .pap_config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .browser_addon
+        {
+            return;
+        }
+        if self
+            .pap_sites
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none()
+        {
+            return;
+        }
+        let mut door = self.browser_door.lock().await;
+        if door.as_ref().is_some_and(BrowserDoor::open_now) {
+            return;
+        }
+        if let Some(old) = door.take() {
+            old.close().await;
+        }
+        let Some(runtime) = runtime else {
+            return;
+        };
+        let rules = PeerRules {
+            host_exe: std::path::PathBuf::from(HOST_EXE),
+            owners: Arc::new(LiveOwners(self.windows.clone())),
+        };
+        match BrowserDoor::open(
+            &socket_in(runtime),
+            rules,
+            self.native.clone(),
+            self.browser_sites.subscribe(),
+        ) {
+            Ok(d) => *door = Some(d),
+            Err(e) => {
+                if !self
+                    .browser_said
+                    .swap(true, std::sync::atomic::Ordering::Relaxed)
+                {
+                    eprintln!("pap browser: no way in for the browser's pages: {e}");
+                }
+            }
+        }
+    }
+
     /// One read of the desktop for PAP: what `f` makes of it.
     async fn read_pap<T: Send + 'static>(
         &self,
@@ -537,14 +700,151 @@ impl PikkoHelper {
         // Nothing is read while a system prompt is open.
         if !state.system_prompt {
             self.follow_rings().await;
+            self.open_browser_door().await;
         }
+        // Each screen's device scale, for placing a browser's pages (Task
+        // 44c): none known, none placed.
+        let scales = match self.wl().await {
+            Ok(wl) => wl.outputs().await.unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+        // Pictures of the browsers' pages, masked by the compositor, for
+        // this read only (Task 44g): an outside page's words are read where
+        // they show. Handed to the read itself, so a read that stops
+        // before it lets them go (wiped) with it.
+        let ink = if state.system_prompt {
+            None
+        } else {
+            self.ink_now(&scales).await
+        };
+        self.desktop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_output_scales(scales.into_iter().map(|o| (o.name, o.scale)).collect());
         let screens = self.screens_now().await?;
         let native = self.native.clone();
         self.on_desktop(&state, screens, move |desktop, tree, view| {
             log_native(&native, view);
-            f(desktop, tree, view)
+            desktop.set_ink(ink);
+            let out = f(desktop, tree, view);
+            desktop.set_ink(None);
+            out
         })
         .await?
+    }
+
+    /// Pictures of the browsers' open pages to check a page's words against
+    /// (Task 44g): each screen a browser window is on, copied masked by the
+    /// compositor to the browsers (ADR-0036, by the app each is to the
+    /// compositor: its unit's), cut to each window's page as last read
+    /// (else its window), the rest wiped at once. Taken only when some
+    /// site has its text right, of browsers in a unit that names them
+    /// (proven), that the session may see with their text. A copy the
+    /// compositor can't mask is not taken: None, and no page's words are
+    /// read. Kept in memory for one read, never sent, wiped when let go.
+    async fn ink_now(&self, outputs: &[OutputInfo]) -> Option<Ink> {
+        let areas = {
+            let d = self.desktop.lock().unwrap_or_else(|e| e.into_inner());
+            if !d.sites_with_text() {
+                return None;
+            }
+            d.page_areas().clone()
+        };
+        let decided = self
+            .pap_rights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let list = windows_now(self.windows.clone()).await.ok()?;
+        let browsers: Vec<(&CompWindow, String)> = list
+            .iter()
+            .filter(|w| !w.minimised())
+            .filter_map(|w| {
+                let who = crate::pap::desktop::identify(w, &proc_scope_app_id);
+                let seen = decided
+                    .as_ref()
+                    .is_none_or(|d| d.get(&who.app).is_some_and(|r| r & 3 == 3));
+                (who.in_unit && !who.unproven && pap_tree::is_browser(&who.app) && seen)
+                    .then_some((w, who.app))
+            })
+            .collect();
+        if browsers.is_empty() {
+            return None;
+        }
+        let mut mask: Vec<String> = browsers.iter().map(|(_, app)| app.clone()).collect();
+        mask.sort();
+        mask.dedup();
+        let mut shots = Vec::new();
+        let mut how: Vec<String> = Vec::new();
+        for out in outputs
+            .iter()
+            .filter(|o| browsers.iter().any(|(w, _)| w.output == o.name))
+        {
+            // As every picture is taken (`copy_screen`). A copy whose
+            // browsers come out one colour (a fresh copy session's first
+            // frame may be empty) is taken once more; still so, it shows no
+            // words.
+            let mut frame = match self.copy_screen(&out.name, Some(mask.clone())).await {
+                Ok(f) => f,
+                Err(e) => {
+                    how.push(format!("{}: no masked copy ({e:?})", out.name));
+                    continue;
+                }
+            };
+            if one_colour(&frame, out, &browsers) {
+                frame.rgba.zeroize();
+                frame = match self.copy_screen(&out.name, Some(mask.clone())).await {
+                    Ok(f) => f,
+                    Err(e) => {
+                        how.push(format!("{}: no masked copy ({e:?})", out.name));
+                        continue;
+                    }
+                };
+                how.push(format!("{} copied again (one colour)", out.name));
+            }
+            how.push(format!("{} masked to {mask:?}", out.name));
+            // Pixels per point, from the picture itself (as `capture_now`).
+            let out = &OutputInfo {
+                scale: f64::from(frame.width) / f64::from(out.logical_w.max(1)),
+                ..out.clone()
+            };
+            for (w, _) in browsers.iter().filter(|(w, _)| w.output == out.name) {
+                let area = areas
+                    .get(&w.id)
+                    .and_then(|a| intersect(a, &w.rect))
+                    .unwrap_or(w.rect);
+                if let Some(shot) = cut_shot(&frame, out, area) {
+                    shots.push(shot);
+                }
+            }
+            frame.rgba.zeroize();
+        }
+        #[cfg(feature = "test-hooks")]
+        {
+            // The app each browser window's scene has, as the compositor
+            // knows it (what its mask goes by).
+            let scenes: Vec<String> = {
+                let all = self.native.lock().unwrap_or_else(|e| e.into_inner());
+                all.iter()
+                    .filter(|(_, s)| {
+                        s.window_id
+                            .is_some_and(|id| browsers.iter().any(|(w, _)| u64::from(w.id) == id))
+                    })
+                    .map(|(_, s)| format!("window {:?} is {}", s.window_id, s.app_id))
+                    .collect()
+            };
+            eprintln!(
+                "pap read: pictures for a page's words: {}; scenes: {}",
+                how.join("; "),
+                scenes.join(", ")
+            );
+        }
+        if shots.is_empty() {
+            return None;
+        }
+        let mut ink = Ink::new(shots);
+        ink.how = how.join("; ");
+        Some(ink)
     }
 
     /// Lets the accessibility switch go now (the session ended).
@@ -764,6 +1064,10 @@ impl InputHelper for PikkoHelper {
         a: &ComputerAction,
         pap_seq: Option<u64>,
     ) -> Result<(), HelperError> {
+        // A lesson never acts (ADR-0040): the helper refuses it itself.
+        if self.latch.lesson() {
+            return Err(HelperError::Failed(LESSON_REFUSES.into()));
+        }
         // The shell opens apps and needs no screen; everything else does.
         let on_screen = !matches!(
             a,
@@ -833,9 +1137,38 @@ impl InputHelper for PikkoHelper {
             .unwrap_or_else(|e| e.into_inner())
             .pixels_from(Some(&decided));
         *self.pap_rights.lock().unwrap_or_else(|e| e.into_inner()) = Some(decided);
+        // No canvas picture kept under the old rights is sent again.
+        self.end_canvases().await;
+        Ok(())
+    }
+    async fn pap_sites(
+        &self,
+        sites: std::collections::BTreeMap<String, u8>,
+    ) -> Result<(), HelperError> {
+        let decided: invoke::Decided = sites.into_iter().collect();
+        // The add-on may read the sites with `see`, and no never-show one.
+        let mut seen: Vec<String> = decided
+            .iter()
+            .filter(|(site, r)| *r & 1 != 0 && !self.config.never_show.hides_site(site))
+            .map(|(site, _)| site.clone())
+            .collect();
+        seen.sort();
+        self.browser_sites.send_if_modified(|now| {
+            let changed = *now != seen;
+            *now = seen;
+            changed
+        });
+        // From the next read, a page is read by its site's rights.
+        self.desktop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_sites(Some(decided.clone()));
+        *self.pap_sites.lock().unwrap_or_else(|e| e.into_inner()) = Some(decided);
         Ok(())
     }
     async fn pap_end(&self) -> Result<(), HelperError> {
+        // A lesson lasts its session.
+        self.latch.set_lesson(false);
         // The session is over: its teaching marks go (best effort).
         self.stop_teaching();
         let teacher = self.teacher();
@@ -845,13 +1178,22 @@ impl InputHelper for PikkoHelper {
         }
         // Input goes by the other rules again.
         *self.pap_rights.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        self.desktop
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .pixels_from(None);
+        *self.pap_sites.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        {
+            let mut desktop = self.desktop.lock().unwrap_or_else(|e| e.into_inner());
+            desktop.pixels_from(None);
+            desktop.set_sites(None);
+        }
+        self.end_canvases().await;
         let live = self.rings.lock().await.live.take();
         if let Some(c) = live {
             c.stop().await;
+        }
+        // The browser's way in goes, socket and all, and its pages with it.
+        self.browser_sites.send_replace(Vec::new());
+        let door = self.browser_door.lock().await.take();
+        if let Some(d) = door {
+            d.close().await;
         }
         // Nobody reads: the AT-SPI reader stops listening, so no events pile
         // up while the helper is idle, and apps stop sending them.
@@ -867,9 +1209,26 @@ impl InputHelper for PikkoHelper {
         self.release_switch().await;
         Ok(())
     }
+    async fn pap_canvas(&self, node: u64) -> Result<Capture, HelperError> {
+        if !self.display_reachable() {
+            return Err(HelperError::Unreachable);
+        }
+        self.canvas_now(node).await
+    }
     async fn pap_config(&self, c: PapConfig) -> Result<(), HelperError> {
+        // A lesson (ADR-0040), or a session that isn't one.
+        self.latch.set_lesson(c.lesson);
+        let addon = c.browser_addon;
         // Kept for the stages that use it (settle, canvas).
         *self.pap_config.lock().unwrap_or_else(|e| e.into_inner()) = c;
+        // The add-on's route off (ADR-0043): its way in closes, socket and
+        // pages with it.
+        if !addon {
+            let door = self.browser_door.lock().await.take();
+            if let Some(d) = door {
+                d.close().await;
+            }
+        }
         // A session reads from now: the AT-SPI reader listens at its next
         // read.
         self.listening
@@ -877,54 +1236,52 @@ impl InputHelper for PikkoHelper {
         Ok(())
     }
     async fn pap_invoke(&self, inv: PapInvoke) -> Result<PapInvokeOutcome, HelperError> {
-        if !self.display_reachable() {
-            return Err(HelperError::Unreachable);
+        if self.latch.lesson() {
+            return Err(HelperError::Failed(LESSON_REFUSES.into()));
         }
-        // The shell is asked first (R5): a locked or shared screen is refused,
-        // and while a system prompt is open nothing is done.
-        let state = elements::check(&*self.guard).await?;
-        if state.system_prompt {
-            return Ok(PapInvokeOutcome::HandOver(SYSTEM_PROMPT_OPEN.into()));
+        #[cfg(feature = "test-hooks")]
+        if let Some(ms) = std::env::var("PIKKO_HELPER_TEST_INVOKE_IN_NEXT_WAIT_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            *self.held_invoke.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((inv, std::time::Duration::from_millis(ms)));
+            eprintln!("test hook: the invoke is held for the next wait");
+            return Ok(PapInvokeOutcome::Done {
+                result_seq: 0,
+                undo_token: None,
+            });
         }
-        let mut inv = inv;
-        // agentd bounds it too; the helper's own bounds stand whoever asks.
-        inv.timeout_ms = inv.timeout_ms.clamp(100, MAX_INVOKE_TIMEOUT_MS);
-        invoke::invoke(
-            &self.desktop,
-            &self.native,
-            &self.request_ids,
-            &LiveEnv(self),
-            inv,
-        )
-        .await
+        self.invoke_now(inv).await
     }
     async fn pap_wait(
         &self,
         cond: &str,
         timeout: std::time::Duration,
     ) -> Result<pap_tree::WaitOutcome, HelperError> {
-        if !self.display_reachable() {
-            return Err(HelperError::Unreachable);
+        #[cfg(feature = "test-hooks")]
+        {
+            let held = self
+                .held_invoke
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some((inv, after)) = held {
+                let (out, done) = tokio::join!(self.wait_now(cond, timeout), async {
+                    tokio::time::sleep(after).await;
+                    // A lesson never acts, in test builds too (ADR-0040).
+                    if self.latch.lesson() {
+                        return Err(HelperError::Failed(LESSON_REFUSES.into()));
+                    }
+                    self.held_runs
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    self.invoke_now(inv).await
+                });
+                eprintln!("test hook: the held invoke ran during the wait: {done:?}");
+                return out;
+            }
         }
-        // A locked or shared screen is refused, as for any read, and while
-        // a system prompt is open nothing is read.
-        let state = elements::check(&*self.guard).await?;
-        if state.system_prompt {
-            return Err(HelperError::Failed(SYSTEM_PROMPT_OPEN.into()));
-        }
-        // A wait before any read still watches the apps' own trees, and
-        // the student's own input.
-        self.follow_rings().await;
-        self.ensure_activity();
-        crate::pap::serve::serve_wait(
-            &self.desktop,
-            &self.native,
-            cond,
-            timeout,
-            self,
-            &self.config.waits,
-        )
-        .await
+        self.wait_now(cond, timeout).await
     }
     async fn pap_teach(&self, marks: Vec<Mark>) -> Result<(), HelperError> {
         if let Some(why) = marks_problem(&marks) {
@@ -1103,6 +1460,9 @@ impl crate::pap::wait::WaitWatch for PikkoHelper {
     async fn your_turn(&self, words: &str) {
         let _ = InputHelper::bar(self, BarState::NeedsYou(words.to_string())).await;
     }
+    fn lesson(&self) -> bool {
+        self.latch.lesson()
+    }
 }
 
 const SYSTEM_PROMPT_OPEN: &str = "This needs you: Your computer is asking you to prove it's you.";
@@ -1114,6 +1474,90 @@ async fn windows_now(windows: Arc<dyn WindowSource>) -> Result<Vec<CompWindow>, 
         .await
         .map_err(|_| HelperError::Failed(CANT_LIST.into()))?
         .map_err(|_| HelperError::Failed(CANT_LIST.into()))
+}
+
+/// The processes that own a browser's window now (Task 44c): a window whose
+/// app is a browser by its unit (proven), never by what it calls itself.
+struct LiveOwners(Arc<dyn WindowSource>);
+
+#[async_trait]
+impl Owners for LiveOwners {
+    async fn browsers(&self) -> Vec<(i32, String)> {
+        let Ok(list) = windows_now(self.0.clone()).await else {
+            return Vec::new();
+        };
+        let mut out: Vec<(i32, String)> = list
+            .iter()
+            .filter_map(|w| {
+                let who = crate::pap::desktop::identify(w, &proc_scope_app_id);
+                (who.in_unit && !who.unproven && pap_tree::is_browser(&who.app))
+                    .then_some((w.pid, who.app))
+            })
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+}
+
+/// Whether every browser window on screen `out` is one colour in `frame`
+/// (a sample of it).
+fn one_colour(frame: &RgbaFrame, out: &OutputInfo, browsers: &[(&CompWindow, String)]) -> bool {
+    let mut first: Option<[u8; 3]> = None;
+    for (w, _) in browsers.iter().filter(|(w, _)| w.output == out.name) {
+        let Some((l, t, bw, bh)) =
+            super::layout::window_pixels(frame.width, frame.height, out, w.rect)
+        else {
+            continue;
+        };
+        for y in (t..t + bh).step_by(7) {
+            for x in (l..l + bw).step_by(7) {
+                let i = (y as usize * frame.width as usize + x as usize) * 4;
+                let Some(p) = frame.rgba.get(i..i + 3) else {
+                    continue;
+                };
+                let c = [p[0], p[1], p[2]];
+                match first {
+                    None => first = Some(c),
+                    Some(f) if f != c => return false,
+                    _ => {}
+                }
+            }
+        }
+    }
+    true
+}
+
+/// The part of `a` inside `b`, if any.
+fn intersect(a: &Rect, b: &Rect) -> Option<Rect> {
+    let (l, t) = (a.x.max(b.x), a.y.max(b.y));
+    let (r, btm) = (
+        (a.x + a.width).min(b.x + b.width),
+        (a.y + a.height).min(b.y + b.height),
+    );
+    (r > l && btm > t).then_some(Rect {
+        x: l,
+        y: t,
+        width: r - l,
+        height: btm - t,
+    })
+}
+
+/// The part of `frame` (all of screen `out`) at `area` (screen points), as
+/// a cut that knows where it is.
+fn cut_shot(frame: &RgbaFrame, out: &OutputInfo, area: Rect) -> Option<Shot> {
+    let (left, top, w, h) = super::layout::window_pixels(frame.width, frame.height, out, area)?;
+    let cut = super::layout::crop_window(frame, out, area)?;
+    Some(Shot {
+        area: Rect {
+            x: f64::from(out.x) + f64::from(left) / out.scale,
+            y: f64::from(out.y) + f64::from(top) / out.scale,
+            width: f64::from(w) / out.scale,
+            height: f64::from(h) / out.scale,
+        },
+        scale: out.scale,
+        frame: cut,
+    })
 }
 
 /// The helper's live side, as `invoke` sees it (Task 17).
@@ -1194,6 +1638,41 @@ impl BridgeBus for LiveEnv<'_> {
     fn rate(&self) -> &BridgeRate {
         &self.0.bridge_rate
     }
+    async fn page_still(&self, page: &NodeRef, url: &str) -> Result<bool, HelperError> {
+        let atspi = self.0.atspi.clone();
+        let (page, url) = (page.clone(), url.to_string());
+        Ok(tokio::task::spawn_blocking(move || {
+            let mut slot = atspi.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.is_none() {
+                *slot = ZbusAtspi::connect()
+                    .ok()
+                    .map(|r| AtspiTree::new(r, Vec::new()));
+            }
+            slot.as_mut().is_some_and(|tree| {
+                bridge_act::page_is_at(
+                    tree.reader_mut(),
+                    &page,
+                    &url,
+                    std::time::Duration::from_millis(300),
+                ) == Ok(true)
+            })
+        })
+        .await
+        .unwrap_or(false))
+    }
+    fn site_acts(&self, site: &str) -> bool {
+        // Never-show sites are never in it (agentd leaves them out), and
+        // never read either.
+        !self.0.config.never_show.hides_site(site)
+            && self
+                .0
+                .pap_sites
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .and_then(|s| s.get(site))
+                .is_some_and(|r| u32::from(*r) & crate::pap::sources::ACT != 0)
+    }
     async fn run(&self, job: BridgeJob, began: Instant) -> Result<BusDone, HelperError> {
         let (atspi, linger) = (self.0.atspi.clone(), self.0.linger.clone());
         let latch = self.0.latch.clone();
@@ -1257,6 +1736,14 @@ impl perform::Surface for Live<'_> {
     async fn run(&self, act: Act, screens: Vec<Rect>) -> Result<(), HelperError> {
         self.0.run_act(act, screens).await
     }
+    async fn focused_window(&self) -> Result<Option<(String, String)>, HelperError> {
+        let list = windows_now(self.0.windows.clone()).await?;
+        Ok(list
+            .into_iter()
+            .filter(|w| w.focused() && !w.minimised())
+            .min_by_key(|w| w.stacking)
+            .map(|w| (w.app_id, w.title)))
+    }
     async fn pap_ref(
         &self,
         state: &elements::GuardState,
@@ -1294,14 +1781,71 @@ impl perform::Surface for Live<'_> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let sources = self.0.native.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(invoke::input_refusal_with(
-            &list,
-            &sources,
-            at,
-            decided.as_ref(),
-            &proc_scope_app_id,
-        ))
+        let refused = {
+            let sources = self.0.native.lock().unwrap_or_else(|e| e.into_inner());
+            invoke::input_refusal_with(&list, &sources, at, decided.as_ref(), &proc_scope_app_id)
+        };
+        if let Some(w) = refused {
+            return Ok(Some(w));
+        }
+        // A text-loop session: a browser's page by its site (Task 44a).
+        if decided.is_none() {
+            return Ok(None);
+        }
+        let sites = self
+            .0
+            .pap_sites
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let (verdict, doc) = {
+            let desktop = self.0.desktop.lock().unwrap_or_else(|e| e.into_inner());
+            let sent = desktop.sent_trees();
+            let v = invoke::site_refusal(
+                &list,
+                at,
+                &sent,
+                &|id| desktop.window_of_node(id),
+                sites.as_ref(),
+                &proc_scope_app_id,
+            );
+            let doc = match &v {
+                invoke::SiteVerdict::Recheck { page, .. } => desktop.atspi_object(*page),
+                _ => None,
+            };
+            (v, doc)
+        };
+        match verdict {
+            invoke::SiteVerdict::Fine => Ok(None),
+            invoke::SiteVerdict::Refuse(w) => Ok(Some(w)),
+            // The page may have moved to another site since the tree was
+            // read: its address now, just before the input (one call).
+            invoke::SiteVerdict::Recheck { site, .. } => {
+                let Some(doc) = doc else {
+                    return Ok(Some(invoke::SITE_CHANGED_WORDS));
+                };
+                let atspi = self.0.atspi.clone();
+                let still = tokio::task::spawn_blocking(move || {
+                    let mut slot = atspi.lock().unwrap_or_else(|e| e.into_inner());
+                    if slot.is_none() {
+                        *slot = ZbusAtspi::connect()
+                            .ok()
+                            .map(|r| AtspiTree::new(r, Vec::new()));
+                    }
+                    slot.as_mut().is_some_and(|tree| {
+                        bridge_act::page_is_still(
+                            tree.reader_mut(),
+                            &doc,
+                            &site,
+                            std::time::Duration::from_millis(300),
+                        ) == Ok(true)
+                    })
+                })
+                .await
+                .unwrap_or(false);
+                Ok((!still).then_some(invoke::SITE_CHANGED_WORDS))
+            }
+        }
     }
 }
 
@@ -1443,5 +1987,157 @@ mod log_tests {
         }
         assert_eq!(native_line_due(&last, (3, 1)), Some((3, 1)));
         assert_eq!(native_line_due(&last, (0, 0)), Some((0, 0)), "all gone");
+    }
+}
+
+/// ADR-0040: while a lesson's flag is on, the helper itself refuses all of
+/// the assistant's own input, whatever agentd asks. The flag lasts one
+/// session: `pap_end` clears it, and a new helper (a restart) starts
+/// without it.
+#[cfg(test)]
+mod lesson_tests {
+    use super::*;
+    use pikko_agent::computer::{Button, NeverShow, Point, Target};
+
+    fn helper() -> PikkoHelper {
+        PikkoHelper::new(PikkoConfig {
+            never_show: NeverShow::default(),
+            display: std::path::PathBuf::from("/nonexistent/plutos-lesson-test/wayland-0"),
+            force_screencopy: false,
+            rings: Default::default(),
+            waits: Default::default(),
+        })
+    }
+
+    fn refused<T: std::fmt::Debug>(r: Result<T, HelperError>) -> bool {
+        matches!(r, Err(HelperError::Failed(w)) if w == LESSON_REFUSES)
+    }
+
+    /// Test builds: a named action held for the next wait (the rig's
+    /// `PIKKO_HELPER_TEST_INVOKE_IN_NEXT_WAIT_MS`) never runs in a lesson.
+    #[cfg(feature = "test-hooks")]
+    #[tokio::test]
+    async fn a_held_invoke_never_runs_in_a_lesson() {
+        let h = helper();
+        let inv = PapInvoke {
+            node: Some(5),
+            action: "press".into(),
+            params: serde_json::json!({}),
+            change_id: uuid::Uuid::new_v4(),
+            pap_seq: 1,
+            risk: pap_tree::Risk::Read,
+            wait_for: None,
+            timeout_ms: 2000,
+            press_unchecked: false,
+        };
+        *h.held_invoke.lock().unwrap() = Some((inv, std::time::Duration::from_millis(1)));
+        h.pap_config(PapConfig {
+            lesson: true,
+            ..PapConfig::default()
+        })
+        .await
+        .unwrap();
+        let _ = h
+            .pap_wait("pressed save", std::time::Duration::from_millis(50))
+            .await;
+        assert_eq!(h.held_runs.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(h.held_invoke.lock().unwrap().is_none(), "dropped, not kept");
+    }
+
+    #[tokio::test]
+    async fn a_lesson_refuses_the_assistants_own_input() {
+        let lesson = PapConfig {
+            lesson: true,
+            ..PapConfig::default()
+        };
+        let click = ComputerAction::Click {
+            target: Target::Point(Point { x: 1.0, y: 1.0 }),
+            button: Button::Left,
+            count: 1,
+        };
+        let typing = ComputerAction::Type { text: "a".into() };
+        let invoke = PapInvoke {
+            node: Some(5),
+            action: "press".into(),
+            params: serde_json::json!({}),
+            change_id: uuid::Uuid::new_v4(),
+            pap_seq: 1,
+            risk: pap_tree::Risk::Read,
+            wait_for: None,
+            timeout_ms: 2000,
+            press_unchecked: false,
+        };
+        let h = helper();
+        assert!(!refused(h.perform(&click).await), "no lesson yet");
+        h.pap_config(lesson.clone()).await.unwrap();
+        assert!(refused(h.perform(&click).await));
+        assert!(refused(h.perform_seen(&typing, Some(3)).await));
+        assert!(refused(h.pap_invoke(invoke.clone()).await));
+        // The session ends: no longer a lesson.
+        tokio::time::timeout(std::time::Duration::from_secs(10), h.pap_end())
+            .await
+            .expect("pap_end answers")
+            .unwrap();
+        assert!(!refused(h.perform(&click).await));
+        assert!(!refused(h.pap_invoke(invoke.clone()).await));
+        // A session that isn't a lesson turns it off too.
+        h.pap_config(lesson).await.unwrap();
+        h.pap_config(PapConfig::default()).await.unwrap();
+        assert!(!refused(h.perform(&click).await));
+        // A restarted helper starts without it.
+        assert!(!refused(helper().perform(&click).await));
+    }
+}
+
+/// ADR-0043: the browser add-on's route for web pages is off unless agentd
+/// says `browser_addon`. Off, the helper never opens the browser's socket
+/// (the bridge reads every page); on, it opens it as Task 44c does.
+#[cfg(all(test, target_os = "linux"))]
+mod browser_route_tests {
+    use super::*;
+    use pikko_agent::computer::NeverShow;
+
+    fn helper() -> PikkoHelper {
+        PikkoHelper::new(PikkoConfig {
+            never_show: NeverShow::default(),
+            display: std::path::PathBuf::from("/nonexistent/plutos-route-test/wayland-0"),
+            force_screencopy: false,
+            rings: Default::default(),
+            waits: Default::default(),
+        })
+    }
+
+    #[tokio::test]
+    async fn the_browser_socket_opens_only_with_the_route_on() {
+        let runtime = std::env::temp_dir().join(format!("pap-route-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&runtime);
+        std::fs::create_dir_all(&runtime).unwrap();
+        let socket = socket_in(&runtime);
+        let h = helper();
+        let sites =
+            std::collections::BTreeMap::from([("https://mail.example.com".to_string(), 3u8)]);
+        // Off (the default): a session that decided sites reads, and no socket.
+        h.pap_config(PapConfig::default()).await.unwrap();
+        h.pap_sites(sites.clone()).await.unwrap();
+        h.open_browser_door_in(Some(&runtime)).await;
+        assert!(!socket.exists(), "no socket with the route off");
+        // On: the socket, as before.
+        h.pap_config(PapConfig {
+            browser_addon: true,
+            ..PapConfig::default()
+        })
+        .await
+        .unwrap();
+        h.open_browser_door_in(Some(&runtime)).await;
+        assert!(socket.exists(), "the socket with the route on");
+        // Turned off again: it goes at once.
+        h.pap_config(PapConfig::default()).await.unwrap();
+        assert!(
+            !socket.exists(),
+            "the socket goes when the route is turned off"
+        );
+        h.open_browser_door_in(Some(&runtime)).await;
+        assert!(!socket.exists(), "and doesn't come back");
+        let _ = std::fs::remove_dir_all(&runtime);
     }
 }

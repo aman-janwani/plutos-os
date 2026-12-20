@@ -37,6 +37,19 @@ How each row is worked out (see README.md):
   helper the sampler never found is no data; one it saw and then lost
   ("gone") was not running.
 
+- Wait-for latency (stage 4, Task 30): the PAP path's settles, in three
+  groups. Test builds of apps stamp their idle frames
+  (Settle.test_sent_unix_us), and test builds of the helper and agentd log
+  idle_wake_ms (from that frame to agentd waking from its wait) and
+  idle_stable_ms (from it to the screen's last change before it settled,
+  when it came during the wait). An idle frame during the wait gives the
+  wait-for latency itself; one after the step's action began but before
+  the wait gives the act's tail plus the whole wait. A settle with no such
+  frame is the helper looking again: apps read through the accessibility
+  bridge, or an app that was never busy. The groups may be different apps,
+  so no ratio is drawn. Medians and 95th percentiles by nearest rank; under
+  20 values, the largest in place of the 95th.
+
 Rows a stage needs that this harness doesn't measure yet are placeholders:
 every cell says "placeholder" and the result names the task that will
 measure them, so nobody reads them as results.
@@ -57,6 +70,9 @@ PATHS = ("screenshot", "pap")
 PARTS = ("read_ms", "redact_ms", "model_ms", "act_ms", "settle_ms")
 # Inside settle_ms: the settle's reads and the changes they saw (counts only).
 SETTLE = ("settle_reads", "settle_read_ms", "settle_changes")
+# Stage 4: from an app's idle frame to agentd waking, and to the screen's
+# last change (null on a step with no stamped idle frame).
+IDLE = ("idle_wake_ms", "idle_stable_ms")
 SCRIPTED = "scripted: not a measurement"
 IDLE_CPU_PCT_MAX = 1.0
 IDLE_WAKEUPS_MAX = 1.0
@@ -77,8 +93,11 @@ STAGE1_ROWS = (
     "Laptop cost (idle)",
 )
 
+# Every stage 4 row (t_pap_bench.sh checks it is printed).
+STAGE4_ROWS = ("Wait-for latency",)
+
 # The spec's rows for later stages, with their targets and the plan task
-# that will measure them. Until then each is a placeholder.
+# that measures them. A row not in MEASURED is a placeholder until then.
 LATER_ROWS = (
     ("Offline task", (7,), "Pass", "Task 39"),
     ("Protocol overhead", (3,), "Under 10 ms per step", "Task 27"),
@@ -152,9 +171,13 @@ def merge_steps(lines):
             continue
         key = (path, task, run, n)
         s = steps.setdefault(key, {p: 0.0 for p in PARTS + SETTLE} | {
-            "prompt_tokens": None, "screen_bytes": 0, "picture": False, "fallback": None})
+            "prompt_tokens": None, "screen_bytes": 0, "picture": False, "fallback": None}
+            | {k: None for k in IDLE})
         for p in PARTS + SETTLE:
             s[p] += float(l.get(p) or 0.0)
+        for k in IDLE:
+            if l.get(k) is not None:
+                s[k] = float(l[k])
         if s["prompt_tokens"] is None:
             s["prompt_tokens"] = l.get("prompt_tokens")
         s["screen_bytes"] += int(l.get("screen_bytes") or 0)
@@ -480,6 +503,80 @@ def stage1_rows(d):
     return rows
 
 
+def pct(xs, q):
+    """The q-th percentile by nearest rank, or None.
+
+    >>> pct([5, 1, 3], 50), pct([1, 2, 3, 4], 50), pct([], 50)
+    (3, 2, None)
+    """
+    xs = sorted(xs)
+    if not xs:
+        return None
+    rank = -(-q * len(xs) // 100)  # ceil(q n / 100)
+    return xs[max(1, rank) - 1]
+
+
+def wait_numbers(d):
+    """The PAP path's settles (steps that waited), in three groups: an app's
+    stamped idle frame came during the wait (`inside`, idle_stable_ms set),
+    after the step's action began but before the wait (`before`), or not at
+    all, so the helper looked again (`looked`)."""
+    inside, before, looked = [], [], []
+    for (path, _, _, _), s in d["steps"].items():
+        if path != "pap" or not s["settle_reads"]:
+            continue
+        if s["idle_wake_ms"] is None:
+            looked.append(s)
+        elif s["idle_stable_ms"] is not None:
+            inside.append(s)
+        else:
+            before.append(s)
+    return {"inside": inside, "before": before, "looked": looked}
+
+
+def spread(xs):
+    """p50 and p95 of xs in whole ms; under 20 values, p50 and the largest
+    (the p95 of so few is only the largest).
+
+    >>> spread([5, 1, 3])
+    'p50 3 / max 5 ms'
+    """
+    if len(xs) >= 20:
+        return f"p50 {fmt_int(pct(xs, 50))} / p95 {fmt_int(pct(xs, 95))} ms"
+    return f"p50 {fmt_int(pct(xs, 50))} / max {fmt_int(max(xs) if xs else None)} ms"
+
+
+def wait_row(d, target):
+    """Wait-for latency (stage 4): from an app's idle frame to agentd waking,
+    for frames that came during the wait (the wait-for latency itself) and
+    before it (the act's tail plus the whole wait), with the settles where
+    the helper looked again beside them. The groups may be different apps,
+    so no ratio is drawn between them."""
+    w = wait_numbers(d)
+    col = lambda group, key: [s[key] for s in group]
+    cells = []
+    if w["inside"]:
+        g = w["inside"]
+        cells.append(f"idle frame in the wait ({len(g)}): idle to awake {spread(col(g, 'idle_wake_ms'))}, "
+                     f"idle to stable {spread(col(g, 'idle_stable_ms'))}, settle {spread(col(g, 'settle_ms'))}")
+    if w["before"]:
+        g = w["before"]
+        cells.append(f"idle frame before the wait ({len(g)}): idle to awake {spread(col(g, 'idle_wake_ms'))}, "
+                     f"settle {spread(col(g, 'settle_ms'))}")
+    if w["looked"]:
+        g = w["looked"]
+        cells.append(f"no idle frame, the helper looked again ({len(g)}): settle {spread(col(g, 'settle_ms'))}")
+    told = w["inside"] or w["before"]
+    pap = "; ".join(cells) if cells else "—"
+    if cells and not told:
+        pap = "no stamped idle frame; " + pap
+    return ("Wait-for latency", "— (no settle)", pap, "—", target, "report only" if told else "no data")
+
+
+# Rows of later stages this harness measures, by label.
+MEASURED = {"Wait-for latency": wait_row}
+
+
 def rows_for(d, stages):
     out = []
     if 1 in stages:
@@ -493,7 +590,11 @@ def rows_for(d, stages):
             keep |= {"Laptop cost (working)", "Laptop cost (idle)"}
         out += [r for r in stage1_rows(d) if r[0] in keep]
     for label, row_stages, target, task in LATER_ROWS:
-        if set(row_stages) & set(stages):
+        if not set(row_stages) & set(stages):
+            continue
+        if label in MEASURED:
+            out.append(MEASURED[label](d, target))
+        else:
             out.append((label, PLACEHOLDER, PLACEHOLDER, PLACEHOLDER, target,
                         placeholder_result(task)))
     return out
@@ -788,6 +889,46 @@ def self_test():
     for label in ("Snapshot time", "Ring overflow and resync", "Invoke round trip"):
         assert later[label][5].startswith("placeholder:"), later[label]
     assert "Laptop cost (idle)" in later
+
+    # Stage 4 (Task 30): wait-for latency. A step's idle times may come on
+    # either of its lines (a yes's action is the second).
+    steps5, _ = merge_steps([
+        {"path": "pap", "task": "t", "run": 1, "step": 1, "idle_wake_ms": None},
+        {"path": "pap", "task": "t", "run": 1, "step": 1, "idle_wake_ms": 12.5, "idle_stable_ms": 3}])
+    got = steps5[("pap", "t", 1, 1)]
+    assert (got["idle_wake_ms"], got["idle_stable_ms"]) == (12.5, 3.0), got
+    # No stamped idle frame: no data.
+    data5 = load(d)
+    rows5 = {r[0]: r for r in rows_for(data5, {4})}
+    assert tuple(rows5) == STAGE4_ROWS, tuple(rows5)
+    assert rows5["Wait-for latency"][5] == "no data", rows5
+    # Three settles an app's idle frame ended (two of the frames came during
+    # the wait, one before it began), one where the helper looked again.
+    pap_keys = sorted(k for k in data5["steps"] if k[0] == "pap")
+    for k in pap_keys:
+        data5["steps"][k]["settle_reads"] = 1.0
+    for k, wake, stable, settle in zip(pap_keys, (170.0, 180.0, 400.0), (10.0, None, 30.0),
+                                       (160.0, 175.0, 390.0)):
+        data5["steps"][k].update(idle_wake_ms=wake, idle_stable_ms=stable, settle_ms=settle)
+    data5["steps"][pap_keys[3]]["settle_ms"] = 350.0
+    row = rows_for(data5, {4})[0]
+    assert row[2] == ("idle frame in the wait (2): idle to awake p50 170 / max 400 ms, "
+                      "idle to stable p50 10 / max 30 ms, settle p50 160 / max 390 ms; "
+                      "idle frame before the wait (1): idle to awake p50 180 / max 180 ms, "
+                      "settle p50 175 / max 175 ms; "
+                      "no idle frame, the helper looked again (1): settle p50 350 / max 350 ms"), row
+    # The groups may be different apps: no ratio between them.
+    assert row[3] == "—", row
+    assert row[4] == "Report against the look-again loop" and row[5] == "report only", row
+    # From 20 values on, the spread is a p95; below that, the largest.
+    assert spread(list(range(1, 21))) == "p50 10 / p95 19 ms", spread(list(range(1, 21)))
+    assert spread([1, 2, 3]) == "p50 2 / max 3 ms"
+    # The screenshot path never counts, nor a step that didn't wait.
+    data5["steps"][("screenshot", "t", 1, 1)].update(settle_reads=1.0, idle_wake_ms=1.0)
+    data5["steps"][pap_keys[3]]["settle_reads"] = 0.0
+    row = rows_for(data5, {4})[0]
+    assert "(1): settle p50 350" not in row[2] and "in the wait (2)" in row[2], row
+    assert "| Wait-for latency |" in render(data5, {4})
 
     text = render(load(d), {1})
     for label in STAGE1_ROWS:

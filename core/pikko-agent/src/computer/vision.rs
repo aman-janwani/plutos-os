@@ -354,6 +354,28 @@ impl VisionModel for OpenAiVisionModel {
         self.first_call(reply)
     }
 
+    /// A lesson's step (Task 33): its own instructions and tools, which
+    /// offer nothing that acts (`show_me`).
+    async fn next_lesson_turns(
+        &self,
+        goal: &str,
+        turns: &[Turn],
+        picture: Option<&[u8]>,
+    ) -> Result<(String, Value), ModelError> {
+        let text = turns_text(goal, turns);
+        self.ignored.store(0, Ordering::Relaxed);
+        let user = match picture.filter(|_| !self.on_device) {
+            Some(png) => Msg::user_with_image(&text, png),
+            None => Msg::user(&text),
+        };
+        let msgs = [Msg::system(&super::show_me::system_prompt()), user];
+        let reply = self
+            .client
+            .chat(&msgs, &super::show_me::tool_schemas())
+            .await?;
+        self.first_call(reply)
+    }
+
     fn last_usage(&self) -> Option<Usage> {
         self.client.last_usage()
     }

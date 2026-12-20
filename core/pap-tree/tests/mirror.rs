@@ -357,11 +357,25 @@ fn activated_frames_are_reported_by_apply() {
 fn settle_sets_busy() {
     let mut m = form(3, States::ENABLED);
     assert!(!m.busy());
-    m.apply(&frame(4, 3, Body::Settle(pb::Settle { busy: true })))
-        .unwrap();
+    m.apply(&frame(
+        4,
+        3,
+        Body::Settle(pb::Settle {
+            busy: true,
+            test_sent_unix_us: None,
+        }),
+    ))
+    .unwrap();
     assert!(m.busy());
-    m.apply(&frame(5, 4, Body::Settle(pb::Settle { busy: false })))
-        .unwrap();
+    m.apply(&frame(
+        5,
+        4,
+        Body::Settle(pb::Settle {
+            busy: false,
+            test_sent_unix_us: None,
+        }),
+    ))
+    .unwrap();
     assert!(!m.busy());
 }
 

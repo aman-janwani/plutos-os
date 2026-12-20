@@ -465,6 +465,24 @@ pub fn refuse_hidden_target(e: &Element, never_show: &NeverShow) -> Option<Helpe
     must_hide(e, never_show).then(|| HelperError::Failed(NOT_ALLOWED.into()))
 }
 
+/// Keys never go to a window that is never shown: one whose own app id is
+/// on the list (Plutos Browser's private windows and its saved-password
+/// fill window among them), or whose title has one of the list's words. Judged with
+/// the window that has the keyboard as the keys are sent, so a window that
+/// took the keyboard after the action was judged takes none (ADR-0037).
+pub fn refuse_keys_to(app_id: &str, title: &str, never_show: &NeverShow) -> Option<HelperError> {
+    let title_lower = title.to_lowercase();
+    let hidden = never_show
+        .bundle_ids
+        .iter()
+        .any(|b| b.eq_ignore_ascii_case(app_id))
+        || never_show
+            .title_words
+            .iter()
+            .any(|w| !w.is_empty() && title_lower.contains(&w.to_lowercase()));
+    hidden.then(|| HelperError::Failed(NOT_ALLOWED.into()))
+}
+
 // ---- Input -----------------------------------------------------------------
 
 /// Lines to scroll: (vertical, horizontal). Positive is up / left.

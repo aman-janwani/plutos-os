@@ -2,6 +2,11 @@
 //! with a command channel. It tracks the screens (hotplug included) and runs
 //! one capture at a time. The thread starts with the first screen request and
 //! ends when the handle is dropped.
+//!
+//! A canvas's pictures (PAP Task 35) keep one ext-image-copy-capture
+//! session of their screen open between copies (`State::watch`): the
+//! compositor then copies only once something on the screen changed, and
+//! says what (damage). While nothing changes, nothing is copied.
 
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
@@ -26,6 +31,7 @@ use pikko_wl_protocols::plutos_agent::client::plutos_agent_capture_v1::PlutosAge
 use super::capture::{COPY_FAILED, Fail, Job, UNREADABLE, start_capture};
 use super::layout::{OutputInfo, RgbaFrame};
 use super::outputs::OutputEntry;
+use super::tiles::PxRect;
 
 /// How long one capture may take, from request to pixels.
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -48,6 +54,14 @@ pub struct State {
     pub masked: bool,
     pub job: Option<Job>,
     pub next_job: u64,
+    /// The canvas copies' session, kept between copies (its frame is in
+    /// `job` while one is under way).
+    pub watch: Option<Job>,
+    /// The canvas node the kept session last copied for.
+    pub watch_node: Option<u64>,
+    /// The kept session's last frame was dropped unanswered at its
+    /// deadline: what changed may have been told to it and lost.
+    pub watch_stale: bool,
 }
 
 impl State {
@@ -73,8 +87,27 @@ impl State {
     }
 }
 
+/// What a canvas copy gives (Task 35).
+pub enum CanvasCopy {
+    /// A new picture of the screen, and the parts of it that changed since
+    /// the last one (all of it for a fresh session).
+    Frame(RgbaFrame, Vec<PxRect>),
+    /// Nothing on the screen changed in the wait: nothing was copied.
+    Unchanged,
+}
+
 enum Cmd {
     Outputs(oneshot::Sender<Vec<OutputInfo>>),
+    CanvasCopy {
+        output: String,
+        force_screencopy: bool,
+        mask: Option<Vec<String>>,
+        node: u64,
+        restart: bool,
+        wait: Duration,
+        reply: oneshot::Sender<Result<CanvasCopy, HelperError>>,
+    },
+    CanvasEnd,
     Capture {
         output: String,
         force_screencopy: bool,
@@ -159,6 +192,43 @@ impl WlHandle {
             reply,
         })?;
         rx.await.map_err(|_| HelperError::Unreachable)?
+    }
+
+    /// The next picture of the named screen for a canvas (Task 35), masked
+    /// as `capture` is. The screen's copy session stays open between calls
+    /// (`restart` opens a fresh one, whose first copy comes at once and is
+    /// all new): a copy comes only once something on the screen changed
+    /// since the last, with what changed; when nothing did within `wait`,
+    /// nothing is copied. Without ext-image-copy-capture every call is one
+    /// whole new picture. A copy for canvas `node` whose session last
+    /// copied for another node, or whose last frame was dropped at its
+    /// deadline, opens a fresh one: the changes the other copy (or the lost
+    /// frame) took are never missed (Task 35 fix round 1).
+    pub async fn canvas_copy(
+        &self,
+        output: &str,
+        force_screencopy: bool,
+        mask: Option<Vec<String>>,
+        node: u64,
+        restart: bool,
+        wait: Duration,
+    ) -> Result<CanvasCopy, HelperError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(Cmd::CanvasCopy {
+            output: output.to_string(),
+            force_screencopy,
+            mask,
+            node,
+            restart,
+            wait,
+            reply,
+        })?;
+        rx.await.map_err(|_| HelperError::Unreachable)?
+    }
+
+    /// No canvas is pictured for now: the copy session closes.
+    pub fn canvas_end(&self) {
+        let _ = self.send(Cmd::CanvasEnd);
     }
 }
 
@@ -277,7 +347,200 @@ fn handle(cmd: Cmd, conn: &Connection, queue: &mut EventQueue<State>, state: &mu
             };
             let _ = reply.send(result);
         }
+        Cmd::CanvasCopy {
+            output,
+            force_screencopy,
+            mask,
+            node,
+            restart,
+            wait,
+            reply,
+        } => {
+            let masked = mask.is_some();
+            let ask = CanvasAsk {
+                name: &output,
+                force_screencopy,
+                node,
+                restart,
+                wait,
+            };
+            let result = if fresh {
+                set_mask(state, mask.as_deref())
+                    .and_then(|()| canvas_copy(&ask, conn, queue, state))
+                    .map_err(|e| match e {
+                        HelperError::Failed(w)
+                            if masked && (w == COPY_FAILED || w == UNREADABLE) =>
+                        {
+                            failed(pikko_agent::computer::session::CANT_HIDE)
+                        }
+                        e => e,
+                    })
+            } else {
+                end_watch(state);
+                Err(HelperError::Unreachable)
+            };
+            let _ = reply.send(result);
+        }
+        Cmd::CanvasEnd => {
+            end_watch(state);
+            let _ = conn.flush();
+        }
     }
+}
+
+/// Closes the canvas copies' session, if one is open.
+fn end_watch(state: &mut State) {
+    if let Some(job) = state.watch.take() {
+        job.destroy();
+    }
+    state.watch_node = None;
+    state.watch_stale = false;
+}
+
+/// One canvas copy asked for.
+struct CanvasAsk<'a> {
+    name: &'a str,
+    force_screencopy: bool,
+    node: u64,
+    restart: bool,
+    wait: Duration,
+}
+
+/// Whether a canvas copy for `node` on screen `global` needs a fresh copy
+/// session (whose first frame is all new and comes at once) rather than
+/// the kept one, `kept` being that session's screen, the node it last
+/// copied for, and whether its last frame was dropped at its deadline.
+/// Fresh when asked, when none is kept, for another screen or another
+/// node (that copy took what changed since this node's last), or after a
+/// dropped frame (its changes may have been told to it and lost).
+fn fresh_watch(
+    restart: bool,
+    kept: Option<(u32, Option<u64>, bool)>,
+    global: u32,
+    node: u64,
+) -> bool {
+    match kept {
+        None => true,
+        Some((screen, last, stale)) => restart || stale || screen != global || last != Some(node),
+    }
+}
+
+/// One canvas copy (see [`WlHandle::canvas_copy`]). A kept session that
+/// fails (the screen changed size, the session stopped) is closed and the
+/// copy tried once more on a fresh one.
+fn canvas_copy(
+    ask: &CanvasAsk,
+    conn: &Connection,
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+) -> Result<CanvasCopy, HelperError> {
+    let (name, wait) = (ask.name, ask.wait);
+    let Some(entry) = state
+        .outputs
+        .iter()
+        .find(|o| o.info().is_some_and(|i| i.name == name))
+    else {
+        end_watch(state);
+        return Err(failed(SCREEN_GONE));
+    };
+    let (global, wl) = (entry.global, entry.wl.clone());
+    // No ext capture: one whole picture, all of it new.
+    if ask.force_screencopy
+        || state.ext_source_manager.is_none()
+        || state.ext_copy_manager.is_none()
+    {
+        end_watch(state);
+        let frame = capture(name, ask.force_screencopy, conn, queue, state)?;
+        let all = PxRect::new(0, 0, frame.width, frame.height);
+        return Ok(CanvasCopy::Frame(frame, vec![all]));
+    }
+    let kept = state
+        .watch
+        .as_ref()
+        .map(|j| (j.output_global, state.watch_node, state.watch_stale));
+    if fresh_watch(ask.restart, kept, global, ask.node) {
+        end_watch(state);
+    }
+    state.watch_node = Some(ask.node);
+    state.watch_stale = false;
+    let qh = queue.handle();
+    let kept = state.watch.take();
+    let again = kept.is_some();
+    let deadline = match kept {
+        Some(mut job) => {
+            job.rearm(&qh);
+            state.job = Some(job);
+            Instant::now() + wait
+        }
+        None => {
+            if let Err(words) = start_capture(state, &qh, global, &wl, false) {
+                return Err(failed(words));
+            }
+            Instant::now() + CAPTURE_TIMEOUT
+        }
+    };
+    #[cfg(feature = "test-hooks")]
+    eprintln!(
+        "canvas: {} the copy session",
+        if again { "kept" } else { "opened" }
+    );
+    let outcome = loop {
+        if let Some(r) = state.job.as_mut().and_then(|j| j.result.take()) {
+            break Some(r);
+        }
+        if Instant::now() >= deadline {
+            // A last look at what already came, then the frame is given up.
+            let _ = pump(conn, queue, state, None, 0);
+            break state.job.as_mut().and_then(|j| j.result.take());
+        }
+        if pump(conn, queue, state, None, 50).is_err() {
+            break Some(Err(Fail::Other(
+                "I lost the connection to the screen.".to_string(),
+            )));
+        }
+    };
+    let Some(mut job) = state.job.take() else {
+        return Err(failed(COPY_FAILED));
+    };
+    let result = match outcome {
+        // Nothing changed in the wait: the frame goes, the session stays.
+        // Its `ready` may yet be on the way, with what changed: the next
+        // copy opens a fresh session, so nothing it told is lost.
+        None if again => {
+            job.drop_frame();
+            state.watch = Some(job);
+            state.watch_stale = true;
+            Ok(CanvasCopy::Unchanged)
+        }
+        None => {
+            job.destroy();
+            Err(failed(TOO_SLOW))
+        }
+        Some(Ok(frame)) => {
+            let damage = job.take_damage();
+            job.drop_frame();
+            state.watch = Some(job);
+            Ok(CanvasCopy::Frame(frame, damage))
+        }
+        Some(Err(f)) => {
+            job.destroy();
+            let _ = conn.flush();
+            if again {
+                let again = CanvasAsk {
+                    force_screencopy: false,
+                    restart: true,
+                    ..*ask
+                };
+                return canvas_copy(&again, conn, queue, state);
+            }
+            Err(match f {
+                Fail::Gone => failed(SCREEN_GONE),
+                Fail::Other(w) => failed(&w),
+            })
+        }
+    };
+    let _ = conn.flush();
+    result
 }
 
 /// Puts the compositor's mask on (the apps named) or off before a capture.
@@ -391,4 +654,43 @@ fn pump(
     }
     queue.dispatch_pending(state).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fresh_watch;
+
+    #[test]
+    fn a_dropped_frame_or_another_canvas_opens_a_fresh_copy_session() {
+        // Fix round 1, Important 2: a kept session's changes are this
+        // node's only while nothing else took them.
+        let (screen, node) = (7, 42);
+        assert!(!fresh_watch(
+            false,
+            Some((screen, Some(node), false)),
+            screen,
+            node
+        ));
+        assert!(fresh_watch(false, None, screen, node), "none kept");
+        assert!(
+            fresh_watch(true, Some((screen, Some(node), false)), screen, node),
+            "asked"
+        );
+        assert!(
+            fresh_watch(false, Some((screen, Some(node), true)), screen, node),
+            "the last frame was dropped at its deadline"
+        );
+        assert!(
+            fresh_watch(false, Some((screen, Some(43), false)), screen, node),
+            "another canvas copied last"
+        );
+        assert!(
+            fresh_watch(false, Some((screen, None, false)), screen, node),
+            "nobody's yet"
+        );
+        assert!(
+            fresh_watch(false, Some((8, Some(node), false)), screen, node),
+            "another screen"
+        );
+    }
 }

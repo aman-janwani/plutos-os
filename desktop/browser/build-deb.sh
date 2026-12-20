@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the pikko-browser .deb from the files in desktop/browser and the
 # release pikko-browser-host binary. From the repository root, after
-# `cargo build --release --locked --manifest-path core/Cargo.toml -p pikko-browser-host`:
+# `cargo build --release --locked --manifest-path core/Cargo.toml -p pikko-browser-host`
+# and the add-on's scripts (`cd desktop/ui && npm ci && node build.mjs`):
 #   desktop/browser/build-deb.sh [OUT_DIR] [DEB_VERSION]
 # OUT_DIR defaults to ./out; DEB_VERSION defaults to the changelog's (a
 # release tag's version replaces it). No maintainer scripts are written.
@@ -25,7 +26,11 @@ install -d "$STAGE/DEBIAN" "$STAGE/usr/share/pikko/firefox" "$STAGE/etc/firefox/
 if [ -n "${PIKKO_XPI_DIR:-}" ] && [ -f "$PIKKO_XPI_DIR/pikko-browser.xpi" ] && [ -f "$PIKKO_XPI_DIR/pikko-theme.xpi" ]; then
   install -m 0644 "$PIKKO_XPI_DIR/pikko-browser.xpi" "$PIKKO_XPI_DIR/pikko-theme.xpi" "$STAGE/usr/share/pikko/firefox/"
 else
-  (cd desktop/browser/extension && zip -q -X -r "$STAGE/usr/share/pikko/firefox/pikko-browser.xpi" .)
+  # The page tools as they ship: the PAP scripts built from TypeScript
+  # (desktop/ui/dist-addon, built by `node build.mjs` in desktop/ui).
+  desktop/browser/stage-extension.sh "$STAGE/xpi-src"
+  (cd "$STAGE/xpi-src" && zip -q -X -r "$STAGE/usr/share/pikko/firefox/pikko-browser.xpi" .)
+  rm -rf "$STAGE/xpi-src"
   (cd desktop/browser/theme && zip -q -X -r "$STAGE/usr/share/pikko/firefox/pikko-theme.xpi" .)
 fi
 install -m 0644 desktop/browser/policies.json "$STAGE/etc/firefox/policies/policies.json"

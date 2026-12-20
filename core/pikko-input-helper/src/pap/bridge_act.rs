@@ -20,6 +20,11 @@
 //!   in, and an action of that kind, or nothing is done ([`CHANGED`]). A
 //!   look that isn't answered in time does nothing and is never clicked.
 //!   A field that is, or ever was, a password is never written.
+//! - On a browser's page (Task 44a) it also needs the `act` right the
+//!   session decided for the page's site (`BridgeBus::site_acts`; none is
+//!   no), and the page must still be that site when it looks: its address
+//!   is read again, and the node must still be inside it ([`CHANGED`]
+//!   otherwise).
 //! - An AT-SPI "yes" means the app took the request, not that it worked:
 //!   the answer is `Done` with no seq known to show it.
 //! - A call that wasn't answered in time may still happen: it is never
@@ -34,26 +39,25 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use pap_tree::{Mirror, Node, Risk, Role};
+use pap_tree::{Mirror, Node, Risk, Role, Site};
 use pikko_agent::computer::HelperError;
-use pikko_agent::computer::pap::{CHANGED, PapInvoke, PapInvokeOutcome};
+use pikko_agent::computer::pap::{CANT_CHECK_TOP, CHANGED, COVERED, PapInvoke, PapInvokeOutcome};
 use pikko_agent::computer::rules::{
-    CANT_DO_THAT, SEE_ONLY_WORDS, SETTINGS_APP, SETTINGS_WORDS, path_to, plutos_risk, risk_name,
-    standard_verb, window_app,
+    CANT_DO_THAT, SEE_ONLY_WORDS, SETTINGS_APP, SETTINGS_WORDS, path_to, standard_verb, window_app,
 };
 use serde_json::Value;
 
 use super::bridge::{
-    VERB_COLLAPSE, VERB_EXPAND, VERB_FOCUS, VERB_PRESS, VERB_SET_VALUE, action_index, is_checked,
-    label, pap_role, settable_value_role,
+    VERB_COLLAPSE, VERB_EXPAND, VERB_FOCUS, VERB_PRESS, VERB_SET_VALUE, action_index, atspi_text,
+    element_role, is_checked, settable_value_role,
 };
 use super::desktop::{Desktop, identity};
 use super::invoke::{
-    BAD_PARAMS, BUSY, Decided, LATE_HAND_OVER, NO_ACT_WORDS, PASSWORD, TIMED_OUT, app_refusal,
-    input_refusal,
+    BAD_PARAMS, BUSY, Decided, LATE_HAND_OVER, NO_ACT_SITE_WORDS, NO_ACT_WORDS, PASSWORD,
+    TIMED_OUT, app_refusal, input_refusal,
 };
 use super::sources::{ACT, Sources};
-use crate::pikko::atspi::{AtspiRead, CallMiss, NodeRef, is_secure};
+use crate::pikko::atspi::{AtspiRead, CallMiss, NodeRef, is_secure, may_read_text};
 use crate::pikko::windows::CompWindow;
 
 /// What the app is asked to do.
@@ -92,9 +96,15 @@ pub struct BridgeJob {
     pub checked: bool,
     /// The AT-SPI window object the node was read inside.
     pub window_root: NodeRef,
+    /// On a browser's page (Task 44a): the page's document object and its
+    /// site as judged.
+    pub page: Option<(NodeRef, String)>,
     pub call: Call,
     /// How long the app has to answer.
     pub wait: Duration,
+    /// A press on a page may go without the hit test before it, when that
+    /// can't be done: the person said yes knowing (`press_unchecked`).
+    pub unchecked_ok: bool,
 }
 
 /// What came of a job on the bus.
@@ -120,6 +130,12 @@ pub enum BusDone {
     Unanswered,
     /// The person used the mouse or keyboard: nothing was asked.
     Paused,
+    /// Something else is on top of the page's button where it would be
+    /// pressed: nothing was asked.
+    Covered,
+    /// What is on top of the page's button couldn't be checked: nothing
+    /// was asked.
+    TopUnchecked,
 }
 
 /// What a look that wasn't answered in time answers.
@@ -139,7 +155,7 @@ pub fn act<R: AtspiRead>(r: &mut R, job: &BridgeJob, typing: &dyn Fn() -> bool) 
         Err(CallMiss::Timeout) => return BusDone::Unanswered,
     };
     let has = |s: &str| now.states.iter().any(|x| x == s);
-    if pap_role(&now.role, has("multi line")) != job.role || label(&now.name) != job.name {
+    if element_role(&now, has("multi line")) != job.role || atspi_text(&now.name) != job.name {
         return BusDone::Changed;
     }
     // Still usable, on screen, and a toggle still the way it was judged.
@@ -149,13 +165,38 @@ pub fn act<R: AtspiRead>(r: &mut R, job: &BridgeJob, typing: &dyn Fn() -> bool) 
     if job.call == Call::Press && is_checked(&now) != job.checked {
         return BusDone::Changed;
     }
-    // Still inside the window it was judged in.
+    // Still inside the window it was judged in, and the page.
     if job.node != job.window_root {
         match r.ancestors(&job.node, left()) {
-            Ok(up) if up.contains(&job.window_root) => {}
+            Ok(up)
+                if up.contains(&job.window_root)
+                    && job
+                        .page
+                        .as_ref()
+                        .is_none_or(|(doc, _)| *doc == job.node || up.contains(doc)) => {}
             Ok(_) => return BusDone::Changed,
             Err(CallMiss::Error) => return BusDone::Gone,
             Err(CallMiss::Timeout) => return BusDone::Unanswered,
+        }
+    }
+    // The page is still the site judged (it may have moved on).
+    if let Some((doc, site)) = &job.page {
+        match page_is_still(r, doc, site, left()) {
+            Ok(true) => {}
+            Ok(false) => return BusDone::Changed,
+            Err(_) => return BusDone::Unanswered,
+        }
+    }
+    // A press on a page lands only where the button is on top, at its
+    // middle (Task 44f): never through something drawn over it.
+    if job.call == Call::Press
+        && let Some((doc, _)) = &job.page
+    {
+        match on_top(r, &job.node, doc, &left) {
+            Ok(true) => {}
+            Ok(false) => return BusDone::Covered,
+            Err(_) if job.unchecked_ok => {}
+            Err(_) => return BusDone::TopUnchecked,
         }
     }
     if left().is_zero() {
@@ -195,7 +236,11 @@ pub fn act<R: AtspiRead>(r: &mut R, job: &BridgeJob, typing: &dyn Fn() -> bool) 
                 return BusDone::Secure;
             }
             if now.editable_text && has("editable") {
-                r.set_text(&job.node, text, left())
+                if job.page.is_some() {
+                    set_page_text(r, job, text, &left)
+                } else {
+                    r.set_text(&job.node, text, left())
+                }
             } else if settable_value_role(&now.role) && now.current_value.is_some() {
                 match text.trim().parse::<f64>() {
                     Ok(v) if v.is_finite() => r.set_number(&job.node, v, left()),
@@ -213,10 +258,178 @@ pub fn act<R: AtspiRead>(r: &mut R, job: &BridgeJob, typing: &dyn Fn() -> bool) 
     }
 }
 
+/// How often, and how far apart, a page's field is read back after its
+/// text was set.
+const READ_BACK_TRIES: u32 = 6;
+const READ_BACK_GAP: Duration = Duration::from_millis(40);
+
+/// Sets a page's field to `text`: the focus first (as a person's typing
+/// would put it there), then the whole text, then the field read back until
+/// it holds it. A browser may say yes to a whole new text and never pass it
+/// on to its page (Firefox does): then what the field holds is taken out and
+/// the text typed in at its start, as typing at the caret does, and read
+/// back again. Only a field that holds the text is done.
+fn set_page_text<R: AtspiRead>(
+    r: &mut R,
+    job: &BridgeJob,
+    text: &str,
+    left: &dyn Fn() -> Duration,
+) -> Result<bool, CallMiss> {
+    // Not every field takes the focus this way; the text may still go.
+    let _ = r.grab_focus(&job.node, left());
+    if !r.set_text(&job.node, text, left())? {
+        return Ok(false);
+    }
+    let Some(held) = holds(r, job, text, left)? else {
+        return Ok(false);
+    };
+    if held.as_deref() == Some(text) {
+        return Ok(true);
+    }
+    let had = held.unwrap_or_default().chars().count();
+    if had > 0 {
+        let end = i32::try_from(had).map_err(|_| CallMiss::Error)?;
+        if !r.delete_text(&job.node, 0, end, left())? {
+            return Ok(false);
+        }
+    }
+    if !r.insert_at(&job.node, 0, text, left())? {
+        return Ok(false);
+    }
+    Ok(holds(r, job, text, left)?.is_some_and(|h| h.as_deref() == Some(text)))
+}
+
+/// Reads a page's field back until it holds `text` or the tries run out:
+/// what it holds last (None inside: no text), or None when it may no longer
+/// be read (it is secure now).
+fn holds<R: AtspiRead>(
+    r: &mut R,
+    job: &BridgeJob,
+    text: &str,
+    left: &dyn Fn() -> Duration,
+) -> Result<Option<Option<String>>, CallMiss> {
+    let mut last = None;
+    for i in 0..READ_BACK_TRIES {
+        if i > 0 {
+            if left() < READ_BACK_GAP {
+                break;
+            }
+            std::thread::sleep(READ_BACK_GAP);
+        }
+        let now = r.now(&job.node, left())?;
+        if !may_read_text(&now.role, &now.states) {
+            return Ok(None);
+        }
+        last = r.text_now(&job.node, left())?;
+        if last.as_deref() == Some(text) {
+            break;
+        }
+    }
+    Ok(Some(last))
+}
+
+/// Whether `node` is what a hit test inside page `doc` finds at its middle
+/// (it, or something inside it: its text, its icon). Err when it can't be
+/// told: no extents, or the hit test failed or wasn't answered.
+fn on_top<R: AtspiRead>(
+    r: &mut R,
+    node: &NodeRef,
+    doc: &NodeRef,
+    left: &dyn Fn() -> Duration,
+) -> Result<bool, CallMiss> {
+    let b = r.extents(node, left())?.ok_or(CallMiss::Error)?;
+    let x = (b.x + b.width / 2.0).floor() as i32;
+    let y = (b.y + b.height / 2.0).floor() as i32;
+    // Firefox answers with the document alone until it has the page's
+    // boxes to hand, which the first ask of them starts (seen on 153 ESR):
+    // asked again a few times, then it is a hit test that failed.
+    for tries in (0..HIT_TRIES).rev() {
+        let mut at = doc.clone();
+        for _ in 0..64 {
+            match r.at_point(&at, x, y, left())? {
+                Some(next) if next != at => at = next,
+                _ => break,
+            }
+        }
+        if at == *node {
+            return Ok(true);
+        }
+        if at != *doc {
+            return Ok(r.ancestors(&at, left())?.contains(node));
+        }
+        if tries == 0 || left() <= HIT_PAUSE {
+            break;
+        }
+        std::thread::sleep(HIT_PAUSE);
+    }
+    Err(CallMiss::Error)
+}
+
+/// How often a hit test that lands on the page itself is asked (Task 44f),
+/// and the pause between.
+const HIT_TRIES: u32 = 6;
+const HIT_PAUSE: Duration = Duration::from_millis(100);
+
+/// Whether page `doc` is still on `site` and still the tab shown (Task
+/// 44a): its address and its states are read again, within `wait`. A page
+/// gone, with no site now, or in a background tab is not. Err: it didn't
+/// answer in time.
+pub fn page_is_still<R: AtspiRead>(
+    r: &mut R,
+    doc: &NodeRef,
+    site: &str,
+    wait: Duration,
+) -> Result<bool, CallMiss> {
+    let began = std::time::Instant::now();
+    let same = match r.doc_url(doc, wait) {
+        Ok(url) => url
+            .as_deref()
+            .and_then(Site::from_url)
+            .is_some_and(|s| s.as_str() == site),
+        Err(CallMiss::Error) => false,
+        Err(CallMiss::Timeout) => return Err(CallMiss::Timeout),
+    };
+    if !same {
+        return Ok(false);
+    }
+    // Still the tab shown: a page left behind by a tab switch keeps its
+    // address, but no longer shows.
+    match r.now(doc, wait.saturating_sub(began.elapsed())) {
+        Ok(now) => Ok(now.states.iter().any(|s| s == "showing")),
+        Err(CallMiss::Error) => Ok(false),
+        Err(CallMiss::Timeout) => Err(CallMiss::Timeout),
+    }
+}
+
+/// Whether page `doc` is still at exactly `url` and still the tab shown
+/// (Task 44c): as [`page_is_still`], by the whole address the browser's
+/// document was placed by, not its site alone.
+pub fn page_is_at<R: AtspiRead>(
+    r: &mut R,
+    doc: &NodeRef,
+    url: &str,
+    wait: Duration,
+) -> Result<bool, CallMiss> {
+    let began = std::time::Instant::now();
+    match r.doc_url(doc, wait) {
+        Ok(now) if now.as_deref() == Some(url) => {}
+        Ok(_) | Err(CallMiss::Error) => return Ok(false),
+        Err(CallMiss::Timeout) => return Err(CallMiss::Timeout),
+    }
+    match r.now(doc, wait.saturating_sub(began.elapsed())) {
+        Ok(now) => Ok(now.states.iter().any(|s| s == "showing")),
+        Err(CallMiss::Error) => Ok(false),
+        Err(CallMiss::Timeout) => Err(CallMiss::Timeout),
+    }
+}
+
 /// What a named action on a bridge node comes to before anything is done.
 #[derive(Debug)]
 pub struct BridgePlan {
-    /// Plutos's reading of the verb's words on the node.
+    /// The node is on a browser's page: a press there is hit-tested first.
+    pub on_page: bool,
+    /// Plutos's reading of the verb's words on the node, and of what it
+    /// marked on a page's node (`node_risk`).
     pub risk: Risk,
     /// A press: input may stand in for it when the app can't do it.
     pub press: bool,
@@ -301,22 +514,34 @@ pub fn plan(
     };
     let window = path.get(1).and_then(|w| desktop.window_of_node(w.id));
     let root = window.and_then(|w| desktop.bridge_root(w)).cloned();
-    let job =
-        desktop
-            .atspi_object(id)
-            .zip(window.zip(root))
-            .map(|(node, (window, window_root))| BridgeJob {
-                node,
-                window,
-                role: was.role,
-                name: was.name.clone(),
-                checked: was.states.contains(pap_tree::States::CHECKED),
-                window_root,
-                call,
-                wait: Duration::from_millis(u64::from(inv.timeout_ms)),
-            });
+    // The page it is on (Task 44a): the nearest node with a site. A page
+    // whose object isn't known gives no job (input stands in, by its rules).
+    let page = path.iter().rev().find(|n| n.site.is_some());
+    let page_job = match page {
+        Some(p) => desktop
+            .atspi_object(p.id)
+            .map(|doc| Some((doc, p.site.clone().unwrap_or_default()))),
+        None => Some(None),
+    };
+    let job = desktop
+        .atspi_object(id)
+        .zip(window.zip(root))
+        .zip(page_job)
+        .map(|((node, (window, window_root)), page)| BridgeJob {
+            node,
+            window,
+            role: was.role,
+            name: was.name.clone(),
+            checked: was.states.contains(pap_tree::States::CHECKED),
+            window_root,
+            page,
+            call,
+            wait: Duration::from_millis(u64::from(inv.timeout_ms)),
+            unchecked_ok: inv.press_unchecked,
+        });
     Ok(BridgePlan {
-        risk: plutos_risk(verb, "", risk_name(&path)),
+        on_page: page.is_some(),
+        risk: pap_tree::node_risk(verb, "", &path),
         press: index == VERB_PRESS,
         name: was.name.clone(),
         job,
@@ -401,9 +626,23 @@ pub trait BridgeBus: Send + Sync {
     async fn gate(&self, window: u32) -> Result<Gate, HelperError>;
     /// The helper's rate limit for the apps' accessibility actions.
     fn rate(&self) -> &BridgeRate;
+    /// Whether the session decided `act` for `site` (Task 44a). None
+    /// decided is no.
+    fn site_acts(&self, site: &str) -> bool {
+        let _ = site;
+        false
+    }
     /// Does `job` on the accessibility bus ([`act`]); the action began at
     /// `began` (for the person's input).
     async fn run(&self, job: BridgeJob, began: Instant) -> Result<BusDone, HelperError>;
+    /// Whether the page the bridge read as `page` is still at exactly
+    /// `url` and the tab shown ([`page_is_at`], read again now), before an
+    /// invoke goes to the browser's document placed there (Task 44c). A bus
+    /// that can't tell says no.
+    async fn page_still(&self, page: &NodeRef, url: &str) -> Result<bool, HelperError> {
+        let _ = (page, url);
+        Ok(false)
+    }
 }
 
 /// At most this many accessibility actions a second for one app (its
@@ -455,6 +694,13 @@ pub async fn run(
         Gate::No(w) => return Ok(Some(PapInvokeOutcome::Refused(w))),
         Gate::Gone => return Ok(Some(PapInvokeOutcome::Gone)),
     };
+    // A page's site needs `act` too: never more than its browser, and
+    // never without its own.
+    if let Some((_, site)) = &job.page
+        && !bus.site_acts(site)
+    {
+        return Ok(Some(refused(NO_ACT_SITE_WORDS)));
+    }
     if !bus.rate().take(&app, Instant::now()) {
         return Ok(Some(refused(BUSY)));
     }
@@ -470,6 +716,9 @@ pub async fn run(
         // Nothing was asked, and an app that doesn't answer isn't clicked.
         BusDone::Unanswered => Some(refused(UNANSWERED)),
         BusDone::Paused => Some(PapInvokeOutcome::Paused),
+        // Never pressed through, nor by the mouse in its place.
+        BusDone::Covered => Some(refused(COVERED)),
+        BusDone::TopUnchecked => Some(refused(CANT_CHECK_TOP)),
         BusDone::Late if risk >= Risk::Send => {
             Some(PapInvokeOutcome::HandOver(LATE_HAND_OVER.into()))
         }

@@ -1,0 +1,5 @@
+[
+  {"tool": "computer__pointer__scroll", "args": {"direction": "down", "amount": 10}, "repeat": 34, "until": "12. The iron bridge"},
+  {"tool": "computer__pointer__scroll", "args": {"direction": "down", "amount": 3}},
+  {"tool": "computer__session__done", "args": {"summary": "The iron bridge opened in 1887."}}
+]

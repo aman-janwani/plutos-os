@@ -306,3 +306,47 @@ fn json_has_the_numbers_and_the_sentence() {
     assert_eq!(v["top_other"][0]["mb"], 150);
     assert_eq!(v["sentence"], words(&s));
 }
+
+#[test]
+fn browser_group_counts_its_web_processes() {
+    // Plutos Browser beside the desktop: its WebKit processes (below bwrap,
+    // or straight below it like the network process) are the Browser's, the
+    // shell's stay the desktop's, and another browser's stay Other.
+    let mut procs = session();
+    procs.extend([
+        p(600, 1, "pikko-browser", 140),
+        p(601, 600, "bwrap", 1),
+        p(602, 601, "bwrap", 1),
+        p(603, 602, "WebKitWebProces", 210),
+        p(604, 601, "bwrap", 1),
+        p(605, 604, "WebKitWebProces", 180),
+        p(606, 600, "WebKitNetworkPr", 25),
+    ]);
+    let s = summarize(&procs, Some(200));
+    assert_eq!(
+        s.kb(Group::Browser),
+        (140 + 210 + 180 + 25) * 1024,
+        "the browser, its pages and its network"
+    );
+    assert_eq!(
+        s.kb(Group::WebPages),
+        128 * 1024,
+        "the shell's pages are unchanged"
+    );
+    assert_eq!(s.kb(Group::WebNetwork), 20 * 1024);
+    // The bwraps between are Other, as the shell's are; epiphany's are Other.
+    assert_eq!(s.kb(Group::Other), (10 + 2 + 90 + 150 + 30 + 3) * 1024);
+    assert_eq!(s.desktop_mb(), 239, "the browser is not the desktop");
+    let v: serde_json::Value = serde_json::from_str(&to_json(&s)).unwrap();
+    assert_eq!(v["groups_kb"]["browser"], 555 * 1024);
+    assert_eq!(v["groups_mb"]["browser"], 555);
+    assert!(
+        words(&s).contains("The assistant is using 40 MB. Plutos Browser is using 555 MB."),
+        "{}",
+        words(&s)
+    );
+    // Without a browser the sentence is as before.
+    assert!(
+        words(&summarize(&session()[..9], Some(200))).ends_with("The assistant is using 40 MB.")
+    );
+}

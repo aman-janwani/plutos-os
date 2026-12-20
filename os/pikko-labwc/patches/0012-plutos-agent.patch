@@ -211,7 +211,7 @@ tree; build.sh copies it to protocols/.
  
 --- a/src/protocols/plutos-agent.c
 +++ b/src/protocols/plutos-agent.c
-@@ -0,0 +1,2429 @@
+@@ -0,0 +1,2462 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * plutos_agent_v1: scenes, ring hand-over, latched commits, `observed`, app
@@ -1218,9 +1218,32 @@ tree; build.sh copies it to protocols/.
 +}
 +
 +/*
++ * A window whose own xdg app id the admin made never readable is never
++ * readable, whatever its unit. One process can draw windows the person never
++ * wants read beside windows it may read: Plutos Browser's private windows
++ * and its saved-password fill window (org.pikkoos.Browser.Private and
++ * .Fill) are drawn by the process in org.pikkoos.Browser's unit. This only
++ * ever takes rights away and adds black, never removes any: an app that
++ * gives a window such an id only hides that window from the assistant.
++ */
++static bool
++toplevel_id_never_readable(struct plutos_agent *agent,
++		struct wlr_surface *surface)
++{
++	struct wlr_xdg_toplevel *toplevel =
++		surface ? wlr_xdg_toplevel_try_from_wlr_surface(surface) : NULL;
++	if (!toplevel || !toplevel->app_id) {
++		return false;
++	}
++	struct plutos_rights *r = rights_find(agent, toplevel->app_id);
++	return r && (r->flags & PLUTOS_AGENT_ADMIN_V1_FLAGS_NEVER_READABLE);
++}
++
++/*
 + * The rights the scene's app has now: its identity's entry, nothing for an
 + * app with no identity or no entry, nothing while the entry is never
-+ * readable. The window's xdg app_id plays no part.
++ * readable, and nothing for a window whose own xdg app id is never readable
++ * (toplevel_id_never_readable). The window's xdg app_id never gives rights.
 + */
 +static uint32_t
 +scene_rights(struct plutos_scene *scene)
@@ -1231,6 +1254,9 @@ tree; build.sh copies it to protocols/.
 +			| PLUTOS_AGENT_CONSUMER_V1_RIGHTS_SEE_TEXT;
 +	}
 +	if (!scene->owner || !scene->owner->identity) {
++		return 0;
++	}
++	if (toplevel_id_never_readable(scene->agent, scene->surface)) {
 +		return 0;
 +	}
 +	struct plutos_rights *r = rights_find(scene->agent, scene->owner->identity);
@@ -1543,14 +1569,21 @@ tree; build.sh copies it to protocols/.
 +	}
 +}
 +
-+/* The table changed for app_id: its live scenes follow at once. */
++/*
++ * The table changed for app_id: its live scenes follow at once, and so do
++ * the windows that call themselves app_id (toplevel_id_never_readable).
++ */
 +static void
 +rights_changed(struct plutos_agent *agent, const char *app_id)
 +{
 +	struct plutos_scene *scene, *tmp;
 +	wl_list_for_each_safe(scene, tmp, &agent->live, live_link) {
-+		if (scene->owner && scene->owner->identity
-+				&& !strcmp(scene->owner->identity, app_id)) {
++		struct wlr_xdg_toplevel *toplevel = scene->surface
++			? wlr_xdg_toplevel_try_from_wlr_surface(scene->surface) : NULL;
++		if ((scene->owner && scene->owner->identity
++				&& !strcmp(scene->owner->identity, app_id))
++				|| (toplevel && toplevel->app_id
++				&& !strcmp(toplevel->app_id, app_id))) {
 +			scene_apply_rights(scene);
 +		}
 +	}

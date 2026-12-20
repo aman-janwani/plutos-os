@@ -19,6 +19,7 @@ import type { AiNeverShowReply } from "../../../gen/apps/AiNeverShowReply";
 import type { AiOverviewReply } from "../../../gen/apps/AiOverviewReply";
 import type { AiPapApp } from "../../../gen/apps/AiPapApp";
 import type { AiPapReply } from "../../../gen/apps/AiPapReply";
+import type { AiPapSite } from "../../../gen/apps/AiPapSite";
 import type { AiPapSwitches } from "../../../gen/apps/AiPapSwitches";
 import type { AiPrefChoice } from "../../../gen/apps/AiPrefChoice";
 import type { AiPrivacyReply } from "../../../gen/apps/AiPrivacyReply";
@@ -84,17 +85,123 @@ function isPap(r: unknown): r is AiPapReply {
   return typeof r === "object" && r !== null && Array.isArray((r as AiPapReply).apps);
 }
 
-/** "Apps Plutos can see and use": one row per app, five switches each. */
+/** A site's key part for the assistant: the whole site, scheme and port
+ * kept (http and https apart), anything but letters, digits, dots and dashes
+ * as "_". */
+function siteKey(site: AiPapSite): string {
+  return `site.${site.site.replace(/[^\p{L}\p{N}.-]/gu, "_")}`;
+}
+
+/** A site's row as an app's (Task 44a): changed the same way, the site for
+ * the id. */
+function siteRow(site: AiPapSite): AiPapApp {
+  return { id: site.site, name: site.name, rights: site.rights, never_shown: site.never_shown, asks_first: false };
+}
+
+/** One row: its name, then the five switches. `keyId` names them for the
+ * assistant (the page stays see-only to it). */
+function PapRow({
+  row,
+  keyId,
+  noteId,
+  locked,
+  onFlip,
+}: {
+  row: AiPapApp;
+  keyId: string;
+  noteId: string;
+  locked: boolean;
+  onFlip(app: AiPapApp, key: keyof AiPapSwitches, on: boolean): void;
+}) {
+  return (
+    <div role="group" aria-label={row.name}>
+      <p class="ai-pap-name">
+        <span dir="auto">{row.name}</span>
+        {row.never_shown ? (
+          <span class="ai-note-inline">Never shown</span>
+        ) : row.asks_first ? (
+          <span class="ai-note-inline">Asks the first time</span>
+        ) : null}
+      </p>
+      <div class="ai-pap-switches">
+        {PAP_SWITCHES.map((sw) => {
+          const note = sw.note ? `${noteId}-${sw.key}-note` : undefined;
+          return (
+            <div class="ai-pap-switch" key={sw.key}>
+              <label>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  data-pap-key={`settings.ai.pap.${keyId}.${sw.key}`}
+                  checked={row.rights[sw.key]}
+                  disabled={locked}
+                  aria-describedby={note}
+                  onChange={(e) => onFlip(row, sw.key, (e.target as HTMLInputElement).checked)}
+                />
+                {sw.label}
+              </label>
+              {sw.note ? (
+                <span class="ai-note-inline" id={note}>
+                  {sw.note}
+                </span>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** A browser's sites (Task 44a), under it: each with its own five switches.
+ * A page never gets more than its browser. */
+function PapSites({
+  label,
+  sites,
+  locked,
+  onFlip,
+}: {
+  label: string;
+  sites: AiPapSite[];
+  locked: (row: AiPapApp) => boolean;
+  onFlip(app: AiPapApp, key: keyof AiPapSwitches, on: boolean): void;
+}) {
+  return (
+    <ul class="ai-pap ai-pap-sites" aria-label={label}>
+      {sites.map((site, i) => {
+        const row = siteRow(site);
+        return (
+          <li
+            key={site.site}
+            class={site.never_shown ? "ai-pap-app ai-pap-site never" : "ai-pap-app ai-pap-site"}
+            data-pap-omit={site.never_shown ? "" : undefined}
+          >
+            <PapRow row={row} keyId={siteKey(site)} noteId={`ai-pap-site-${i}`} locked={locked(row)} onFlip={onFlip} />
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** "Apps Plutos can see and use": one row per app, five switches each, and
+ * under each browser the sites saved for it (Task 44a). */
 function PapApps({
   reply,
   busy,
   onFlip,
 }: {
   reply: AiPapReply;
-  /** The app whose change is on its way: its row waits for the answer. */
+  /** The app (or site) whose change is on its way: its row waits for the
+   * answer. */
   busy: string | null;
   onFlip(app: AiPapApp, key: keyof AiPapSwitches, on: boolean): void;
 }) {
+  const sites = reply.sites ?? [];
+  const appIds = new Set(reply.apps.map((a) => a.id));
+  const under = (id: string) => sites.filter((s) => s.browser === id);
+  const elsewhere = sites.filter((s) => s.browser === null || !appIds.has(s.browser));
+  const locked = (row: AiPapApp) => row.never_shown || reply.damaged !== null || busy === row.id;
   return (
     <section aria-labelledby="ai-pap-h">
       <h2 id="ai-pap-h">Apps Plutos can see and use</h2>
@@ -106,7 +213,7 @@ function PapApps({
       {reply.apps.length === 0 ? <p class="ai-note">No apps yet.</p> : null}
       <ul class="ai-pap" aria-label="Apps">
         {reply.apps.map((app, i) => {
-          const locked = app.never_shown || reply.damaged !== null || busy === app.id;
+          const theirs = under(app.id);
           return (
             <li
               key={app.id}
@@ -114,46 +221,20 @@ function PapApps({
               // A never-show app is never named to the assistant.
               data-pap-omit={app.never_shown ? "" : undefined}
             >
-              <div role="group" aria-label={app.name}>
-                <p class="ai-pap-name">
-                  <span dir="auto">{app.name}</span>
-                  {app.never_shown ? (
-                    <span class="ai-note-inline">Never shown</span>
-                  ) : app.asks_first ? (
-                    <span class="ai-note-inline">Asks the first time</span>
-                  ) : null}
-                </p>
-                <div class="ai-pap-switches">
-                  {PAP_SWITCHES.map((sw) => {
-                    const note = sw.note ? `ai-pap-${i}-${sw.key}-note` : undefined;
-                    return (
-                      <div class="ai-pap-switch" key={sw.key}>
-                        <label>
-                          <input
-                            type="checkbox"
-                            role="switch"
-                            data-pap-key={`settings.ai.pap.${app.id}.${sw.key}`}
-                            checked={app.rights[sw.key]}
-                            disabled={locked}
-                            aria-describedby={note}
-                            onChange={(e) => onFlip(app, sw.key, (e.target as HTMLInputElement).checked)}
-                          />
-                          {sw.label}
-                        </label>
-                        {sw.note ? (
-                          <span class="ai-note-inline" id={note}>
-                            {sw.note}
-                          </span>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
+              <PapRow row={app} keyId={app.id} noteId={`ai-pap-${i}`} locked={locked(app)} onFlip={onFlip} />
+              {theirs.length > 0 ? (
+                <PapSites label={`Sites in ${app.name}`} sites={theirs} locked={locked} onFlip={onFlip} />
+              ) : null}
             </li>
           );
         })}
       </ul>
+      {elsewhere.length > 0 ? (
+        <>
+          <h3 class="ai-pap-sites-h">Sites</h3>
+          <PapSites label="Sites" sites={elsewhere} locked={locked} onFlip={onFlip} />
+        </>
+      ) : null}
     </section>
   );
 }

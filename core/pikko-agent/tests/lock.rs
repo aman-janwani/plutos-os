@@ -462,6 +462,7 @@ fn every_request() -> Vec<Request> {
         Request::Do {
             goal: "open it".into(),
             allow_while_shared: false,
+            show_me: false,
         },
         Request::Stop,
         Request::Pending,

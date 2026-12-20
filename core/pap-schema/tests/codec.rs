@@ -5,7 +5,11 @@ use pap_schema::*;
 use prost::Message;
 
 fn with_kind(kind: u16) -> Vec<u8> {
-    let body = pb::Settle { busy: true }.encode_to_vec();
+    let body = pb::Settle {
+        busy: true,
+        test_sent_unix_us: None,
+    }
+    .encode_to_vec();
     let h = Header {
         version: SCHEMA_VERSION,
         kind,
@@ -196,7 +200,10 @@ fn every_kind_roundtrips() {
             delete_len: 5,
             insert: "there".into(),
         }),
-        Body::Settle(pb::Settle { busy: true }),
+        Body::Settle(pb::Settle {
+            busy: true,
+            test_sent_unix_us: None,
+        }),
         Body::InvokeResult(pb::InvokeResult {
             request_id: 7,
             status: pb::InvokeStatus::Refused as i32,

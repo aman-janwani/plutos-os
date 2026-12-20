@@ -29,11 +29,28 @@
 //!   are the looking dot's list (Task 25). "Stop reading <App>" there takes
 //!   `see` away for the rest of the session, and with it see text, act and
 //!   pixels (as a no): its windows are hidden whole from the next step on.
+//!
+//! Sites (Task 44a). In a browser's window ([`pap_tree::is_browser`]) each
+//! top-level document carries the site its browser reported (the helper
+//! sets it; a page can't). A site's rights come from the never-show list's
+//! `sites` (none, never asked), this session's answers and the saved
+//! `[sites]`; a site with none of those is asked about once a session ("Let
+//! Plutos read and use mail.example.com?"). A page has the rights of both
+//! its site and its browser, never more than the browser: the browser is
+//! asked first, as any app. Until the answer, the step is a screenshot step
+//! with the browser's window blacked out, as for an undecided app (on the
+//! device, the page is closed in the tree). A page whose site has no `see`
+//! (a no, never-show) is one closed node, and its window loses its title;
+//! a page with no site (no address, not `https`) is closed by the helper
+//! and stays closed here. Without `see text` the page has no values, and
+//! without `act` it is see-only. The site rights decided this session go to
+//! the helper on their own line (`pap_sites`), which closes and refuses as
+//! well.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use pap_tree::{Mirror, Node, RectI, Role, States};
+use pap_tree::{Mirror, Node, RectI, Role, Site, States, is_browser};
 use pikko_ipc::pap_rights::{Rights, RightsDoc, defaults_for, is_builtin};
 
 use crate::computer::rules::NeverShow;
@@ -53,6 +70,32 @@ pub fn question_details(app: &str) -> String {
     format!(
         "It will read what {app} shows and can press its buttons, asking first for anything risky."
     )
+}
+
+/// A site's first-use question: "Let Plutos read and use
+/// mail.example.com?" (`site` as people read it, from the browser).
+pub fn site_question_summary(site: &str) -> String {
+    format!("Let Plutos read and use {site}?")
+}
+
+/// The site question's one line of details.
+pub fn site_question_details() -> String {
+    "It will read what the page shows and can press its buttons, asking first for anything risky."
+        .to_string()
+}
+
+/// A site waiting for its first-use answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiteAsk {
+    /// The browser the page is in (its app id).
+    pub browser: String,
+    /// The site, as `pap_tree::Site` writes it.
+    pub site: String,
+}
+
+/// The node roles a browser's page has: its top-level document.
+fn is_document(n: &Node) -> bool {
+    matches!(n.role, Role::RootWebArea | Role::Document) || n.site.is_some()
 }
 
 /// An app's standing in this session.
@@ -86,6 +129,19 @@ pub struct PapRights {
     reading: Vec<String>,
     /// The list as the shell was last told it.
     told: Vec<String>,
+    /// Sites saved in `[sites]` (Task 44a).
+    saved_sites: BTreeMap<String, Rights>,
+    /// This session's answers about sites.
+    session_sites: HashMap<String, Rights>,
+    /// Sites asked about this session (each once).
+    asked_sites: HashSet<String>,
+    /// Sites to ask about, in the order they were seen.
+    to_ask_sites: Vec<SiteAsk>,
+    /// The site each browser read by the last step shows (as people read
+    /// it), for the looking dot.
+    reading_sites: BTreeMap<String, String>,
+    /// The same, as the shell was last told it.
+    told_sites: BTreeMap<String, String>,
 }
 
 /// A bigger `pap-rights.toml` counts as damaged (the shell's cap too).
@@ -117,6 +173,16 @@ pub struct Gated {
     pub decided: BTreeMap<String, u8>,
     /// Apps on screen whose first-use question has no answer yet.
     pub waiting: Vec<String>,
+    /// Sites on screen (as people read them) whose first-use question has
+    /// no answer yet.
+    pub waiting_sites: Vec<String>,
+    /// Browsers on screen whose read found no page at all (its page lives
+    /// where the reader can't see): nobody can tell which site it shows, so
+    /// the window is blacked out in pictures and its title is gone.
+    pub unknown_sites: Vec<String>,
+    /// A browser's window was read (a picture step then reads again just
+    /// before its capture, so a page that moved on is judged anew).
+    pub browsers: bool,
     /// A window that must be blacked out has no place: the step can't hide
     /// it, so the session stops in plain words.
     pub cant_hide: bool,
@@ -136,6 +202,12 @@ impl PapRights {
             closed: false,
             reading: Vec::new(),
             told: Vec::new(),
+            saved_sites: BTreeMap::new(),
+            session_sites: HashMap::new(),
+            asked_sites: HashSet::new(),
+            to_ask_sites: Vec::new(),
+            reading_sites: BTreeMap::new(),
+            told_sites: BTreeMap::new(),
         }
     }
 
@@ -144,14 +216,17 @@ impl PapRights {
     /// defaults and every other app is asked.
     pub fn from_text(text: Option<&str>, never_show: NeverShow) -> PapRights {
         let saved = text.map(|t| {
-            toml::from_str::<RightsDoc>(t)
-                .ok()
-                .and_then(|doc| doc.saved())
+            toml::from_str::<RightsDoc>(t).ok().and_then(|doc| {
+                let sites = doc.saved_sites(|s| Site::parse(s).is_some())?;
+                Some((doc.saved()?, sites))
+            })
         });
+        let (apps, sites) = saved.clone().flatten().unwrap_or_default();
         PapRights {
             open: false,
             damaged: matches!(saved, Some(None)),
-            saved: saved.flatten().unwrap_or_default(),
+            saved: apps,
+            saved_sites: sites.into_iter().map(|(s, e)| (s, e.rights)).collect(),
             never_show,
             ..PapRights::open()
         }
@@ -203,6 +278,7 @@ impl PapRights {
     pub fn close(&mut self) {
         self.closed = true;
         self.reading.clear();
+        self.reading_sites.clear();
     }
 
     /// The apps the last step read: decided with `see`, their windows read
@@ -214,11 +290,18 @@ impl PapRights {
     /// The list when it differs from the one last taken (the shell is told
     /// each change, and an empty list once nothing is read).
     pub fn reading_news(&mut self) -> Option<Vec<String>> {
-        if self.reading == self.told {
+        if self.reading == self.told && self.reading_sites == self.told_sites {
             return None;
         }
         self.told = self.reading.clone();
+        self.told_sites = self.reading_sites.clone();
         Some(self.told.clone())
+    }
+
+    /// The site browser `app_id` showed in the list last taken
+    /// ([`PapRights::reading_news`]), as people read it.
+    pub fn reading_site(&self, app_id: &str) -> Option<String> {
+        self.told_sites.get(app_id).cloned()
     }
 
     /// The looking dot's "Stop reading <App>": for the rest of the session
@@ -287,6 +370,57 @@ impl PapRights {
         std::mem::take(&mut self.to_ask)
     }
 
+    /// Where `site` stands now (Task 44a), by itself: a page has these
+    /// rights and its browser's, never more than the browser's.
+    pub fn site_decision(&self, site: &str) -> Decision {
+        if self.open {
+            return Decision::Decided(Rights::ALL);
+        }
+        if Site::parse(site).is_none() || self.never_show.hides_site(site) {
+            return Decision::Decided(Rights::NONE);
+        }
+        if let Some(r) = self.session_sites.get(site) {
+            return Decision::Decided(*r);
+        }
+        if let Some(r) = self.saved_sites.get(site) {
+            return Decision::Decided(*r);
+        }
+        Decision::Undecided
+    }
+
+    /// The person's answer about `site` for this session. False, and
+    /// nothing changes, once the session has ended, and for a site that is
+    /// never read (never-show) or isn't one.
+    pub fn grant_site(&mut self, site: &str, rights: Rights) -> bool {
+        if self.closed || Site::parse(site).is_none() || self.never_show.hides_site(site) {
+            return false;
+        }
+        self.session_sites
+            .insert(site.to_string(), Rights::from_bits(rights.bits()));
+        true
+    }
+
+    /// The sites that need asking, each once a session.
+    pub fn take_site_asks(&mut self) -> Vec<SiteAsk> {
+        std::mem::take(&mut self.to_ask_sites)
+    }
+
+    /// The sites' rights decided now, for the helper (`pap_sites`): saved
+    /// and this session's answers. A site not in it has none (never-show
+    /// sites are left out).
+    pub fn helper_sites(&self) -> BTreeMap<String, u8> {
+        let mut out: BTreeMap<String, u8> = self
+            .saved_sites
+            .iter()
+            .map(|(s, r)| (s.clone(), r.bits()))
+            .collect();
+        for (s, r) in &self.session_sites {
+            out.insert(s.clone(), r.bits());
+        }
+        out.retain(|s, _| !self.never_show.hides_site(s));
+        out
+    }
+
     /// The tree `m` as the model may see it (see the module docs); apps on
     /// screen with no answer are noted to be asked about.
     pub fn gate(&mut self, m: &Mirror) -> Gated {
@@ -307,6 +441,9 @@ impl PapRights {
                 no_act: Vec::new(),
                 decided: BTreeMap::new(),
                 waiting: Vec::new(),
+                waiting_sites: Vec::new(),
+                unknown_sites: Vec::new(),
+                browsers: false,
                 cant_hide: false,
             };
         }
@@ -316,7 +453,16 @@ impl PapRights {
         let mut no_act: Vec<String> = Vec::new();
         let mut decided: BTreeMap<String, u8> = BTreeMap::new();
         let mut waiting: Vec<String> = Vec::new();
+        let mut waiting_sites: Vec<String> = Vec::new();
+        let mut unknown_sites: Vec<String> = Vec::new();
+        let mut browsers = false;
         let mut reading: Vec<String> = Vec::new();
+        let mut reading_sites: BTreeMap<String, String> = BTreeMap::new();
+        // Each browser page's rights (its site's, within its browser's), by
+        // the document node's id; and the windows whose title must go.
+        let mut docs: HashMap<u64, Rights> = HashMap::new();
+        let mut untitled: HashSet<u64> = HashSet::new();
+        let mut blacked: HashSet<u64> = HashSet::new();
         let mut cant_hide = false;
         let push = |list: &mut Vec<String>, app: &str| {
             if !app.is_empty() && !list.iter().any(|a| a == app) {
@@ -386,21 +532,108 @@ impl PapRights {
                                 push(&mut reading, app);
                             }
                         }
+                        // A browser's pages: each by its site too (Task 44a).
+                        if !hidden_whole && r.contains(Rights::SEE) && is_browser(app) {
+                            browsers = true;
+                            let pages = top_documents(m, w.id);
+                            // No page found at all: nobody can tell which
+                            // site it shows (fail closed).
+                            if pages.is_empty() {
+                                push(&mut unknown_sites, app);
+                                untitled.insert(w.id);
+                                if blacked.insert(w.id) {
+                                    push(&mut hidden, app);
+                                    match w.bounds {
+                                        Some(b) => blackout.push(b),
+                                        None => cant_hide = true,
+                                    }
+                                }
+                            }
+                            for (doc, site) in pages {
+                                let site = site.as_deref().and_then(Site::parse);
+                                let eff = match &site {
+                                    // No site (no address, not https):
+                                    // closed, never asked.
+                                    None => Rights::NONE,
+                                    Some(s) => match self.site_decision(s.as_str()) {
+                                        Decision::Undecided => {
+                                            push(&mut waiting_sites, &s.shown_host());
+                                            if self.asked_sites.insert(s.as_str().to_string()) {
+                                                self.to_ask_sites.push(SiteAsk {
+                                                    browser: app.to_string(),
+                                                    site: s.as_str().to_string(),
+                                                });
+                                            }
+                                            // As an undecided app: a picture
+                                            // step with the window blacked
+                                            // out; on the device, closed.
+                                            if pictures {
+                                                push(&mut undecided, app);
+                                            }
+                                            Rights::NONE
+                                        }
+                                        Decision::Decided(sr) => {
+                                            // Never more than its browser.
+                                            let eff = Rights::from_bits(sr.bits() & r.bits());
+                                            if eff.contains(Rights::SEE) {
+                                                reading_sites
+                                                    .insert(app.to_string(), s.shown_host());
+                                            }
+                                            eff
+                                        }
+                                    },
+                                };
+                                docs.insert(doc, eff);
+                                if !eff.contains(Rights::SEE) {
+                                    untitled.insert(w.id);
+                                }
+                                // A picture would show it (and its title in
+                                // the tabs): the whole window is blacked out.
+                                if !eff.contains(Rights::SEE | Rights::SEE_TEXT)
+                                    && blacked.insert(w.id)
+                                {
+                                    push(&mut hidden, app);
+                                    match w.bounds {
+                                        Some(b) => blackout.push(b),
+                                        None => cant_hide = true,
+                                    }
+                                }
+                            }
+                            // A picture never shows a page's full address: the
+                            // browser's address bar is blacked out (A2).
+                            if !blacked.contains(&w.id) {
+                                match address_strip(m, w) {
+                                    Some(rects) => blackout.extend(rects),
+                                    None => cant_hide = true,
+                                }
+                                // Nor the tabs not shown: their pages are not
+                                // in the tree (the helper leaves them out),
+                                // so nobody judged their sites or titles.
+                                match other_tabs(m, w) {
+                                    Some(rects) => blackout.extend(rects),
+                                    None => cant_hide = true,
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
         if !self.closed {
             self.reading = reading;
+            self.reading_sites = reading_sites;
         }
         Gated {
-            tree: shown(m, &windows),
+            tree: shown(m, &windows, &docs, &untitled),
             undecided,
             hidden,
             blackout,
             no_act,
             decided,
             waiting,
+            waiting_sites,
+            unknown_sites,
+            browsers,
             cant_hide,
         }
     }
@@ -423,30 +656,131 @@ fn window_app_id(w: &Node) -> Option<&str> {
     w.key.as_deref()?.strip_prefix("window.")
 }
 
+/// The top-level documents in window `window` of `m` (a browser's pages),
+/// with the site the helper gave each: the first document on each path
+/// down from the window. Nothing under a document is looked at.
+fn top_documents(m: &Mirror, window: u64) -> Vec<(u64, Option<String>)> {
+    let mut out = Vec::new();
+    let mut seen: HashSet<u64> = HashSet::new();
+    let mut stack: Vec<u64> = m
+        .node(window)
+        .map(|w| w.children.iter().rev().copied().collect())
+        .unwrap_or_default();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(n) = m.node(id) else { continue };
+        if is_document(n) {
+            out.push((id, n.site.clone()));
+            continue;
+        }
+        stack.extend(n.children.iter().rev().copied());
+    }
+    out
+}
+
+/// What a picture of browser window `w` must not show of a page's address
+/// (Task 44a, ruling A2): its address bar, each text field of its own (not
+/// a page's) where the tree places it; with none placed, the strip from the
+/// window's top down to its first page (or the whole window, with no page
+/// placed either). None when the window has no place.
+fn address_strip(m: &Mirror, w: &Node) -> Option<Vec<RectI>> {
+    let win = w.bounds?;
+    let mut fields: Vec<RectI> = Vec::new();
+    let mut page_top: Option<i32> = None;
+    let mut seen: HashSet<u64> = HashSet::new();
+    let mut stack: Vec<u64> = w.children.clone();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(n) = m.node(id) else { continue };
+        if is_document(n) {
+            if let Some(b) = n.bounds {
+                page_top = Some(page_top.map_or(b.y, |t| t.min(b.y)));
+            }
+            continue;
+        }
+        let field = matches!(
+            n.role,
+            Role::TextInput
+                | Role::MultilineTextInput
+                | Role::SearchInput
+                | Role::ComboBox
+                | Role::EditableComboBox
+        );
+        if field && let Some(b) = n.bounds {
+            fields.push(b);
+        }
+        stack.extend(n.children.iter().copied());
+    }
+    if !fields.is_empty() {
+        return Some(fields);
+    }
+    let bottom = page_top
+        .filter(|t| *t > win.y)
+        .map_or(win.y + win.h, |t| t.min(win.y + win.h));
+    Some(vec![RectI {
+        h: bottom - win.y,
+        ..win
+    }])
+}
+
+/// Where browser window `w`'s tabs other than the one shown are (outside
+/// its pages): a picture must not show their titles. None when one of them
+/// has no place.
+fn other_tabs(m: &Mirror, w: &Node) -> Option<Vec<RectI>> {
+    let mut out: Vec<RectI> = Vec::new();
+    let mut seen: HashSet<u64> = HashSet::new();
+    let mut stack: Vec<u64> = w.children.clone();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(n) = m.node(id) else { continue };
+        if is_document(n) {
+            continue;
+        }
+        if n.role == Role::Tab && !n.states.contains(States::SELECTED) {
+            out.push(n.bounds?);
+        }
+        stack.extend(n.children.iter().copied());
+    }
+    Some(out)
+}
+
 /// `m` with each window as its app's rights let it be seen (`windows`, by
-/// the window node's id; a window not in it passes as it is).
-fn shown(m: &Mirror, windows: &HashMap<u64, Rights>) -> Mirror {
+/// the window node's id; a window not in it passes as it is), each browser
+/// page as its site's (`docs`, by the document's id: without `see` one
+/// closed node with its site, no name and nothing under it), and no title
+/// on the windows in `untitled`.
+fn shown(
+    m: &Mirror,
+    windows: &HashMap<u64, Rights>,
+    docs: &HashMap<u64, Rights>,
+    untitled: &HashSet<u64>,
+) -> Mirror {
     let full = |r: &Rights| r.contains(Rights::SEE | Rights::SEE_TEXT | Rights::ACT);
-    if windows.values().all(full) {
+    if windows.values().all(full) && docs.values().all(full) && untitled.is_empty() {
         return m.clone();
     }
     let root = m.root_id();
     let mut nodes: Vec<Node> = Vec::with_capacity(m.len());
     let mut gone: HashSet<u64> = HashSet::new();
-    // Each node under a window with the window's rights (pre-order, so a
+    // Each node under a window (or page) with its rights (pre-order, so a
     // window comes before what is under it).
     let mut rights_of: HashMap<u64, Rights> = HashMap::new();
     for n in m.iter() {
-        let r = windows
-            .get(&n.id)
-            .copied()
-            .or_else(|| rights_of.get(&n.id).copied());
+        let own = windows.get(&n.id).or_else(|| docs.get(&n.id)).copied();
+        let r = own.or_else(|| rights_of.get(&n.id).copied());
         let mut n = n.clone();
         if let Some(r) = r {
             for c in &n.children {
                 rights_of.insert(*c, r);
             }
             let window = windows.contains_key(&n.id);
+            let page = !window && docs.contains_key(&n.id);
             if !r.contains(Rights::SEE) {
                 if window {
                     // Hidden whole: no name, key, value or children.
@@ -458,6 +792,17 @@ fn shown(m: &Mirror, windows: &HashMap<u64, Rights>) -> Mirror {
                         bounds: n.bounds,
                         ..Node::new(n.id, Role::Window)
                     });
+                } else if page {
+                    // A closed page: its site and place, nothing else.
+                    for c in &n.children {
+                        gone.insert(*c);
+                    }
+                    nodes.push(Node {
+                        states: States::HIDDEN,
+                        bounds: n.bounds,
+                        site: n.site.clone(),
+                        ..Node::new(n.id, n.role)
+                    });
                 }
                 continue;
             }
@@ -467,10 +812,14 @@ fn shown(m: &Mirror, windows: &HashMap<u64, Rights>) -> Mirror {
             }
             if !r.contains(Rights::ACT) {
                 n.actions.clear();
-                if window {
+                if window || page {
                     n.states |= States::SEE_ONLY;
                 }
             }
+        }
+        if untitled.contains(&n.id) {
+            n.name.clear();
+            n.description.clear();
         }
         if n.id != root && gone.contains(&n.id) {
             continue;
@@ -478,18 +827,16 @@ fn shown(m: &Mirror, windows: &HashMap<u64, Rights>) -> Mirror {
         nodes.push(n);
     }
     let kept: HashSet<u64> = nodes.iter().map(|n| n.id).collect();
-    // The focus stays on screen: inside a hidden window it is the window.
+    // The focus stays on screen: inside a hidden window (or a closed page)
+    // it is the nearest node still shown.
     let focus = m.focus().map(|f| {
-        if kept.contains(&f) && !gone.contains(&f) {
-            return f;
-        }
-        let mut at = f;
         let parents: HashMap<u64, u64> = m
             .iter()
             .flat_map(|p| p.children.iter().map(move |c| (*c, p.id)))
             .collect();
+        let mut at = f;
         for _ in 0..=m.len() {
-            if windows.contains_key(&at) {
+            if kept.contains(&at) {
                 return at;
             }
             match parents.get(&at) {

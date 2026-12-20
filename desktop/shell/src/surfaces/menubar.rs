@@ -120,6 +120,7 @@ impl MenuBarState {
                 .map(|a| PapReadingView {
                     app_id: a.app_id.clone(),
                     name: a.name.clone(),
+                    site: a.site.clone(),
                 })
                 .collect(),
         }

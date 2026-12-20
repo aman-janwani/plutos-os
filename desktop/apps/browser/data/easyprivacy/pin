@@ -1,0 +1,7 @@
+# EasyPrivacy, the tracker list Plutos Browser ships (ADR-0037): one
+# published version, pinned by its sha256. To move to a newer one, change
+# the three lines together; easyprivacy.sh refuses a download that doesn't
+# match them, and tools/third-party-notices.py reads VERSION from here.
+VERSION=202612191551
+URL=https://raw.githubusercontent.com/easylist/easylist/82dd7a5b87168e2b8c463445321f93a019cf6377/easyprivacy.txt
+SHA256=c4bb7e6890f4e53d3bbf9ab3ef911f3edcf6e1196e4203b31eb2d07ef084c4e4

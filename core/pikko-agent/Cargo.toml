@@ -27,6 +27,12 @@ tokio = { version = "~1.54", features = ["rt", "macros", "sync", "time", "fs", "
 toml = "~1.2"
 uuid = { version = "~1.29", features = ["v4", "serde"] }
 
+[features]
+# Test seams; never in a shipped build (agentd's test-hooks turns it on).
+# Only with it does the bench log time a wake from an app's idle stamp
+# (Settle.test_sent_unix_us, ADR-0038).
+test-hooks = []
+
 [dev-dependencies]
 tempfile = "~3.27"
 tokio = { version = "~1.54", features = ["macros", "rt-multi-thread", "test-util"] }

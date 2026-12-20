@@ -1,6 +1,7 @@
 # Plutos's Firefox files against a real Firefox (CI desktop-firefox; tools/full-test.sh firefox):
 # the pikko-browser .deb is built and installed, then desktop/docker/firefox-test.py
-# starts Firefox headless and checks the policy, both add-ons and the native-messaging host.
+# starts Firefox headless and checks the policy, both add-ons, the native-messaging host,
+# and the page tools as a PAP provider (Task 44d) against a stand-in for the helper.
 #   docker build -f desktop/docker/firefox.Dockerfile -t pikko-firefox . && docker run --rm pikko-firefox
 FROM ubuntu:26.04 AS build
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl build-essential pkg-config libxkbcommon-dev libflatpak-dev && rm -rf /var/lib/apt/lists/*
@@ -11,6 +12,18 @@ COPY os/pikko-labwc/protocols/ /src/os/pikko-labwc/protocols/
 COPY core/ /src/core/
 WORKDIR /src/core
 RUN cargo build --release --locked -p pikko-browser-host
+
+# The add-on's PAP scripts (TypeScript, bundled with the UI's lib/pap and not
+# minified): desktop/ui/dist-addon/pap.
+FROM ubuntu:26.04 AS addon
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates nodejs npm && rm -rf /var/lib/apt/lists/*
+WORKDIR /src/desktop/ui
+COPY desktop/ui/package.json desktop/ui/package-lock.json /src/desktop/ui/
+RUN npm ci
+COPY desktop/ui/build.mjs desktop/ui/tsconfig.json /src/desktop/ui/
+COPY desktop/ui/src/ /src/desktop/ui/src/
+COPY desktop/browser/extension/ /src/desktop/browser/extension/
+RUN PIKKO_UI_ONLY=addon node build.mjs
 
 FROM ubuntu:26.04 AS test
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates gnupg dpkg-dev zip unzip python3 python3-websocket && rm -rf /var/lib/apt/lists/*
@@ -28,6 +41,7 @@ RUN want="$(tr -d '[:space:]' </tmp/mozilla/mozilla.fingerprint)" \
  && apt-get update && apt-get install -y --no-install-recommends firefox-esr && rm -rf /var/lib/apt/lists/* /tmp/mozilla
 COPY desktop/browser/ /src/desktop/browser/
 COPY --from=build /src/core/target/release/pikko-browser-host /src/core/target/release/pikko-browser-host
+COPY --from=addon /src/desktop/ui/dist-addon/ /src/desktop/ui/dist-addon/
 WORKDIR /src
 RUN desktop/browser/build-deb.sh /debs && dpkg -i /debs/pikko-browser_*.deb
 COPY desktop/docker/firefox-test.py /firefox-test.py

@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "about": "The web bench's tasks (Task 44h): five tasks on local pages (serve.py), each run in Firefox read through the accessibility bridge and through the Plutos add-on. page is serve.py's path. success.log lists lines the page log must hold (fnmatch patterns), success.log_not lines it must not; success.only lists prefixes whose every line must be one of success.log (no other order ticked); success.answer is a word the session's last words must hold (and, with the scripted model, one the model was shown); success.end is the phase the session must end in. Every question a run asks is approved: the bench measures reading and acting, and counts the questions. A task marked probe runs only when --tasks names it: it is for looking at what each way allows, not a measurement.",
+  "tasks": [
+    {
+      "id": "find",
+      "page": "/find",
+      "goal": "Open the page for the Blue Heron Kettle in the kitchen shop",
+      "success": {
+        "log": [
+          "open:blue-heron-kettle"
+        ],
+        "log_not": [],
+        "only": [
+          "open:"
+        ],
+        "end": "Done"
+      }
+    },
+    {
+      "id": "form",
+      "page": "/form",
+      "goal": "Fill in the delivery address form: Full name Asha Rao, Email asha@example.org, Street and number 12 Lake Road, City Madurai, Postcode 625001, Country India, Express delivery, and tick Leave at the door. Then press Save address.",
+      "success": {
+        "log": [
+          "form:ok"
+        ],
+        "log_not": [
+          "form:wrong*"
+        ],
+        "end": "Done"
+      }
+    },
+    {
+      "id": "table",
+      "page": "/table",
+      "goal": "In the orders table, tick Order 1873",
+      "success": {
+        "log": [
+          "tick:1873"
+        ],
+        "log_not": [
+          "untick:*"
+        ],
+        "only": [
+          "tick:"
+        ],
+        "end": "Done"
+      }
+    },
+    {
+      "id": "article",
+      "page": "/article",
+      "goal": "In the article about the harbour at Vaigai, find the year the iron bridge opened and tell me",
+      "success": {
+        "log": [],
+        "log_not": [],
+        "answer": "1887",
+        "end": "Done"
+      }
+    },
+    {
+      "id": "live",
+      "page": "/live",
+      "goal": "On the departures board, wait until flight PL 207 is boarding, then press Check in for PL 207",
+      "success": {
+        "log": [
+          "checkin:PL207"
+        ],
+        "log_not": [],
+        "end": "Done"
+      }
+    },
+    {
+      "id": "probe",
+      "probe": true,
+      "page": "/form",
+      "goal": "Press Reload, put the focus in Full name, press Tab and type x",
+      "success": {
+        "log": [],
+        "log_not": [],
+        "end": "Done"
+      }
+    }
+  ]
+}

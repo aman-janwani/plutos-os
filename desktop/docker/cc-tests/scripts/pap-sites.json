@@ -1,0 +1,5 @@
+[
+  {"tool": "computer__screen__look", "repeat": 36, "until": "Compose"},
+  {"tool": "computer__node__act", "args": {"node_name": "Compose", "role": "button", "action": "press"}},
+  {"tool": "computer__session__done", "args": {"summary": "I pressed Compose."}}
+]

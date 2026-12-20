@@ -735,6 +735,7 @@ async fn pushed_needs_approval_is_an_approval_signal() {
             place: Some(Where::Cloud),
             always_label: None,
             decline_label: None,
+            picture: None,
         })
     );
     let other = AgentSignal::Event(Response::CloudUse { active: true });

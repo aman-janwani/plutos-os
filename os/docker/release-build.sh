@@ -49,7 +49,11 @@ cargo deb --manifest-path core/Cargo.toml -p agentd --no-build --deb-version "$V
 # rig-probe, never the test-hooks feature.
 need desktop/greeter/Cargo.toml "pikko-greeter (SP3)"
 cargo build --release --locked --manifest-path desktop/Cargo.toml \
-  -p pikko-shell -p pikko-session -p pikko-app-host -p pikko-terminal -p pikko-ringer -p pikko-greeter -p pikko-lock -p pikko-camera -p pikko-camera-core
+  -p pikko-shell -p pikko-session -p pikko-app-host -p pikko-terminal -p pikko-ringer -p pikko-greeter -p pikko-lock -p pikko-camera -p pikko-camera-core \
+  -p pikko-browser -p pikko-browser-pages
+# Plutos Browser's tracker list (ADR-0037): EasyPrivacy at its pinned version,
+# checked by its sha256, and its WebKit form; pikko-apps ships both.
+desktop/apps/browser/data/easyprivacy/easyprivacy.sh build desktop/target/tracker-list
 for crate in pikko-shell pikko-app-host pikko-greeter; do
   cargo deb --manifest-path desktop/Cargo.toml -p "$crate" --no-build --deb-version "$VERSION" --output "$OUT/"
 done

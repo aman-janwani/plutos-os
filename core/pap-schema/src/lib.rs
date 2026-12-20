@@ -58,8 +58,8 @@ pub mod states {
     pub const SECURE: u32 = 1 << 7;
     pub const REQUIRED: u32 = 1 << 8;
     pub const INVALID: u32 = 1 << 9;
-    /// Set by the helper only, on a window it hides whole. The helper clears
-    /// it in anything a provider sends.
+    /// Set by the helper only, on a window it hides whole or a web document
+    /// it closes. The helper clears it in anything a provider sends.
     pub const HIDDEN: u32 = 1 << 10;
     /// Set by the provider on a node the agent may read but never act on;
     /// it covers everything under the node. No verb but scrolling is
@@ -69,4 +69,7 @@ pub mod states {
     /// the app id the window gives itself differs from the one its unit
     /// (cgroup) names. Its window counts as unanswered (Task 24).
     pub const UNPROVEN: u32 = 1 << 12;
+    /// Set by a web page's provider on a node whose name for the assistant
+    /// is not the words the screen shows for it: acting on it asks first.
+    pub const NAME_DIFFERS: u32 = 1 << 13;
 }
