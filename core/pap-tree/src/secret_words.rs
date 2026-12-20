@@ -3,7 +3,7 @@
 //! or a card or bank number (design 2026-12-17, 6.5). The one list both
 //! routes use: the helper's bridge reads it here, and the browser add-on
 //! (`desktop/ui/src/lib/pap/outside.ts`) reads the same patterns from
-//! `desktop/ui/src/gen/secretWords.ts`, which [`ts_module`] writes (the
+//! `desktop/ui/src/lib/pap/secretWords.ts`, which [`ts_module`] writes (the
 //! test `the_generated_typescript_is_current` checks it; run it with
 //! `PAP_WRITE_GEN=1` to write it again).
 //!
@@ -212,7 +212,7 @@ fn js_string(s: &str) -> String {
     out
 }
 
-/// `desktop/ui/src/gen/secretWords.ts`: the patterns as the add-on takes
+/// `desktop/ui/src/lib/pap/secretWords.ts`: the patterns as the add-on takes
 /// them.
 #[cfg(test)]
 pub fn ts_module() -> String {
@@ -308,7 +308,7 @@ mod tests {
     #[test]
     fn the_generated_typescript_is_current() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../desktop/ui/src/gen/secretWords.ts");
+            .join("../../desktop/ui/src/lib/pap/secretWords.ts");
         let want = ts_module();
         if std::env::var_os("PAP_WRITE_GEN").is_some() {
             std::fs::write(&path, &want).expect("write the generated TypeScript");
