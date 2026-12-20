@@ -196,6 +196,7 @@ pub fn card_autocomplete(text: &str) -> bool {
 }
 
 /// `s` as a JavaScript string literal.
+#[cfg(test)]
 fn js_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -213,6 +214,7 @@ fn js_string(s: &str) -> String {
 
 /// `desktop/ui/src/gen/secretWords.ts`: the patterns as the add-on takes
 /// them.
+#[cfg(test)]
 pub fn ts_module() -> String {
     format!(
         "// Generated from core/pap-tree/src/secret_words.rs (its test \
