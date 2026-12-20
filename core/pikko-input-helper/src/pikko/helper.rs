@@ -780,14 +780,34 @@ impl PikkoHelper {
             .iter()
             .filter(|o| browsers.iter().any(|(w, _)| w.output == o.name))
         {
-            let mut frame = match self.capture_output(&out.name, Some(mask.clone())).await {
+            // As every picture is taken (`copy_screen`). A copy whose
+            // browsers come out one colour (a fresh copy session's first
+            // frame may be empty) is taken once more; still so, it shows no
+            // words.
+            let mut frame = match self.copy_screen(&out.name, Some(mask.clone())).await {
                 Ok(f) => f,
                 Err(e) => {
                     how.push(format!("{}: no masked copy ({e:?})", out.name));
                     continue;
                 }
             };
+            if one_colour(&frame, out, &browsers) {
+                frame.rgba.zeroize();
+                frame = match self.copy_screen(&out.name, Some(mask.clone())).await {
+                    Ok(f) => f,
+                    Err(e) => {
+                        how.push(format!("{}: no masked copy ({e:?})", out.name));
+                        continue;
+                    }
+                };
+                how.push(format!("{} copied again (one colour)", out.name));
+            }
             how.push(format!("{} masked to {mask:?}", out.name));
+            // Pixels per point, from the picture itself (as `capture_now`).
+            let out = &OutputInfo {
+                scale: f64::from(frame.width) / f64::from(out.logical_w.max(1)),
+                ..out.clone()
+            };
             for (w, _) in browsers.iter().filter(|(w, _)| w.output == out.name) {
                 let area = areas
                     .get(&w.id)
@@ -1478,6 +1498,34 @@ impl Owners for LiveOwners {
         out.dedup();
         out
     }
+}
+
+/// Whether every browser window on screen `out` is one colour in `frame`
+/// (a sample of it).
+fn one_colour(frame: &RgbaFrame, out: &OutputInfo, browsers: &[(&CompWindow, String)]) -> bool {
+    let mut first: Option<[u8; 3]> = None;
+    for (w, _) in browsers.iter().filter(|(w, _)| w.output == out.name) {
+        let Some((l, t, bw, bh)) =
+            super::layout::window_pixels(frame.width, frame.height, out, w.rect)
+        else {
+            continue;
+        };
+        for y in (t..t + bh).step_by(7) {
+            for x in (l..l + bw).step_by(7) {
+                let i = (y as usize * frame.width as usize + x as usize) * 4;
+                let Some(p) = frame.rgba.get(i..i + 3) else {
+                    continue;
+                };
+                let c = [p[0], p[1], p[2]];
+                match first {
+                    None => first = Some(c),
+                    Some(f) if f != c => return false,
+                    _ => {}
+                }
+            }
+        }
+    }
+    true
 }
 
 /// The part of `a` inside `b`, if any.
