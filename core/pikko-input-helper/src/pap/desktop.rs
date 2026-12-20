@@ -169,6 +169,9 @@ pub struct Desktop {
     /// Pictures of the screens for the next read only (Task 44g): an
     /// outside page's words are read where they show. None: none are.
     ink: Option<Ink>,
+    /// Where each browser window's open page was last read, in screen
+    /// points (Task 44g): what a picture for its words is cut to.
+    page_areas: HashMap<u32, Rect>,
 }
 
 /// Where a desktop app-verb index goes: the source, its own index, and the
@@ -295,6 +298,7 @@ impl Desktop {
             doc_places: HashMap::new(),
             output_scales: HashMap::new(),
             ink: None,
+            page_areas: HashMap::new(),
         }
     }
 
@@ -303,6 +307,20 @@ impl Desktop {
     /// where they show as text. None reads none.
     pub fn set_ink(&mut self, ink: Option<Ink>) {
         self.ink = ink;
+    }
+
+    /// Whether a page's words may be read at all: the session gave some
+    /// site its text right (Task 44a, 44g).
+    pub fn sites_with_text(&self) -> bool {
+        self.sites
+            .as_ref()
+            .is_some_and(|m| m.values().any(|r| r & 2 != 0))
+    }
+
+    /// Where each browser window's open page was last read, in screen
+    /// points, by compositor window id (Task 44g).
+    pub fn page_areas(&self) -> &HashMap<u32, Rect> {
+        &self.page_areas
     }
 
     /// Where the document of source `serial` was last placed (Task 44c).
@@ -714,6 +732,7 @@ impl Desktop {
                     .collect()
             };
             self.bridge_roots.extend(cx.roots.drain());
+            self.page_areas = std::mem::take(&mut cx.page_areas);
             out.budget_spent = cx.budget.nodes_left == 0
                 || cx.budget.deadline.is_some_and(|d| Instant::now() >= d);
             let mut keys = OwnStrings::default();

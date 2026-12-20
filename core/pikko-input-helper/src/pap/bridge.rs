@@ -57,19 +57,23 @@
 //!     field (`pap_tree::names_secret`, the add-on's list), or its value is
 //!     a card number; the reader remembers it for the session
 //!     (`AtspiTree::mark_secure`);
-//!   - a paragraph's, label's, heading's, cell's or other part's words
-//!     (`reads_words`, the one reader of words) are its value, as a field's
-//!     text is, so the site's text right and the card rule cover them: its
-//!     own text only (embedded children cut out, so a label never carries
-//!     its field's value), piece by piece, and only the pieces a picture of
-//!     the screen shows as text, inside the page and the window and under
-//!     nothing else ([`super::ink`]). Its name on the bus (hover text, the
-//!     label's whole subtree) is never sent; with no picture, no words are
-//!     read, and a plain box's ("section") never are;
-//!   - a description (hover text, a screen reader's hint) is kept only when
-//!     the page shows its words; no name, description or value holds a
-//!     secure field's value, a field's name holds no field's value, and
-//!     card numbers are hidden in all three.
+//!   - a paragraph's, label's, heading's, cell's or other part's words are
+//!     its value, as a field's text is, so the site's text right and the
+//!     card rule cover them. Its name on the bus (hover text, a label's
+//!     whole subtree with its field's text) is never sent. Its words are
+//!     read as drawn (`AtspiRead::words_drawn`): word by word, cut where
+//!     the text attributes change, dropped where they hide it, and kept
+//!     only where this read's picture of the screen (the compositor's
+//!     masked copy, ADR-0036) shows letters across the word's own box,
+//!     inside the page and the window and under nothing else
+//!     ([`super::ink`]). No picture, no words; a plain box's ("section")
+//!     never;
+//!   - a control's name that isn't what it shows is marked "the screen
+//!     shows"; a control or picture showing no words, whose name the page
+//!     doesn't show, "not shown on screen"; any other part's name the page
+//!     doesn't show goes, and no description is sent; no name or value
+//!     holds a secure field's value, a field's name holds no field's
+//!     value, and card numbers are hidden.
 //!
 //! The output is capped (`Caps`), so agentd's mirror never refuses it: a
 //! node that would pass a cap is left out with everything under it, and its
@@ -80,8 +84,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use pap_tree::{
-    Action, Node, NodeValue, RectI, Role, Site, States, card_autocomplete, closed_frame_name,
-    hide_card_numbers, is_browser, names_card_field, names_secret,
+    Action, MARK_CLOSE, MARK_OPEN, Node, NodeValue, RectI, Role, Site, States, card_autocomplete,
+    closed_frame_name, hide_card_numbers, is_browser, is_control, names_card_field, names_secret,
 };
 use pikko_agent::computer::pap::SettleView;
 use pikko_agent::computer::{NeverShow, Rect};
@@ -91,7 +95,7 @@ use super::ink::{Ink, contains, overlaps};
 use super::sources::SourceRef;
 use crate::logic::window_id;
 use crate::pikko::atspi::{
-    AtspiRead, AtspiTree, NodeRef, Raw, is_document_role, is_secure, word_role, words_of,
+    AtspiRead, AtspiTree, Drawn, NodeRef, Raw, is_document_role, is_secure, word_role,
 };
 use crate::pikko::atspi_roles::translate_role_with_states;
 use crate::pikko::read_plan::{MAX_DEPTH, NODE_BUDGET, READ_TIME, plan, private};
@@ -347,6 +351,8 @@ pub struct BridgeCtx<'a> {
     /// The fields this read found secure by their words, for the reader to
     /// remember (Task 44g).
     secured: Vec<NodeRef>,
+    /// Where each window's open page is, in screen points (Task 44g).
+    pub page_areas: HashMap<u32, Rect>,
     /// How a read's page words fared, for the live tests' log (test builds
     /// print it): pieces looked at, with a place, in the page and window,
     /// under nothing, shown; and the first few that weren't, where.
@@ -427,6 +433,7 @@ impl<'a> BridgeCtx<'a> {
             ink: None,
             over: HashMap::new(),
             secured: Vec::new(),
+            page_areas: HashMap::new(),
             words_seen: [0; 5],
             words_notes: Vec::new(),
         }
@@ -814,7 +821,7 @@ fn window_root<R: AtspiRead>(
 /// are left out like cut ones. A window that ends up hidden gives back what
 /// it took of the caps.
 fn build<R: AtspiRead>(
-    tree: &AtspiTree<R>,
+    tree: &mut AtspiTree<R>,
     root: &NodeRef,
     win: &CompWindow,
     ids: &mut IdAlloc,
@@ -875,7 +882,7 @@ fn holds_secure<R: AtspiRead>(
 }
 
 fn build_nodes<R: AtspiRead>(
-    tree: &AtspiTree<R>,
+    tree: &mut AtspiTree<R>,
     root: &NodeRef,
     win: &CompWindow,
     ids: &mut IdAlloc,
@@ -929,15 +936,6 @@ fn build_nodes<R: AtspiRead>(
                     return hidden(Hidden::NeverShow);
                 }
                 let mut node = to_node(raw, (win.rect.width, win.rect.height), shadow);
-                // An app's unnamed paragraph or label: its words are its
-                // value. Never in a browser's window: a page's words go by
-                // the rules for a page that isn't ours (`outside_node`), and
-                // the browser's own parts have none.
-                if !browser && !raw.text_runs.is_empty() && raw.name.trim().is_empty() {
-                    let all: Vec<&str> = raw.text_runs.iter().map(|r| r.text.as_str()).collect();
-                    node.value = words_of(&all.join(" "))
-                        .map(|w| NodeValue::Text(cut(&w, pap_tree::MAX_VALUE_BYTES).to_string()));
-                }
                 // A page that gives no place (Firefox gives a page in the
                 // parent process (-1, -1, -1, -1)) takes its frame's, the
                 // content area, else the window's.
@@ -990,6 +988,17 @@ fn build_nodes<R: AtspiRead>(
                 let inside = match doc {
                     Some(Doc::Open(mut p)) => {
                         p.bounds = node.bounds;
+                        if let Some(b) = node.bounds {
+                            cx.page_areas.insert(
+                                win.id,
+                                Rect {
+                                    x: win.rect.x + f64::from(b.x),
+                                    y: win.rect.y + f64::from(b.y),
+                                    width: f64::from(b.w),
+                                    height: f64::from(b.h),
+                                },
+                            );
+                        }
                         node.site = Some(p.site.as_str().to_string());
                         // An untitled page is named after its address.
                         node.name = doc_name(&node.name, &p.site);
@@ -1033,7 +1042,7 @@ fn build_nodes<R: AtspiRead>(
                 // A page that isn't ours: the add-on's secrecy (Task 44g).
                 let note = inside.as_ref().map(|p| {
                     let up = parent.map(|i| &refs[i]);
-                    outside_node(tree, n, raw, up, &mut node, p, win, shadow, cx)
+                    outside_node(tree, n, raw, up, &mut node, p, cx)
                 });
                 if !full && cx.admit(&node, nodes.len()) {
                     Some((raw, node, inside, closed, in_page, offer, note))
@@ -1108,6 +1117,32 @@ fn build_nodes<R: AtspiRead>(
     for (title, hosts) in &scrub {
         for n in nodes.iter_mut() {
             scrub_node(n, title, hosts);
+        }
+    }
+    // An outside page's words, as they are drawn (Task 44g): only within
+    // the read's time; what isn't read in time is not shown.
+    for (i, note) in notes.iter_mut().enumerate() {
+        let Some(note) = note.as_mut().filter(|n| n.draw) else {
+            continue;
+        };
+        let Some(page) = note.page.clone() else {
+            continue;
+        };
+        if cx.ink.is_none() {
+            continue;
+        }
+        let left = cx
+            .budget
+            .deadline
+            .map_or(DRAWN_WAIT, |d| d.saturating_duration_since(Instant::now()));
+        if left.is_zero() {
+            break;
+        }
+        if let Ok(drawn) = tree
+            .reader_mut()
+            .words_drawn(&refs[i], left.min(DRAWN_WAIT))
+        {
+            note.shown = shown_words(&drawn, win, shadow, &page, cx);
         }
     }
     outside_after(&mut nodes, &notes, cx);
@@ -1241,13 +1276,29 @@ fn scrub_node(n: &mut Node, title: &str, hosts: &[String]) {
 
 // ---- a page that isn't ours (Task 44g) ----------------------------------------
 
+/// What a page's node is, for its words and name (Task 44g).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Its words are its text (a paragraph, a label, a heading…).
+    Words,
+    /// A control or a picture: its name may be a label for screen readers.
+    Control,
+    /// The page itself: its name is its title.
+    Page,
+    /// Anything else: its name is kept only when the page shows it.
+    #[default]
+    Named,
+}
+
 /// What the pass over a read's nodes needs of a node of an open page.
 #[derive(Debug, Default)]
 struct PageNote {
-    /// Its description as the page gave it: sent only if the page shows
-    /// its words.
-    description: String,
-    /// The pieces of its own text a person can see (its name).
+    kind: Kind,
+    /// Its words are read as drawn (`AtspiRead::words_drawn`).
+    draw: bool,
+    /// The page it is in.
+    page: Option<Page>,
+    /// The pieces of its own text a person can see.
     shown: Vec<String>,
     /// A field's value as read: never part of a field's name.
     value: Option<String>,
@@ -1258,6 +1309,8 @@ struct PageNote {
     typed: bool,
 }
 
+/// The longest one part's words as drawn are waited for.
+const DRAWN_WAIT: Duration = Duration::from_secs(1);
 /// A text line under this height (in points) is never read, as the add-on
 /// drops text under 4 px.
 const MIN_TEXT_HEIGHT: f64 = 4.0;
@@ -1332,14 +1385,14 @@ fn words_around<R: AtspiRead>(
     if !is_document_role(&parent.role) {
         out.push(parent.name.clone());
     }
-    out.extend(parent.text_runs.iter().map(|r| r.text.clone()));
+    out.extend(parent.value.clone());
     if let Some(at) = parent.children.iter().position(|k| k == n) {
         for k in parent.children[..at].iter().rev().take(WORDS_BEFORE) {
             let Some(before) = tree.cached(k) else {
                 continue;
             };
             let words: Vec<String> = std::iter::once(before.name.clone())
-                .chain(before.text_runs.iter().map(|r| r.text.clone()))
+                .chain(before.value.clone())
                 .filter(|w| !w.trim().is_empty())
                 .collect();
             if !words.is_empty() {
@@ -1351,13 +1404,29 @@ fn words_around<R: AtspiRead>(
     out
 }
 
-/// The pieces of `raw`'s own text a person can see (Task 44g): drawn in
-/// the window, inside the page, at least `MIN_TEXT_HEIGHT` tall, under no
-/// other window nor Plutos's own surface, and shown as text by this read's
-/// picture of the screen. Nothing without a picture, or when the object
-/// isn't showing.
-fn shown_runs(
-    raw: &Raw,
+/// Roles whose own words a page part shows, read as drawn to compare with
+/// its name (Task 44g): a button's, a link's, a menu item's or a tab's.
+fn shows_own_words(role: Role) -> bool {
+    matches!(
+        role,
+        Role::Button
+            | Role::DefaultButton
+            | Role::Link
+            | Role::MenuItem
+            | Role::MenuItemCheckBox
+            | Role::MenuItemRadio
+            | Role::Tab
+    )
+}
+
+/// The words of `drawn` a person can see (Task 44g), each piece's words
+/// joined: a word is kept only when its attributes don't hide it, it is
+/// drawn in the window and inside the page, at least `MIN_TEXT_HEIGHT`
+/// tall, under no other window nor Plutos's own surface, and this read's
+/// picture of the screen shows letters across its own box
+/// ([`Ink::shows_word`]).
+fn shown_words(
+    drawn: &[Drawn],
     win: &CompWindow,
     shadow: (f64, f64),
     page: &Page,
@@ -1366,9 +1435,6 @@ fn shown_runs(
     let Some(ink) = cx.ink else {
         return Vec::new();
     };
-    if !raw.states.iter().any(|s| s == "showing") {
-        return Vec::new();
-    }
     let window = Rect {
         x: 0.0,
         y: 0.0,
@@ -1383,52 +1449,65 @@ fn shown_runs(
         height: f64::from(b.h) + 2.0,
     });
     let over = cx.over.get(&win.id).cloned().unwrap_or_default();
-    let mut out = Vec::new();
-    for run in &raw.text_runs {
+    let mut pieces: Vec<(usize, Vec<String>)> = Vec::new();
+    for d in drawn {
         let seen = &mut cx.words_seen;
         seen[0] += 1;
-        let Some(e) = run.extents else { continue };
-        seen[1] += 1;
-        let rel = Rect {
-            x: e.x - shadow.0,
-            y: e.y - shadow.1,
-            ..e
+        let why = match d.rect {
+            _ if d.hidden => "hidden by its attributes",
+            None => "no place",
+            Some(e) => {
+                seen[1] += 1;
+                let rel = Rect {
+                    x: e.x - shadow.0,
+                    y: e.y - shadow.1,
+                    ..e
+                };
+                let screen = Rect {
+                    x: win.rect.x + rel.x,
+                    y: win.rect.y + rel.y,
+                    ..rel
+                };
+                if rel.height < MIN_TEXT_HEIGHT
+                    || !contains(&window, &rel)
+                    || !contains(&area, &rel)
+                {
+                    "outside"
+                } else if over.iter().any(|r| overlaps(r, &screen)) {
+                    seen[2] += 1;
+                    "covered"
+                } else if !ink.shows_word(screen, d.text.chars().count()) {
+                    seen[2] += 1;
+                    seen[3] += 1;
+                    "no ink"
+                } else {
+                    seen[2] += 1;
+                    seen[3] += 1;
+                    seen[4] += 1;
+                    match pieces.last_mut() {
+                        Some((p, words)) if *p == d.piece => words.push(atspi_text(&d.text)),
+                        _ => pieces.push((d.piece, vec![atspi_text(&d.text)])),
+                    }
+                    continue;
+                }
+            }
         };
-        let screen = Rect {
-            x: win.rect.x + rel.x,
-            y: win.rect.y + rel.y,
-            ..rel
-        };
-        let why =
-            if rel.height < MIN_TEXT_HEIGHT || !contains(&window, &rel) || !contains(&area, &rel) {
-                "outside"
-            } else if over.iter().any(|r| overlaps(r, &screen)) {
-                seen[2] += 1;
-                "covered"
-            } else if !ink.shows_text(screen) {
-                seen[2] += 1;
-                seen[3] += 1;
-                "no ink"
-            } else {
-                seen[2] += 1;
-                seen[3] += 1;
-                seen[4] += 1;
-                out.push(atspi_text(&run.text));
-                continue;
-            };
         if cx.words_notes.len() < 4 {
             cx.words_notes.push(format!(
                 "{why}: {} chars at {:?} in window {:?} (page {:?}, shadow {:?})",
-                run.text.chars().count(),
-                rel,
+                d.text.chars().count(),
+                d.rect,
                 win.rect,
                 page.bounds,
                 shadow
             ));
         }
     }
-    out.retain(|t| !t.trim().is_empty());
-    out
+    pieces
+        .into_iter()
+        .map(|(_, words)| words.join(" "))
+        .filter(|t| !t.trim().is_empty())
+        .collect()
 }
 
 /// `s` with every card number in it hidden.
@@ -1438,10 +1517,21 @@ fn hide_cards(s: &mut String) {
     }
 }
 
+/// `s` with its white space as single spaces, in lower case: how a name
+/// and the words a page shows are compared.
+fn plain(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
 /// Node `node` of an open page `page` (object `n`, under `up`), as it may
-/// leave the helper (Task 44g): a field secure by its words is secure, a
-/// static element is named by the words it shows, its description waits
-/// for [`outside_after`]. What that pass needs is returned.
+/// leave the helper (Task 44g), before its words are read as drawn: a
+/// field secure by its words is secure; a part whose words are its text
+/// (a paragraph, a label…) has no name and, until shown, no words; no
+/// description is kept (hover text or a hint no one can be sure shows).
+/// What the pass after needs is returned.
 #[allow(clippy::too_many_arguments)]
 fn outside_node<R: AtspiRead>(
     tree: &AtspiTree<R>,
@@ -1450,16 +1540,16 @@ fn outside_node<R: AtspiRead>(
     up: Option<&NodeRef>,
     node: &mut Node,
     page: &Page,
-    win: &CompWindow,
-    shadow: (f64, f64),
     cx: &mut BridgeCtx,
 ) -> PageNote {
+    node.description.clear();
+    let typed = typed_field(raw, node.role);
     let mut note = PageNote {
-        description: std::mem::take(&mut node.description),
-        typed: typed_field(raw, node.role),
+        typed,
+        page: Some(page.clone()),
         ..PageNote::default()
     };
-    if note.typed {
+    if typed {
         if secret_field(raw, &words_around(tree, n, up)) {
             node.states.insert(States::SECURE);
             node.value = None;
@@ -1470,20 +1560,30 @@ fn outside_node<R: AtspiRead>(
             note.value = node.value_text().map(str::to_string);
         }
     }
-    // A part's words (a paragraph, a label, a heading…) are its value, as
-    // a field's text is: only those a picture shows, and only with the
-    // site's text right. Its name on the bus (hover text, a label's whole
-    // subtree with its field's text) is never sent. A plain box's words
-    // ("section", a `div`) are never read: there a page's data-pap marks
-    // can't be told apart.
-    if word_role(&raw.role) && raw.role != "section" {
-        if page.text {
-            note.shown = shown_runs(raw, win, shadow, page, cx);
-        }
+    let secure = node.states.contains(States::SECURE);
+    let showing = raw.states.iter().any(|s| s == "showing");
+    note.kind = if word_role(&raw.role) && raw.role != "section" {
+        // Its name on the bus may hold its field's text or hover text,
+        // and its words aren't known to show yet.
         node.name.clear();
-        node.value = words_of(&note.shown.join(" "))
-            .map(|w| NodeValue::Text(cut(&w, pap_tree::MAX_VALUE_BYTES).to_string()));
-    }
+        node.value = None;
+        Kind::Words
+    } else if is_document_role(&raw.role) {
+        Kind::Page
+    } else if typed || is_control(node.role) || node.role == Role::Image {
+        Kind::Control
+    } else {
+        // A plain box's words are never read (a part a page marked
+        // data-pap-secure or data-pap-omit can't be told apart).
+        if raw.role == "section" {
+            node.value = None;
+        }
+        Kind::Named
+    };
+    note.draw = page.text
+        && showing
+        && !secure
+        && (note.kind == Kind::Words || (note.kind == Kind::Control && shows_own_words(node.role)));
     hide_cards(&mut node.name);
     if let Some(NodeValue::Text(t)) = &mut node.value {
         hide_cards(t);
@@ -1491,16 +1591,23 @@ fn outside_node<R: AtspiRead>(
     note
 }
 
-/// The pass over a read's nodes (`notes`: each one's, for an open page's):
-/// a description comes back only when the page shows its words; a field's
-/// name loses every field's value; nothing holds a secure field's value;
-/// card numbers are hidden.
+/// The pass over a read's nodes once their words are read as drawn
+/// (`notes`: each one's, for an open page's): a part's shown words are
+/// its value; a control whose name isn't what it shows says what the
+/// screen shows, and one that shows no words and whose name isn't on the
+/// page says its name isn't shown; any other part's name that the page
+/// doesn't show goes. A field's name loses every field's value; nothing
+/// holds a secure field's value; card numbers are hidden.
 fn outside_after(nodes: &mut [Node], notes: &[Option<PageNote>], cx: &mut BridgeCtx) {
-    let shown: Vec<&str> = notes
+    let shown: Vec<String> = notes
         .iter()
         .flatten()
-        .flat_map(|n| n.shown.iter().map(String::as_str))
+        .flat_map(|n| n.shown.iter().map(|s| plain(s)))
         .collect();
+    let on_page = |name: &str| {
+        let name = plain(name);
+        !name.is_empty() && shown.iter().any(|s| s.contains(&name))
+    };
     let secrets: Vec<&str> = notes
         .iter()
         .flatten()
@@ -1516,13 +1623,36 @@ fn outside_after(nodes: &mut [Node], notes: &[Option<PageNote>], cx: &mut Bridge
     let holds_secret = |s: &str| secrets.iter().any(|x| s.contains(x));
     for (node, note) in nodes.iter_mut().zip(notes) {
         let Some(note) = note else { continue };
-        let words = note.description.trim();
-        if !words.is_empty() && shown.iter().any(|s| s.contains(words)) {
-            let mut d = note.description.clone();
-            hide_cards(&mut d);
-            if cx.charge(&d) {
-                node.description = d;
+        let mut own = note.shown.join(" ");
+        hide_cards(&mut own);
+        match note.kind {
+            Kind::Words => {
+                let v = cut(&own, pap_tree::MAX_VALUE_BYTES).to_string();
+                if !v.is_empty() && cx.charge(&v) {
+                    node.value = Some(NodeValue::Text(v));
+                }
             }
+            Kind::Control if !node.name.trim().is_empty() => {
+                let mark = if !own.trim().is_empty() {
+                    (plain(&own) != plain(&node.name))
+                        .then(|| format!("{MARK_OPEN}the screen shows: {own}{MARK_CLOSE}"))
+                } else if !on_page(&node.name) {
+                    Some(format!("{MARK_OPEN}not shown on screen{MARK_CLOSE}"))
+                } else {
+                    None
+                };
+                if let Some(mut m) = mark {
+                    hide_cards(&mut m);
+                    if cx.charge(&m) {
+                        node.description = m;
+                    } else {
+                        // No room to say so: not the name either.
+                        node.name.clear();
+                    }
+                }
+            }
+            Kind::Named if !on_page(&node.name) => node.name.clear(),
+            _ => {}
         }
         if note.typed {
             for v in &values {

@@ -79,10 +79,11 @@ the person.
 
 Without the add-on, Plutos reads your page through Firefox's accessibility tree (the bridge, the
 default since ADR-0043) with the same rules, as far as that tree can tell: secret fields by the same
-words, labels without their field's text, no hover text, and the page's words only where a picture
-of the screen, taken for that read and never sent, shows them as text. It can't see `data-pap-*`
-marks, and it reads words in paragraphs, labels, headings, list items and table cells, not words put
-straight into a plain `div`. Details in [web-limits.md](web-limits.md).
+words, labels without their field's text, no hover text or descriptions, and the page's words only
+where their text attributes don't hide them and a masked picture of the screen, taken for that read
+and never sent, shows each word. It can't see `data-pap-*` marks, and it reads words in paragraphs,
+labels, headings, list items and table cells, not words put straight into a plain `div`. Details in
+[web-limits.md](web-limits.md).
 
 The filter that decides what a person sees can't catch every trick. The known gaps are listed in
 [web-limits.md](web-limits.md). It is not the safety line: the assistant still asks before anything
