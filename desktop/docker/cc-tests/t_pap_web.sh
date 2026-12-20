@@ -265,9 +265,12 @@ firefox_on() { # HOME URL: Firefox on the screen, in a unit of its own; sets FFP
   mkdir -p "$home"
   # Its unit for the compositor, as the session would start it, written
   # for its own pid before it execs (so before it connects): Firefox ESR's
-  # app id is firefox-esr, and the check below holds it to that.
+  # app id is firefox-esr, and the check below holds it to that. The unit
+  # name keeps systemd's escape ("\x2d" for "-"), as an argument, never in
+  # printf's format, which would turn it back into "-" and make a name
+  # with three parts no app has.
   rig_spawn env HOME="$home" MOZ_ENABLE_WAYLAND=1 GNOME_ACCESSIBILITY=1 FF_PREFS="${FF_PREFS:-}" \
-    bash -c 'printf "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-firefox\\x2desr@%x.service\n" "$$" \
+    bash -c 'printf "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-%s@%x.service\n" "firefox\\x2desr" "$$" \
       >"$PIKKO_LABWC_TEST_CGROUP_DIR/$$"; exec "$0" "$1"' "$FF" "$url" \
     >>"$TMP/firefox-$(basename "$home").log" 2>&1
   FFPID="$RIG_LAST_PID"
