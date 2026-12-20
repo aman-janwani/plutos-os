@@ -772,6 +772,10 @@ gates() { # ROUTE HOME
       grep -rnF -- "$w" "$TMP"/dump-"$ROUTE"-* "$TMP/agentd.log" "$TMP/steps.jsonl" 2>/dev/null | head -n 3 | cut -c 1-400
     done
   fi
+  # What the masked pictures held, and what the compositor painted black
+  # (test builds log both).
+  grep -h -o -E "capture: a [0-9]+x[0-9]+ picture.*" "$TMP/agentd.log" 2>/dev/null | sort | uniq -c | sort -rn | head -n 6 | sed "s/^/note: $g: /" || true
+  grep -h -o "plutos_agent: mask blacks.*" "${RIG_OUT:-/nonexistent}/labwc.log" 2>/dev/null | sort | uniq -c | sort -rn | head -n 12 | sed "s/^/note: $g: /" || true
   # The next route's sessions start from an empty log.
   # How the helper took its pictures for the page's words, and how the
   # words fared (test builds log it): the masked path must be the one.
