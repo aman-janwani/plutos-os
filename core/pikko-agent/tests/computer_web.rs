@@ -901,3 +901,35 @@ async fn a_browser_pictured_before_any_tree_marks_the_session() {
     assert!(asked(&st).contains(UNPLACED_PAGE), "{st:?}");
     assert!(helper.performed().is_empty());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_risky_page_press_plutos_cannot_do_by_name_is_handed_over() {
+    // "Done" (a submit) offers no press Plutos can ask for by name: the
+    // person is asked to do it, naming the site; it is never just refused.
+    let r = rig(&desk_with(6, |nodes| {
+        nodes.iter_mut().find(|n| n.id == 7).unwrap().actions = vec![];
+    }));
+    let mut s = session("Find my invoices");
+    let st = step(&r, &mut s, ACT, press("#7")).await;
+    assert_eq!(
+        st,
+        SessionState::HandedOver {
+            reason: site_hand_over_words(MAIL_SITE)
+        }
+    );
+    assert!(r.helper.invokes().is_empty());
+    // A plain one that offers no press is only "can't do that", as before.
+    let r = rig(&desk_with(6, |nodes| {
+        nodes.iter_mut().find(|n| n.id == 5).unwrap().actions = vec![];
+    }));
+    let mut s = session("Find my invoices");
+    let st = step(&r, &mut s, ACT, press("#5")).await;
+    assert_eq!(st, SessionState::Running);
+    assert!(
+        logs(&s)
+            .last()
+            .is_some_and(|l| l.contains("I can't do that on screen.")),
+        "{:?}",
+        logs(&s)
+    );
+}

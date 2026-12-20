@@ -1249,9 +1249,15 @@ fn to_node(raw: &Raw, window: (f64, f64), shadow: (f64, f64)) -> Node {
     let value = if secure {
         None
     } else {
+        // Firefox puts a stray U+FEFF after a character outside the BMP
+        // ("😀"): it is no part of what the field holds.
         raw.value
             .as_deref()
-            .map(|t| NodeValue::Text(cut(t, pap_tree::MAX_VALUE_BYTES).to_string()))
+            .map(|t| {
+                NodeValue::Text(
+                    cut(&t.replace('\u{feff}', ""), pap_tree::MAX_VALUE_BYTES).to_string(),
+                )
+            })
             .or(raw.current_value.map(NodeValue::Number))
     };
     Node {
@@ -1412,8 +1418,8 @@ pub fn settable_value_role(role: &str) -> bool {
 
 /// An object's role as a node carries it: [`pap_role`], except that a page's
 /// `<button>` is a button whatever ARIA role the page gives it, and so is
-/// an `<input>` unless the browser itself says it takes text (it has the
-/// editable-text interface, or Firefox's `text-input-type`): its role is
+/// an `<input>` unless the browser itself says it takes text (its text
+/// can be edited now, or Firefox's `text-input-type`): its role is
 /// the page's word, so with no such sign it counts as a button, which may
 /// submit a form (Task 44f). A checkbox or radio `<input>` the page gave
 /// no role of its own is one by the browser's word (its type), and keeps
@@ -1423,7 +1429,9 @@ pub fn element_role(raw: &Raw, multi_line: bool) -> Role {
     let by_type = !raw.page_role && matches!(role, Role::CheckBox | Role::RadioButton);
     match raw.tag.as_deref() {
         Some("button") => Role::Button,
-        Some("input") if !(raw.editable_text || raw.text_input || by_type) => Role::Button,
+        // Firefox gives a button the editable-text interface too: a field
+        // is one whose text can be edited now (`editable`).
+        Some("input") if !(takes_text(raw) || raw.text_input || by_type) => Role::Button,
         _ => role,
     }
 }
