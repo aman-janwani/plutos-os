@@ -775,6 +775,8 @@ gates() { # ROUTE HOME
   # What the masked pictures held, and what the compositor painted black
   # (test builds log both).
   grep -h -o -E "capture: a [0-9]+x[0-9]+ picture.*" "$TMP/agentd.log" 2>/dev/null | sort | uniq -c | sort -rn | head -n 6 | sed "s/^/note: $g: /" || true
+  ps -e -o pid=,ppid=,comm= 2>/dev/null | awk -v f="$FFPID" '$1 == f || $2 == f' | head -n 12 | sed "s/^/note: $g: firefox process: /" || true
+  echo "note: $g: firefox pid $FFPID, units: $(ls "$PIKKO_LABWC_TEST_CGROUP_DIR" | tr '\n' ' ')"
   grep -h -o "plutos_agent: mask blacks.*" "${RIG_OUT:-/nonexistent}/labwc.log" 2>/dev/null | sort | uniq -c | sort -rn | head -n 12 | sed "s/^/note: $g: /" || true
   # The next route's sessions start from an empty log.
   # How the helper took its pictures for the page's words, and how the
