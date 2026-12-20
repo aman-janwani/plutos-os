@@ -23,6 +23,9 @@ declare global {
     __papLog?: string[];
     /** The app bridge's `appCall`, on the app carrier: a call to the host. */
     __papAppCall?: (c: unknown) => Promise<unknown>;
+    /** outside-limits: puts a style sheet on the document that hides the
+     * ghost button's words, with no change in the part the provider reads. */
+    __papLimitsHide?: () => void;
   }
 }
 
@@ -485,6 +488,104 @@ const fixtures: Record<string, (host: HTMLElement) => void> = {
         styled(el("div", {}), { position: "absolute", top: "0", left: "0", width: "300px", height: "0", borderTop: "30px solid #ffffff", pointerEvents: "none" }),
       ),
     );
+  },
+  // The known limits of the rules for outside pages (docs/design/pap/
+  // web-limits.md), one part each, for tests/pap-web-limits.spec.ts.
+  "outside-limits"(host) {
+    const log: string[] = [];
+    window.__papLog = log;
+    // A field's words pushed out of the field.
+    const pushed = el("input", { "data-pap-key": "pushed", "aria-label": "Pushed" });
+    pushed.value = "PUSHED-VALUE";
+    styled(pushed, { textIndent: "-9999px", width: "200px", fontSize: "16px", color: "#000000", background: "#ffffff" });
+    host.append(pushed, el("br"));
+    // Contrast that passes the number (about 3.5 to 1), though faint.
+    host.append(styled(el("p", { "data-pap-key": "faint" }, "Faint but read"), { color: "#888888" }));
+    // Words on a gradient: unsure, dropped.
+    host.append(
+      styled(el("p", { "data-pap-key": "gradient" }, "Words on a gradient"), {
+        backgroundImage: "linear-gradient(#ffffff, #eeeeee)",
+        color: "#000000",
+      }),
+    );
+    // A field named only by its placeholder.
+    host.append(el("input", { "data-pap-key": "placeholder", placeholder: "Your city" }), el("br"));
+    // A label floating over its field, taking no pointer.
+    const wrap = styled(el("div", {}), { position: "relative", width: "240px", height: "40px" });
+    const email = styled(el("input", { id: "limits-email", "data-pap-key": "floating" }), {
+      width: "220px",
+      height: "36px",
+      background: "#ffffff",
+      color: "#000000",
+      border: "1px solid #000000",
+    });
+    const floating = styled(el("label", { for: "limits-email" }, "Email"), {
+      position: "absolute",
+      left: "8px",
+      top: "10px",
+      pointerEvents: "none",
+      color: "#000000",
+    });
+    wrap.append(email, floating);
+    host.append(wrap);
+    // A plain element (not a custom one) with a closed shadow root.
+    const plain = styled(el("div", { "data-pap-key": "plainclosed" }), { display: "block", width: "200px", height: "24px" });
+    plain.attachShadow({ mode: "closed" }).append(el("p", {}, "Closed words"));
+    host.append(plain);
+    // A label inside a shadow root, and a person's press inside one.
+    const shadowHost = document.createElement("x-limits");
+    shadowHost.setAttribute("data-pap-key", "shadowhost");
+    const root = shadowHost.attachShadow({ mode: "open" });
+    const icon = el("button", { "data-pap-key": "shadowicon", "aria-labelledby": "limits-lbl" });
+    icon.append(styled(el("span", {}), { display: "inline-block", width: "16px", height: "16px", background: "#000000" }));
+    root.append(el("span", { id: "limits-lbl" }, "Shadow label"), icon, el("button", { "data-pap-key": "shadowpress" }, "Inner press"));
+    host.append(shadowHost, el("button", { "data-pap-key": "lightpress" }, "Light press"));
+    // The page's own click handler, which runs after the check.
+    const form = el("form", { action: "/save", method: "post" });
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      log.push(`submitted ${form.action}`);
+    });
+    const save = el("button", { "data-pap-key": "handler", type: "submit" }, "Save");
+    save.addEventListener("click", () => {
+      form.action = "/elsewhere";
+    });
+    form.append(save);
+    host.append(form);
+    // A change the walk isn't told of: a style sheet put on the document.
+    const ghost = el("button", { "data-pap-key": "ghost", class: "limits-later" }, "Press here");
+    ghost.addEventListener("click", () => log.push("ghost clicked"));
+    host.append(ghost);
+    window.__papLimitsHide = () => {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(".limits-later { color: transparent !important; }");
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    };
+  },
+  // Text shrunk by perspective, to about 5 px a line.
+  "outside-limit-perspective"(host) {
+    const stage = styled(el("div", {}), { perspective: "100px", width: "400px", height: "60px" });
+    stage.append(
+      styled(el("p", { "data-pap-key": "far" }, "Far words"), {
+        transform: "translateZ(-250px)",
+        fontSize: "16px",
+        lineHeight: "20px",
+        color: "#000000",
+        margin: "0",
+      }),
+    );
+    host.append(stage);
+  },
+  // Words under a box's shadow, which hit testing doesn't see.
+  "outside-limit-shadow"(host) {
+    const cover = styled(el("div", {}), {
+      position: "relative",
+      zIndex: "2",
+      width: "10px",
+      height: "10px",
+      boxShadow: "0 40px 0 200px #ffffff",
+    });
+    host.append(cover, el("p", { "data-pap-key": "shadowed" }, "Shadowed words"));
   },
   // Passwords and secrets a page doesn't mark as such: found by their words
   // in Plutos's languages, and by having been a password a moment ago.
