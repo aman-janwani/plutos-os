@@ -5,9 +5,12 @@
 
    The white window is Calamares's background widget (branding.desc `productWallpaper`, a clear
    picture): it holds the steps, the pages and the buttons, so capping its size centres it on the
-   screen. A page that needs more room (the time zone map) makes it bigger. */
+   screen. Its width is fixed (a minimum is needed for Qt to centre it): the drawing's 1000 px
+   leaves the pages 638 px, and the location page's time zone map is 780 px wide. Its height is
+   only capped, so a lower screen gets a window as high as the screen; the drawing's 660 px would
+   hide Replace and Advanced on the choices page below the fold. */
 #mainApp { background-color: #1F4FC4; }
-#backgroundWidget { background-color: #FFFFFF; border-radius: 20px; max-width: 1000px; max-height: 660px; }
+#backgroundWidget { background-color: #FFFFFF; border-radius: 20px; min-width: 1180px; max-width: 1180px; max-height: 880px; }
 /* The steps column: the drawing's 250 px (Calamares asks for 190). */
 #backgroundWidget > QQuickWidget { min-width: 250px; max-width: 250px; }
 /* The pages, with the drawing's room around them. */
@@ -40,6 +43,7 @@ QLineEdit, QComboBox {
 }
 QLineEdit:focus, QComboBox:focus { border-color: #1F4FC4; }
 QLineEdit:disabled, QComboBox:disabled { color: #666D7C; background-color: #F5F6F8; border-color: #D9DEE8; }
+QComboBox::drop-down { border: 0px; width: 28px; }
 QComboBox QAbstractItemView { background-color: #FFFFFF; color: #12151C; border: 1px solid #D9DEE8; selection-background-color: #E7EEFC; selection-color: #12151C; }
 
 /* Lists (keyboard layouts and variants): white with a light edge, a chosen row in light blue. */
