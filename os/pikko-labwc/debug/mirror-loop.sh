@@ -7,9 +7,16 @@
 set -uo pipefail
 cd "$(dirname "$0")/../../.."
 rounds="$1"; shift
-gdb=0; build=1
+gdb=0; build=1; par=1; hogs=0; labwc_override=""
 while [ $# -gt 0 ]; do
-  case "$1" in --gdb) gdb=1; shift ;; --no-build) build=0; shift ;; *) break ;; esac
+  case "$1" in
+    --gdb) gdb=1; shift ;;
+    --no-build) build=0; shift ;;
+    --parallel) par="$2"; shift 2 ;;   # loops at once, each its own rig
+    --hogs) hogs="$2"; shift 2 ;;      # busy-looping processes beside them
+    --labwc) labwc_override="$2"; shift 2 ;;
+    *) break ;;
+  esac
 done
 if [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ] && [ -x tools/box-ci-cache.sh ]; then
   while IFS= read -r l; do export "${l?}"; done < <(tools/box-ci-cache.sh env)
@@ -27,6 +34,9 @@ if [ "$build" = 1 ]; then
   desktop/docker/ui-run.sh npm run build:test >/dev/null
 fi
 desktop/docker/rig-run.sh true
+# Built once here: the loops below only start it.
+desktop/docker/rig-run.sh env PIKKO_UI_DIST=/src/desktop/ui/dist \
+  cargo build -q --manifest-path desktop/Cargo.toml -p pikko-shell --features test-hooks
 labwc=/src/os/pikko-labwc/out/test/usr/bin/labwc
 created_image=""
 if [ "$gdb" = 1 ]; then
@@ -49,27 +59,43 @@ W
   labwc=/src/test-artifacts/labwc-gdb.sh
 fi
 set +e
-bad=0; crashes=0
-for i in $(seq 1 "$rounds"); do
-  rm -rf test-artifacts/rig
-  RIG_OUT=/src/test-artifacts/rig RIG_LABWC="$labwc" RIG_TRUSTED=1 \
-    desktop/docker/rig-run.sh desktop/docker/session-tests/run.sh "$@" >"test-artifacts/round.$i.log" 2>&1
-  res="$(grep -a "^PASS\|^FAIL" "test-artifacts/round.$i.log" | tr '\n' ' ')"
-  mark=""
-  if grep -aqs "Program received signal SIG\(SEGV\|ABRT\|BUS\|FPE\|ILL\)\|Assertion\|Segmentation fault" test-artifacts/rig/labwc.log \
-     || grep -aqs "Lost connection\|Broken pipe (os error 32)\|Error reading events from display" "test-artifacts/round.$i.log"; then
-    mark="CRASH"; crashes=$((crashes + 1))
-  fi
-  case "$res" in *FAIL*) bad=$((bad + 1)); mark="$mark FAIL" ;; esac
-  echo "round $i: $res $mark"
-  if [ -n "$mark" ]; then
-    grep -a -n -B5 -A160 "Program received signal SIG\(SEGV\|ABRT\|BUS\|FPE\|ILL\)\|Assertion" test-artifacts/rig/labwc.log | head -320
-    grep -a "FAIL\|assert\|Lost connection" "test-artifacts/round.$i.log" | head -20
-    tail -30 test-artifacts/rig/labwc.log
-    mv test-artifacts/rig "test-artifacts/rig.$i"
-  fi
-done
-echo "SUMMARY rounds=$rounds failed=$bad crashes=$crashes gdb=$gdb tests=$*"
+[ -n "$labwc_override" ] && labwc="$labwc_override"
+one_loop() { # TAG
+  local tag="$1" i res mark bad=0 crashes=0 out
+  for i in $(seq 1 "$rounds"); do
+    out="test-artifacts/rig$tag"
+    rm -rf "$out"
+    RIG_OUT="/src/$out" RIG_LABWC="$labwc" RIG_TRUSTED=1 \
+      desktop/docker/rig-run.sh desktop/docker/session-tests/run.sh "$@" >"test-artifacts/round$tag.$i.log" 2>&1
+    res="$(grep -a "^PASS\|^FAIL" "test-artifacts/round$tag.$i.log" | tr '\n' ' ')"
+    mark=""
+    if grep -aqs "Program received signal SIG\(SEGV\|ABRT\|BUS\|FPE\|ILL\)\|Assertion\|Segmentation fault" "$out/labwc.log" \
+       || grep -aqs "Lost connection\|Broken pipe (os error 32)\|Error reading events from display" "test-artifacts/round$tag.$i.log"; then
+      mark="CRASH"; crashes=$((crashes + 1))
+    fi
+    case "$res" in *FAIL*) bad=$((bad + 1)); mark="$mark FAIL" ;; esac
+    echo "round $tag$i: $res $mark"
+    if [ -n "$mark" ]; then
+      grep -a -n -B5 -A160 "Program received signal SIG\(SEGV\|ABRT\|BUS\|FPE\|ILL\)\|Assertion" "$out/labwc.log" | head -320
+      grep -a "FAIL\|ASSERT\|Lost connection" "test-artifacts/round$tag.$i.log" | head -20
+      echo "--- labwc.log tail"; tail -30 "$out/labwc.log"
+      mv "$out" "$out.$i"
+    fi
+  done
+  echo "LOOP $tag rounds=$rounds failed=$bad crashes=$crashes"
+}
+hog_pids=()
+for _ in $(seq 1 "$hogs"); do (while :; do :; done) & hog_pids+=($!); done
+loop_pids=()
+for k in $(seq 1 "$par"); do one_loop "$k" "$@" > "test-artifacts/loop$k.out" 2>&1 & loop_pids+=($!); done
+wait "${loop_pids[@]}"
+[ "${#hog_pids[@]}" -gt 0 ] && kill "${hog_pids[@]}" 2>/dev/null
+cat test-artifacts/loop*.out
+total=$(cat test-artifacts/loop*.out | grep -c "^round ")
+bad=$(cat test-artifacts/loop*.out | grep "^round " | grep -c "FAIL")
+crashes=$(cat test-artifacts/loop*.out | grep "^round " | grep -c "CRASH")
+rounds="$total"
+echo "SUMMARY rounds=$rounds failed=$bad crashes=$crashes gdb=$gdb parallel=$par hogs=$hogs tests=$*"
 [ -n "$created_image" ] && docker rmi -f "$created_image" >/dev/null 2>&1
 [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ] && tools/box-ci-cache.sh stamp >/dev/null 2>&1 || true
 true
