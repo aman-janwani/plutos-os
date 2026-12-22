@@ -8,7 +8,7 @@
 # printed or copied). With PIKKO_APT_STAGE=index the script stops before signing
 # (for a machine that has apt-ftparchive but not the key); sign-local.sh then signs.
 # POOL_DIR is SITE_DIR/pool or a directory that is copied there.
-# TESTING_DEBS_DIR (optional; the "testing" channel, docs/design/2026-12-13-testing-channel.md)
+# TESTING_DEBS_DIR
 # holds the debs of the last few test builds. They are copied to SITE_DIR/pool-testing and
 # published as a second suite, "testing" (Origin Pikko, Codename testing, every package at
 # Phased-Update-Percentage 100), signed with the same key. "stable" is built exactly as
@@ -47,7 +47,7 @@ make_suite() { # suite pool_dir percent_table
         mkdir -p "$d"
         apt-ftparchive --arch "$arch" packages "$2" > "$d/Packages"
         sh "$here/phase-packages.sh" "$d/Packages" "$3"
-        gzip -9kf "$d/Packages"
+        gzip -9knf "$d/Packages"
     done
     apt-ftparchive \
         -o APT::FTPArchive::Release::Origin=Pikko \

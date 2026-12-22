@@ -19,7 +19,9 @@ name: Remote test
 # the project's computers, the home PC (integration) included, while pull
 # requests may not (the founder's choice C, 2026-12-18). The runner input
 # remote (or its old names hetzner and pikko-box) goes to [self-hosted, remote],
-# the first free slot on any of them; otherwise it must be one of GitHub's.
+# the first free slot labelled remote: the home PC's three and one of the
+# Hetzner computer's (the other two keep ci.yml's unit jobs moving, ADR-0046);
+# otherwise it must be one of GitHub's.
 # A release branch's full run may wait up to about an hour behind remote tests
 # on the home PC.
 run-name: "remote-test ${{ inputs.ref }} ${{ inputs.label }}"
@@ -66,10 +68,10 @@ jobs:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
           persist-credentials: false
-      # Test runs leave big Docker caches behind (target folders, node_modules). When
-      # less than 60 GB is free, the least recently used pikko-* volumes go (one in use
-      # is skipped); nothing else, no build cache, since another project's runners share
-      # the Hetzner computer (tools/box-ci-cache.sh, when the tested ref has it).
+      # Test runs leave big Docker caches behind (target folders, node_modules).
+      # pikko-* volumes over 40 GB go, then, when less than 60 GB is free, the least
+      # recently used ones and old pikko-* images (one in use is skipped); nothing
+      # else, no build cache (tools/box-ci-cache.sh, when the tested ref has it).
       - name: Keep room on the test computer
         if: runner.environment == 'self-hosted'
         run: if [ -x tools/box-ci-cache.sh ]; then tools/box-ci-cache.sh room 60; fi

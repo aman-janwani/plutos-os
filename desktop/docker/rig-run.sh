@@ -55,7 +55,14 @@ HAVE="$(docker image inspect --format '{{ index .Config.Labels "org.pikkoos.rig.
 if [ "$WANT" != "$HAVE" ]; then
   echo "rig-run: building $IMAGE" >&2
   # Empty build context: the image copies nothing in.
-  docker build --label "org.pikkoos.rig.dockerfile=$WANT" -t "$IMAGE" - <"$DOCKERFILE" >&2
+  # Another runner on this computer may build the same tag at the same
+  # time; then this build fails with "already exists". That is fine when
+  # the image it made carries the wanted hash.
+  if ! docker build --label "org.pikkoos.rig.dockerfile=$WANT" -t "$IMAGE" - <"$DOCKERFILE" >&2; then
+    HAVE="$(docker image inspect --format '{{ index .Config.Labels "org.pikkoos.rig.dockerfile" }}' "$IMAGE" 2>/dev/null || true)"
+    [ "$WANT" = "$HAVE" ] || exit 1
+    echo "rig-run: $IMAGE was built by another run meanwhile" >&2
+  fi
 fi
 
 TTY=()

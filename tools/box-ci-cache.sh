@@ -21,14 +21,20 @@
 #   - the rig's AppArmor profile (tools/box/pikko-rig.apparmor) when the
 #     computer has it loaded, and 9 GB a container (three runners share 32 GB).
 #
-# room: the computer may be shared with other projects' runners, so only
-# Docker volumes named pikko-* are ever removed, least recently used first, one
-# by one: while less than GB is free, and while the CI volumes (pikko-ci-*)
-# together take more than PIKKO_CI_CACHE_MAX_GB (100). Nothing else is pruned:
-# no images, no build cache, nothing another project made. A volume in use is
-# never removed (Docker refuses). stamp (at the end of every job, success or
-# not) records when this runner's volumes were last used; a volume never
-# stamped counts from when it was made.
+# room: the computer may be someone's own (the home PC), so only what the
+# project's runs made goes: Docker volumes and images named pikko-*.
+#   1. Every pikko-* volume bigger than PIKKO_VOLUME_MAX_GB (40). A cargo
+#      target folder only grows (each feature set and test binary adds to
+#      it); on 2026-12-22 one had reached 117 GB. The next run rebuilds it.
+#   2. The least recently used pikko-* volumes, one by one: while less than GB
+#      is free, and while the CI volumes (pikko-ci-*) together take more than
+#      PIKKO_CI_CACHE_MAX_GB (200; three runners' unit and full-run caches).
+#   3. Still less than GB free: pikko-* images made more than 3 days ago,
+#      oldest first, except the ones this checkout's jobs use (env, below).
+# Nothing else is pruned: no build cache, no other image, nothing another
+# project made. A volume or image in use is never removed (Docker refuses).
+# stamp (at the end of every job, success or not) records when this runner's
+# volumes were last used; a volume never stamped counts from when it was made.
 set -euo pipefail
 
 # Pinned: a job could retag ubuntu:26.04 on a kept computer.
@@ -88,7 +94,18 @@ volumes_by_last_use() {
 
 # Size in GB of each pikko-* volume: "<name> <GB>" (Docker's own count).
 volume_sizes() {
-  docker system df -v 2>/dev/null | sed -n '/^Local Volumes/,/^Build [Cc]ache/p' | awk '
+  local out=""
+  # docker system df fails now and then while another job builds or removes an
+  # image ("failed to calculate image disk usage: ... snapshot ... does not
+  # exist"). Under set -e and pipefail that ended the whole job, so: try again,
+  # and if it still fails, go on as if there were no sizes (room then frees by
+  # free space alone) rather than fail the job.
+  for _ in 1 2 3; do
+    out="$(docker system df -v 2>/dev/null)" && break
+    out=""
+    sleep 2
+  done
+  printf '%s\n' "$out" | sed -n '/^Local Volumes/,/^Build [Cc]ache/p' | awk '
     $1 ~ /^pikko-/ {
       v = $NF; n = v + 0; u = v; sub(/^[0-9.]+/, "", u)
       g = (u == "GB") ? n : (u == "TB") ? n * 1024 : (u == "MB") ? n / 1024 : (u == "kB") ? n / 1048576 : 0
@@ -100,10 +117,49 @@ ci_total_gb() {
   volume_sizes | awk '$1 ~ /^pikko-ci-/ { t += $2 } END { printf "%d\n", t }'
 }
 
+# The images this checkout's jobs use (the tags env prints).
+current_images() {
+  cmd_env 2>/dev/null | sed -n 's/^\(RIG_IMAGE\|UI_IMAGE\|PIKKO_LABWC_IMAGE\)=//p'
+}
+
+# 1. pikko-* volumes over the size cap ($1: volume_sizes' output). Exits 0
+# when it removed one.
+remove_big_volumes() {
+  local cap="${PIKKO_VOLUME_MAX_GB:-40}" v g removed=1
+  while read -r v g; do
+    [ -n "$v" ] || continue
+    awk -v g="$g" -v c="$cap" 'BEGIN { exit !(g > c) }' || continue
+    if docker volume rm "$v" >/dev/null 2>&1; then
+      echo "removed $v ($g GB, over $cap GB)"
+      removed=0
+    fi
+  done <<<"$1"
+  return "$removed"
+}
+
+# 3. pikko-* images older than 3 days, oldest first, but not the current ones.
+remove_old_images() {
+  local want="$1" keep img made cutoff
+  keep="$(current_images)"
+  cutoff=$(($(date +%s) - 3 * 86400))
+  while read -r made img; do
+    [ "$(free_gb)" -lt "$want" ] || return 0
+    [ "$made" -lt "$cutoff" ] || continue
+    if printf '%s\n' "$keep" | grep -qxF "$img"; then continue; fi
+    if docker image rm "$img" >/dev/null 2>&1; then
+      echo "removed image $img (made $(date -u -d "@$made" '+%F'))"
+    fi
+  done < <(docker images --format '{{.Repository}}:{{.Tag}}' | grep '^pikko' | grep -v ':<none>$' | while read -r img; do
+    echo "$(date -d "$(docker image inspect -f '{{.Created}}' "$img")" +%s 2>/dev/null || echo 0) $img"
+  done | sort -n)
+}
+
 cmd_room() {
-  local want="${1:-60}" max="${PIKKO_CI_CACHE_MAX_GB:-100}" free total t v
+  local want="${1:-60}" max="${PIKKO_CI_CACHE_MAX_GB:-200}" free total t v sizes
+  sizes="$(volume_sizes || true)"
+  if remove_big_volumes "$sizes"; then sizes="$(volume_sizes || true)"; fi
   free="$(free_gb)"
-  total="$(ci_total_gb)"
+  total="$(printf '%s\n' "$sizes" | awk '$1 ~ /^pikko-ci-/ { t += $2 } END { printf "%d\n", t }')"
   echo "free: $free GB (wanted: $want GB); CI cache volumes: $total GB (at most $max GB)"
   [ "$free" -lt "$want" ] || [ "$total" -gt "$max" ] || return 0
   while { [ "$free" -lt "$want" ] || [ "$total" -gt "$max" ]; } && read -r t v; do
@@ -115,6 +171,8 @@ cmd_room() {
       total="$(ci_total_gb)"
     fi
   done < <(volumes_by_last_use)
+  [ "$free" -ge "$want" ] || remove_old_images "$want"
+  free="$(free_gb)"
   echo "free now: $free GB; CI cache volumes: $total GB"
 }
 

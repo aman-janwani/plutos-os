@@ -124,7 +124,7 @@ grep -q "^  pull_request:" "$imgwf" || fail "image.yml does not run on pull requ
 grep -q "'os/image/\*\*'" "$imgwf" || fail "image.yml is not limited to os/image/** changes"
 grep -q 't_boot.sh' "$imgwf" || fail "image.yml does not run t_boot.sh"
 if grep -Eq 'upload-artifact|gh release|sign\.sh|secrets\.' "$imgwf"; then fail "image.yml uploads or signs something"; fi
-# 9. The testing channel (docs/design/2026-12-13-testing-channel.md): testing.yml is only called, by
+# 9. The testing channel: testing.yml is only called, by
 #    ci.yml's testing-channel job, which waits for every test job and runs in a full run on integration-0.4.0 or release/*
 #    pushes only, once the founder turned PIKKO_TESTING_PUBLISH on. The signing key and the
 #    deploy are in one job, in the same environment and Pages group as a release.
@@ -149,11 +149,11 @@ if grep -q 'apt-ftparchive' "$tw"; then fail "testing.yml builds the repository 
 cj=$(awk '$0 == "  testing-channel:" { f = 1; print; next } f && /^  [a-z]/ { exit } f { print }' "$ci")
 [ -n "$cj" ] || fail "ci.yml has no testing-channel job"
 # Only the branches the github-pages environment allows, listed once: the list in
-# testing-channel's condition must stay within the policy the testing-channel doc
-# records (this test cannot read the environment itself).
-echo "$cj" | grep -qF "(contains(fromJSON('[\"refs/heads/integration-0.4.0\"]'), github.ref) || startsWith(github.ref, 'refs/heads/release/'))" || fail "testing-channel's branch list changed: update it, the doc's policy line and this check together"
-policy=$(sed -n 's/^- github-pages deployment policy ([^)]*): branches \(.*\); tags .*/\1/p' "$root/docs/design/2026-12-13-testing-channel.md")
-[ -n "$policy" ] || fail "the testing-channel doc does not record the github-pages deployment policy"
+# testing-channel's condition must stay within the policy testing.yml records
+# (this test cannot read the environment itself).
+echo "$cj" | grep -qF "(contains(fromJSON('[\"refs/heads/integration-0.4.0\"]'), github.ref) || startsWith(github.ref, 'refs/heads/release/'))" || fail "testing-channel's branch list changed: update it, testing.yml's policy line and this check together"
+policy=$(sed -n 's/^# github-pages deployment policy: branches \(.*\); tags .*/\1/p' "$tw")
+[ -n "$policy" ] || fail "testing.yml does not record the github-pages deployment policy"
 # shellcheck disable=SC2016 # literal Markdown code spans
 for b in '`integration-0.4.0`' '`release/*`'; do
     case ", $policy," in *", $b,"*) ;; *) fail "testing-channel publishes from $b, which the github-pages policy ($policy) does not allow" ;; esac
@@ -174,17 +174,18 @@ for f in "$wf" "$phase"; do
     # shellcheck disable=SC2016 # literal workflow text
     grep -q 'build-apt-site.sh site site/pool "$RUNNER_TEMP/phase-table" testing-debs' "$f" || fail "$(basename "$f") does not build the testing suite"
 done
-# 10. The project's own runners. hetzner (the Hetzner computer) takes remote
-#     tests, integration (the home PC) the full runs; neither ever
-#     runs anything for a fork's pull request, and nothing on them needs sudo
-#     or actions/cache. Every runs-on that names them is one of the guarded
-#     forms below, word for word, so a change to a guard has to change this
-#     test too.
+# 10. The project's own runners. hetzner (the Hetzner computer) takes the
+#     unit jobs of this repository's pull requests and pushes, and (one of its
+#     runners, labelled remote) remote tests; integration (the home PC) the
+#     full runs. Neither ever runs anything for a fork's pull request, and
+#     nothing on them needs sudo, installs a toolchain or uses actions/cache.
+#     Every runs-on that names them is one of the guarded forms below, word
+#     for word, so a change to a guard has to change this test too.
 guard_box="(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))"
 guard_int="github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))"
 own_runs_on() { # $1: line -> prints box or integration when it is a guarded form
-    for pre in "" "matrix.arch == 'amd64' && "; do
-        for hosted in "'ubuntu-24.04'" "matrix.runner"; do
+    for pre in "" "matrix.arch == 'amd64' && " "matrix.os == 'ubuntu-24.04' && "; do
+        for hosted in "'ubuntu-24.04'" "matrix.runner" "matrix.os"; do
             [ "$1" = "runs-on: \${{ $pre($guard_box) && fromJSON('[\"self-hosted\", \"hetzner\"]') || $hosted }}" ] && { echo box; return 0; }
             [ "$1" = "runs-on: \${{ $pre($guard_int) && fromJSON('[\"self-hosted\", \"integration\"]') || $hosted }}" ] && { echo integration; return 0; }
         done
@@ -218,12 +219,12 @@ for f in "$root"/.github/workflows/*.yml; do
     done < "$work/code"
     # Matrix rows name GitHub runners only (the guard picks the own runner itself).
     if grep -Eq '^ +(runner|os): .*(pikko|self-hosted|integration|hetzner)' "$f"; then fail "$name: a matrix row names an own runner"; fi
-    # A job that may run on an own runner: no sudo or actions/cache unless that
-    # step runs on GitHub's runners only.
+    # A job that may run on an own runner: no sudo, actions/cache, toolchain
+    # or rust-cache step unless that step runs on GitHub's runners only.
     awk -v name="$name" '
         function check() {
-            if (own && step != "" && (step ~ /(^|[ ;&|(])sudo / || step ~ /uses: actions\/cache@/) && step !~ /if: [^\n]*runner\.environment == .github-hosted./) {
-                print name ": job " job " may run on an own runner, and a step needs sudo or actions/cache there:\n" step; bad = 1
+            if (own && step != "" && (step ~ /(^|[ ;&|(])sudo / || step ~ /uses: (actions\/cache|actions\/setup-node|dtolnay\/rust-toolchain|Swatinem\/rust-cache)@/) && step !~ /if: [^\n]*runner\.environment == .github-hosted./) {
+                print name ": job " job " may run on an own runner, and a step needs sudo, a toolchain or actions/cache there:\n" step; bad = 1
             }
             step = ""
         }
@@ -237,8 +238,9 @@ for f in "$root"/.github/workflows/*.yml; do
     ' "$f" || fail "$name: sudo or actions/cache on an own runner (above)"
 done
 # The guards as GitHub evaluates them: a fork's pull request and the schedule
-# get GitHub's runners; release/** and integration-* pushes get integration. (The
-# hetzner form is still checked, in case a job needs that computer again.)
+# get GitHub's runners; this repository's pull requests and pushes to main,
+# release/** and integration-* get hetzner (the unit jobs); release/** and
+# integration-* pushes get integration (the full-run jobs).
 eval_box() { # event repo-of-head ref
     if { [ "$1" = pull_request ] && [ "$2" = plutos-operating-system/plutos-os ]; } ||
         { [ "$1" = push ] && case "$3" in refs/heads/main | refs/heads/release/* | refs/heads/integration-*) true ;; *) false ;; esac; }; then echo box; else echo github; fi
@@ -267,13 +269,18 @@ for job in desktop-ui desktop-session os-labwc core-package desktop-package desk
     line=$(job_text "$job" | sed -n 's/^    runs-on: /runs-on: /p')
     [ "$(own_runs_on "$line")" = integration ] || fail "ci.yml: $job does not run on the integration runner"
 done
-# The unit jobs (what gates a merge) run on GitHub's runner, so a pull request
-# never waits behind the remote tests that fill our computers; ci.yml asks for
-# no hetzner runner at all.
-for job in changes no-attribution test packaging-scripts notices desktop-logic desktop-lint core-office core-appsrc pap; do
-    job_text "$job" | grep -Eqx '    runs-on: (ubuntu-24.04|\$\{\{ matrix\.os \}\})' || fail "ci.yml: the unit job $job does not run on GitHub's runner"
+# The Linux x64 unit jobs (what gates a merge) run on the hetzner runners for
+# this repository's pull requests and pushes (ADR-0046); packaging-scripts
+# needs sudo, so it stays on GitHub's runner.
+for job in changes no-attribution test test-hooks core-clippy notices desktop-logic desktop-lint core-office core-appsrc pap; do
+    line=$(job_text "$job" | sed -n 's/^    runs-on: /runs-on: /p')
+    [ "$(own_runs_on "$line")" = box ] || fail "ci.yml: the unit job $job does not run on the hetzner runners"
 done
-if grep -v '^[[:space:]]*#' "$ci" | grep -q '"hetzner"'; then fail "ci.yml asks for a hetzner runner"; fi
+job_text packaging-scripts | grep -qx '    runs-on: ubuntu-24.04' || fail "ci.yml: packaging-scripts (it needs sudo) left GitHub's runner"
+# On our runners the unit jobs' commands run in the rig (tools/ci-run.sh), not on the computer.
+for job in test test-hooks core-clippy pap; do
+    if job_text "$job" | grep -E '^      - run: .*cargo ' | grep -qv 'tools/ci-run.sh cargo '; then fail "ci.yml: $job runs cargo outside tools/ci-run.sh"; fi
+done
 # full-report holds an issues token: GitHub's runner only.
 job_text full-report | grep -qx '    runs-on: ubuntu-24.04' || fail "ci.yml: full-report runs on a shared computer"
 # Every job on our runners starts from an empty workspace, with the pinned image.
@@ -291,10 +298,17 @@ awk '/^  [a-z][a-z0-9-]*:[ \t]*$/ { job = $1 } /^    if: / { cond[job] = $0 } /^
 for job in test packaging-scripts notices desktop-logic desktop-lint core-office core-appsrc pap; do
     job_text "$job" | grep -q "^    if: needs.changes.outputs.code == 'true'" || fail "ci.yml: $job is not a unit job"
 done
-# The PAP conformance app runs in the full run: os-labwc runs every cc-test,
-# t_pap_conformance.sh among them (docs/design/pap/README.md).
-job_text os-labwc | grep -qx '      - run: RIG_OUT=/src/test-artifacts/rig desktop/docker/rig-run.sh desktop/docker/cc-tests/run.sh' \
+# The PAP conformance app runs in the full run: os-labwc's three shards
+# together run every cc-test and every SP1 session test once,
+# t_pap_conformance.sh among them.
+job_text os-labwc | grep -qx '        shard: \[1, 2, 3\]' || fail "ci.yml: os-labwc is not split into shards 1, 2 and 3"
+job_text os-labwc | grep -qx "      - run: RIG_OUT=/src/test-artifacts/rig desktop/docker/rig-run.sh desktop/docker/cc-tests/run.sh --shard \${{ matrix.shard }}/3" \
     || fail "ci.yml: os-labwc no longer runs every cc-test (pap_conformance among them)"
+cc="$root/desktop/docker/cc-tests"
+want=$( { for f in "$cc"/t_*.sh; do n=${f##*/t_}; n=${n%.sh}; [ "$n" = sp1_on_pikko_labwc ] || echo "cc $n"; done
+          for f in "$root"/desktop/docker/session-tests/t_*.sh; do n=${f##*/t_}; echo "session ${n%.sh}"; done; } | sort)
+got=$(for k in 1 2 3; do python3 "$cc/shard.py" "$k" 3 || echo "shard.py failed"; done | sort)
+[ "$got" = "$want" ] || fail "the three shards of shard.py do not run every test exactly once"
 [ -f "$root/desktop/docker/cc-tests/t_pap_conformance.sh" ] || fail "the PAP conformance cc-test is gone"
 grep -q "^    branches: \[main, 'release/\*\*', 'integration-\*'\]$" "$ci" || fail "ci.yml does not run on pushes to main, release/** and integration-*"
 if grep -E "^    - cron: " "$ci" | grep -vq "'17 6 \* \* 1'"; then fail "ci.yml has a schedule other than Monday's labwc-upstream"; fi

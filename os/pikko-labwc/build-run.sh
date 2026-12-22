@@ -23,7 +23,14 @@ fi
 HAVE="$(docker image inspect --format '{{ index .Config.Labels "org.pikkoos.labwc.dockerfile" }}' "$IMAGE" 2>/dev/null || true)"
 if [ "$WANT" != "$HAVE" ]; then
   echo "build-run: building $IMAGE" >&2
-  docker build --label "org.pikkoos.labwc.dockerfile=$WANT" -t "$IMAGE" - <"$HERE/build.Dockerfile" >&2
+  # Another runner on this computer may build the same tag at the same
+  # time; then this build fails with "already exists". That is fine when
+  # the image it made carries the wanted hash.
+  if ! docker build --label "org.pikkoos.labwc.dockerfile=$WANT" -t "$IMAGE" - <"$HERE/build.Dockerfile" >&2; then
+    HAVE="$(docker image inspect --format '{{ index .Config.Labels "org.pikkoos.labwc.dockerfile" }}' "$IMAGE" 2>/dev/null || true)"
+    [ "$WANT" = "$HAVE" ] || exit 1
+    echo "build-run: $IMAGE was built by another run meanwhile" >&2
+  fi
 fi
 
 # PIKKO_DOCKER_MEMORY (e.g. 9g): the most memory the container may use, swap

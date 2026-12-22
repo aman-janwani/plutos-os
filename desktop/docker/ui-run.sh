@@ -34,7 +34,14 @@ HAVE="$(docker image inspect --format '{{ index .Config.Labels "org.pikkoos.ui.d
 if [ "$WANT" != "$HAVE" ]; then
   echo "ui-run: building $IMAGE" >&2
   # Empty build context: the image copies nothing in.
-  docker build --label "org.pikkoos.ui.dockerfile=$WANT" -t "$IMAGE" - <"$DOCKERFILE" >&2
+  # Another runner on this computer may build the same tag at the same
+  # time; then this build fails with "already exists". That is fine when
+  # the image it made carries the wanted hash.
+  if ! docker build --label "org.pikkoos.ui.dockerfile=$WANT" -t "$IMAGE" - <"$DOCKERFILE" >&2; then
+    HAVE="$(docker image inspect --format '{{ index .Config.Labels "org.pikkoos.ui.dockerfile" }}' "$IMAGE" 2>/dev/null || true)"
+    [ "$WANT" = "$HAVE" ] || exit 1
+    echo "ui-run: $IMAGE was built by another run meanwhile" >&2
+  fi
 fi
 
 # UI_CACHE_DIR (CI): npm's download cache is a folder under it on the host,
