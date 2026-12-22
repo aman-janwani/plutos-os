@@ -27,8 +27,8 @@ images:
     productLogo:         "logo.png"
     productIcon:         "logo.png"
     productWelcome:      "logo.png"
-    # A clear picture: Calamares then puts the window into one background widget, which the
-    # stylesheet draws as the white window and centres on the blue ground.
+    # A clear picture: Calamares then puts the steps, the pages and the buttons into one
+    # background widget, which stays clear (see stylesheet.qss for how the window is drawn).
     productWallpaper:    "window.png"
 slideshow:               "show.qml"
 slideshowAPI:            1

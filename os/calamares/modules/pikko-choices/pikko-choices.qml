@@ -187,7 +187,7 @@ Item {
             Card {
                 chosen: root.selected === "beside"
                 contentColumn: [
-                    Pick { text: root.w.beside_title + (root.besideOk ? "" : "  (" + root.w.unavailable + ")"); key: "beside"; enabled: root.besideOk; current: root.selected; onPicked: (k) => root.selected = k },
+                    Pick { text: root.w.beside_title + (root.besideOk ? "" : " (" + root.w.unavailable + ")"); key: "beside"; enabled: root.besideOk; current: root.selected; onPicked: (k) => root.selected = k },
                     Words { text: root.w.beside_body },
                     Words { visible: root.besideOk && root.maxGb >= root.minGb; Layout.topMargin: 8; text: root.w.slider_free.replace("{free}", root.maxGb) },
                     Slider {
@@ -228,27 +228,32 @@ Item {
                     Words { text: root.w.replace_body },
                     Words { visible: root.installOk; Layout.topMargin: 8; color: P.ink; text: root.w.replace_name_label + ": " + root.disk.name },
                     Words { visible: root.installOk && root.disk.serial !== ""; color: P.ink; text: root.w.drive_serial.replace("{serial}", root.disk.serial) },
-                    TextField {
-                        id: nameField
+                    RowLayout { // the name field with its button beside it, so Advanced stays in view
                         visible: root.installOk
                         Layout.fillWidth: true
                         Layout.leftMargin: 34
                         Layout.topMargin: 4
-                        implicitHeight: 46
-                        leftPadding: 14; rightPadding: 14
-                        placeholderText: root.w.replace_name_hint
-                        placeholderTextColor: P.quiet
-                        color: P.ink; font { family: P.font_body; pixelSize: 15 }
-                        background: Rectangle { color: P.page; radius: 10; border.color: nameField.activeFocus ? P.brand : P.field_line; border.width: 1 }
-                        onTextChanged: { root.replaceArmed = false; if (root.selected === "replace") root.save() }
-                        Accessible.name: root.w.replace_name_label
-                    },
-                    InButton {
-                        id: replaceBtn
-                        visible: root.installOk
-                        text: root.w.replace_button
-                        enabled: root.nameOk
-                        onClicked: { root.selected = "replace"; root.replaceArmed = true; root.save() }
+                        spacing: 10
+                        TextField {
+                            id: nameField
+                            Layout.fillWidth: true
+                            implicitHeight: 46
+                            leftPadding: 14; rightPadding: 14
+                            placeholderText: root.w.replace_name_hint
+                            placeholderTextColor: P.quiet
+                            color: P.ink; font { family: P.font_body; pixelSize: 15 }
+                            background: Rectangle { color: P.page; radius: 10; border.color: nameField.activeFocus ? P.brand : P.field_line; border.width: 1 }
+                            onTextChanged: { root.replaceArmed = false; if (root.selected === "replace") root.save() }
+                            Accessible.name: root.w.replace_name_label
+                        }
+                        InButton {
+                            id: replaceBtn
+                            Layout.leftMargin: 0; Layout.topMargin: 0
+                            implicitHeight: 46
+                            text: root.w.replace_button
+                            enabled: root.nameOk
+                            onClicked: { root.selected = "replace"; root.replaceArmed = true; root.save() }
+                        }
                     },
                     Note { visible: root.replaceArmed; text: root.w.replace_chosen.replace("{name}", root.disk.name + (root.disk.serial !== "" ? " (" + root.w.drive_serial.replace("{serial}", root.disk.serial) + ")" : "")) }
                 ]

@@ -3,18 +3,23 @@
    with rounded corners on the blue ground, the steps on its left (calamares-sidebar.qml).
    Colours are the values of palette.toml.
 
-   The white window is Calamares's background widget (branding.desc `productWallpaper`, a clear
-   picture): it holds the steps, the pages and the buttons, so capping its size centres it on the
-   screen. Its width is fixed (a minimum is needed for Qt to centre it): the drawing's 1000 px
-   leaves the pages 638 px, and the location page's time zone map is 780 px wide. Its height is
-   only capped, so a lower screen gets a window as high as the screen; the drawing's 660 px would
-   hide Replace and Advanced on the choices page below the fold. */
+   Calamares lays its parts out from the left edge of the screen and gives a stylesheet no way
+   to centre them, so a window of a fixed size would sit against the left edge. The white
+   window therefore fills the screen less a 40 px frame of blue all round, and so is always in
+   the middle: at least 1200 px wide on a 1280 px screen, room for the location page's 780 px
+   time zone map. Its three parts draw it together: the steps (calamares-sidebar.qml) the left
+   part with the rounded left corners, the pages the top right, the buttons the bottom right.
+   Calamares's background widget (branding.desc `productWallpaper`, a clear picture) holds
+   them and stays clear, so the blue of the window behind shows in the frame. */
 #mainApp { background-color: #1F4FC4; }
-#backgroundWidget { background-color: #FFFFFF; border-radius: 20px; min-width: 1180px; max-width: 1180px; max-height: 880px; }
-/* The steps column: the drawing's 250 px (Calamares asks for 190). */
-#backgroundWidget > QQuickWidget { min-width: 250px; max-width: 250px; }
-/* The pages, with the drawing's room around them. */
-#viewManagerStack { background: transparent; border: 0; padding: 52px 56px 0px 56px; }
+/* The buttons' bar: white, the frame's 40 px right and below it. */
+#backgroundWidget > QWidget { background-color: #FFFFFF; margin: 0px 40px 40px 0px; border-bottom-right-radius: 20px; }
+/* The steps column: the frame plus the drawing's 250 px (Calamares asks for 190). */
+#backgroundWidget > QQuickWidget { background: transparent; margin: 0px; min-width: 290px; max-width: 290px; }
+/* The pages: white, the frame's 40 px above and right of them. */
+#backgroundWidget > #viewManager { background-color: #FFFFFF; margin: 40px 40px 0px 0px; border-bottom-right-radius: 0px; border-top-right-radius: 20px; }
+/* The pages' own room, as drawn (52 px above, 56 px each side), inside the frame. */
+#viewManagerStack { background: transparent; border: 0; padding: 92px 96px 0px 56px; }
 QWidget { color: #12151C; font-family: "Inter"; font-size: 15px; }
 QLabel { background: transparent; }
 
@@ -22,12 +27,13 @@ QLabel { background: transparent; }
    quiet words. Calamares lays them out itself, from the right: Cancel, Next, Back. */
 #view-button-back, #view-button-next, #view-button-cancel {
     font-size: 14px; font-weight: 600; border: 0; border-radius: 9px; min-height: 44px;
-    margin-bottom: 46px; icon-size: 0px; background: transparent; color: #666D7C; padding: 0px 12px;
+    margin-bottom: 86px; icon-size: 0px; background: transparent; color: #666D7C; padding: 0px 12px;
 }
 #view-button-next { background-color: #1F4FC4; color: #FFFFFF; padding: 0px 18px; }
 #view-button-next:disabled { background-color: #F5F6F8; color: #666D7C; }
 #view-button-back:hover, #view-button-cancel:hover { color: #12151C; }
-#view-button-cancel { margin-right: 50px; }
+/* 46 px under the buttons and 50 px right of Cancel, inside the frame. */
+#view-button-cancel { margin-right: 90px; }
 
 /* Other buttons inside the pages (the location page's "Change"). */
 QPushButton { background-color: #FFFFFF; color: #12151C; border: 1px solid #D9DEE8; border-radius: 9px; padding: 0px 14px; min-height: 36px; font-weight: 600; }

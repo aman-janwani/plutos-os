@@ -3,7 +3,8 @@
 // on, grey for the steps to come. The names are Calamares's own and the labels of our pages, but
 // for "Users", which the drawing calls "You". "Install" (the page before the install) and the
 // install itself are one step; the last page ("All done") is not listed: every step is done then.
-// Calamares draws this beside the pages, so it also draws the window's two left corners.
+// Calamares draws this beside the pages, so it also draws the window's left part: the blue frame
+// round the window (`frame`, the same 40 px as in stylesheet.qss) and the two left corners.
 import QtQuick
 import io.calamares.ui 1.0
 import io.calamares.core 1.0
@@ -11,7 +12,8 @@ import "palette.js" as P
 
 Rectangle {
     id: bar
-    color: P.surround // only the two corners show it
+    color: P.surround // the frame round the window
+    readonly property int frame: 40
     readonly property var drawnNames: ({ "Users": "You" })
     readonly property string unlisted: "All done"
     property var names: []
@@ -43,15 +45,15 @@ Rectangle {
     }
 
     Rectangle { // the window's left part: round on the left, square where the pages start
-        anchors { top: parent.top; bottom: parent.bottom; left: parent.left }
+        anchors { top: parent.top; bottom: parent.bottom; left: parent.left; margins: bar.frame }
         width: parent.width + 40
         radius: 20
         color: P.page
     }
-    Rectangle { anchors { top: parent.top; bottom: parent.bottom; right: parent.right } width: 1; color: P.hairline }
+    Rectangle { anchors { top: parent.top; bottom: parent.bottom; right: parent.right; margins: bar.frame; rightMargin: 0 } width: 1; color: P.hairline }
 
     Image {
-        x: 32; y: 37; width: 109; height: 29
+        x: bar.frame + 32; y: bar.frame + 37; width: 109; height: 29
         source: "wordmark.png"
         sourceClipRect: Qt.rect(92, 5, 862, 225) // the letters of the 1040 x 240 picture
         fillMode: Image.PreserveAspectFit
@@ -61,8 +63,8 @@ Rectangle {
     }
 
     Column {
-        x: 32; y: 100
-        width: parent.width - 64
+        x: bar.frame + 32; y: bar.frame + 100
+        width: parent.width - bar.frame - 64
         Repeater {
             model: bar.steps
             delegate: Item {
