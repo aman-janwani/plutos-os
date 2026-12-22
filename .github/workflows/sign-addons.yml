@@ -42,7 +42,7 @@ jobs:
               echo "Both add-ons signed."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: addon-xpis
           path: out/xpi/*.xpi

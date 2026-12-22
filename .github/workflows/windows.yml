@@ -36,7 +36,7 @@ jobs:
           PLUTOS_E2E_BUNDLE: ${{ runner.temp }}\e2e\PlutosBundle
       # The folder goes as it is (the artifact keeps the non-English names).
       # The Windows test itself checks that the copy kept the photo's date.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: e2e-bundle
           path: ${{ runner.temp }}\e2e
@@ -47,7 +47,7 @@ jobs:
       - name: Sign the exe (FOUNDER-TODO-WINDOWS-SIGNING, off until a certificate exists)
         if: ${{ false }}
         run: 'echo "signing placeholder: add the signing step and its secret here"'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pikko-assistant-unsigned
           path: windows/target/release/pikko-assistant.exe

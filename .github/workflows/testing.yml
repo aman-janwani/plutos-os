@@ -55,7 +55,7 @@ jobs:
           # One copy of the Architecture: all packages, from the amd64 leg.
           if [ "${{ matrix.arch }}" != amd64 ]; then rm -f debs/*_all.deb; fi
           ls -1 debs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: testing-deb-${{ matrix.arch }}
           path: debs/*.deb

@@ -348,7 +348,7 @@ jobs:
           tools/box-ci-cache.sh stamp
           tools/box-ci-cache.sh report
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: desktop-ui-test-results
           path: desktop/ui/test-results
@@ -468,7 +468,7 @@ jobs:
             { echo '### pikko-mem (release, rig)'; echo; cat test-artifacts/rig/memory.txt; } >>"$GITHUB_STEP_SUMMARY"
           fi
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: desktop-session-output
           path: test-artifacts/rig
@@ -520,7 +520,7 @@ jobs:
       # Testers install from artifacts: every full run (a push to a release/**
       # or integration-* branch) uploads its packages; take them from the
       # release branch's latest green run.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pikko-desktop-${{ matrix.arch }}
           path: debs/*.deb
@@ -585,7 +585,7 @@ jobs:
       # Testers install from artifacts: every full run (a push to a release/**
       # or integration-* branch) uploads its packages; take them from the
       # release branch's latest green run.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pikko-apps-${{ matrix.arch }}
           path: debs/*.deb
@@ -718,12 +718,12 @@ jobs:
           tools/box-ci-cache.sh stamp
           tools/box-ci-cache.sh report
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: os-labwc-output-${{ matrix.arch }}
           path: test-artifacts/rig
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pikko-labwc-${{ matrix.arch }}
           path: debs/*.deb
@@ -772,7 +772,7 @@ jobs:
       # Fails unless the run printed FIDELITY OK 60/60 (30 office files + 30 PDFs).
       - name: Fidelity gate
         run: sh core/fidelity/gate.sh fidelity.log 60
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: fidelity-report

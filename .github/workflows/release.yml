@@ -153,7 +153,7 @@ jobs:
           # One copy of the Architecture: all packages, from the amd64 leg.
           if [ "${{ matrix.arch }}" != amd64 ]; then rm -f debs/*_all.deb; fi
           ls -1 debs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: deb-${{ matrix.arch }}
           path: debs/*.deb
@@ -186,7 +186,7 @@ jobs:
             tar -C "$stage" -czf "../dist/pikko-$version-$target.tar.gz" .
           done
           cd ../dist && shasum -a 256 ./*.tar.gz | tee SHA256SUMS-macos.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: mac
           path: |
@@ -338,7 +338,7 @@ jobs:
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: os/docker/os-run.sh --role run bash os/image/boot-screenshot.sh "/work/iso/pikko-os-$VERSION-amd64.iso" /work/shots
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: image-screenshots
           path: os/target/work/shots/*.png
