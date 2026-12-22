@@ -39,8 +39,14 @@ Item {
         }
         Item {
             Layout.fillWidth: true; Layout.fillHeight: true
-            Image { anchors.centerIn: parent; width: 150; height: 150; source: "logo.png"; sourceSize { width: 300; height: 300 }; smooth: true
-                Accessible.role: Accessible.Graphic; Accessible.name: "Plutos" }
+            Image {
+                anchors.centerIn: parent
+                width: 150; height: 150
+                source: "logo.png"
+                sourceSize { width: 300; height: 300 }
+                smooth: true
+                Accessible.role: Accessible.Graphic; Accessible.name: "Plutos"
+            }
         }
         Button {
             id: restart
