@@ -1,12 +1,61 @@
-/* Qt widgets part of the installer (welcome, keyboard, time zone, users). Colours are the
-   values of palette.toml. */
-QWidget { background-color: #0E1116; color: #F2F4F8; font-family: "Inter"; }
+/* The installer's frame and its Qt widgets parts (welcome, keyboard, location, account, the
+   install itself), in the blue look as drawn (KB boards InstYou to InstDone): a white window
+   with rounded corners on the blue ground, the steps on its left (calamares-sidebar.qml).
+   Colours are the values of palette.toml.
+
+   The white window is Calamares's background widget (branding.desc `productWallpaper`, a clear
+   picture): it holds the steps, the pages and the buttons, so capping its size centres it on the
+   screen. A page that needs more room (the time zone map) makes it bigger. */
+#mainApp { background-color: #1F4FC4; }
+#backgroundWidget { background-color: #FFFFFF; border-radius: 20px; max-width: 1000px; max-height: 660px; }
+/* The steps column: the drawing's 250 px (Calamares asks for 190). */
+#backgroundWidget > QQuickWidget { min-width: 250px; max-width: 250px; }
+/* The pages, with the drawing's room around them. */
+#viewManagerStack { background: transparent; border: 0; padding: 52px 56px 0px 56px; }
+QWidget { color: #12151C; font-family: "Inter"; font-size: 15px; }
 QLabel { background: transparent; }
-QPushButton { background-color: #181C24; color: #F2F4F8; border: 1px solid #6B7485; border-radius: 8px; padding: 6px 16px; }
-QPushButton:default, QPushButton:hover { background-color: #1F4FC4; color: #FFFFFF; border-color: #8FB0FF; }
-QPushButton:disabled { color: #9AA3B2; background-color: #0E1116; border-color: #262C37; }
-QLineEdit, QComboBox, QListView, QTreeView { background-color: #181C24; color: #F2F4F8; border: 1px solid #6B7485; border-radius: 6px; selection-background-color: #1F4FC4; selection-color: #FFFFFF; }
-QAbstractItemView, QAbstractScrollArea { background-color: #181C24; color: #F2F4F8; }
-QListView::item:selected { background-color: #1F4FC4; color: #FFFFFF; }
-#sidebarApp, ProgressTreeView, ProgressTreeView::item { background-color: #181C24; color: #F2F4F8; }
-ProgressTreeView::item:selected { background-color: #1F4FC4; color: #FFFFFF; }
+
+/* The buttons under the pages: Next (or Install) is the one blue button; Back and Cancel are
+   quiet words. Calamares lays them out itself, from the right: Cancel, Next, Back. */
+#view-button-back, #view-button-next, #view-button-cancel {
+    font-size: 14px; font-weight: 600; border: 0; border-radius: 9px; min-height: 44px;
+    margin-bottom: 46px; icon-size: 0px; background: transparent; color: #666D7C; padding: 0px 12px;
+}
+#view-button-next { background-color: #1F4FC4; color: #FFFFFF; padding: 0px 18px; }
+#view-button-next:disabled { background-color: #F5F6F8; color: #666D7C; }
+#view-button-back:hover, #view-button-cancel:hover { color: #12151C; }
+#view-button-cancel { margin-right: 50px; }
+
+/* Other buttons inside the pages (the location page's "Change"). */
+QPushButton { background-color: #FFFFFF; color: #12151C; border: 1px solid #D9DEE8; border-radius: 9px; padding: 0px 14px; min-height: 36px; font-weight: 600; }
+QPushButton:hover { border-color: #8A91A0; }
+QPushButton:disabled { color: #666D7C; background-color: #F5F6F8; }
+QToolButton { background: transparent; border: 0; border-radius: 9px; padding: 4px; }
+QToolButton:hover { background-color: #F5F6F8; }
+
+/* Fields, as drawn: a 46 px box with a grey line, blue when it has the focus. */
+QLineEdit, QComboBox {
+    background-color: #FFFFFF; color: #12151C; border: 1px solid #8A91A0; border-radius: 10px;
+    min-height: 44px; padding: 0px 13px; selection-background-color: #1F4FC4; selection-color: #FFFFFF;
+}
+QLineEdit:focus, QComboBox:focus { border-color: #1F4FC4; }
+QLineEdit:disabled, QComboBox:disabled { color: #666D7C; background-color: #F5F6F8; border-color: #D9DEE8; }
+QComboBox QAbstractItemView { background-color: #FFFFFF; color: #12151C; border: 1px solid #D9DEE8; selection-background-color: #E7EEFC; selection-color: #12151C; }
+
+/* Lists (keyboard layouts and variants): white with a light edge, a chosen row in light blue. */
+QListView, QTreeView, QTableView { background-color: #FFFFFF; color: #12151C; border: 1px solid #D9DEE8; border-radius: 10px; outline: 0; }
+QAbstractItemView::item { min-height: 32px; padding: 0px 8px; }
+QAbstractItemView::item:selected { background-color: #E7EEFC; color: #12151C; }
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+QScrollBar::handle:vertical { background-color: #D9DEE8; border-radius: 3px; min-height: 32px; }
+QScrollBar::add-line, QScrollBar::sub-line { height: 0px; width: 0px; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+QCheckBox, QRadioButton { spacing: 10px; background: transparent; }
+QToolTip { background-color: #12151C; color: #FFFFFF; border: 0; padding: 6px 8px; }
+
+/* While it installs (show.qml above): a thin blue bar. Calamares's own line under it only repeats
+   show.qml's title ("Installing Plutos OS", pikko-job's one status), so it takes no room. */
+QTabWidget::pane { border: 0; }
+#exec-progress { background-color: #E8EAEF; border: 0; border-radius: 3px; min-height: 6px; max-height: 6px; margin-bottom: 52px; qproperty-textVisible: false; }
+#exec-progress::chunk { background-color: #1F4FC4; border-radius: 3px; }
+#exec-message { color: #666D7C; max-height: 0px; }

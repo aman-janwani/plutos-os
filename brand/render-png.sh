@@ -25,6 +25,8 @@ for on in dark light; do
 done
 draw plutos-mark-on-dark 192 192 os/grub/pikko/logo.png
 rsvg-convert -w 32 -h 32 -o os/grub/pikko/icons/pikko.png "$work/small-mark.svg"
-draw plutos-mark-on-dark 128 128 os/calamares/branding/pikko/logo.png
+# The installer is white (os/calamares): the blue mark, and the blue wordmark for its steps column.
+cp brand/png/plutos-mark-512.png os/calamares/branding/pikko/logo.png
+cp brand/png/plutos-lockup-on-light.png os/calamares/branding/pikko/wordmark.png
 printf '%s' '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="56"><rect x="1" y="1" width="398" height="54" rx="12" fill="#181C24" stroke="#6B7485" stroke-width="2"/></svg>' |
   rsvg-convert -o os/plymouth/pikko/box.png

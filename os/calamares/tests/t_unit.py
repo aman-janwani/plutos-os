@@ -156,7 +156,7 @@ class Sequence(unittest.TestCase):
 
     def test_password_fields_are_native_qt_static(self):
         # No web view anywhere in the installer: not in our QML, not in the sequence.
-        bad = re.compile(r"WebView|WebEngine|WebKit|QtWebEngine|webview|XMLHttpRequest|http://|https://(?!pikko\.example)", re.I)
+        bad = re.compile(r"WebView|WebEngine|WebKit|QtWebEngine|webview|XMLHttpRequest|http://|https://(?!plutos-os\.com/)", re.I)
         for p in CAL.rglob("*"):
             if p.is_file() and p.suffix in (".qml", ".conf", ".py", ".sh", ".js", ".desc", ".qss") and p.name != "t_unit.py":
                 text = p.read_text(encoding="utf-8")
@@ -176,6 +176,8 @@ class Sequence(unittest.TestCase):
 
 class Palette(unittest.TestCase):
     def test_palette_matches_tokens(self):
+        # Every colour is one the desktop draws: a role of tokens.css, or a value its own
+        # stylesheets use (the edge of a card that lies over something, the line of a field).
         tokens = REPO / "desktop/ui/src/lib/tokens.css"
         if not tokens.exists():
             print("SKIP palette_matches_tokens: desktop/ui/src/lib/tokens.css does not exist yet "
@@ -183,12 +185,16 @@ class Palette(unittest.TestCase):
             return
         pal = tomllib.loads((CAL / "branding/pikko/palette.toml").read_text())["colors"]
         css = tokens.read_text().upper()
+        drawn = " ".join(p.read_text(encoding="utf-8").upper() for p in (REPO / "desktop/ui/src").rglob("*.css"))
         for k, v in pal.items():
-            self.assertIn(v.upper(), css, f"palette {k}={v} is not in tokens.css")
+            self.assertIn(v.upper(), drawn, f"palette {k}={v} is not a colour the desktop draws")
+        # the main colours are roles, not one-off values
+        for k in ("page", "ink", "quiet", "hairline", "brand", "working", "needs_you"):
+            self.assertIn(pal[k].upper(), css, f"palette {k}={pal[k]} is not in tokens.css")
 
     def test_every_colour_in_branding_is_in_the_palette(self):
         pal = {v.upper() for v in tomllib.loads((CAL / "branding/pikko/palette.toml").read_text())["colors"].values()}
-        for name in ("branding.desc", "stylesheet.qss", "show.qml"):
+        for name in ("branding.desc", "stylesheet.qss", "show.qml", "calamares-sidebar.qml"):
             for hexv in re.findall(r"#[0-9A-Fa-f]{6}\b", (CAL / "branding/pikko" / name).read_text()):
                 self.assertIn(hexv.upper(), pal, f"{name}: {hexv}")
         for q in CAL.glob("modules/*/*.qml"):

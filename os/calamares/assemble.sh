@@ -20,7 +20,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT/modules" "$OUT/mods" "$OUT/branding/pikko"
 cp "$HERE"/stdconf/*.conf "$OUT/modules/"
 cp -R "$HERE/copy" "$OUT/copy" # the job finds screens.toml at ../../copy from its module directory
-cp "$HERE"/branding/pikko/{branding.desc,show.qml,stylesheet.qss,palette.toml,logo.png} "$OUT/branding/pikko/"
+cp "$HERE"/branding/pikko/{branding.desc,show.qml,calamares-sidebar.qml,stylesheet.qss,palette.toml,logo.png,wordmark.png,window.png} "$OUT/branding/pikko/"
 python3 "$HERE/gen-palette.py" "$HERE/branding/pikko/palette.toml" "$OUT/branding/pikko/palette.js"
 for d in "$HERE"/modules/*/; do
   n="$(basename "$d")"

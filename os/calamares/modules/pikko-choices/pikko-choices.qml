@@ -67,17 +67,48 @@ Item {
     onReplaceArmedChanged: save()
     function closeInstaller() { try { ViewManager.quit() } catch (e) { console.log("PIKKO quit unavailable: " + e) } }
 
+    // As drawn (KB board InstDisk): each option is a white card with a round mark; the chosen one
+    // has a blue edge. The words of an option line up under its name.
     component Card: Rectangle {
         property alias contentColumn: col.data
+        property bool chosen: false
         Layout.fillWidth: true
-        implicitHeight: col.implicitHeight + 24
-        color: P.surface; radius: 12; border.color: P.line; border.width: 1
-        ColumnLayout { id: col; anchors { fill: parent; margins: 12 } spacing: 6 }
+        implicitHeight: col.implicitHeight + 36
+        color: P.page; radius: 14
+        border.color: chosen ? P.brand : P.edge; border.width: chosen ? 2 : 1
+        ColumnLayout { id: col; anchors { fill: parent; leftMargin: 20; rightMargin: 20; topMargin: 18; bottomMargin: 18 } spacing: 6 }
     }
     component Words: Text {
-        Layout.fillWidth: true; wrapMode: Text.WordWrap; color: P.muted
-        font { family: P.font_body; pixelSize: 15 }
+        Layout.fillWidth: true; wrapMode: Text.WordWrap; color: P.quiet
+        leftPadding: 34 // under the option's name, past its round mark
+        font { family: P.font_body; pixelSize: 14 }
+        lineHeight: 1.2
         Accessible.role: Accessible.StaticText; Accessible.name: text
+    }
+    // Something to look at before going on: a red dot beside the words (on white, red is never
+    // the words' own colour).
+    component Note: RowLayout {
+        property alias text: noteText.text
+        property bool strong: true
+        Layout.fillWidth: true; Layout.leftMargin: 34; Layout.topMargin: 4
+        spacing: 9
+        Rectangle { Layout.alignment: Qt.AlignTop; Layout.topMargin: 7; width: 7; height: 7; radius: 3.5; color: P.needs_you }
+        Text { id: noteText; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: P.ink
+            font { family: P.font_body; pixelSize: 14; weight: parent.strong ? Font.DemiBold : Font.Normal }
+            Accessible.role: Accessible.StaticText; Accessible.name: text }
+    }
+    component Mark: Rectangle { // the round mark of an option
+        property bool lit: false
+        implicitWidth: 18; implicitHeight: 18; radius: 9
+        color: P.page
+        border.color: lit ? P.brand : P.quiet; border.width: lit ? 6 : 1.5
+    }
+    component Tick: Rectangle { // the square mark of a checkbox
+        property bool lit: false
+        implicitWidth: 18; implicitHeight: 18; radius: 5
+        color: lit ? P.brand : P.page
+        border.color: lit ? P.brand : P.quiet; border.width: lit ? 0 : 1.5
+        Text { anchors.centerIn: parent; visible: parent.lit; text: "✓"; color: P.on_brand; font { family: P.font_body; pixelSize: 13; weight: Font.Bold } }
     }
     // Inline components do not see this file's ids, so a Pick gets the current choice and reports clicks.
     component Pick: RadioButton {
@@ -87,44 +118,157 @@ Item {
         signal picked(string k)
         checked: current === key
         onClicked: picked(key)
-        font { family: P.font_body; pixelSize: 18; weight: Font.DemiBold }
+        Layout.fillWidth: true
+        padding: 0
+        font { family: P.font_body; pixelSize: 15; weight: Font.DemiBold }
         Accessible.name: text
-        contentItem: Text { text: rb.text; leftPadding: rb.indicator.width + 10; color: rb.enabled ? P.mist : P.muted; font: rb.font; verticalAlignment: Text.AlignVCenter }
+        indicator: Mark { x: rb.leftPadding; y: 1; lit: rb.checked; opacity: rb.enabled ? 1 : 0.5 }
+        contentItem: Text { text: rb.text; leftPadding: 34; color: rb.enabled ? P.ink : P.quiet; font: rb.font; wrapMode: Text.WordWrap; verticalAlignment: Text.AlignVCenter }
+    }
+    component InButton: Button { // a button inside an option: blue when it is the one to press
+        id: ab
+        property bool main: true
+        Layout.leftMargin: 34; Layout.topMargin: 6
+        leftPadding: 18; rightPadding: 18
+        implicitHeight: 40
+        Accessible.name: text
+        contentItem: Text { text: ab.text; color: !ab.enabled ? P.quiet : ab.main ? P.on_brand : P.ink
+            font { family: P.font_body; pixelSize: 14; weight: Font.DemiBold } horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+        background: Rectangle { radius: 9; color: !ab.enabled ? P.soft_fill : ab.main ? P.brand : P.page
+            border.color: ab.main && ab.enabled ? P.brand : P.edge; border.width: ab.main && ab.enabled ? 0 : 1 }
     }
 
-    Rectangle { anchors.fill: parent; color: P.night }
+    Rectangle { anchors.fill: parent; color: P.page }
     ScrollView {
-        anchors { fill: parent; margins: 24 }
+        anchors.fill: parent
         contentWidth: availableWidth
         ColumnLayout {
             width: parent.width
-            spacing: 10
-            Text { text: root.w.title; color: P.mist; font { family: P.font_heading; pixelSize: 26; weight: Font.DemiBold }
+            spacing: 12
+            Text { text: root.w.title; color: P.ink; Layout.fillWidth: true; Layout.bottomMargin: 8; wrapMode: Text.WordWrap
+                font { family: P.font_heading; pixelSize: 28; weight: Font.DemiBold }
                 Accessible.role: Accessible.StaticText; Accessible.name: text }
             Card {
                 visible: root.drives.length > 1
                 contentColumn: [
-                    Text { text: root.w.drive_title; color: P.mist; Layout.fillWidth: true
-                        font { family: P.font_body; pixelSize: 18; weight: Font.DemiBold }
+                    Text { text: root.w.drive_title; color: P.ink; Layout.fillWidth: true
+                        font { family: P.font_body; pixelSize: 15; weight: Font.DemiBold }
                         Accessible.role: Accessible.StaticText; Accessible.name: text },
-                    Words { text: root.w.drive_body },
+                    Text { text: root.w.drive_body; color: P.quiet; Layout.fillWidth: true; wrapMode: Text.WordWrap
+                        font { family: P.font_body; pixelSize: 14 }
+                        Accessible.role: Accessible.StaticText; Accessible.name: text },
                     Repeater {
                         model: root.drives
                         delegate: RadioButton {
                             id: dr
                             required property var modelData
                             Layout.fillWidth: true
+                            Layout.topMargin: 4
+                            padding: 0
                             checked: root.pickedId === modelData.id
                             onClicked: root.pickDrive(modelData.id)
                             text: modelData.model + ", " + modelData.size_gb + ", " + root.w.drive_serial.replace("{serial}", modelData.serial)
                                   + (modelData.windows ? ", " + root.w.drive_windows : "")
-                            font { family: P.font_body; pixelSize: 16 }
+                            font { family: P.font_body; pixelSize: 15 }
                             Accessible.name: text
-                            contentItem: Text { text: dr.text; leftPadding: dr.indicator.width + 10; wrapMode: Text.WordWrap; color: P.mist; font: dr.font; verticalAlignment: Text.AlignVCenter }
+                            indicator: Mark { x: dr.leftPadding; y: 1; lit: dr.checked }
+                            contentItem: Text { text: dr.text; leftPadding: 34; wrapMode: Text.WordWrap; color: P.ink; font: dr.font; verticalAlignment: Text.AlignVCenter }
                         }
                     }
                 ]
             }
+            Card {
+                chosen: root.selected === "try"
+                contentColumn: [
+                    Pick { text: root.w.try_title; key: "try"; current: root.selected; onPicked: (k) => root.selected = k },
+                    Words { text: root.w.try_body }
+                ]
+            }
+            Card {
+                chosen: root.selected === "beside"
+                contentColumn: [
+                    Pick { text: root.w.beside_title + (root.besideOk ? "" : "  (" + root.w.unavailable + ")"); key: "beside"; enabled: root.besideOk; current: root.selected; onPicked: (k) => root.selected = k },
+                    Words { text: root.w.beside_body },
+                    Words { visible: root.besideOk && root.maxGb >= root.minGb; Layout.topMargin: 8; text: root.w.slider_free.replace("{free}", root.maxGb) },
+                    Slider {
+                        id: slider
+                        visible: root.besideOk && root.maxGb >= root.minGb
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 34
+                        from: root.minGb; to: Math.max(root.minGb, root.maxGb)
+                        stepSize: 1; snapMode: Slider.SnapAlways
+                        value: Math.min(Math.max(root.minGb, 100), Math.max(root.minGb, root.maxGb))
+                        onMoved: root.save()
+                        Accessible.name: root.w.slider_label
+                        background: Rectangle {
+                            x: slider.leftPadding; y: slider.topPadding + slider.availableHeight / 2 - height / 2
+                            width: slider.availableWidth; height: 6; radius: 3; color: P.hairline
+                            Rectangle { width: slider.visualPosition * parent.width; height: parent.height; radius: 3; color: P.brand }
+                        }
+                        handle: Rectangle {
+                            x: slider.leftPadding + slider.visualPosition * (slider.availableWidth - width)
+                            y: slider.topPadding + slider.availableHeight / 2 - height / 2
+                            implicitWidth: 20; implicitHeight: 20; radius: 10
+                            color: P.page; border.color: P.brand; border.width: 2
+                        }
+                    },
+                    Text { visible: slider.visible; Layout.fillWidth: true; leftPadding: 34; color: P.brand
+                        font { family: P.font_body; pixelSize: 14; weight: Font.DemiBold }
+                        text: root.w.slider_value.replace("{gb}", Math.round(slider.value))
+                        Accessible.role: Accessible.StaticText; Accessible.name: text },
+                    // The steps to make room (not_enough_space) show right here, with Replace offered below.
+                    Note { visible: root.shortage !== null; text: root.shortage ? root.shortage.title : "" },
+                    Words { visible: root.shortage !== null; color: P.ink; leftPadding: 50; text: root.shortage ? root.shortage.body : "" }
+                ]
+            }
+            Card {
+                chosen: root.selected === "replace"
+                contentColumn: [
+                    Pick { text: root.w.replace_title; key: "replace"; enabled: root.installOk; current: root.selected; onPicked: (k) => root.selected = k },
+                    Words { text: root.w.replace_body },
+                    Words { visible: root.installOk; Layout.topMargin: 8; color: P.ink; text: root.w.replace_name_label + ": " + root.disk.name },
+                    Words { visible: root.installOk && root.disk.serial !== ""; color: P.ink; text: root.w.drive_serial.replace("{serial}", root.disk.serial) },
+                    TextField {
+                        id: nameField
+                        visible: root.installOk
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 34
+                        Layout.topMargin: 4
+                        implicitHeight: 46
+                        leftPadding: 14; rightPadding: 14
+                        placeholderText: root.w.replace_name_hint
+                        placeholderTextColor: P.quiet
+                        color: P.ink; font { family: P.font_body; pixelSize: 15 }
+                        background: Rectangle { color: P.page; radius: 10; border.color: nameField.activeFocus ? P.brand : P.field_line; border.width: 1 }
+                        onTextChanged: { root.replaceArmed = false; if (root.selected === "replace") root.save() }
+                        Accessible.name: root.w.replace_name_label
+                    },
+                    InButton {
+                        id: replaceBtn
+                        visible: root.installOk
+                        text: root.w.replace_button
+                        enabled: root.nameOk
+                        onClicked: { root.selected = "replace"; root.replaceArmed = true; root.save() }
+                    },
+                    Note { visible: root.replaceArmed; text: root.w.replace_chosen.replace("{name}", root.disk.name + (root.disk.serial !== "" ? " (" + root.w.drive_serial.replace("{serial}", root.disk.serial) + ")" : "")) }
+                ]
+            }
+            Card {
+                chosen: root.selected === "advanced"
+                contentColumn: [
+                    Pick { text: root.w.advanced_title; key: "advanced"; enabled: root.installOk; current: root.selected; onPicked: (k) => root.selected = k },
+                    Words { text: root.w.advanced_body },
+                    InButton {
+                        id: advancedBtn
+                        visible: root.installOk
+                        main: false
+                        text: root.w.advanced_button
+                        onClicked: { root.selected = "advanced"; root.advancedArmed = true; root.save() }
+                    },
+                    Note { visible: root.advancedArmed; strong: false; text: root.w.advanced_chosen }
+                ]
+            }
+            // Only for an install: drivers, and test builds for the people who help test.
             Card {
                 visible: root.selected !== "try"
                 contentColumn: [
@@ -133,9 +277,12 @@ Item {
                         text: root.w.drivers_label
                         checked: Prep.data.drivers_default === true
                         onToggled: root.save()
-                        font { family: P.font_body; pixelSize: 16; weight: Font.DemiBold }
+                        Layout.fillWidth: true
+                        padding: 0
+                        font { family: P.font_body; pixelSize: 15; weight: Font.DemiBold }
                         Accessible.name: text
-                        contentItem: Text { text: driversBox.text; leftPadding: driversBox.indicator.width + 10; wrapMode: Text.WordWrap; color: P.mist; font: driversBox.font; verticalAlignment: Text.AlignVCenter }
+                        indicator: Tick { x: driversBox.leftPadding; y: 1; lit: driversBox.checked }
+                        contentItem: Text { text: driversBox.text; leftPadding: 34; wrapMode: Text.WordWrap; color: P.ink; font: driversBox.font; verticalAlignment: Text.AlignVCenter }
                     },
                     Words { text: root.w.drivers_body },
                     CheckBox {
@@ -143,89 +290,18 @@ Item {
                         text: root.w.testing_label
                         checked: false
                         onToggled: root.save()
-                        font { family: P.font_body; pixelSize: 16; weight: Font.DemiBold }
+                        Layout.fillWidth: true
+                        Layout.topMargin: 10
+                        padding: 0
+                        font { family: P.font_body; pixelSize: 15; weight: Font.DemiBold }
                         Accessible.name: text
-                        contentItem: Text { text: testingBox.text; leftPadding: testingBox.indicator.width + 10; wrapMode: Text.WordWrap; color: P.mist; font: testingBox.font; verticalAlignment: Text.AlignVCenter }
+                        indicator: Tick { x: testingBox.leftPadding; y: 1; lit: testingBox.checked }
+                        contentItem: Text { text: testingBox.text; leftPadding: 34; wrapMode: Text.WordWrap; color: P.ink; font: testingBox.font; verticalAlignment: Text.AlignVCenter }
                     },
                     Words { text: root.w.testing_body }
                 ]
             }
-            Card {
-                contentColumn: [
-                    Pick { text: root.w.try_title; key: "try"; current: root.selected; onPicked: (k) => root.selected = k },
-                    Words { text: root.w.try_body }
-                ]
-            }
-            Card {
-                contentColumn: [
-                    Pick { text: root.w.beside_title + (root.besideOk ? "  (" + root.w.recommended + ")" : "  (" + root.w.unavailable + ")"); key: "beside"; enabled: root.besideOk; current: root.selected; onPicked: (k) => root.selected = k },
-                    Words { text: root.w.beside_body },
-                    Words { visible: root.besideOk && root.maxGb >= root.minGb; text: root.w.slider_free.replace("{free}", root.maxGb) },
-                    Slider {
-                        id: slider
-                        visible: root.besideOk && root.maxGb >= root.minGb
-                        Layout.fillWidth: true
-                        from: root.minGb; to: Math.max(root.minGb, root.maxGb)
-                        stepSize: 1; snapMode: Slider.SnapAlways
-                        value: Math.min(Math.max(root.minGb, 100), Math.max(root.minGb, root.maxGb))
-                        onMoved: root.save()
-                        Accessible.name: root.w.slider_label
-                    },
-                    Words { visible: slider.visible; color: P.working; text: root.w.slider_value.replace("{gb}", Math.round(slider.value)) },
-                    // The steps to make room (not_enough_space) show right here, with Replace offered below.
-                    Text { visible: root.shortage !== null; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: P.warn
-                        font { family: P.font_body; pixelSize: 16; weight: Font.DemiBold }
-                        text: root.shortage ? root.shortage.title : ""; Accessible.role: Accessible.StaticText; Accessible.name: text },
-                    Words { visible: root.shortage !== null; color: P.mist; text: root.shortage ? root.shortage.body : "" }
-                ]
-            }
-            Card {
-                contentColumn: [
-                    Pick { text: root.w.replace_title; key: "replace"; enabled: root.installOk; current: root.selected; onPicked: (k) => root.selected = k },
-                    Words { text: root.w.replace_body },
-                    Words { visible: root.installOk; color: P.mist; text: root.w.replace_name_label + ": " + root.disk.name },
-                    Words { visible: root.installOk && root.disk.serial !== ""; color: P.mist; text: root.w.drive_serial.replace("{serial}", root.disk.serial) },
-                    TextField {
-                        id: nameField
-                        visible: root.installOk
-                        Layout.fillWidth: true
-                        placeholderText: root.w.replace_name_hint
-                        color: P.mist; font { family: P.font_body; pixelSize: 16 }
-                        background: Rectangle { color: P.night; radius: 6; border.color: P.field_line }
-                        onTextChanged: { root.replaceArmed = false; if (root.selected === "replace") root.save() }
-                        Accessible.name: root.w.replace_name_label
-                    },
-                    Button {
-                        id: replaceBtn
-                        visible: root.installOk
-                        text: root.w.replace_button
-                        enabled: root.nameOk
-                        Accessible.name: text
-                        onClicked: { root.selected = "replace"; root.replaceArmed = true; root.save() }
-                        padding: 10
-                        contentItem: Text { text: replaceBtn.text; color: replaceBtn.enabled ? P.on_brand : P.muted; font { family: P.font_body; pixelSize: 16; weight: Font.DemiBold } horizontalAlignment: Text.AlignHCenter }
-                        background: Rectangle { color: replaceBtn.enabled ? P.brand : P.surface; radius: 8; border.color: P.line }
-                    },
-                    Words { visible: root.replaceArmed; color: P.warn; text: root.w.replace_chosen.replace("{name}", root.disk.name + (root.disk.serial !== "" ? " (" + root.w.drive_serial.replace("{serial}", root.disk.serial) + ")" : "")) }
-                ]
-            }
-            Card {
-                contentColumn: [
-                    Pick { text: root.w.advanced_title; key: "advanced"; enabled: root.installOk; current: root.selected; onPicked: (k) => root.selected = k },
-                    Words { text: root.w.advanced_body },
-                    Button {
-                        id: advancedBtn
-                        visible: root.installOk
-                        text: root.w.advanced_button
-                        Accessible.name: text
-                        onClicked: { root.selected = "advanced"; root.advancedArmed = true; root.save() }
-                        padding: 10
-                        contentItem: Text { text: advancedBtn.text; color: P.on_brand; font { family: P.font_body; pixelSize: 16; weight: Font.DemiBold } horizontalAlignment: Text.AlignHCenter }
-                        background: Rectangle { color: P.brand; radius: 8; border.color: P.line }
-                    },
-                    Words { visible: root.advancedArmed; color: P.warn; text: root.w.advanced_chosen }
-                ]
-            }
+            Item { implicitHeight: 12 }
         }
     }
     function onActivate() { save(); console.log("PIKKO choices mode=" + root.selected + " beside=" + root.besideOk) }

@@ -1,12 +1,15 @@
 ---
 componentName:  pikko
-welcomeStyleCalamares: true
+# false: the welcome page says "Welcome to the Plutos OS installer" (true names Calamares).
+welcomeStyleCalamares: false
 # Full screen: the boot menu's "Install Plutos OS" opens the installer at once, and it
 # fills the screen from the dock too. windowSize applies if the window is ever un-fullscreened.
 windowExpanding: fullscreen
 windowSize: 1000px,820px
 windowPlacement: center
-sidebar: none
+# The steps down the left (calamares-sidebar.qml, as drawn). Calamares's own buttons stay: they
+# keep their keyboard shortcuts (Alt+N, Alt+B), which a QML button bar would lose on the Qt pages.
+sidebar: qml
 navigation: widget
 strings:
     productName:         Plutos OS
@@ -15,20 +18,22 @@ strings:
     shortVersion:        "1"
     versionedName:       Plutos OS 1
     shortVersionedName:  Plutos 1
-    bootloaderEntryName: Pikko
-    productUrl:          https://pikko.example/
-    supportUrl:          https://pikko.example/help
-    knownIssuesUrl:      https://pikko.example/help
-    releaseNotesUrl:     https://pikko.example/help
-    donateUrl:           https://pikko.example/
+    bootloaderEntryName: Plutos OS
+    productUrl:          https://plutos-os.com/
+    supportUrl:          https://plutos-os.com/
+    knownIssuesUrl:      https://plutos-os.com/
+    releaseNotesUrl:     https://plutos-os.com/
 images:
     productLogo:         "logo.png"
     productIcon:         "logo.png"
     productWelcome:      "logo.png"
+    # A clear picture: Calamares then puts the window into one background widget, which the
+    # stylesheet draws as the white window and centres on the blue ground.
+    productWallpaper:    "window.png"
 slideshow:               "show.qml"
 slideshowAPI:            1
 style:
-    sidebarBackground:    "#181C24"
-    sidebarText:          "#F2F4F8"
-    sidebarTextSelect:    "#FFFFFF"
-    sidebarTextHighlight: "#1F4FC4"
+    sidebarBackground:    "#FFFFFF"
+    sidebarText:          "#666D7C"
+    sidebarTextSelect:    "#12151C"
+    sidebarTextHighlight: "#E7EEFC"

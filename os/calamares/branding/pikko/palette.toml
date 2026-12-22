@@ -1,18 +1,21 @@
-# Installer colours: the values of desktop/ui/src/lib/tokens.css, by what each one does.
+# Installer colours, by what each one does: the blue look as drawn (KB boards InstYou to InstDone).
+# Every value is one the desktop already draws: desktop/ui/src/lib/tokens.css, or the desktop's own
+# stylesheets for `edge` and `field_line` (tests/t_unit.py checks both).
 [colors]
-brand = "#1F4FC4"        # the main button
+surround = "#1F4FC4"     # around the installer's window (the drawn Sunrise ground)
+page = "#FFFFFF"         # the window
+ink = "#12151C"          # text
+quiet = "#666D7C"        # second text, quiet buttons, steps not reached
+hairline = "#E8EAEF"     # the line beside the steps, the empty part of a bar
+edge = "#D9DEE8"         # around an option that is not chosen, around a list
+field_line = "#8A91A0"   # around a field (3:1 on white)
+brand = "#1F4FC4"        # the main button, a chosen option, the step you are on
 on_brand = "#FFFFFF"     # text on it
-brand_on_dark = "#8FB0FF" # a chosen row, a highlight
-ink = "#12151C"          # text on brand_on_dark
-night = "#0E1116"        # window background
-surface = "#181C24"      # cards
-line = "#262C37"         # card borders
-field_line = "#6B7485"   # borders of fields and buttons (3:1 on a card)
-mist = "#F2F4F8"         # text
-muted = "#9AA3B2"        # secondary text
-working = "#7BDCC0"      # "on this device" and steps that are done
-warn = "#FF8E88"         # warnings
-white = "#FFFFFF"
+chosen_fill = "#E7EEFC"  # a chosen row in a list
+soft_fill = "#F5F6F8"    # a button that cannot be pressed yet
+working = "#178A6C"      # a step that is done (a dot beside words, never text)
+step_ahead = "#C8CED9"   # a step still to come (a dot)
+needs_you = "#E5484D"    # beside a warning (a dot beside words, never text)
 
 [fonts]
 body = "Inter"
