@@ -36,17 +36,17 @@ if [ "$gdb" = 1 ]; then
     docker build -q -t "$dbg" - >/dev/null
   created_image="$dbg"
   export RIG_IMAGE="$dbg"
-  cat > os/pikko-labwc/out/labwc-gdb.sh <<'W'
+  cat > test-artifacts/labwc-gdb.sh <<'W'
 #!/bin/bash
 exec gdb -q -batch -iex "set pagination off" -iex "set debuginfod enabled off" \
-  -iex "handle SIGPIPE nostop noprint pass" -iex "handle SIGTERM nostop print pass" \
-  -iex "handle SIGINT nostop print pass" -iex "handle SIGUSR1 nostop noprint pass" \
+  -iex "handle SIGPIPE nostop noprint pass" -iex "handle SIGTERM nostop noprint pass" \
+  -iex "handle SIGINT nostop noprint pass" -iex "handle SIGUSR1 nostop noprint pass" \
   -ex run -ex "echo \n=== PIKKO-GDB BACKTRACE\n" -ex "bt full 40" -ex "echo \n=== PIKKO-GDB THREADS\n" \
   -ex "thread apply all bt 20" -ex "info registers" -ex "x/8i \$pc" -ex kill \
   --args /src/os/pikko-labwc/out/test/usr/bin/labwc "$@"
 W
-  chmod 755 os/pikko-labwc/out/labwc-gdb.sh
-  labwc=/src/os/pikko-labwc/out/labwc-gdb.sh
+  chmod 755 test-artifacts/labwc-gdb.sh
+  labwc=/src/test-artifacts/labwc-gdb.sh
 fi
 set +e
 bad=0; crashes=0
@@ -56,14 +56,14 @@ for i in $(seq 1 "$rounds"); do
     desktop/docker/rig-run.sh desktop/docker/session-tests/run.sh "$@" >"test-artifacts/round.$i.log" 2>&1
   res="$(grep -a "^PASS\|^FAIL" "test-artifacts/round.$i.log" | tr '\n' ' ')"
   mark=""
-  if grep -aqs "PIKKO-GDB BACKTRACE\|Program received signal\|Assertion\|SIGSEGV\|SIGABRT\|Segmentation fault" test-artifacts/rig/labwc.log \
+  if grep -aqs "Program received signal SIG\(SEGV\|ABRT\|BUS\|FPE\|ILL\)\|Assertion\|Segmentation fault" test-artifacts/rig/labwc.log \
      || grep -aqs "Lost connection\|Broken pipe (os error 32)\|Error reading events from display" "test-artifacts/round.$i.log"; then
     mark="CRASH"; crashes=$((crashes + 1))
   fi
   case "$res" in *FAIL*) bad=$((bad + 1)); mark="$mark FAIL" ;; esac
   echo "round $i: $res $mark"
   if [ -n "$mark" ]; then
-    grep -a -n -A120 "Program received signal\|Assertion\|PIKKO-GDB BACKTRACE" test-artifacts/rig/labwc.log | head -260
+    grep -a -n -B5 -A160 "Program received signal SIG\(SEGV\|ABRT\|BUS\|FPE\|ILL\)\|Assertion" test-artifacts/rig/labwc.log | head -320
     grep -a "FAIL\|assert\|Lost connection" "test-artifacts/round.$i.log" | head -20
     tail -30 test-artifacts/rig/labwc.log
     mv test-artifacts/rig "test-artifacts/rig.$i"
