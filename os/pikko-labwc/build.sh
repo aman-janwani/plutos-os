@@ -126,7 +126,7 @@ if [ "$TEST_HOOKS" -eq 1 ]; then
   rc=0
   QUILT_PATCHES=debian/patches quilt push -a -q || rc=$?
   [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || exit "$rc"
-  OPTS=(--prefix=/usr --buildtype=release "${WLR_OPTS[@]}")
+  OPTS=(--prefix=/usr "--buildtype=${PIKKO_LABWC_BUILDTYPE:-release}" "${WLR_OPTS[@]}")
   if grep -q pikko_test_hooks meson_options.txt; then
     OPTS+=(-Dpikko_test_hooks=true)
   else

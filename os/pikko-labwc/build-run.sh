@@ -30,5 +30,5 @@ fi
 # included (a shared test computer keeps the rest for others).
 MEM=()
 [ -n "${PIKKO_DOCKER_MEMORY:-}" ] && MEM=(--memory "$PIKKO_DOCKER_MEMORY" --memory-swap "$PIKKO_DOCKER_MEMORY")
-docker run --rm ${MEM[@]+"${MEM[@]}"} -v "$HERE:/pkg" -w /pkg "$IMAGE" bash build.sh "$@"
+docker run --rm ${MEM[@]+"${MEM[@]}"} -e PIKKO_LABWC_BUILDTYPE -v "$HERE:/pkg" -w /pkg "$IMAGE" bash build.sh "$@"
 if [ "${1:-}" = "--stock" ]; then ls -1 "$HERE/out/stock/usr/bin/labwc"; else ls -1 "$HERE/out"/*.deb; fi
