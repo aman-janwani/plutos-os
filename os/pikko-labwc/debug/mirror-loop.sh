@@ -7,7 +7,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../../.."
 rounds="$1"; shift
-suite=session-tests; gdb=0; build=1; par=1; hogs=0; labwc_override=""
+suite=session-tests; trusted=1; stock=0; gdb=0; build=1; par=1; hogs=0; labwc_override=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --gdb) gdb=1; shift ;;
@@ -15,7 +15,10 @@ while [ $# -gt 0 ]; do
     --parallel) par="$2"; shift 2 ;;   # loops at once, each its own rig
     --hogs) hogs="$2"; shift 2 ;;      # busy-looping processes beside them
     --labwc) labwc_override="$2"; shift 2 ;;
-    --cc) suite=cc-tests; shift ;;          # cc-tests/run.sh, not session-tests
+    --cc) suite=cc-tests; shift ;;
+    --untrusted) trusted=""; shift ;;     # the stock layout (desktop-session)
+    --default-labwc) labwc_override=none; shift ;;  # no RIG_LABWC: what rig_up picks itself
+    --stock-build) stock=1; shift ;;      # also os/pikko-labwc/build-run.sh --stock          # cc-tests/run.sh, not session-tests
     *) break ;;
   esac
 done
@@ -29,6 +32,7 @@ if [ "$build" = 1 ]; then
   else
     os/pikko-labwc/build-run.sh --test-hooks
   fi
+  [ "$stock" = 1 ] && os/pikko-labwc/build-run.sh --stock
   chmod -R a+rwX desktop/ui
   mkdir -p test-artifacts && chmod 777 test-artifacts
   desktop/docker/ui-run.sh npm ci >/dev/null
@@ -67,7 +71,10 @@ one_loop() { # TAG
   for i in $(seq 1 "$rounds"); do
     out="test-artifacts/rig$tag"
     rm -rf "$out"
-    RIG_OUT="/src/$out" RIG_LABWC="$labwc" RIG_TRUSTED=1 \
+    local envs=(RIG_OUT="/src/$out")
+    [ "$labwc" != none ] && envs+=(RIG_LABWC="$labwc")
+    [ -n "$trusted" ] && envs+=(RIG_TRUSTED=1)
+    env -u RIG_LABWC -u RIG_TRUSTED "${envs[@]}" \
       desktop/docker/rig-run.sh desktop/docker/$suite/run.sh "$@" >"test-artifacts/round$tag.$i.log" 2>&1
     res="$(grep -a "^PASS\|^FAIL" "test-artifacts/round$tag.$i.log" | tr '\n' ' ')"
     mark=""
