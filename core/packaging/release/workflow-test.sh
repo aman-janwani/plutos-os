@@ -174,17 +174,18 @@ for f in "$wf" "$phase"; do
     # shellcheck disable=SC2016 # literal workflow text
     grep -q 'build-apt-site.sh site site/pool "$RUNNER_TEMP/phase-table" testing-debs' "$f" || fail "$(basename "$f") does not build the testing suite"
 done
-# 10. The project's own runners. hetzner (the Hetzner computer) takes remote
-#     tests, integration (the home PC) the full runs; neither ever
-#     runs anything for a fork's pull request, and nothing on them needs sudo
-#     or actions/cache. Every runs-on that names them is one of the guarded
-#     forms below, word for word, so a change to a guard has to change this
-#     test too.
+# 10. The project's own runners. hetzner (the Hetzner computer) takes the
+#     unit jobs of this repository's pull requests and pushes, and (one of its
+#     runners, labelled remote) remote tests; integration (the home PC) the
+#     full runs. Neither ever runs anything for a fork's pull request, and
+#     nothing on them needs sudo, installs a toolchain or uses actions/cache.
+#     Every runs-on that names them is one of the guarded forms below, word
+#     for word, so a change to a guard has to change this test too.
 guard_box="(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))"
 guard_int="github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))"
 own_runs_on() { # $1: line -> prints box or integration when it is a guarded form
-    for pre in "" "matrix.arch == 'amd64' && "; do
-        for hosted in "'ubuntu-24.04'" "matrix.runner"; do
+    for pre in "" "matrix.arch == 'amd64' && " "matrix.os == 'ubuntu-24.04' && "; do
+        for hosted in "'ubuntu-24.04'" "matrix.runner" "matrix.os"; do
             [ "$1" = "runs-on: \${{ $pre($guard_box) && fromJSON('[\"self-hosted\", \"hetzner\"]') || $hosted }}" ] && { echo box; return 0; }
             [ "$1" = "runs-on: \${{ $pre($guard_int) && fromJSON('[\"self-hosted\", \"integration\"]') || $hosted }}" ] && { echo integration; return 0; }
         done
@@ -218,12 +219,12 @@ for f in "$root"/.github/workflows/*.yml; do
     done < "$work/code"
     # Matrix rows name GitHub runners only (the guard picks the own runner itself).
     if grep -Eq '^ +(runner|os): .*(pikko|self-hosted|integration|hetzner)' "$f"; then fail "$name: a matrix row names an own runner"; fi
-    # A job that may run on an own runner: no sudo or actions/cache unless that
-    # step runs on GitHub's runners only.
+    # A job that may run on an own runner: no sudo, actions/cache, toolchain
+    # or rust-cache step unless that step runs on GitHub's runners only.
     awk -v name="$name" '
         function check() {
-            if (own && step != "" && (step ~ /(^|[ ;&|(])sudo / || step ~ /uses: actions\/cache@/) && step !~ /if: [^\n]*runner\.environment == .github-hosted./) {
-                print name ": job " job " may run on an own runner, and a step needs sudo or actions/cache there:\n" step; bad = 1
+            if (own && step != "" && (step ~ /(^|[ ;&|(])sudo / || step ~ /uses: (actions\/cache|actions\/setup-node|dtolnay\/rust-toolchain|Swatinem\/rust-cache)@/) && step !~ /if: [^\n]*runner\.environment == .github-hosted./) {
+                print name ": job " job " may run on an own runner, and a step needs sudo, a toolchain or actions/cache there:\n" step; bad = 1
             }
             step = ""
         }
@@ -237,8 +238,9 @@ for f in "$root"/.github/workflows/*.yml; do
     ' "$f" || fail "$name: sudo or actions/cache on an own runner (above)"
 done
 # The guards as GitHub evaluates them: a fork's pull request and the schedule
-# get GitHub's runners; release/** and integration-* pushes get integration. (The
-# hetzner form is still checked, in case a job needs that computer again.)
+# get GitHub's runners; this repository's pull requests and pushes to main,
+# release/** and integration-* get hetzner (the unit jobs); release/** and
+# integration-* pushes get integration (the full-run jobs).
 eval_box() { # event repo-of-head ref
     if { [ "$1" = pull_request ] && [ "$2" = plutos-operating-system/plutos-os ]; } ||
         { [ "$1" = push ] && case "$3" in refs/heads/main | refs/heads/release/* | refs/heads/integration-*) true ;; *) false ;; esac; }; then echo box; else echo github; fi
@@ -267,13 +269,18 @@ for job in desktop-ui desktop-session os-labwc core-package desktop-package desk
     line=$(job_text "$job" | sed -n 's/^    runs-on: /runs-on: /p')
     [ "$(own_runs_on "$line")" = integration ] || fail "ci.yml: $job does not run on the integration runner"
 done
-# The unit jobs (what gates a merge) run on GitHub's runner, so a pull request
-# never waits behind the remote tests that fill our computers; ci.yml asks for
-# no hetzner runner at all.
-for job in changes no-attribution test packaging-scripts notices desktop-logic desktop-lint core-office core-appsrc pap; do
-    job_text "$job" | grep -Eqx '    runs-on: (ubuntu-24.04|\$\{\{ matrix\.os \}\})' || fail "ci.yml: the unit job $job does not run on GitHub's runner"
+# The Linux x64 unit jobs (what gates a merge) run on the hetzner runners for
+# this repository's pull requests and pushes (ADR-0046); packaging-scripts
+# needs sudo, so it stays on GitHub's runner.
+for job in changes no-attribution test test-hooks core-clippy notices desktop-logic desktop-lint core-office core-appsrc pap; do
+    line=$(job_text "$job" | sed -n 's/^    runs-on: /runs-on: /p')
+    [ "$(own_runs_on "$line")" = box ] || fail "ci.yml: the unit job $job does not run on the hetzner runners"
 done
-if grep -v '^[[:space:]]*#' "$ci" | grep -q '"hetzner"'; then fail "ci.yml asks for a hetzner runner"; fi
+job_text packaging-scripts | grep -qx '    runs-on: ubuntu-24.04' || fail "ci.yml: packaging-scripts (it needs sudo) left GitHub's runner"
+# On our runners the unit jobs' commands run in the rig (tools/ci-run.sh), not on the computer.
+for job in test test-hooks core-clippy pap; do
+    if job_text "$job" | grep -E '^      - run: .*cargo ' | grep -qv 'tools/ci-run.sh cargo '; then fail "ci.yml: $job runs cargo outside tools/ci-run.sh"; fi
+done
 # full-report holds an issues token: GitHub's runner only.
 job_text full-report | grep -qx '    runs-on: ubuntu-24.04' || fail "ci.yml: full-report runs on a shared computer"
 # Every job on our runners starts from an empty workspace, with the pinned image.

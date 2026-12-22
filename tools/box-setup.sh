@@ -12,10 +12,11 @@
 # The GitHub runner (temporary, until the system is stable): when the Mac has put a
 # registration token in ~/pikko-box/.runner-token over SSH (it is never typed or
 # shown), this computer is registered as a runner for plutos-operating-system/plutos-os, labelled
-# pikko-box. On GitHub every runner of ours also carries remote, which
-# remote-test.yml (started by hand, tools/remote-test.sh) asks for, and the
-# Hetzner computer's runners hetzner; ci.yml's unit jobs run on GitHub's
-# runners. The home PC's runners carry integration instead (set
+# pikko-box. On GitHub the Hetzner computer's runners also carry hetzner, which
+# ci.yml's unit jobs ask for, and one of them (the third) remote, which
+# remote-test.yml (started by hand, tools/remote-test.sh) asks for, so remote
+# tests never hold more than one slot there. The home PC's runners carry
+# integration and remote instead (set
 # on GitHub, and pikko-box comes off them; PIKKO_RUNNER_LABELS=integration
 # when registering them again): they run only ci.yml's full runs, on pushes to
 # release/** and integration-*. There are PIKKO_RUNNERS of them on a computer (3 by
