@@ -63,6 +63,7 @@ set +e
 [ -n "$labwc_override" ] && labwc="$labwc_override"
 one_loop() { # TAG
   local tag="$1" i res mark bad=0 crashes=0 out
+  shift
   for i in $(seq 1 "$rounds"); do
     out="test-artifacts/rig$tag"
     rm -rf "$out"
