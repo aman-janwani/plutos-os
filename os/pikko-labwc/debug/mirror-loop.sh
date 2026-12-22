@@ -11,7 +11,7 @@ gdb=0; build=1
 while [ $# -gt 0 ]; do
   case "$1" in --gdb) gdb=1; shift ;; --no-build) build=0; shift ;; *) break ;; esac
 done
-if [ -n "${RUNNER_NAME:-}" ] && [ -x tools/box-ci-cache.sh ]; then
+if [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ] && [ -x tools/box-ci-cache.sh ]; then
   while IFS= read -r l; do export "${l?}"; done < <(tools/box-ci-cache.sh env)
 fi
 set -e
@@ -71,5 +71,5 @@ for i in $(seq 1 "$rounds"); do
 done
 echo "SUMMARY rounds=$rounds failed=$bad crashes=$crashes gdb=$gdb tests=$*"
 [ -n "$created_image" ] && docker rmi -f "$created_image" >/dev/null 2>&1
-tools/box-ci-cache.sh stamp >/dev/null 2>&1 || true
+[ "${RUNNER_ENVIRONMENT:-}" = self-hosted ] && tools/box-ci-cache.sh stamp >/dev/null 2>&1 || true
 true
