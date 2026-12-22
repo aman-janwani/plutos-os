@@ -543,6 +543,18 @@ input::placeholder {
   flex-direction: column;
   gap: 12px;
 }
+.web-note {
+  margin: 0;
+  color: var(--quiet);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  letter-spacing: var(--ls-body);
+}
+.web-icon {
+  width: 36px;
+  height: 36px;
+  flex: none;
+}
 .webform {
   display: grid;
   grid-template-columns: max-content 1fr;

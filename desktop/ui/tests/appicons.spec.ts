@@ -106,6 +106,24 @@ test("Apps grid: every built-in app has its drawn icon", async ({ page }) => {
   await expect(page.locator(".grid").first()).toHaveScreenshot("appicons-grid.png");
 });
 
+test("Apps grid: the ready-made web apps have Plutos's own drawings, under From the web", async ({ page }) => {
+  const web = [
+    ["GitHub", "GitHub"],
+    ["Gmail", "Gmail"],
+    ["GoogleCalendar", "Google Calendar"],
+    ["GoogleDrive", "Google Drive"],
+    ["Wikipedia", "Wikipedia"],
+    ["YouTube", "YouTube"],
+  ].map(([part, name]): AppGridItem => ({ desktop_id: `org.pikkoos.WebApp.${part}.desktop`, name: name!, pinned: false, kind: "web" }));
+  await mount(page, "appsgrid", [{ event: "apps_grid", data: { builtin: [], made: [], web, can_make: false, store: true } }]);
+  const group = page.getByRole("region", { name: "From the web" });
+  await expect(group.locator(".cell")).toHaveCount(web.length);
+  await expect(group.locator(".icon.art > svg")).toHaveCount(web.length);
+  expect(await duplicateIds(page)).toBe(0);
+  expect(await coloursIntact(page)).toBe(true);
+  await expect(group.locator(".grid")).toHaveScreenshot("appicons-web.png");
+});
+
 test("command bar: app results and windows of built-in apps show the icon", async ({ page }) => {
   await mount(page, "cmdbar", [{ event: "results", data: { query_id: 0, groups: [] } }]);
   await page.getByRole("combobox", { name: "Search" }).fill("s");

@@ -282,7 +282,8 @@ function Store({ app }: { app: AppApi }) {
         ) : (
           <WebApps
             apps={web}
-            onChange={(list) => setInstalled((i) => (i ? { ...i, web_apps: list } : { apps: [], web_apps: list, failed: [] }))}
+            ready={installed?.ready_apps ?? []}
+            onChange={(lists) => setInstalled((i) => ({ apps: [], failed: [], ...i, ...lists }))}
           />
         )}
       </div>

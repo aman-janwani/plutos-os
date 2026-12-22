@@ -7,7 +7,8 @@
 //   the grid's own way (findApps); Return opens the first one found.
 // - The apps in the board's groups: Work, Pictures and music, Internet and
 //   Tools, each app only when it is installed; any other app (made, web, or
-//   one the groups don't name) in "More apps" at the end.
+//   one the groups don't name) in "More apps" at the end. The ready-made web
+//   apps are in Internet.
 // - Pointing at a row or giving it the keyboard shows its card beside the
 //   panel (the card under each "with a preview" board): the name, one line
 //   on what it does, the "In the dock" switch (apps_pin, as the grid's pin)
@@ -31,7 +32,21 @@ import { AppIcon, appIconKey } from "../../lib/components/AppIcon";
 export const SIDE_GROUPS: readonly { id: string; title: string; apps: readonly string[] }[] = [
   { id: "work", title: "Work", apps: ["org.pikkoos.Files", "org.pikkoos.Office", "org.pikkoos.Notes", "org.pikkoos.Viewer"] },
   { id: "pictures", title: "Pictures and music", apps: ["org.pikkoos.Photos", "org.pikkoos.Camera", "org.pikkoos.Music"] },
-  { id: "internet", title: "Internet", apps: ["org.pikkoos.Browser", "org.pikkoos.News"] },
+  {
+    id: "internet",
+    title: "Internet",
+    apps: [
+      "org.pikkoos.Browser",
+      "org.pikkoos.News",
+      // The ready-made web apps (desktop/apps/webapps/src/ready.rs), by name.
+      "org.pikkoos.WebApp.GitHub",
+      "org.pikkoos.WebApp.Gmail",
+      "org.pikkoos.WebApp.GoogleCalendar",
+      "org.pikkoos.WebApp.GoogleDrive",
+      "org.pikkoos.WebApp.Wikipedia",
+      "org.pikkoos.WebApp.YouTube",
+    ],
+  },
   { id: "tools", title: "Tools", apps: ["org.pikkoos.Calculator", "org.pikkoos.Terminal", "org.pikkoos.AppStore", "org.pikkoos.Settings"] },
 ];
 
@@ -39,7 +54,8 @@ export const SIDE_GROUPS: readonly { id: string; title: string; apps: readonly s
 export const MORE_APPS = "More apps";
 
 /** The card's one line on what an app does, word for word from the boards.
- * Any other app shows no line. */
+ * A ready-made web app's says whose website it is. Any other app shows no
+ * line. */
 export const WHAT_IT_DOES: Readonly<Record<string, string>> = {
   "org.pikkoos.Files": "Look at your files and folders",
   "org.pikkoos.Office": "Write documents, work with numbers and make presentations",
@@ -54,6 +70,12 @@ export const WHAT_IT_DOES: Readonly<Record<string, string>> = {
   "org.pikkoos.Terminal": "Type commands to your computer",
   "org.pikkoos.AppStore": "Find and install apps",
   "org.pikkoos.Settings": "Change how your computer looks and works",
+  "org.pikkoos.WebApp.GitHub": "GitHub's website, as an app",
+  "org.pikkoos.WebApp.Gmail": "Google's website for email, as an app",
+  "org.pikkoos.WebApp.GoogleCalendar": "Google's website for your calendar, as an app",
+  "org.pikkoos.WebApp.GoogleDrive": "Google's website for your files, as an app",
+  "org.pikkoos.WebApp.Wikipedia": "The Wikimedia Foundation's website, as an app",
+  "org.pikkoos.WebApp.YouTube": "Google's website for videos, as an app",
 };
 
 const stem = (desktopId: string) => desktopId.replace(/\.desktop$/, "");

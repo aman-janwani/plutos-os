@@ -161,6 +161,23 @@ test("only installed apps: no row for one that isn't there, no label for an empt
   await expect(page.getByRole("button", { name: "All apps" })).toBeVisible();
 });
 
+test("the ready-made web apps are in Internet, and the card says whose website it is", async ({ page }) => {
+  const web = [
+    item("org.pikkoos.WebApp.GitHub.desktop", "GitHub", "web"),
+    item("org.pikkoos.WebApp.Gmail.desktop", "Gmail", "web"),
+    item("pikko-web-maps.desktop", "Maps", "web"),
+  ];
+  await mount(page, "appsgrid", [grid({ web })], SIDE);
+  await expect(page.getByRole("group", { name: "Internet" }).locator(".side-name")).toHaveText(["Browser", "News", "GitHub", "Gmail"]);
+  // A website the person added stays in More apps.
+  await expect(page.getByRole("group", { name: "More apps" }).locator(".side-name")).toHaveText(["Maps"]);
+  await row(page, "Gmail").hover();
+  await expect(card(page).locator(".card-line")).toHaveText("Google's website for email, as an app");
+  await clearCalls(page);
+  await card(page).getByRole("button", { name: "Open Gmail" }).click();
+  expect(await calls(page)).toEqual([{ call: "apps_launch", args: { desktop_id: "org.pikkoos.WebApp.Gmail.desktop" } }]);
+});
+
 // --------------------------------------------------------- type to find
 
 test("typing finds an app the grid's way, says how many, and Return opens the first", async ({ page }) => {

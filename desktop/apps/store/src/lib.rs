@@ -13,6 +13,8 @@
 //!   and shown as text, and never trigger anything.
 //! - Pinned websites only write or delete a launcher file carrying
 //!   `X-Pikko-WebApp`, so they need no approval and never touch other files.
+//!   Taking a ready-made web app out of the launcher, or putting it back, is
+//!   the same.
 #![allow(
     clippy::collapsible_if,
     clippy::needless_range_loop,
@@ -36,6 +38,7 @@ use pikko_genapp::Store as MadeStore;
 use pikko_ipc::{Request, Settled};
 use pikko_shell_core::agent::AgentClient;
 use pikko_webapps::WebAppError;
+use pikko_webapps::ready::{self, READY};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -358,6 +361,20 @@ impl StoreModule {
                 ));
             }
         }
+        for a in READY {
+            if rows.len() >= MAX_LOCAL_ROWS {
+                break;
+            }
+            if hit(a.name) {
+                rows.push(row(
+                    "web",
+                    "Websites",
+                    &a.app_id(),
+                    a.name,
+                    &format!("A website run by {}, as an app.", a.owner),
+                ));
+            }
+        }
         for w in pikko_webapps::list(&self.paths.launchers) {
             if rows.len() >= MAX_LOCAL_ROWS {
                 break;
@@ -486,7 +503,28 @@ impl StoreModule {
             Err(_) => failed.push("all".into()),
         }
         apps.truncate(500);
-        json!({ "apps": apps, "web_apps": self.web_list(), "failed": failed })
+        json!({
+            "apps": apps, "failed": failed,
+            "web_apps": self.web_list(), "ready_apps": self.ready_list(),
+        })
+    }
+
+    /// The websites tab's two lists.
+    fn web_reply(&self) -> Value {
+        json!({ "web_apps": self.web_list(), "ready_apps": self.ready_list() })
+    }
+
+    /// The ready-made web apps, and which are in the launcher.
+    fn ready_list(&self) -> Vec<Value> {
+        READY
+            .iter()
+            .map(|a| {
+                json!({
+                    "id": a.app_id(), "name": a.name, "site": a.start, "shown_site": a.site(),
+                    "owner": a.owner, "here": !a.is_taken_out(&self.paths.launchers),
+                })
+            })
+            .collect()
     }
 
     fn web_list(&self) -> Vec<Value> {
@@ -507,7 +545,17 @@ impl StoreModule {
         json!({ "apps": apps })
     }
 
+    /// Adds a website, or puts a ready-made app that was removed back (its
+    /// own name and address, as the page has them).
     async fn web_add(&self, name: String, site: String) -> Result<Value, String> {
+        if let Some(app) = READY.iter().find(|a| a.name == name && a.start == site) {
+            if app.is_taken_out(&self.paths.launchers) {
+                return match app.put_back(&self.paths.launchers) {
+                    Ok(()) => Ok(self.web_reply()),
+                    Err(_) => Err("I couldn't add that website.".into()),
+                };
+            }
+        }
         let app = pikko_webapps::validate(&name, &site).map_err(|e| web_words(&e).to_owned())?;
         let browser = self
             .paths
@@ -521,7 +569,7 @@ impl StoreModule {
                 .await
                 .map_err(|_| "The work was interrupted.".to_owned())?;
         match written {
-            Ok(_) => Ok(json!({ "web_apps": self.web_list() })),
+            Ok(_) => Ok(self.web_reply()),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 Err("Another launcher already has that name, so I left it alone.".into())
             }
@@ -531,11 +579,16 @@ impl StoreModule {
 
     async fn web_remove(&self, id: String) -> Result<Value, String> {
         let dir = self.paths.launchers.clone();
-        let removed = tokio::task::spawn_blocking(move || pikko_webapps::remove(&dir, &id))
-            .await
-            .map_err(|_| "The work was interrupted.".to_owned())?;
+        let removed = tokio::task::spawn_blocking(move || {
+            match ready::by_desktop_id(&format!("{id}.desktop")) {
+                Some(app) => app.take_out(&dir),
+                None => pikko_webapps::remove(&dir, &id),
+            }
+        })
+        .await
+        .map_err(|_| "The work was interrupted.".to_owned())?;
         match removed {
-            Ok(()) => Ok(json!({ "web_apps": self.web_list() })),
+            Ok(()) => Ok(self.web_reply()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 Err("That website isn't there any more.".into())
             }
