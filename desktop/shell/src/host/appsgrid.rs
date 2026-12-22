@@ -6,7 +6,8 @@
 //! - Pin and unpin only name an app the grid listed; anything else changes
 //!   nothing.
 //! - Remove is for made and web apps only, asked first on the page; built-in
-//!   apps have no remove. Until agentd phase 2 the hook says so.
+//!   apps have no remove. A removed web app leaves the dock too. Made apps
+//!   wait for agentd phase 2, and the hook says so.
 //! - Nothing here sends anything anywhere; the "Describe an app to make" box
 //!   is answered on the page.
 
@@ -139,6 +140,12 @@ impl Host {
             }
             Call::AppsRemove { id } => {
                 appsource::remove(&self.appsgrid_source(), &id)?;
+                // Its place in the dock goes with it.
+                let settings = self.dock_settings.borrow();
+                if let Err(why) = dock::unpin(settings.as_ref(), &id) {
+                    eprintln!("pikko-shell: {why}");
+                }
+                drop(settings);
                 self.appsgrid_changed();
                 Ok(json!(true))
             }

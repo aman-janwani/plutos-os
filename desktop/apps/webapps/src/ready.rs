@@ -13,6 +13,9 @@
 //! Teams, Zoom) and copy-protected video and music (Netflix, Spotify). A site
 //! on the browser's known-sites list never belongs here; a test checks it.
 
+use std::io;
+use std::path::{Path, PathBuf};
+
 /// The app ids of the ready-made web apps all start with this. The assistant
 /// treats every one of them as a browser (`pap_tree::is_browser`): each page
 /// needs its own yes.
@@ -113,6 +116,83 @@ impl ReadyApp {
                     .strip_suffix(s)
                     .is_some_and(|below| below.ends_with('.'))
         })
+    }
+
+    /// The site as a person would write it: `github.com`.
+    pub fn site(&self) -> &'static str {
+        let host = self.start.strip_prefix("https://").unwrap_or(self.start);
+        let host = host.split('/').next().unwrap_or(host);
+        host.strip_prefix("www.").unwrap_or(host)
+    }
+
+    /// Its desktop entry, as `pikko-apps` installs it
+    /// (`desktop/apps/data`; a test holds the two together).
+    pub fn entry(&self) -> String {
+        let app_id = self.app_id();
+        format!(
+            "[Desktop Entry]\nType=Application\nName={}\n\
+             Comment=A website run by {}, opened as an app\n\
+             Exec=pikko-browser --web-app {}\nIcon={app_id}\nTerminal=false\n\
+             Categories=Network;\nKeywords=web;website;internet;\nStartupNotify=true\n\
+             StartupWMClass={app_id}\nDBusActivatable=false\n{}=true\n",
+            self.name,
+            self.owner,
+            self.id,
+            crate::KEY
+        )
+    }
+
+    /// Takes the app out of the launcher for this person: a hidden entry of
+    /// the same name in `dir`, their own launchers folder
+    /// (`~/.local/share/applications`), which stands in for the installed
+    /// one. The installed files and the sign-in stay. A file there that
+    /// Plutos didn't make is left alone.
+    pub fn take_out(&self, dir: &Path) -> io::Result<()> {
+        self.ours_or_absent(dir)?;
+        std::fs::create_dir_all(dir)?;
+        let text = format!(
+            "[Desktop Entry]\nType=Application\nName={}\nHidden=true\n{}=true\n",
+            self.name,
+            crate::KEY
+        );
+        let tmp = dir.join(format!(".{}.tmp", self.app_id()));
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, self.override_file(dir)).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+    }
+
+    /// Puts an app that was taken out back in the launcher.
+    pub fn put_back(&self, dir: &Path) -> io::Result<()> {
+        if !self.ours_or_absent(dir)? {
+            return Ok(());
+        }
+        std::fs::remove_file(self.override_file(dir))
+    }
+
+    /// Whether [`Self::take_out`] took it out.
+    pub fn is_taken_out(&self, dir: &Path) -> bool {
+        self.ours_or_absent(dir).unwrap_or(false)
+    }
+
+    fn override_file(&self, dir: &Path) -> PathBuf {
+        dir.join(self.desktop_id())
+    }
+
+    /// Whether our hidden entry is there; an error when the file is
+    /// somebody else's.
+    fn ours_or_absent(&self, dir: &Path) -> io::Result<bool> {
+        match std::fs::read_to_string(self.override_file(dir)) {
+            Ok(text) if crate::is_ours(&text) && text.lines().any(|l| l == "Hidden=true") => {
+                Ok(true)
+            }
+            Ok(_) => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "this entry was not made by Plutos",
+            )),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     /// Who runs the site, and that Plutos doesn't.

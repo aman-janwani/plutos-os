@@ -2,6 +2,7 @@
 //! it can be opened as one.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use pikko_webapps::ready::{APP_ID_PREFIX, READY, by_desktop_id, by_id};
 
@@ -80,4 +81,92 @@ fn only_the_list_is_found() {
     let a = by_desktop_id("org.pikkoos.WebApp.GoogleDrive.desktop").unwrap();
     assert_eq!(a.id, "google-drive");
     assert_eq!(by_desktop_id("org.pikkoos.WebApp.Other.desktop"), None);
+}
+
+#[test]
+fn the_installed_entries_are_the_list() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../data");
+    let icons = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/src/lib/appicons");
+    let deb = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app-host/Cargo.toml"),
+    )
+    .unwrap();
+    // The Apps panel puts each one in Internet, with a line on whose it is.
+    let panel = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/src/surfaces/appsgrid/side.tsx"),
+    )
+    .unwrap();
+    for a in READY {
+        assert!(
+            panel.contains(&format!("\"{}\",", a.app_id()))
+                && panel.contains(&format!("\"{}\": \"", a.app_id())),
+            "{} is not in the Apps panel",
+            a.name
+        );
+        let file = a.desktop_id();
+        let text = std::fs::read_to_string(data.join(&file)).expect(&file);
+        assert_eq!(text, a.entry(), "{file}");
+        let icon = format!("{}.svg", a.app_id());
+        assert!(icons.join(&icon).is_file(), "{icon}");
+        // Both are in the package.
+        assert!(deb.contains(&format!("../apps/data/{file}")), "{file}");
+        assert!(
+            deb.contains(&format!("../ui/src/lib/appicons/{icon}")),
+            "{icon}"
+        );
+    }
+    // And no entry is left over from an app that is no longer in the list.
+    let installed = std::fs::read_dir(&data)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(APP_ID_PREFIX))
+        .count();
+    assert_eq!(installed, READY.len());
+}
+
+#[test]
+fn the_site_is_written_plainly() {
+    assert_eq!(by_id("github").unwrap().site(), "github.com");
+    assert_eq!(by_id("youtube").unwrap().site(), "youtube.com");
+    assert_eq!(by_id("gmail").unwrap().site(), "mail.google.com");
+}
+
+#[test]
+fn taken_out_and_put_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("applications");
+    let github = by_id("github").unwrap();
+    assert!(!github.is_taken_out(&dir));
+    // Nothing to put back is fine.
+    github.put_back(&dir).unwrap();
+
+    github.take_out(&dir).unwrap();
+    github.take_out(&dir).unwrap();
+    assert!(github.is_taken_out(&dir));
+    assert!(!by_id("gmail").unwrap().is_taken_out(&dir));
+    let file = dir.join(github.desktop_id());
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("\nHidden=true\n")
+    );
+    // It is not one of the websites the person added.
+    assert!(pikko_webapps::list(&dir).is_empty());
+
+    github.put_back(&dir).unwrap();
+    assert!(!github.is_taken_out(&dir));
+    assert!(!file.exists());
+}
+
+#[test]
+fn somebody_elses_entry_is_left_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let github = by_id("github").unwrap();
+    let file = tmp.path().join(github.desktop_id());
+    let theirs = "[Desktop Entry]\nType=Application\nName=Mine\nExec=true\n";
+    std::fs::write(&file, theirs).unwrap();
+    assert!(github.take_out(tmp.path()).is_err());
+    assert!(github.put_back(tmp.path()).is_err());
+    assert!(!github.is_taken_out(tmp.path()));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
 }

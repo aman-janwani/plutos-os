@@ -2727,6 +2727,7 @@ impl Host {
                 host.menubar.borrow_mut().forget_apps();
                 host.dock.borrow_mut().forget_apps();
                 host.front_changed();
+                host.appsgrid_changed();
             }
         });
         *self.app_monitor.borrow_mut() = Some(apps);

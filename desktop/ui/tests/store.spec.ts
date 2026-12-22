@@ -56,7 +56,7 @@ const DETAIL = {
 };
 const REPLIES = {
   store_refresh: REACH,
-  store_installed: { apps: [], web_apps: [], failed: [] },
+  store_installed: { apps: [], web_apps: [], ready_apps: [], failed: [] },
   store_made_apps: { apps: [] },
   store_search: { ...REACH, rows: [{ default: PHOTO, others: [PHOTO_APT] }, { default: VIEWER, others: [] }] },
   store_detail: DETAIL,
@@ -195,7 +195,7 @@ test("installing: one call, the wait a --needs-you dot beside the words, then ho
       id: PHOTO.id,
       how: "approved",
       message: "Photo editor is installed.",
-      installed: { apps: [{ source: "flatpak", source_label: "Flathub", id: PHOTO.id, name: "Photo editor", icon: ICON }], web_apps: [], failed: [] },
+      installed: { apps: [{ source: "flatpak", source_label: "Flathub", id: PHOTO.id, name: "Photo editor", icon: ICON }], web_apps: [], ready_apps: [], failed: [] },
     },
   });
   await expect(page.locator('[data-part="notice"]')).toHaveText("Photo editor is installed.");
@@ -205,6 +205,39 @@ test("installing: one call, the wait a --needs-you dot beside the words, then ho
   expect(await mark.evaluate((el) => getComputedStyle(el).color)).toBe(INK);
   expect(await mark.evaluate((el) => getComputedStyle(el, "::before").backgroundColor)).toBe(WORKING);
   await expect(page.getByRole("button", { name: "Remove" })).toBeVisible();
+});
+
+const ready = (here: boolean) => [
+  { id: "org.pikkoos.WebApp.GitHub", name: "GitHub", site: "https://github.com/", shown_site: "github.com", owner: "GitHub", here },
+  { id: "org.pikkoos.WebApp.Gmail", name: "Gmail", site: "https://mail.google.com/", shown_site: "mail.google.com", owner: "Google", here: true },
+];
+
+test("websites: a ready-made app is removed and added back, and says whose website it is", async ({ page }) => {
+  await mountApp(page, "store", {
+    replies: {
+      ...REPLIES,
+      store_installed: { apps: [], web_apps: [], ready_apps: ready(true), failed: [] },
+      store_web_app_remove: { web_apps: [], ready_apps: ready(false) },
+      store_web_app_add: { web_apps: [], ready_apps: ready(true) },
+    },
+  });
+  await page.getByRole("radio", { name: "Websites" }).click();
+  const list = page.getByRole("list", { name: "Ready-made apps" });
+  await expect(list.locator(".row-sum")).toHaveText(["github.com, run by GitHub", "mail.google.com, run by Google"]);
+  await expect(list.locator(".web-icon.art > svg")).toHaveCount(2);
+  await expect(page.locator(".web-note")).toContainText("Plutos didn't make them");
+  await page.mouse.move(0, 0);
+  await expect(page.locator(".app-frame")).toHaveScreenshot("store-websites.png");
+  expect(await serious(page)).toEqual([]);
+
+  await page.getByRole("button", { name: "Remove GitHub" }).click();
+  await page.getByRole("button", { name: "Add GitHub" }).click();
+  await expect(page.getByRole("button", { name: "Remove GitHub" })).toBeVisible();
+  const asked = (await appCalls(page)).filter((c) => c.call.startsWith("store_web_app"));
+  expect(asked).toEqual([
+    { call: "store_web_app_remove", args: { id: "org.pikkoos.WebApp.GitHub" } },
+    { call: "store_web_app_add", args: { name: "GitHub", site: "https://github.com/" } },
+  ]);
 });
 
 test("an error says so in ink with a --needs-you dot", async ({ page }) => {

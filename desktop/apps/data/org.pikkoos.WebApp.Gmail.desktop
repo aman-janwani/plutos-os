@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Gmail
+Comment=A website run by Google, opened as an app
+Exec=pikko-browser --web-app gmail
+Icon=org.pikkoos.WebApp.Gmail
+Terminal=false
+Categories=Network;
+Keywords=web;website;internet;
+StartupNotify=true
+StartupWMClass=org.pikkoos.WebApp.Gmail
+DBusActivatable=false
+X-Pikko-WebApp=true

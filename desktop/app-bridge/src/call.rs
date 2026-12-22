@@ -456,12 +456,14 @@ pub enum AppCall {
     /// Store: what is installed, and the pinned websites.
     StoreInstalled,
     /// Store: pin a website as an app. `site` is the one address the person
-    /// types (the field is not called `url`); the module validates it.
+    /// types (the field is not called `url`); the module validates it. The
+    /// name and address of a ready-made app that was removed put it back.
     StoreWebAppAdd {
         name: String,
         site: String,
     },
-    /// Store: remove a pinned website (only a launcher Pikko made).
+    /// Store: remove a pinned website (only a launcher Pikko made), or take
+    /// a ready-made web app out of the launcher.
     StoreWebAppRemove {
         id: String,
     },

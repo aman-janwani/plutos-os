@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Wikipedia
+Comment=A website run by the Wikimedia Foundation, opened as an app
+Exec=pikko-browser --web-app wikipedia
+Icon=org.pikkoos.WebApp.Wikipedia
+Terminal=false
+Categories=Network;
+Keywords=web;website;internet;
+StartupNotify=true
+StartupWMClass=org.pikkoos.WebApp.Wikipedia
+DBusActivatable=false
+X-Pikko-WebApp=true

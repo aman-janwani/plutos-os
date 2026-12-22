@@ -28,6 +28,7 @@ pikko-session = { path = "../session" }
 pikko-shell-core = { path = "../shell-core" }
 pikko-syscore = { path = "../syscore" }
 pikko-web-host = { path = "../web-host" }
+pikko-webapps = { path = "../apps/webapps" }
 async-channel = "2"
 async-trait.workspace = true
 chrono = { workspace = true }

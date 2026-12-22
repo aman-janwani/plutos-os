@@ -2953,6 +2953,7 @@ dependencies = [
  "pikko-signin-core",
  "pikko-syscore",
  "pikko-web-host",
+ "pikko-webapps",
  "pikko-wl-protocols",
  "rustix",
  "secrecy",

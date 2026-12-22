@@ -96,8 +96,8 @@ assets = [
   ["target/release/pikko-terminal", "usr/bin/", "755"],
   # The Camera is its own native window (GTK preview + web controls), not a pikko-app page.
   ["target/release/pikko-camera", "usr/bin/", "755"],
-  # Plutos Browser (Task 45a): only `pikko-browser --doctor` for now, so no
-  # desktop entry yet (45l installs it). The pikko-browser .deb is the Firefox
+  # Plutos Browser (Task 45a): no desktop entry of its own yet (45l installs
+  # it); the ready-made web apps below open it. The pikko-browser .deb is the Firefox
   # add-on's package, so the browser ships here.
   ["target/release/pikko-browser", "usr/bin/", "755"],
   # Its AppArmor profile: userns for /usr/bin/pikko-browser only, so WebKit's
@@ -141,6 +141,14 @@ assets = [
   ["../apps/data/org.pikkoos.Photos.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.Music.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.MadeApp.desktop", "usr/share/applications/", "644"],
+  # The ready-made web apps (pikko-webapps' ready.rs has the list): well-known
+  # websites, each opened by the browser above as an app of its own.
+  ["../apps/data/org.pikkoos.WebApp.GitHub.desktop", "usr/share/applications/", "644"],
+  ["../apps/data/org.pikkoos.WebApp.Gmail.desktop", "usr/share/applications/", "644"],
+  ["../apps/data/org.pikkoos.WebApp.GoogleCalendar.desktop", "usr/share/applications/", "644"],
+  ["../apps/data/org.pikkoos.WebApp.GoogleDrive.desktop", "usr/share/applications/", "644"],
+  ["../apps/data/org.pikkoos.WebApp.Wikipedia.desktop", "usr/share/applications/", "644"],
+  ["../apps/data/org.pikkoos.WebApp.YouTube.desktop", "usr/share/applications/", "644"],
   ["../apps/data/pikko-mime.xml", "usr/share/mime/packages/", "644"],
   ["../apps/data/pikko-mimeapps.list", "usr/share/applications/", "644"],
   ["../apps/office/data/templates/letter.pikkodoc", "usr/share/pikko/templates/", "644"],
@@ -169,6 +177,13 @@ assets = [
   ["../ui/src/lib/appicons/org.pikkoos.Settings.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Terminal.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Viewer.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+  # Our own drawings: never the sites' logos.
+  ["../ui/src/lib/appicons/org.pikkoos.WebApp.GitHub.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+  ["../ui/src/lib/appicons/org.pikkoos.WebApp.Gmail.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+  ["../ui/src/lib/appicons/org.pikkoos.WebApp.GoogleCalendar.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+  ["../ui/src/lib/appicons/org.pikkoos.WebApp.GoogleDrive.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+  ["../ui/src/lib/appicons/org.pikkoos.WebApp.Wikipedia.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+  ["../ui/src/lib/appicons/org.pikkoos.WebApp.YouTube.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../apps/data/pikko-apps.lintian-overrides", "usr/share/lintian/overrides/pikko-apps", "644"],
   ["../apps/data/terminal/bashrc", "usr/share/pikko/terminal/", "644"],
   ["../apps/data/terminal/zdotdir/.zshrc", "usr/share/pikko/terminal/zdotdir/", "644"],

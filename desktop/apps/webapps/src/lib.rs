@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 
 pub mod ready;
 
-const KEY: &str = "X-Pikko-WebApp";
+/// The key that marks an entry of ours that opens a website: one the person
+/// added, or a ready-made one ([`ready`]).
+pub const KEY: &str = "X-Pikko-WebApp";
 const URL_KEY: &str = "X-Pikko-WebUrl";
 const ID_PREFIX: &str = "pikko-web-";
 const ICON: &str = "pikko-web-letter";

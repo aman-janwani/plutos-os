@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=YouTube
+Comment=A website run by Google, opened as an app
+Exec=pikko-browser --web-app youtube
+Icon=org.pikkoos.WebApp.YouTube
+Terminal=false
+Categories=Network;
+Keywords=web;website;internet;
+StartupNotify=true
+StartupWMClass=org.pikkoos.WebApp.YouTube
+DBusActivatable=false
+X-Pikko-WebApp=true

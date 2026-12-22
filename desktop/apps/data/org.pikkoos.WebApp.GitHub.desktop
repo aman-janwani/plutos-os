@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=GitHub
+Comment=A website run by GitHub, opened as an app
+Exec=pikko-browser --web-app github
+Icon=org.pikkoos.WebApp.GitHub
+Terminal=false
+Categories=Network;
+Keywords=web;website;internet;
+StartupNotify=true
+StartupWMClass=org.pikkoos.WebApp.GitHub
+DBusActivatable=false
+X-Pikko-WebApp=true

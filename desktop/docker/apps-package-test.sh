@@ -74,6 +74,21 @@ for m in x-pikko-doc x-pikko-sheet x-pikko-slides; do
   grep -qx "application/$m=org.pikkoos.Office.desktop" /usr/share/applications/pikko-mimeapps.list ||
     fail "pikko-mimeapps.list: application/$m is not Office's"
 done
+# The ready-made web apps: each opens one website in Plutos Browser's engine as
+# an app of its own, marked so the launcher lists it under "From the web",
+# never as built in: Plutos didn't make these websites.
+n=0
+for f in /usr/share/applications/org.pikkoos.WebApp.*.desktop; do
+  [ -f "$f" ] || fail "no ready-made web app is installed"
+  out="$(desktop-file-validate "$f" 2>&1)" || fail "desktop-file-validate $f: $out"
+  [ -z "$out" ] || fail "desktop-file-validate $f is not silent: $out"
+  grep -qx 'X-Pikko-WebApp=true' "$f" || fail "$f is not marked X-Pikko-WebApp=true, so the Apps grid hides it"
+  ! grep -q '^X-Pikko-Builtin' "$f" || fail "$f says it is a built-in app"
+  grep -Eqx 'Exec=pikko-browser --web-app [a-z-]+' "$f" || fail "$f's Exec"
+  grep -Eqx 'Comment=A website run by .+, opened as an app' "$f" || fail "$f doesn't say whose website it is"
+  n=$((n + 1))
+done
+echo "web apps: $n ready-made OK"
 # The three document types open in Office, whichever entry names them.
 grep -qx 'MimeType=application/x-pikko-doc;application/x-pikko-sheet;application/x-pikko-slides;' \
   /usr/share/applications/org.pikkoos.Office.desktop || fail "the Office entry's MimeType"
@@ -145,8 +160,8 @@ gst-launch-1.0 -q -e videotestsrc num-buffers=30 ! videoconvert ! vp8enc deadlin
 [ "$(head -c4 /tmp/cam.webm | xxd -p)" = 1a45dfa3 ] || fail "camera smoke: not a WebM"
 echo "camera: JPEG and WebM smoke OK"
 
-# Plutos Browser (Task 45a): only the binary, for `pikko-browser --doctor`; its
-# desktop entry comes with the image (Task 45l). The pikko-browser package is
+# Plutos Browser (Task 45a): the binary, for `pikko-browser --doctor` and the
+# ready-made web apps; its own desktop entry comes with the image (Task 45l). The pikko-browser package is
 # the Firefox add-on's, so pikko-apps owns the binary.
 [ -x /usr/bin/pikko-browser ] || fail "/usr/bin/pikko-browser is missing or not executable"
 dpkg-query -L pikko-apps | grep -qx /usr/bin/pikko-browser || fail "pikko-apps does not own /usr/bin/pikko-browser"

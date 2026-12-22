@@ -84,9 +84,28 @@ export interface WebAppView {
   site: string;
 }
 
-export interface InstalledReply {
-  apps: InstalledApp[];
+/** A ready-made web app: a well-known website Plutos has an app for. */
+export interface ReadyAppView {
+  /** Its app id, which also names its icon. */
+  id: string;
+  name: string;
+  /** Where it opens, and the same as people write it. */
+  site: string;
+  shown_site: string;
+  /** Who runs the website. */
+  owner: string;
+  /** In the launcher (false once the person removed it). */
+  here: boolean;
+}
+
+/** The Websites section's two lists. */
+export interface WebReply {
   web_apps: WebAppView[];
+  ready_apps: ReadyAppView[];
+}
+
+export interface InstalledReply extends WebReply {
+  apps: InstalledApp[];
   failed: string[];
 }
 
