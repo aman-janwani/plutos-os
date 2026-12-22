@@ -7,7 +7,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../../.."
 rounds="$1"; shift
-gdb=0; build=1; par=1; hogs=0; labwc_override=""
+suite=session-tests; gdb=0; build=1; par=1; hogs=0; labwc_override=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --gdb) gdb=1; shift ;;
@@ -15,6 +15,7 @@ while [ $# -gt 0 ]; do
     --parallel) par="$2"; shift 2 ;;   # loops at once, each its own rig
     --hogs) hogs="$2"; shift 2 ;;      # busy-looping processes beside them
     --labwc) labwc_override="$2"; shift 2 ;;
+    --cc) suite=cc-tests; shift ;;          # cc-tests/run.sh, not session-tests
     *) break ;;
   esac
 done
@@ -66,7 +67,7 @@ one_loop() { # TAG
     out="test-artifacts/rig$tag"
     rm -rf "$out"
     RIG_OUT="/src/$out" RIG_LABWC="$labwc" RIG_TRUSTED=1 \
-      desktop/docker/rig-run.sh desktop/docker/session-tests/run.sh "$@" >"test-artifacts/round$tag.$i.log" 2>&1
+      desktop/docker/rig-run.sh desktop/docker/$suite/run.sh "$@" >"test-artifacts/round$tag.$i.log" 2>&1
     res="$(grep -a "^PASS\|^FAIL" "test-artifacts/round$tag.$i.log" | tr '\n' ' ')"
     mark=""
     if grep -aqs "Program received signal SIG\(SEGV\|ABRT\|BUS\|FPE\|ILL\)\|Assertion\|Segmentation fault" "$out/labwc.log" \
