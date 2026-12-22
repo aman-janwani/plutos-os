@@ -1029,6 +1029,7 @@ fn browser_state_is_the_event_the_chrome_reads() {
         private: false,
         front: 1,
         refused: false,
+        web_app: None,
         tools: pikko_app_bridge::BrowserTools {
             zoom: 1.0,
             find: None,

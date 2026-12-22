@@ -3,6 +3,9 @@
 // next browser_state shows the result. The keys are every browser's: Ctrl+T,
 // Ctrl+W, Ctrl+Shift+T, Ctrl+Tab; on a focused tab the arrows move along the
 // strip and Ctrl+Shift+arrow moves the tab.
+// A ready-made web app's window (`webApp`) has no new tab: the strip shows only
+// while the site has opened more than one page, and closing the only page
+// closes the window.
 import { useEffect, useRef } from "preact/hooks";
 import type { TabOp } from "../../gen/apps/TabOp";
 import type { TabView } from "../../gen/apps/TabView";
@@ -25,7 +28,7 @@ export function tabOp(op: TabOp): void {
   );
 }
 
-export function Tabs({ tabs, front }: { tabs: TabView[]; front: number }) {
+export function Tabs({ tabs, front, webApp = false }: { tabs: TabView[]; front: number; webApp?: boolean }) {
   const strip = useRef<HTMLDivElement>(null);
   // The latest list for the window-wide keys.
   const now = useRef({ tabs, front });
@@ -36,7 +39,10 @@ export function Tabs({ tabs, front }: { tabs: TabView[]; front: number }) {
       if (!e.ctrlKey || e.altKey || e.metaKey) return;
       const { tabs: list, front: f } = now.current;
       const key = e.key.toLowerCase();
-      if (key === "t" && e.shiftKey) tabOp({ op: "reopen" });
+      if (webApp && key === "t") return;
+      if (webApp && key === "w" && !e.shiftKey && list.length < 2) {
+        appCall({ call: "app_request_close" }).catch(() => undefined);
+      } else if (key === "t" && e.shiftKey) tabOp({ op: "reopen" });
       else if (key === "t") tabOp({ op: "new" });
       else if (key === "w" && !e.shiftKey && f) tabOp({ op: "close", id: f });
       else if (e.key === "Tab" && list.length > 1) {
@@ -48,7 +54,7 @@ export function Tabs({ tabs, front }: { tabs: TabView[]; front: number }) {
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, []);
+  }, [webApp]);
 
   const onStripKey = (e: KeyboardEvent) => {
     const el = (e.target as HTMLElement).closest<HTMLElement>("[data-tab]");
@@ -72,6 +78,7 @@ export function Tabs({ tabs, front }: { tabs: TabView[]; front: number }) {
     }
   };
 
+  if (webApp && tabs.length < 2) return null;
   return (
     <div class="browser-strip">
       <div class="browser-tabs" role="tablist" aria-label="Tabs" ref={strip} onKeyDown={onStripKey}>
@@ -116,18 +123,20 @@ export function Tabs({ tabs, front }: { tabs: TabView[]; front: number }) {
           );
         })}
       </div>
-      <button
-        type="button"
-        class="browser-tab-new"
-        aria-label="New tab"
-        aria-keyshortcuts="Control+T"
-        title="New tab"
-        onClick={() => tabOp({ op: "new" })}
-      >
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-          <path d="M12 5v14M5 12h14" />
-        </svg>
-      </button>
+      {webApp ? null : (
+        <button
+          type="button"
+          class="browser-tab-new"
+          aria-label="New tab"
+          aria-keyshortcuts="Control+T"
+          title="New tab"
+          onClick={() => tabOp({ op: "new" })}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+        </button>
+      )}
     </div>
   );
 }

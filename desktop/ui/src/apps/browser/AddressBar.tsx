@@ -24,7 +24,7 @@ const SECURITY: Record<Security, { label: string; text: string | null; d: string
   error: { label: "Not safe: this site's certificate isn't valid", text: "Not safe", d: WARN },
 };
 
-function SecurityBadge({ security }: { security: Security }) {
+export function SecurityBadge({ security }: { security: Security }) {
   const s = SECURITY[security] ?? SECURITY.not_secure;
   return (
     <span class="br-security" data-security={security} data-testid="security" role="img" aria-label={s.label} title={s.label}>
@@ -33,6 +33,23 @@ function SecurityBadge({ security }: { security: Security }) {
       </svg>
       {s.text ? <span aria-hidden="true">{s.text}</span> : null}
     </span>
+  );
+}
+
+/** The key icon: opens the fill window for the site's saved sign-ins. */
+export function SignInKey() {
+  return (
+    <button
+      type="button"
+      class="br-key br-sign-in"
+      aria-label="Saved sign-ins"
+      title="Saved sign-ins"
+      onClick={() => appCall({ call: "browser_key" }).catch(() => undefined)}
+    >
+      <svg class="br-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+        <path d={KEY} />
+      </svg>
+    </button>
   );
 }
 
@@ -147,19 +164,7 @@ export function AddressBar({
             if (text === url) setEditing(false);
           }}
         />
-        {keyOffered && !disabled ? (
-          <button
-            type="button"
-            class="br-key br-sign-in"
-            aria-label="Saved sign-ins"
-            title="Saved sign-ins"
-            onClick={() => appCall({ call: "browser_key" }).catch(() => undefined)}
-          >
-            <svg class="br-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
-              <path d={KEY} />
-            </svg>
-          </button>
-        ) : null}
+        {keyOffered && !disabled ? <SignInKey /> : null}
       </div>
       {open && <Suggestions items={items} active={active} onPick={pick} />}
       {problem ? (

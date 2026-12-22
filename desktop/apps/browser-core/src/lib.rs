@@ -78,6 +78,19 @@ impl Profile {
         )
     }
 
+    /// A ready-made web app's own folders, beside the browser's:
+    /// `~/.local/share/pikko/webapps/<id>` and `~/.cache/pikko/webapps/<id>`.
+    /// Each web app is a program of its own, and two programs can't share one
+    /// cookie store. `id` is a word from the shipped list, never typed.
+    pub fn for_web_app(id: &str) -> Profile {
+        let browser = Profile::default_dirs();
+        let beside = |p: &Path| p.with_file_name("webapps").join(id);
+        Profile {
+            data: beside(&browser.data),
+            cache: beside(&browser.cache),
+        }
+    }
+
     /// [`Profile::default_dirs`] for a given home folder and XDG values.
     pub fn under(home: &Path, xdg_data: Option<&OsStr>, xdg_cache: Option<&OsStr>) -> Profile {
         let base = |xdg: Option<&OsStr>, fallback: &[&str]| -> PathBuf {

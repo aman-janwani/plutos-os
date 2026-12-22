@@ -13,7 +13,7 @@ import type { BrowserState } from "../../gen/apps/BrowserState";
 import { appCall } from "../../lib/appbridge";
 import { AddressBar } from "./AddressBar";
 import { bookmark } from "./Bookmarks";
-import { CompatBar } from "./CompatBar";
+import { CompatBar, signInText } from "./CompatBar";
 import { FindBar } from "./FindBar";
 import { FirstRun } from "./FirstRun";
 import { menu } from "./Menu";
@@ -22,6 +22,7 @@ import { Refused } from "./Refused";
 import { ResendBar } from "./ResendBar";
 import { RestartBar } from "./RestartBar";
 import { SaveBar } from "./SaveBar";
+import { SitePlate } from "./SitePlate";
 import { Tabs } from "./Tabs";
 
 function send(c: AppCall): void {
@@ -88,6 +89,9 @@ export function Chrome({ state, focusAsk, asks }: { state: BrowserState; focusAs
   const tools = state.tools;
   const area = usePageArea(!refused);
   const empty = !tab || tab.url === "";
+  // A ready-made web app's window: the app's name and the real site stand
+  // where the address bar is, and there is nothing to bookmark or type.
+  const webApp = state.web_app ?? null;
   const [keyAsk, setKeyAsk] = useState(0);
   const priv = state.private || new URLSearchParams(location.search).get("private") === "1";
 
@@ -98,7 +102,7 @@ export function Chrome({ state, focusAsk, asks }: { state: BrowserState; focusAs
       const ctrl = e.ctrlKey && !e.altKey && !e.metaKey;
       const alt = e.altKey && !e.ctrlKey && !e.metaKey;
       const plain = !e.ctrlKey && !e.altKey && !e.metaKey;
-      if ((ctrl && e.key.toLowerCase() === "l") || (alt && e.key.toLowerCase() === "d") || (plain && e.key === "F6")) {
+      if (!webApp && ((ctrl && e.key.toLowerCase() === "l") || (alt && e.key.toLowerCase() === "d") || (plain && e.key === "F6"))) {
         e.preventDefault();
         setKeyAsk((n) => n + 1);
         return;
@@ -114,13 +118,13 @@ export function Chrome({ state, focusAsk, asks }: { state: BrowserState; focusAs
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [refused, tab]);
+  }, [refused, tab, webApp]);
 
   return (
     <div class={priv ? "browser browser-private" : "browser"}>
       {asks.restart && !refused ? <RestartBar note={asks.restartNote} /> : null}
-      {refused ? null : <Tabs tabs={state.tabs} front={state.front} />}
-      <div class="br-bar" role="toolbar" aria-label="Browser">
+      {refused ? null : <Tabs tabs={state.tabs} front={state.front} webApp={webApp !== null} />}
+      <div class="br-bar" role="toolbar" aria-label={webApp ? webApp.name : "Browser"}>
         {priv ? <span class="br-private-label">Private</span> : null}
         <button
           type="button"
@@ -158,20 +162,26 @@ export function Chrome({ state, focusAsk, asks }: { state: BrowserState; focusAs
             <Icon d={RELOAD} />
           </button>
         )}
-        <AddressBar tab={tab} disabled={refused} focusAsk={focusAsk + keyAsk} keyOffered={asks.keyOffered} />
+        {webApp ? (
+          <SitePlate app={webApp} tab={tab} keyOffered={asks.keyOffered && !refused} />
+        ) : (
+          <AddressBar tab={tab} disabled={refused} focusAsk={focusAsk + keyAsk} keyOffered={asks.keyOffered} />
+        )}
         {refused ? null : (
           <>
-            <button
-              type="button"
-              class="br-key"
-              aria-pressed={tools.bookmarked}
-              aria-label={tools.bookmarked ? "Remove bookmark" : "Bookmark this page"}
-              title={tools.bookmarked ? "Remove bookmark" : "Bookmark this page"}
-              disabled={empty || priv}
-              onClick={() => bookmark({ kind: "toggle" })}
-            >
-              <span aria-hidden="true">{tools.bookmarked ? "★" : "☆"}</span>
-            </button>
+            {webApp ? null : (
+              <button
+                type="button"
+                class="br-key"
+                aria-pressed={tools.bookmarked}
+                aria-label={tools.bookmarked ? "Remove bookmark" : "Bookmark this page"}
+                title={tools.bookmarked ? "Remove bookmark" : "Bookmark this page"}
+                disabled={empty || priv}
+                onClick={() => bookmark({ kind: "toggle" })}
+              >
+                <span aria-hidden="true">{tools.bookmarked ? "★" : "☆"}</span>
+              </button>
+            )}
             <button
               type="button"
               class="br-key"
@@ -193,7 +203,18 @@ export function Chrome({ state, focusAsk, asks }: { state: BrowserState; focusAs
       {asks.saveOffer ? (
         <SaveBar site={asks.saveOffer} onAnswer={(save) => send({ call: "browser_save_sign_in", args: { save } })} />
       ) : null}
-      {tab?.needs_firefox ? (
+      {webApp?.problem ? (
+        <div class="br-note" role="alert">
+          <span>That link opens in your web browser. {webApp.problem}</span>
+        </div>
+      ) : null}
+      {webApp?.sign_in_refused ? (
+        <CompatBar
+          needs="sign_in"
+          text={signInText(webApp.name)}
+          onOpen={() => appCall({ call: "browser_menu", args: { item: "open_in_firefox" } })}
+        />
+      ) : tab?.needs_firefox ? (
         <CompatBar
           needs={tab.needs_firefox === "calls" ? "calls" : "drm"}
           onOpen={() => appCall({ call: "browser_menu", args: { item: "open_in_firefox" } })}
@@ -213,7 +234,7 @@ export function Chrome({ state, focusAsk, asks }: { state: BrowserState; focusAs
         <Refused onFirefox={() => appCall({ call: "browser_open_firefox" })} />
       ) : (
         <div class="br-page" ref={area} data-testid="page-area" role="region" aria-label="Page">
-          {empty ? <p class="br-hint">Type a web address to open a page.</p> : null}
+          {empty && !webApp ? <p class="br-hint">Type a web address to open a page.</p> : null}
         </div>
       )}
     </div>

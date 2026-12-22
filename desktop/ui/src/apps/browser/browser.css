@@ -140,6 +140,40 @@
   letter-spacing: var(--ls-footnote);
 }
 
+/* A ready-made web app's window: its name and the real site, where the
+   address bar would be. */
+.br-plate {
+  flex: 1;
+  min-inline-size: 0;
+  min-block-size: 2.25rem;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding-inline: 0.625rem;
+}
+.br-plate-name {
+  flex: none;
+  font-weight: var(--fw-semibold);
+}
+.br-plate-site {
+  min-inline-size: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--quiet-on-dark);
+  font-size: var(--fs-footnote);
+  line-height: var(--lh-footnote);
+  letter-spacing: var(--ls-footnote);
+}
+.br-plate-host {
+  min-inline-size: 0;
+  overflow: hidden;
+  /* A long host keeps its end, the part that says whose it is. */
+  direction: rtl;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* The page area: the page view covers it once a page is open. */
 .br-page {
   flex: 1;

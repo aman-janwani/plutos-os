@@ -4,6 +4,9 @@
 //!                                     http or https address (a second launch
 //!                                     hands its words to the running one:
 //!                                     `org.pikkoos.Browser`)
+//!   pikko-browser --web-app ID        a ready-made web app's own window
+//!                                     (`pikko_webapps::ready`), as a program
+//!                                     of its own: `org.pikkoos.WebApp.<part>`
 //!   pikko-browser --doctor [--json]   exits 0 when WebKit's sandbox is on, 3
 //!                                     when it is off, 2 on a wrong argument.
 
@@ -11,8 +14,10 @@ use std::process::ExitCode;
 
 use gtk4::prelude::*;
 use pikko_browser::doctor::{self, EXIT_SANDBOX_OFF};
+use pikko_browser::webapp;
 
-const USAGE: &str = "usage: pikko-browser [--private-window] [ADDRESS] | --doctor [--json]";
+const USAGE: &str =
+    "usage: pikko-browser [--private-window] [ADDRESS] | --web-app ID | --doctor [--json]";
 
 fn main() -> ExitCode {
     // SAFETY: first thing in main, before GTK, GStreamer, WebKit or any other thread.
@@ -29,6 +34,15 @@ fn main() -> ExitCode {
         [doctor::PROBE_ARG] => return doctor::probe_child_main(),
         ["--doctor"] => false,
         ["--doctor", "--json"] | ["--json", "--doctor"] => true,
+        [webapp::OPTION, id] => {
+            let Some(app) = pikko_webapps::ready::by_id(id) else {
+                eprintln!("pikko-browser: there's no web app by that name");
+                return ExitCode::from(2);
+            };
+            let all = ["pikko-browser", webapp::OPTION, app.id];
+            let code = pikko_browser::window::build(Some(app)).run_with_args(&all);
+            return ExitCode::from(code.get());
+        }
         _ if words
             .iter()
             .any(|w| w.starts_with("--") && *w != "--private-window") =>
@@ -42,7 +56,7 @@ fn main() -> ExitCode {
             // https addresses are taken, `pikko_browser::parse_args`).
             let mut all = vec!["pikko-browser".to_owned()];
             all.extend(args.iter().cloned());
-            let code = pikko_browser::window::build().run_with_args(&all);
+            let code = pikko_browser::window::build(None).run_with_args(&all);
             return ExitCode::from(code.get());
         }
     };

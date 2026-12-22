@@ -2562,6 +2562,7 @@ dependencies = [
  "pikko-browser-core",
  "pikko-shell-core",
  "pikko-web-host",
+ "pikko-webapps",
  "secrecy",
  "secret-service",
  "serde",

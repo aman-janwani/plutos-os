@@ -75,6 +75,18 @@ const ASKED_CLOSE_CHECK: Duration = Duration::from_secs(120);
 /// The world the test hooks count a page's controls in (never the page's own).
 const TEST_WORLD: &str = "pikko-test";
 
+/// What a window's tabs open with and keep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Keep {
+    /// Plutos Browser's window: the last session's tabs, history, bookmarks
+    /// and the search engine (none of it in a private window).
+    Browser,
+    /// A ready-made web app's: it opens on `home`, never on an empty tab, and
+    /// keeps no history list or bookmarks. Its pages come back only after the
+    /// restart that finishes an update (`resume`).
+    WebApp { home: String, resume: bool },
+}
+
 /// Where the window shows the tabs' views, and how it hears of changes.
 pub trait PageHost {
     /// A tab's view exists (it is not shown yet): the window adds what it
@@ -152,6 +164,7 @@ pub struct PageTabs {
     session_path: Option<PathBuf>,
     engine_path: PathBuf,
     private: bool,
+    keep: Keep,
     started: Instant,
     last_input: Cell<Instant>,
     save_queued: Cell<bool>,
@@ -186,10 +199,15 @@ impl PageTabs {
     /// The tabs of one window. A private window's (`views.is_private()`)
     /// open no history, bookmarks or session file, and write nothing to
     /// `profile`; they only read the search engine the person chose.
-    pub fn new(views: Rc<PageViews>, profile: &Profile, host: Rc<dyn PageHost>) -> Rc<PageTabs> {
+    pub fn new(
+        views: Rc<PageViews>,
+        profile: &Profile,
+        host: Rc<dyn PageHost>,
+        keep: Keep,
+    ) -> Rc<PageTabs> {
         let private = views.is_private();
         let open = |name: &str| profile.data.join(name);
-        let (history, bookmarks) = if private {
+        let (history, bookmarks) = if private || keep != Keep::Browser {
             (None, None)
         } else {
             (
@@ -215,6 +233,7 @@ impl PageTabs {
             session_path: (!private).then(|| open("session.json")),
             engine_path: open("search-engine"),
             private,
+            keep,
             started: Instant::now(),
             last_input: Cell::new(Instant::now()),
             save_queued: Cell::new(false),
@@ -254,14 +273,16 @@ impl PageTabs {
     /// opens one new tab; then `url` (from the command line) in a new tab in
     /// front.
     pub fn start(self: &Rc<Self>, url: Option<&str>) {
+        let restores = !matches!(self.keep, Keep::WebApp { resume: false, .. });
         let saved = self
             .session_path
             .as_deref()
+            .filter(|_| restores)
             .and_then(SessionFile::load)
             .and_then(|s| s.windows.into_iter().next());
         match saved {
             None => {
-                self.open_tab(url.unwrap_or(""), None, true);
+                self.open_tab(url.unwrap_or(&self.home()), None, true);
             }
             Some(saved) => {
                 let restored = Tabs::restore(&saved);
@@ -354,8 +375,17 @@ impl PageTabs {
         });
     }
 
+    /// What a window with no page opens: nothing in the browser (an empty
+    /// tab), a web app's own start page in its window.
+    fn home(&self) -> String {
+        match &self.keep {
+            Keep::Browser => String::new(),
+            Keep::WebApp { home, .. } => home.clone(),
+        }
+    }
+
     /// Closes a tab; it can be reopened on its address. The last tab's
-    /// close leaves a new empty tab.
+    /// close leaves a new empty tab (a web app's start page in its window).
     pub fn close(self: &Rc<Self>, id: TabId) {
         let closed = {
             let mut tabs = self.tabs.borrow_mut();
@@ -373,7 +403,7 @@ impl PageTabs {
         }
         let front = self.tabs.borrow().front();
         if front == TabId(0) {
-            self.open_tab("", None, true);
+            self.open_tab(&self.home(), None, true);
         } else {
             self.switch(front);
         }
@@ -587,9 +617,11 @@ impl PageTabs {
     }
 
     /// No engine was chosen yet: the chrome asks (`browser_first_run`).
-    /// Never in a private window, which keeps no answer.
+    /// Never in a private window, which keeps no answer, nor in a web app's,
+    /// which has nothing to search from.
     pub fn first_run(&self) -> Option<BrowserFirstRun> {
-        (!self.private && read_choice(&self.engine_path).is_none()).then(|| BrowserFirstRun {
+        let asks = !self.private && self.keep == Keep::Browser;
+        (asks && read_choice(&self.engine_path).is_none()).then(|| BrowserFirstRun {
             engines: ENGINES
                 .iter()
                 .map(|e| EngineView {
@@ -703,6 +735,7 @@ impl PageTabs {
             private: self.private,
             front: tabs.front().0,
             refused: false,
+            web_app: None,
             tools: Default::default(),
         }
     }

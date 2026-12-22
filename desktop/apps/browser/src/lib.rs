@@ -38,6 +38,9 @@
 //! Task 45j: Open in Firefox ([`compat`]): the menu item, the known-sites
 //! bar and the refusal screen's button all hand Firefox the address alone,
 //! started as an app unit of its own.
+//!
+//! [`webapp`]: a well-known website as an app of its own
+//! (`pikko-browser --web-app github`), in one window on this same engine.
 #![allow(clippy::collapsible_if, clippy::type_complexity)]
 
 pub mod area;
@@ -64,6 +67,7 @@ mod test_hooks;
 #[cfg(feature = "test-hooks")]
 pub mod testctl;
 pub mod views;
+pub mod webapp;
 pub mod window;
 
 /// The browser's own page (its chrome), embedded from `dist/apps/browser`

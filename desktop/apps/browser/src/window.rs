@@ -25,6 +25,11 @@
 //! the app id `org.pikkoos.Browser.Private` and a locked title. A second
 //! launch hands its command line to the running browser:
 //! `pikko-browser [--private-window] [ADDRESS]`.
+//!
+//! A ready-made web app (`pikko-browser --web-app ID`, [`crate::webapp`]) is
+//! a process of its own with one ordinary window and its own profile: the
+//! chrome shows the app's name and the real site instead of an address bar,
+//! and the calls that window has no button for are refused here too.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::OsString;
@@ -37,13 +42,14 @@ use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
 use pikko_app_bridge::{
     AppCall, AppId, BookmarkItem, BrowserState, BrowserTools, BrowserUpdate, MAX_TITLE_CHARS,
-    MenuItem, Popover, browser_state_event,
+    MenuItem, Popover, TabOp, WebAppView, browser_state_event,
 };
 use pikko_browser_core::tabs::TabId;
 use pikko_browser_core::zoom::ZoomStore;
 use pikko_browser_core::{Origin, Profile};
 use pikko_web_host::scheme::{self, Dynamic};
 use pikko_web_host::view::{self, ShellViews};
+use pikko_webapps::ready::ReadyApp;
 use serde_json::{Value, json};
 use webkit6::prelude::*;
 use webkit6::{LoadEvent, WebView};
@@ -55,12 +61,12 @@ use crate::compat::{self, FirefoxError};
 use crate::fill::{FillNote, PageFill, SharedKeyring};
 use crate::passwords::{SecretServiceKeyring, WindowKind, save_offer_event};
 use crate::permissions::SitePermissions;
-use crate::restore::Updates;
-use crate::tabs::{PageHost, PageTabs};
+use crate::restore::{self, Updates};
+use crate::tabs::{Keep, PageHost, PageTabs};
 use crate::views::PageViews;
 use crate::{
     Opening, PageGate, assets, doctor, downloads, filters, find, permissions, popover, private,
-    reader,
+    reader, webapp,
 };
 
 const TITLE: &str = "Plutos Browser";
@@ -129,6 +135,12 @@ pub struct Browser {
     pub area: crate::area::PageArea,
     app: glib::WeakRef<gtk4::Application>,
     private: bool,
+    /// The ready-made web app this window is, if it is one.
+    web_app: Option<&'static ReadyApp>,
+    /// A web app's notifications.
+    pub notices: webapp::Notices,
+    /// Why the last link out of a web app couldn't be opened.
+    link_problem: RefCell<Option<String>>,
     profile: Profile,
     /// The pages' context and session; `None` when pages are refused.
     pages: RefCell<Option<Rc<PageViews>>>,
@@ -167,11 +179,13 @@ pub struct Browser {
     updates: RefCell<Option<Rc<Updates>>>,
 }
 
-/// The browser application (`org.pikkoos.Browser`). A second launch hands
-/// its command line to the running one.
-pub fn build() -> gtk4::Application {
+/// The browser application (`org.pikkoos.Browser`), or a ready-made web
+/// app's (`org.pikkoos.WebApp.<part>`). A second launch hands its command
+/// line to the running one; a web app's then only comes to the front.
+pub fn build(web_app: Option<&'static ReadyApp>) -> gtk4::Application {
+    let id = web_app.map_or_else(|| AppId::Browser.app_id().to_owned(), ReadyApp::app_id);
     let app = gtk4::Application::builder()
-        .application_id(AppId::Browser.app_id())
+        .application_id(id)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
 
@@ -193,11 +207,38 @@ pub fn build() -> gtk4::Application {
                 private::open_private_window(&app);
             }
         });
-        app.add_action(&action);
+        // A web app has no private window; its notifications' clicks come
+        // back through an action.
+        if web_app.is_none() {
+            app.add_action(&action);
+        } else {
+            let click =
+                gio::SimpleAction::new(webapp::NOTICE_ACTION, Some(glib::VariantTy::UINT64));
+            click.connect_activate(|_, number| {
+                if let Some(number) = number.and_then(|n| n.get::<u64>())
+                    && let Some(b) = ordinary()
+                {
+                    b.notices.clicked(&b, number);
+                }
+            });
+            app.add_action(&click);
+        }
     });
     app.connect_shutdown(|_| filters::forget_run_only());
 
     app.connect_command_line(move |app, cmd| {
+        if let Some(web) = web_app {
+            match app.windows().first() {
+                Some(w) => w.present(),
+                None if REFUSED_AT_START.with(Cell::get) => {
+                    plain_refusal(app, false, Some(web));
+                }
+                None => {
+                    open(app, false, None, Some(web));
+                }
+            }
+            return glib::ExitCode::SUCCESS;
+        }
         let args: Vec<String> = cmd
             .arguments()
             .into_iter()
@@ -209,7 +250,7 @@ pub fn build() -> gtk4::Application {
             match app.windows().first() {
                 Some(w) => w.present(),
                 None => {
-                    plain_refusal(app, private);
+                    plain_refusal(app, private, None);
                 }
             }
             return glib::ExitCode::SUCCESS;
@@ -236,12 +277,22 @@ pub fn open_window(
     private: bool,
     url: Option<&str>,
 ) -> gtk4::ApplicationWindow {
+    open(app, private, url, None)
+}
+
+/// [`open_window`], or a ready-made web app's window.
+fn open(
+    app: &gtk4::Application,
+    private: bool,
+    url: Option<&str>,
+    web_app: Option<&'static ReadyApp>,
+) -> gtk4::ApplicationWindow {
     if REFUSED_AT_START.with(Cell::get) {
-        return plain_refusal(app, private);
+        return plain_refusal(app, private, web_app);
     }
     if private && !private::on_wayland() {
         eprintln!("pikko-browser: a private window needs a Wayland session");
-        return plain_refusal(app, true);
+        return plain_refusal(app, true, None);
     }
     let views = match ShellViews::new() {
         Ok(v) => v,
@@ -250,7 +301,7 @@ pub fn open_window(
     };
     let dynamic: Dynamic = Rc::new(|_| None);
     scheme::register_with_csp(views.context(), assets::ASSETS, dynamic, scheme::CSP);
-    let b = Browser::new(app, views, private, url);
+    let b = Browser::new(app, views, private, url, web_app);
     let window = b.window.clone();
     WINDOWS.with(|w| w.borrow_mut().push(b.clone()));
     let gone = Rc::downgrade(&b);
@@ -325,10 +376,11 @@ impl Browser {
         mut views: ShellViews,
         private: bool,
         url: Option<&str>,
+        web_app: Option<&'static ReadyApp>,
     ) -> Rc<Browser> {
         let window = gtk4::ApplicationWindow::builder()
             .application(app)
-            .title(TITLE)
+            .title(web_app.map_or(TITLE, |a| a.name))
             .decorated(false)
             .default_width(1200)
             .default_height(800)
@@ -350,7 +402,7 @@ impl Browser {
         window.set_child(Some(&column));
         let area = crate::area::PageArea::new(&overlay);
 
-        let profile = Profile::default_dirs();
+        let profile = web_app.map_or_else(Profile::default_dirs, |a| Profile::for_web_app(a.id));
         // A private window opens no store in the profile.
         let sites = (!private).then(|| profile.data.join("sites.sqlite"));
         let zoom = sites.as_deref().and_then(|s| {
@@ -367,6 +419,9 @@ impl Browser {
             area,
             app: app.downgrade(),
             private,
+            web_app,
+            notices: webapp::Notices::default(),
+            link_problem: RefCell::new(None),
             pages: RefCell::new(None),
             gate: Cell::new(Gate::Checking),
             pending: RefCell::new(None),
@@ -507,7 +562,11 @@ impl Browser {
             return;
         };
         let host: Rc<dyn PageHost> = Rc::new(Host(Rc::downgrade(self)));
-        let tabs = PageTabs::new(pages.clone(), &self.profile, host);
+        let keep = self.web_app.map_or(Keep::Browser, |a| Keep::WebApp {
+            home: start_page(a),
+            resume: restore::resumed(),
+        });
+        let tabs = PageTabs::new(pages.clone(), &self.profile, host, keep);
         if self.tabs.set(tabs.clone()).is_err() {
             return;
         }
@@ -548,6 +607,11 @@ impl Browser {
             self.updates.replace(Some(updates));
         }
         self.first_run();
+        if self.web_app.is_some()
+            && let Some(page) = self.page()
+        {
+            page.grab_focus();
+        }
         self.changed();
     }
 
@@ -565,6 +629,59 @@ impl Browser {
     }
 
     // ----- what the rest of the browser asks of the window -----
+
+    /// The ready-made web app this window is.
+    pub fn web_app(&self) -> Option<&'static ReadyApp> {
+        self.web_app
+    }
+
+    pub fn application(&self) -> Option<gtk4::Application> {
+        self.app.upgrade()
+    }
+
+    /// A link out of a web app: `url` opens in the person's web browser. A
+    /// tab that was only on its way there closes.
+    pub fn leave_app(self: &Rc<Self>, view: &WebView, url: &str) {
+        if let Some(tabs) = self.tabs.get()
+            && let Some(id) = tabs.id_of(view)
+            && tabs.view_count() > 1
+            && view
+                .back_forward_list()
+                .is_none_or(|l| l.current_item().is_none())
+        {
+            // Not inside the view's own signal.
+            let tabs = tabs.clone();
+            glib::idle_add_local_once(move || tabs.close(id));
+        }
+        let weak = Rc::downgrade(self);
+        let url = url.to_owned();
+        glib::MainContext::default().spawn_local(async move {
+            let opened =
+                firefox(move |token| compat::open_in_firefox(&url, false, token.as_deref())).await;
+            if let Some(b) = weak.upgrade() {
+                b.link_problem.replace(opened.err());
+                b.changed();
+            }
+        });
+    }
+
+    /// The page in front is Google's refusal to sign in here.
+    fn sign_in_refused(&self) -> bool {
+        self.web_app.is_some()
+            && self
+                .tabs
+                .get()
+                .is_some_and(|t| webapp::sign_in_refused(&t.front_committed()))
+    }
+
+    fn web_app_view(&self) -> Option<WebAppView> {
+        self.web_app.map(|a| WebAppView {
+            name: a.name.to_owned(),
+            notice: a.notice(),
+            sign_in_refused: self.sign_in_refused(),
+            problem: self.link_problem.borrow().clone(),
+        })
+    }
 
     /// The window's tabs, once the gate is open.
     pub fn tabs(&self) -> Option<&Rc<PageTabs>> {
@@ -629,6 +746,9 @@ impl Browser {
         downloads::attach_view(self, view);
         find::attach(self, view);
         permissions::attach(self, view);
+        if let Some(app) = self.web_app {
+            webapp::attach(self, app, view);
+        }
         // The person's clicks on the page: a download within 5 seconds of
         // one is theirs (`downloads.rs`). Watched, never taken.
         let click = gtk4::GestureClick::new();
@@ -736,7 +856,11 @@ impl Browser {
                 if !b.shown.replace(true) {
                     b.window.present();
                 }
-                v.grab_focus();
+                // A web app has no address bar to start in.
+                match b.web_app.and_then(|_| b.page()) {
+                    Some(page) => page.grab_focus(),
+                    None => v.grab_focus(),
+                };
             }
         });
     }
@@ -754,6 +878,8 @@ impl Browser {
                 self.dump(&state);
                 serde_json::to_value(state).map_err(|_| NOT_UNDERSTOOD.to_owned())
             }
+            // A web app's window has no address bar.
+            Command::Navigate(_) if self.web_app.is_some() => Err(NOT_UNDERSTOOD.to_owned()),
             Command::Navigate(input) => self.navigate(&input).map(|()| Value::Null),
             Command::Back => {
                 self.front_view()?.go_back();
@@ -784,7 +910,8 @@ impl Browser {
             // Only the refusal screen offers it; the menu has its own item.
             Command::OpenFirefox if self.gate.get() == Gate::Refused => {
                 let private = self.private;
-                firefox(move |token| compat::open_firefox(None, private, token.as_deref())).await
+                let url = self.web_app.map(|a| a.start);
+                firefox(move |token| compat::open_firefox(url, private, token.as_deref())).await
             }
             Command::OpenFirefox => Err(NOT_UNDERSTOOD.to_owned()),
             Command::App(call) => self.app_call(call).await,
@@ -826,6 +953,9 @@ impl Browser {
         if self.gate.get() == Gate::Refused {
             return Err(REFUSED.to_owned());
         }
+        if self.web_app.is_some() && !web_app_takes(&call) {
+            return Err(NOT_UNDERSTOOD.to_owned());
+        }
         match call {
             AppCall::BrowserMenu {
                 item: MenuItem::NewPrivateWindow,
@@ -842,12 +972,17 @@ impl Browser {
                 item: MenuItem::OpenInFirefox,
             } => {
                 popover::close(self);
-                // The front page's own address, never a page's word.
-                let url = self
-                    .tabs
-                    .get()
-                    .map(|t| t.front_committed())
-                    .unwrap_or_default();
+                // The front page's own address, never a page's word (a web
+                // app's start page when Google refused the sign-in: its
+                // refusal is no use in another browser).
+                let url = match self.web_app {
+                    Some(a) if self.sign_in_refused() => a.start.to_owned(),
+                    _ => self
+                        .tabs
+                        .get()
+                        .map(|t| t.front_committed())
+                        .unwrap_or_default(),
+                };
                 let private = self.private;
                 firefox(move |token| compat::open_in_firefox(&url, private, token.as_deref())).await
             }
@@ -916,10 +1051,11 @@ impl Browser {
             let ctrl = mods == gdk::ModifierType::CONTROL_MASK;
             let alt = mods == gdk::ModifierType::ALT_MASK;
             let none = mods.is_empty();
+            let has_address = b.web_app.is_none();
             let cmd = match key {
-                gdk::Key::l | gdk::Key::L if ctrl => None,
-                gdk::Key::d | gdk::Key::D if alt => None,
-                gdk::Key::F6 if none => None,
+                gdk::Key::l | gdk::Key::L if ctrl && has_address => None,
+                gdk::Key::d | gdk::Key::D if alt && has_address => None,
+                gdk::Key::F6 if none && has_address => None,
                 gdk::Key::Left if alt => Some(Command::Back),
                 gdk::Key::Right if alt => Some(Command::Forward),
                 gdk::Key::r | gdk::Key::R if ctrl => Some(Command::Reload),
@@ -1012,10 +1148,12 @@ impl Browser {
                 tabs: Vec::new(),
                 front: 0,
                 refused: self.gate.get() == Gate::Refused,
+                web_app: None,
                 tools: BrowserTools::default(),
             },
         };
         state.tools = self.tools();
+        state.web_app = self.web_app_view();
         state
     }
 
@@ -1058,7 +1196,11 @@ impl Browser {
         // the page on screen, never the page's words, so no page can dress
         // its window up as something else. A private window's title never
         // changes (`private::lock_title`).
-        if !self.private {
+        if let Some(app) = self.web_app {
+            let committed = self.tabs.get().map(|t| t.front_committed());
+            self.window
+                .set_title(Some(&webapp::title(app, &committed.unwrap_or_default())));
+        } else if !self.private {
             let title = self
                 .tabs
                 .get()
@@ -1112,6 +1254,29 @@ impl Browser {
     }
 }
 
+/// What a web app's window takes of the chrome's calls: what its own buttons
+/// send. No new tab, search, bookmark, or private window.
+fn web_app_takes(call: &AppCall) -> bool {
+    match call {
+        AppCall::BrowserMenu { item } => {
+            !matches!(item, MenuItem::NewPrivateWindow | MenuItem::Bookmarks)
+        }
+        AppCall::BrowserTab { op } => !matches!(op, TabOp::New | TabOp::Reopen),
+        AppCall::BrowserBookmark { .. }
+        | AppCall::BrowserSuggest { .. }
+        | AppCall::BrowserFirstRun { .. } => false,
+        _ => true,
+    }
+}
+
+/// Where a web app opens. Test hooks only: `PIKKO_BROWSER_TEST_HOME` stands
+/// in for the site, so the rig needs no network.
+fn start_page(app: &ReadyApp) -> String {
+    test_hook("PIKKO_BROWSER_TEST_HOME")
+        .and_then(|v| v.into_string().ok())
+        .unwrap_or_else(|| app.start.to_owned())
+}
+
 /// Opens Firefox off the GTK thread (Task 45j), with this launch's
 /// activation token, and answers with its error in plain words.
 async fn firefox(
@@ -1152,10 +1317,14 @@ fn append_line(path: &OsString, line: &Value) {
 /// The window when WebKit's sandbox can't start: plain GTK, no web view and
 /// so no web process, with the refusal and the way to Firefox (Task 45j's
 /// hand-off, a private window from a private one).
-fn plain_refusal(app: &gtk4::Application, private: bool) -> gtk4::ApplicationWindow {
+fn plain_refusal(
+    app: &gtk4::Application,
+    private: bool,
+    web_app: Option<&'static ReadyApp>,
+) -> gtk4::ApplicationWindow {
     let window = gtk4::ApplicationWindow::builder()
         .application(app)
-        .title(TITLE)
+        .title(web_app.map_or(TITLE, |a| a.name))
         .decorated(false)
         .default_width(720)
         .default_height(420)
@@ -1185,8 +1354,8 @@ fn plain_refusal(app: &gtk4::Application, private: bool) -> gtk4::ApplicationWin
     button.connect_clicked(move |_| {
         let n = n.clone();
         glib::MainContext::default().spawn_local(async move {
-            match firefox(move |token| compat::open_firefox(None, private, token.as_deref())).await
-            {
+            let url = web_app.map(|a| a.start);
+            match firefox(move |token| compat::open_firefox(url, private, token.as_deref())).await {
                 Ok(_) => n.set_text(""),
                 Err(words) => n.set_text(&words),
             }
@@ -1206,6 +1375,7 @@ fn plain_refusal(app: &gtk4::Application, private: bool) -> gtk4::ApplicationWin
             tabs: Vec::new(),
             front: 0,
             refused: true,
+            web_app: None,
             tools: BrowserTools::default(),
         };
         let line = json!({ "plain_refusal": true, "page_views": 0, "state": state });

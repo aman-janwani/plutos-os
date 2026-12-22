@@ -13,7 +13,9 @@ export const menu = (item: MenuItem) =>
 
 const percent = (zoom: number) => `${Math.round(zoom * 100)}%`;
 
-export function Menu({ tools }: { tools: BrowserTools }) {
+/** `webApp`: the name of the ready-made web app this window is, whose menu has
+ * no private window and no bookmarks. */
+export function Menu({ tools, webApp }: { tools: BrowserTools; webApp?: string | undefined }) {
   const list = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -32,7 +34,7 @@ export function Menu({ tools }: { tools: BrowserTools }) {
   };
 
   return (
-    <div class="bt-menu" role="menu" aria-label="Browser menu" ref={list} onKeyDown={onKeyDown}>
+    <div class="bt-menu" role="menu" aria-label={webApp ? `${webApp} menu` : "Browser menu"} ref={list} onKeyDown={onKeyDown}>
       <button type="button" role="menuitem" class="bt-item" onClick={() => menu("find")}>
         Find in page
       </button>
@@ -69,19 +71,23 @@ export function Menu({ tools }: { tools: BrowserTools }) {
       <button type="button" role="menuitem" class="bt-item" onClick={() => menu("open_in_firefox")}>
         {OPEN_IN_FIREFOX}
       </button>
-      <button type="button" role="menuitem" class="bt-item" onClick={() => menu("new_private_window")}>
-        New private window
-      </button>
+      {webApp ? null : (
+        <button type="button" role="menuitem" class="bt-item" onClick={() => menu("new_private_window")}>
+          New private window
+        </button>
+      )}
       <hr class="bt-line" />
       <button type="button" role="menuitem" class="bt-item" onClick={() => menu("downloads")}>
         Downloads
       </button>
-      <button type="button" role="menuitem" class="bt-item" onClick={() => menu("bookmarks")}>
-        Bookmarks
-      </button>
+      {webApp ? null : (
+        <button type="button" role="menuitem" class="bt-item" onClick={() => menu("bookmarks")}>
+          Bookmarks
+        </button>
+      )}
       <hr class="bt-line" />
       <button type="button" role="menuitem" class="bt-item" onClick={() => menu("about")}>
-        About Plutos Browser
+        About {webApp ?? "Plutos Browser"}
       </button>
     </div>
   );

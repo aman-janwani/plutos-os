@@ -83,9 +83,29 @@ pub struct BrowserState {
     /// The sandbox check failed: no page is ever loaded, and the chrome shows
     /// "This computer can't run web pages safely."
     pub refused: bool,
+    /// The window is a ready-made web app's: no address bar, no new tab, and
+    /// the site's name and who runs it. `None` in the browser's own windows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub web_app: Option<WebAppView>,
     /// Task 45d: find, zoom, the permission question, menus, downloads,
     /// bookmarks.
     pub tools: BrowserTools,
+}
+
+/// A ready-made web app, as its window's chrome shows it
+/// (`pikko_webapps::ready`; every word is the shipped list's, none a page's).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct WebAppView {
+    pub name: String,
+    /// Who runs the site, and that Plutos doesn't.
+    pub notice: String,
+    /// Google refused the sign-in on the page in front: the chrome offers
+    /// the app's start page in Firefox.
+    pub sign_in_refused: bool,
+    /// Why a link couldn't be opened in the web browser, in plain words.
+    pub problem: Option<String>,
 }
 
 /// A change to the tab strip (`browser_tab`).

@@ -3,6 +3,9 @@
 //! A pinned web app is a Desktop Entry that opens one https site in a new
 //! Firefox window. Every entry we write carries `X-Pikko-WebApp=true`; we
 //! never overwrite or remove a file without that key.
+//!
+//! [`ready`] is the list of ready-made web apps, which open in Plutos
+//! Browser's engine instead, each as an app of its own.
 #![allow(
     clippy::collapsible_if,
     clippy::needless_range_loop,
@@ -12,6 +15,8 @@
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+
+pub mod ready;
 
 const KEY: &str = "X-Pikko-WebApp";
 const URL_KEY: &str = "X-Pikko-WebUrl";

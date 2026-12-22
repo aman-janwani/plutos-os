@@ -87,7 +87,7 @@ function Browser({ app }: { app: AppApi }) {
   // The window title follows the front tab (the host names the window by
   // its site; this is the chrome's own name for it).
   const front = state?.tabs.find((t) => t.id === state.front);
-  const title = front ? tabLabel(front) : "Plutos Browser";
+  const title = state?.web_app?.name ?? (front ? tabLabel(front) : "Plutos Browser");
   useEffect(() => app.setTitle(title), [app, title]);
 
   if (!state) return null;

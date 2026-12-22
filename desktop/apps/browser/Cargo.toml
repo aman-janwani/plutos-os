@@ -47,6 +47,8 @@ pikko-browser-core = { path = "../browser-core" }
 # Open in Firefox (Task 45j): the app unit's name and environment, as the
 # shell makes them (appstart.rs).
 pikko-shell-core = { path = "../../shell-core" }
+# The ready-made web apps' list.
+pikko-webapps = { path = "../webapps" }
 pikko-web-host = { path = "../../web-host" }
 # Keyring answers come back to the main thread over a channel (Task 45i).
 async-channel = "2.5"

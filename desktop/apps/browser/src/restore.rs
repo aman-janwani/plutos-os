@@ -35,6 +35,15 @@ pub fn webkit_library() -> Option<PathBuf> {
     library_from_maps(&std::fs::read_to_string("/proc/self/maps").ok()?)
 }
 
+/// Set for the program that [`restart`] starts: a ready-made web app then
+/// opens on the pages it had, not on its start page.
+const RESUME: &str = "PIKKO_BROWSER_RESUME";
+
+/// Whether this program was started by [`restart`].
+pub fn resumed() -> bool {
+    std::env::var_os(RESUME).is_some()
+}
+
 fn poll_time() -> Duration {
     #[cfg(feature = "test-hooks")]
     if let Some(ms) = std::env::var("PIKKO_BROWSER_TEST_POLL_MS")
@@ -153,7 +162,10 @@ pub fn restart(tabs: &Rc<PageTabs>) {
         Ok(exe) => {
             use std::os::unix::process::CommandExt;
             let args: Vec<_> = std::env::args_os().skip(1).collect();
-            let err = std::process::Command::new(&exe).args(args).exec();
+            let err = std::process::Command::new(&exe)
+                .args(args)
+                .env(RESUME, "1")
+                .exec();
             eprintln!(
                 "pikko-browser: could not restart ({}): {err}",
                 exe.display()

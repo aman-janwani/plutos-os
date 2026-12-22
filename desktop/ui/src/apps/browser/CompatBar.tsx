@@ -9,20 +9,25 @@ import { Button } from "../../lib/components/Button";
 /** What the site needs (the host's `pikko_browser_core::handoff::Needs`).
  * The generated type replaces this once the browser's state carries it
  * (Task 45b's `browser_state`). */
-export type Needs = "drm" | "calls";
+export type Needs = "drm" | "calls" | "sign_in";
 
 export const BAR_TEXT = "This site needs features Plutos Browser doesn't have yet. Open in Firefox?";
 export const OPEN_IN_FIREFOX = "Open in Firefox";
 
+/** When Google refuses the sign-in in a web app's window. */
+export const signInText = (app: string) => `Google didn't accept the sign-in here. You can use ${app} in Firefox instead.`;
+
 interface Props {
   /** The front tab's entry in the known-sites list; no bar when null. */
   needs: Needs | null;
+  /** What the bar says, when it isn't the known-sites words. */
+  text?: string;
   /** Asks the host to open the front tab in Firefox (rejects with the
    * host's words). */
   onOpen(): Promise<unknown>;
 }
 
-export function CompatBar({ needs, onOpen }: Props) {
+export function CompatBar({ needs, text = BAR_TEXT, onOpen }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (!needs) return null;
@@ -41,7 +46,7 @@ export function CompatBar({ needs, onOpen }: Props) {
 
   return (
     <div class="br-compat" role="region" aria-label="Site compatibility" data-needs={needs}>
-      <p class="br-compat-text">{BAR_TEXT}</p>
+      <p class="br-compat-text">{text}</p>
       <Button primary busy={busy} onClick={open}>
         {OPEN_IN_FIREFOX}
       </Button>

@@ -13,8 +13,8 @@ use pikko_browser_core::Profile;
 use pikko_web_host::view::acceleration_policy;
 use webkit6::prelude::*;
 use webkit6::{
-    CacheModel, NavigationPolicyDecision, NetworkSession, PolicyDecisionType, Settings,
-    TLSErrorsPolicy, UserContentManager, WebContext, WebView,
+    CacheModel, CookiePersistentStorage, NavigationPolicyDecision, NetworkSession,
+    PolicyDecisionType, Settings, TLSErrorsPolicy, UserContentManager, WebContext, WebView,
 };
 
 use crate::{filters, sleep};
@@ -22,6 +22,10 @@ use crate::{filters, sleep};
 /// Schemes a page view may navigate to. Anything else (`pikko:`, a program's
 /// own scheme) is refused before it loads.
 const PAGE_SCHEMES: [&str; 6] = ["http", "https", "file", "about", "data", "blob"];
+
+/// The lasting session's cookies, in the profile's folder (only the person may
+/// read it, [`private_dir`]).
+const COOKIES: &str = "cookies.sqlite";
 
 /// The pages' context and lasting session. Every tab's view comes from here.
 pub struct PageViews {
@@ -37,7 +41,19 @@ impl PageViews {
     pub fn new(profile: &Profile) -> PageViews {
         let context = page_context();
         let session = match (private_dir(&profile.data), private_dir(&profile.cache)) {
-            (Some(data), Some(cache)) => NetworkSession::new(Some(data), Some(cache)),
+            (Some(data), Some(cache)) => {
+                let session = NetworkSession::new(Some(data), Some(cache));
+                // A lasting session keeps page storage in its folder, but
+                // cookies only in memory until it is told a file: without
+                // this every sign-in is gone when the window closes.
+                if let (Some(cookies), Some(file)) = (
+                    session.cookie_manager(),
+                    profile.data.join(COOKIES).to_str(),
+                ) {
+                    cookies.set_persistent_storage(file, CookiePersistentStorage::Sqlite);
+                }
+                session
+            }
             _ => {
                 glib::g_warning!(
                     "pikko-browser",

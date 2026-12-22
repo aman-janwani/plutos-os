@@ -522,11 +522,21 @@ pub const BROWSERS: &[&str] = &[
     "org.pikkoos.Browser",
 ];
 
-/// Whether `app_id` is a browser (see [`BROWSERS`]).
+/// Plutos's ready-made web apps (`pikko-browser --web-app`), one website
+/// each: `org.pikkoos.WebApp.GitHub`. They are Plutos Browser's windows under
+/// app ids of their own, and a sign-in may take one to any site, so every one
+/// is a browser here, whatever follows the prefix: its pages are sites, each
+/// needing its own yes. The desktop's list is `pikko_webapps::ready`.
+pub const WEB_APP_PREFIX: &str = "org.pikkoos.WebApp.";
+
+/// Whether `app_id` is a browser (see [`BROWSERS`] and [`WEB_APP_PREFIX`]).
 pub fn is_browser(app_id: &str) -> bool {
     let id = app_id.trim();
     let id = id.strip_suffix(".desktop").unwrap_or(id);
-    !id.is_empty() && BROWSERS.iter().any(|b| b.eq_ignore_ascii_case(id))
+    let web_app = id
+        .get(..WEB_APP_PREFIX.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(WEB_APP_PREFIX));
+    !id.is_empty() && (web_app || BROWSERS.iter().any(|b| b.eq_ignore_ascii_case(id)))
 }
 
 /// Sites never read, whatever the person says: password managers' web
@@ -654,6 +664,10 @@ mod tests {
             !is_browser("org.pikkoos.Browser.Private"),
             "never shown at all"
         );
+        assert!(is_browser("org.pikkoos.WebApp.GitHub"));
+        assert!(is_browser("org.pikkoos.WebApp.GoogleDrive.desktop"));
+        assert!(is_browser("org.pikkoos.webapp.gmail"));
+        assert!(!is_browser("org.pikkoos.WebApps"));
         assert!(!is_browser("org.pikkoos.Notes"));
         assert!(!is_browser("code"));
         assert!(!is_browser(""));

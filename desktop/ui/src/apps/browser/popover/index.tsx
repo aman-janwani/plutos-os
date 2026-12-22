@@ -46,10 +46,10 @@ function Popover() {
           ‹ Menu
         </button>
       ) : null}
-      {tools.popover === "menu" ? <Menu tools={tools} /> : null}
+      {tools.popover === "menu" ? <Menu tools={tools} webApp={state?.web_app?.name} /> : null}
       {tools.popover === "downloads" ? <Downloads items={tools.downloads} /> : null}
       {tools.popover === "bookmarks" ? <Bookmarks items={tools.bookmarks} /> : null}
-      {tools.popover === "about" ? <About /> : null}
+      {tools.popover === "about" ? <About webApp={state?.web_app} /> : null}
     </div>
   );
 }
