@@ -132,6 +132,27 @@ async fn cloud_down_falls_back_to_local() {
 }
 
 #[tokio::test]
+async fn an_unreachable_cloud_says_it_couldnt_be_reached() {
+    let local = server_with(ResponseTemplate::new(200).set_body_json(text_reply("local"))).await;
+    // A cloud that was there and is gone: the connection is refused.
+    let cloud = MockServer::start().await;
+    let gone = url(&cloud);
+    drop(cloud);
+    let store = MemoryStore::default();
+    store.set(OPENROUTER_KEY, "k").unwrap();
+    let c = ModelChooser::new(
+        Arc::new(OpenAiCompatClient::local(url(&local), "local-model")),
+        gone,
+        "cloud-model".into(),
+        Arc::new(store),
+        Arc::new(SpendTracker::new(5.0)),
+    );
+    let (_, used, notice) = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap();
+    assert_eq!(used, Used::Local);
+    assert!(notice.unwrap().contains("couldn't reach the cloud"));
+}
+
+#[tokio::test]
 async fn a_busy_or_unpaid_cloud_says_so_when_this_device_answers() {
     for (code, said) in [(429, "busy"), (402, "run out of credit")] {
         let local =
