@@ -13,7 +13,6 @@ use gio::prelude::*;
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gtk4::prelude::*;
-use plutos_app::App;
 use soup3 as soup;
 use soup3::prelude::*;
 
@@ -30,7 +29,7 @@ const TEST_HOST: &str = "https://podcasts.test/";
 
 /// The Podcasts app the app host runs, on the library in the person's data
 /// folder (`$XDG_DATA_HOME/plutos/podcasts`).
-pub fn new() -> impl App {
+pub(crate) fn app() -> Podcasts<Host> {
     let root = glib::user_data_dir().join("plutos").join("podcasts");
     let host = Host::new();
     match Podcasts::open(&root, host) {
@@ -52,7 +51,7 @@ fn test_env(name: &str) -> Option<String> {
     }
 }
 
-pub struct Host {
+pub(crate) struct Host {
     session: soup::Session,
     player: RefCell<Option<Player>>,
 }

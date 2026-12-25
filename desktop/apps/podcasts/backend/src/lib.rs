@@ -18,8 +18,13 @@ pub mod web;
 
 #[cfg(feature = "host")]
 mod host;
+
+/// The Podcasts app the app host runs: the library in the person's data
+/// folder, libsoup, GStreamer and the desktop's file chooser.
 #[cfg(feature = "host")]
-pub use host::new;
+pub fn new() -> impl App {
+    host::app()
+}
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
