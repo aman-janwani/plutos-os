@@ -62,6 +62,8 @@ async function serious(page: Page) {
 }
 
 const field = (page: Page) => page.getByRole("combobox", { name: "Search" });
+/** The bar's own notice, as against the hidden "No results." region. */
+const notice = (page: Page) => page.locator(".foot .notice");
 const selected = (page: Page) => page.locator('[role="option"][aria-selected="true"]');
 
 /** The bar as the host opens it: empty, then the results for what is typed. */
@@ -117,7 +119,7 @@ test("a click opens a result; a refused open shows the host's words", async ({ p
   await emit(page, results(GROUPS));
   await page.getByRole("option", { name: /Lock/ }).click();
   await expect.poll(() => named(page, "search_open")).toEqual([{ call: "search_open", args: { token: "t-lock" } }]);
-  await expect(page.getByRole("status")).toHaveText("That app isn't installed.");
+  await expect(notice(page)).toHaveText("That app isn't installed.");
 });
 
 test("Esc closes and focus returns", async ({ page }) => {
@@ -244,7 +246,7 @@ test("actions menu by keyboard", async ({ page }) => {
   await expect.poll(() => named(page, "search_action")).toEqual([
     { call: "search_action", args: { token: "t-app", action: { kind: "pin_to_dock" } } },
   ]);
-  await expect(page.getByRole("status")).toHaveText("Pinned to the dock.");
+  await expect(notice(page)).toHaveText("Pinned to the dock.");
 });
 
 test("opening again starts empty", async ({ page }) => {
@@ -273,6 +275,22 @@ test("outside text stays text", async ({ page }) => {
   await expect(page.getByRole("option")).toHaveCount(1);
   await expect(page.getByRole("option").getByText(HOSTILE, { exact: true })).toBeVisible();
   expect(await page.locator("#root img, #root b, #root i").count()).toBe(0);
+});
+
+test("an empty search is announced as No results, and the announcement goes with results", async ({ page }) => {
+  await mount(page, "cmdbar", [results([], 0)]);
+  // The region is on the page before anything is typed, so a screen reader
+  // hears what is put in it later.
+  const found = page.locator('[role="status"].found');
+  await expect(found).toHaveCount(1);
+  await expect(found).toHaveText("");
+  await field(page).fill("zzz");
+  await emit(page, results([]));
+  await expect(found).toHaveText("No results.");
+  await field(page).fill("te");
+  await emit(page, results(GROUPS, 4));
+  await expect(page.getByRole("option")).toHaveCount(5);
+  await expect(found).toHaveText("");
 });
 
 test("the calculator's answer is copied with Enter", async ({ page }) => {

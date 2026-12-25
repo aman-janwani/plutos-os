@@ -724,6 +724,11 @@ function CommandBar() {
           {rows.length === 0 && (
             <p class="empty">{text.trim() === "" ? EMPTY[mode] : "No results."}</p>
           )}
+          {/* Always on the page, so a screen reader hears "No results." when a
+              search comes back empty; empty again once there are results. */}
+          <p class="found" role="status">
+            {rows.length === 0 && text.trim() !== "" ? "No results." : ""}
+          </p>
           {deleting !== null ? (
             <DeleteAsk
               key={deleting.id}
