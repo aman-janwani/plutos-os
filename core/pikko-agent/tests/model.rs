@@ -299,6 +299,53 @@ fn a_damaged_record_holds_this_month_and_the_cap_comes_back_next_month() {
 }
 
 #[test]
+fn a_damaged_record_stays_where_it_is_when_the_pause_cannot_be_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("spend.json");
+    std::fs::write(&file, "{ broken").unwrap();
+    // The temporary file can't be made (as on a full disk), so nothing can be saved.
+    std::fs::create_dir(dir.path().join("spend.json.tmp")).unwrap();
+    let first = SpendTracker::with_file(5.0, file.clone());
+    assert_eq!(first.remaining(), 0.0);
+    // The damaged file is still there, so a restart is paused too, not counting from zero.
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ broken");
+    let second = SpendTracker::with_file(5.0, file.clone());
+    assert_eq!(second.remaining(), 0.0);
+    assert!(second.is_corrupt());
+}
+
+#[tokio::test]
+async fn screen_reading_in_the_cloud_says_the_record_is_unreadable_not_that_the_limit_is_reached() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("spend.json");
+    std::fs::write(&file, "").unwrap();
+    let models = dir.path().join("models.toml");
+    std::fs::write(&models, "cloud_vision_model = \"test/cloud\"\n").unwrap();
+    let store = MemoryStore::default();
+    store.set(OPENROUTER_KEY, "k").unwrap();
+    let c = ModelChooser::new(
+        Arc::new(OpenAiCompatClient::local(
+            "http://127.0.0.1:1/v1".into(),
+            "m",
+        )),
+        "http://127.0.0.1:1/v1".into(),
+        "m".into(),
+        Arc::new(store),
+        Arc::new(SpendTracker::with_file(5.0, file)),
+    )
+    .with_models_file(models);
+    let err = c
+        .vision_handle()
+        .route(false)
+        .await
+        .err()
+        .expect("an error");
+    assert!(err.0.contains("spending record"), "{}", err.0);
+    assert!(err.0.contains("until next month"), "{}", err.0);
+    assert!(!err.0.contains("limit"), "{}", err.0);
+}
+
+#[test]
 fn a_second_damaged_record_never_overwrites_the_first_copy() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("spend.json");

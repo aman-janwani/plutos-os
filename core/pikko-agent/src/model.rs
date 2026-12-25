@@ -164,9 +164,11 @@ pub struct SpendTracker {
 /// off for the rest of the month under any cap, and the next month starts clean.
 const FULLY_SPENT: f64 = 1.0e12;
 
-/// Moves a damaged record aside as `<name>.bad`, `.bad.1`, and so on, never
-/// over an earlier copy. False if it couldn't be kept.
-fn keep_record_aside(file: &std::path::Path) -> bool {
+/// Keeps a copy of a damaged record as `<name>.bad`, `.bad.1`, and so on,
+/// never over an earlier copy. The record itself stays where it is (a link,
+/// else a copy), so a failure later leaves it in place. The kept copy's path,
+/// or None if it couldn't be kept.
+fn keep_record_aside(file: &std::path::Path) -> Option<PathBuf> {
     let name = file
         .file_name()
         .unwrap_or_default()
@@ -182,9 +184,11 @@ fn keep_record_aside(file: &std::path::Path) -> bool {
         if target.exists() {
             continue;
         }
-        return std::fs::rename(file, &target).is_ok();
+        let kept =
+            std::fs::hard_link(file, &target).is_ok() || std::fs::copy(file, &target).is_ok();
+        return kept.then_some(target);
     }
-    false
+    None
 }
 
 /// Months since year 0 for a point in time, using the civil calendar.
@@ -237,13 +241,22 @@ impl SpendTracker {
                 // Keep the damaged file, then treat this month as spent and
                 // save that, so a restart can't loosen the cap either.
                 let held = (month_number(SystemTime::now()), FULLY_SPENT);
-                let kept = keep_record_aside(&file);
-                let saved_ok = kept
-                    && crate::text::write_atomic(
-                        &file,
-                        serde_json::to_string(&held).unwrap_or_default().as_bytes(),
-                    )
-                    .is_ok();
+                let saved_ok = match keep_record_aside(&file) {
+                    Some(copy) => {
+                        let ok = crate::text::write_atomic(
+                            &file,
+                            serde_json::to_string(&held).unwrap_or_default().as_bytes(),
+                        )
+                        .is_ok();
+                        // Not saved: the damaged file stays in place, so a restart
+                        // is paused again; its copy would only pile up.
+                        if !ok {
+                            let _ = std::fs::remove_file(copy);
+                        }
+                        ok
+                    }
+                    None => false,
+                };
                 (held, !saved_ok)
             }
         };
@@ -879,6 +892,11 @@ impl VisionHandle {
                     .into(),
             ));
         };
+        if self.spend.is_corrupt() {
+            return Err(VisionSetupError(
+                ModelError::SpendRecordUnreadable.to_string(),
+            ));
+        }
         let client =
             OpenAiCompatClient::cloud(self.cloud_base_url.clone(), &model, key, self.spend.clone())
                 .with_fallback_price(self.fallback_usd_per_token);
