@@ -350,7 +350,7 @@
 .ph-info {
   position: absolute;
   top: 0.75rem;
-  right: 3.75rem;
+  inset-inline-end: 3.75rem;
   margin: 0;
   padding: 0.75rem 1rem;
   background: var(--page);
@@ -383,7 +383,7 @@
   display: flex;
   flex-direction: column;
   gap: 0.625rem;
-  border-left: 1px solid var(--hairline);
+  border-inline-start: 1px solid var(--hairline);
 }
 .ph-row {
   display: flex;
