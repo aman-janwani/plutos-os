@@ -57,6 +57,8 @@ interface Step {
   back: { row: number; col: number; input: string }[];
   /** What the step put in them: putting these in again redoes it. */
   again: { row: number; col: number; input: string }[];
+  /** A change of one cell's number format (the edits are then empty). */
+  format?: { row: number; col: number; back: SheetFormat; again: SheetFormat };
 }
 
 /** A change made for the agent, kept for `sheet.undo`: what it wrote, and
@@ -408,7 +410,12 @@ function Sheets({ app }: { app: AppApi }) {
     const { book } = cur.current;
     try {
       await track(writing, async () => {
-        const r = (await appCall({ call: "sheets_apply", args: { book, sheet: one.sheet, edits: one[what] } })) as { cells?: CellData[] };
+        const f = one.format;
+        const r = (await appCall(
+          f
+            ? { call: "sheets_set_format", args: { book, sheet: one.sheet, row: f.row, col: f.col, fmt: f[what] } }
+            : { call: "sheets_apply", args: { book, sheet: one.sheet, edits: one[what] } },
+        )) as { cells?: CellData[] };
         // Another workbook is shown by now: these cells aren't its.
         if (cur.current.book !== book) return;
         to.current.push(one);
@@ -443,11 +450,13 @@ function Sheets({ app }: { app: AppApi }) {
   const setFormat = async (fmt: SheetFormat) => {
     if (!(await commit()) || cur.current.opening > 0) return;
     const { sheet: sh, row, col, book } = cur.current;
+    const before = cells.current.get(keyOf(row, col))?.fmt ?? "general";
     try {
       await track(writing, async () => {
         const r = (await appCall({ call: "sheets_set_format", args: { book, sheet: sh, row, col, fmt } })) as { cells?: CellData[] };
         if (cur.current.book !== book) return;
         put(r.cells ?? []);
+        if (before !== fmt) record({ sheet: sh, back: [], again: [], format: { row, col, back: before, again: fmt } });
         markChanged();
       });
     } catch (e) {
