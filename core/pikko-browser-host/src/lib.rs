@@ -22,10 +22,9 @@ use serde_json::{Value, json};
 /// Page text beyond this many bytes is cut (on a character boundary).
 pub const MAX_TEXT_BYTES: usize = 200 * 1024;
 pub const MAX_TITLE_CHARS: usize = 300;
-/// The most one request line to agentd may take, newline included. This is
-/// agentd's own limit (`LINE_LIMIT` in `agentd/src/main.rs`): a longer line is
-/// refused there, so the page text is cut to fit under it, escaping and all.
-pub const MAX_AGENTD_REQUEST_BYTES: usize = 64 * 1024;
+/// The most one request line to agentd may take: agentd's own limit, shared
+/// through `pikko-ipc`. The page text is cut to fit under it, escaping and all.
+pub const MAX_AGENTD_REQUEST_BYTES: usize = pikko_ipc::MAX_REQUEST_LINE_BYTES;
 /// The most a frame from the browser may hold: the text cap plus room for JSON
 /// escaping of it and the title.
 pub const MAX_FRAME: usize = 1024 * 1024;
