@@ -129,5 +129,7 @@ grep -q '^os-run.sh core/packaging/release/apt-phasing-test.sh$' "$log" || fail 
 run os >/dev/null || fail "os failed with stand-ins"
 grep -q '^os-run.sh bash -c cargo test --manifest-path os/Cargo.toml --workspace --locked &&' "$log" || fail "os does not test the os workspace: $(cat "$log")"
 expect os 'cargo clippy --manifest-path os/Cargo.toml --workspace --all-targets --locked -- -D warnings'
+# ... and the installer's plain-Python unit tests.
+expect os 'python3 -B os/calamares/tests/t_unit.py'
 
 echo "FULL TEST TEST OK"

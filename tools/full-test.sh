@@ -158,8 +158,11 @@ st_os() {
   # so none needs root, a loop device or QEMU; those checks are in
   # os/docker/*-tests. The one test that needs mkntfs images is #[ignore]d
   # with its reason (os/install/tests/ntfs_probes.rs).
+  # Then the installer's plain-Python unit tests (its words, jargon and step
+  # order), which need only python3.
   os/docker/os-run.sh bash -c 'cargo test --manifest-path os/Cargo.toml --workspace --locked &&
-    cargo clippy --manifest-path os/Cargo.toml --workspace --all-targets --locked -- -D warnings'
+    cargo clippy --manifest-path os/Cargo.toml --workspace --all-targets --locked -- -D warnings &&
+    python3 -B os/calamares/tests/t_unit.py'
 }
 # CI: ci.yml core-package
 st_core-package() {
