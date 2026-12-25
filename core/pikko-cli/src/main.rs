@@ -17,11 +17,26 @@ use uuid::Uuid;
 mod models_cli;
 mod updates_cmd;
 
+/// Printed at the end of `pikko --help` and in the man page.
+/// Added to the help of `pikko look` and `pikko do`.
+const EXIT_THREE: &str = "\
+Exit status 3 means it is waiting for your OK. Run the `pikko approve` line it
+prints to go ahead.";
+
+const EXIT_STATUS: &str = "\
+Exit status:
+  0  It worked.
+  1  Something went wrong, such as the assistant not running.
+  2  The assistant said no to the request, or the command was typed wrong.
+  3  `pikko look` or `pikko do` is waiting for your OK. Run the
+     `pikko approve` line it prints to go ahead.";
+
 #[derive(Parser)]
 #[command(
     name = "pikko",
     version,
-    about = "Ask your computer to do things in plain words"
+    about = "Ask your computer to do things in plain words",
+    after_long_help = EXIT_STATUS
 )]
 struct Cli {
     /// Where the assistant is listening (normally found automatically).
@@ -66,12 +81,14 @@ enum Cmd {
         action: Option<UpdatesCmd>,
     },
     /// Look at the screen and say what is there.
+    #[command(after_long_help = EXIT_THREE)]
     Look {
         /// Only this window.
         #[arg(long)]
         window: Option<String>,
     },
     /// Ask Pikko to do something on the screen, for example: pikko do "open the calculator"
+    #[command(after_long_help = EXIT_THREE)]
     Do {
         /// Allow this even while the screen is shared or a call is on.
         #[arg(long)]
@@ -625,6 +642,22 @@ mod tests {
     fn user_only_and_unknown_tiers_are_not_choices() {
         for input in ["user_only", "user-only", tier_words(Tier::UserOnly), "ask"] {
             assert_eq!(parse_tier(input), None, "{input}");
+        }
+    }
+
+    #[test]
+    fn long_help_lists_the_exit_codes() {
+        use clap::CommandFactory;
+        let help = super::Cli::command().render_long_help().to_string();
+        let tail = help
+            .split("Exit status:")
+            .nth(1)
+            .expect("an Exit status list");
+        for code in ["0", "1", "2", "3"] {
+            assert!(
+                tail.lines().any(|l| l.trim_start().starts_with(code)),
+                "no line for exit code {code}: {tail}"
+            );
         }
     }
 
