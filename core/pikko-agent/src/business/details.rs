@@ -45,7 +45,8 @@ struct Res {
 fn res() -> &'static Res {
     static R: OnceLock<Res> = OnceLock::new();
     R.get_or_init(|| Res {
-        email: Regex::new(r"(?i)\b[a-z0-9._%+-]{1,64}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})+\b").unwrap(),
+        email: Regex::new(r"(?i)\b[a-z0-9._%+-]{1,64}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})+\b")
+            .unwrap(),
         phone: Regex::new(r"\+?\d[\d ()./-]{5,22}\d").unwrap(),
     })
 }
@@ -87,7 +88,7 @@ fn set(slot: &mut Option<Found>, value: Option<String>, page: &Page) {
 fn text_field(v: &Value, key: &str) -> Option<String> {
     v.get(key)
         .and_then(Value::as_str)
-        .map(|s| html::decode_entities(s))
+        .map(html::decode_entities)
 }
 
 /// A schema.org address: a line of text, or its parts joined.
@@ -146,8 +147,16 @@ pub fn find_details(pages: &[Page]) -> Details {
     for page in pages {
         for v in html::structured_data(&page.html) {
             set(&mut d.name, text_field(&v, "name"), page);
-            set(&mut d.phone, text_field(&v, "telephone").and_then(|p| good_phone(&p)), page);
-            set(&mut d.email, text_field(&v, "email").and_then(|e| good_email(e.trim_start_matches("mailto:"))), page);
+            set(
+                &mut d.phone,
+                text_field(&v, "telephone").and_then(|p| good_phone(&p)),
+                page,
+            );
+            set(
+                &mut d.email,
+                text_field(&v, "email").and_then(|e| good_email(e.trim_start_matches("mailto:"))),
+                page,
+            );
             set(&mut d.address, address_of(&v), page);
         }
     }

@@ -143,7 +143,11 @@ pub fn text_of(html: &str) -> String {
 pub fn attr(attrs: &str, name: &str) -> Option<String> {
     res().attr.captures_iter(attrs).find_map(|c| {
         c[1].eq_ignore_ascii_case(name).then(|| {
-            let v = c.get(2).or(c.get(3)).or(c.get(4)).map_or("", |m| m.as_str());
+            let v = c
+                .get(2)
+                .or(c.get(3))
+                .or(c.get(4))
+                .map_or("", |m| m.as_str());
             decode_entities(v).trim().to_string()
         })
     })
@@ -260,8 +264,15 @@ mod tests {
 
     #[test]
     fn entities_are_decoded_and_unknown_ones_kept() {
-        assert_eq!(decode_entities("&#163;5 &#x27;a&#39; &pound; &zzz;"), "£5 'a' £ &zzz;");
-        assert_eq!(decode_entities("&#0; &#27;"), "&#0; &#27;", "no control characters");
+        assert_eq!(
+            decode_entities("&#163;5 &#x27;a&#39; &pound; &zzz;"),
+            "£5 'a' £ &zzz;"
+        );
+        assert_eq!(
+            decode_entities("&#0; &#27;"),
+            "&#0; &#27;",
+            "no control characters"
+        );
     }
 
     #[test]
