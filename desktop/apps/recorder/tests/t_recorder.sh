@@ -83,6 +83,25 @@ sleep 3
 reply="$(say 6 '{"call":"recorder_stop"}')"
 rig_assert_eq "$(err "$reply")" None "stopped"
 rig_assert_eq "$(json_get "$reply" '[r["name"] for r in j["ok"]["recordings"]]')" "['Recording 1']" "saved as Recording 1"
+# What the file holds, for a failure: its size, the Opus pre-skip and each
+# page's granule position (48 kHz samples).
+ogg_pages() {
+  python3 - "$1" <<'PY'
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+i, out = 0, []
+while (i := d.find(b"OggS", i)) >= 0 and i + 27 <= len(d):
+    gp, segs = struct.unpack_from("<q", d, i + 6)[0], d[i + 26]
+    size = sum(d[i + 27 : i + 27 + segs])
+    body = d[i + 27 + segs : i + 27 + segs + size]
+    if body.startswith(b"OpusHead"):
+        out.append("preskip=%d" % struct.unpack_from("<H", body, 10)[0])
+    out.append(str(gp))
+    i += 27 + segs + size
+print(len(d), "bytes;", " ".join(out[:4]), "...", " ".join(out[-3:]), "(%d pages)" % (len(out) - 1))
+PY
+}
+echo "t_recorder: $(ogg_pages "$DIR/Recording 1.ogg"); the app says $(json_get "$reply" 'j["ok"]["recordings"][0]')" >&2
 rig_assert_eq "$(json_get "$reply" 'j["ok"]["recordings"][0]["seconds"] >= 2')" True "it has a length"
 rig_assert_eq "$(head -c 4 "$DIR/Recording 1.ogg")" OggS "an Ogg file"
 rig_assert_eq "$(grep -c OpusHead "$DIR/Recording 1.ogg" || true)" 1 "with Opus sound"
