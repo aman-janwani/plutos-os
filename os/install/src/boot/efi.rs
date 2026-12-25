@@ -101,27 +101,35 @@ impl BootState {
     }
 }
 
-/// True when the entry's device path names the GPT partition with this GUID
-/// (`HD(<n>,GPT,<guid>,...)`), compared without regard to case.
-fn on_partition(e: &BootEntry, partuuid: &str) -> bool {
+/// True when the entry's device path has the node `HD(<part>,GPT,<guid>,...)` for this
+/// partition number and GUID, compared without regard to case. Only the nodes before
+/// `File(` count: text inside the file path is not where the entry points.
+fn on_partition(e: &BootEntry, part: u32, partuuid: &str) -> bool {
     let want = partuuid.trim().to_ascii_lowercase();
+    let path = e.detail.to_ascii_lowercase();
+    let nodes = path.split("file(").next().unwrap_or_default();
     !want.is_empty()
-        && e.detail
-            .to_ascii_lowercase()
-            .split("gpt,")
-            .skip(1)
-            .any(|rest| rest.split([',', ')']).next() == Some(want.as_str()))
+        && nodes.split('/').any(|node| {
+            let Some(args) = node.trim().strip_prefix("hd(") else {
+                return false;
+            };
+            let mut f = args.split(',');
+            f.next().and_then(|n| n.parse::<u32>().ok()) == Some(part)
+                && f.next() == Some("gpt")
+                && f.next() == Some(want.as_str())
+                && f.next().is_some()
+        })
 }
 
 impl BootState {
-    /// Our entry for the ESP with this partition GUID: ours by `pikko`'s test (label and shim)
+    /// Our entry for the ESP, partition `part` with this GUID: ours by `pikko`'s test (label and shim)
     /// and on that partition. An entry of ours for a partition that is gone (a Replace install
     /// writes a new partition table; an install onto another disk) is someone else's as far as
     /// this install goes: it is left alone, and a new entry is made (#623).
     /// The label and shim test is `pikko`'s own, asked of one entry at a time, so it lives in one place.
-    pub fn pikko_on(&self, partuuid: &str) -> Option<&BootEntry> {
+    pub fn pikko_on(&self, part: u32, partuuid: &str) -> Option<&BootEntry> {
         self.entries.iter().find(|e| {
-            on_partition(e, partuuid)
+            on_partition(e, part, partuuid)
                 && BootState {
                     entries: vec![(*e).clone()],
                     ..BootState::default()
@@ -198,6 +206,7 @@ pub fn read_state(r: &dyn Runner) -> Result<BootState, String> {
 pub fn check_only_additions(
     before: &BootState,
     after: &BootState,
+    esp_part: u32,
     esp_partuuid: &str,
 ) -> Result<(), String> {
     for e in &before.entries {
@@ -224,7 +233,7 @@ pub fn check_only_additions(
         .filter(|n| before.order.contains(n))
         .collect();
     let ours_first = before
-        .pikko_on(esp_partuuid)
+        .pikko_on(esp_part, esp_partuuid)
         .map(|e| e.num)
         .filter(|n| before.order.contains(n))
         .map(|n| {
@@ -250,7 +259,7 @@ pub fn register(
     let before = read_state(r)?;
     let guid = esp_partuuid(r, disk, part)?;
     let mut now = before.clone();
-    if now.pikko_on(&guid).is_none() {
+    if now.pikko_on(part, &guid).is_none() {
         let part_s = part.to_string();
         let o = r
             .run(&[
@@ -276,7 +285,7 @@ pub fn register(
         now = read_state(r)?;
     }
     let ours = now
-        .pikko_on(&guid)
+        .pikko_on(part, &guid)
         .map(|e| e.num)
         .ok_or_else(|| efi_err("the new boot entry is not in the firmware's list"))?;
     if now.order.first() != Some(&ours) {
@@ -298,7 +307,7 @@ pub fn register(
     if now.order.first() != Some(&ours) {
         return Err(efi_err("the new boot entry is not first in the boot order"));
     }
-    check_only_additions(&before, &now, &guid)?;
+    check_only_additions(&before, &now, part, &guid)?;
     Ok((before, now))
 }
 

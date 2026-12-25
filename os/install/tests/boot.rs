@@ -39,8 +39,14 @@ struct Fw {
 }
 
 impl Fw {
+    /// Partition 1's GUID; partition 2 always has another one ("CCCC"), so a test sees which
+    /// partition's GUID was read.
     fn partuuid(&self) -> &'static str {
         self.esp_partuuid.unwrap_or("BBBB")
+    }
+
+    fn partuuid_of(&self, part: u32) -> &'static str {
+        if part == 2 { "CCCC" } else { self.partuuid() }
     }
 
     fn with_windows() -> Fw {
@@ -125,7 +131,7 @@ impl H {
                 let n = (0..=0xFFFFu16)
                     .find(|n| !fw.entries.iter().any(|e| e.0 == *n))
                     .unwrap();
-                let guid = fw.partuuid().to_ascii_lowercase();
+                let guid = fw.partuuid_of(part.parse().unwrap()).to_ascii_lowercase();
                 fw.entries.push((
                     n,
                     label.to_string(),
@@ -152,17 +158,23 @@ impl H {
             other => (2, format!("unexpected efibootmgr call {other:?}")),
         }
     }
-    /// `sfdisk -J <disk>`: a GPT with partitions 1 and 2, both with the firmware's GUID.
+    /// `sfdisk -J <disk>`: a GPT with partitions 1 and 2, each with its own GUID; nodes are
+    /// `<disk>p<n>` when the disk name ends in a digit (nvme, mmcblk), as the kernel names them.
     fn sfdisk(&self, disk: &str) -> (i32, String) {
         let fw = self.0.fw.borrow();
         if fw.partuuid_unreadable {
             return (1, format!("sfdisk: cannot open {disk}: No such device"));
         }
-        let g = fw.partuuid();
+        let (g1, g2) = (fw.partuuid_of(1), fw.partuuid_of(2));
+        let p = if disk.ends_with(|c: char| c.is_ascii_digit()) {
+            "p"
+        } else {
+            ""
+        };
         (
             0,
             format!(
-                r#"{{"partitiontable":{{"label":"gpt","device":"{disk}","partitions":[{{"node":"{disk}1","start":2048,"size":204800,"type":"C12A7328-F81F-11D2-BA4B-00A0C93EC93B","uuid":"{g}"}},{{"node":"{disk}2","start":206848,"size":204800,"type":"0FC63DAF-8483-4772-8E79-3D69D8477DE4","uuid":"{g}"}}]}}}}"#
+                r#"{{"partitiontable":{{"label":"gpt","device":"{disk}","partitions":[{{"node":"{disk}{p}1","start":2048,"size":204800,"type":"C12A7328-F81F-11D2-BA4B-00A0C93EC93B","uuid":"{g1}"}},{{"node":"{disk}{p}2","start":206848,"size":204800,"type":"0FC63DAF-8483-4772-8E79-3D69D8477DE4","uuid":"{g2}"}}]}}}}"#
             ),
         )
     }
@@ -326,10 +338,10 @@ fn only_additions_check_catches_edits_and_reordering() {
     let before = efi::parse(SAMPLE);
     let mut renamed = before.clone();
     renamed.entries[1].label = "Something".into();
-    assert!(efi::check_only_additions(&before, &renamed, "BBBB").is_err());
+    assert!(efi::check_only_additions(&before, &renamed, 1, "BBBB").is_err());
     let mut swapped = before.clone();
     swapped.order = vec![0, 1, 2];
-    assert!(efi::check_only_additions(&before, &swapped, "BBBB").is_err());
+    assert!(efi::check_only_additions(&before, &swapped, 1, "BBBB").is_err());
     let mut added = before.clone();
     added.entries.push(efi::BootEntry {
         num: 9,
@@ -338,7 +350,7 @@ fn only_additions_check_catches_edits_and_reordering() {
         detail: String::new(),
     });
     added.order.insert(0, 9);
-    assert!(efi::check_only_additions(&before, &added, "BBBB").is_ok());
+    assert!(efi::check_only_additions(&before, &added, 1, "BBBB").is_ok());
 }
 
 // ---- #623: installing again when our entry is no longer first
@@ -402,19 +414,19 @@ fn only_our_own_entry_may_move_and_only_to_the_front() {
         s
     };
     // ours to the front, the others in their old order
-    assert!(efi::check_only_additions(&before, &with_order(&[3, 1, 0, 2]), "BBBB").is_ok());
+    assert!(efi::check_only_additions(&before, &with_order(&[3, 1, 0, 2]), 1, "BBBB").is_ok());
     // ours to the front, but two others swapped
-    assert!(efi::check_only_additions(&before, &with_order(&[3, 0, 1, 2]), "BBBB").is_err());
+    assert!(efi::check_only_additions(&before, &with_order(&[3, 0, 1, 2]), 1, "BBBB").is_err());
     // ours to the front, and another entry left the boot order
-    assert!(efi::check_only_additions(&before, &with_order(&[3, 1, 2]), "BBBB").is_err());
+    assert!(efi::check_only_additions(&before, &with_order(&[3, 1, 2]), 1, "BBBB").is_err());
     // ours moved, but not to the front
-    assert!(efi::check_only_additions(&before, &with_order(&[1, 3, 0, 2]), "BBBB").is_err());
+    assert!(efi::check_only_additions(&before, &with_order(&[1, 3, 0, 2]), 1, "BBBB").is_err());
     // another entry moved to the front instead of ours
-    assert!(efi::check_only_additions(&before, &with_order(&[2, 1, 0, 3]), "BBBB").is_err());
+    assert!(efi::check_only_additions(&before, &with_order(&[2, 1, 0, 3]), 1, "BBBB").is_err());
     // ours to the front, and another entry is gone from the firmware
     let mut lost = with_order(&[3, 1, 2]);
     lost.entries.retain(|e| e.num != 0);
-    assert!(efi::check_only_additions(&before, &lost, "BBBB").is_err());
+    assert!(efi::check_only_additions(&before, &lost, 1, "BBBB").is_err());
 }
 
 #[test]
@@ -432,7 +444,7 @@ fn a_look_alike_entry_is_not_ours_and_may_not_move() {
     assert!(before.pikko().is_none());
     let mut moved = before.clone();
     moved.order = vec![5, 1, 0, 2];
-    assert!(efi::check_only_additions(&before, &moved, "BBBB").is_err());
+    assert!(efi::check_only_additions(&before, &moved, 1, "BBBB").is_err());
     // registering adds our own entry first and leaves the look-alike where it was
     let h = world(fw, |_| None);
     let (_, after) = efi::register(&h, "/dev/sda", 1, efi::PIKKO_LOADER).unwrap();
@@ -467,7 +479,7 @@ fn an_entry_of_ours_for_a_partition_that_is_gone_is_left_alone_and_a_new_one_mad
         .filter(|c| c.iter().any(|a| a == "--create"))
         .count();
     assert_eq!(creates, 1, "an entry for the new ESP is made");
-    let new = after.pikko_on("BBBB").unwrap().num;
+    let new = after.pikko_on(1, "BBBB").unwrap().num;
     assert_ne!(new, 3);
     assert_eq!(
         after.order,
@@ -548,7 +560,7 @@ fn an_entry_added_ahead_of_ours_is_fine_when_ours_did_not_move() {
         detail: String::new(),
     });
     after.order = vec![1, 9, 0, 3, 2];
-    assert!(efi::check_only_additions(&before, &after, "BBBB").is_ok());
+    assert!(efi::check_only_additions(&before, &after, 1, "BBBB").is_ok());
 }
 
 #[test]
@@ -559,7 +571,7 @@ fn a_dead_entry_of_ours_may_not_be_moved() {
     let before = efi::parse(&fw.render());
     let mut moved = before.clone();
     moved.order = vec![3, 1, 0, 2];
-    assert!(efi::check_only_additions(&before, &moved, "BBBB").is_err());
+    assert!(efi::check_only_additions(&before, &moved, 1, "BBBB").is_err());
 }
 
 // ---- the menu
@@ -1023,4 +1035,58 @@ fn root_kernel_folder_has_the_files_and_links_snapup_expects() {
         std::fs::read_link(r.join("initrd.img")).unwrap().to_str(),
         Some(i)
     );
+}
+
+fn creates(h: &H) -> Vec<Vec<String>> {
+    h.called("efibootmgr")
+        .into_iter()
+        .filter(|c| c.iter().any(|a| a == "--create"))
+        .collect()
+}
+
+#[test]
+fn an_esp_on_partition_two_is_matched_by_partition_two_s_id() {
+    // Ours on partition 1 (GUID bbbb) is not the ESP when the ESP is partition 2 (GUID cccc).
+    let fw = installed_before_then_windows_first();
+    let h = world(fw, |_| None);
+    let (_, after) = efi::register(&h, "/dev/sda", 2, efi::PIKKO_LOADER).unwrap();
+    assert_eq!(creates(&h).len(), 1, "a new entry for partition 2");
+    let new = after.pikko_on(2, "CCCC").unwrap();
+    assert!(new.detail.starts_with("HD(2,GPT,cccc,"), "{}", new.detail);
+    assert_eq!(after.order, [new.num, 1, 0, 3, 2]);
+}
+
+#[test]
+fn an_nvme_esp_is_matched_by_its_p1_node() {
+    let fw = installed_before_then_windows_first();
+    let h = world(fw, |_| None);
+    let (_, after) = efi::register(&h, "/dev/nvme0n1", 1, efi::PIKKO_LOADER).unwrap();
+    assert!(creates(&h).is_empty(), "our entry on nvme0n1p1 is found");
+    assert_eq!(after.order, [3, 1, 0, 2]);
+}
+
+#[test]
+fn the_partition_id_counts_only_inside_the_hd_node_for_the_esp_s_partition() {
+    let st = |detail: &str| {
+        efi::parse(&format!(
+            "BootOrder: 0003\nBoot0003* {}\t{detail}\n",
+            efi::PIKKO_LABEL
+        ))
+    };
+    // The ESP's GUID inside the file path is not the partition the entry is on.
+    let in_path =
+        st("HD(1,GPT,dead,0x800,0x32000)/File(\\EFI\\gpt,bbbb,x\\..\\EFI\\pikko\\shimx64.efi)");
+    assert_eq!(in_path.pikko_on(1, "BBBB"), None);
+    let hd_in_path =
+        st("HD(1,GPT,dead,0x800,0x32000)/File(/HD(1,GPT,bbbb,0x1)/../EFI/pikko/shimx64.efi)");
+    assert_eq!(
+        hd_in_path.pikko_on(1, "BBBB"),
+        None,
+        "an HD( inside the file path"
+    );
+    // The right GUID on another partition number is not this ESP either.
+    let other_part = st("HD(2,GPT,bbbb,0x800,0x32000)/File(\\EFI\\pikko\\shimx64.efi)");
+    assert_eq!(other_part.pikko_on(1, "BBBB"), None);
+    let ours = st("hd(1,gpt,BBBB,0x800,0x32000)/File(\\EFI\\pikko\\shimx64.efi)");
+    assert_eq!(ours.pikko_on(1, "bbbb").map(|e| e.num), Some(3));
 }
