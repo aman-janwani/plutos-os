@@ -154,12 +154,22 @@ fn file_stem(title: &str) -> String {
         })
         .collect();
     let words: Vec<&str> = mapped.split_whitespace().collect();
-    let joined: String = words.join(" ").chars().take(80).collect();
+    let all: Vec<char> = words.join(" ").chars().collect();
+    // At most 80 characters, but never cut between a letter and its vowel
+    // sign, virama, accent or joiner: step back to the start of that letter.
+    let is_part = |c: char| is_combining_mark(c) || matches!(c, '\u{200c}' | '\u{200d}');
+    let mut end = all.len().min(80);
+    while end > 0 && end < all.len() && is_part(all[end]) {
+        end -= 1;
+    }
+    let joined: String = all[..end].iter().collect();
     let joined = joined.trim().to_string();
-    if joined.is_empty() {
-        "Untitled".into()
-    } else {
+    // A title with no letter or digit left (only marks, joiners or dashes)
+    // would make an invisible or odd name.
+    if joined.chars().any(char::is_alphanumeric) {
         joined
+    } else {
+        "Untitled".into()
     }
 }
 

@@ -549,6 +549,45 @@ async fn titles_in_tamil_hindi_and_thai_keep_their_marks() {
 }
 
 #[tokio::test]
+async fn titles_with_no_letters_and_long_titles_make_good_names() {
+    // Only a joiner, only a mark, only dashes: no usable letter.
+    for title in ["\u{200d}", "\u{301}\u{301}", " - - ", "\u{bcd}"] {
+        let e = env();
+        let g = FakeGen {
+            place: Where::Device,
+            template: false,
+            title: title.into(),
+            seen: Mutex::new(vec![]),
+        };
+        let ex = executor(&e, Arc::new(g), Arc::new(TouchRunner::default()));
+        let (r, ..) = make(&ex, json!({"kind": "doc", "prompt": "x"})).await;
+        let p = PathBuf::from(r["path"].as_str().unwrap());
+        assert_eq!(
+            p.file_name().unwrap().to_str().unwrap(),
+            "Untitled.pikkodoc"
+        );
+    }
+    // 79 letters, then a letter with a vowel sign that would be cut in two.
+    let title = format!("{}\u{ba4}\u{bbe}x", "a".repeat(79));
+    let e = env();
+    let g = FakeGen {
+        place: Where::Device,
+        template: false,
+        title,
+        seen: Mutex::new(vec![]),
+    };
+    let ex = executor(&e, Arc::new(g), Arc::new(TouchRunner::default()));
+    let (r, ..) = make(&ex, json!({"kind": "doc", "prompt": "x"})).await;
+    let p = PathBuf::from(r["path"].as_str().unwrap());
+    let name = p.file_stem().unwrap().to_str().unwrap().to_string();
+    assert_eq!(
+        name,
+        "a".repeat(79),
+        "the letter and its sign are both left out"
+    );
+}
+
+#[tokio::test]
 async fn create_result_is_path_and_kind() {
     let e = env();
     let ex = executor(
