@@ -484,3 +484,112 @@ fn a_saved_plan_without_a_label_still_loads() {
     let plan: pikko_agent::ActionPlan = serde_json::from_str(old).unwrap();
     assert_eq!(plan.approve_label, None);
 }
+
+async fn cleanup_message(e: &Env) -> String {
+    let mut reg = Registry::new();
+    reg.register(Box::new(
+        StorageCleanup::new(e.home.clone(), e.staging.clone()).with_platform(Platform::Linux),
+    ));
+    let exec = Executor::new(
+        Policy::defaults(),
+        reg,
+        Box::new(FallbackUndo::new(e.staging.clone())),
+    );
+    let id = match exec
+        .submit(
+            ToolCall {
+                tool: "storage.cleanup".into(),
+                args: json!({}),
+            },
+            false,
+        )
+        .await
+    {
+        Submit::NeedsApproval { id, .. } => id,
+        other => panic!("{other:?}"),
+    };
+    match exec.approve(id).await.unwrap().0 {
+        Outcome::Done { message, .. } => message,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn cleanup_says_one_item_not_one_items() {
+    let e = env();
+    write(&e.home.join(".cache/thumbs/a.bin"), b"thumb-bytes");
+    let msg = cleanup_message(&e).await;
+    assert!(msg.starts_with("Cleared 1 item."), "{msg}");
+    assert!(msg.contains("It's kept safe"), "{msg}");
+}
+
+#[tokio::test]
+async fn cleanup_counts_only_what_was_really_moved() {
+    // Run the tool alone, so nothing else moves the files first.
+    let e = env();
+    write(&e.home.join(".cache/one/a.bin"), b"1");
+    write(&e.home.join(".cache/two/a.bin"), b"2");
+    write(&e.home.join(".cache/three/a.bin"), b"3");
+    let tool =
+        StorageCleanup::new(e.home.clone(), e.staging.clone()).with_platform(Platform::Linux);
+    let plan = tool.plan(&json!({})).await.unwrap();
+    assert_eq!(plan.details.len(), 3);
+    fs::remove_dir_all(e.home.join(".cache/two")).unwrap();
+    let Outcome::Done { message, .. } = tool.apply(&plan, &json!({})).await.unwrap() else {
+        panic!("not done");
+    };
+    assert!(message.starts_with("Cleared 2 items."), "{message}");
+
+    // One item, and it was already gone.
+    let e = env();
+    write(&e.home.join(".cache/one/a.bin"), b"1");
+    write(&e.home.join(".cache/two/a.bin"), b"2");
+    let tool =
+        StorageCleanup::new(e.home.clone(), e.staging.clone()).with_platform(Platform::Linux);
+    let plan = tool.plan(&json!({})).await.unwrap();
+    fs::remove_dir_all(e.home.join(".cache/two")).unwrap();
+    let Outcome::Done { message, .. } = tool.apply(&plan, &json!({})).await.unwrap() else {
+        panic!("not done");
+    };
+    assert!(
+        message.starts_with("Cleared 1 item. It's kept safe"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn undo_says_one_item_not_one_items() {
+    let e = env();
+    write(&e.home.join(".cache/thumbs/a.bin"), b"thumb-bytes");
+    let mut reg = Registry::new();
+    reg.register(Box::new(
+        StorageCleanup::new(e.home.clone(), e.staging.clone()).with_platform(Platform::Linux),
+    ));
+    let exec = Executor::new(
+        Policy::defaults(),
+        reg,
+        Box::new(FallbackUndo::new(e.staging.clone())),
+    );
+    let Submit::NeedsApproval { id, .. } = exec
+        .submit(
+            ToolCall {
+                tool: "storage.cleanup".into(),
+                args: json!({}),
+            },
+            false,
+        )
+        .await
+    else {
+        panic!("expected a question");
+    };
+    exec.approve(id).await.unwrap();
+    // The safe copy goes missing, so the one item can't be put back.
+    for entry in fs::read_dir(&e.staging).unwrap().flatten() {
+        if entry.path().join("manifest.json").exists() {
+            fs::remove_file(entry.path().join("0")).ok();
+            fs::remove_dir_all(entry.path().join("0")).ok();
+        }
+    }
+    let err = exec.undo_last().await.unwrap_err().to_string();
+    assert!(err.contains("put back 1 of 1 item:"), "{err}");
+}

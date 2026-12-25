@@ -1151,6 +1151,15 @@ fn roll_back(dir: &Path, staged: Vec<(PathBuf, PathBuf)>, cause: UndoError) -> U
     }
 }
 
+/// "1 item" or "3 items".
+pub fn count_items(n: usize) -> String {
+    if n == 1 {
+        "1 item".into()
+    } else {
+        format!("{n} items")
+    }
+}
+
 /// Puts staged items back. Safe to run again after a failure: items that are
 /// already back are skipped.
 fn restore_files(staged: &[(PathBuf, PathBuf)]) -> Result<(), UndoError> {
@@ -1190,9 +1199,9 @@ fn restore_files(staged: &[(PathBuf, PathBuf)]) -> Result<(), UndoError> {
     }
     let terminal = failed.iter().all(|(_, t)| *t);
     let text = format!(
-        "I couldn't put back {} of {} items: {}.",
+        "I couldn't put back {} of {}: {}.",
         failed.len(),
-        staged.len(),
+        count_items(staged.len()),
         failed
             .iter()
             .map(|(m, _)| m.as_str())
@@ -1243,6 +1252,26 @@ impl Manifest {
             restored: false,
         }
     }
+}
+
+/// Where things that Undo is holding came from: the original paths in every
+/// saved restore list under `staging` that hasn't been put back yet.
+pub fn held_originals(staging: &Path) -> std::collections::HashSet<PathBuf> {
+    let mut out = std::collections::HashSet::new();
+    let Ok(rd) = fs::read_dir(staging) else {
+        return out;
+    };
+    for entry in rd.flatten() {
+        let Ok(text) = fs::read_to_string(entry.path().join("manifest.json")) else {
+            continue;
+        };
+        if let Ok(m) = serde_json::from_str::<Manifest>(&text)
+            && !m.restored
+        {
+            out.extend(m.staged.into_iter().map(|(orig, _)| orig));
+        }
+    }
+    out
 }
 
 fn mark_restored(dir: &Path) {
