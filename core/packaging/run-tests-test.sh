@@ -23,8 +23,9 @@ fi
 tree="$work/tree"
 mkdir -p "$tree/core/packaging/brew" "$tree/core/packaging/release" "$tree/core/packaging/debian" "$tree/bin"
 cp "$here/run-tests.sh" "$tree/core/packaging/run-tests.sh"
+: >"$tree/core/packaging/run-tests-test.sh"
 for f in postinst prerm postrm; do : >"$tree/core/packaging/debian/$f"; done
-printf '#!/bin/sh\necho shellcheck >>"%s/ran"\n' "$work" >"$tree/bin/shellcheck"
+printf '#!/bin/sh\necho shellcheck >>"%s/ran"\necho "$*" >"%s/shellchecked"\n' "$work" "$work" >"$tree/bin/shellcheck"
 chmod +x "$tree/bin/shellcheck"
 sh "$tree/core/packaging/run-tests.sh" --list | grep -- '-test\.sh$' >"$work/list"
 while read -r t; do
@@ -39,6 +40,10 @@ out=$(PATH="$tree/bin:$PATH" sh "$tree/core/packaging/run-tests.sh" 2>&1) || fai
 [ "$(sed -n 1p "$work/ran")" = shellcheck ] || fail "shellcheck did not run first"
 [ "$(sed 1d "$work/ran")" = "$(cat "$work/list")" ] || fail "the tests did not all run in order: $(tr '\n' ' ' <"$work/ran")"
 printf '%s\n' "$out" | grep -qx 'PACKAGING TESTS OK' || fail "no OK line: $out"
+# The shellcheck pass also covers run-tests.sh and this test, in core/packaging itself.
+for f in core/packaging/run-tests.sh core/packaging/run-tests-test.sh core/packaging/debian/postinst; do
+  grep -qw -- "$f" "$work/shellchecked" || fail "shellcheck is not given $f: $(cat "$work/shellchecked")"
+done
 
 # The first failure stops the run and is named.
 : >"$work/ran"

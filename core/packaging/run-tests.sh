@@ -47,7 +47,8 @@ if [ "${1:-}" = --list ]; then
 fi
 
 echo "==> shellcheck"
-shellcheck -s sh core/packaging/brew/*.sh core/packaging/release/*.sh \
+# The files ci.yml checks, and this script and its test (core/packaging/*.sh).
+shellcheck -s sh core/packaging/*.sh core/packaging/brew/*.sh core/packaging/release/*.sh \
   core/packaging/debian/postinst core/packaging/debian/prerm core/packaging/debian/postrm ||
   { echo "FAILED: shellcheck" >&2; exit 1; }
 for t in $TESTS; do
