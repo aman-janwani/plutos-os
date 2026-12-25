@@ -13,8 +13,7 @@ use gio::prelude::*;
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gtk4::prelude::*;
-use soup3 as soup;
-use soup3::prelude::*;
+use soup::prelude::*;
 
 use crate::{Desktop, Fault, Hop, PlayerState, Podcasts};
 
@@ -70,7 +69,10 @@ impl Host {
     /// One request of `address`, redirects not followed.
     fn message(&self, address: &str) -> Result<soup::Message, Fault> {
         // A test build may answer for the made-up host from a local server.
-        let address = match (test_env("PIKKO_TEST_PODCASTS_SERVER"), address.strip_prefix(TEST_HOST)) {
+        let address = match (
+            test_env("PIKKO_TEST_PODCASTS_SERVER"),
+            address.strip_prefix(TEST_HOST),
+        ) {
             (Some(server), Some(rest)) => format!("{}/{rest}", server.trim_end_matches('/')),
             _ => address.to_owned(),
         };
@@ -141,7 +143,12 @@ fn lists() -> gio::ListStore {
 }
 
 impl Desktop for Host {
-    async fn get(&self, address: &str, headers: &[(String, String)], max: usize) -> Result<Hop, Fault> {
+    async fn get(
+        &self,
+        address: &str,
+        headers: &[(String, String)],
+        max: usize,
+    ) -> Result<Hop, Fault> {
         let msg = self.message(address)?;
         if let Some(h) = msg.request_headers() {
             for (k, v) in headers {
@@ -396,7 +403,10 @@ impl Player {
         decode.connect_pad_added(move |_, pad| {
             let audio = pad
                 .current_caps()
-                .and_then(|c| c.structure(0).map(|s| s.name().as_str().starts_with("audio/")))
+                .and_then(|c| {
+                    c.structure(0)
+                        .map(|s| s.name().as_str().starts_with("audio/"))
+                })
                 .unwrap_or(false);
             if audio && !audio_in.is_linked() {
                 let _ = pad.link(&audio_in);
@@ -517,7 +527,13 @@ mod tests {
         ] {
             assert!(fetches(caps), "{caps}");
         }
-        for caps in ["audio/mpeg", "audio/x-m4a", "video/quicktime", "application/ogg", "audio/x-wav"] {
+        for caps in [
+            "audio/mpeg",
+            "audio/x-m4a",
+            "video/quicktime",
+            "application/ogg",
+            "audio/x-wav",
+        ] {
             assert!(!fetches(caps), "{caps}");
         }
     }

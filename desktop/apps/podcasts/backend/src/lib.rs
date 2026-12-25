@@ -58,7 +58,8 @@ pub const SPEEDS: [u16; 6] = [80, 100, 120, 150, 180, 200];
 /// How long played downloads may be kept, in days (0: always).
 pub const KEEP_CHOICES: [u32; 4] = [0, 1, 7, 30];
 
-const NOT_SECURE: &str = "This address isn't secure (it doesn't start with https), so Podcasts won't use it.";
+const NOT_SECURE: &str =
+    "This address isn't secure (it doesn't start with https), so Podcasts won't use it.";
 const NOT_AN_ADDRESS: &str = "That isn't a show's address. Paste the address of its feed.";
 const ALREADY: &str = "You already follow this show.";
 const NO_SHOW: &str = "This show isn't there any more.";
@@ -85,30 +86,55 @@ pub enum PodcastsCall {
     /// The shows, New, the downloads and their space (a [`PodcastsView`]).
     PodcastsView,
     /// One show and its episodes, newest first (a [`PodcastsShowView`]).
-    PodcastsShow { show: String },
+    PodcastsShow {
+        show: String,
+    },
     /// Follows the show at the address the person pasted, and checks it at
     /// once. Answers `{ "show": id }`.
-    PodcastsFollow { address: String },
+    PodcastsFollow {
+        address: String,
+    },
     /// Stops following a show; it waits in the bin, and Restore brings it back.
-    PodcastsUnfollow { show: String },
-    PodcastsRestore { show: String },
+    PodcastsUnfollow {
+        show: String,
+    },
+    PodcastsRestore {
+        show: String,
+    },
     /// Checks the shows that are due (a [`PodcastsChecked`]).
     PodcastsCheck,
     /// Downloads an episode, after any asked before it.
-    PodcastsDownload { show: String, episode: String },
-    PodcastsDeleteDownload { show: String, episode: String },
+    PodcastsDownload {
+        show: String,
+        episode: String,
+    },
+    PodcastsDeleteDownload {
+        show: String,
+        episode: String,
+    },
     /// Plays an episode from its download; downloads it first when needed.
-    PodcastsPlay { show: String, episode: String },
+    PodcastsPlay {
+        show: String,
+        episode: String,
+    },
     PodcastsPause,
     PodcastsResume,
     /// Goes to this second of the episode playing.
-    PodcastsSeek { seconds: u32 },
+    PodcastsSeek {
+        seconds: u32,
+    },
     /// Back (negative) or forward, in seconds.
-    PodcastsSkip { seconds: i32 },
+    PodcastsSkip {
+        seconds: i32,
+    },
     /// The speed, in percent: one of [`SPEEDS`].
-    PodcastsSpeed { percent: u16 },
+    PodcastsSpeed {
+        percent: u16,
+    },
     /// Pauses after this many minutes; 0 turns the timer off.
-    PodcastsSleep { minutes: u16 },
+    PodcastsSleep {
+        minutes: u16,
+    },
     /// What is playing and downloading now (a [`PodcastsNow`]). The page asks
     /// every second while something plays or downloads.
     PodcastsNow,
@@ -120,14 +146,18 @@ pub enum PodcastsCall {
     /// Empties the New list.
     PodcastsClearNew,
     /// Shows and episodes whose words match (a list of [`PodcastsHit`]).
-    PodcastsSearch { text: String },
+    PodcastsSearch {
+        text: String,
+    },
     /// Follows the shows in a list the person picks in the desktop's file
     /// chooser. Null when they picked none.
     PodcastsImport,
     /// Saves the list of shows where the person picks. Answers whether it was saved.
     PodcastsExport,
     /// How many days played downloads are kept: one of [`KEEP_CHOICES`].
-    PodcastsKeep { days: u32 },
+    PodcastsKeep {
+        days: u32,
+    },
 }
 
 impl Call for PodcastsCall {
@@ -349,7 +379,12 @@ pub struct PlayerState {
 pub trait Desktop: 'static {
     /// One GET of `address` (always HTTPS) with `headers`, redirects not
     /// followed; the body at most `max` bytes.
-    async fn get(&self, address: &str, headers: &[(String, String)], max: usize) -> Result<Hop, Fault>;
+    async fn get(
+        &self,
+        address: &str,
+        headers: &[(String, String)],
+        max: usize,
+    ) -> Result<Hop, Fault>;
     /// One GET of `address` whose body, on a 200, goes into the file `to`
     /// (at most `max` bytes); `progress` hears the bytes so far and the
     /// total when known.
@@ -520,7 +555,10 @@ impl<D: Desktop> Podcasts<D> {
     /// Deletes a download's file (relative to the downloads folder). Only a
     /// name the store made is accepted: no `..`, no absolute path.
     fn remove_file(&self, rel: &str) {
-        if rel.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+        if rel
+            .split('/')
+            .any(|p| p.is_empty() || p == "." || p == "..")
+        {
             return;
         }
         let _ = fs::remove_file(self.downloads().join(rel));
@@ -605,7 +643,12 @@ impl<D: Desktop> Podcasts<D> {
             author: s.author.clone(),
             about: cut(&s.description, MAX_ABOUT),
             note: show_note(&s),
-            episodes: s.episodes.iter().take(MAX_ROWS).map(|e| row(&s, e)).collect(),
+            episodes: s
+                .episodes
+                .iter()
+                .take(MAX_ROWS)
+                .map(|e| row(&s, e))
+                .collect(),
         })
     }
 
@@ -721,7 +764,12 @@ impl<D: Desktop> Podcasts<D> {
 
     /// Puts an episode in the download queue, then downloads until the queue
     /// is empty (unless another call already is).
-    pub async fn download(&self, show: &str, episode: &str, play_after: bool) -> Result<Value, String> {
+    pub async fn download(
+        &self,
+        show: &str,
+        episode: &str,
+        play_after: bool,
+    ) -> Result<Value, String> {
         let (s, e) = self.episode(show, episode)?;
         let job = Job {
             show: s.id,
@@ -769,7 +817,10 @@ impl<D: Desktop> Podcasts<D> {
 
     async fn get_one(&self, job: &Job) -> Result<(), String> {
         let s = self.library.show(job.show).map_err(lib_words)?;
-        let e = s.episode(&job.episode).cloned().ok_or(NO_EPISODE.to_owned())?;
+        let e = s
+            .episode(&job.episode)
+            .cloned()
+            .ok_or(NO_EPISODE.to_owned())?;
         let rel = download_path(s.id, &e);
         let file = self.downloads().join(&rel);
         if e.download.is_some() && file.exists() {
@@ -841,7 +892,9 @@ impl<D: Desktop> Podcasts<D> {
         if let Some(d) = &e.download {
             self.remove_file(&d.file);
         }
-        self.library.download_removed(s.id, &e.id).map_err(lib_words)
+        self.library
+            .download_removed(s.id, &e.id)
+            .map_err(lib_words)
     }
 
     /// Plays an episode from its download. Answers `{"downloading": true}`
@@ -865,7 +918,9 @@ impl<D: Desktop> Podcasts<D> {
             title: e.title.clone(),
             saved_at: self.desktop.now(),
         });
-        let _ = self.library.set_position(s.id, &e.id, from, None, self.desktop.now());
+        let _ = self
+            .library
+            .set_position(s.id, &e.id, from, None, self.desktop.now());
         Ok(json!({ "downloading": false }))
     }
 
@@ -1008,7 +1063,10 @@ impl<D: Desktop> Podcasts<D> {
                 skipped += 1;
                 continue;
             };
-            match self.library.follow(&u, o.title.as_deref(), self.desktop.now()) {
+            match self
+                .library
+                .follow(&u, o.title.as_deref(), self.desktop.now())
+            {
                 Ok(_) => added += 1,
                 Err(LibraryError::AlreadyFollowing(_)) => already += 1,
                 Err(LibraryError::Io(_)) => return Err(CANT_SAVE.to_owned()),
@@ -1024,7 +1082,8 @@ impl<D: Desktop> Podcasts<D> {
     }
 
     pub fn keep(&self, days: u32) -> Result<(), String> {
-        let json = serde_json::to_vec(&Settings { keep_days: days }).map_err(|_| CANT_SAVE.to_owned())?;
+        let json =
+            serde_json::to_vec(&Settings { keep_days: days }).map_err(|_| CANT_SAVE.to_owned())?;
         fs::write(self.root.join("settings.json"), json).map_err(io_words)?;
         self.tidy();
         Ok(())
@@ -1092,9 +1151,8 @@ impl<D: Desktop> App for Podcasts<D> {
                 Ok(Value::Null)
             }
             C::PodcastsSleep { minutes } => {
-                self.sleep_until.set(
-                    (minutes > 0).then(|| self.desktop.now() + i64::from(minutes) * 60),
-                );
+                self.sleep_until
+                    .set((minutes > 0).then(|| self.desktop.now() + i64::from(minutes) * 60));
                 Ok(Value::Null)
             }
             C::PodcastsNow => to_value(self.now()),

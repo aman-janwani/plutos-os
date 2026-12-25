@@ -64,7 +64,11 @@ pub fn is_sound(content_type: Option<&str>, known: bool) -> bool {
     if t.starts_with("audio/") || t.starts_with("video/") {
         return true;
     }
-    known && matches!(t.as_str(), "" | "application/octet-stream" | "binary/octet-stream")
+    known
+        && matches!(
+            t.as_str(),
+            "" | "application/octet-stream" | "binary/octet-stream"
+        )
 }
 
 #[cfg(test)]
@@ -82,7 +86,10 @@ mod tests {
             ("feed://example.org/rss", "https://example.org/rss"),
             ("itpc://example.org/rss", "https://example.org/rss"),
             ("pcast://example.org/rss", "https://example.org/rss"),
-            ("  https://example.org/a?b=c#top ", "https://example.org/a?b=c"),
+            (
+                "  https://example.org/a?b=c#top ",
+                "https://example.org/a?b=c",
+            ),
         ] {
             assert_eq!(secure(from).as_deref(), Some(to), "{from}");
         }

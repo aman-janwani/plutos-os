@@ -75,21 +75,20 @@ impl Fake {
         if self.0.offline.get() {
             return Err(Fault::Offline);
         }
-        Ok(self
-            .0
-            .pages
-            .borrow()
-            .get(address)
-            .cloned()
-            .unwrap_or(Hop {
-                status: 404,
-                ..Hop::default()
-            }))
+        Ok(self.0.pages.borrow().get(address).cloned().unwrap_or(Hop {
+            status: 404,
+            ..Hop::default()
+        }))
     }
 }
 
 impl Desktop for Fake {
-    async fn get(&self, address: &str, headers: &[(String, String)], max: usize) -> Result<Hop, Fault> {
+    async fn get(
+        &self,
+        address: &str,
+        headers: &[(String, String)],
+        max: usize,
+    ) -> Result<Hop, Fault> {
         let hop = self.answer(address, headers)?;
         if hop.body.len() > max {
             return Err(Fault::TooBig);
@@ -119,7 +118,10 @@ impl Desktop for Fake {
 
     fn play(&self, file: &Path, from: u32, speed: u16) -> Result<(), String> {
         assert!(file.is_file(), "plays a file that is there: {file:?}");
-        self.0.played.borrow_mut().push((file.to_owned(), from, speed));
+        self.0
+            .played
+            .borrow_mut()
+            .push((file.to_owned(), from, speed));
         *self.0.player.borrow_mut() = PlayerState {
             position: from,
             duration: Some(600),
@@ -194,8 +196,16 @@ fn history() -> String {
     feed(
         "History Hour",
         &[
-            ("ep-2", "Bread in Rome", "http://podcasts.test/history/2.mp3"),
-            ("ep-1", "The first ovens", "https://podcasts.test/history/1.mp3"),
+            (
+                "ep-2",
+                "Bread in Rome",
+                "http://podcasts.test/history/2.mp3",
+            ),
+            (
+                "ep-1",
+                "The first ovens",
+                "https://podcasts.test/history/1.mp3",
+            ),
         ],
     )
 }
@@ -235,7 +245,10 @@ impl Rig {
 
     fn err(&self, body: Value) -> String {
         let r = self.call(body.clone());
-        r["err"].as_str().unwrap_or_else(|| panic!("{body} worked: {r}")).to_owned()
+        r["err"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{body} worked: {r}"))
+            .to_owned()
     }
 
     fn follow(&self) -> String {
@@ -277,7 +290,10 @@ fn following_fetches_that_show_over_https_and_reads_it() {
         .map(|e| e["title"].as_str().unwrap())
         .collect();
     assert_eq!(titles, ["Bread in Rome", "The first ovens"]);
-    assert_eq!(s["episodes"][0]["about"], "About Bread in Rome", "plain text, never HTML");
+    assert_eq!(
+        s["episodes"][0]["about"], "About Bread in Rome",
+        "plain text, never HTML"
+    );
     assert_eq!(s["episodes"][0]["duration"], 600);
 
     assert_eq!(
@@ -300,8 +316,13 @@ fn addresses_that_arent_https_shows_are_refused_without_going_online() {
     assert!(r.world.asked().is_empty());
 
     // A page that isn't a feed isn't kept.
-    r.world.page("https://podcasts.test/page", 200, "<html><body>Sign in</body></html>");
-    let e = r.err(json!({"call": "podcasts_follow", "args": {"address": "https://podcasts.test/page"}}));
+    r.world.page(
+        "https://podcasts.test/page",
+        200,
+        "<html><body>Sign in</body></html>",
+    );
+    let e = r
+        .err(json!({"call": "podcasts_follow", "args": {"address": "https://podcasts.test/page"}}));
     assert_eq!(e, "That address isn't a podcast feed.");
     assert_eq!(r.ok(json!({"call": "podcasts_view"}))["shows"], json!([]));
 }
@@ -330,9 +351,13 @@ fn a_redirect_never_leaves_https() {
             ..Hop::default()
         },
     );
-    r.world.page("https://podcasts.test/history/new.xml", 200, &history());
+    r.world
+        .page("https://podcasts.test/history/new.xml", 200, &history());
     let show = r.ok(json!({"call": "podcasts_follow", "args": {"address": FEED}}))["show"].clone();
-    assert_eq!(r.world.asked(), [FEED, "https://podcasts.test/history/new.xml"]);
+    assert_eq!(
+        r.world.asked(),
+        [FEED, "https://podcasts.test/history/new.xml"]
+    );
     let v = r.ok(json!({"call": "podcasts_show", "args": {"show": show}}));
     assert_eq!(v["name"], "History Hour");
     r.world.now.set(NOW + 5 * 3600);
@@ -370,14 +395,26 @@ fn checks_only_shows_that_are_due_and_sends_what_the_server_said() {
         "History Hour",
         &[
             ("ep-3", "Salt", "https://podcasts.test/history/3.mp3"),
-            ("ep-2", "Bread in Rome", "http://podcasts.test/history/2.mp3"),
-            ("ep-1", "The first ovens", "https://podcasts.test/history/1.mp3"),
+            (
+                "ep-2",
+                "Bread in Rome",
+                "http://podcasts.test/history/2.mp3",
+            ),
+            (
+                "ep-1",
+                "The first ovens",
+                "https://podcasts.test/history/1.mp3",
+            ),
         ],
     )
     .replace("Mon, 22 Dec 2025", "Wed, 24 Dec 2025");
     r.world.page(FEED, 200, &more);
     let c = r.ok(json!({"call": "podcasts_check"}));
-    assert_eq!((c["checked"].clone(), c["new"].clone()), (json!(1), json!(1)), "{c}");
+    assert_eq!(
+        (c["checked"].clone(), c["new"].clone()),
+        (json!(1), json!(1)),
+        "{c}"
+    );
     let headers = r.world.asked.borrow().last().unwrap().1.clone();
     assert_eq!(headers, [("If-None-Match".to_owned(), "\"v1\"".to_owned())]);
     let v = r.ok(json!({"call": "podcasts_view"}));
@@ -405,9 +442,13 @@ fn checks_only_shows_that_are_due_and_sends_what_the_server_said() {
 fn downloads_go_over_https_and_keep_only_sound() {
     let r = rig();
     let show = r.follow();
-    r.world.sound("https://podcasts.test/history/2.mp3", 1234, "audio/mpeg");
+    r.world
+        .sound("https://podcasts.test/history/2.mp3", 1234, "audio/mpeg");
     r.ok(json!({"call": "podcasts_download", "args": {"show": show, "episode": "ep-2"}}));
-    assert_eq!(r.world.asked().last().unwrap(), "https://podcasts.test/history/2.mp3");
+    assert_eq!(
+        r.world.asked().last().unwrap(),
+        "https://podcasts.test/history/2.mp3"
+    );
     let v = r.ok(json!({"call": "podcasts_view"}));
     assert_eq!(v["space"], 1234);
     assert_eq!(v["downloads"][0]["episode"], "ep-2");
@@ -417,7 +458,8 @@ fn downloads_go_over_https_and_keep_only_sound() {
     assert!(files[0].to_string_lossy().ends_with(".mp3"), "{files:?}");
 
     // A web page in place of the sound isn't kept.
-    r.world.sound("https://podcasts.test/history/1.mp3", 50, "text/html");
+    r.world
+        .sound("https://podcasts.test/history/1.mp3", 50, "text/html");
     r.ok(json!({"call": "podcasts_download", "args": {"show": show, "episode": "ep-1"}}));
     assert_eq!(
         r.ok(json!({"call": "podcasts_now"}))["problem"],
@@ -446,7 +488,8 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 fn play_downloads_first_then_plays_from_the_file_and_remembers() {
     let r = rig();
     let show = r.follow();
-    r.world.sound("https://podcasts.test/history/1.mp3", 2000, "audio/mpeg");
+    r.world
+        .sound("https://podcasts.test/history/1.mp3", 2000, "audio/mpeg");
     let ok = r.ok(json!({"call": "podcasts_play", "args": {"show": show, "episode": "ep-1"}}));
     assert_eq!(ok["downloading"], true);
     let played = r.world.played.borrow().clone();
@@ -472,11 +515,22 @@ fn play_downloads_first_then_plays_from_the_file_and_remembers() {
     r.ok(json!({"call": "podcasts_play", "args": {"show": show, "episode": "ep-1"}}));
     let last = r.world.played.borrow().last().cloned().unwrap();
     assert_eq!((last.1, last.2), (200, 150));
-    assert_eq!(r.world.asked().iter().filter(|a| a.ends_with("1.mp3")).count(), 1, "not downloaded twice");
+    assert_eq!(
+        r.world
+            .asked()
+            .iter()
+            .filter(|a| a.ends_with("1.mp3"))
+            .count(),
+        1,
+        "not downloaded twice"
+    );
 
     // The sleep timer pauses it.
     r.ok(json!({"call": "podcasts_sleep", "args": {"minutes": 15}}));
-    assert_eq!(r.ok(json!({"call": "podcasts_now"}))["playing"]["sleep_left"], 900);
+    assert_eq!(
+        r.ok(json!({"call": "podcasts_now"}))["playing"]["sleep_left"],
+        900
+    );
     r.world.now.set(NOW + 16 * 60);
     let now = r.ok(json!({"call": "podcasts_now"}));
     assert_eq!(now["playing"]["paused"], true);
@@ -511,11 +565,17 @@ fn lists_of_shows_come_and_go_through_the_file_chooser() {
     // Nothing picked.
     assert_eq!(r.ok(json!({"call": "podcasts_import"})), Value::Null);
     *r.world.list.borrow_mut() = Some(b"not a list".to_vec());
-    assert_eq!(r.err(json!({"call": "podcasts_import"})), "That file isn't a list of shows (OPML).");
+    assert_eq!(
+        r.err(json!({"call": "podcasts_import"})),
+        "That file isn't a list of shows (OPML)."
+    );
 
     assert_eq!(r.ok(json!({"call": "podcasts_export"})), true);
     let text = r.world.saved.borrow().clone().unwrap();
-    assert!(text.contains("https://podcasts.test/history/feed.xml"), "{text}");
+    assert!(
+        text.contains("https://podcasts.test/history/feed.xml"),
+        "{text}"
+    );
     assert!(!text.contains("passwd"), "{text}");
 }
 
@@ -526,7 +586,10 @@ fn unfollow_waits_in_the_bin_and_comes_back() {
     r.ok(json!({"call": "podcasts_unfollow", "args": {"show": show}}));
     assert_eq!(r.ok(json!({"call": "podcasts_view"}))["shows"], json!([]));
     r.ok(json!({"call": "podcasts_restore", "args": {"show": show}}));
-    assert_eq!(r.ok(json!({"call": "podcasts_view"}))["shows"][0]["name"], "History Hour");
+    assert_eq!(
+        r.ok(json!({"call": "podcasts_view"}))["shows"][0]["name"],
+        "History Hour"
+    );
     assert_eq!(
         r.err(json!({"call": "podcasts_show", "args": {"show": "not-an-id"}})),
         "This show isn't there any more."
@@ -548,18 +611,26 @@ fn search_finds_shows_and_episodes() {
 fn played_downloads_go_after_the_days_chosen_and_partial_ones_at_start() {
     let r = rig();
     let show = r.follow();
-    r.world.sound("https://podcasts.test/history/1.mp3", 10, "audio/mpeg");
+    r.world
+        .sound("https://podcasts.test/history/1.mp3", 10, "audio/mpeg");
     r.ok(json!({"call": "podcasts_download", "args": {"show": show, "episode": "ep-1"}}));
     r.ok(json!({"call": "podcasts_played", "args": {"show": show, "episode": "ep-1", "played": true}}));
     let stray = r.root.join("downloads").join(&show).join("x.mp3.part");
     fs::write(&stray, b"half").unwrap();
     r.ok(json!({"call": "podcasts_keep", "args": {"days": 7}}));
-    assert_eq!(r.ok(json!({"call": "podcasts_view"}))["space"], 10, "kept for 7 days");
+    assert_eq!(
+        r.ok(json!({"call": "podcasts_view"}))["space"],
+        10,
+        "kept for 7 days"
+    );
     assert!(!stray.exists(), "a partial download is gone");
     r.world.now.set(NOW + 8 * 86_400);
     r.ok(json!({"call": "app_ready"}));
     let v = r.ok(json!({"call": "podcasts_view"}));
-    assert_eq!((v["space"].clone(), v["keep_days"].clone()), (json!(0), json!(7)));
+    assert_eq!(
+        (v["space"].clone(), v["keep_days"].clone()),
+        (json!(0), json!(7))
+    );
 }
 
 #[test]
@@ -576,7 +647,11 @@ fn calls_only_in_their_exact_shape() {
         json!({"call": "podcasts_search", "args": {"text": "x".repeat(300)}}),
         json!({"call": "podcasts_delete_everything"}),
     ] {
-        assert_eq!(r.err(body.clone()), "I didn't understand that request.", "{body}");
+        assert_eq!(
+            r.err(body.clone()),
+            "I didn't understand that request.",
+            "{body}"
+        );
     }
     for body in [
         json!({"call": "agent_ask", "args": {"text": "hi"}}),

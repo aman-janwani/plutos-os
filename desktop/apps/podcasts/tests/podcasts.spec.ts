@@ -81,7 +81,7 @@ test("opening checks the shows that are due, once, and shows New", async ({ page
   await open(page);
   await expect.poll(async () => (await callsOf(page, "podcasts_check")).length).toBe(1);
   const pane = page.getByRole("main");
-  await expect(pane.getByRole("heading", { name: "New" })).toBeVisible();
+  await expect(pane.getByRole("heading", { name: "New", exact: true })).toBeVisible();
   await expect(pane.getByRole("heading", { name: /Salt/ })).toBeVisible();
   await expect(pane.locator('[data-episode="ep-3"] .facts')).toHaveText(/^History Hour · .*2025 · 30 min$/);
   await expect(page.getByRole("navigation").getByRole("button", { name: /History Hour/ })).toBeVisible();
