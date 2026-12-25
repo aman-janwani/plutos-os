@@ -20,7 +20,7 @@ use gtk4::glib;
 use pikko_app_bridge::token::TokenTable;
 use pikko_app_bridge::{Entry, FilesDone, OpenReply, OpenWithApp, PasteMode};
 use pikko_apps_core::files::{
-    FileId, Kind, UndoStep, display_name, kind_of, unique_name, valid_new_name,
+    Copied, FileId, Kind, UndoStep, display_name, kind_of, unique_name, valid_new_name,
 };
 
 use super::trash::{RestoreError, TrashError};
@@ -430,9 +430,9 @@ async fn one(
     let target = dest.join(free_name(name, dest));
     match mode {
         PasteMode::Copy => {
-            copy_any(src, &target, &md).await?;
+            let id = copy_any(src, &target, &md).await?;
             Ok(Some(UndoStep::TrashCopies {
-                paths: vec![target],
+                copies: vec![Copied { path: target, id }],
             }))
         }
         PasteMode::Move => {
@@ -503,7 +503,8 @@ fn part_path(target: &Path) -> PathBuf {
     }
 }
 
-async fn copy_any(src: &Path, target: &Path, md: &std::fs::Metadata) -> Result<(), String> {
+/// Which file or folder the copy is: a new name keeps that.
+async fn copy_any(src: &Path, target: &Path, md: &std::fs::Metadata) -> Result<FileId, String> {
     let part = part_path(target);
     let made = if md.file_type().is_symlink() {
         // A link is copied as a link (never the thing it leads to).
@@ -525,10 +526,19 @@ async fn copy_any(src: &Path, target: &Path, md: &std::fs::Metadata) -> Result<(
     } else {
         Err("That kind of file can't be copied.".into())
     };
-    if let Err(e) = made {
-        remove_part(&part);
-        return Err(e);
-    }
+    // Read before it takes its name, which something else may have by then.
+    let made = made.and_then(|()| {
+        std::fs::symlink_metadata(&part)
+            .map(|m| FileId::of(&m))
+            .map_err(|e| io_words(&e))
+    });
+    let id = match made {
+        Ok(id) => id,
+        Err(e) => {
+            remove_part(&part);
+            return Err(e);
+        }
+    };
     // Whole: it takes its real name, replacing nothing.
     let renamed = gio::File::for_path(&part)
         .move_future(
@@ -542,7 +552,7 @@ async fn copy_any(src: &Path, target: &Path, md: &std::fs::Metadata) -> Result<(
         remove_part(&part);
         return Err(gio_words(&e));
     }
-    Ok(())
+    Ok(id)
 }
 
 /// Removes a partial copy this code made (and only that).
@@ -562,6 +572,14 @@ fn remove_part(part: &Path) {
 /// Copies a folder's contents into the new folder `part`. Links inside are
 /// copied as links; anything but files, folders and links is skipped.
 async fn copy_tree(src: &Path, part: &Path) -> Result<(), String> {
+    let (src, part) = (src.to_path_buf(), part.to_path_buf());
+    let copied = gio::spawn_blocking(move || copy_folder(&src, &part, &mut |_| {})).await;
+    copied.unwrap_or_else(|_| Err("That didn't work.".into()))
+}
+
+/// [`copy_tree`] on a worker thread. `made` hears of each folder it made, before
+/// anything is put in it.
+fn copy_folder(src: &Path, part: &Path, made: &mut dyn FnMut(&Path)) -> Result<(), String> {
     std::fs::create_dir(part).map_err(|e| io_words(&e))?;
     let mut stack = vec![(src.to_path_buf(), part.to_path_buf())];
     let mut modes: Vec<(PathBuf, std::fs::Permissions)> = Vec::new();
@@ -582,19 +600,12 @@ async fn copy_tree(src: &Path, part: &Path) -> Result<(), String> {
                 symlink(t, &to).map_err(|e| io_words(&e))?;
             } else if ft.is_dir() {
                 std::fs::create_dir(&to).map_err(|e| io_words(&e))?;
+                made(&to);
                 let perms = entry.metadata().map_err(|e| io_words(&e))?.permissions();
                 modes.push((to.clone(), perms));
                 stack.push((from, to));
             } else if ft.is_file() {
-                gio::File::for_path(&from)
-                    .copy_future(
-                        &gio::File::for_path(&to),
-                        gio::FileCopyFlags::NONE,
-                        glib::Priority::DEFAULT,
-                    )
-                    .0
-                    .await
-                    .map_err(|e| gio_words(&e))?;
+                std::fs::copy(&from, &to).map_err(|e| io_words(&e))?;
             }
         }
     }
@@ -786,10 +797,10 @@ async fn undo_one(files: &Files, ctx: &AppCtx, step: UndoStep) -> Result<(), Str
                 .ok_or_else(|| ALREADY_MOVED.to_owned())?;
             super::bin::put_back(files, ctx, &item).await
         }
-        UndoStep::TrashCopies { paths } => {
+        UndoStep::TrashCopies { copies } => {
             let mut present = Vec::new();
-            for p in paths {
-                if let Ok(p) = check(&ctx.roots, &p, Via::Link) {
+            for c in copies {
+                if let Ok(p) = check(&ctx.roots, &c.path, Via::Link) {
                     present.push(p);
                 }
             }
@@ -844,3 +855,6 @@ pub fn restore_words(e: &RestoreError) -> String {
         RestoreError::Failed(_) => pikko_shell_core::bin::CANT_RESTORE.to_owned(),
     }
 }
+
+#[cfg(test)]
+mod tests;
