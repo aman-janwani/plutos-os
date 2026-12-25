@@ -7,14 +7,45 @@ that make up Plutos OS (all at one version), so one install brings them all.
 To switch this Ubuntu computer to Plutos, run pikko-convert; to go back, run:
 sudo pikko-convert --undo
 
-Installing it already changes three settings for every desktop on this computer,
-Ubuntu's too, before you switch:
+Installing it already changes this computer, before you switch, for every person
+on it and in Ubuntu's own desktop too. Each change, with the package and the
+file that makes it:
 
-  - text is drawn with grey smoothing instead of coloured edges (pikko-desktop,
-    /etc/fonts/conf.d/52-pikko-rendering.conf);
-  - the system log is kept across restarts, with each person's messages in their
-    own file (pikko-desktop, /usr/lib/systemd/journald.conf.d/50-pikko.conf);
-  - a watchdog restarts the computer if it stops responding for a minute
+  - The Plutos assistant starts at every person's login (pikko: its postinst
+    runs `systemctl --global enable pikko-agentd.service`).
+  - Ubuntu's automatic updates (unattended-upgrades) also install Plutos updates
+    from the Plutos package source (pikko,
+    /etc/apt/apt.conf.d/52pikko-auto-updates; `sudo pikko updates off` turns
+    this off).
+  - The same file turns on a Plutos update check that runs every hour from 1 to
+    5 AM, when the computer is plugged in and not in use (pikko-system,
+    pikko-snapup.timer). On a computer not installed from the Plutos image it
+    stops with an error in the system log; the only thing it leaves is an
+    empty lock file in /var/lib/pikko/snapup.
+  - Text is drawn with grey smoothing instead of coloured edges in programs that
+    read fontconfig (pikko-desktop, /etc/fonts/conf.d/52-pikko-rendering.conf).
+  - The system log is kept across restarts, with each person's messages in their
+    own file (pikko-desktop, /usr/lib/systemd/journald.conf.d/50-pikko.conf).
+  - A watchdog restarts the computer if it stops responding for a minute
     (pikko-system, /usr/lib/systemd/system.conf.d/pikko-watchdog.conf, and the
     kernel's software watchdog from /usr/lib/modules-load.d/pikko-softdog.conf
     for computers without one of their own).
+  - Plutos's apps and "Make Plutos your desktop" appear in the app grid of every
+    desktop (pikko-apps and pikko-convert, /usr/share/applications), and a
+    "Plutos (preview)" session appears on the login screen (pikko-desktop,
+    /usr/share/wayland-sessions/pikko-preview.desktop).
+  - GNOME's default fonts become Inter and IBM Plex Mono, with the Yaru pointer
+    (pikko-desktop, /usr/share/glib-2.0/schemas/90_pikko.gschema.override).
+    Ubuntu's own session keeps its fonts, because Ubuntu's settings for that
+    session come first; other GNOME sessions get Plutos's, unless a person
+    chose their own.
+  - Plutos's own labwc replaces Ubuntu's labwc package, if it is installed
+    (pikko-labwc).
+  - A system account named pikko-greeter is added for Plutos's sign-in screen
+    (pikko-greeter). greetd is installed, but pikko-greeter never turns it on.
+  - In emergency and rescue mode, a Plutos step runs before the shell opens; on
+    a computer not installed from the Plutos image it only tries to make /boot
+    writable, then the shell opens as usual (pikko-system).
+
+It also adds Plutos's own programs, file types, icons and fonts, and an AppArmor
+rule for Plutos Browser only; none of them runs until it is opened.

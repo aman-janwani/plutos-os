@@ -1,7 +1,11 @@
-//! The package descriptions say what installing them changes (#506). pikko-system ships the
-//! watchdog settings (snapup/data/pikko-watchdog.conf and pikko-softdog.conf), and pikko-os brings
-//! in pikko-system and pikko-desktop (text smoothing and journal settings), so neither may claim
-//! that installing it "changes nothing about the running desktop".
+//! The package descriptions say what installing them changes (#506). Before anyone switches to
+//! Plutos, the packages pikko-os brings in already change the computer for every person on it:
+//! pikko-system's watchdog (snapup/data/pikko-watchdog.conf), pikko-desktop's text smoothing,
+//! journal settings, GNOME font defaults and login-screen session, pikko's assistant (enabled for
+//! every login by core/packaging/debian/postinst) and its automatic-updates file
+//! (core/packaging/apt/52pikko-auto-updates, which also arms pikko-snapup.timer), pikko-apps'
+//! launchers, and pikko-labwc, which replaces Ubuntu's labwc. Neither package may claim that
+//! installing it "changes nothing", or count the changes.
 
 use std::path::{Path, PathBuf};
 
@@ -26,11 +30,21 @@ fn words(pkg: &str) -> Vec<(String, String)> {
 fn no_package_that_changes_settings_claims_to_change_nothing() {
     for pkg in ["pikko-os", "pikko-system"] {
         for (name, text) in words(pkg) {
-            let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let flat = text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
             assert!(
                 !flat.contains("changes nothing"),
                 "{name} still says installing it changes nothing"
             );
+            for count in ["three settings", "two things", "three things"] {
+                assert!(
+                    !flat.contains(count),
+                    "{name} counts the changes: {count:?}"
+                );
+            }
         }
     }
 }
@@ -39,18 +53,38 @@ fn no_package_that_changes_settings_claims_to_change_nothing() {
 fn pikko_system_says_it_turns_on_the_watchdog() {
     assert!(read("pikko-system/install.list").contains("pikko-watchdog.conf"));
     for (name, text) in words("pikko-system") {
-        assert!(
-            text.contains("watchdog"),
-            "{name} does not mention the watchdog"
-        );
+        let flat = text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        for needed in ["watchdog", "unbounded", "every hour"] {
+            assert!(flat.contains(needed), "{name} does not mention {needed:?}");
+        }
     }
 }
 
 #[test]
 fn pikko_os_says_what_its_packages_change_before_the_switch() {
     for (name, text) in words("pikko-os") {
-        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        for needed in ["watchdog", "text is drawn", "system log", "pikko-convert"] {
+        let flat = text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        for needed in [
+            "pikko-convert",
+            "watchdog",
+            "text is drawn",
+            "system log",
+            "assistant",
+            "automatic updates",
+            "every hour",
+            "app grid",
+            "login screen",
+            "fonts",
+            "labwc",
+        ] {
             assert!(flat.contains(needed), "{name} does not mention {needed:?}");
         }
     }

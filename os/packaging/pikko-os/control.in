@@ -10,8 +10,19 @@ Description: Plutos OS (metapackage)
  Brings in every part of Plutos OS at one version. It holds no programs; run
  pikko-convert to switch this computer to Plutos.
  .
- Installing it already changes three settings for every desktop on this
- computer, Ubuntu's too, before you switch: text is drawn with grey smoothing
- instead of coloured edges, the system log is kept across restarts with each
- person's messages in their own file, and a watchdog restarts the computer if
- it stops responding for a minute.
+ Installing it already changes this computer, before you switch, for every
+ person on it and in Ubuntu's own desktop too:
+  - the Plutos assistant starts at every login;
+  - Ubuntu's automatic updates also install Plutos updates;
+  - a Plutos update check runs every hour from 1 to 5 AM (on a computer not
+    installed from the Plutos image it stops at once, leaving only an empty
+    lock file);
+  - text is drawn with grey smoothing instead of coloured edges;
+  - the system log is kept across restarts, with one file per person;
+  - a watchdog restarts the computer if it stops responding for a minute;
+  - Plutos's apps appear in the app grid, and a "Plutos (preview)" session
+    appears on the login screen;
+  - other GNOME sessions use Plutos's fonts (Ubuntu's own session keeps its
+    fonts);
+  - Plutos's own labwc replaces Ubuntu's labwc package, if it is installed.
+ /usr/share/doc/pikko-os/README names the file behind each change.
