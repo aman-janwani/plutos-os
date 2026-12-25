@@ -178,6 +178,55 @@ async fn a_cloud_problem_with_no_device_model_is_reported_as_the_cloud_problem()
     assert!(notice.is_some());
 }
 
+/// A keyring that never answers (its unlock prompt is still up).
+struct StuckKeyring;
+
+impl SecretStore for StuckKeyring {
+    fn get(&self, _: &str) -> Option<String> {
+        std::thread::sleep(Duration::from_millis(400));
+        None
+    }
+    fn set(&self, _: &str, _: &str) -> Result<(), pikko_agent::secrets::SecretError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_locked_keyring_or_a_damaged_spend_record_with_no_device_model_says_so() {
+    let down = server_with(ResponseTemplate::new(500)).await;
+    let cloud = server_with(ResponseTemplate::new(200).set_body_json(text_reply("cloud"))).await;
+    // The keyring doesn't answer.
+    let c = ModelChooser::new(
+        Arc::new(OpenAiCompatClient::local(url(&down), "local-model")),
+        url(&cloud),
+        "cloud-model".into(),
+        Arc::new(StuckKeyring),
+        Arc::new(SpendTracker::new(5.0)),
+    )
+    .with_secret_timeout(Duration::from_millis(50));
+    let err = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap_err();
+    assert!(matches!(err, ModelError::KeyringLocked), "{err}");
+    assert!(err.to_string().contains("keyring"), "{err}");
+    // The spending record can't be read.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("spend.json");
+    std::fs::write(&file, "{ not json").unwrap();
+    let store = MemoryStore::default();
+    store.set(OPENROUTER_KEY, "k").unwrap();
+    let c = ModelChooser::new(
+        Arc::new(OpenAiCompatClient::local(url(&down), "local-model")),
+        url(&cloud),
+        "cloud-model".into(),
+        Arc::new(store),
+        Arc::new(SpendTracker::with_file(5.0, file)),
+    );
+    let err = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap_err();
+    assert!(matches!(err, ModelError::SpendRecordUnreadable), "{err}");
+    assert!(err.to_string().contains("spending record"), "{err}");
+    // Neither reads as "no model is set up".
+    assert!(!err.to_string().contains("none is set up"));
+}
+
 #[tokio::test]
 async fn device_only_never_calls_cloud() {
     let local = server_with(ResponseTemplate::new(200).set_body_json(text_reply("local"))).await;

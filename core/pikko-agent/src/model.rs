@@ -130,6 +130,12 @@ pub enum ModelError {
     #[error("The model's answer didn't make sense to me.")]
     BadReply,
     #[error(
+        "I couldn't get your OpenRouter key because the keyring is locked or not answering. Unlock it, or add your OpenRouter key in Settings again."
+    )]
+    KeyringLocked,
+    #[error("I couldn't read your cloud spending record, so I've paused cloud AI to be safe.")]
+    SpendRecordUnreadable,
+    #[error(
         "I need an AI model for that, and none is set up. Install Ollama and a model that can use tools to run one on this device, or add a cloud key in Settings. If you already did, check that Ollama is running."
     )]
     LocalUnavailable,
@@ -711,6 +717,12 @@ fn cloud_fallback_notice(e: &ModelError) -> &'static str {
         ModelError::CapReached => {
             "You've reached your monthly limit for cloud AI, so I used this device instead."
         }
+        ModelError::KeyringLocked => {
+            "I couldn't get your OpenRouter key because the keyring is locked or not answering. Unlock it, or add your OpenRouter key in Settings again. I used this device instead."
+        }
+        ModelError::SpendRecordUnreadable => {
+            "I couldn't read your cloud spending record, so I've paused cloud AI to be safe and used this device instead."
+        }
         _ => "I couldn't reach the cloud, so I used this device instead.",
     }
 }
@@ -1153,12 +1165,7 @@ impl ModelChooser {
 
         let key = match self.lookup_key().await {
             Ok(key) => key,
-            Err(()) => {
-                return local(Some(
-                    "I couldn't get your OpenRouter key because the keyring is locked or not answering. Unlock it, or add your OpenRouter key in Settings again. I used this device instead.".into(),
-                ))
-                .await;
-            }
+            Err(()) => return after_cloud(ModelError::KeyringLocked).await,
         };
         let Some(key) = key else {
             return local(Some(
@@ -1167,11 +1174,7 @@ impl ModelChooser {
             .await;
         };
         if self.spend.is_corrupt() {
-            return local(Some(
-                "I couldn't read your cloud spending record, so I've paused cloud AI to be safe and used this device instead."
-                    .into(),
-            ))
-            .await;
+            return after_cloud(ModelError::SpendRecordUnreadable).await;
         }
         if self.spend.remaining() <= 0.0 {
             return after_cloud(ModelError::CapReached).await;
