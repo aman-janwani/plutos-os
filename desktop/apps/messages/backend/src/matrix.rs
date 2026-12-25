@@ -69,6 +69,16 @@ pub struct Core {
 }
 
 impl Core {
+    /// Ends the sync and lets go of the client. Called where the app's
+    /// runtime is current: matrix-sdk's store needs one when it is dropped.
+    pub fn close(&self) {
+        if let Ok(mut signed) = self.signed.try_lock()
+            && let Some(s) = signed.take()
+        {
+            s.sync.abort();
+        }
+    }
+
     pub fn new(folder: Folder, keyring: Arc<dyn Keyring>) -> Core {
         Core {
             folder,

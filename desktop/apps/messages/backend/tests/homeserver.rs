@@ -112,6 +112,9 @@ fn holds(path: &Path, needle: &str) -> bool {
 fn an_encrypted_chat_from_sign_in_to_sign_out() {
     let hs = server();
     let rt = tokio::runtime::Runtime::new().unwrap();
+    // Bob's client (matrix-sdk's sqlite store) must be dropped where a tokio
+    // runtime is current, at the end and when an assertion fails.
+    let _in_rt = rt.enter();
     let (alice, bob) = (fresh("rosa"), fresh("sam"));
     rt.block_on(register(&hs, &alice));
     rt.block_on(register(&hs, &bob));

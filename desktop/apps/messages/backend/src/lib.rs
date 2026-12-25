@@ -190,6 +190,13 @@ pub struct Messages {
     allow_http: bool,
 }
 
+impl Drop for Messages {
+    fn drop(&mut self) {
+        let _in_rt = self.rt.enter();
+        self.core.close();
+    }
+}
+
 impl Messages {
     /// The app with its folder at `dir` and its secrets in `keyring`.
     /// `allow_http`: a server may be a plain `http://` address (test builds
