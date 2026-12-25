@@ -765,7 +765,9 @@ impl Executor {
         ids.len()
     }
 
-    pub async fn decline(&self, id: Uuid) {
+    /// Says no to a waiting request. False when nothing was waiting under
+    /// `id` (never was, or already answered).
+    pub async fn decline(&self, id: Uuid) -> bool {
         let was_waiting = self.pending.lock().unwrap().remove(&id).is_some();
         if was_waiting {
             self.settled(
@@ -776,6 +778,7 @@ impl Executor {
                 None,
             );
         }
+        was_waiting
     }
 
     pub async fn undo_last(&self) -> Result<String, ExecError> {

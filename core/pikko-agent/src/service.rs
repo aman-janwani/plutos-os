@@ -171,6 +171,9 @@ fn only_looks(req: &Request) -> bool {
     )
 }
 
+const NOT_WAITING_TO_DECLINE: &str =
+    "That request isn't waiting any more, so there's nothing to decline.";
+
 fn locked_refusal() -> Response {
     Response::Refused {
         message: LOCKED_REFUSAL.into(),
@@ -750,13 +753,13 @@ impl Service {
                     };
                 }
                 // A request that isn't waiting (never was, or was already
-                // answered) can't be declined; saying so is not "Okay".
-                if self.executor.pending_question(id).is_none() {
+                // answered) can't be declined; "Okay" would be untrue, and so
+                // would "nothing was changed" after an approval.
+                if !self.executor.decline(id).await {
                     return Response::Error {
-                        message: ExecError::UnknownApproval.to_string(),
+                        message: NOT_WAITING_TO_DECLINE.into(),
                     };
                 }
-                self.executor.decline(id).await;
                 Response::Done {
                     message: "Okay, I won't do that.".into(),
                     place: None,

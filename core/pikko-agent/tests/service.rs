@@ -1423,7 +1423,7 @@ async fn declining_an_id_that_is_not_waiting_says_so() {
         .await;
     match resp {
         Response::Error { message } => {
-            assert!(message.contains("isn't waiting any more"), "{message}")
+            assert!(message.contains("nothing to decline"), "{message}")
         }
         other => panic!("{other:?}"),
     }
