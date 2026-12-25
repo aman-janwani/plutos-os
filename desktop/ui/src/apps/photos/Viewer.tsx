@@ -52,8 +52,10 @@ export function Viewer({ index, pages, onIndex, onClose, onDeleted, onSaved }: P
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const stage = useRef<HTMLDivElement>(null);
-  /** Whether the viewer has moved to another photo: only then is it said. */
-  const [moved, setMoved] = useState(false);
+  /** Whether the viewer has moved to another photo: only then is a photo said. */
+  const moved = useRef(false);
+  /** What a screen reader is told: the photo's name and place, once each time it changes. */
+  const [said, setSaid] = useState("");
   const frame = useRef<HTMLDivElement>(null);
   /** The frame's size, and the picture's own: a zoomed photo is drawn larger, not scaled,
    * so that scrolling reaches every edge of it (a transform grows it past the top and left too). */
@@ -69,13 +71,20 @@ export function Viewer({ index, pages, onIndex, onClose, onDeleted, onSaved }: P
     if (it === undefined) pages.ensure(index).then(() => tick((n) => n + 1));
   }, [index, it === undefined]);
 
+  // Another photo starts at no zoom, before any key pressed after the move is handled
+  // (a layout effect runs before the next event; a plain effect could run after a +).
+  useLayoutEffect(() => {
+    if (id === undefined) return;
+    setZoom(0);
+    setNatural(null);
+    if (moved.current && it) setSaid(`${it.name}, ${index + 1} of ${total.toLocaleString()}`);
+  }, [id]);
+
   useEffect(() => {
     if (id === undefined) return;
     let live = true;
     setOpen(null);
     setProblem(null);
-    setZoom(0);
-    setNatural(null);
     appCall({ call: "photos_open", args: { id } }).then(
       (r) => live && setOpen(r as OpenReply),
       (e: unknown) => live && setProblem(words(e)),
@@ -88,7 +97,7 @@ export function Viewer({ index, pages, onIndex, onClose, onDeleted, onSaved }: P
   const go = (d: number) => {
     const next = index + d;
     if (next >= 0 && next < total) {
-      setMoved(true);
+      moved.current = true;
       onIndex(next);
     }
   };
@@ -196,7 +205,7 @@ export function Viewer({ index, pages, onIndex, onClose, onDeleted, onSaved }: P
         </span>
         {/* A screen reader hears the name and place once a move has shown another photo. */}
         <span class="ph-said" aria-live="polite" dir="auto">
-          {moved && it ? `${it.name}, ${index + 1} of ${total.toLocaleString()}` : ""}
+          {said}
         </span>
         <button type="button" class="ph-key" aria-label="Zoom out" disabled={zoom === 0} onClick={() => setZoom(zoom - 1)}>
           −

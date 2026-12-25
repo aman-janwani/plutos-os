@@ -100,6 +100,27 @@ test("the viewer says which photo is showing after a move, once", async ({ page 
   await expect(said).toHaveText("Photo 2.jpg, 2 of 60");
 });
 
+test("the viewer says a photo again only when it moves to another, not when the list grows", async ({ page }) => {
+  await setReply(page, "photos_open", OPEN);
+  await setReply(page, "photos_edit_preview", { preview: "/wallpaper/thumbs/dawn.jpg" });
+  await setReply(page, "photos_edit_save", { name: "Photo 1 (edited).jpg" });
+  await page.getByRole("button", { name: "Photo 1.jpg" }).click();
+  const said = page.locator('.ph-viewer [aria-live="polite"]');
+  await page.keyboard.press("ArrowRight");
+  await expect(said).toHaveText("Photo 2.jpg, 2 of 60");
+  await page.keyboard.press("ArrowLeft");
+  await expect(said).toHaveText("Photo 1.jpg, 1 of 60");
+  // A saved copy is listed first: the photo shown is now second of 61, but it is the same photo.
+  await page.getByRole("button", { name: "Rotate", exact: true }).click();
+  const copy = { ...PHOTOS[0]!, id: 61, name: "Photo 1 (edited).jpg" };
+  await setReply(page, "photos_list", { items: [copy, ...PHOTOS], total: 61, scan: { running: false, done: 0, total: 0, cancelled: false } });
+  await page.getByRole("button", { name: "Save a copy" }).click();
+  await expect.poll(async () => (await appCalls(page)).filter((c) => c.call === "photos_list").length, { timeout: 5000 }).toBeGreaterThan(2);
+  await page.getByRole("button", { name: "Back to photo" }).click();
+  await expect(page.locator(".ph-count")).toHaveText("2 of 61");
+  await expect(said).toHaveText("Photo 1.jpg, 1 of 60");
+});
+
 test("after Save a copy, the editor stays on the photo it has, though the copy comes before it", async ({ page }) => {
   await setReply(page, "photos_open", { id: 1, name: "Photo 1.jpg", w: 1600, h: 1100, taken: null, place: null, size: 1_200_000, view: "/wallpaper/thumbs/dawn.jpg" });
   await setReply(page, "photos_edit_preview", { preview: "/wallpaper/thumbs/dawn.jpg" });
