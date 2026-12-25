@@ -189,3 +189,45 @@ fn midnight_and_late_evening_jobs_are_unchanged_too() {
         }
     }
 }
+
+/// Chile 2026 (the clocks go forward at midnight local, 6 September) and
+/// Lord Howe Island (forward by half an hour, 4 October 02:00 local).
+fn santiago() -> Arc<Zone> {
+    Arc::new(Zone {
+        now: AtomicI64::new(0),
+        fwd: at(2026, 9, 6, 0, 0, -4 * 3600),
+        back: at(2027, 4, 4, 0, 0, -3 * 3600),
+        winter: -4 * 3600,
+        summer: -3 * 3600,
+    })
+}
+
+fn lord_howe() -> Arc<Zone> {
+    Arc::new(Zone {
+        now: AtomicI64::new(0),
+        fwd: at(2026, 10, 4, 2, 0, 10 * 3600 + 1800),
+        back: at(2027, 4, 4, 2, 0, 11 * 3600),
+        winter: 10 * 3600 + 1800,
+        summer: 11 * 3600,
+    })
+}
+
+/// A job made a few minutes before the clocks jump over its time still runs,
+/// once, as they jump.
+#[test]
+fn a_job_made_just_before_the_jump_over_its_time_runs_at_the_jump() {
+    let cases: [(&str, Arc<Zone>, i64, i64); 5] = [
+        ("London", london(), 1, 30),
+        ("New York", new_york(), 2, 30),
+        ("Santiago", santiago(), 0, 30),
+        ("Lord Howe 02:00", lord_howe(), 2, 0),
+        ("Lord Howe 02:15", lord_howe(), 2, 15),
+    ];
+    for (name, z, h, m) in cases {
+        let fwd = z.fwd;
+        for minutes_before in [1, 15, 29] {
+            let got = runs(&z, h, m, fwd - minutes_before * 60, fwd + 3 * 3600);
+            assert_eq!(got, vec![fwd], "{name} made {minutes_before} min before");
+        }
+    }
+}

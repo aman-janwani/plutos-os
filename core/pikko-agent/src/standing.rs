@@ -144,8 +144,9 @@ pub fn latest_occurrence(sched: &JobSchedule, now: i64, offset: i64) -> Option<i
 /// The wall-clock time is worked out with the offset of `now`; it is then
 /// placed at the first moment that wall-clock time was on the clock. So a
 /// time in the hour that happens twice (clocks going back) is the first one,
-/// and the second never counts as a new time. A time the clocks skip keeps
-/// the plain answer, so the job still runs once, as the clocks jump.
+/// and the second never counts as a new time. A time the clocks skip is the
+/// moment they jump, so the job runs then, once, even if it was made a few
+/// minutes before.
 pub fn latest_occurrence_across_changes(
     sched: &JobSchedule,
     now: i64,
@@ -162,7 +163,27 @@ pub fn latest_occurrence_across_changes(
     .map(|o| wall - o)
     .filter(|&t| t <= now && offset_at(t) == wall - t)
     .min();
-    Some(first.unwrap_or(plain))
+    if let Some(first) = first {
+        return Some(first);
+    }
+    // No moment reads this time: the clocks skip it, and the job runs as they
+    // jump. That is the first moment of the new offset, in the day either side.
+    let (a, b) = (plain - 86400, plain + 86400);
+    let before = offset_at(a);
+    if offset_at(b) == before {
+        return Some(plain);
+    }
+    let (mut lo, mut hi) = (a, b);
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if offset_at(mid) == before {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    // A jump still to come has not made this time due yet.
+    Some(if hi <= now { hi } else { plain })
 }
 
 /// The first time after `now` that `sched` names.
