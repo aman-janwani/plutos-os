@@ -1,8 +1,8 @@
 // Photos as a white window (board PvPhotos): a month over the photos, with no
 // bar on top; by month or by place, and the note about edits, beside them.
 import { expect, test } from "@playwright/test";
-import { appCalls } from "./harness";
-import { drawn, openPhotos } from "./photos-view";
+import { appCalls, setReply } from "./harness";
+import { drawn, openPhotos, PHOTOS } from "./photos-view";
 
 test.beforeEach(async ({ page }) => {
   await openPhotos(page);
@@ -58,4 +58,25 @@ test("the viewer says which photo is showing after a move, once", async ({ page 
   await expect(said).toHaveText("Photo 3.jpg, 3 of 60");
   await page.keyboard.press("ArrowLeft");
   await expect(said).toHaveText("Photo 2.jpg, 2 of 60");
+
+test("after Save a copy, the editor stays on the photo it has, though the copy comes before it", async ({ page }) => {
+  await setReply(page, "photos_open", { id: 1, name: "Photo 1.jpg", w: 1600, h: 1100, taken: null, place: null, size: 1_200_000, view: "/wallpaper/thumbs/dawn.jpg" });
+  await setReply(page, "photos_edit_preview", { preview: "/wallpaper/thumbs/dawn.jpg" });
+  await setReply(page, "photos_edit_save", { name: "Photo 1 (edited).jpg" });
+  await page.getByRole("button", { name: "Photo 1.jpg" }).click();
+  await page.getByRole("button", { name: "Rotate", exact: true }).click();
+  // The host lists the copy first, as it sorts newest first.
+  const copy = { ...PHOTOS[0]!, id: 61, name: "Photo 1 (edited).jpg" };
+  await setReply(page, "photos_list", { items: [copy, ...PHOTOS], total: 61, scan: { running: false, done: 0, total: 0, cancelled: false } });
+  await page.getByRole("button", { name: "Save a copy" }).click();
+  await expect(page.getByText("Saved as Photo 1 (edited).jpg. The original is untouched.")).toBeVisible();
+  // The look through the folder ends and the list is asked for again.
+  await expect.poll(async () => (await appCalls(page)).filter((c) => c.call === "photos_list").length, { timeout: 5000 }).toBeGreaterThan(2);
+  await page.waitForTimeout(500);
+  const opened = async () => (await appCalls(page)).filter((c) => c.call === "photos_open").map((c) => (c.args as { id: number }).id);
+  expect(await opened()).not.toContain(61);
+  await expect(page.getByText("Saved as Photo 1 (edited).jpg. The original is untouched.")).toBeVisible();
+  await page.getByRole("button", { name: "Back to photo" }).click();
+  await expect(page.locator(".ph-count")).toHaveText("2 of 61");
+  expect(await opened()).not.toContain(61);
 });

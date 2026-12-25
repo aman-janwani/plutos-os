@@ -20,9 +20,29 @@ interface Props {
   onSaved(name: string): void;
 }
 
+/** Where the photo numbered `id` is among the loaded pages, looking out from `near`; null if it isn't there. */
+function placeOf(pages: Pages, id: number, near: number): number | null {
+  for (let d = 1; near - d >= 0 || near + d < pages.total; d++) {
+    if (pages.get(near + d)?.id === id) return near + d;
+    if (pages.get(near - d)?.id === id) return near - d;
+  }
+  return null;
+}
+
 export function Viewer({ index, pages, onIndex, onClose, onDeleted, onSaved }: Props) {
   const total = pages.total;
-  const it = pages.get(index);
+  // The photo shown is held by its number as well as its place. When the list changes
+  // under it (a saved copy is listed before it, newest first), the viewer follows the
+  // photo to its new place instead of showing, or editing, the one that took its place.
+  const shown = useRef<{ index: number; id: number } | null>(null);
+  const atIndex = pages.get(index);
+  const was = shown.current;
+  const follow = atIndex && was && was.index === index && was.id !== atIndex.id ? placeOf(pages, was.id, index) : null;
+  const it = follow === null ? atIndex : pages.get(follow);
+  if (it) shown.current = { index: follow ?? index, id: it.id };
+  useEffect(() => {
+    if (follow !== null) onIndex(follow);
+  }, [follow]);
   const id = it?.id;
   const [, tick] = useState(0);
   const [open, setOpen] = useState<OpenReply | null>(null);
