@@ -303,8 +303,6 @@ pub const CANT_SHOW_BUTTON: &str = "I can't show the button here.";
 /// it, just before or just after the picture was taken.
 pub const BUTTON_MOVED: &str = "The button moved while I looked, so I can't show it here.";
 
-/// The card's first line for a press on a web page (Task 44f): the site,
-
 /// `card`, saying that only this computer may say yes to it when
 /// `only_here` (a card made for it when there was none).
 fn computer_only_card(card: Option<ApprovalCard>, only_here: bool) -> Option<ApprovalCard> {
@@ -318,6 +316,7 @@ fn computer_only_card(card: Option<ApprovalCard>, only_here: bool) -> Option<App
     Some(c)
 }
 
+/// The card's first line for a press on a web page (Task 44f): the site,
 /// as its browser gives it, so a page can't pass for another.
 pub fn site_card_words(site: &str) -> String {
     format!("This is on {}.", shown_site(site))
