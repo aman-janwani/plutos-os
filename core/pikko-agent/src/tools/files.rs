@@ -230,12 +230,17 @@ fn incomplete_note(r: &FindResult) -> String {
 pub fn result_text(r: &FindResult) -> String {
     let mut out = hits_text(&r.hits);
     let note = incomplete_note(r);
-    if r.hits.is_empty() && !note.is_empty() {
-        out = "I didn't find any files like that.".into();
-    }
     if !note.is_empty() {
-        out.push_str(if r.hits.is_empty() { "" } else { "\n" });
-        out.push_str(note.trim_start());
+        // After a list the note starts a new line; after the one-sentence
+        // "didn't find" answer it follows with a space (the note has one).
+        if !r.hits.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(if r.hits.is_empty() {
+            &note
+        } else {
+            note.trim_start()
+        });
     }
     out
 }
