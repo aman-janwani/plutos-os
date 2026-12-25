@@ -17,6 +17,9 @@ A row with nothing to go on says "no data"; it is never a placeholder.
 # Task 27's rule: the invoke timeout stays at least 4 times the p99.
 INVOKE_TIMEOUT_MS = 2000.0
 INVOKE_MARGIN = 4
+# plutos-agent-v1's invoke_refused reason for a scene's 65th invoke in one
+# second; the bench presses back to back, so it meets this cap.
+RATE_LIMITED = 2
 OVERHEAD_TARGET_MS = 10.0
 DEFAULT_RING = 262144
 # Task 37's line: canvas_fps changes only when the helper takes more than
@@ -140,7 +143,11 @@ def invoke_row(d, target):
     cells, worst = [], None
     for label, ms_lines in groups(lines, "invoke").items():
         got = [m["ms"] for m in ms_lines if m.get("ms") is not None]
-        bad = len(ms_lines) - len(got) + sum(1 for m in ms_lines if m.get("status") not in (None, "done"))
+        refused = [m["refused"] for m in ms_lines if m.get("refused") is not None]
+        capped = sum(1 for r in refused if r == RATE_LIMITED)
+        others = sorted({r for r in refused if r != RATE_LIMITED})
+        bad = (len(ms_lines) - len(got) - len(refused)
+               + sum(1 for m in ms_lines if m.get("status") not in (None, "done")))
         if not got:
             cells.append(f"{label}: no answer ({len(ms_lines)})")
             continue
@@ -148,6 +155,11 @@ def invoke_row(d, target):
         worst = p99 if worst is None else max(worst, p99)
         cell = (f"{label}: p50 {ms(pct(got, 50))} / p95 {ms(pct(got, 95))} / "
                 f"p99 {ms(p99)} ms ({len(got)})")
+        if capped:
+            cell += f", {capped} over the compositor's 64 invokes a second"
+        if others:
+            n = len(refused) - capped
+            cell += f", {n} refused (reason {', '.join(str(r) for r in others)})"
         if bad:
             cell += f", {bad} not done"
         cells.append(cell)
