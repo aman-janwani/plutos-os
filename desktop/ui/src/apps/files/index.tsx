@@ -803,14 +803,22 @@ function Files({ app }: { app: AppApi }) {
     const rs = chosen();
     if (rs.length === 0) return;
     let last: FilesDone | null = null;
+    let put = 0;
+    let refused = 0;
+    let why = "";
     for (const r of rs) {
       try {
         last = (await appCall({ call: "files_bin_restore", args: { token: r.token } })) as FilesDone;
+        put += 1;
       } catch (e) {
+        if (refused === 0) why = words(e);
+        refused += 1;
         fail(e);
       }
     }
-    if (last) say(last.message);
+    // Some put back and some not: the message says what is still in the Bin, and why.
+    if (last && refused > 0) say(`Put back ${countWords(put)}. ${countWords(refused)} ${refused === 1 ? "is" : "are"} still in the Bin: ${why}`);
+    else if (last) say(last.message);
     void loadBin(true);
   };
 
