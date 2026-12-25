@@ -717,6 +717,29 @@ test("asking for an alarm never makes a job, and other things still do", () => {
   }
 });
 
+test("an ordinary question or remark is asked, not drafted as a job", () => {
+  for (const said of [
+    "How many people visit Paris every day?",
+    "What do cats do every night?",
+    "how many people visit Paris every day",
+    "Keep in mind that I am vegetarian",
+    "Keep it short: what is a black hole?",
+  ]) {
+    expect(draftFrom(said), said).toBeNull();
+  }
+  // Asking for a standing job is still one, as a question too.
+  for (const said of [
+    "Can you check my bills every day?",
+    "Could you tidy my downloads every Sunday evening?",
+    "Keep my Downloads tidy",
+    "Keep the desktop clean",
+    "Keep an eye on my disk space",
+    "Please keep track of my bills",
+  ]) {
+    expect(draftFrom(said), said).not.toBeNull();
+  }
+});
+
 test("the menu bar says how many jobs run", async ({ page }) => {
   await mount(page, "menubar", [{ event: "jobs_running", data: { running: 2, waiting: 0 } }]);
   await expect(page.getByText("2 jobs running")).toBeVisible();

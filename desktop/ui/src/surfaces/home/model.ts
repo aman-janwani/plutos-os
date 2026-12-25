@@ -175,6 +175,11 @@ function clock(text: string): string | null {
  * assistant sets or hands on. "An alarming report" is not one. */
 const AN_ALARM = /\b(?:alarms?|wake (?:me|us)|get (?:me|us) up)\b/i;
 
+/** Words that start a request rather than a question. */
+const A_REQUEST = /^(?:please|can you|could you|will you|would you)\b/i;
+/** Words that start a question. */
+const A_QUESTION = /^(?:how|what|why|when|where|who|whom|whose|which|is|are|was|were|do|does|did)\b/i;
+
 /** A standing job drafted from what the person typed, when it reads as one
  * ("Every Sunday evening, check my bills"; "Keep my Downloads tidy").
  * A local rule, not the model: the person reads and changes the card before
@@ -182,8 +187,14 @@ const AN_ALARM = /\b(?:alarms?|wake (?:me|us)|get (?:me|us) up)\b/i;
 export function draftFrom(text: string): HomeJobSpec | null {
   const t = text.trim().replace(/\s+/g, " ");
   if (t.length < 8 || t.length > 400 || AN_ALARM.test(t)) return null;
+  // A question is asked: "How many people visit Paris every day?". One that
+  // asks for something to be done ("Can you check my bills every day?") is
+  // a job.
+  if (!A_REQUEST.test(t) && (t.includes("?") || A_QUESTION.test(t))) return null;
   const every = /\b(?:every|each)\s+(day|morning|evening|night|afternoon|weekday|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b(?:\s+(morning|evening|night|afternoon))?/i.exec(t);
-  const keep = /^(?:please\s+|can you\s+|could you\s+)?keep\b/i.test(t);
+  // "Keep my Downloads tidy", "Keep an eye on my disk": not "Keep in mind
+  // that ..." or "Keep it short".
+  const keep = /^(?:please\s+|can you\s+|could you\s+)?keep\s+(?:my|the|our|all|an eye on|track of|watch)\b/i.test(t);
   if (!every && !keep) return null;
   let schedule: HomeSchedule = { kind: "daily", at: "08:00" };
   if (every) {
