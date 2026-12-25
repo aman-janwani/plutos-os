@@ -63,3 +63,17 @@ fn an_unsupported_formula_no_longer_in_the_way_once_the_cell_is_replaced() {
     assert_eq!(e.value(0, 0, 0), Value::Number(4.0));
     assert_eq!(e.value(0, 0, 1), Value::Number(8.0));
 }
+
+#[test]
+fn a_refused_cycle_on_an_unsupported_cell_leaves_its_dependents_errors() {
+    // A1 cannot be calculated, B1 uses it; typing =B1 into A1 is a cycle and is refused.
+    let mut e = Engine::new(&book(&[(0, 0, "=MEDIAN(1,2)"), (0, 1, "=A1*2")]), TODAY);
+    assert!(matches!(e.value(0, 0, 1), Value::Error(_)));
+    assert!(matches!(e.set(0, 0, 0, "=B1"), Err(CalcError::Cycle)));
+    assert_eq!(e.value(0, 0, 0), Value::Error("#NAME?"));
+    assert!(
+        matches!(e.value(0, 0, 1), Value::Error(_)),
+        "B1 went back to a number: {:?}",
+        e.value(0, 0, 1)
+    );
+}

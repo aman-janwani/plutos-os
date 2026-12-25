@@ -245,11 +245,23 @@ impl Engine {
         self.model.evaluate();
         if input.starts_with('=') && matches!(self.value(sheet, row, col), Value::Error("#CIRC!")) {
             // Refuse the edit and put everything back.
-            let _ = self.put(key, old_input.as_deref().unwrap_or(""));
-            self.model.evaluate();
-            if let Some(t) = old_rejected {
-                self.rejected.insert(key, t);
+            match old_rejected {
+                // The cell held a formula Plutos cannot calculate: the model holds an
+                // error there again (see `new`), not an empty cell.
+                Some(t) => {
+                    let _ = self.model.set_user_input(
+                        sheet as u32,
+                        row as i32 + 1,
+                        col as i32 + 1,
+                        "=NA()".to_string(),
+                    );
+                    self.rejected.insert(key, t);
+                }
+                None => {
+                    let _ = self.put(key, old_input.as_deref().unwrap_or(""));
+                }
             }
+            self.model.evaluate();
             return Err(CalcError::Cycle);
         }
         if input.is_empty() {
