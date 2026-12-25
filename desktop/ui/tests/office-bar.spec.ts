@@ -5,6 +5,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { appCalls, emitApp, fileCommand, mountApp } from "./harness";
+import { PALETTE } from "../src/apps/slides/types";
 
 const run = (text: string, bold = false) => ({ text, bold, italic: false, underline: false, font: null, size_pt: null, color: null, link: null });
 const para = (text: string) => ({ type: "paragraph", align: "Left", runs: [run(text)] });
@@ -356,7 +357,9 @@ test("Slides: the layout and theme are in the bar, and a picture where the layou
   await expect(pick("Layout")).toHaveValue("Picture");
   await pick("Theme").selectOption("Dark");
   await expect(editor(page, "slides").locator(".edfoot")).toContainText("Not saved yet");
-  await expect(editor(page, "slides").locator(".stage .slide")).toHaveCSS("background-color", "rgb(22, 20, 26)");
+  // The slide's own colour, not one of the app's.
+  const [r, g, b] = PALETTE.Dark.bg.match(/[0-9a-f]{2}/gi)!.map((v) => parseInt(v, 16));
+  await expect(editor(page, "slides").locator(".stage .slide")).toHaveCSS("background-color", `rgb(${r}, ${g}, ${b})`);
 });
 
 test("Slides: Present from here is under More and starts at the slide shown", async ({ page }) => {
