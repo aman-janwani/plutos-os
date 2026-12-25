@@ -380,6 +380,41 @@ const FIXTURES: Fixture[] = [
   },
 ];
 
+/** The lock screen: pikko-lock tells it high contrast and less motion as the shell tells its
+ * surfaces. Its text scale is WebKit's, not the page's, so only those two are checked here. */
+const LOCK_VIEW: Event = {
+  event: "lock_view",
+  data: {
+    time: "10:42",
+    date: "Friday 27 November",
+    cards: [{ kind: "updates", text: "3 updates installed. Nothing needs a restart." }],
+    held: "2 notifications are waiting.",
+  },
+};
+const LOCK_FIXTURES: Fixture[] = [
+  { name: "lock screen, with cards", surface: "lock", events: [LOCK_VIEW] },
+  {
+    name: "lock screen, wrong password",
+    surface: "lock",
+    events: [LOCK_VIEW, { event: "lock_auth", data: { state: { kind: "wrong", attempts: 1 } } }, { event: "lock_caps", data: { on: true } }],
+  },
+  {
+    name: "lock screen, an alarm rings",
+    surface: "lock",
+    events: [
+      LOCK_VIEW,
+      { event: "ringing", data: { rings: [{ id: 3, kind: "alarm", time: "7:00", label: "Alarm", name: null }], missed: [] } },
+    ],
+    settle: (page) => expect(page.locator('[data-part="ring"] button[aria-disabled]')).toHaveCount(0),
+  },
+  {
+    name: "lock screen, a missed alarm",
+    surface: "lock",
+    events: [LOCK_VIEW, { event: "ringing", data: { rings: [], missed: [{ id: 9, text: "You missed the 8:30 alarm." }] } }],
+    settle: (page) => expect(page.locator('[data-part="missed"] button[aria-disabled]')).toHaveCount(0),
+  },
+];
+
 async function open(page: Page, f: Fixture) {
   await mount(page, f.surface, f.events, f.opts);
   await f.settle?.(page);
@@ -560,6 +595,23 @@ for (const f of FIXTURES) {
       .filter((b) => Math.abs(b.now - b.px * 1.5) > 0.05)
       .map((b) => `${b.what}: ${b.px}px -> ${b.now}px`);
     expect(wrong).toEqual([]);
+  });
+}
+
+for (const f of LOCK_FIXTURES) {
+  test(`axe, plain and high contrast: ${f.name}`, async ({ page }) => {
+    await open(page, f);
+    expect(await serious(page)).toEqual([]);
+    await emit(page, a11y(true, false, 1));
+    await expect(page.locator("html")).toHaveAttribute("data-hc", "");
+    expect(await serious(page)).toEqual([]);
+  });
+
+  test(`high contrast is at least 7:1: ${f.name}`, async ({ page }) => {
+    await open(page, f);
+    await emit(page, a11y(true, false, 1));
+    await expect(page.locator("html")).toHaveAttribute("data-hc", "");
+    expect(await faintText(page, 7)).toEqual([]);
   });
 }
 

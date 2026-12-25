@@ -134,6 +134,11 @@ fn parse_str(s: &str) -> Option<String> {
     (!inner.contains('\'') && !inner.contains('\\')).then(|| inner.to_string())
 }
 
+/// `reduced-motion` as `gsettings get` prints it.
+fn parse_reduced_motion(s: &str) -> Option<bool> {
+    parse_bool(s)
+}
+
 fn parse_accel(s: &str) -> Option<AccelProfile> {
     match parse_str(s)?.as_str() {
         "flat" => Some(AccelProfile::Flat),
@@ -186,7 +191,7 @@ fn read_stored(deadline: Instant) -> Stored {
             .and_then(|v| parse_bool(&v))
             .unwrap_or(false),
         reduce_motion: get(A11Y_IFACE, "reduced-motion")
-            .and_then(|v| parse_bool(&v))
+            .and_then(|v| parse_reduced_motion(&v))
             .unwrap_or(false),
     }
 }
@@ -274,5 +279,21 @@ pub fn labwc_config_for_session(pkg_dir: &Path, runtime: &Path) -> PathBuf {
             );
             pkg_dir.to_path_buf()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// GNOME 50's `reduced-motion` is a choice of words, which `gsettings get`
+    /// prints quoted.
+    #[test]
+    fn reduced_motion_is_read_as_gnome_prints_it() {
+        assert_eq!(parse_reduced_motion("'reduce'"), Some(true));
+        assert_eq!(parse_reduced_motion("'no-preference'"), Some(false));
+        assert_eq!(parse_reduced_motion("'something-new'"), Some(false));
+        assert_eq!(parse_reduced_motion("reduce"), None);
+        assert_eq!(parse_reduced_motion(""), None);
     }
 }

@@ -67,3 +67,41 @@ pub fn watch(changed: impl Fn(A11yPrefs) + 'static) -> (A11yPrefs, Watch) {
         Watch { _settings: kept },
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An installed schema, its values kept in `backend`.
+    fn opened(
+        backend: &gio::SettingsBackend,
+        schema: &str,
+    ) -> (gio::Settings, gio::SettingsSchema) {
+        let found = gio::SettingsSchemaSource::default()
+            .and_then(|s| s.lookup(schema, true))
+            .unwrap_or_else(|| panic!("{schema} isn't installed here"));
+        (gio::Settings::new_full(&found, Some(backend), None), found)
+    }
+
+    /// GNOME 50's `reduced-motion` is a choice of words: 'reduce' is less
+    /// motion, whatever the animations key says.
+    #[test]
+    fn reduce_is_less_motion() {
+        let backend = gio::memory_settings_backend_new();
+        let a11y = opened(&backend, A11Y_SCHEMA);
+        let iface = opened(&backend, INTERFACE_SCHEMA);
+        assert!(
+            a11y.1.has_key(REDUCED_MOTION_KEY),
+            "this GNOME has no reduced-motion key (it came in GNOME 50)"
+        );
+        assert!(!read(Some(&a11y), Some(&iface)).reduced_motion);
+        a11y.0.set_string(REDUCED_MOTION_KEY, "reduce").unwrap();
+        let p = read(Some(&a11y), Some(&iface));
+        assert!(p.reduced_motion);
+        assert!(p.enable_animations);
+        a11y.0
+            .set_string(REDUCED_MOTION_KEY, "no-preference")
+            .unwrap();
+        assert!(!read(Some(&a11y), Some(&iface)).reduced_motion);
+    }
+}

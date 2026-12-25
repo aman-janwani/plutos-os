@@ -28,15 +28,11 @@ use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
 use gtk4_session_lock::Instance;
 use pikko_auth::{AuthOutcome, Authenticator, PamAuth};
-use pikko_bridge::{
-    Call, Event, LockAuthState, LockCard, NativeSlot, Rect, RingingView, Surface, TextScale,
-};
+use pikko_bridge::{Call, Event, LockAuthState, LockCard, NativeSlot, Rect, RingingView, Surface};
 use pikko_lock::{ask, shellinfo, since, slept};
 use pikko_login::session::{SessionRef, own_session, set_locked_hint};
 use pikko_ringer::client;
-use pikko_shell_core::a11y::{
-    A11Y_SCHEMA, ANIMATIONS_KEY, INTERFACE_SCHEMA, REDUCED_MOTION_KEY, web_zoom_level,
-};
+use pikko_shell_core::a11y::{A11Y_SCHEMA, INTERFACE_SCHEMA, web_zoom_level};
 use pikko_shell_core::agent::AgentClient;
 use pikko_signin_core::slept::held_text;
 use pikko_web_host::password::PasswordField;
@@ -549,24 +545,12 @@ fn load_page(view: &WebView) {
     ));
 }
 
-/// What the page is told of the person's settings, as the shell tells its pages: with Settings'
-/// "Reduce motion" on, or GNOME's animations off, nothing on it moves and the planet is simply
-/// there. WebKit's own `prefers-reduced-motion` didn't follow them in the rig: with animations off
-/// the planet still rose. The text scale is WebKit's ([`page_scale`]), so the page's own stays 1;
-/// high contrast stays the shell's.
+/// What the page is told of the person's settings ([`pikko_lock::a11y`]).
 fn a11y() -> Event {
-    let on = |schema: &str, key: &str| {
-        let known = gio::SettingsSchemaSource::default()
-            .and_then(|s| s.lookup(schema, true))
-            .is_some_and(|s| s.has_key(key));
-        known.then(|| gio::Settings::new(schema).boolean(key))
-    };
-    Event::A11y {
-        high_contrast: false,
-        reduce_motion: on(INTERFACE_SCHEMA, ANIMATIONS_KEY) == Some(false)
-            || on(A11Y_SCHEMA, REDUCED_MOTION_KEY) == Some(true),
-        text_scale: TextScale::new(1.0),
-    }
+    pikko_lock::a11y::page_a11y(
+        pikko_lock::a11y::installed(A11Y_SCHEMA).as_ref(),
+        pikko_lock::a11y::installed(INTERFACE_SCHEMA).as_ref(),
+    )
 }
 
 /// How many of the window's pixels one of the page's is: WebKit draws the page larger by the
