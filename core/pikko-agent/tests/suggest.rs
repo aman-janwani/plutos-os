@@ -554,3 +554,39 @@ fn plain_file_searches_match_fixed_patterns_and_nothing_else() {
         assert!(parse_request(no).is_none(), "{no}");
     }
 }
+
+#[test]
+fn a_search_with_words_no_pattern_understood_goes_to_the_model() {
+    use pikko_agent::tools::files::parse_request;
+    // Dropped silently before: these listed every PDF.
+    for no in [
+        "find my pdfs in Downloads",
+        "find my pdfs from Downloads",
+        "find my pdfs from March",
+        "find my photos from last summer",
+        "find files named budget in Documents",
+        "find my pdfs from the last 7 days in Downloads",
+        "find my pdfs containing invoices",
+    ] {
+        assert!(parse_request(no).is_none(), "{no}");
+    }
+    // "From last week" and "from last month" are read as 7 and 30 days.
+    let c = parse_request("Find my pdfs from last month").unwrap();
+    assert_eq!(c.args, json!({"ext": ["pdf"], "modified_within_days": 30}));
+    let c = parse_request("find my photos from the last week").unwrap();
+    assert_eq!(c.args["modified_within_days"], 7);
+    assert_eq!(c.args["ext"], json!(["jpg", "jpeg", "png", "heic"]));
+    // These work as before.
+    let c = parse_request("Find my photos from the last 7 days").unwrap();
+    assert_eq!(c.args["modified_within_days"], 7);
+    let c = parse_request("find files named budget larger than 5 MB").unwrap();
+    assert_eq!(
+        c.args,
+        json!({"min_size": 5 * 1024 * 1024, "name": "budget"})
+    );
+    let c = parse_request("find files named budget from the last 30 days").unwrap();
+    assert_eq!(
+        c.args,
+        json!({"name": "budget", "modified_within_days": 30})
+    );
+}

@@ -230,27 +230,36 @@ struct Patterns {
     named: Regex,
     larger: Regex,
     recent: Regex,
+    last_period: Regex,
 }
 
 fn patterns() -> &'static Patterns {
     static P: OnceLock<Patterns> = OnceLock::new();
     P.get_or_init(|| Patterns {
         lead: Regex::new(r"(?i)^(?:please\s+)?(?:find|search\s+for|look\s+for|list)\s+(?:me\s+)?(?:all\s+)?(?:of\s+)?(?:the\s+|my\s+)?(.+)$").unwrap(),
-        named: Regex::new(r"(?i)\b(?:named|called)\s+([\w.\- ]{1,60}?)(?:\s+(?:larger|bigger|from|modified|changed)\b.*)?$").unwrap(),
+        named: Regex::new(r"(?i)\b(?:named|called)\s+([\w.\- ]{1,60}?)(?:\s+(?:larger|bigger|from|in|modified|changed)\b.*)?$").unwrap(),
         larger: Regex::new(r"(?i)\b(?:larger|bigger)\s+than\s+(\d{1,6})\s*(kb|mb|gb)\b").unwrap(),
         recent: Regex::new(r"(?i)\b(?:from|in|modified\s+in|changed\s+in)\s+the\s+(?:last|past)\s+(\d{1,4})\s+days?\b").unwrap(),
+        last_period: Regex::new(r"(?i)\b(?:from|in|modified\s+in|changed\s+in)\s+(?:the\s+)?(?:last|past)\s+(week|month)\b").unwrap(),
     })
 }
 
 /// A fixed pattern for a plain file search, such as "find my pdfs" or "find
-/// files named budget larger than 5 MB". Anything else goes to the model.
+/// files named budget larger than 5 MB". Anything else goes to the model,
+/// including a request with words no pattern understood ("in Downloads").
 pub fn parse_request(text: &str) -> Option<ToolCall> {
     let p = patterns();
     let t = text.trim().trim_end_matches(['.', '!', '?']).trim();
     let rest = p.lead.captures(t)?.get(1)?.as_str().to_string();
     let lower = rest.to_lowercase();
+    if lower.len() != rest.len() {
+        return None; // offsets would not line up; let the model read it
+    }
     let mut args = json!({});
     let mut matched = false;
+    // The parts of the request a pattern understood; what is left over must
+    // be nothing, or the one word for a kind of file.
+    let mut understood: Vec<(usize, usize)> = Vec::new();
     if let Some(c) = p.larger.captures(&lower) {
         let n: u64 = c[1].parse().ok()?;
         let mult = match &c[2] {
@@ -259,38 +268,43 @@ pub fn parse_request(text: &str) -> Option<ToolCall> {
             _ => 1024 * 1024 * 1024,
         };
         args["min_size"] = json!(n * mult);
+        understood.push((c.get(0)?.start(), c.get(0)?.end()));
         matched = true;
     }
     if let Some(c) = p.recent.captures(&lower) {
         args["modified_within_days"] = json!(c[1].parse::<u64>().ok()?);
+        understood.push((c.get(0)?.start(), c.get(0)?.end()));
+        matched = true;
+    } else if let Some(c) = p.last_period.captures(&lower) {
+        args["modified_within_days"] = json!(if &c[1] == "week" { 7 } else { 30 });
+        understood.push((c.get(0)?.start(), c.get(0)?.end()));
         matched = true;
     }
     if let Some(c) = p.named.captures(&rest) {
         args["name"] = json!(c[1].trim());
+        understood.push((c.get(0)?.start(), c.get(1)?.end()));
         matched = true;
     }
-    let subject = lower
+    let mut left = lower.clone().into_bytes();
+    for (start, end) in understood {
+        left[start..end].fill(b' ');
+    }
+    let left = String::from_utf8(left).ok()?;
+    let subject: Vec<&str> = left
         .split_whitespace()
-        .take_while(|w| {
-            !matches!(
-                *w,
-                "named" | "called" | "larger" | "bigger" | "from" | "in" | "modified" | "changed"
-            )
-        })
-        .collect::<Vec<_>>();
-    let subject: Vec<&str> = subject
-        .into_iter()
         .filter(|w| !matches!(*w, "files" | "file" | "all"))
         .collect();
-    if let [word] = subject.as_slice() {
-        let word = word.trim_end_matches('s');
-        if let Some((_, exts)) = kind_words().iter().find(|(k, _)| *k == word) {
+    match subject.as_slice() {
+        [] => {}
+        [word] => {
+            let word = word.trim_end_matches('s');
+            let (_, exts) = kind_words().iter().find(|(k, _)| *k == word)?;
             args["ext"] = json!(exts);
             matched = true;
         }
+        _ => return None,
     }
-    // Anything the patterns don't fully understand goes to the model; so does
-    // "find files" with nothing to narrow it.
+    // "find files" with nothing to narrow it goes to the model too.
     matched.then(|| ToolCall {
         tool: ACTION.into(),
         args,
