@@ -7,6 +7,7 @@ use plutos_app::registry::Entry;
 /// Every framework app.
 #[rustfmt::skip]
 pub static APPS: &[Entry] = &[
+    Entry { id: "org.pikkoos.Mail", name: "Mail", command: "mail", aliases: &[], width: 960, height: 640, targets: false, owns: &["mail"], pap: true, make: Some(|| plutos_app::erase(pikko_mail::new())) },
     Entry { id: "org.pikkoos.Monitor", name: "System monitor", command: "monitor", aliases: &[], width: 720, height: 600, targets: false, owns: &["monitor"], pap: true, make: Some(|| plutos_app::erase(pikko_monitor::new())) },
 ];
 

@@ -50,8 +50,10 @@ const PLAIN = {
   attachments: [{ name: "order-list.pdf", size: 86016 }],
 };
 
-// What could reach the page if the backend's cleaning ever slipped: the
-// page's own policy must still load and run nothing from it.
+// The formatted part as the backend sends it: a tree, never markup. A tag
+// the page doesn't know (here, what a slip in the backend's cleaning could
+// let through) is drawn as its words only.
+const p = (...children: unknown[]) => ({ tag: "p", link: null, children });
 const HTML = {
   ...PLAIN,
   uid: 101,
@@ -61,7 +63,12 @@ const HTML = {
   to: ["asha@example.org"],
   message_id: null,
   text: "Your statement is ready.",
-  html: '<p>Your statement is ready</p><img src="https://track.example.net/open.gif"><img onerror="document.title=\'ran\'" src="x"><p><a href="#mail-link-0" rel="noopener noreferrer">See your statement</a></p>',
+  html: [
+    p("Your statement is ready"),
+    { tag: "img", link: null, children: [] },
+    { tag: "script", link: null, children: ["document.title = 'ran'"] },
+    p({ tag: "a", link: 0, children: ["See your statement"] }, " and ", { tag: "a", link: null, children: ["no address"] }),
+  ],
   links: ["https://northwind-statements.example.net/s?id=4410"],
   remote_pictures: 2,
   attachments: [],
@@ -164,9 +171,13 @@ test("a formatted mail loads no picture, runs nothing, and shows a link's addres
   await expect(reader.getByRole("status")).toHaveText(
     "2 pictures from the internet are hidden, because they can tell the sender you opened this.",
   );
-  // Both parts: the formatted one first, plain text a press away.
-  await expect(reader.getByRole("radio", { name: "Formatted" })).toHaveAttribute("aria-checked", "true");
+  // Both parts: plain text first (SPEC-0034), the formatted one a press away.
+  await expect(reader.getByRole("radio", { name: "Plain text" })).toHaveAttribute("aria-checked", "true");
+  await expect(reader.locator(".body.text")).toHaveText("Your statement is ready.");
+  await reader.getByRole("radio", { name: "Formatted" }).click();
   await expect(reader.locator(".body.html")).toContainText("Your statement is ready");
+  await expect(reader.locator(".body.html script, .body.html img")).toHaveCount(0);
+  await expect(reader.getByRole("link")).toHaveCount(1);
   await page.waitForTimeout(300);
   expect(outside).toEqual([]);
   expect(await page.title()).not.toBe("ran");

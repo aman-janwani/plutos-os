@@ -94,10 +94,11 @@ impl Engine {
 
     /// Runs `f` on the engine's thread. Keyring calls go in `f` outside
     /// `rt.block_on`; network work inside it.
-    pub fn run<T: Send + 'static>(
-        &self,
-        f: impl FnOnce(&Runtime) -> T + Send + 'static,
-    ) -> impl Future<Output = Result<T, String>> + use<T> {
+    pub fn run<T, F>(&self, f: F) -> impl Future<Output = Result<T, String>> + use<T, F>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Runtime) -> T + Send + 'static,
+    {
         let (done, answer) = futures_channel::oneshot::channel();
         let sent = self.tx.lock().unwrap().send(Box::new(move |rt| {
             let _ = done.send(f(rt));
@@ -169,6 +170,10 @@ type Session = async_imap::Session<Conn>;
 fn tls_config() -> Result<Arc<rustls::ClientConfig>, rustls::Error> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    // ring, as lettre's TLS and the rest of the lock use it. rustls marks it
+    // deprecated only because it has no post-quantum key exchange; aws-lc-rs
+    // would bring a C and CMake build into every package.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     Ok(Arc::new(
         rustls::ClientConfig::builder_with_provider(provider)

@@ -532,3 +532,17 @@ button {
   gap: 6px;
   width: 100%;
 }
+
+.body.html .mail-heading {
+  font-weight: var(--fw-semibold, 600);
+}
+
+.body.html table {
+  border-collapse: collapse;
+}
+
+.body.html td,
+.body.html th {
+  padding: 2px 6px;
+  vertical-align: top;
+}

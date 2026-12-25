@@ -2,8 +2,13 @@
 //! show. Pictures from the internet never load: their addresses are taken
 //! out and counted. Links keep only their words and a number; the page
 //! shows the real address before anything opens it.
+//!
+//! The page never parses a mail's HTML. It gets the cleaned mail as a tree
+//! ([`MailNode`]) of a few formatting elements and text, and draws it with
+//! its own elements, so text from a mail only ever reaches the page as text.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use mail_parser::{Address, MessageParser, MimeHeaders, PartType};
@@ -34,6 +39,33 @@ pub struct MailAttachment {
     pub size: u64,
 }
 
+/// A piece of a mail's formatted part: its words, or one of the elements in
+/// [`TAGS`] with what is inside it. A link (`a`) carries its number in
+/// [`MailMessage::links`], never its address.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(untagged)]
+#[ts(export, export_to = "../../ui/gen/")]
+pub enum MailNode {
+    Text(String),
+    Element {
+        tag: String,
+        link: Option<u32>,
+        children: Vec<MailNode>,
+    },
+}
+
+/// The elements a mail's formatted part keeps. Everything else goes, and
+/// what was inside it stays as long as it is not a script or a style.
+pub const TAGS: &[&str] = &[
+    "a", "abbr", "b", "blockquote", "br", "caption", "code", "dd", "del", "div", "dl", "dt", "em", "h1",
+    "h2", "h3", "h4", "h5", "h6", "hr", "i", "ins", "kbd", "li", "mark", "ol", "p", "pre", "q", "s",
+    "small", "span", "strong", "sub", "sup", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "u",
+    "ul",
+];
+const VOID: &[&str] = &["br", "hr"];
+/// Deeper than this, elements are left out and their contents kept.
+const MAX_DEPTH: usize = 48;
+
 /// One mail, as the page shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../ui/gen/")]
@@ -51,9 +83,10 @@ pub struct MailMessage {
     pub message_id: Option<String>,
     /// The plain text part, when the mail has one.
     pub text: Option<String>,
-    /// The HTML part, cleaned: no scripts, styles, forms or frames; links
-    /// as `#mail-link-<n>`; pictures without their addresses.
-    pub html: Option<String>,
+    /// The HTML part, cleaned, as a tree: only the elements in [`TAGS`],
+    /// links by number, no pictures (a picture's description stays, in
+    /// brackets).
+    pub html: Option<Vec<MailNode>>,
     /// The real address of each link in `html`, by its number.
     pub links: Vec<String>,
     /// How many pictures from the internet were taken out.
@@ -151,7 +184,7 @@ pub fn read(uid: u32, raw: &[u8]) -> Option<MailMessage> {
     let (html, links, remote_pictures) = match part_text(&m.html_body, true) {
         Some(h) => {
             let c = clean_html(&h);
-            (Some(c.html), c.links, c.remote_pictures)
+            (Some(c.tree), c.links, c.remote_pictures)
         }
         None => (None, Vec::new(), 0),
     };
@@ -182,7 +215,10 @@ pub fn read(uid: u32, raw: &[u8]) -> Option<MailMessage> {
 
 /// HTML made safe to put in the page.
 pub struct Cleaned {
+    /// The cleaned HTML, as ammonia wrote it.
     pub html: String,
+    /// The same, as the page gets it.
+    pub tree: Vec<MailNode>,
     pub links: Vec<String>,
     pub remote_pictures: u32,
 }
@@ -198,18 +234,28 @@ fn is_remote(value: &str) -> bool {
     v.starts_with("http:") || v.starts_with("https:") || v.starts_with("//") || v.starts_with("ftp:")
 }
 
-/// Cleans a mail's HTML with ammonia's defaults (no scripts, styles,
-/// forms, frames, event handlers or `style` attributes), then:
+/// Cleans a mail's HTML with ammonia: only the elements in [`TAGS`] and
+/// `img`, with no attributes but a link's `href` and a picture's `alt`
+/// (no scripts, styles, forms, frames, event handlers or `style`), then:
 /// - a picture's `src` and `srcset` are dropped; the ones from the internet
 ///   are counted;
 /// - a link to `http`, `https` or `mailto` becomes `#mail-link-<n>`, its
-///   address kept in `links`; any other link loses its address;
-/// - `<a>` gets `rel="noopener noreferrer"`.
+///   address kept in `links`; any other link loses its address.
 pub fn clean_html(html: &str) -> Cleaned {
     let found = Arc::new(Mutex::new(Found::default()));
     let f = Arc::clone(&found);
+    let mut tags: HashSet<&str> = TAGS.iter().copied().collect();
+    tags.insert("img");
     let mut b = ammonia::Builder::default();
-    b.url_schemes(["http", "https", "mailto"].into_iter().collect())
+    b.tags(tags)
+        .generic_attributes(HashSet::new())
+        .tag_attributes(
+            [("a", ["href"].into_iter().collect()), ("img", ["src", "srcset", "alt"].into_iter().collect())]
+                .into_iter()
+                .collect(),
+        )
+        .link_rel(None)
+        .url_schemes(["http", "https", "mailto"].into_iter().collect())
         .attribute_filter(move |element, attribute, value| {
             let mut f = f.lock().unwrap();
             match (element, attribute) {
@@ -238,10 +284,110 @@ pub fn clean_html(html: &str) -> Cleaned {
     let html = b.clean(html).to_string();
     let found = std::mem::take(&mut *found.lock().unwrap());
     Cleaned {
+        tree: tree(&html),
         html,
         links: found.links,
         remote_pictures: found.remote,
     }
+}
+
+/// Text as html5ever's serializer writes it: `&amp;`, `&lt;`, `&gt;`,
+/// `&quot;` and `&nbsp;` are its only escapes.
+fn unescape(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&nbsp;", "\u{a0}")
+        .replace("&amp;", "&")
+}
+
+/// The tree of HTML that [`clean_html`] wrote. It reads only what ammonia's
+/// serializer writes for the elements and attributes it keeps (no comments,
+/// no raw text); anything else is dropped. A link's `href` is
+/// `#mail-link-<n>`, so the tree keeps `n`; a picture is its description in
+/// brackets, or nothing.
+pub fn tree(cleaned: &str) -> Vec<MailNode> {
+    // The open elements: their tag and link, and the children so far. The
+    // first is the root, which has no tag. One past MAX_DEPTH, an element's
+    // contents go into its parent and its close is matched by `skipped`.
+    let mut open: Vec<(Option<(String, Option<u32>)>, Vec<MailNode>)> = vec![(None, Vec::new())];
+    let mut skipped: Vec<String> = Vec::new();
+    let push = |open: &mut Vec<(Option<(String, Option<u32>)>, Vec<MailNode>)>, n: MailNode| {
+        let kids = &mut open.last_mut().expect("the root stays").1;
+        match (kids.last_mut(), n) {
+            (Some(MailNode::Text(a)), MailNode::Text(b)) => a.push_str(&b),
+            (_, n) => kids.push(n),
+        }
+    };
+    let mut rest = cleaned;
+    while !rest.is_empty() {
+        let Some(lt) = rest.find('<') else {
+            push(&mut open, MailNode::Text(unescape(rest)));
+            break;
+        };
+        if lt > 0 {
+            push(&mut open, MailNode::Text(unescape(&rest[..lt])));
+        }
+        let Some(gt) = rest[lt..].find('>') else {
+            break;
+        };
+        let inner = &rest[lt + 1..lt + gt];
+        rest = &rest[lt + gt + 1..];
+        if let Some(name) = inner.strip_prefix('/') {
+            let name = name.trim().to_ascii_lowercase();
+            if skipped.last() == Some(&name) {
+                skipped.pop();
+                continue;
+            }
+            // Close up to the element of that name, if one is open.
+            if let Some(at) = open.iter().rposition(|(t, _)| t.as_ref().is_some_and(|(n, _)| *n == name)) {
+                while open.len() > at {
+                    let (t, children) = open.pop().expect("at least the root");
+                    let (tag, link) = t.expect("only the root has no tag");
+                    push(&mut open, MailNode::Element { tag, link, children });
+                }
+            }
+            continue;
+        }
+        let name: String = inner
+            .split(|c: char| c.is_ascii_whitespace() || c == '/')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let attr = |key: &str| -> Option<String> {
+            let at = inner.find(&format!(" {key}=\""))? + key.len() + 3;
+            let end = inner[at..].find('"')? + at;
+            Some(unescape(&inner[at..end]))
+        };
+        if name == "img" {
+            if let Some(alt) = attr("alt").map(|a| clean_line(&a, 200)).filter(|a| !a.trim().is_empty()) {
+                push(&mut open, MailNode::Text(format!("[{alt}]")));
+            }
+            continue;
+        }
+        if !TAGS.contains(&name.as_str()) {
+            continue;
+        }
+        let link = if name == "a" {
+            attr("href")
+                .and_then(|h| h.strip_prefix("#mail-link-").and_then(|n| n.parse().ok()))
+        } else {
+            None
+        };
+        if VOID.contains(&name.as_str()) {
+            push(&mut open, MailNode::Element { tag: name, link: None, children: Vec::new() });
+        } else if open.len() > MAX_DEPTH {
+            skipped.push(name);
+        } else {
+            open.push((Some((name, link)), Vec::new()));
+        }
+    }
+    while open.len() > 1 {
+        let (t, children) = open.pop().expect("more than the root");
+        let (tag, link) = t.expect("only the root has no tag");
+        push(&mut open, MailNode::Element { tag, link, children });
+    }
+    open.pop().map(|(_, kids)| kids).unwrap_or_default()
 }
 
 /// A folder's name from IMAP's modified UTF-7 (RFC 3501 5.1.3): `&...-`
@@ -324,6 +470,7 @@ mod tests {
         assert!(!c.html.contains("t.example"), "{}", c.html);
         assert!(!c.html.contains("src"), "{}", c.html);
         assert!(c.html.contains(r#"alt="Logo""#), "{}", c.html);
+        assert_eq!(c.tree, [MailNode::Text("[Logo]".into())]);
     }
 
     #[test]
@@ -336,7 +483,70 @@ mod tests {
         assert!(c.html.contains(r##"href="#mail-link-1""##), "{}", c.html);
         assert!(!c.html.contains("javascript"), "{}", c.html);
         assert!(!c.html.contains("file:"), "{}", c.html);
-        assert!(c.html.contains(r#"rel="noopener noreferrer""#), "{}", c.html);
+        assert!(!c.html.contains("title"), "{}", c.html);
+        let link = |n: u32, words: &str| MailNode::Element {
+            tag: "a".into(),
+            link: Some(n),
+            children: vec![MailNode::Text(words.into())],
+        };
+        let bare = |words: &str| MailNode::Element {
+            tag: "a".into(),
+            link: None,
+            children: vec![MailNode::Text(words.into())],
+        };
+        assert_eq!(
+            c.tree,
+            [
+                link(0, "See your statement"),
+                MailNode::Text(" ".into()),
+                bare("bad"),
+                MailNode::Text(" ".into()),
+                link(1, "Rosa"),
+                MailNode::Text(" ".into()),
+                bare("f"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_tree_has_only_its_elements_and_text_as_text() {
+        let c = clean_html(
+            r#"<div><p>A &amp; B &lt;script&gt; "q"&nbsp;x<br>next</p><font color=red>kept</font><table><tr><td>1</td></tr></table></div>"#,
+        );
+        let el = |tag: &str, children: Vec<MailNode>| MailNode::Element {
+            tag: tag.into(),
+            link: None,
+            children,
+        };
+        let t = |s: &str| MailNode::Text(s.into());
+        assert_eq!(
+            c.tree,
+            [el(
+                "div",
+                vec![
+                    el("p", vec![t("A & B <script> \"q\"\u{a0}x"), el("br", vec![]), t("next")]),
+                    t("kept"),
+                    el("table", vec![el("tbody", vec![el("tr", vec![el("td", vec![t("1")])])])]),
+                ]
+            )]
+        );
+    }
+
+    #[test]
+    fn a_deep_mail_is_cut_to_its_words() {
+        let deep = "<div>".repeat(200) + "deep" + &"</div>".repeat(200);
+        let c = clean_html(&deep);
+        fn depth(n: &[MailNode]) -> usize {
+            n.iter()
+                .map(|n| match n {
+                    MailNode::Text(_) => 0,
+                    MailNode::Element { children, .. } => 1 + depth(children),
+                })
+                .max()
+                .unwrap_or(0)
+        }
+        assert!(depth(&c.tree) <= MAX_DEPTH, "{}", depth(&c.tree));
+        assert!(serde_json::to_string(&c.tree).unwrap().contains("deep"));
     }
 
     #[test]
@@ -359,7 +569,14 @@ mod tests {
         assert_eq!(m.subject, "Café");
         assert_eq!(m.from, "news@bank.example.com");
         assert_eq!(m.text, None);
-        assert_eq!(m.html.as_deref(), Some("<p>Hi<img></p>"));
+        assert_eq!(
+            m.html,
+            Some(vec![MailNode::Element {
+                tag: "p".into(),
+                link: None,
+                children: vec![MailNode::Text("Hi".into())],
+            }])
+        );
         assert_eq!(m.remote_pictures, 1);
     }
 

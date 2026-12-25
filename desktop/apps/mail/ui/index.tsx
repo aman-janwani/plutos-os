@@ -4,13 +4,14 @@
 //
 // - The app password is never typed here: "Continue" asks the backend, which
 //   opens the host's own password box and keeps the password in the keyring.
-// - A mail's HTML comes cleaned from the backend: no scripts, styles, forms
-//   or pictures from the internet, and its links as `#mail-link-<n>`. A link
-//   opens only after the page has shown its real address and the person
-//   pressed Open; the backend opens it by number.
+// - A mail's HTML is never parsed here. The backend cleans it and sends it
+//   as a tree of a few formatting elements and text (MailNode), which this
+//   page draws with its own elements: words from a mail only ever become
+//   text. Links come as numbers. One opens only after the page has shown its
+//   real address and the person pressed Open; the backend opens it by number.
 // - Sending always asks "Send this mail?" first.
-import { useEffect, useRef, useState } from "preact/hooks";
-import type { JSX } from "preact";
+import { createElement, type ComponentChildren, type JSX } from "preact";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { MailAccount } from "./gen/MailAccount";
 import type { MailAccountAddReply } from "./gen/MailAccountAddReply";
 import type { MailAccountSpec } from "./gen/MailAccountSpec";
@@ -21,6 +22,7 @@ import type { MailFolder } from "./gen/MailFolder";
 import type { MailFoldersReply } from "./gen/MailFoldersReply";
 import type { MailListReply } from "./gen/MailListReply";
 import type { MailMessage } from "./gen/MailMessage";
+import type { MailNode } from "./gen/MailNode";
 import type { MailSendReply } from "./gen/MailSendReply";
 import type { MailSummary } from "./gen/MailSummary";
 import { call } from "@plutos/app/appbridge";
@@ -104,7 +106,7 @@ function Field(props: {
   label: string;
   value: string;
   onInput(v: string): void;
-  type?: string;
+  type?: "text" | "email";
   wide?: boolean;
   name: string;
   inputMode?: "numeric" | "email" | "text";
@@ -209,6 +211,44 @@ function AddAccount({ first, onAdded, onCancel }: { first: boolean; onAdded(a: M
 
 // ---- reading
 
+/** The elements a mail's formatted part may have (the backend's TAGS). */
+const TAGS = new Set([
+  "a", "abbr", "b", "blockquote", "br", "caption", "code", "dd", "del", "div", "dl", "dt", "em", "h1",
+  "h2", "h3", "h4", "h5", "h6", "hr", "i", "ins", "kbd", "li", "mark", "ol", "p", "pre", "q", "s",
+  "small", "span", "strong", "sub", "sup", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "u",
+  "ul",
+]);
+
+/** Draws a mail's formatted part: text as text, and only the elements in
+ * TAGS, with no attributes but a link's number. A mail's headings sit under
+ * the subject's, so they are drawn as bold paragraphs. */
+export function drawMail(nodes: MailNode[], onLink: (n: number, words: string) => void): ComponentChildren {
+  return nodes.map((n, i) => {
+    if (typeof n === "string") return n;
+    const kids = drawMail(n.children, onLink);
+    if (!TAGS.has(n.tag)) return kids;
+    if (/^h[1-6]$/.test(n.tag)) return createElement("p", { key: i, class: "mail-heading" }, kids);
+    if (n.tag === "a") {
+      if (n.link === null) return createElement("span", { key: i }, kids);
+      const link = n.link;
+      return createElement(
+        "a",
+        {
+          key: i,
+          href: `#mail-link-${link}`,
+          onClick: (e: MouseEvent) => {
+            e.preventDefault();
+            onLink(link, ((e.currentTarget as HTMLElement).textContent ?? "").trim());
+          },
+        },
+        kids,
+      );
+    }
+    if (n.tag === "br" || n.tag === "hr") return createElement(n.tag, { key: i });
+    return createElement(n.tag, { key: i }, kids);
+  });
+}
+
 function Reader({
   account,
   message,
@@ -227,14 +267,9 @@ function Reader({
     setLink(null);
     setLinkError(null);
   }, [message]);
-  const onBodyClick = (e: MouseEvent): void => {
-    const a = (e.target as Element).closest("a");
-    if (!a) return;
-    e.preventDefault();
-    const m = /^#mail-link-(\d+)$/.exec(a.getAttribute("href") ?? "");
-    if (!m) return;
+  const onLink = (n: number, text: string): void => {
     setLinkError(null);
-    setLink({ n: Number(m[1]), text: (a.textContent ?? "").trim() });
+    setLink({ n, text });
   };
   const open = (): void => {
     if (!link) return;
@@ -281,9 +316,7 @@ function Reader({
         </div>
       ) : null}
       {showHtml ? (
-        // Cleaned by the backend (ammonia): no scripts, styles, forms or
-        // picture addresses; the page's CSP allows nothing from outside.
-        <div class="body html" onClick={onBodyClick} dangerouslySetInnerHTML={{ __html: message.html ?? "" }} />
+        <div class="body html">{drawMail(message.html ?? [], onLink)}</div>
       ) : (
         <div class="body text" dir="auto">
           {message.text ?? ""}
@@ -345,8 +378,15 @@ function Write({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const sendRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (confirm) sendRef.current?.focus();
+  useLayoutEffect(() => {
+    if (!confirm) return;
+    sendRef.current?.focus();
+    // Escape is Keep writing, wherever the keyboard is.
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === "Escape") setConfirm(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, [confirm]);
   const draft = (): MailDraft => ({
     to: people(w.to),
@@ -421,9 +461,6 @@ function Write({
             aria-modal="true"
             aria-labelledby="send-title"
             aria-describedby="send-what"
-            onKeyDown={(e) => {
-              if (e.key === "Escape") setConfirm(false);
-            }}
           >
             <p id="send-title" class="dialog-title">
               Send this mail?

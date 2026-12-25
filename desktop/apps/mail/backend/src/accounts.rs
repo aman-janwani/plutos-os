@@ -147,12 +147,12 @@ impl Accounts {
     /// Adds or replaces the account with the same address.
     pub fn put(&self, spec: &MailAccountSpec) -> Result<(), String> {
         let mut all = self.all();
-        match all.iter_mut().find(|a| a.id() == spec.id()) {
-            Some(a) => *a = spec.clone(),
-            None if all.len() >= MAX_ACCOUNTS => {
-                return Err(format!("Mail keeps at most {MAX_ACCOUNTS} accounts."));
-            }
-            None => all.push(spec.clone()),
+        if let Some(a) = all.iter_mut().find(|a| a.id() == spec.id()) {
+            *a = spec.clone();
+        } else if all.len() >= MAX_ACCOUNTS {
+            return Err(format!("Mail keeps at most {MAX_ACCOUNTS} accounts."));
+        } else {
+            all.push(spec.clone());
         }
         self.write(&all)
     }
