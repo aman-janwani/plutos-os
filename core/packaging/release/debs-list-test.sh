@@ -30,7 +30,7 @@ make_deb "$work/build" pikko 1.0.0 arm64
 PIKKO_APT_SIGNING_KEY=$KEY sh "$dl" sign "$work/list.asc" v1.0.0 "$work/build"/*.deb >/dev/null || fail "sign failed"
 grep -q '^Tag: v1.0.0$' "$work/list.asc" || fail "the list does not name its tag"
 fetched() { # name -> a fresh directory holding the build's debs and its list, as downloaded
-    rm -rf "$work/$1"; mkdir -p "$work/$1"
+    rm -rf "${work:?}/${1:?}"; mkdir -p "$work/$1"
     cp "$work/build"/*.deb "$work/list.asc" "$work/$1/"
     mv "$work/$1/list.asc" "$work/$1/SHA256SUMS-debs.asc"
 }
