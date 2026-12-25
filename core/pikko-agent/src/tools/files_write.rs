@@ -215,7 +215,7 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, ToolError> {
 fn only_keys(args: &Value, allowed: &[&str]) -> Result<(), ToolError> {
     let obj = args
         .as_object()
-        .ok_or_else(|| ToolError::BadArgs("The arguments must be an object.".into()))?;
+        .ok_or_else(|| ToolError::BadArgs("I couldn't understand that request.".into()))?;
     match obj.keys().find(|k| !allowed.contains(&k.as_str())) {
         Some(k) => Err(ToolError::BadArgs(format!(
             "I don't know what {k} means here."
@@ -377,9 +377,9 @@ impl FilesCreate {
         let text = args
             .get("text")
             .map(|t| {
-                t.as_str()
-                    .map(str::to_string)
-                    .ok_or_else(|| ToolError::BadArgs("The text must be text.".into()))
+                t.as_str().map(str::to_string).ok_or_else(|| {
+                    ToolError::BadArgs("I couldn't use that as the words to write.".into())
+                })
             })
             .transpose()?
             .unwrap_or_default();
@@ -742,9 +742,9 @@ impl FilesTrash {
         }
         list.iter()
             .map(|v| {
-                let s = v
-                    .as_str()
-                    .ok_or_else(|| ToolError::BadArgs("Each path must be text.".into()))?;
+                let s = v.as_str().ok_or_else(|| {
+                    ToolError::BadArgs("I couldn't read one of the file names.".into())
+                })?;
                 self.grant.check(s, true)
             })
             .collect()

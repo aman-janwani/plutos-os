@@ -38,10 +38,13 @@ impl FindArgs {
         let bad = |m: &str| ToolError::BadArgs(m.into());
         let mut a = FindArgs::default();
         if let Some(list) = v.get("ext") {
-            for e in list.as_array().ok_or_else(|| bad("ext must be a list"))? {
+            for e in list
+                .as_array()
+                .ok_or_else(|| bad("I couldn't tell which kinds of file to look for."))?
+            {
                 let e = e
                     .as_str()
-                    .ok_or_else(|| bad("ext must be text"))?
+                    .ok_or_else(|| bad("I couldn't tell which kinds of file to look for."))?
                     .trim_start_matches('.')
                     .to_lowercase();
                 if e.is_empty() || e.len() > 12 || !e.chars().all(|c| c.is_ascii_alphanumeric()) {
@@ -53,7 +56,7 @@ impl FindArgs {
         if let Some(n) = v.get("name") {
             let n = n
                 .as_str()
-                .ok_or_else(|| bad("name must be text"))?
+                .ok_or_else(|| bad("I couldn't tell which file name to look for."))?
                 .trim()
                 .to_lowercase();
             if n.len() > 100 || n.chars().any(|c| c.is_control() || c == '/') {
@@ -66,10 +69,17 @@ impl FindArgs {
         let num = |key: &str| -> Result<Option<u64>, ToolError> {
             match v.get(key) {
                 None | Some(Value::Null) => Ok(None),
-                Some(x) => x
-                    .as_u64()
-                    .map(Some)
-                    .ok_or_else(|| ToolError::BadArgs(format!("{key} must be a whole number"))),
+                Some(x) => x.as_u64().map(Some).ok_or_else(|| {
+                    ToolError::BadArgs(
+                        match key {
+                            "min_size" | "max_size" => {
+                                "I couldn't tell how big the files should be."
+                            }
+                            _ => "I couldn't tell how recent the files should be.",
+                        }
+                        .into(),
+                    )
+                }),
             }
         };
         a.min_size = num("min_size")?;
