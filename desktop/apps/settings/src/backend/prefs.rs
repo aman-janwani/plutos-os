@@ -218,7 +218,11 @@ impl PrefStore for GSettingsStore {
             "u" => v.get::<u32>().map(|n| PrefValue::Int(n.into())),
             "x" => v.get::<i64>().map(PrefValue::Int),
             "d" => v.get::<f64>().map(PrefValue::Double),
-            "s" => v.get::<String>().map(PrefValue::Str),
+            "s" => v.get::<String>().map(|s| match k.stored_words() {
+                // GNOME's word for a yes-or-no setting; any word but "on"'s is no.
+                Some((on, _)) => PrefValue::Bool(s == on),
+                None => PrefValue::Str(s),
+            }),
             _ => None,
         }
     }
@@ -245,7 +249,11 @@ impl PrefStore for GSettingsStore {
                 .to_variant(),
             ("x", PrefValue::Int(n)) => n.to_variant(),
             ("d", PrefValue::Double(x)) => x.to_variant(),
-            ("s", PrefValue::Str(s)) => s.to_variant(),
+            ("s", PrefValue::Bool(b)) => match k.stored_words() {
+                Some((on, off)) => (if *b { on } else { off }).to_variant(),
+                None => return Err(PrefError::WrongType),
+            },
+            ("s", PrefValue::Str(s)) if k.stored_words().is_none() => s.to_variant(),
             _ => return Err(PrefError::WrongType),
         };
         settings

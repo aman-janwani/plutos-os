@@ -134,9 +134,10 @@ fn parse_str(s: &str) -> Option<String> {
     (!inner.contains('\'') && !inner.contains('\\')).then(|| inner.to_string())
 }
 
-/// `reduced-motion` as `gsettings get` prints it.
+/// `reduced-motion` as `gsettings get` prints it: GNOME 50 keeps a word
+/// there ('reduce' or 'no-preference'), quoted.
 fn parse_reduced_motion(s: &str) -> Option<bool> {
-    parse_bool(s)
+    parse_str(s).map(|w| pikko_shell_core::a11y::reduces_motion(&w))
 }
 
 fn parse_accel(s: &str) -> Option<AccelProfile> {

@@ -11,6 +11,7 @@ import { useEffect, useState } from "preact/hooks";
 import "../base.css";
 import "./app.css";
 import { appCall, embedded } from "../appbridge";
+import { followContrast } from "./contrast";
 
 /** What the host gives an app's body. */
 export interface AppApi {
@@ -84,9 +85,11 @@ function forwardTabKeys(): void {
   );
 }
 
-/** Draws the frame in the page's root and starts the handshake. */
+/** Draws the frame in the page's root, follows high contrast and starts the
+ * handshake. */
 export function startApp(body: (api: AppApi) => ComponentChildren, opts: { look?: AppLook } = {}): void {
   if (embedded) forwardTabKeys();
+  followContrast();
   const root = document.getElementById("root");
   if (root) {
     render(<Frame body={body} look={opts.look ?? "dark"} />, root);

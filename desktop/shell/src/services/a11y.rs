@@ -1,5 +1,6 @@
 //! GNOME's accessibility settings, followed live (Task 31): high contrast,
-//! animations (and the newer reduced-motion key, where the schema has it)
+//! animations (and GNOME 50's reduced-motion, a choice of words, where the
+//! schema has it)
 //! and the text scale. The rules are [`pikko_shell_core::a11y`]'s.
 //!
 //! A schema that isn't installed is never opened (GIO would abort); its
@@ -12,7 +13,7 @@ use gtk4::gio;
 use gtk4::prelude::*;
 use pikko_shell_core::a11y::{
     A11Y_SCHEMA, A11yPrefs, ANIMATIONS_KEY, HIGH_CONTRAST_KEY, INTERFACE_SCHEMA,
-    REDUCED_MOTION_KEY, TEXT_SCALE_KEY,
+    REDUCED_MOTION_KEY, TEXT_SCALE_KEY, reduces_motion,
 };
 
 /// The settings being followed, kept for the shell's life.
@@ -37,7 +38,7 @@ fn read(
             p.high_contrast = s.0.boolean(HIGH_CONTRAST_KEY);
         }
         if has(s, REDUCED_MOTION_KEY) {
-            p.reduced_motion = s.0.boolean(REDUCED_MOTION_KEY);
+            p.reduced_motion = reduces_motion(&s.0.string(REDUCED_MOTION_KEY));
         }
     }
     if let Some(s) = iface {

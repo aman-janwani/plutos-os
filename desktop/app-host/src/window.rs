@@ -12,8 +12,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use futures_util::FutureExt;
-use gtk4::glib;
 use gtk4::prelude::*;
+use gtk4::{gio, glib};
 use pikko_app_bridge::roots::Roots;
 use pikko_app_bridge::token::TokenTable;
 use pikko_app_bridge::{AppCall, AppEnvelope, AppId, AppNs, ClockEvent, MAX_OFFICE_TABS, Reply};
@@ -28,6 +28,7 @@ use webkit6::prelude::*;
 use crate::apps::office::{self, Kind};
 use crate::backend::{AppBackend, AppCtx, AppShared, TokenTarget};
 use crate::cli::Place;
+use crate::contrast;
 use crate::events::{self, EventLog};
 use crate::framework;
 use crate::host_app::HostApp;
@@ -131,6 +132,25 @@ fn tab_tagged(json: &str, tab: u8) -> String {
             Value::Object(o).to_string()
         }
         _ => json.to_owned(),
+    }
+}
+
+/// WebKit keeps a text view of GTK's inside each web view, 0 px big, to
+/// read the key bindings it borrows from GTK. It could take the keyboard:
+/// Tab off the page's last part went there and stayed (Tab types into it),
+/// and never reached the top. It is kept out of the Tab order; WebKit hands
+/// it keys itself, wherever the keyboard is.
+fn keep_out_of_tab_order(page: &gtk4::Widget) {
+    if !page.is::<webkit6::WebView>() {
+        return;
+    }
+    let mut child = page.first_child();
+    while let Some(c) = child {
+        if c.is::<gtk4::TextView>() || c.is::<gtk4::Text>() {
+            c.set_focusable(false);
+            c.set_can_focus(false);
+        }
+        child = c.next_sibling();
     }
 }
 
@@ -245,6 +265,15 @@ impl AppEnv {
             };
             Top::new(&window, app, self.app.title(), tabs, page)
         });
+        let contrast = contrast::follow(
+            &window,
+            WindowHandle {
+                window: window.downgrade(),
+                view: view.clone(),
+                events: self.events.clone(),
+                tab: None,
+            },
+        );
         if let Some(page) = launch.page {
             self.settings_page.set(Some(page));
         }
@@ -264,6 +293,7 @@ impl AppEnv {
             page,
             window,
             top,
+            contrast,
             view,
             state: RefCell::new(None),
             last_death: Cell::new(None),
@@ -395,6 +425,8 @@ pub struct AppWindow {
     pub window: gtk4::ApplicationWindow,
     /// The top the window draws itself, for an app that asks for one.
     pub top: Option<Top>,
+    /// Kept for its signal: it tells the page when high contrast changes.
+    contrast: Option<gio::Settings>,
     view: Rc<RefCell<Option<webkit6::WebView>>>,
     /// What the page last kept (`app_save_state`).
     state: RefCell<Option<String>>,
@@ -499,6 +531,9 @@ impl AppWindow {
 
     /// Shows `what` in the window: below its own top, if it draws one.
     fn set_content(&self, what: Option<&gtk4::Widget>) {
+        if let Some(page) = what {
+            keep_out_of_tab_order(page);
+        }
         match &self.top {
             Some(top) => top.set_page(what),
             None => self.window.set_child(what),
@@ -839,6 +874,11 @@ pub async fn shared_call(
     match body {
         AppCall::AppReady => {
             let mut reply = json!({ "state": win.state.borrow().clone() });
+            // The contrast, each time a page starts (a page made anew after
+            // the app was hidden or stopped too, and each Office tab's
+            // editor). A page listens from its start (`startApp`), so it
+            // hears this one before it can hear others.
+            contrast::tell(win.contrast.as_ref(), &win.handle().for_tab(tab));
             // A framework app's page gets its kept state only; its backend
             // looks up now what its answers need.
             if matches!(env.app, HostApp::Framework(_)) {
@@ -898,13 +938,6 @@ pub async fn shared_call(
             if env.app == AppId::Clock {
                 reply["launch"] = json!({ "alarm": win.alarm.take() });
                 win.page_ready.set(false);
-            }
-            // A window that draws its own top tells its page the contrast,
-            // each time a page starts (a page made anew after the app was
-            // hidden or stopped too). Clock's page listens for it from its
-            // first line, so it hears this one before it can hear others.
-            if let Some(top) = &win.top {
-                top.tell_contrast();
             }
             Reply::ok(id, reply)
         }
