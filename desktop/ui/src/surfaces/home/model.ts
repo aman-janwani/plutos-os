@@ -159,13 +159,20 @@ export function railLine(j: HomeJob): string {
 
 const PERIOD_AT: Record<string, string> = { morning: "08:00", evening: "18:00", night: "21:00", afternoon: "15:00" };
 
+/** A clock time: "at 8", "at 8:30 pm", "at 20:00". The first one is the
+ * job's. */
+const AT_CLOCK = /\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i;
+/** The part of the day said right after the clock time: "at 6 in the
+ * evening", "at 6 o'clock in the evening", "at 6, in the evening". */
+const PERIOD_AFTER = /^\s*(?:o['’]?clock\b)?\s*,?\s*(?:in the (morning|afternoon|evening)|at (night))\b/i;
+
 /** "at 8", "at 8:30 pm", "at 20:00" as "HH:MM". A plain hour said with
  * `period` is read by it: afternoon or evening at 8 is 20:00, night at 11 is
  * 23:00, evening or night at 12 is midnight, and night at 1 to 5 stays the
  * small hours.
  * An am or pm, or a 24-hour time, is taken as it is. */
 function clock(text: string, period = ""): string | null {
-  const m = /\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i.exec(text);
+  const m = AT_CLOCK.exec(text);
   if (!m) return null;
   let h = Number(m[1]);
   const min = Number(m[2] ?? "0");
@@ -200,9 +207,11 @@ export function draftFrom(text: string): HomeJobSpec | null {
   if (every) {
     const word = every[1]!.toLowerCase();
     // The part of the day: "every evening", "every Sunday evening", or one
-    // said right after the clock time ("every day at 6 in the evening"),
-    // never one that is part of the job ("tell me what happened at night").
-    const said = /\bat\s+\d{1,2}(?::\d{2})?\s+(?:in the (morning|afternoon|evening)|at (night))\b/i.exec(t.slice(every.index + every[0].length));
+    // said right after the job's clock time ("every day at 6 in the
+    // evening"), never one that is part of the job ("tell me what happened
+    // at night", "remind me what I planned at 6 in the evening").
+    const time = AT_CLOCK.exec(t);
+    const said = time ? PERIOD_AFTER.exec(t.slice(time.index + time[0].length)) : null;
     const later = said?.[1] ?? said?.[2];
     const period = (every[2] ?? (PERIOD_AT[word] ? word : later ?? "")).toLowerCase();
     const at = clock(t, period) ?? PERIOD_AT[period] ?? (DAYS.some((d) => word.startsWith(d)) ? "18:00" : "08:00");

@@ -40,3 +40,14 @@ test("a part of the day counts only right after the clock time", () => {
   expect(at("Every day at 8 tell me about the evening news")).toBe("08:00");
   expect(at("Every day at 6:30 in the evening, list my files")).toBe("18:30");
 });
+
+test("the part of the day is read from the job's own clock time", () => {
+  const at = (said: string) => {
+    const s = draftFrom(said)?.schedule;
+    return s && s.kind !== "manual" ? s.at : null;
+  };
+  expect(at("Every day at 7, remind me what I planned at 6 in the evening")).toBe("07:00");
+  expect(at("Every day at 6 o'clock in the evening, list my files")).toBe("18:00");
+  expect(at("Every day at 6, in the evening, list my files")).toBe("18:00");
+  expect(at("Every day at 9 o'clock, list my files")).toBe("09:00");
+});
