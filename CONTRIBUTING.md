@@ -31,7 +31,9 @@ sudo apt install build-essential pkg-config libflatpak-dev libxkbcommon-dev
 # The assistant's core, on Linux or a Mac
 cd core && cargo test --workspace
 
-# The interface, from the repository root
+# The interface, from the repository root. Its container runs as a user of
+# its own, which must be able to write in desktop/ui (CI does the same).
+chmod -R a+rwX desktop/ui
 desktop/docker/ui-run.sh npm ci
 desktop/docker/ui-run.sh npm run build:test
 desktop/docker/ui-run.sh npx playwright test
