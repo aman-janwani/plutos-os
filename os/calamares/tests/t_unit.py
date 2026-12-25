@@ -185,17 +185,16 @@ class Palette(unittest.TestCase):
             return
         pal = tomllib.loads((CAL / "branding/pikko/palette.toml").read_text())["colors"]
         css = tokens.read_text().upper()
-        # The desktop's stylesheets: the shell's (desktop/ui/src) and the app framework's,
-        # tokens.css among them (desktop/ui/packages).
-        drawn = " ".join(p.read_text(encoding="utf-8").upper()
-                         for d in ("desktop/ui/src", "desktop/ui/packages") for p in (REPO / d).rglob("*.css")
-                         if "node_modules" not in p.parts)
+        # The desktop's stylesheets: its own (src) and its shared packages (tokens.css and the
+        # components), never a dependency's.
+        sheets = [p for d in ("desktop/ui/src", "desktop/ui/packages") for p in (REPO / d).rglob("*.css")
+                  if "node_modules" not in p.parts]
+        drawn = " ".join(p.read_text(encoding="utf-8").upper() for p in sheets)
         for k, v in pal.items():
-            # assertTrue, not assertIn: a failure names the colour without printing every stylesheet.
-            self.assertTrue(v.upper() in drawn, f"palette {k}={v} is not a colour the desktop draws")
+            self.assertIn(v.upper(), drawn, f"palette {k}={v} is not a colour the desktop draws")
         # the main colours are roles, not one-off values
         for k in ("page", "ink", "quiet", "hairline", "brand", "working", "needs_you"):
-            self.assertTrue(pal[k].upper() in css, f"palette {k}={pal[k]} is not in tokens.css")
+            self.assertIn(pal[k].upper(), css, f"palette {k}={pal[k]} is not in tokens.css")
 
     def test_every_colour_in_branding_is_in_the_palette(self):
         pal = {v.upper() for v in tomllib.loads((CAL / "branding/pikko/palette.toml").read_text())["colors"].values()}
