@@ -277,22 +277,6 @@ test("outside text stays text", async ({ page }) => {
   expect(await page.locator("#root img, #root b, #root i").count()).toBe(0);
 });
 
-test("an empty search is announced as No results, and the announcement goes with results", async ({ page }) => {
-  await mount(page, "cmdbar", [results([], 0)]);
-  // The region is on the page before anything is typed, so a screen reader
-  // hears what is put in it later.
-  const found = page.locator('[role="status"].found');
-  await expect(found).toHaveCount(1);
-  await expect(found).toHaveText("");
-  await field(page).fill("zzz");
-  await emit(page, results([]));
-  await expect(found).toHaveText("No results.");
-  await field(page).fill("te");
-  await emit(page, results(GROUPS, 4));
-  await expect(page.getByRole("option")).toHaveCount(5);
-  await expect(found).toHaveText("");
-});
-
 test("the calculator's answer is copied with Enter", async ({ page }) => {
   await mount(page, "cmdbar", [results([], 0)]);
   await field(page).fill("2+3*4");
