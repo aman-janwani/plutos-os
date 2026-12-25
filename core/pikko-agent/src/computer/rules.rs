@@ -1823,7 +1823,9 @@ pub fn judge_open(
     {
         reasons.push(OPEN_CARRIES_WORDS.into());
     }
-    if !read.is_empty() && !(read.len() == 1 && read.contains(site.as_str())) {
+    // Marked: anywhere but the one site read asks.
+    let only_that_site = read.len() == 1 && read.contains(site.as_str());
+    if !read.is_empty() && !only_that_site {
         reasons.push(read_mark_words(read));
     }
     if reasons.is_empty() {
