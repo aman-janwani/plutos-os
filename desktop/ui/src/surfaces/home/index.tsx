@@ -74,6 +74,12 @@ function asCard(v: unknown): AgentCard | null {
   return v !== null && typeof v === "object" && typeof (v as { kind?: unknown }).kind === "string" ? (v as AgentCard) : null;
 }
 
+/** A card that says nothing was done: the host answers an approval or an
+ * Undo that didn't go through with one of these, not with an error. */
+function didNothing(card: AgentCard | null): boolean {
+  return card !== null && (card.kind === "assistant_off" || card.kind === "assistant_too_old" || card.kind === "error" || card.kind === "refused");
+}
+
 /** A thing that fades in and out (the "Thinking…" line, a banner). */
 function Fading({ show, class: cls, children }: { show: boolean; class?: string; children: ComponentChildren }) {
   const { mounted, leaving } = usePresence(show);
@@ -341,7 +347,8 @@ function Home() {
     setBusyFor(i.id, "approve");
     try {
       const card = asCard(await call({ call: "agent_approve", args: { id: i.approval } }));
-      patch(i.id, (x) => (x.kind === "approval" ? { ...x, open: false, answer: "approved" } : x));
+      // Not approved: the card keeps its buttons, and the notice says why.
+      if (!didNothing(card)) patch(i.id, (x) => (x.kind === "approval" ? { ...x, open: false, answer: "approved" } : x));
       const it = card && itemFromCard(card);
       if (it) add(it);
     } catch (e) {
@@ -364,7 +371,8 @@ function Home() {
     setBusyFor(i.id, "undo");
     try {
       const card = asCard(await call({ call: "agent_undo", args: { change_id: i.change_id } }));
-      patch(i.id, (x) => (x.kind === "assistant" ? { ...x, undone: true } : x));
+      // Not put back: Undo stays, and the notice says why.
+      if (!didNothing(card)) patch(i.id, (x) => (x.kind === "assistant" ? { ...x, undone: true } : x));
       const it = card && itemFromCard(card);
       if (it) add(it);
     } catch (e) {
