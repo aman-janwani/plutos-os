@@ -1234,7 +1234,7 @@ function Sheets({ app }: { app: AppApi }) {
         <Grid
           totalRows={totalRows}
           totalCols={totalCols}
-          lastCol={Math.max(0, Math.min(totalCols - 1, (sheetInfo?.cols ?? 26) - 1))}
+          lastCol={Math.min(totalCols - 1, Math.max(sheetInfo?.cols ?? 0, 26) - 1)}
           cells={cells.current}
           version={version}
           row={sel.row}
