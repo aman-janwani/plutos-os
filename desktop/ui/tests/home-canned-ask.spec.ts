@@ -28,3 +28,13 @@ test("a one-click ask the page doesn't know asks nothing", async ({ page }) => {
   await page.waitForTimeout(300);
   expect(await asked(page)).toEqual([]);
 });
+
+test("a one-click ask leaves what the person is typing in the box", async ({ page }) => {
+  await mount(page, "home", [ASSISTANT]);
+  const composer = page.getByPlaceholder(/Ask Plutos/);
+  await composer.fill("half a question I was wri");
+  await emit(page, { event: "dock_canned_ask", data: { kind: "free-up-space" } });
+  await expect.poll(() => asked(page)).toEqual(["Free up space on this computer"]);
+  await expect(page.getByText("Free up space on this computer", { exact: true })).toBeVisible();
+  await expect(composer).toHaveValue("half a question I was wri");
+});

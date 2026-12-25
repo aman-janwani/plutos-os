@@ -171,8 +171,12 @@ function Home() {
       // the shell sends it to the page that has the ask box, the home in
       // this session. Its fixed words go in as if typed.
       on("dock_canned_ask", (d) => {
+        // Asked as the person's own words, leaving what they are typing in
+        // the box (send() would clear it).
         const words = cannedText(d.kind);
-        if (words !== null) send(words);
+        if (words === null) return;
+        add({ id: newId("m"), at: nowSecs(), kind: "me", text: words });
+        void ask(words);
       }),
       on("home_wallpaper", (d) => setBackdrop(backdropOf(d.name))),
       on("home_install", (d) => setCanInstall(d.available)),
