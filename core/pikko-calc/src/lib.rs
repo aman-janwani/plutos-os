@@ -176,6 +176,14 @@ impl Engine {
                             _ => "#ERROR!",
                         };
                         e.rejected.insert(key, tag);
+                        // The model holds an error there, so a cell that uses this one is an
+                        // error too, not a number worked out as if this cell were empty.
+                        let _ = e.model.set_user_input(
+                            si as u32,
+                            c.row as i32 + 1,
+                            c.col as i32 + 1,
+                            "=NA()".to_string(),
+                        );
                     }
                 }
             }
