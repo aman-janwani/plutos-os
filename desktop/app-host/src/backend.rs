@@ -22,7 +22,6 @@ use crate::apps::files::Files;
 use crate::apps::hwcheck::HwCheck;
 use crate::apps::madeapp::MadeApp;
 use crate::apps::music::MusicApp;
-use crate::apps::notes::Notes;
 use crate::apps::office::OfficeApp;
 use crate::apps::photos::PhotosApp;
 use crate::apps::settings::Settings;
@@ -224,10 +223,6 @@ pub fn backend_for(app: AppId, made: Option<&str>) -> Rc<dyn AppBackend> {
         },
         AppId::Calculator => Rc::new(Calculator::new()),
         AppId::Clock => Rc::new(ClockApp::new()),
-        AppId::Notes => match Notes::new() {
-            Ok(n) => Rc::<Notes>::new(n) as Rc<dyn AppBackend>,
-            Err(e) => Rc::<NoCalls>::new(NoCalls::because(e)) as Rc<dyn AppBackend>,
-        },
         AppId::Files => Rc::new(Files::new()),
         AppId::Convert => Rc::new(Convert),
         AppId::HwCheck => Rc::new(HwCheck::new()),

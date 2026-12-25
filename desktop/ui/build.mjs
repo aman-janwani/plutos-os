@@ -48,7 +48,6 @@ const TITLES = {
   docs: "Docs",
   files: "Files",
   music: "Music",
-  notes: "Notes",
   office: "Office",
   photos: "Photos",
   sheets: "Sheets",

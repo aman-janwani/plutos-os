@@ -184,3 +184,18 @@ fn example_bin(name: &str) -> std::path::PathBuf {
         })
         .clone()
 }
+
+#[test]
+fn the_drafts_folder_follows_xdg_and_stays_under_pikko() {
+    use std::path::Path;
+    let home = Path::new("/home/x");
+    assert_eq!(
+        drafts_dir(None, home),
+        Path::new("/home/x/.local/state/pikko/drafts")
+    );
+    assert_eq!(drafts_dir(Some("/s"), home), Path::new("/s/pikko/drafts"));
+    assert_eq!(
+        drafts_dir(Some("relative"), home),
+        Path::new("/home/x/.local/state/pikko/drafts")
+    );
+}

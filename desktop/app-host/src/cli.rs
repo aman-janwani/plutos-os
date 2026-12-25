@@ -1,6 +1,6 @@
 //! The command line, fixed (5.3.2):
-//! `pikko-app <calculator|notes|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]`.
-//! `pikko-app <calculator|notes|files|viewer> [--place <home|recent|bin>] [FILE_OR_URI…]`,
+//! `pikko-app <calculator|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]`.
+//! `pikko-app <calculator|files|viewer> [--place <home|recent|bin>] [FILE_OR_URI…]`,
 //! `pikko-app settings [--page <id>]`, `pikko-app clock [--alarm <id>]`,
 //! and for sub-project 7: `pikko-app store [--detail <source>:<id>]`,
 //! `pikko-app <office|photos|music> [FILE_OR_URI…]` (`docs`, `sheets` and
@@ -57,7 +57,7 @@ pub struct Args {
     pub alarm: Option<u32>,
 }
 
-const USAGE: &str = "usage: pikko-app <calculator|notes|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]\n       pikko-app store [--detail <apt|snap|flatpak>:<id>]\n       pikko-app <office|docs|sheets|slides|photos|music> [FILE_OR_URI…]\n       pikko-app made <id>\n       pikko-app settings [--page <id>]\n       pikko-app clock [--alarm <id>]";
+const USAGE: &str = "usage: pikko-app <calculator|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]\n       pikko-app store [--detail <apt|snap|flatpak>:<id>]\n       pikko-app <office|docs|sheets|slides|photos|music> [FILE_OR_URI…]\n       pikko-app made <id>\n       pikko-app settings [--page <id>]\n       pikko-app clock [--alarm <id>]";
 
 /// What `pikko-app` takes: the old apps' words, then one line for each app
 /// in the registry.
@@ -74,7 +74,6 @@ pub fn usage() -> String {
 pub fn app_name(app: AppId) -> &'static str {
     match app {
         AppId::Calculator => "calculator",
-        AppId::Notes => "notes",
         AppId::Files => "files",
         AppId::Viewer => "viewer",
         AppId::Convert => "convert",
@@ -117,7 +116,6 @@ pub fn legacy_app_of(name: &str) -> Option<AppId> {
     }
     [
         AppId::Calculator,
-        AppId::Notes,
         AppId::Files,
         AppId::Viewer,
         AppId::Convert,
@@ -176,11 +174,11 @@ fn place_of(name: &str) -> Option<Place> {
         .find(|p| p.name() == name)
 }
 
-/// The apps with no `--place`: all but the first four.
+/// The apps with no `--place`: all but the first three.
 fn is_sp7(app: HostApp) -> bool {
     !matches!(
         app.legacy(),
-        Some(AppId::Calculator | AppId::Notes | AppId::Files | AppId::Viewer)
+        Some(AppId::Calculator | AppId::Files | AppId::Viewer)
     )
 }
 
@@ -290,10 +288,9 @@ mod tests {
     }
 
     #[test]
-    fn the_four_apps() {
+    fn the_three_apps() {
         for (word, app) in [
             ("calculator", AppId::Calculator),
-            ("notes", AppId::Notes),
             ("files", AppId::Files),
             ("viewer", AppId::Viewer),
         ] {

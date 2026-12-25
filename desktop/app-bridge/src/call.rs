@@ -35,7 +35,6 @@ use uuid::Uuid;
 #[ts(export, export_to = "../../ui/src/gen/apps/")]
 pub enum AppId {
     Calculator,
-    Notes,
     Files,
     Viewer,
     /// "Make Pikko your desktop" (`pikko-app convert`, started by
@@ -74,7 +73,6 @@ impl AppId {
     pub fn app_id(&self) -> &'static str {
         match self {
             AppId::Calculator => "org.pikkoos.Calculator",
-            AppId::Notes => "org.pikkoos.Notes",
             AppId::Files => "org.pikkoos.Files",
             AppId::Viewer => "org.pikkoos.Viewer",
             AppId::Convert => "org.pikkoos.Convert",
@@ -125,9 +123,8 @@ pub const SETTINGS_PAGES: [&str; 20] = [
 /// aliases (`docs`, `sheets`, `slides`) included. The host's command line
 /// knows no other old words, and apps-gen refuses an app in its own folder
 /// whose command or alias is one of these.
-pub const LEGACY_COMMANDS: [&str; 16] = [
+pub const LEGACY_COMMANDS: [&str; 15] = [
     "calculator",
-    "notes",
     "files",
     "viewer",
     "convert",
@@ -266,53 +263,6 @@ pub enum AppCall {
     /// [`HwCall`]s. None carries a path, a command or any text.
     HwCheck {
         call: HwCall,
-    },
-    /// Notes: every note's title, pinned first (a [`NotesListReply`]). The
-    /// first one after the app starts also says what start-up recovery kept.
-    NotesList,
-    /// Notes: one note's text (a [`NoteView`]).
-    NotesGet {
-        id: Uuid,
-    },
-    /// Notes: a new, empty note, written to disk at once so a draft always
-    /// names a file that exists (a [`NoteView`]).
-    NotesNew,
-    /// Notes: the text as typed so far, kept in a draft (the page sends at
-    /// most one every 300 ms). The host commits it to the note after 2 s
-    /// without another, and says so with a [`NotesEvent::Saved`].
-    NotesDraft {
-        id: Uuid,
-        body: String,
-    },
-    /// Notes: commit now (blur, pinning). The reply is a [`NoteView`].
-    NotesSave {
-        id: Uuid,
-        body: String,
-        pinned: bool,
-    },
-    /// Notes: move the note to the bin.
-    NotesDelete {
-        id: Uuid,
-    },
-    /// Notes: take a note back out of the bin (the 10 seconds Undo).
-    NotesRestore {
-        id: Uuid,
-    },
-    /// Notes: ask the assistant for a short summary of this note, once, when
-    /// the person presses Summarise (a [`NotesSummary`]).
-    NotesSummarise {
-        id: Uuid,
-    },
-    /// Notes: the person's answer to "may this note go to the cloud?",
-    /// asked the first time they press Summarise. Saved in the assistant's
-    /// settings, where Settings > AI shows it and can change it.
-    NotesCloudChoice {
-        choice: NotesCloudChoice,
-    },
-    /// Notes: flip the check box on this line of the note (a [`NoteView`]).
-    NotesToggleItem {
-        id: Uuid,
-        line: u32,
     },
     /// Files: the sidebar (a `Vec<Place>`).
     FilesPlaces,
@@ -1886,19 +1836,6 @@ pub enum SettingsEvent {
     },
 }
 
-/// One line of Notes' list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
-pub struct NoteRow {
-    pub id: Uuid,
-    /// The first line of the note, at most 80 characters (empty for a blank note).
-    pub title: String,
-    /// Unix seconds; plain number on the wire.
-    #[ts(type = "number")]
-    pub updated: i64,
-    pub pinned: bool,
-}
-
 /// What start-up recovery did for one note.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../ui/src/gen/apps/")]
@@ -1909,71 +1846,6 @@ pub struct Recovered {
     pub earlier_title: String,
     /// Whether `NotesGet` on this id carries the earlier text as `backup`.
     pub has_backup: bool,
-}
-
-/// The reply to `NotesList`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
-pub struct NotesListReply {
-    pub notes: Vec<NoteRow>,
-    pub recovered: Vec<Recovered>,
-}
-
-/// One note, as the editor shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
-pub struct NoteView {
-    pub id: Uuid,
-    pub body: String,
-    pub pinned: bool,
-    #[ts(type = "number")]
-    pub updated: i64,
-    /// The text a start-up recovery replaced, for a read-only look.
-    pub backup: Option<String>,
-}
-
-/// What the person chose about sending notes to the cloud.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
-pub enum NotesCloudChoice {
-    /// Allow notes to be sent when Summarise is pressed.
-    Allow,
-    /// Never send a note; Summarise stays on this device.
-    Never,
-}
-
-/// The reply to `NotesSummarise`. The words are the host's.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
-pub enum NotesSummary {
-    /// The assistant's text and where it was worked out.
-    Done {
-        message: String,
-        #[ts(as = "Option<WhereTs>")]
-        place: Option<Where>,
-    },
-    /// The person has not yet said whether notes may go to the cloud.
-    /// Nothing was sent. The page asks them, then presses Summarise again.
-    NeedsConsent,
-    /// The assistant wanted to do something instead; nothing was changed.
-    Stopped { message: String },
-    /// The assistant isn't running.
-    Down { message: String },
-}
-
-/// What the host tells a Notes page on its own.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(tag = "event", content = "data", rename_all = "snake_case")]
-#[ts(export, export_to = "../../ui/src/gen/apps/")]
-pub enum NotesEvent {
-    /// The draft of this note was committed to its file (at Unix seconds).
-    Saved {
-        id: Uuid,
-        #[ts(type = "number")]
-        at: i64,
-    },
 }
 
 /// The reply to `ViewerInfo`.
@@ -2148,7 +2020,6 @@ pub struct CalcGroupingReply {
 pub enum AppNs {
     App,
     Calc,
-    Notes,
     Files,
     Viewer,
     Agent,
@@ -2244,16 +2115,6 @@ impl AppCall {
             | AppCall::CalcGrouping => AppNs::Calc,
             AppCall::Convert { .. } => AppNs::Convert,
             AppCall::HwCheck { .. } => AppNs::HwCheck,
-            AppCall::NotesList
-            | AppCall::NotesGet { .. }
-            | AppCall::NotesNew
-            | AppCall::NotesDraft { .. }
-            | AppCall::NotesSave { .. }
-            | AppCall::NotesDelete { .. }
-            | AppCall::NotesRestore { .. }
-            | AppCall::NotesSummarise { .. }
-            | AppCall::NotesCloudChoice { .. }
-            | AppCall::NotesToggleItem { .. } => AppNs::Notes,
             AppCall::FilesPlaces
             | AppCall::FilesList { .. }
             | AppCall::FilesOpen { .. }
@@ -2564,7 +2425,6 @@ pub fn allowed(a: AppId, ns: AppNs) -> bool {
     }
     match a {
         AppId::Calculator => matches!(ns, AppNs::App | AppNs::Calc),
-        AppId::Notes => matches!(ns, AppNs::App | AppNs::Notes),
         AppId::Files => matches!(ns, AppNs::App | AppNs::Files | AppNs::Agent),
         AppId::Viewer => matches!(ns, AppNs::App | AppNs::Viewer),
         // The convert bundle may make a ConvertCall and the host's own calls,

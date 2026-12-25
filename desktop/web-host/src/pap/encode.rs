@@ -371,7 +371,7 @@ mod tests {
     /// page may really send).
     fn page(f: Value) -> PapPageFrame {
         let raw = json!({"id": 1, "body": {"call": "pap_frame", "args": {"frame": f}}});
-        match decode(AppId::Notes, &raw.to_string()).unwrap().body {
+        match decode(AppId::Calculator, &raw.to_string()).unwrap().body {
             AppCall::PapFrame { frame } => frame,
             other => panic!("{other:?}"),
         }
@@ -906,7 +906,7 @@ mod tests {
             let f =
                 json!({"kind": "snapshot", "seq": 1, "root": 1, "more": false, "nodes": [node]});
             let raw = json!({"id": 1, "body": {"call": "pap_frame", "args": {"frame": f}}});
-            assert!(decode(AppId::Notes, &raw.to_string()).is_err(), "{raw}");
+            assert!(decode(AppId::Calculator, &raw.to_string()).is_err(), "{raw}");
             assert!(serde_json::from_value::<PapPageFrame>(f).is_err());
         }
     }

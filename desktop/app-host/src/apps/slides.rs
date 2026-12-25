@@ -31,7 +31,7 @@ use pikko_app_bridge::token::TokenTable;
 use pikko_apps_common::dialogs::{GtkChooser, open_token, save_token};
 use pikko_apps_common::invoker::{DocKind, docs_create_args};
 use pikko_apps_common::tokens::{PathCtx, issue_existing, resolve_path, resolve_save_path};
-use pikko_apps_core::drafts::current_pid_start;
+use pikko_apps_core::drafts::{current_pid_start, drafts_dir};
 use pikko_office::docs::EXPORT_PROGRAM;
 use pikko_office::slides::{EXTENSION, FROM_DOCUMENT_PROMPT, ShellHold};
 use pikko_office::{DocsModule, MakeStart, SlidesModule};
@@ -39,7 +39,6 @@ use pikko_web_host::scheme::Dynamic;
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
-use crate::apps::notes::drafts_dir;
 use crate::backend::{AppBackend, AppCtx, TokenTarget};
 
 const FAILED: &str = "Slides couldn't start.";

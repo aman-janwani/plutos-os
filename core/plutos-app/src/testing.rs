@@ -79,6 +79,12 @@ impl Harness {
         reply(routed.id, answer)
     }
 
+    /// What the host does when a window closes (`closing_last`: the last
+    /// one) or the app is hidden (`false`).
+    pub fn flush(&self, closing_last: bool) {
+        self.app.flush(closing_last);
+    }
+
     /// Every event the app has sent so far, oldest first.
     pub fn events(&self) -> Vec<(String, Value)> {
         self.events.0.borrow().clone()

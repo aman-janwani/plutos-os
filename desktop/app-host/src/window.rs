@@ -315,7 +315,7 @@ impl AppEnv {
                 }
                 // What was typed is kept; with no window left, so is the
                 // rule that nothing nobody typed into stays.
-                env.backend.flush(env.windows.borrow().is_empty());
+                env.flush(env.windows.borrow().is_empty());
             }
             glib::Propagation::Proceed
         });
@@ -361,6 +361,16 @@ impl AppEnv {
         }
     }
 
+    /// A window is closing (`closing_last`: it was the last) or the app is
+    /// being hidden (`false`): the backend keeps what was typed, a framework
+    /// app's own backend included.
+    fn flush(&self, closing_last: bool) {
+        self.backend.flush(closing_last);
+        if let Some(app) = &self.framework {
+            app.flush(closing_last);
+        }
+    }
+
     /// The app is hidden (`true`): each window's view is destroyed, so the
     /// web process exits; or shown again (`false`): each view comes back and
     /// its page gets its kept state at `app_ready`.
@@ -369,7 +379,7 @@ impl AppEnv {
             return;
         }
         if hidden {
-            self.backend.flush(false);
+            self.flush(false);
         }
         let windows: Vec<_> = self.windows.borrow().clone();
         for w in windows {

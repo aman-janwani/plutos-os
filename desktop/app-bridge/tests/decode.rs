@@ -11,11 +11,10 @@ use pikko_app_bridge::{
 };
 use ts_rs::{Config, TS, TypeVisitor};
 
-const ALL_APPS: [AppId; 4] = [AppId::Calculator, AppId::Notes, AppId::Files, AppId::Viewer];
-const ALL_NS: [AppNs; 6] = [
+const ALL_APPS: [AppId; 3] = [AppId::Calculator, AppId::Files, AppId::Viewer];
+const ALL_NS: [AppNs; 5] = [
     AppNs::App,
     AppNs::Calc,
-    AppNs::Notes,
     AppNs::Files,
     AppNs::Viewer,
     AppNs::Agent,
@@ -28,7 +27,6 @@ fn call(name: &str, args: &str) -> String {
 #[test]
 fn app_ids_are_the_bus_names() {
     assert_eq!(AppId::Calculator.app_id(), "org.pikkoos.Calculator");
-    assert_eq!(AppId::Notes.app_id(), "org.pikkoos.Notes");
     assert_eq!(AppId::Files.app_id(), "org.pikkoos.Files");
     assert_eq!(AppId::Viewer.app_id(), "org.pikkoos.Viewer");
 }
@@ -36,7 +34,7 @@ fn app_ids_are_the_bus_names() {
 #[test]
 fn a_good_message_decodes() {
     let env = decode(
-        AppId::Notes,
+        AppId::Calculator,
         &call("app_set_title", r#"{"title":"Shopping"}"#),
     )
     .unwrap();
@@ -103,13 +101,13 @@ fn calculator_cannot_call_agent() {
         decode(AppId::Calculator, &raw),
         Err(AppError::NotAllowed(AppNs::Agent))
     );
-    for app in [AppId::Notes, AppId::Viewer] {
+    for app in [AppId::Viewer] {
         assert_eq!(decode(app, &raw), Err(AppError::NotAllowed(AppNs::Agent)));
     }
 }
 
 #[test]
-fn files_may_ask_notes_may_not() {
+fn files_may_ask_the_viewer_may_not() {
     let id = "00000000-0000-0000-0000-000000000001";
     let raws = [
         call("agent_ask", r#"{"text":"find my tax papers"}"#),
@@ -120,7 +118,7 @@ fn files_may_ask_notes_may_not() {
     for raw in &raws {
         assert!(decode(AppId::Files, raw).is_ok(), "{raw}");
         assert_eq!(
-            decode(AppId::Notes, raw),
+            decode(AppId::Viewer, raw),
             Err(AppError::NotAllowed(AppNs::Agent)),
             "{raw}"
         );
@@ -146,7 +144,7 @@ fn zip_files_and_jobs_are_for_files_only() {
     for raw in &raws {
         let env = decode(AppId::Files, raw).unwrap_or_else(|e| panic!("{raw}: {e:?}"));
         assert_eq!(env.body.namespace(), AppNs::Files, "{raw}");
-        for app in [AppId::Calculator, AppId::Notes, AppId::Viewer] {
+        for app in [AppId::Calculator, AppId::Viewer] {
             assert_eq!(decode(app, raw), Err(AppError::NotAllowed(AppNs::Files)));
         }
     }
@@ -209,9 +207,8 @@ fn zip_files_and_jobs_are_for_files_only() {
 #[test]
 fn permission_table_is_exact() {
     use AppNs::*;
-    let table: [(AppId, &[AppNs]); 4] = [
+    let table: [(AppId, &[AppNs]); 3] = [
         (AppId::Calculator, &[App, Calc]),
-        (AppId::Notes, &[App, Notes]),
         (AppId::Files, &[App, Files, Agent]),
         (AppId::Viewer, &[App, Viewer]),
     ];
@@ -227,7 +224,7 @@ fn title_is_at_most_120_chars() {
     let ok = "ந".repeat(120);
     assert!(
         decode(
-            AppId::Notes,
+            AppId::Calculator,
             &call("app_set_title", &format!(r#"{{"title":"{ok}"}}"#))
         )
         .is_ok()
@@ -235,7 +232,7 @@ fn title_is_at_most_120_chars() {
     let long = "ந".repeat(121);
     assert!(matches!(
         decode(
-            AppId::Notes,
+            AppId::Calculator,
             &call("app_set_title", &format!(r#"{{"title":"{long}"}}"#))
         ),
         Err(AppError::Malformed(_))
@@ -288,7 +285,7 @@ fn calculator_calls_decode_and_are_the_calc_namespace() {
     for raw in &ok {
         let env = decode(AppId::Calculator, raw).unwrap_or_else(|e| panic!("{raw}: {e:?}"));
         assert_eq!(env.body.namespace(), AppNs::Calc, "{raw}");
-        for other in [AppId::Notes, AppId::Files, AppId::Viewer] {
+        for other in [AppId::Files, AppId::Viewer] {
             assert_eq!(
                 decode(other, raw),
                 Err(AppError::NotAllowed(AppNs::Calc)),
@@ -612,10 +609,6 @@ fn bindings_are_current() {
     CalcEvalReply::export_all(&cfg).unwrap();
     pikko_app_bridge::CalcLoadReply::export_all(&cfg).unwrap();
     pikko_app_bridge::CalcGroupingReply::export_all(&cfg).unwrap();
-    pikko_app_bridge::NotesListReply::export_all(&cfg).unwrap();
-    pikko_app_bridge::NoteView::export_all(&cfg).unwrap();
-    pikko_app_bridge::NotesSummary::export_all(&cfg).unwrap();
-    pikko_app_bridge::NotesEvent::export_all(&cfg).unwrap();
     pikko_app_bridge::ViewerInfoReply::export_all(&cfg).unwrap();
     pikko_app_bridge::ViewerChunk::export_all(&cfg).unwrap();
     pikko_app_bridge::PapHostEvent::export_all(&cfg).unwrap();
@@ -661,83 +654,6 @@ fn imports_sorted(text: &str) -> String {
     imports.join("\n")
 }
 
-const NOTE_ID: &str = "00000000-0000-0000-0000-0000000000a1";
-
-#[test]
-fn notes_calls_decode_and_are_the_notes_namespace() {
-    let ok = [
-        r#"{"id":7,"body":{"call":"notes_list"}}"#.to_string(),
-        call("notes_get", &format!(r#"{{"id":"{NOTE_ID}"}}"#)),
-        r#"{"id":7,"body":{"call":"notes_new"}}"#.to_string(),
-        call(
-            "notes_draft",
-            &format!(r#"{{"id":"{NOTE_ID}","body":"milk\n- [ ] eggs"}}"#),
-        ),
-        call(
-            "notes_save",
-            &format!(r#"{{"id":"{NOTE_ID}","body":"milk","pinned":true}}"#),
-        ),
-        call("notes_delete", &format!(r#"{{"id":"{NOTE_ID}"}}"#)),
-        call("notes_restore", &format!(r#"{{"id":"{NOTE_ID}"}}"#)),
-        call("notes_summarise", &format!(r#"{{"id":"{NOTE_ID}"}}"#)),
-        call(
-            "notes_toggle_item",
-            &format!(r#"{{"id":"{NOTE_ID}","line":2}}"#),
-        ),
-    ];
-    for raw in &ok {
-        let env = decode(AppId::Notes, raw).unwrap_or_else(|e| panic!("{raw}: {e:?}"));
-        assert_eq!(env.body.namespace(), AppNs::Notes, "{raw}");
-        for other in [AppId::Calculator, AppId::Files, AppId::Viewer] {
-            assert_eq!(
-                decode(other, raw),
-                Err(AppError::NotAllowed(AppNs::Notes)),
-                "{other:?} {raw}"
-            );
-        }
-    }
-}
-
-#[test]
-fn notes_calls_refuse_extras_paths_and_bad_ids() {
-    let bad = [
-        // a path where an id goes, an unknown field, a negative line, a float line
-        call("notes_get", r#"{"id":"../../etc/passwd"}"#),
-        call(
-            "notes_get",
-            &format!(r#"{{"id":"{NOTE_ID}","path":"/etc"}}"#),
-        ),
-        call(
-            "notes_toggle_item",
-            &format!(r#"{{"id":"{NOTE_ID}","line":-1}}"#),
-        ),
-        call(
-            "notes_toggle_item",
-            &format!(r#"{{"id":"{NOTE_ID}","line":1.5}}"#),
-        ),
-        call("notes_draft", &format!(r#"{{"id":"{NOTE_ID}","body":5}}"#)),
-        call(
-            "notes_save",
-            &format!(r#"{{"id":"{NOTE_ID}","body":"x","pinned":"yes"}}"#),
-        ),
-    ];
-    for raw in &bad {
-        assert!(
-            matches!(decode(AppId::Notes, raw), Err(AppError::Malformed(_))),
-            "{raw}"
-        );
-    }
-}
-
-#[test]
-fn notes_may_not_call_the_agent_or_files() {
-    let raw = call("agent_ask", r#"{"text":"summarise"}"#);
-    assert_eq!(
-        decode(AppId::Notes, &raw),
-        Err(AppError::NotAllowed(AppNs::Agent))
-    );
-}
-
 // ---- Office: the union of Docs, Sheets and Slides, and nothing more ----------
 
 #[test]
@@ -746,7 +662,7 @@ fn office_is_the_union_of_its_editors_and_never_the_agent() {
     assert_eq!(AppId::Office.app_id(), "org.pikkoos.Office");
     let want = [App, Office, Docs, Sheets, Slides];
     for ns in [
-        App, Calc, Notes, Files, Viewer, Agent, Convert, HwCheck, Store, Docs, Sheets, Slides,
+        App, Calc, Files, Viewer, Agent, Convert, HwCheck, Store, Docs, Sheets, Slides,
         Office, Photos, Music, MadeApp, Camera, Settings, Prefs, Net, Bt, Sound, Display, Power,
         Notify, Apps, Lang, Wallpaper, Ai, Print, Storage, Account, Sys,
     ] {
@@ -757,7 +673,6 @@ fn office_is_the_union_of_its_editors_and_never_the_agent() {
         AppId::Docs,
         AppId::Sheets,
         AppId::Slides,
-        AppId::Notes,
         AppId::Files,
     ] {
         assert!(!allowed(app, Office), "{app:?}");
@@ -800,7 +715,7 @@ fn only_office_may_name_a_tab_and_only_a_real_one() {
     assert!(ok(0) && ok(23));
     assert!(!ok(24) && !ok(255) && !ok(256));
     assert!(decode(AppId::Docs, &with_tab(0)).is_err());
-    assert!(decode(AppId::Notes, &with_tab_null(0)).is_err());
+    assert!(decode(AppId::Calculator, &with_tab_null(0)).is_err());
     // No tab at all is the usual message.
     assert!(decode(AppId::Office, &call("app_set_title", r#"{"title":"x"}"#)).is_ok());
 }
@@ -840,7 +755,7 @@ fn a_template_is_named_never_a_path() {
     }
     assert!(
         decode(
-            AppId::Notes,
+            AppId::Calculator,
             &call("docs_new_from_template", r#"{"template":"essay"}"#)
         )
         .is_err()
@@ -864,7 +779,7 @@ fn the_rights_calls_belong_to_settings_alone_and_are_bounded() {
             .or_else(|_| decode(AppId::Settings, &raw.replace(r#","args":null"#, "")))
             .unwrap_or_else(|e| panic!("{raw}: {e:?}"));
         assert_eq!(env.body.namespace(), AppNs::Ai, "{raw}");
-        for other in [AppId::Notes, AppId::Files, AppId::Calculator, AppId::Office] {
+        for other in [AppId::Files, AppId::Calculator, AppId::Office] {
             assert!(decode(other, &raw).is_err(), "{other:?} {raw}");
         }
     }
@@ -901,7 +816,7 @@ fn the_phone_calls_belong_to_settings_alone() {
             .or_else(|_| decode(AppId::Settings, &raw.replace(r#","args":null"#, "")))
             .unwrap_or_else(|e| panic!("{raw}: {e:?}"));
         assert_eq!(env.body.namespace(), AppNs::Ai, "{raw}");
-        for other in [AppId::Notes, AppId::Files, AppId::Calculator, AppId::Office] {
+        for other in [AppId::Files, AppId::Calculator, AppId::Office] {
             assert!(decode(other, &raw).is_err(), "{other:?} {raw}");
         }
     }
@@ -948,7 +863,7 @@ fn browser_chrome_calls_decode_for_the_browser_only() {
         let env = decode(AppId::Browser, raw).unwrap_or_else(|e| panic!("{raw}: {e}"));
         assert_eq!(env.body.namespace(), Browser, "{raw}");
         // No other app may drive the browser.
-        for other in [AppId::Notes, AppId::Files, AppId::Camera, AppId::MadeApp] {
+        for other in [AppId::Files, AppId::Camera, AppId::MadeApp] {
             assert_eq!(
                 decode(other, raw),
                 Err(AppError::NotAllowed(Browser)),
@@ -963,7 +878,7 @@ fn browser_chrome_calls_decode_for_the_browser_only() {
     // The browser's chrome gets its own calls and the app's, never the
     // assistant's or another app's.
     for ns in [
-        App, Calc, Notes, Files, Viewer, Agent, Convert, HwCheck, Store, Docs, Sheets, Slides,
+        App, Calc, Files, Viewer, Agent, Convert, HwCheck, Store, Docs, Sheets, Slides,
         Office, Photos, Music, MadeApp, Camera, Settings, Prefs, Net, Bt, Sound, Display, Power,
         Notify, Apps, Lang, Wallpaper, Ai, Print, Storage, Account, Sys, Clock, Browser,
     ] {
@@ -1097,7 +1012,7 @@ fn the_clock_calls_belong_to_clock_alone() {
             .or_else(|_| decode(AppId::Clock, &raw.replace(r#","args":null"#, "")))
             .unwrap_or_else(|e| panic!("{raw}: {e:?}"));
         assert_eq!(env.body.namespace(), AppNs::Clock, "{raw}");
-        for other in [AppId::Notes, AppId::Files, AppId::Music, AppId::Settings] {
+        for other in [AppId::Files, AppId::Music, AppId::Settings] {
             assert!(decode(other, &raw).is_err(), "{other:?} {raw}");
         }
     }
@@ -1125,7 +1040,7 @@ fn an_app_in_its_own_folder_gets_the_hosts_calls_only() {
     assert!(decode_shared(&bare("app_ready"), false).is_ok());
     // Nothing of any other namespace.
     for raw in [
-        bare("notes_list"),
+        bare("files_places"),
         call("agent_ask", r#"{"text":"hi"}"#),
         bare("calc_grouping"),
         call("office_dirty", r#"{"count":1}"#),

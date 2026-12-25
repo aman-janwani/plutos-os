@@ -1,0 +1,9 @@
+id = "org.pikkoos.Notes"
+name = "Notes"
+command = "notes"
+comment = "Write things down"
+window = { width = 960, height = 640 }
+targets = false
+categories = ["Utility", "TextEditor"]
+keywords = ["note", "list", "checklist", "write"]
+owns = ["notes"]

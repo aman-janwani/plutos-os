@@ -43,6 +43,10 @@ pub trait App: 'static {
     /// The page is about to hear how its window was opened (it sent
     /// `app_ready`). What the answer needs is looked up now.
     fn starting(&self) {}
+
+    /// A window is closing (`closing_last`: it is the last one) or the app
+    /// is being hidden (`false`): keep what the person has typed now.
+    fn flush(&self, _closing_last: bool) {}
 }
 
 /// The future one call runs as. The host runs it on its own thread, so it
@@ -63,6 +67,9 @@ pub trait DynApp {
 
     /// See [`App::starting`].
     fn starting(&self);
+
+    /// See [`App::flush`].
+    fn flush(&self, closing_last: bool);
 }
 
 struct Erased<A>(A);
@@ -87,6 +94,10 @@ impl<A: App> DynApp for Erased<A> {
 
     fn starting(&self) {
         self.0.starting();
+    }
+
+    fn flush(&self, closing_last: bool) {
+        self.0.flush(closing_last);
     }
 }
 

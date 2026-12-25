@@ -1,4 +1,4 @@
-//! The typed bridge for the built-in apps (Calculator, Notes, Files, Viewer,
+//! The typed bridge for the built-in apps (Calculator, Files, Viewer,
 //! the Convert app, and Plutos Browser's chrome).
 //!
 //! Like the shell's bridge it is a security boundary: a message is at most
@@ -61,8 +61,7 @@ pub use call::{
     Angle, AppAgentReply, AppCall, AppEnvelope, AppId, AppNs, CalcEvalReply, CalcGroupingReply,
     CalcLoadReply, CalcState, CalcTab, CamMode, ConvCategory, ConvertCall, ConvertState, EvalMode,
     ExportFormat, FileResultView, GroupingView, HandoffStep, HistoryRow, HwCall, LEGACY_COMMANDS,
-    MAX_OFFICE_TABS, MixName, NoteRow, NoteView, NotesCloudChoice, NotesEvent, NotesListReply,
-    NotesSummary, OfficeTemplate, PasteMode, PhotoCrop, PhotoEdits, PhotoGroupBy, PrefKey,
+    MAX_OFFICE_TABS, MixName, OfficeTemplate, PasteMode, PhotoCrop, PhotoEdits, PhotoGroupBy, PrefKey,
     PrefValue, Recovered, Repeat, SETTINGS_PAGES, ScanEnhance, SettingsEvent, SheetChartKind,
     SheetEdit, SheetExportFormat, SheetFormat, SlideExportFormat, UnitGroup, UnitView, ViewerChunk,
     ViewerInfoReply, ViewerPdfInfoReply, allowed,

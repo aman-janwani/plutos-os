@@ -19,14 +19,15 @@
 // student moves between notes; before an undo writes, it checks that the
 // change is still in the note's text and leaves the note alone if not.
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { NotesEvent } from "../../gen/apps/NotesEvent";
-import type { NotesListReply } from "../../gen/apps/NotesListReply";
-import type { NoteRow } from "../../gen/apps/NoteRow";
-import type { NotesSummary } from "../../gen/apps/NotesSummary";
-import type { NoteView } from "../../gen/apps/NoteView";
-import type { Recovered } from "../../gen/apps/Recovered";
-import { followContrast } from "../../lib/a11y";
-import { appCall, onAppMenu, onHostEvent } from "@plutos/app/appbridge";
+import type { NotesCall } from "./gen/NotesCall";
+import type { NotesEvent } from "./gen/NotesEvent";
+import type { NotesListReply } from "./gen/NotesListReply";
+import type { NoteRow } from "./gen/NoteRow";
+import type { NotesSummary } from "./gen/NotesSummary";
+import type { NoteView } from "./gen/NoteView";
+import type { Recovered } from "./gen/Recovered";
+import { followContrast } from "../../../ui/src/lib/a11y";
+import { call, onAppMenu, onHostEvent } from "@plutos/app/appbridge";
 import { WHERE_TAG } from "@plutos/app/components/Card";
 import { registerUndoVerb, registerVerb, type VerbResult } from "@plutos/app/pap/verbs";
 import { type AppApi, startApp } from "@plutos/app";
@@ -165,7 +166,7 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
     d.lastSent = Date.now();
     const id = cur.current.id;
     if (id === null) return;
-    appCall({ call: "notes_draft", args: { id, body: cur.current.text } }).catch((e: unknown) => {
+    call<NotesCall>({ call: "notes_draft", args: { id, body: cur.current.text } }).catch((e: unknown) => {
       report("notes_draft", e);
       setError(words(e));
     });
@@ -192,7 +193,7 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
     draft.current.timer = undefined;
     draft.current.unsent = false;
     try {
-      const v = (await appCall({
+      const v = (await call<NotesCall>({
         call: "notes_save",
         args: { id: c.id, body: c.text, pinned: c.pinned },
       })) as NoteView;
@@ -210,7 +211,7 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
 
   const refresh = async (): Promise<NoteRow[]> => {
     try {
-      const l = (await appCall({ call: "notes_list" })) as NotesListReply;
+      const l = (await call<NotesCall>({ call: "notes_list" })) as NotesListReply;
       setRows(l.notes);
       return l.notes;
     } catch (e) {
@@ -238,7 +239,7 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
     flushDraft();
     await commit();
     try {
-      show((await appCall({ call: "notes_get", args: { id } })) as NoteView);
+      show((await call<NotesCall>({ call: "notes_get", args: { id } })) as NoteView);
     } catch (e) {
       setError(words(e));
       void refresh();
@@ -249,7 +250,7 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
     flushDraft();
     await commit();
     try {
-      const v = (await appCall({ call: "notes_get", args: { id: r.id } })) as NoteView;
+      const v = (await call<NotesCall>({ call: "notes_get", args: { id: r.id } })) as NoteView;
       cur.current = { id: null, text: "", pinned: false, dirty: false };
       setOpen({ kind: "backup", id: r.id, title: r.earlier_title, text: v.backup ?? "" });
       setSummary(null);
@@ -270,7 +271,7 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
     flushDraft();
     await commit();
     try {
-      const v = (await appCall({ call: "notes_new" })) as NoteView;
+      const v = (await call<NotesCall>({ call: "notes_new" })) as NoteView;
       focusField.current = true;
       show(v);
       await refresh();
@@ -286,7 +287,7 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
     if (id === null) return { error: NO_NOTE };
     flushDraft();
     try {
-      await appCall({ call: "notes_delete", args: { id } });
+      await call<NotesCall>({ call: "notes_delete", args: { id } });
     } catch (e) {
       setError(words(e));
       return { error: words(e) };
@@ -310,7 +311,7 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
     const id = undo.id;
     setUndo(null);
     try {
-      await appCall({ call: "notes_restore", args: { id } });
+      await call<NotesCall>({ call: "notes_restore", args: { id } });
       await refresh();
       await choose(id);
     } catch (e) {
@@ -324,7 +325,7 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
     flushDraft();
     const next = !c.pinned;
     try {
-      const v = (await appCall({ call: "notes_save", args: { id: c.id, body: c.text, pinned: next } })) as NoteView;
+      const v = (await call<NotesCall>({ call: "notes_save", args: { id: c.id, body: c.text, pinned: next } })) as NoteView;
       c.pinned = v.pinned;
       c.dirty = false;
       setPinned(v.pinned);
@@ -340,7 +341,7 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
     if (id === null) return;
     flushDraft();
     try {
-      const v = (await appCall({ call: "notes_toggle_item", args: { id, line } })) as NoteView;
+      const v = (await call<NotesCall>({ call: "notes_toggle_item", args: { id, line } })) as NoteView;
       if (cur.current.id !== id) return;
       cur.current.dirty = false;
       setText(v.body);
@@ -357,7 +358,7 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
     setSummarising(true);
     setSummary(null);
     try {
-      const s = (await appCall({ call: "notes_summarise", args: { id } })) as NotesSummary;
+      const s = (await call<NotesCall>({ call: "notes_summarise", args: { id } })) as NotesSummary;
       if (s.kind === "needs_consent") {
         // Nothing was sent. Ask first; the answer is saved in Settings > AI.
         if (cur.current.id === id) setConsent(true);
@@ -374,7 +375,7 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
   const answerConsent = async (choice: "allow" | "never") => {
     setConsent(false);
     try {
-      await appCall({ call: "notes_cloud_choice", args: { choice } });
+      await call<NotesCall>({ call: "notes_cloud_choice", args: { choice } });
     } catch (e) {
       setSummary({ kind: "down", message: words(e) });
       return;
@@ -412,13 +413,13 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
       const listed = await refresh();
       if (!listed.some((n) => n.id === id)) return refused("That note is in the trash or gone, so I left it.");
       try {
-        const v = (await appCall({ call: "notes_get", args: { id } })) as NoteView;
+        const v = (await call<NotesCall>({ call: "notes_get", args: { id } })) as NoteView;
         const body = make(v.body);
         if (typeof body !== "string") return refused(body.refused);
         if (tooLong(body)) return refused(TOO_LONG);
         // The student may have opened it meanwhile: then it is changed there.
         if (cur.current.id === id) return rewrite(id, make);
-        await appCall({ call: "notes_save", args: { id, body, pinned: v.pinned } });
+        await call<NotesCall>({ call: "notes_save", args: { id, body, pinned: v.pinned } });
         void refresh();
         return done();
       } catch (e) {
@@ -436,7 +437,7 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
     setText(body);
     setSavedAt(null);
     try {
-      const v = (await appCall({ call: "notes_save", args: { id, body, pinned: c.pinned } })) as NoteView;
+      const v = (await call<NotesCall>({ call: "notes_save", args: { id, body, pinned: c.pinned } })) as NoteView;
       if (cur.current.id === v.id && cur.current.text === v.body) {
         cur.current.dirty = false;
         setSavedAt(v.updated);
@@ -458,7 +459,7 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
     flushDraft();
     await commit();
     try {
-      const v = (await appCall({ call: "notes_new" })) as NoteView;
+      const v = (await call<NotesCall>({ call: "notes_new" })) as NoteView;
       show(v);
       await refresh();
       return done(tokens.issue({ kind: "new", id: v.id }));
@@ -516,7 +517,7 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
     if (!c) return refused("That change can't be undone here any more.");
     if (c.kind === "delete") {
       try {
-        await appCall({ call: "notes_restore", args: { id: c.id } });
+        await call<NotesCall>({ call: "notes_restore", args: { id: c.id } });
       } catch (e) {
         return refused(`I couldn't put that note back: ${words(e)}`);
       }
@@ -528,13 +529,13 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
     if (c.kind === "new") {
       let body: string;
       try {
-        body = cur.current.id === c.id ? cur.current.text : ((await appCall({ call: "notes_get", args: { id: c.id } })) as NoteView).body;
+        body = cur.current.id === c.id ? cur.current.text : ((await call<NotesCall>({ call: "notes_get", args: { id: c.id } })) as NoteView).body;
       } catch (e) {
         return refused(words(e));
       }
       if (body.trim() !== "") return refused("That note has been written in since, so I left it.");
       try {
-        await appCall({ call: "notes_delete", args: { id: c.id } });
+        await call<NotesCall>({ call: "notes_delete", args: { id: c.id } });
       } catch (e) {
         tokens.keep(token, c);
         return failed(words(e));
@@ -949,7 +950,7 @@ interface Boot {
 function Start({ app }: { app: AppApi }) {
   const [boot, setBoot] = useState<Boot | null>(null);
   useEffect(() => {
-    appCall({ call: "notes_list" }).then(
+    call<NotesCall>({ call: "notes_list" }).then(
       (l) => {
         let restoredId: string | null = null;
         try {

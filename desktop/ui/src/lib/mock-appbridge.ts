@@ -16,8 +16,9 @@ import type { ConvCategory } from "../gen/apps/ConvCategory";
 import type { HistoryRow } from "../gen/apps/HistoryRow";
 import type { JobEnd } from "../gen/apps/JobEnd";
 import type { JobView } from "../gen/apps/JobView";
-import type { NotesSummary } from "../gen/apps/NotesSummary";
-import type { Recovered } from "../gen/apps/Recovered";
+import type { NotesCall } from "../../../apps/notes/ui/gen/NotesCall";
+import type { NotesSummary } from "../../../apps/notes/ui/gen/NotesSummary";
+import type { Recovered } from "../../../apps/notes/ui/gen/Recovered";
 import type { UnitGroup } from "../gen/apps/UnitGroup";
 import type { ZipView } from "../gen/apps/ZipView";
 import { DAYS, readTime, timeText } from "../apps/clock/entry";
@@ -728,6 +729,70 @@ function answerDoc(body: AppCall): unknown {
   return r;
 }
 
+/** Notes (desktop/apps/notes): what the host has in `mock.notes` and
+ * `mock.bin`. Its calls are its own type, not the old `AppCall`. */
+function answerNotes(body: { call: string }): { ok: unknown } | null {
+  if (!body.call.startsWith("notes_")) return null;
+  const c = body as NotesCall;
+  switch (c.call) {
+    case "notes_list": {
+      const notes = [...mock.notes]
+        .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated - a.updated)
+        .map((n) => ({ id: n.id, title: titleOf(n.body), updated: n.updated, pinned: n.pinned }));
+      const recovered = mock.recovered;
+      mock.recovered = [];
+      return { ok: { notes, recovered } };
+    }
+    case "notes_get":
+      return { ok: noteView(noteOf(c.args.id)) };
+    case "notes_new": {
+      const n: MockNote = { id: crypto.randomUUID(), body: "", pinned: false, updated: Math.floor(Date.now() / 1000) };
+      mock.notes.push(n);
+      return { ok: noteView(n) };
+    }
+    case "notes_draft":
+      noteOf(c.args.id);
+      return { ok: null };
+    case "notes_save": {
+      const n = noteOf(c.args.id);
+      n.body = c.args.body;
+      n.pinned = c.args.pinned;
+      n.updated = Math.floor(Date.now() / 1000);
+      return { ok: noteView(n) };
+    }
+    case "notes_delete": {
+      const n = noteOf(c.args.id);
+      mock.notes = mock.notes.filter((x) => x !== n);
+      mock.bin.push(n);
+      return { ok: null };
+    }
+    case "notes_restore": {
+      const n = mock.bin.find((x) => x.id === c.args.id);
+      if (!n) throw new HostErr("That note isn't there any more.");
+      mock.bin = mock.bin.filter((x) => x !== n);
+      mock.notes.push(n);
+      return { ok: null };
+    }
+    case "notes_toggle_item": {
+      const n = noteOf(c.args.id);
+      n.body = n.body
+        .split("\n")
+        .map((l, i) => {
+          const m = ITEM.exec(l);
+          return i === c.args.line && m ? `${m[1]}- [${m[2] === " " ? "x" : " "}] ${l.slice(m[0].length)}` : l;
+        })
+        .join("\n");
+      return { ok: noteView(n) };
+    }
+    case "notes_summarise":
+      noteOf(c.args.id);
+      return { ok: mock.summary ?? { kind: "done", message: "Milk, eggs and bread.", place: "device" } };
+    case "notes_cloud_choice":
+      return { ok: null };
+  }
+  return { ok: null };
+}
+
 function answer(body: AppCall): unknown {
   if (Object.prototype.hasOwnProperty.call(mock.replies, body.call)) {
     const r = mock.replies[body.call] as { err?: unknown } | null;
@@ -748,6 +813,8 @@ function answer(body: AppCall): unknown {
     const r = answerClock(mock.clock, body);
     if (r) return r.ok;
   }
+  const notes = answerNotes(body);
+  if (notes) return notes.ok;
   switch (body.call) {
     case "docs_export":
     case "slides_export": {
@@ -783,60 +850,6 @@ function answer(body: AppCall): unknown {
         return { text: "", error: e instanceof CalcErr ? e.message : SYNTAX, history: mock.history };
       }
     }
-    case "notes_list": {
-      const notes = [...mock.notes]
-        .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated - a.updated)
-        .map((n) => ({ id: n.id, title: titleOf(n.body), updated: n.updated, pinned: n.pinned }));
-      const recovered = mock.recovered;
-      mock.recovered = [];
-      return { notes, recovered };
-    }
-    case "notes_get":
-      return noteView(noteOf(body.args.id));
-    case "notes_new": {
-      const n: MockNote = { id: crypto.randomUUID(), body: "", pinned: false, updated: Math.floor(Date.now() / 1000) };
-      mock.notes.push(n);
-      return noteView(n);
-    }
-    case "notes_draft":
-      noteOf(body.args.id);
-      return null;
-    case "notes_save": {
-      const n = noteOf(body.args.id);
-      n.body = body.args.body;
-      n.pinned = body.args.pinned;
-      n.updated = Math.floor(Date.now() / 1000);
-      return noteView(n);
-    }
-    case "notes_delete": {
-      const n = noteOf(body.args.id);
-      mock.notes = mock.notes.filter((x) => x !== n);
-      mock.bin.push(n);
-      return null;
-    }
-    case "notes_restore": {
-      const n = mock.bin.find((x) => x.id === body.args.id);
-      if (!n) throw new HostErr("That note isn't there any more.");
-      mock.bin = mock.bin.filter((x) => x !== n);
-      mock.notes.push(n);
-      return null;
-    }
-    case "notes_toggle_item": {
-      const n = noteOf(body.args.id);
-      n.body = n.body
-        .split("\n")
-        .map((l, i) => {
-          const m = ITEM.exec(l);
-          return i === body.args.line && m ? `${m[1]}- [${m[2] === " " ? "x" : " "}] ${l.slice(m[0].length)}` : l;
-        })
-        .join("\n");
-      return noteView(n);
-    }
-    case "notes_summarise":
-      noteOf(body.args.id);
-      return mock.summary ?? { kind: "done", message: "Milk, eggs and bread.", place: "device" };
-    case "notes_cloud_choice":
-      return null;
     default:
       return null;
   }

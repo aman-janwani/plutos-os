@@ -92,7 +92,6 @@ impl HostApp {
 fn legacy_title(app: AppId) -> &'static str {
     match app {
         AppId::Calculator => "Calculator",
-        AppId::Notes => "Notes",
         AppId::Files => "Files",
         AppId::Viewer => "Viewer",
         AppId::Convert => "Make Plutos your desktop",
@@ -136,12 +135,32 @@ mod tests {
             assert_eq!(app.default_size(), (entry.width, entry.height));
             assert_eq!(app.legacy(), None);
             assert!(entry.id.ends_with(&format!(".{}", app.pap_name())));
-            assert_ne!(app, AppId::Notes);
+            assert_ne!(app, AppId::Calculator);
         }
-        let notes = HostApp::from(AppId::Notes);
-        assert_eq!(notes, AppId::Notes);
-        assert_eq!(notes.pap_name(), "Notes");
-        assert_eq!(notes.command(), "notes");
+        let calc = HostApp::from(AppId::Calculator);
+        assert_eq!(calc, AppId::Calculator);
+        assert_eq!(calc.pap_name(), "Calculator");
+        assert_eq!(calc.command(), "calculator");
         assert_eq!(HostApp::from(AppId::Clock).default_size(), (560, 704));
+    }
+
+    /// Notes left the old path with the bus name, title, command, window and
+    /// rights it had there: `App`, `Pap` and its own `notes` calls.
+    #[test]
+    fn notes_keeps_what_it_had_on_the_old_path() {
+        let notes = cli::app_of("notes").expect("pikko-app notes");
+        let HostApp::Framework(e) = notes else {
+            panic!("{notes:?}")
+        };
+        assert_eq!(
+            (e.id, e.name, e.command),
+            ("org.pikkoos.Notes", "Notes", "notes")
+        );
+        assert!(e.aliases.is_empty());
+        assert_eq!((e.width, e.height), (960, 640));
+        assert_eq!((e.targets, e.pap), (false, true));
+        assert_eq!(e.owns, ["notes"]);
+        assert_eq!(notes.pap_name(), "Notes");
+        assert!(e.make.is_some());
     }
 }

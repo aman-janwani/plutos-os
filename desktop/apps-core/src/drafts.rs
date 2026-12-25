@@ -13,6 +13,16 @@ pub const MAX_DRAFT_BYTES: usize = 1_000_000;
 /// Most draft files kept per app.
 pub const MAX_DRAFTS_PER_APP: usize = 50;
 
+/// The drafts folder every app's journal is under: `$XDG_STATE_HOME` (when
+/// absolute) or `$HOME/.local/state`, then `pikko/drafts`.
+pub fn drafts_dir(xdg_state_home: Option<&str>, home: &Path) -> PathBuf {
+    match xdg_state_home {
+        Some(p) if Path::new(p).is_absolute() => PathBuf::from(p),
+        _ => home.join(".local/state"),
+    }
+    .join("pikko/drafts")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Draft {
     pub app: String,

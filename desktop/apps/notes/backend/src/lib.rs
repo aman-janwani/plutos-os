@@ -1,4 +1,4 @@
-//! The Notes backend. It may touch only `~/.local/share/pikko/notes/` (the
+//! Notes' backend. It may touch only `~/.local/share/pikko/notes/` (the
 //! notes and their bin) and its drafts folder, `~/.local/state/pikko/drafts/notes/`.
 //!
 //! Autosave: every `NotesDraft` writes a draft; the note file is written (the
@@ -11,7 +11,8 @@
 //! Summarise asks agentd once, with the note as data, and shows only a plain
 //! answer; anything else stops, and an approval it raised is declined.
 //!
-//! `NotesCore` has no toolkit in it, so its tests need no display.
+//! Only the `host` feature brings in GLib (the 2 s commit runs on the
+//! window's main loop); without it the tests run anywhere.
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
@@ -20,23 +21,161 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use async_trait::async_trait;
-use pikko_app_bridge::{
-    AppCall, NoteRow, NoteView, NotesCloudChoice, NotesEvent, NotesListReply, NotesSummary,
-    Recovered,
-};
-use pikko_apps_core::drafts::{DraftStore, current_pid_start, pid_alive, scan_orphans};
+use pikko_apps_core::drafts::{DraftStore, scan_orphans};
 use pikko_apps_core::notes::{
     MAX_BODY_BYTES, Note, NotesError, NotesStore, pending_recoveries, title_of, toggle_item,
 };
-use pikko_ipc::{Request, Response};
+use pikko_ipc::{Request, Response, Where};
 use pikko_shell_core::agent::{AgentClient, AgentDown};
 use pikko_shell_core::dock::{MAX_CARD_MESSAGE, card_text};
+use plutos_app::{App, AppCtx, Call};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::runtime::Runtime;
+use ts_rs::TS;
 use uuid::Uuid;
 
-use crate::backend::{AppBackend, AppCtx};
+/// Notes' calls, all in the `notes` namespace. The wire is the one the page
+/// always used.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "call",
+    content = "args",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+#[ts(export, export_to = "../../ui/gen/")]
+pub enum NotesCall {
+    /// Every note's title, pinned first (a [`NotesListReply`]). The first one
+    /// after the app starts also says what start-up recovery kept.
+    NotesList,
+    /// One note's text (a [`NoteView`]).
+    NotesGet { id: Uuid },
+    /// A new, empty note, written to disk at once so a draft always names a
+    /// file that exists (a [`NoteView`]).
+    NotesNew,
+    /// The text as typed so far, kept in a draft (the page sends at most one
+    /// every 300 ms). The backend commits it to the note after 2 s without
+    /// another, and says so with a [`NotesEvent::Saved`].
+    NotesDraft { id: Uuid, body: String },
+    /// Commit now (blur, pinning). The reply is a [`NoteView`].
+    NotesSave {
+        id: Uuid,
+        body: String,
+        pinned: bool,
+    },
+    /// Move the note to the bin.
+    NotesDelete { id: Uuid },
+    /// Take a note back out of the bin (the 10 seconds Undo).
+    NotesRestore { id: Uuid },
+    /// Ask the assistant for a short summary of this note, once, when the
+    /// person presses Summarise (a [`NotesSummary`]).
+    NotesSummarise { id: Uuid },
+    /// The person's answer to "may this note go to the cloud?", asked the
+    /// first time they press Summarise. Saved in the assistant's settings,
+    /// where Settings > AI shows it and can change it.
+    NotesCloudChoice { choice: NotesCloudChoice },
+    /// Flip the check box on this line of the note (a [`NoteView`]).
+    NotesToggleItem { id: Uuid, line: u32 },
+}
+
+impl Call for NotesCall {
+    fn namespace(&self) -> &'static str {
+        "notes"
+    }
+}
+
+/// One line of Notes' list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/gen/")]
+pub struct NoteRow {
+    pub id: Uuid,
+    /// The first line of the note, at most 80 characters (empty for a blank note).
+    pub title: String,
+    /// Unix seconds; plain number on the wire.
+    #[ts(type = "number")]
+    pub updated: i64,
+    pub pinned: bool,
+}
+
+/// What start-up recovery did for one note.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/gen/")]
+pub struct Recovered {
+    pub id: Uuid,
+    /// The title of the text that was replaced; empty when there was none
+    /// (the note's file was gone and was made again from the draft).
+    pub earlier_title: String,
+    /// Whether `NotesGet` on this id carries the earlier text as `backup`.
+    pub has_backup: bool,
+}
+
+/// The reply to `NotesList`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/gen/")]
+pub struct NotesListReply {
+    pub notes: Vec<NoteRow>,
+    pub recovered: Vec<Recovered>,
+}
+
+/// One note, as the editor shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/gen/")]
+pub struct NoteView {
+    pub id: Uuid,
+    pub body: String,
+    pub pinned: bool,
+    #[ts(type = "number")]
+    pub updated: i64,
+    /// The text a start-up recovery replaced, for a read-only look.
+    pub backup: Option<String>,
+}
+
+/// What the person chose about sending notes to the cloud.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../ui/gen/")]
+pub enum NotesCloudChoice {
+    /// Allow notes to be sent when Summarise is pressed.
+    Allow,
+    /// Never send a note; Summarise stays on this device.
+    Never,
+}
+
+/// The reply to `NotesSummarise`. The words are the backend's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export, export_to = "../../ui/gen/")]
+pub enum NotesSummary {
+    /// The assistant's text and where it was worked out.
+    Done {
+        message: String,
+        /// `pikko_ipc::Where`'s strings, written out: the shared `Where.ts`
+        /// is outside this app's folder (a test checks they agree).
+        #[ts(type = r#""device" | "cloud" | null"#)]
+        place: Option<Where>,
+    },
+    /// The person has not yet said whether notes may go to the cloud.
+    /// Nothing was sent. The page asks them, then presses Summarise again.
+    NeedsConsent,
+    /// The assistant wanted to do something instead; nothing was changed.
+    Stopped { message: String },
+    /// The assistant isn't running.
+    Down { message: String },
+}
+
+/// What the backend tells a Notes page on its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "event", content = "data", rename_all = "snake_case")]
+#[ts(export, export_to = "../../ui/gen/")]
+pub enum NotesEvent {
+    /// The draft of this note was committed to its file (at Unix seconds).
+    Saved {
+        id: Uuid,
+        #[ts(type = "number")]
+        at: i64,
+    },
+}
 
 /// How long after the last draft the note file is written.
 pub const IDLE_COMMIT: Duration = Duration::from_secs(2);
@@ -53,19 +192,11 @@ const SUMMARY_PROMPT: &str = "[pikko:summarise-note]\nSummarise this note in at 
 
 /// `$XDG_DATA_HOME` (when absolute) or `$HOME/.local/share`, then `pikko/notes`.
 pub fn notes_dir(xdg_data_home: Option<&str>, home: &Path) -> PathBuf {
-    base(xdg_data_home, home, ".local/share").join("pikko/notes")
-}
-
-/// `$XDG_STATE_HOME` (when absolute) or `$HOME/.local/state`, then `pikko/drafts`.
-pub fn drafts_dir(xdg_state_home: Option<&str>, home: &Path) -> PathBuf {
-    base(xdg_state_home, home, ".local/state").join("pikko/drafts")
-}
-
-fn base(xdg: Option<&str>, home: &Path, fallback: &str) -> PathBuf {
-    match xdg {
+    match xdg_data_home {
         Some(p) if Path::new(p).is_absolute() => PathBuf::from(p),
-        _ => home.join(fallback),
+        _ => home.join(".local/share"),
     }
+    .join("pikko/notes")
 }
 
 fn plain(e: io::Error) -> String {
@@ -97,12 +228,6 @@ pub struct NotesCore {
     drafts: DraftStore,
     clock: Box<dyn Fn() -> i64>,
     inner: RefCell<Inner>,
-}
-
-fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
 }
 
 impl NotesCore {
@@ -360,40 +485,47 @@ pub async fn summarise_via(rt: &Runtime, agent: &AgentClient, body: &str) -> Not
     }
 }
 
+/// Runs a closure once, after a while, on the thread the calls come on (the
+/// window's main loop in the host).
+pub type Later = Box<dyn Fn(Duration, Box<dyn FnOnce()>)>;
+
 pub struct Notes {
-    core: Rc<NotesCore>,
+    /// The notes, or why their folder couldn't be opened: then every call
+    /// answers with that.
+    core: Result<Rc<NotesCore>, String>,
+    agent: AgentClient,
+    later: Later,
     /// agentd's client runs here; made at the first Summarise.
     runtime: OnceCell<Runtime>,
 }
 
 impl Notes {
-    pub fn new() -> Result<Notes, String> {
-        let home = gtk4::glib::home_dir();
-        let data = std::env::var("XDG_DATA_HOME").ok();
-        let state = std::env::var("XDG_STATE_HOME").ok();
-        let core = NotesCore::open(
-            &notes_dir(data.as_deref(), &home),
-            &drafts_dir(state.as_deref(), &home),
-            std::process::id(),
-            current_pid_start(),
-            &pid_alive,
-            Box::new(unix_now),
-        )
-        .map_err(|e| format!("Notes can't open its folder: {e}"))?;
-        Ok(Notes {
-            core: Rc::new(core),
+    /// The app on `core`, asking `agent`, with drafts committed by `later`.
+    pub fn with(
+        core: Result<NotesCore, String>,
+        agent: AgentClient,
+        later: impl Fn(Duration, Box<dyn FnOnce()>) + 'static,
+    ) -> Notes {
+        Notes {
+            core: core.map(Rc::new),
+            agent,
+            later: Box::new(later),
             runtime: OnceCell::new(),
-        })
+        }
+    }
+
+    fn core(&self) -> Result<&Rc<NotesCore>, String> {
+        self.core.as_ref().map_err(Clone::clone)
     }
 
     /// Saves the person's answer about sending notes to the cloud in agentd.
-    async fn cloud_choice(&self, choice: NotesCloudChoice, ctx: &AppCtx) -> Result<Value, String> {
+    async fn cloud_choice(&self, choice: NotesCloudChoice) -> Result<Value, String> {
         let pref = match choice {
             NotesCloudChoice::Allow => pikko_ipc::AiPref::NotesCloud(pikko_ipc::NotesCloud::Allow),
             NotesCloudChoice::Never => pikko_ipc::AiPref::NotesCloud(pikko_ipc::NotesCloud::Never),
         };
         let rt = self.agent_runtime()?;
-        let client = ctx.agent.clone();
+        let client = self.agent.clone();
         let asked = rt
             .spawn(async move { client.call(Request::SetPref { pref }).await })
             .await;
@@ -417,13 +549,13 @@ impl Notes {
         self.runtime.get().ok_or_else(|| SUMMARY_FAILED.to_owned())
     }
 
-    async fn summarise(&self, id: Uuid, ctx: &AppCtx) -> Result<Value, String> {
-        let body = self.core.current_body(id)?;
+    async fn summarise(&self, id: Uuid) -> Result<Value, String> {
+        let body = self.core()?.current_body(id)?;
         if body.trim().is_empty() {
             return Err(EMPTY_SUMMARY.to_owned());
         }
         let rt = self.agent_runtime()?;
-        to_value(&summarise_via(rt, &ctx.agent, &body).await)
+        to_value(&summarise_via(rt, &self.agent, &body).await)
     }
 }
 
@@ -431,40 +563,82 @@ fn to_value<T: serde::Serialize>(v: &T) -> Result<Value, String> {
     serde_json::to_value(v).map_err(|e| e.to_string())
 }
 
-#[async_trait(?Send)]
-impl AppBackend for Notes {
-    async fn handle(&self, call: AppCall, ctx: &AppCtx) -> Result<Value, String> {
-        let core = &self.core;
+/// Tells the window's page `event`, as `{"event": …, "data": …}`.
+fn tell(ctx: &AppCtx, event: &NotesEvent) {
+    if let Ok(Value::Object(mut e)) = serde_json::to_value(event)
+        && let Some(Value::String(name)) = e.remove("event")
+    {
+        ctx.emit(&name, e.remove("data").unwrap_or(Value::Null));
+    }
+}
+
+impl App for Notes {
+    type Call = NotesCall;
+
+    async fn handle(&self, call: NotesCall, ctx: &AppCtx) -> Result<Value, String> {
+        let core = self.core()?;
         match call {
-            AppCall::NotesList => to_value(&core.list()?),
-            AppCall::NotesGet { id } => to_value(&core.get(id)?),
-            AppCall::NotesNew => to_value(&core.new_note()?),
-            AppCall::NotesDraft { id, body } => {
+            NotesCall::NotesList => to_value(&core.list()?),
+            NotesCall::NotesGet { id } => to_value(&core.get(id)?),
+            NotesCall::NotesNew => to_value(&core.new_note()?),
+            NotesCall::NotesDraft { id, body } => {
                 let generation = core.draft(id, &body)?;
                 let core = core.clone();
-                let window = ctx.window.clone();
-                gtk4::glib::timeout_add_local_once(IDLE_COMMIT, move || {
-                    if let Ok(Some(at)) = core.commit(id, Some(generation))
-                        && let Ok(json) = serde_json::to_string(&NotesEvent::Saved { id, at })
-                    {
-                        window.emit(&json);
-                    }
-                });
+                let ctx = ctx.clone();
+                (self.later)(
+                    IDLE_COMMIT,
+                    Box::new(move || {
+                        if let Ok(Some(at)) = core.commit(id, Some(generation)) {
+                            tell(&ctx, &NotesEvent::Saved { id, at });
+                        }
+                    }),
+                );
                 Ok(Value::Null)
             }
-            AppCall::NotesSave { id, body, pinned } => to_value(&core.save(id, &body, pinned)?),
-            AppCall::NotesDelete { id } => core.delete(id).map(|()| Value::Null),
-            AppCall::NotesRestore { id } => core.restore(id).map(|()| Value::Null),
-            AppCall::NotesSummarise { id } => self.summarise(id, ctx).await,
-            AppCall::NotesCloudChoice { choice } => self.cloud_choice(choice, ctx).await,
-            AppCall::NotesToggleItem { id, line } => to_value(&core.toggle(id, line)?),
-            _ => Err("That isn't something Notes does.".into()),
+            NotesCall::NotesSave { id, body, pinned } => to_value(&core.save(id, &body, pinned)?),
+            NotesCall::NotesDelete { id } => core.delete(id).map(|()| Value::Null),
+            NotesCall::NotesRestore { id } => core.restore(id).map(|()| Value::Null),
+            NotesCall::NotesSummarise { id } => self.summarise(id).await,
+            NotesCall::NotesCloudChoice { choice } => self.cloud_choice(choice).await,
+            NotesCall::NotesToggleItem { id, line } => to_value(&core.toggle(id, line)?),
         }
     }
 
     fn flush(&self, closing_last: bool) {
-        self.core.flush(closing_last);
+        if let Ok(core) = &self.core {
+            core.flush(closing_last);
+        }
     }
+}
+
+/// The app as the host runs it: the person's notes folder, the session's
+/// agentd, and the 2 s commit on the window's main loop.
+#[cfg(feature = "host")]
+pub fn new() -> Notes {
+    use gio::glib;
+    use pikko_apps_core::drafts::{current_pid_start, drafts_dir, pid_alive};
+    let home = glib::home_dir();
+    let data = std::env::var("XDG_DATA_HOME").ok();
+    let state = std::env::var("XDG_STATE_HOME").ok();
+    let unix_now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64)
+    };
+    let core = NotesCore::open(
+        &notes_dir(data.as_deref(), &home),
+        &drafts_dir(state.as_deref(), &home),
+        std::process::id(),
+        current_pid_start(),
+        &pid_alive,
+        Box::new(unix_now),
+    )
+    .map_err(|e| format!("Notes can't open its folder: {e}"));
+    let agent = AgentClient::from_env()
+        .unwrap_or_else(|| AgentClient::in_runtime_dir(&glib::user_runtime_dir()));
+    Notes::with(core, agent, |after, then| {
+        glib::timeout_add_local_once(after, then);
+    })
 }
 
 #[cfg(test)]
@@ -518,7 +692,6 @@ mod tests {
             notes_dir(Some("relative"), home),
             Path::new("/home/x/.local/share/pikko/notes")
         );
-        assert_eq!(drafts_dir(Some("/s"), home), Path::new("/s/pikko/drafts"));
     }
 
     #[test]

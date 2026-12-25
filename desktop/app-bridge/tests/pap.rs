@@ -14,9 +14,8 @@ use pikko_app_bridge::{
 use serde_json::{Value, json};
 use ts_rs::{Config, TS};
 
-const ALL_APPS: [AppId; 18] = [
+const ALL_APPS: [AppId; 17] = [
     AppId::Calculator,
-    AppId::Notes,
     AppId::Files,
     AppId::Viewer,
     AppId::Convert,
@@ -73,7 +72,7 @@ fn pap_frame_decodes_and_rejects_unknown_fields() {
                      "risk": "change", "undo": "app", "shortcut": "Ctrl+N"}],
         "documents": ["tok-1"],
     }));
-    let env = decode(AppId::Notes, &raw).unwrap();
+    let env = decode(AppId::Calculator, &raw).unwrap();
     assert_eq!(env.body.namespace(), AppNs::Pap);
     let AppCall::PapFrame {
         frame: PapPageFrame::Snapshot(s),
@@ -91,7 +90,7 @@ fn pap_frame_decodes_and_rejects_unknown_fields() {
 
     // A whole number in a float field is what JSON.stringify sends.
     let whole = frame(snapshot(json!([{"id": 1, "value": {"number": 2}}])));
-    assert!(decode(AppId::Notes, &whole).is_ok());
+    assert!(decode(AppId::Calculator, &whole).is_ok());
 
     // The other kinds a page sends.
     for f in [
@@ -101,7 +100,7 @@ fn pap_frame_decodes_and_rejects_unknown_fields() {
         json!({"kind": "settle", "seq": 4, "busy": true}),
         json!({"kind": "activated", "seq": 5, "node": 2, "byUser": false}),
     ] {
-        assert!(decode(AppId::Notes, &frame(f.clone())).is_ok(), "{f}");
+        assert!(decode(AppId::Calculator, &frame(f.clone())).is_ok(), "{f}");
     }
 
     // Unknown fields, at every level, and unknown kinds and roles.
@@ -123,14 +122,14 @@ fn pap_frame_decodes_and_rejects_unknown_fields() {
         json!({"kind": "snapshot", "seq": 1, "root": 1, "nodes": [], "more": false,
                "actions": [{"index": 100, "id": "a.b", "label": "x", "params": [{"name": "p", "kind": "path"}], "risk": "read", "undo": "none"}]}),
     ] {
-        assert!(malformed(AppId::Notes, &frame(f.clone())), "{f}");
+        assert!(malformed(AppId::Calculator, &frame(f.clone())), "{f}");
     }
     // A frame's call takes exactly `frame`.
     let extra = envelope(
         "pap_frame",
         json!({"frame": json!({"kind": "settle", "seq": 1, "busy": false}), "tab": 1}),
     );
-    assert!(malformed(AppId::Notes, &extra));
+    assert!(malformed(AppId::Calculator, &extra));
 }
 
 #[test]
@@ -150,11 +149,11 @@ fn oversized_pap_frame_is_refused() {
     // A full 64 KiB part with its envelope is over the usual message cap,
     // and still decodes.
     let full = delta(MAX_MESSAGE_BYTES + 1024);
-    assert!(decode(AppId::Notes, &full).is_ok());
-    assert!(decode(AppId::Notes, &delta(MAX_PAP_MESSAGE_BYTES)).is_ok());
+    assert!(decode(AppId::Calculator, &full).is_ok());
+    assert!(decode(AppId::Calculator, &delta(MAX_PAP_MESSAGE_BYTES)).is_ok());
     // One byte more is refused before parsing.
     assert_eq!(
-        decode(AppId::Notes, &delta(MAX_PAP_MESSAGE_BYTES + 1)),
+        decode(AppId::Calculator, &delta(MAX_PAP_MESSAGE_BYTES + 1)),
         Err(AppError::TooLarge)
     );
     // Not even a made app may send more.
@@ -168,25 +167,25 @@ fn oversized_pap_frame_is_refused() {
         "app_set_title",
         json!({"title": "a".repeat(MAX_MESSAGE_BYTES + 10)}),
     );
-    assert_eq!(decode(AppId::Notes, &title), Err(AppError::TooLarge));
+    assert_eq!(decode(AppId::Calculator, &title), Err(AppError::TooLarge));
     let result = envelope(
         "pap_result",
         json!({"result": {"requestId": 1, "status": "done", "resultSeq": 0,
                           "message": "a".repeat(MAX_MESSAGE_BYTES)}}),
     );
-    assert_eq!(decode(AppId::Notes, &result), Err(AppError::TooLarge));
+    assert_eq!(decode(AppId::Calculator, &result), Err(AppError::TooLarge));
 }
 
 #[test]
 fn pap_frame_over_2000_nodes_is_refused() {
     let nodes = |n: u64| -> Value { (1..=n).map(|id| json!({"id": id})).collect() };
-    assert!(decode(AppId::Notes, &frame(snapshot(nodes(2_000)))).is_ok());
-    assert!(malformed(AppId::Notes, &frame(snapshot(nodes(2_001)))));
+    assert!(decode(AppId::Calculator, &frame(snapshot(nodes(2_000)))).is_ok());
+    assert!(malformed(AppId::Calculator, &frame(snapshot(nodes(2_001)))));
     let diff = |n: u64| {
         frame(json!({"kind": "diff", "seq": 2, "upserts": nodes(n), "removed": [], "more": true}))
     };
-    assert!(decode(AppId::Notes, &diff(2_000)).is_ok());
-    assert!(malformed(AppId::Notes, &diff(2_001)));
+    assert!(decode(AppId::Calculator, &diff(2_000)).is_ok());
+    assert!(malformed(AppId::Calculator, &diff(2_001)));
 }
 
 #[test]
@@ -235,13 +234,13 @@ fn ids_strings_and_values_are_bounded() {
         json!({"kind": "snapshot", "seq": 1, "root": 1, "nodes": [], "more": false,
                "actions": [{"index": 0, "id": "a.b", "label": "x", "params": [], "risk": "read", "undo": "none"}]}),
     ] {
-        assert!(malformed(AppId::Notes, &frame(f.clone())), "{f}");
+        assert!(malformed(AppId::Calculator, &frame(f.clone())), "{f}");
     }
     // A value of exactly 4,096 bytes is fine (the string table's limit).
     let edge = "é".repeat(2_048);
     assert!(
         decode(
-            AppId::Notes,
+            AppId::Calculator,
             &frame(snapshot(json!([{"id": 1, "name": edge}])))
         )
         .is_ok()
@@ -254,7 +253,7 @@ fn pap_result_decodes_and_is_bounded() {
         "pap_result",
         json!({"result": {"requestId": 7, "status": "refused", "resultSeq": 0, "message": "late"}}),
     );
-    let env = decode(AppId::Notes, &raw).unwrap();
+    let env = decode(AppId::Calculator, &raw).unwrap();
     assert_eq!(
         env.body,
         AppCall::PapResult {
@@ -275,7 +274,7 @@ fn pap_result_decodes_and_is_bounded() {
         json!({"requestId": 7, "status": "failed", "resultSeq": 0, "message": "m".repeat(2_049)}),
     ] {
         let raw = envelope("pap_result", json!({ "result": r }));
-        assert!(decode(AppId::Notes, &raw).is_ok(), "{r}");
+        assert!(decode(AppId::Calculator, &raw).is_ok(), "{r}");
     }
     for r in [
         json!({"requestId": 7, "status": "maybe", "resultSeq": 0}),
@@ -284,7 +283,7 @@ fn pap_result_decodes_and_is_bounded() {
     ] {
         assert!(
             malformed(
-                AppId::Notes,
+                AppId::Calculator,
                 &envelope("pap_result", json!({ "result": r }))
             ),
             "{r}"
@@ -292,12 +291,12 @@ fn pap_result_decodes_and_is_bounded() {
     }
     // Open takes the page's token, and close nothing.
     assert_eq!(
-        decode(AppId::Notes, &envelope("pap_open", json!({"token": "a1"})))
+        decode(AppId::Calculator, &envelope("pap_open", json!({"token": "a1"})))
             .unwrap()
             .body,
         AppCall::PapOpen { token: "a1".into() }
     );
-    assert!(malformed(AppId::Notes, &bare("pap_open")));
+    assert!(malformed(AppId::Calculator, &bare("pap_open")));
     assert_eq!(
         decode(AppId::Office, &bare("pap_close"))
             .unwrap()

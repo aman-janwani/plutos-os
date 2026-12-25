@@ -8,7 +8,6 @@ pub mod files;
 pub mod hwcheck;
 pub mod madeapp;
 pub mod music;
-pub mod notes;
 pub mod office;
 pub mod photos;
 pub mod settings;

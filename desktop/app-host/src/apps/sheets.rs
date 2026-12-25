@@ -18,13 +18,12 @@ use gtk4::glib;
 use pikko_app_bridge::AppCall;
 use pikko_apps_common::dialogs::{GtkChooser, open_token, save_token};
 use pikko_apps_common::tokens::{resolve_path, resolve_save_path};
-use pikko_apps_core::drafts::current_pid_start;
+use pikko_apps_core::drafts::{current_pid_start, drafts_dir};
 use pikko_office::SheetsModule;
 use pikko_office::sheets::{EXPORT_PROGRAM, EXTENSION};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
-use crate::apps::notes::drafts_dir;
 use crate::backend::{AppBackend, AppCtx, id_in, name_file};
 
 const FAILED: &str = "Sheets couldn't start.";

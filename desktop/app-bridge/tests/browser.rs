@@ -68,7 +68,6 @@ fn only_the_browser_may_make_them() {
     assert!(!allowed(AppId::Browser, AppNs::Files));
     assert!(!allowed(AppId::Browser, AppNs::Agent));
     for a in [
-        AppId::Notes,
         AppId::Files,
         AppId::Camera,
         AppId::Settings,
@@ -146,7 +145,6 @@ fn browser_calls_are_the_browsers_only() {
     assert!(!allowed(AppId::Browser, AppNs::Agent));
     assert!(!allowed(AppId::Browser, AppNs::Files));
     for app in [
-        AppId::Notes,
         AppId::Files,
         AppId::Camera,
         AppId::MadeApp,

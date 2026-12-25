@@ -176,9 +176,11 @@ mod tests {
 
     #[test]
     fn legacy_apps_cant_use_framework_namespaces() {
-        for app in [AppId::Notes, AppId::Files, AppId::Calculator] {
+        for app in [AppId::Files, AppId::Calculator, AppId::Viewer] {
             for raw in [
                 msg("monitor_view"),
+                msg("notes_list"),
+                with_args("notes_get", r#"{"id":"00000000-0000-0000-0000-0000000000a1"}"#),
                 with_args(
                     "monitor_force_quit",
                     r#"{"id":"org.pikkoos.Notes.desktop"}"#,
@@ -199,17 +201,17 @@ mod tests {
             &format!(r#"{{"pad":"{}"}}"#, "x".repeat(MAX_PAP_MESSAGE_BYTES)),
         );
         assert_eq!(
-            decode_legacy(AppId::Notes, &padded).unwrap_err(),
+            decode_legacy(AppId::Calculator, &padded).unwrap_err(),
             CallError::TooLarge
         );
         // A name written with JSON escapes is refused too (the old path
         // decodes no framework call).
         let escaped = r#"{"id":4,"body":{"call":"monitor\u005fview"}}"#;
-        assert!(decode_legacy(AppId::Notes, escaped).is_err());
-        assert!(decode_legacy(AppId::Notes, &msg("notes_list")).is_ok());
+        assert!(decode_legacy(AppId::Calculator, escaped).is_err());
+        assert!(decode_legacy(AppId::Calculator, &msg("calc_grouping")).is_ok());
         assert!(decode_legacy(AppId::Calculator, &msg("app_ready")).is_ok());
         assert!(matches!(
-            decode_legacy(AppId::Notes, &msg("calc_grouping")),
+            decode_legacy(AppId::Viewer, &msg("calc_grouping")),
             Err(CallError::NotAllowed(_))
         ));
     }

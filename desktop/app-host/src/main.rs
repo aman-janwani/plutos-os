@@ -1,6 +1,6 @@
 //! pikko-app: the host that runs one of Pikko's built-in web apps.
 //!
-//! `pikko-app <calculator|notes|files|viewer> [--place <home|recent|bin>] [FILE_OR_URI…]`,
+//! `pikko-app <calculator|files|viewer> [--place <home|recent|bin>] [FILE_OR_URI…]`,
 //! plus `store [--detail <source>:<id>]`, `docs|sheets|slides|photos|music [FILE_OR_URI…]`
 //! and `made <id>` (sub-project 7).
 //! and `pikko-app settings [--page <id>]`, and `pikko-app clock [--alarm <id>]`.
