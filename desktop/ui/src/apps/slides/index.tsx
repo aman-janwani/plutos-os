@@ -554,11 +554,27 @@ function Slides({ app }: { app: AppApi }) {
   useEffect(() => {
     void (async () => {
       try {
-        const launch = app.launch as { open?: string[]; template?: OfficeTemplate | null } | null;
-        const token = launch?.open?.[0];
-        if (token) await openToken(token);
-        else if (launch?.template) await load({ call: "slides_new_from_template", args: { template: launch.template } });
+        // A page that started again after its web process died or the app was
+        // hidden: this window's own unsaved deck is still kept, so put it back
+        // instead of starting over (which would throw it away).
+        let back = false;
+        let said: string | null = null;
+        try {
+          const own = ((await appCall({ call: "slides_recover_find" })) as { own?: boolean }).own === true;
+          if (own) back = await openKept();
+        } catch (e) {
+          report("slides_resume", e);
+          said = words(e);
+        }
+        if (!back) {
+          const launch = app.launch as { open?: string[]; template?: OfficeTemplate | null } | null;
+          const token = launch?.open?.[0];
+          if (token) await openToken(token);
+          else if (launch?.template) await load({ call: "slides_new_from_template", args: { template: launch.template } });
           else await load({ call: "slides_new" });
+          // The deck that couldn't be put back is kept aside by the host; the person is told.
+          if (said) setNotice({ text: said, bad: true });
+        }
       } catch (e) {
         setNotice({ text: words(e), bad: true });
       }
@@ -604,25 +620,30 @@ function Slides({ app }: { app: AppApi }) {
     return () => window.clearInterval(timer);
   }, []);
 
+  /** Opens the kept deck: this window's own (a page that started again), or the one an earlier run
+   * kept. It is a deck that still has to be saved, and is kept again from now on. */
+  const openKept = async (): Promise<boolean> => {
+    let lost = 0;
+    const shown = await loads.run(() =>
+      locked(async () => {
+        const r = (await appCall({ call: "slides_recover_take" })) as OpenReply & { pictures_lost?: number };
+        lost = r.pictures_lost ?? 0;
+        return show(r);
+      }),
+    );
+    if (shown) {
+      setFileToken(null);
+      put(cur.current.deck, true);
+      if (lost) setNotice({ text: "Some pictures couldn't be kept; a slide that had one shows none.", bad: false });
+    }
+    return shown;
+  };
+
   /** Opens the deck an earlier run kept, as a new deck that is still unsaved. */
   const takeRecovered = async () => {
     if (!(await guard())) return;
     try {
-      let lost = 0;
-      const shown = await loads.run(() =>
-        locked(async () => {
-          const r = (await appCall({ call: "slides_recover_take" })) as OpenReply & { pictures_lost?: number };
-          lost = r.pictures_lost ?? 0;
-          return show(r);
-        }),
-      );
-      if (shown) {
-        setFileToken(null);
-        // Not in a file yet: kept again from now on.
-        put(cur.current.deck, true);
-        if (lost) setNotice({ text: "Some pictures couldn't be kept; a slide that had one shows none.", bad: false });
-        setRecover(null);
-      }
+      if (await openKept()) setRecover(null);
     } catch (e) {
       setNotice({ text: words(e), bad: true });
     }

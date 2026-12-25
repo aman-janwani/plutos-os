@@ -86,5 +86,5 @@ test("Slides: a kept deck can be thrown away", async ({ page }) => {
 test("Slides: nothing is offered when nothing was kept", async ({ page }) => {
   await open(page, { slides_recover_find: { found: false } });
   await expect(frame(page).getByRole("button", { name: "Open it" })).toHaveCount(0);
-  expect(await count(page, "slides_recover_find")).toBe(1);
+  expect(await count(page, "slides_recover_find")).toBeGreaterThan(0);
 });
