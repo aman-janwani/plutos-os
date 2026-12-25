@@ -35,18 +35,21 @@ impl Shared {
     /// it answered, is not a refusal: it gets the menu when it comes. Any
     /// other error is told, with the shell's words.
     fn published(&self, app_id: &str, result: zbus::Result<()>) {
+        use zbus::DBusError;
+        // zbus 6 reports the bus's own errors as `Error::FDO`, and the
+        // shell's refusal as a `MethodError`.
+        let gone = |name: &str| {
+            matches!(
+                name,
+                "org.freedesktop.DBus.Error.ServiceUnknown"
+                    | "org.freedesktop.DBus.Error.NameHasNoOwner"
+                    | "org.freedesktop.DBus.Error.NoReply"
+            )
+        };
         let why = match result {
             Ok(()) => return,
-            Err(zbus::Error::MethodError(name, _, _))
-                if matches!(
-                    name.as_str(),
-                    "org.freedesktop.DBus.Error.ServiceUnknown"
-                        | "org.freedesktop.DBus.Error.NameHasNoOwner"
-                        | "org.freedesktop.DBus.Error.NoReply"
-                ) =>
-            {
-                return;
-            }
+            Err(zbus::Error::FDO(e)) if gone(e.name().as_str()) => return,
+            Err(zbus::Error::MethodError(name, _, _)) if gone(name.as_str()) => return,
             Err(zbus::Error::MethodError(name, text, _)) => {
                 text.unwrap_or_else(|| name.to_string())
             }

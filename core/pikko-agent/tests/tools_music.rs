@@ -85,3 +85,27 @@ async fn with_no_music_app_on_the_bus_it_is_not_installed() {
         Err(MusicBusError::NotInstalled)
     );
 }
+
+/// zbus 6 hands the bus's own errors over as `Error::FDO`.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_bus_s_own_errors_are_read_by_name() {
+    use zbus::fdo;
+    let fdo = |e: fdo::Error| music::call_error(&zbus::Error::FDO(Box::new(e)));
+    assert_eq!(
+        fdo(fdo::Error::ServiceUnknown("no Music".into())),
+        MusicBusError::NotInstalled
+    );
+    assert_eq!(
+        fdo(fdo::Error::NameHasNoOwner("no Music".into())),
+        MusicBusError::NotInstalled
+    );
+    assert_eq!(
+        fdo(fdo::Error::NoReply("slow".into())),
+        MusicBusError::Failed
+    );
+    assert_eq!(
+        music::call_error(&zbus::Error::InvalidReply),
+        MusicBusError::Failed
+    );
+}
