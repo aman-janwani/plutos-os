@@ -546,7 +546,13 @@ fn never_show_hides_windows_by_the_ids_linux_packages_use() {
         e.app_bundle = id.into();
         assert!(ns.hides(&e), "{id}");
     }
-    for id in ["", "firefox", "org.example.Mail", "bitwardenish", "secretsanta"] {
+    for id in [
+        "",
+        "firefox",
+        "org.example.Mail",
+        "bitwardenish",
+        "secretsanta",
+    ] {
         e.app_bundle = id.into();
         assert!(!ns.hides(&e), "{id}");
     }

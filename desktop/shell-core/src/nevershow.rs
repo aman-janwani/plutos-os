@@ -392,7 +392,13 @@ mod tests {
         assert!(!l.hides_id(""));
         assert!(!l.hides_name(""));
         // A window's app id that is the app's name, as the helper matches it.
-        for id in ["bitwarden", "Bitwarden", "1Password", "keepassxc", "kwalletmanager.desktop"] {
+        for id in [
+            "bitwarden",
+            "Bitwarden",
+            "1Password",
+            "keepassxc",
+            "kwalletmanager.desktop",
+        ] {
             assert!(l.hides_id(id), "{id}");
         }
         assert!(l.hides_id("org.gnome.Seahorse"));

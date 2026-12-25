@@ -1147,7 +1147,13 @@ mod tests {
         }
         assert!(!hidden_whole_app("com.apple.Safari", &ns));
         // By name too: the X11 class or desktop id an app's package uses.
-        for b in ["Bitwarden", "bitwarden", "1Password", "keepassxc", "KeePass2"] {
+        for b in [
+            "Bitwarden",
+            "bitwarden",
+            "1Password",
+            "keepassxc",
+            "KeePass2",
+        ] {
             assert!(hidden_whole_app(b, &ns), "{b}");
         }
         assert!(!hidden_whole_app("", &ns));
