@@ -74,6 +74,33 @@ fn show(x: f64, decimals: usize) -> Option<String> {
 
 // -------------------------------------------------------- arithmetic
 
+/// The significant digits a sum keeps, counted from its larger operand:
+/// what an `f64` holds, less one for the rounding of binary fractions.
+const SUM_DIGITS: i32 = 15;
+
+/// `a + b`, rounded to [`SUM_DIGITS`] digits of the larger operand. What
+/// lies past them is the rounding noise of binary fractions: without this
+/// `0.1 + 0.2 - 0.3` is about 5.6e-17, not 0, and `1.000001 - 1` is
+/// 9.99999999917733e-7, not 0.000001.
+fn sum(a: f64, b: f64) -> f64 {
+    let v = a + b;
+    let big = a.abs().max(b.abs());
+    if v == 0.0 || !v.is_finite() || big == 0.0 {
+        return v;
+    }
+    let places = SUM_DIGITS - 1 - big.log10().floor() as i32;
+    if !(-300..=300).contains(&places) {
+        return v;
+    }
+    let scale = 10f64.powi(places.abs());
+    let r = if places >= 0 {
+        (v * scale).round() / scale
+    } else {
+        (v / scale).round() * scale
+    };
+    if r.is_finite() { r } else { v }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Tok {
     Num(f64),
@@ -152,10 +179,12 @@ impl Parser {
         loop {
             if self.eat(Tok::Plus) {
                 self.ops += 1;
-                v += self.term()?;
+                let t = self.term()?;
+                v = sum(v, t);
             } else if self.eat(Tok::Minus) {
                 self.ops += 1;
-                v -= self.term()?;
+                let t = self.term()?;
+                v = sum(v, -t);
             } else {
                 return Some(v);
             }

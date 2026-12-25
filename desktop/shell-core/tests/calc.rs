@@ -43,6 +43,19 @@ fn very_small_answers_are_never_zero() {
 }
 
 #[test]
+fn rounding_noise_near_zero_is_zero() {
+    // Binary fractions leave a trace of the order of 1e-17 where the sum is
+    // 0: that is noise, not a small answer.
+    assert_eq!(calc("0.1+0.2-0.3").as_deref(), Some("0"));
+    assert_eq!(calc("0.3-0.1-0.2").as_deref(), Some("0"));
+    assert_eq!(calc("1.1-1-0.1").as_deref(), Some("0"));
+    // Real small answers stay.
+    assert_eq!(calc("4 mm in km").as_deref(), Some("0.000004 km"));
+    assert_eq!(calc("0.0000001-0.00000005").as_deref(), Some("5e-8"));
+    assert_eq!(calc("1.000001-1").as_deref(), Some("0.000001"));
+}
+
+#[test]
 fn percentages() {
     assert_eq!(calc("15% of 2400").as_deref(), Some("360"));
     assert_eq!(calc("12.5 % of 80").as_deref(), Some("10"));
