@@ -61,7 +61,8 @@ rig_wait 'grep -q "^ready " "$TMP/practice.log"' 30 || fail "the practice server
 IMAP_PORT="$(sed -n 's/^ready imap=\([0-9]*\) smtp=.*/\1/p' "$TMP/practice.log")"
 SMTP_PORT="$(sed -n 's/^ready imap=[0-9]* smtp=\([0-9]*\)$/\1/p' "$TMP/practice.log")"
 printf %s "$TEST_PW" | secret-tool store --label "Plutos Mail: test" application pikko name "mail:$TEST_USER"
-mkdir -p -m 700 "$XDG_DATA_HOME/pikko/mail"
+mkdir -p "$XDG_DATA_HOME/pikko/mail"
+chmod 700 "$XDG_DATA_HOME/pikko/mail"
 cat >"$XDG_DATA_HOME/pikko/mail/accounts.json" <<EOF
 [{"name":"Asha Rao","address":"$TEST_USER","imap_host":"127.0.0.1","imap_port":$IMAP_PORT,"smtp_host":"127.0.0.1","smtp_port":$SMTP_PORT,"user":"$TEST_USER"}]
 EOF

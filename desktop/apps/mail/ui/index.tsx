@@ -106,7 +106,6 @@ function Field(props: {
   label: string;
   value: string;
   onInput(v: string): void;
-  type?: "text" | "email";
   wide?: boolean;
   name: string;
   inputMode?: "numeric" | "email" | "text";
@@ -115,7 +114,7 @@ function Field(props: {
     <label class={props.wide ? "field wide" : "field"}>
       <span>{props.label}</span>
       <input
-        type={props.type === "email" ? "email" : "text"}
+        type="text"
         name={props.name}
         value={props.value}
         inputMode={props.inputMode}
@@ -171,7 +170,7 @@ function AddAccount({ first, onAdded, onCancel }: { first: boolean; onAdded(a: M
         </p>
         <div class="row">
           <Field label="Your name" name="name" value={spec.name} onInput={(v) => set("name", v)} />
-          <Field label="Email address" name="address" type="email" value={spec.address} onInput={(v) => set("address", v)} />
+          <Field label="Email address" name="address" inputMode="email" value={spec.address} onInput={(v) => set("address", v)} />
         </div>
         <div class="row">
           <Field label="Incoming mail (IMAP) server" name="imap_host" wide value={spec.imap_host} onInput={(v) => set("imap_host", v)} />
