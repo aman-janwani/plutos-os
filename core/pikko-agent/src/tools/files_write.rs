@@ -206,9 +206,18 @@ fn plain(e: JournalError) -> String {
 }
 
 fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, ToolError> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| ToolError::BadArgs(format!("I need the {key}.")))
+    args.get(key).and_then(Value::as_str).ok_or_else(|| {
+        let what = match key {
+            "folder" => "which folder to use",
+            "name" => "what to call it",
+            "from" => "which file to move",
+            "to_folder" => "which folder to move it to",
+            "file" => "which file you mean",
+            "new_name" => "what the new name should be",
+            _ => "a little more about what you want",
+        };
+        ToolError::BadArgs(format!("I need to know {what}."))
+    })
 }
 
 /// Rejects any key the schema does not name (`additionalProperties: false`).
@@ -217,9 +226,9 @@ fn only_keys(args: &Value, allowed: &[&str]) -> Result<(), ToolError> {
         .as_object()
         .ok_or_else(|| ToolError::BadArgs("I couldn't understand that request.".into()))?;
     match obj.keys().find(|k| !allowed.contains(&k.as_str())) {
-        Some(k) => Err(ToolError::BadArgs(format!(
-            "I don't know what {k} means here."
-        ))),
+        Some(_) => Err(ToolError::BadArgs(
+            "I couldn't use part of that request.".into(),
+        )),
         None => Ok(()),
     }
 }
