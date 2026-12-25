@@ -49,6 +49,16 @@
 #   the_lock_holds_a_shell_scenes_place
 #   the_shells_mistakes_are_inert_scenes
 #   shell_scenes_leak_nothing
+#   Plutos Browser's sites (version 2, Task 45h):
+#   admin_and_provider_are_version_2
+#   sites_event_reaches_only_that_apps_scenes (and an app with no list set
+#     gets nothing)
+#   version_1_scene_gets_no_sites
+#   late_scene_gets_the_current_sites
+#   an_empty_list_replaces_the_list
+#   a_long_list_comes_in_chunks_that_fit
+#   bad_chunks_are_ignored (a chunk with no list being built, one over
+#     3072 bytes, which drops the list being built; the last whole list stays)
 # Session 2, the shipped build (the .deb's labwc):
 #   pap_conformance_binds_consumer_only_with_test_hooks (release half)
 #   release_build_passes_no_ring_without_identity
@@ -638,6 +648,94 @@ for mode in again early-again; do
 done
 kill -0 "$RIG_LABWC_PID" 2>/dev/null || fail "labwc died"
 echo "ok: never_readable_scene_cannot_be_asked_for_twice"
+
+# ---- Plutos Browser's sites (version 2, Task 45h): the admin's set_sites
+# reaches that app's version-2 scenes as it was sent, and the compositor
+# reads none of it. Identities need no rights for it.
+SITES_A=org.pikkoos.PapSitesA
+SITES_B=org.pikkoos.PapSitesB
+# sites_provider NAME SCOPE [VAR=VALUE…]: a provider in SCOPE, its output in
+# $TMP/NAME.out.
+sites_provider() {
+  local name="$1" scope="$2"
+  shift 2
+  (as_app "$scope" env WAYLAND_DISPLAY="$APPS" "$@" "$PROBE" pap-provider org.example.NotMyName good) \
+    </dev/null >"$TMP/$name.out" 2>"$TMP/$name.err" &
+  RIG_PIDS+=("$!")
+  wait_n "$TMP/$name.out" 'select(.mapped)' 1 "the $name provider's window did not map"
+}
+chunks_of() { count "$TMP/$1.out" 'select(.sites)'; }
+# Each whole list NAME got (first chunk to last), one JSON array a line.
+whole_lists() {
+  jq -s -c '[.[] | select(.sites) | .sites]
+    | reduce .[] as $c ({cur: null, out: []};
+        (if ($c.flags % 2) == 1 then .cur = $c.sites else .cur = ((.cur // []) + $c.sites) end)
+        | if (($c.flags / 2) | floor) % 2 == 1 then .out += [.cur] | .cur = null else . end)
+    | .out[]' "$TMP/$1.out"
+}
+last_list() { whole_lists "$1" | tail -n 1; }
+lists_of() { whole_lists "$1" | grep -c . || true; }
+set_sites() { cmd 5 "$ADM" "sites $1 $2" 'select(.done == "sites")'; }
+raw_chunk() { cmd 5 "$ADM" "sites-chunk $1 $2 $3" 'select(.done == "sites-chunk")'; }
+
+# admin_and_provider_are_version_2
+rig_assert_eq "$(jq -r 'select(.bound) | .version' "$ADM" | head -n 1)" 2 "the admin is bound at version 2"
+echo "ok: admin_and_provider_are_version_2"
+
+# sites_event_reaches_only_that_apps_scenes
+sites_provider sites-a1 "app-flatpak-$SITES_A-31.scope"
+sites_provider sites-b1 "app-flatpak-$SITES_B-32.scope"
+sites_provider sites-v1 "app-flatpak-$SITES_A-33.scope" PROBE_PAP_VERSION=1
+sleep 1
+rig_assert_eq "$(chunks_of sites-a1)" 0 "an app with no list set gets nothing"
+set_sites "$SITES_A" https://mail.example,https://news.example
+rig_wait '[ "$(lists_of sites-a1)" -ge 1 ]' 15 || fail "the app's scene never got its sites"
+rig_assert_eq "$(last_list sites-a1)" '["https://mail.example","https://news.example"]' "the list as the admin set it"
+sleep 1
+rig_assert_eq "$(chunks_of sites-b1)" 0 "another app's scene gets nothing"
+echo "ok: sites_event_reaches_only_that_apps_scenes"
+
+# version_1_scene_gets_no_sites
+rig_assert_eq "$(chunks_of sites-v1)" 0 "a provider bound at version 1 never gets sites"
+echo "ok: version_1_scene_gets_no_sites"
+
+# late_scene_gets_the_current_sites
+sites_provider sites-a2 "app-flatpak-$SITES_A-34.scope"
+rig_wait '[ "$(lists_of sites-a2)" -ge 1 ]' 15 || fail "a scene made later never got the app's sites"
+rig_assert_eq "$(last_list sites-a2)" '["https://mail.example","https://news.example"]' "a scene made later gets the list now"
+echo "ok: late_scene_gets_the_current_sites"
+
+# an_empty_list_replaces_the_list
+set_sites "$SITES_A" -
+for p in sites-a1 sites-a2; do
+  rig_wait '[ "$(lists_of '"$p"')" -ge 2 ]' 15 || fail "$p never got the empty list"
+  rig_assert_eq "$(last_list "$p")" '[]' "$p: the list is empty now"
+done
+echo "ok: an_empty_list_replaces_the_list"
+
+# a_long_list_comes_in_chunks_that_fit
+LONG="$(seq -f 'https://site-%03g.example' 1 300 | paste -sd, -)"
+set_sites "$SITES_A" "$LONG"
+rig_wait '[ "$(lists_of sites-a1)" -ge 3 ]' 15 || fail "the long list never came whole"
+rig_assert_eq "$(last_list sites-a1 | jq -r 'join(",")')" "$LONG" "the chunks make the same list"
+n="$(jq -s -c '[.[] | select(.sites) | .sites] | .[-3:] | map(.flags)' "$TMP/sites-a1.out")"
+rig_assert_eq "$n" "[1,0,2]" "three chunks: first, one between, last"
+rig_assert_eq "$(jq -s '[.[] | select(.sites) | .sites.bytes] | max <= 3072' "$TMP/sites-a1.out")" true "no chunk over 3072 bytes"
+echo "ok: a_long_list_comes_in_chunks_that_fit"
+
+# bad_chunks_are_ignored
+before="$(chunks_of sites-a1)"
+raw_chunk "$SITES_A" 2 https://lonely.example
+raw_chunk "$SITES_A" 1 https://started.example
+raw_chunk "$SITES_A" 0 big
+raw_chunk "$SITES_A" 2 https://after.example
+sleep 1
+rig_assert_eq "$(chunks_of sites-a1)" "$before" "no bad chunk reached the app"
+kill -0 "$RIG_LABWC_PID" 2>/dev/null || fail "labwc died"
+sites_provider sites-a3 "app-flatpak-$SITES_A-35.scope"
+rig_wait '[ "$(lists_of sites-a3)" -ge 1 ]' 15 || fail "a scene made after the bad chunks got no list"
+rig_assert_eq "$(last_list sites-a3 | jq -r 'join(",")')" "$LONG" "the last whole list stays"
+echo "ok: bad_chunks_are_ignored"
 
 # ---- the shell's own surfaces: its dock, menu bar, app grid and home are
 # scenes by name, with their place on the screen and fixed rights.

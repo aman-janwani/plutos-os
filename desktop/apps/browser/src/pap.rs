@@ -10,6 +10,11 @@
 //!   one shown, someone observes the window and the page's site is allowed
 //!   ([`crate::sites`]). Otherwise the tab is one `Document` node with its
 //!   site and nothing else.
+//! - Which sites are allowed, the shell says through the window's scene
+//!   (Task 45h): each list that comes is taken at once, so a site allowed
+//!   or taken away in a session or in Settings is read, or no longer read,
+//!   without a restart, and the tab strip names only the allowed sites'
+//!   pages ([`WindowPap::readable`]). The helper stays the gate.
 //! - The site is the browser's: read from the view's own address on every
 //!   committed load (`Site::from_url`) and stamped by the surface on the
 //!   `Document` node. A frame that names one doesn't decode.
@@ -31,7 +36,7 @@ use std::time::Duration;
 use gtk4::glib::{self, SignalHandlerId};
 use gtk4::prelude::*;
 use pikko_app_bridge::{AppCall, AppError, PapPageFrame, PapPageResult};
-use pikko_web_host::pap::{DrawnView, PapSurface, Site, WaylandCarrier};
+use pikko_web_host::pap::{Carrier, DrawnView, PapSurface, Site, WaylandCarrier};
 use pikko_web_host::view::emit_json;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -89,6 +94,8 @@ pub struct WindowPap {
     shown: Rc<RefCell<Option<WebView>>>,
     injecting: Rc<Cell<bool>>,
     update_pending: Cell<bool>,
+    /// Called when the allowed sites changed (the window's tab strip).
+    sites_changed: RefCell<Option<Box<dyn Fn()>>>,
     me: RefCell<Weak<WindowPap>>,
 }
 
@@ -121,6 +128,7 @@ impl WindowPap {
             }
             views
         });
+        let lists = carrier.clone();
         let surface = PapSurface::for_browser(app_id, carrier, 1);
         let me = Rc::new(WindowPap {
             surface: RefCell::new(surface),
@@ -134,9 +142,17 @@ impl WindowPap {
             shown,
             injecting,
             update_pending: Cell::new(false),
+            sites_changed: RefCell::new(None),
             me: RefCell::new(Weak::new()),
         });
         *me.me.borrow_mut() = Rc::downgrade(&me);
+        // The shell's list of allowed sites, chunk by chunk (Task 45h).
+        let weak = Rc::downgrade(&me);
+        lists.on_sites(Box::new(move |(chunk, flags)| {
+            if let Some(me) = weak.upgrade() {
+                me.sites_came(&chunk, flags);
+            }
+        }));
         {
             let s = me.surface.borrow();
             let weak = Rc::downgrade(&me);
@@ -261,6 +277,30 @@ impl WindowPap {
             self.drop_front();
         }
         self.handled.borrow_mut().retain(|v| v != view);
+    }
+
+    /// Calls `f` whenever the allowed sites change.
+    pub fn on_sites_changed(&self, f: impl Fn() + 'static) {
+        *self.sites_changed.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Whether a tab whose page is at `url` (the address it committed) may
+    /// be named to the assistant: its site is allowed. A tab that may not
+    /// is shown in the tab strip with no title for it (`data-pap-omit`).
+    pub fn readable(&self, url: &str) -> bool {
+        Site::from_url(url).is_some_and(|s| self.sites.allows(&s))
+    }
+
+    /// One chunk of the shell's list came: once a whole list has, the page
+    /// is read, or no longer read, as it says, and the tab strip follows.
+    fn sites_came(&self, chunk: &[u8], flags: u32) {
+        if !self.sites.take_chunk(chunk, flags) {
+            return;
+        }
+        self.update_later();
+        if let Some(f) = self.sites_changed.borrow().as_ref() {
+            f();
+        }
     }
 
     /// Something that decides whether the page is read may have changed.

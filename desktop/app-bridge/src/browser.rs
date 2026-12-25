@@ -67,6 +67,11 @@ pub struct TabView {
     /// that Plutos Browser doesn't have yet ("drm" or "calls"): the bar
     /// offers Open in Firefox.
     pub needs_firefox: Option<String>,
+    /// The assistant may be told what the tab shows (Task 45h): the site of
+    /// the page it committed is one the person allowed. Otherwise the tab
+    /// strip leaves its title out of what the assistant reads.
+    #[serde(default)]
+    pub readable: bool,
 }
 
 /// The `browser_state` event, and the reply to `BrowserReady`.

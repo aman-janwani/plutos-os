@@ -10,10 +10,12 @@
 #   page_cannot_see_pap_world  the page's own scripts find none of the
 #     page-world script's globals, nor its message handler
 #   release_build_fails_closed  the build without test hooks, with the same
-#     variable set: the chrome is read, but the page is one Document node
-#     with no name and nothing under it, and none of its words is read
-# (The tab strip's labels are the chrome's own words, the page's title among
-# them, until Task 45h marks a tab whose site isn't allowed.)
+#     variable set and no list from the shell: the chrome is read, but the
+#     page is one Document node with no name and nothing under it, and none
+#     of its words is read
+# Every read is as a session that allowed the site (DRIVE_PAP_SITES): the
+# helper is the gate (Task 45h, t_browser_sites.sh), and here only the
+# browser's own rule is tested.
 # shellcheck disable=SC2016
 # shellcheck source-path=SCRIPTDIR
 set -euo pipefail
@@ -135,7 +137,7 @@ export PIKKO_BROWSER_FILTERS="$PWD/desktop/apps/browser/data/filters/test-tracke
 
 echo '{}' >"$TMP/guard.json"
 dump() { # OUT: one PapRead of the whole desktop, the helper waiting 3 s for trees
-  "$DRIVE" --fake-guard "$TMP/guard.json" pap-dump all 3000 >"$TMP/$1.jsonl" 2>"$TMP/$1.err" \
+  DRIVE_PAP_SITES="{\"$SITE\": 7}" "$DRIVE" --fake-guard "$TMP/guard.json" pap-dump all 3000 >"$TMP/$1.jsonl" 2>"$TMP/$1.err" \
     || fail "$1: the read failed"
 }
 nodes() { jq -c '.nodes[]?' "$TMP/$1.jsonl"; }

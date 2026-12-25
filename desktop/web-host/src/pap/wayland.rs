@@ -64,6 +64,14 @@
 //! committed only once every view has answered yes, after the same round
 //! of GTK's frame clock. A view that answers no (it went to another page)
 //! makes the whole question a no, and it is asked again.
+//!
+//! # The sites the person allowed
+//!
+//! The provider is bound at version 2 when the compositor has it, so each
+//! scene also hears the site list the shell set for this app
+//! ([`Carrier::on_sites`], Task 45h); it gets the current one with its ring,
+//! so a window shown again hears it again. A version-1 compositor sends
+//! none.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -217,6 +225,7 @@ struct Shared {
     invoke: Hook<pb::Invoke>,
     observed: Hook<bool>,
     lost: Hook<()>,
+    sites: Hook<(Vec<u8>, u32)>,
     showing: RefCell<Option<Showing>>,
     /// A retry is on its way.
     retrying: Cell<bool>,
@@ -278,6 +287,7 @@ impl WaylandCarrier {
             invoke: RefCell::default(),
             observed: RefCell::default(),
             lost: RefCell::default(),
+            sites: RefCell::default(),
             showing: RefCell::default(),
             retrying: Cell::new(false),
         });
@@ -340,6 +350,10 @@ impl Carrier for WaylandCarrier {
 
     fn on_lost(&self, f: Box<dyn Fn(())>) {
         *self.shared.lost.borrow_mut() = Some(f.into());
+    }
+
+    fn on_sites(&self, f: Box<dyn Fn((Vec<u8>, u32))>) {
+        *self.shared.sites.borrow_mut() = Some(f.into());
     }
 }
 
@@ -592,7 +606,8 @@ impl Link {
             .map_err(|e| eprintln!("pap: no Wayland globals: {e}"))
             .ok()?;
         let handle = queue.handle();
-        let Ok(provider) = globals.bind(&handle, 1..=1, ()) else {
+        // Version 2 has the sites event (Task 45h); 1 is enough for a tree.
+        let Ok(provider) = globals.bind(&handle, 1..=2, ()) else {
             glib::g_debug!("pikko-web-host", "pap: this compositor takes no trees");
             return None;
         };
@@ -642,6 +657,9 @@ impl Link {
                         Ok(inv) => call(&shared.invoke, inv),
                         Err(e) => eprintln!("pap: {} got a bad invoke: {e}", shared.name),
                     }
+                }
+                plutos_agent_scene_v1::Event::Sites { chunk, flags } => {
+                    call(&shared.sites, (chunk, flags));
                 }
                 // Teaching marks: a later stage's.
                 _ => {}

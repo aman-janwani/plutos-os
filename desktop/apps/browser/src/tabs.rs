@@ -683,6 +683,12 @@ impl PageTabs {
     /// a tab that has shown nothing yet (restored, asleep) shows its saved
     /// address.
     pub fn state(&self) -> BrowserState {
+        self.state_with(&|_| false)
+    }
+
+    /// [`state`](Self::state), each tab `readable` when `readable` says so
+    /// of the address its page committed (its saved one while it has none).
+    pub fn state_with(&self, readable: &dyn Fn(&str) -> bool) -> BrowserState {
         let tabs = self.tabs.borrow();
         let pages = self.pages.borrow();
         let notes = self.notes.borrow();
@@ -715,7 +721,12 @@ impl PageTabs {
                                 Needs::Drm => "drm".to_string(),
                                 Needs::Calls => "calls".to_string(),
                             });
+                    let committed = page
+                        .map(|p| p.shown.committed.borrow().0.clone())
+                        .filter(|c| !c.is_empty())
+                        .unwrap_or_else(|| record.url.clone());
                     TabView {
+                        readable: readable(&committed),
                         id: s.id.0,
                         pinned: record.pinned,
                         muted: record.muted,

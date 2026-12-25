@@ -460,14 +460,22 @@ impl Browser {
         // The chrome and the front page, as one PAP tree (Task 45g): never a
         // private window's, nor a web app's.
         if !private && web_app.is_none() {
-            let _ = b.pap.set(pap::WindowPap::new(
+            let p = pap::WindowPap::new(
                 AppId::Browser.app_id(),
                 &b.window,
                 &b.chrome,
                 &overlay,
                 sites::for_this_process(),
                 assets::PAP_OUTSIDE_JS,
-            ));
+            );
+            // The tab strip names only the allowed sites' pages.
+            let weak = Rc::downgrade(&b);
+            p.on_sites_changed(move || {
+                if let Some(b) = weak.upgrade() {
+                    b.changed();
+                }
+            });
+            let _ = b.pap.set(p);
         }
         // Every event but the state goes to the chrome as it comes; the
         // state is sent by `emit`, with the window's tools.
@@ -1186,7 +1194,12 @@ impl Browser {
 
     pub fn state(&self) -> BrowserState {
         let mut state = match self.tabs.get() {
-            Some(tabs) => tabs.state(),
+            // A tab is named to the assistant only on an allowed site, and
+            // only in a window it may read at all (Task 45h).
+            Some(tabs) => match self.pap.get() {
+                Some(p) => tabs.state_with(&|url| p.readable(url)),
+                None => tabs.state(),
+            },
             None => BrowserState {
                 window: 0,
                 private: self.private,

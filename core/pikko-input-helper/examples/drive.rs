@@ -38,7 +38,10 @@
 //! one line of `pap_schema::frame_to_json`, its string refs resolved
 //! through the snapshot's own strings. With WAIT_MS the helper is
 //! started first (a `PapConfig`) and the read waits that long, so apps'
-//! trees can come meanwhile.
+//! trees can come meanwhile. `DRIVE_PAP_SITES` (a JSON object of site to
+//! rights bits, `{"https://a.example": 7}`) is sent first as the sites'
+//! rights a text-loop session decided (`PapSites`, Task 44a): a browser's
+//! page is read by them.
 //!
 //! Among the requests, with the same helper all along (`t_pap_consumer.sh`):
 //! `pap-tree` reads the whole desktop as a session does (from the tree it
@@ -190,6 +193,21 @@ async fn main() -> std::process::ExitCode {
                 eprintln!("The helper didn't start: {e}");
                 return std::process::ExitCode::from(1);
             }
+        }
+        if let Ok(text) = std::env::var("DRIVE_PAP_SITES") {
+            let sites: std::collections::BTreeMap<String, u8> = match serde_json::from_str(&text) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("DRIVE_PAP_SITES isn't an object of site to rights: {e}");
+                    return std::process::ExitCode::from(2);
+                }
+            };
+            if let Err(e) = remote.pap_sites(sites).await {
+                eprintln!("The helper didn't take the sites: {e}");
+                return std::process::ExitCode::from(1);
+            }
+        }
+        if let Some(ms) = wait {
             tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
         }
         return match read_frames(&remote, scope).await {

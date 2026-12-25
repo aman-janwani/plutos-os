@@ -97,6 +97,13 @@ pub trait Carrier {
     fn on_lost(&self, f: Box<dyn Fn(())>) {
         let _ = f;
     }
+    /// Calls `f` with each chunk of the site list the shell set for this
+    /// app (Task 45h, `plutos_agent_scene_v1.sites`: NUL-separated origins,
+    /// and the flags first 1 and last 2), as it came. The default never
+    /// does: no site is allowed.
+    fn on_sites(&self, f: Box<dyn Fn((Vec<u8>, u32))>) {
+        let _ = f;
+    }
 }
 
 /// The carrier of a surface nobody reads: it drops every frame and never

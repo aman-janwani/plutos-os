@@ -50,8 +50,8 @@ pub use secret_words::{
     names_card_field, names_secret, secret_words_source,
 };
 pub use site::{
-    BROWSERS, MAX_SITE_BYTES, NEVER_SHOW_SITES, Scripts, Site, WEB_APP_PREFIX, closed_frame_name,
-    is_browser, never_shown_builtin,
+    BROWSERS, MAX_SITE_BYTES, NEVER_SHOW_SITES, SITE_READERS, Scripts, Site, WEB_APP_PREFIX,
+    closed_frame_name, is_browser, never_shown_builtin, reads_sites,
 };
 pub use waitfor::{
     CANT_WAIT, Cond, Found, IdleMark, StateWord, WaitOutcome, WaitView, Waiter, parse, ref_id,

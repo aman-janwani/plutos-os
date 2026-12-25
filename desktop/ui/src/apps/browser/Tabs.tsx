@@ -84,6 +84,10 @@ export function Tabs({ tabs, front, webApp = false }: { tabs: TabView[]; front: 
       <div class="browser-tabs" role="tablist" aria-label="Tabs" ref={strip} onKeyDown={onStripKey}>
         {tabs.map((t, i) => {
           const label = tabLabel(t);
+          // A tab on a site the person didn't allow is a tab with no name to
+          // the assistant (Task 45h): its title and hover text are left out.
+          const hidden = t.readable ? {} : { "data-pap-no-title": "" };
+          const omit = t.readable ? {} : { "data-pap-omit": "" };
           return (
             <button
               type="button"
@@ -91,6 +95,7 @@ export function Tabs({ tabs, front, webApp = false }: { tabs: TabView[]; front: 
               key={t.id}
               class="browser-tab"
               data-tab={t.id}
+              {...hidden}
               data-pap-key={`browser.tab.${i}`}
               aria-selected={t.id === front}
               aria-busy={t.loading}
@@ -104,7 +109,9 @@ export function Tabs({ tabs, front, webApp = false }: { tabs: TabView[]; front: 
                 if (e.button === 1) tabOp({ op: "close", id: t.id });
               }}
             >
-              <span class="browser-tab-label">{label}</span>
+              <span class="browser-tab-label" {...omit}>
+                {label}
+              </span>
               {/* The keyboard closes a tab with Delete or Ctrl+W, so this
                   mark is for the pointer only. */}
               <span
