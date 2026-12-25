@@ -135,9 +135,12 @@ async fn cloud_down_falls_back_to_local() {
 async fn an_unreachable_cloud_says_it_couldnt_be_reached() {
     let local = server_with(ResponseTemplate::new(200).set_body_json(text_reply("local"))).await;
     // A cloud that was there and is gone: the connection is refused.
-    let cloud = MockServer::start().await;
-    let gone = url(&cloud);
-    drop(cloud);
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let gone = format!("http://127.0.0.1:{port}/v1");
     let store = MemoryStore::default();
     store.set(OPENROUTER_KEY, "k").unwrap();
     let c = ModelChooser::new(
