@@ -22,7 +22,7 @@ jobs:
         run: python3 tools/ci-full-run.py green "$GITHUB_SHA"
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '^22.24.0'
       # The page tools' PAP scripts, built from TypeScript and not minified.
       - name: Build the add-on's scripts
         working-directory: desktop/ui
