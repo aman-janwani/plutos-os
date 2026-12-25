@@ -923,20 +923,36 @@ function Files({ app }: { app: AppApi }) {
 
   // ---- selection and keys -----------------------------------------------------------------
 
+  /** Where a choice made with Shift starts: the last thing chosen without it. */
+  const anchor = useRef<string | null>(null);
+  /** The anchor's place in `list`, or the cursor's when the anchor is no longer chosen. */
+  const rangeStart = (list: Row[]): number => {
+    const { selected: s, cursor: c } = latest.current;
+    const a = anchor.current;
+    const at = a !== null && s.includes(a) ? list.findIndex((x) => x.token === a) : -1;
+    if (at >= 0) return at;
+    anchor.current = c;
+    return list.findIndex((x) => x.token === c);
+  };
+
   const choose = (r: Row, how: "one" | "toggle" | "range") => {
     const list = latest.current.rows;
     if (how === "toggle") {
       setSelected((s) => (s.includes(r.token) ? s.filter((t) => t !== r.token) : [...s, r.token]));
+      anchor.current = r.token;
     } else if (how === "range" && latest.current.cursor !== null) {
-      const a = list.findIndex((x) => x.token === latest.current.cursor);
+      const a = rangeStart(list);
       const b = list.findIndex((x) => x.token === r.token);
       if (a >= 0 && b >= 0) {
         setSelected(list.slice(Math.min(a, b), Math.max(a, b) + 1).map((x) => x.token));
+        setCursor(r.token);
         return;
       }
       setSelected([r.token]);
+      anchor.current = r.token;
     } else {
       setSelected([r.token]);
+      anchor.current = r.token;
     }
     setCursor(r.token);
   };
@@ -960,12 +976,15 @@ function Files({ app }: { app: AppApi }) {
     const at = list.findIndex((r) => r.token === latest.current.cursor);
     const to = at < 0 ? (delta > 0 ? 0 : list.length - 1) : Math.min(list.length - 1, Math.max(0, at + delta));
     const r = list[to]!;
-    if (extend && at >= 0) {
-      setSelected(list.slice(Math.min(at, to), Math.max(at, to) + 1).map((x) => x.token));
+    // With Shift, the choice runs from the anchor to the new place, so it grows and shrinks.
+    const from = extend && at >= 0 ? rangeStart(list) : -1;
+    if (from >= 0) {
+      setSelected(list.slice(Math.min(from, to), Math.max(from, to) + 1).map((x) => x.token));
       setCursor(r.token);
     } else {
       setSelected([r.token]);
       setCursor(r.token);
+      anchor.current = r.token;
     }
     document.getElementById(`row-${r.token}`)?.scrollIntoView({ block: "nearest" });
   };
