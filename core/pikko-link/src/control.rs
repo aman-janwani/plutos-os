@@ -5,7 +5,7 @@
 //! reach it: the phone's requests only ever go through the allow-list.
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -28,6 +28,11 @@ pub fn bind(path: &Path) -> std::io::Result<UnixListener> {
     Ok(l)
 }
 
+/// Binds the socket so that no other user can ever reach it, not even for a
+/// moment: it is born in a new folder beside its path that only this user can
+/// enter, made 0600 there, and only then linked into place. The umask is
+/// never touched: it is the whole process's, so changing it around the bind
+/// gave files other threads made meanwhile the wrong mode.
 fn bind_private(socket: &Path) -> std::io::Result<UnixListener> {
     bind_private_with(socket, |at: &Path| UnixListener::bind(at))
 }
@@ -36,12 +41,52 @@ fn bind_private_with(
     socket: &Path,
     bind: impl FnOnce(&Path) -> std::io::Result<UnixListener>,
 ) -> std::io::Result<UnixListener> {
-    // A mask of 0o177 makes the socket 0600 at birth, however open the umask.
-    // SAFETY: umask only sets this process's file-creation mask.
-    let old = unsafe { libc::umask(0o177) };
-    let bound = bind(socket);
-    unsafe { libc::umask(old) };
-    bound
+    let parent = socket
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    // Beside the socket, so the link below stays on one filesystem.
+    let nest = Nest::new(parent)?;
+    let inner = nest.0.join("s");
+    let listener = bind(&inner)?;
+    std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o600))?;
+    // A link, not a rename: it never replaces whatever is at the path (a
+    // second link starting at the same moment fails instead).
+    std::fs::hard_link(&inner, socket)?;
+    Ok(listener)
+}
+
+/// A folder only this user can enter, removed with what is in it on drop.
+struct Nest(PathBuf);
+
+impl Nest {
+    fn new(parent: &Path) -> std::io::Result<Nest> {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut n = 0u32;
+        loop {
+            let path = parent.join(format!(".pikko-link-bind-{}-{n}", std::process::id()));
+            // The umask can only take bits away from 0700, never add them.
+            match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => {
+                    let nest = Nest(path);
+                    // Back to 0700, in case the umask took the owner's own.
+                    std::fs::set_permissions(&nest.0, std::fs::Permissions::from_mode(0o700))?;
+                    return Ok(nest);
+                }
+                // Left by an earlier run with the same pid, or someone
+                // else's: never used, a new name is tried.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 16 => n += 1,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+impl Drop for Nest {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0.join("s"));
+        let _ = std::fs::remove_dir(&self.0);
+    }
 }
 
 pub async fn serve(listener: UnixListener, link: Link) {
@@ -139,7 +184,6 @@ pub async fn handle(link: &Link, v: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     /// The process umask, read without changing it (Linux 4.7 and later).
     fn process_umask() -> u32 {
@@ -246,7 +290,10 @@ mod tests {
         assert_eq!(mode, 0o600);
         let folder = std::fs::metadata(socket.parent().unwrap()).unwrap();
         assert_eq!(folder.permissions().mode() & 0o777, 0o700);
-        assert_eq!(std::fs::read_dir(socket.parent().unwrap()).unwrap().count(), 1);
+        assert_eq!(
+            std::fs::read_dir(socket.parent().unwrap()).unwrap().count(),
+            1
+        );
         UnixStream::connect(&socket).await.unwrap();
         let (_stream, _) = listener.accept().await.unwrap();
     }
