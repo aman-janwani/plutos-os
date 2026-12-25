@@ -155,7 +155,12 @@ async fn linux_tools_without_their_helper_give_the_plain_hint() {
             json!({"delta": 10}),
             LINUX_VOLUME_HINT,
         ),
-        ("wpctl", "audio.mute", json!({"on": true}), LINUX_VOLUME_HINT),
+        (
+            "wpctl",
+            "audio.mute",
+            json!({"on": true}),
+            LINUX_VOLUME_HINT,
+        ),
     ] {
         let runner = FakeRunner::new("").with_missing(missing);
         let reg = default_registry_for(Platform::Linux, Arc::new(runner), "/tmp/pikko-x".into());
