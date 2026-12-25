@@ -780,3 +780,144 @@ fn the_browser_hears_of_every_grant_and_revoke() {
     t.forget_pushed();
     assert_eq!(told(&t.sync(), BROWSER), Some(vec![]));
 }
+
+// ---- The looking dot from the compositor (admin version 3) ------------------
+
+fn app(id: &str, name: &str, site: Option<&str>) -> pikko_shell_core::pap_rights::ReadingApp {
+    pikko_shell_core::pap_rights::ReadingApp {
+        app_id: id.into(),
+        name: name.into(),
+        site: site.map(Into::into),
+    }
+}
+
+#[test]
+fn the_compositors_reading_is_its_ids_once() {
+    use pikko_shell_core::pap_rights::{CompositorReading, compositor_reading};
+    assert_eq!(compositor_reading(b"", 0), CompositorReading::default());
+    let got = compositor_reading(
+        b"org.example.Mail\0papsnap\0org.example.Mail\0\0an app\0\xff\xfe\0org.pikkoos.Notes\0",
+        0,
+    );
+    assert_eq!(
+        got,
+        CompositorReading {
+            apps: vec![
+                "org.example.Mail".into(),
+                "papsnap".into(),
+                "org.pikkoos.Notes".into()
+            ],
+            more: false,
+        }
+    );
+    // The last id with no NUL after it still counts; flags' more.
+    let got = compositor_reading(b"org.example.Mail\0papsnap", 1 | 4);
+    assert_eq!(got.apps, vec!["org.example.Mail", "papsnap"]);
+    assert!(got.more);
+}
+
+#[test]
+fn the_looking_dot_lists_what_the_compositor_says_is_read() {
+    use pikko_shell_core::pap_rights::{CompositorReading, ReadingList, reading_list_from};
+    let names = |id: &str| (id == "org.example.Notes").then(|| "Field\u{202e} Notes".to_string());
+    let compositor = CompositorReading {
+        apps: vec![
+            "org.example.Notes".into(),
+            "firefox".into(),
+            KEEPASS.into(),
+            "org.example.Offscreen".into(),
+        ],
+        more: false,
+    };
+    // agentd's session reads Firefox (with its site) and an app read only
+    // by pictures, which the compositor can't see.
+    let agentd = vec![
+        app("firefox", "Firefox", Some("mail.example.com")),
+        app("org.example.Pictured", "Pictured", None),
+    ];
+    let got = reading_list_from(Some(&compositor), &agentd, names, &NeverShow::default());
+    assert_eq!(
+        got,
+        ReadingList {
+            apps: vec![
+                // Its desktop entry's name, made plain.
+                app("org.example.Notes", "Field Notes", None),
+                // agentd's name and site.
+                app("firefox", "Firefox", Some("mail.example.com")),
+                // A never-show app never; an app with no entry by its id.
+                app("org.example.Offscreen", "Offscreen", None),
+                app("org.example.Pictured", "Pictured", None),
+            ],
+            more: false,
+        }
+    );
+    // Nothing read by anyone: nothing listed.
+    let none = reading_list_from(
+        Some(&CompositorReading::default()),
+        &[],
+        |_| None,
+        &NeverShow::default(),
+    );
+    assert_eq!(none, ReadingList::default());
+    // A dump outside a session: the compositor's word alone.
+    let dump = CompositorReading {
+        apps: vec![MAIL.into()],
+        more: false,
+    };
+    let got = reading_list_from(Some(&dump), &[], |_| None, &NeverShow::default());
+    assert_eq!(got.apps, vec![app(MAIL, "Mail", None)]);
+    // A never-show list that can't be read shows none.
+    let got = reading_list_from(Some(&dump), &[], |_| None, &NeverShow::everything());
+    assert!(got.apps.is_empty());
+}
+
+#[test]
+fn without_the_compositors_word_the_dot_is_agentds() {
+    use pikko_shell_core::pap_rights::reading_list_from;
+    let agentd = vec![app(MAIL, "Mail", None)];
+    let got = reading_list_from(
+        None,
+        &agentd,
+        |_| Some("Other".into()),
+        &NeverShow::default(),
+    );
+    assert_eq!(got.apps, agentd);
+    assert!(!got.more);
+}
+
+#[test]
+fn the_looking_dot_says_when_more_apps_are_read_than_it_names() {
+    use pikko_shell_core::pap_rights::{CompositorReading, MAX_READING, reading_list_from};
+    // The compositor cut its list.
+    let cut = CompositorReading {
+        apps: vec![MAIL.into()],
+        more: true,
+    };
+    assert!(reading_list_from(Some(&cut), &[], |_| None, &NeverShow::default()).more);
+    // More than the dot names.
+    let many = CompositorReading {
+        apps: (0..MAX_READING + 2)
+            .map(|i| format!("org.example.App{i}"))
+            .collect(),
+        more: false,
+    };
+    let got = reading_list_from(Some(&many), &[], |_| None, &NeverShow::default());
+    assert_eq!(got.apps.len(), MAX_READING);
+    assert!(got.more);
+    // Exactly as many: nothing more.
+    let full = CompositorReading {
+        apps: (0..MAX_READING)
+            .map(|i| format!("org.example.App{i}"))
+            .collect(),
+        more: false,
+    };
+    let got = reading_list_from(Some(&full), &[], |_| None, &NeverShow::default());
+    assert!(!got.more);
+    // agentd's apps past the cap are counted too, its repeats not.
+    let agentd = vec![app("org.example.App0", "App 0", None)];
+    let got = reading_list_from(Some(&full), &agentd, |_| None, &NeverShow::default());
+    assert!(!got.more);
+    let agentd = vec![app("org.example.Pictured", "Pictured", None)];
+    let got = reading_list_from(Some(&full), &agentd, |_| None, &NeverShow::default());
+    assert!(got.more);
+}
