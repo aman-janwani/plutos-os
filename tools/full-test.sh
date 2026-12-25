@@ -10,6 +10,11 @@
 # STAGE names (default: all, in this order):
 #   attribution fmt core desktop-logic notices ui session cc office appsrc pap
 #   core-package desktop-package apps-package firefox packaging-scripts image
+# To rerun only some tests of a long stage, name them (space-separated):
+#   FULL_TEST_SESSION="units lock" tools/full-test.sh session
+#     session-tests/run.sh runs only those; the cargo and app tests are skipped.
+#   FULL_TEST_CC="cc_look cc_stop" tools/full-test.sh cc
+#     cc-tests/run.sh runs only those.
 set -uo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 cd "$(dirname "$0")/.." || exit 2
@@ -93,6 +98,13 @@ st_ui() {
 }
 # CI: ci.yml desktop-session
 st_session() {
+  local names=()
+  read -ra names <<<"${FULL_TEST_SESSION:-}"
+  if [ ${#names[@]} -gt 0 ]; then
+    ui_deps && $UI npm run build:test &&
+      RIG_OUT=/src/test-artifacts/rig $RIG desktop/docker/session-tests/run.sh "${names[@]}"
+    return
+  fi
   ui_deps && $UI npm run build:test &&
     $RIG desktop/docker/rig/cargo-tests.sh &&
     RIG_OUT=/src/test-artifacts/rig $RIG desktop/docker/session-tests/run.sh &&
@@ -100,8 +112,10 @@ st_session() {
 }
 # CI: ci.yml os-labwc
 st_cc() {
+  local names=()
+  read -ra names <<<"${FULL_TEST_CC:-}"
   os/pikko-labwc/build-run.sh --test-hooks && ui_deps && $UI npm run build:test &&
-    RIG_OUT=/src/test-artifacts/rig-cc $RIG desktop/docker/cc-tests/run.sh
+    RIG_OUT=/src/test-artifacts/rig-cc $RIG desktop/docker/cc-tests/run.sh ${names[@]+"${names[@]}"}
 }
 # CI: ci.yml core-office
 st_office() {

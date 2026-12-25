@@ -59,7 +59,7 @@ for s in $(stages "$here/full-test.sh"); do
 done
 
 # The header comment lists the same stages as ALL, in the same order.
-header=$(sed -n '/STAGE names/,/^set /p' "$here/full-test.sh" | sed -n 's/^#   //p' | tr -s ' ' '\n' | sed '/^$/d')
+header=$(awk '/STAGE names/ { on = 1; next } on && /^#   / { sub(/^#   /, ""); print; next } on { exit }' "$here/full-test.sh" | tr -s ' ' '\n' | sed '/^$/d')
 [ "$header" = "$(stages "$here/full-test.sh")" ] || fail "the header's stages differ from ALL: $(echo "$header" | tr '\n' ' ')"
 
 # Each stage names the CI job it mirrors on the line above it.
@@ -89,5 +89,18 @@ expect desktop-logic 'cargo run --manifest-path desktop/Cargo.toml --locked -p p
 expect desktop-logic 'cargo clippy --manifest-path desktop/Cargo.toml --locked "${pkgs[@]}" --all-targets -- -D warnings'
 expect desktop-logic 'bash desktop/bridge/run-tests.sh'
 grep -qF "':(glob)desktop/apps/*/ui/gen/**'" "$here/full-test.sh" || fail "desktop-logic does not check the apps' generated TypeScript is committed"
+
+# FULL_TEST_CC and FULL_TEST_SESSION pick tests by name; unset, every test runs.
+run cc >/dev/null || fail "cc failed with stand-ins"
+grep -q 'rig-run.sh desktop/docker/cc-tests/run.sh$' "$log" || fail "cc without FULL_TEST_CC does not run every test: $(cat "$log")"
+FULL_TEST_CC="cc_look cc_stop" run cc >/dev/null || fail "cc with FULL_TEST_CC failed"
+grep -q 'rig-run.sh desktop/docker/cc-tests/run.sh cc_look cc_stop$' "$log" || fail "FULL_TEST_CC is not passed on: $(cat "$log")"
+run session >/dev/null || fail "session failed with stand-ins"
+grep -q 'rig-run.sh desktop/docker/session-tests/run.sh$' "$log" || fail "session without FULL_TEST_SESSION does not run every test"
+grep -q 'app-tests/run.sh' "$log" || fail "session without FULL_TEST_SESSION skips the app tests"
+FULL_TEST_SESSION="units lock" run session >/dev/null || fail "session with FULL_TEST_SESSION failed"
+grep -q 'rig-run.sh desktop/docker/session-tests/run.sh units lock$' "$log" || fail "FULL_TEST_SESSION is not passed on: $(cat "$log")"
+grep -q 'build:test' "$log" || fail "session with FULL_TEST_SESSION no longer builds the interface"
+! grep -q 'app-tests/run.sh\|cargo-tests.sh' "$log" || fail "session with FULL_TEST_SESSION still runs the other suites"
 
 echo "FULL TEST TEST OK"
