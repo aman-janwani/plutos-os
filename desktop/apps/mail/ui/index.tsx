@@ -91,6 +91,9 @@ function Alert({ text, children }: { text: string; children?: JSX.Element | null
   );
 }
 
+// A status's words go in a span: the PAP tree takes a Status's name from
+// nothing, so bare text in it would be lost to the assistant.
+
 // ---- adding an account
 
 const EMPTY: MailAccountSpec = {
@@ -191,7 +194,7 @@ function AddAccount({ first, onAdded, onCancel }: { first: boolean; onAdded(a: M
         {error !== null ? <Alert text={error} /> : null}
         {note !== null ? (
           <p class="note" role="status">
-            {note}
+            <span>{note}</span>
           </p>
         ) : null}
         <div class="actions">
@@ -300,9 +303,11 @@ function Reader({
       {message.remote_pictures > 0 ? (
         <p class="hidden-pictures" role="status">
           <span class="dot needs" aria-hidden="true" />
-          {message.remote_pictures === 1
-            ? "1 picture from the internet is hidden, because it can tell the sender you opened this."
-            : `${message.remote_pictures} pictures from the internet are hidden, because they can tell the sender you opened this.`}
+          <span>
+            {message.remote_pictures === 1
+              ? "1 picture from the internet is hidden, because it can tell the sender you opened this."
+              : `${message.remote_pictures} pictures from the internet are hidden, because they can tell the sender you opened this.`}
+          </span>
         </p>
       ) : null}
       {hasBoth ? (
@@ -606,7 +611,7 @@ function MailApp() {
     return (
       <main class="mail">
         <p class="note" role="status">
-          Opening…
+          <span>Opening…</span>
         </p>
       </main>
     );
@@ -746,12 +751,12 @@ function MailApp() {
             ) : null}
             {status !== null ? (
               <p class="note" role="status">
-                {status}
+                <span>{status}</span>
               </p>
             ) : null}
             {loading && list === null ? (
               <p class="note" role="status">
-                Looking…
+                <span>Looking…</span>
               </p>
             ) : null}
             {list !== null && list.messages.length === 0 ? <p class="note">No mail here.</p> : null}

@@ -171,6 +171,10 @@ test("a formatted mail loads no picture, runs nothing, and shows a link's addres
   await expect(reader.getByRole("status")).toHaveText(
     "2 pictures from the internet are hidden, because they can tell the sender you opened this.",
   );
+  // In an element of its own: the PAP tree reads a Status's words from it.
+  await expect(reader.locator('[role="status"] > span:not([aria-hidden])')).toHaveText(
+    "2 pictures from the internet are hidden, because they can tell the sender you opened this.",
+  );
   // Both parts: plain text first (SPEC-0034), the formatted one a press away.
   await expect(reader.getByRole("radio", { name: "Plain text" })).toHaveAttribute("aria-checked", "true");
   await expect(reader.locator(".body.text")).toHaveText("Your statement is ready.");
