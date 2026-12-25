@@ -39,6 +39,11 @@ fn no_package_that_changes_settings_claims_to_change_nothing() {
                 !flat.contains("changes nothing"),
                 "{name} still says installing it changes nothing"
             );
+            // The second sign-in screen is described only by what its polkit rule allows.
+            assert!(
+                !flat.contains("password for every account"),
+                "{name} still has the old sign-in screen wording"
+            );
             for count in ["three settings", "two things", "three things"] {
                 assert!(
                     !flat.contains(count),
@@ -84,6 +89,9 @@ fn pikko_os_says_what_its_packages_change_before_the_switch() {
             "login screen",
             "fonts",
             "labwc",
+            // 50-pikko-greeter-switch.rules: any signed-in person may open a second sign-in screen
+            "second sign-in screen",
+            "without a password",
         ] {
             assert!(flat.contains(needed), "{name} does not mention {needed:?}");
         }

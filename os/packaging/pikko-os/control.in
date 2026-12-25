@@ -24,5 +24,8 @@ Description: Plutos OS (metapackage)
     appears on the login screen;
   - Plutos sets GNOME's default interface fonts, text smoothing and pointer
     (Ubuntu's own session may override some of them);
-  - Plutos's own labwc replaces Ubuntu's labwc package, if it is installed.
+  - Plutos's own labwc replaces Ubuntu's labwc package, if it is installed;
+  - a pikko-greeter system account is added, and anyone signed in at the
+    computer may open a second sign-in screen on the next screen (VT) without
+    a password.
  /usr/share/doc/pikko-os/README names the file behind each change.
