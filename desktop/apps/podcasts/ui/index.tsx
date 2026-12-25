@@ -356,7 +356,6 @@ function Podcasts() {
   };
 
   const episodeProps = {
-    getting: null as string | null,
     onPlay: (e: PodcastsEpisodeRow) => void act({ call: "podcasts_play", args: { show: e.show, episode: e.episode } }),
     onDownload: (e: PodcastsEpisodeRow) => void act({ call: "podcasts_download", args: { show: e.show, episode: e.episode } }),
     onDelete: (e: PodcastsEpisodeRow) => void act({ call: "podcasts_delete_download", args: { show: e.show, episode: e.episode } }),
