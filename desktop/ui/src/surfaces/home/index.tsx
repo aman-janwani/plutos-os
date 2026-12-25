@@ -80,6 +80,13 @@ function didNothing(card: AgentCard | null): boolean {
   return card !== null && (card.kind === "assistant_off" || card.kind === "assistant_too_old" || card.kind === "error" || card.kind === "refused");
 }
 
+/** What a card that says nothing was done adds to the thread: why, with no
+ * Try again (it would send the last ask, not this answer). */
+function whyNotDone(card: AgentCard): Item | null {
+  const it = itemFromCard(card);
+  return it && it.kind === "notice" && it.action === "retry" ? { ...it, action: undefined } : it;
+}
+
 /** A thing that fades in and out (the "Thinking…" line, a banner). */
 function Fading({ show, class: cls, children }: { show: boolean; class?: string; children: ComponentChildren }) {
   const { mounted, leaving } = usePresence(show);
@@ -350,9 +357,12 @@ function Home() {
       const card = asCard(
         await call(always ? { call: "agent_approve_always", args: { id: i.approval } } : { call: "agent_approve", args: { id: i.approval } }),
       );
-      // Not approved: the card keeps its buttons, and the notice says why.
-      if (!didNothing(card)) patch(i.id, (x) => (x.kind === "approval" ? { ...x, open: false, answer: always ? "always" : "approved" } : x));
-      const it = card && itemFromCard(card);
+      // Not done: the card closes as such (the host takes one answer per
+      // question, ever, so a second press could only be refused), and the
+      // notice says why.
+      const failed = didNothing(card);
+      patch(i.id, (x) => (x.kind === "approval" ? { ...x, open: false, answer: failed ? "failed" : always ? "always" : "approved" } : x));
+      const it = card && (failed ? whyNotDone(card) : itemFromCard(card));
       if (it) add(it);
     } catch (e) {
       patch(i.id, (x) => (x.kind === "approval" ? { ...x, open: false, answer: "expired" } : x));
@@ -374,9 +384,11 @@ function Home() {
     setBusyFor(i.id, "undo");
     try {
       const card = asCard(await call({ call: "agent_undo", args: { change_id: i.change_id } }));
-      // Not put back: Undo stays, and the notice says why.
-      if (!didNothing(card)) patch(i.id, (x) => (x.kind === "assistant" ? { ...x, undone: true } : x));
-      const it = card && itemFromCard(card);
+      // Not put back: Undo goes (one per change, ever), the card says so,
+      // and the notice says why.
+      const failed = didNothing(card);
+      patch(i.id, (x) => (x.kind === "assistant" ? (failed ? { ...x, undo_failed: true } : { ...x, undone: true }) : x));
+      const it = card && (failed ? whyNotDone(card) : itemFromCard(card));
       if (it) add(it);
     } catch (e) {
       notice(message(e));
@@ -779,12 +791,13 @@ function ThreadItem(p: ItemProps) {
         <div class="card row a">
           <div class="body">
             <p class="said" dir="auto">{i.text}</p>
-            {i.change_id && !i.undone && (
+            {i.change_id && !i.undone && !i.undo_failed && (
               <div class="actions inline">
                 <Button busy={p.busy === "undo"} onClick={() => p.onUndo(i)}>Undo</Button>
               </div>
             )}
             {i.undone && <p class="quiet">Put back.</p>}
+            {i.undo_failed && <p class="quiet">That wasn't put back. Ask again when the assistant can do it.</p>}
           </div>
         </div>
       );
@@ -891,7 +904,7 @@ function Approval(p: ItemProps & { i: Extract<Item, { kind: "approval" }> }) {
   const [list, setList] = useState(false);
   const answered = !i.open;
   const words =
-    i.answer === "approved" ? "Approved." : i.answer === "always" ? "Allowed from now on." : i.answer === "declined" ? "Not now. Nothing was changed." : "Expired when Plutos restarted. Ask again if you still want it.";
+    i.answer === "approved" ? "Approved." : i.answer === "always" ? "Allowed from now on." : i.answer === "declined" ? "Not now. Nothing was changed." : i.answer === "failed" ? "That didn't go through. Ask again when the assistant can do it." : "Expired when Plutos restarted. Ask again if you still want it.";
   return (
     <section
       class={`card approval ${answered ? "answered" : ""}`}

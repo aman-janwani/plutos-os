@@ -23,7 +23,16 @@ type Base = { id: string; at: number };
 export type Item = Base &
   (
     | { kind: "me"; text: string }
-    | { kind: "assistant"; text: string; place?: Where | null; change_id?: string | null; undone?: boolean }
+    | {
+        kind: "assistant";
+        text: string;
+        place?: Where | null;
+        change_id?: string | null;
+        undone?: boolean;
+        /** Undo was answered with nothing done: the host takes one Undo per
+         * change, so it isn't offered again. */
+        undo_failed?: boolean;
+      }
     | { kind: "brief"; lines: string[]; made: string }
     | { kind: "file"; token: string; name: string; folder: string; size_kb: number | null; modified_unix: number | null }
     | { kind: "clock"; text: string; rows: ClockRow[] }
@@ -42,7 +51,9 @@ export type Item = Base &
         job?: string;
         /** Waiting for an answer. */
         open: boolean;
-        answer?: "approved" | "always" | "declined" | "expired";
+        /** `failed`: answered, but nothing was done (the host takes one
+         * answer per question, so it isn't asked again). */
+        answer?: "approved" | "always" | "declined" | "expired" | "failed";
       }
     | { kind: "progress"; job: string; run: string; name: string; step: number; of: number; lines: string[]; open: boolean }
     | { kind: "review"; run: string; job: string; name: string; rev: number }

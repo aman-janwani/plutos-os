@@ -1,6 +1,9 @@
 // Home: an approval or an Undo that didn't go through (the assistant is
-// off, an error, a refusal) keeps its button and says why (#408).
-import { expect, test } from "@playwright/test";
+// off or too old, an error, a refusal) is closed as not done, says so in
+// plain words and offers no button to press again: the host takes one
+// answer per question and one Undo per change, ever, so a second press
+// could never work (#408).
+import { expect, test, type Page } from "@playwright/test";
 import type { Event } from "../src/gen/Event";
 import { calls, emit, mount } from "./harness";
 
@@ -11,58 +14,63 @@ const ASSISTANT: Event = {
   data: { mode: "cloud", name: "Plutos", provider: "Aster", person: "Asha", cloud_configured: true, online: true },
 };
 
-test("an approval that didn't go through keeps its button and says why", async ({ page }) => {
-  const approval: Event = {
-    event: "agent_card_pushed",
-    data: { kind: "needs_approval", id: AP, summary: "Let Sample App work with Plutos?", details: [], not_run: [], approve_label: "Allow once", place: null },
-  };
-  await mount(page, "home", [ASSISTANT, approval], { replies: { agent_approve: { ok: { kind: "assistant_off", safe_mode: null } } } });
-  const allow = page.getByRole("button", { name: "Allow once" });
-  await allow.click();
-  await expect(page.getByText("Plutos's assistant isn't running. Asks wait until it's back.")).toBeVisible();
-  await expect(allow).toBeVisible();
-  await expect(page.getByText("Approved.")).toHaveCount(0);
-  for (const failed of [
-    { kind: "error", message: "Something went wrong." },
-    { kind: "refused", message: "That isn't allowed." },
-  ]) {
-    await page.evaluate((r) => {
-      window.__mockBridge!.replies.agent_approve = { ok: r };
-    }, failed);
-    await allow.click();
-    await expect(page.getByText(failed.message)).toBeVisible();
-    await expect(allow).toBeVisible();
-    await expect(page.getByText("Approved.")).toHaveCount(0);
-  }
-  // Once it works, it says so.
-  await page.evaluate(() => {
-    window.__mockBridge!.replies.agent_approve = { ok: { kind: "done", message: "Sample App can work with Plutos.", place: null, change_id: null } };
-  });
-  await allow.click();
-  await expect(page.getByText("Approved.")).toBeVisible();
-  await expect(allow).toHaveCount(0);
-});
+const APPROVAL: Event = {
+  event: "agent_card_pushed",
+  data: { kind: "needs_approval", id: AP, summary: "Let Sample App work with Plutos?", details: [], not_run: [], approve_label: "Allow once", place: null },
+};
 
-test("an Undo that didn't put things back keeps its button and says why", async ({ page }) => {
-  await mount(page, "home", [ASSISTANT], { replies: { agent_undo: { ok: { kind: "error", message: "I couldn't put that back." } } } });
+const FAILED = [
+  { kind: "assistant_off", safe_mode: null },
+  { kind: "assistant_too_old" },
+  { kind: "error", message: "Something went wrong." },
+  { kind: "refused", message: "That isn't allowed." },
+];
+
+/** After its first answer the mock refuses a second one, as the host does
+ * (one answer per approval, one Undo per change). */
+async function hostAnswersOnce(page: Page, call: string, again: string) {
+  await expect.poll(async () => (await calls(page)).filter((c) => c.call === call)).toHaveLength(1);
+  await page.evaluate(([c, e]) => {
+    window.__mockBridge!.replies[c] = { err: e };
+  }, [call, again]);
+}
+
+for (const failed of FAILED) {
+  test(`an approval answered with ${failed.kind} is closed as not done`, async ({ page }) => {
+    await mount(page, "home", [ASSISTANT, APPROVAL], { replies: { agent_approve: { ok: failed } } });
+    await page.getByRole("button", { name: "Allow once" }).click();
+    await hostAnswersOnce(page, "agent_approve", "You already answered this.");
+    const card = page.getByLabel("Needs your OK: Let Sample App work with Plutos?");
+    await expect(card.getByText("That didn't go through. Ask again when the assistant can do it.")).toBeVisible();
+    await expect(card.getByRole("button")).toHaveCount(0);
+    await expect(page.getByText("Approved.", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+    expect((await calls(page)).filter((c) => c.call === "agent_approve")).toHaveLength(1);
+  });
+
+  test(`an Undo answered with ${failed.kind} is closed as not put back`, async ({ page }) => {
+    await mount(page, "home", [ASSISTANT], { replies: { agent_undo: { ok: failed } } });
+    await emit(page, { event: "agent_card", data: { kind: "done", message: "Moved 3 files to the Bin.", place: "device", change_id: "c1" } });
+    await page.getByRole("button", { name: "Undo" }).click();
+    await hostAnswersOnce(page, "agent_undo", "That's already being put back.");
+    await expect(page.getByText("That wasn't put back. Ask again when the assistant can do it.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
+    await expect(page.getByText("Put back.", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+    expect((await calls(page)).filter((c) => c.call === "agent_undo")).toHaveLength(1);
+  });
+}
+
+test("an approval and an Undo that work still say so", async ({ page }) => {
+  await mount(page, "home", [ASSISTANT, APPROVAL], {
+    replies: {
+      agent_approve: { ok: { kind: "done", message: "Sample App can work with Plutos.", place: null, change_id: null } },
+      agent_undo: { ok: { kind: "done", message: "The 3 files are back.", place: "device", change_id: null } },
+    },
+  });
+  await page.getByRole("button", { name: "Allow once" }).click();
+  await expect(page.getByText("Approved.", { exact: true })).toBeVisible();
   await emit(page, { event: "agent_card", data: { kind: "done", message: "Moved 3 files to the Bin.", place: "device", change_id: "c1" } });
-  const undo = page.getByRole("button", { name: "Undo" });
-  await undo.click();
-  await expect(page.getByText("I couldn't put that back.")).toBeVisible();
-  await expect(undo).toBeVisible();
-  await expect(page.getByText("Put back.")).toHaveCount(0);
-  await page.evaluate(() => {
-    window.__mockBridge!.replies.agent_undo = { ok: { kind: "assistant_off", safe_mode: null } };
-  });
-  await undo.click();
-  await expect(page.getByText("Plutos's assistant isn't running. Asks wait until it's back.")).toBeVisible();
-  await expect(undo).toBeVisible();
-  await expect(page.getByText("Put back.")).toHaveCount(0);
-  await page.evaluate(() => {
-    window.__mockBridge!.replies.agent_undo = { ok: { kind: "done", message: "The 3 files are back.", place: "device", change_id: null } };
-  });
-  await undo.click();
-  await expect(page.getByText("Put back.")).toBeVisible();
-  await expect(undo).toHaveCount(0);
-  expect((await calls(page)).filter((c) => c.call === "agent_undo")).toHaveLength(3);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(page.getByText("Put back.", { exact: true })).toBeVisible();
 });
