@@ -81,6 +81,8 @@ impl Questions {
 
     /// agentd (or the computer) closed it.
     pub fn closed(&mut self, id: Uuid, now: Instant) {
+        // Settled for good: an answer taken for it is no longer one to put back.
+        self.taken.remove(&id);
         if self.open.remove(&id).is_some() {
             self.closed.insert(id, (Closed::Answered, now));
         }

@@ -107,6 +107,23 @@ fn an_answer_that_never_reached_agentd_can_be_given_again() {
 }
 
 #[test]
+fn a_question_agentd_settled_is_not_brought_back_by_a_late_failure() {
+    let t0 = Instant::now();
+    let mut q = Questions::new(Duration::from_secs(600));
+    let id = Uuid::new_v4();
+    q.opened(id, t0);
+    assert_eq!(q.take_for_answer(id, true, t0), Ok(()));
+    // agentd ran the answer and closed the question; the phone's call then
+    // timed out, which asks for the question to be put back.
+    q.closed(id, t0);
+    q.reopen(id);
+    assert!(!q.is_open(id));
+    assert_eq!(q.take_for_answer(id, true, t0), Err(ALREADY_ANSWERED));
+    // Nor does it expire later as if nobody had answered.
+    assert!(q.sweep(t0 + Duration::from_secs(601)).is_empty());
+}
+
+#[test]
 fn a_question_takes_one_answer_only() {
     let t0 = Instant::now();
     let mut q = Questions::new(Duration::from_secs(600));
