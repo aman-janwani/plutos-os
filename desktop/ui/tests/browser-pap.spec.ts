@@ -181,7 +181,7 @@ test("browser.open asks the browser to open the address, and its token takes it 
   const r = await call(page, "browser.open", { url: "https://news.example/today", new_tab: true });
   expect(r).toMatchObject({ status: "done", undoToken: '{"tab":3,"new":true}' });
   const sent = (await appCalls(page)).filter((c) => c.call === "browser_open");
-  expect(sent).toEqual([{ call: "browser_open", args: { url: "https://news.example/today", new_tab: true } }]);
+  expect(sent).toEqual([{ call: "browser_open", args: { address: "https://news.example/today", new_tab: true } }]);
   expect(await call(page, "browser.undo", { token: '{"tab":3,"new":true}' })).toMatchObject({ status: "done" });
   expect((await appCalls(page)).filter((c) => c.call === "browser_undo")).toEqual([
     { call: "browser_undo", args: { token: '{"tab":3,"new":true}' } },

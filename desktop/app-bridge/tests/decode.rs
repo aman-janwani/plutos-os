@@ -522,9 +522,9 @@ fn no_call_takes_a_path_or_command() {
     let call_inline = &types[0].1;
     assert_eq!(
         call_inline.matches("{ \"call\": ").count(),
-        // main's 305, Plutos Browser's: 45b 8, 45c 5, 45d 6, 45i 2. (The
-        // System monitor's 2 went with it to its own folder.)
-        326,
+        // main's 305, Plutos Browser's: 45b 8, 45c 5, 45d 6, 45i 2, 45m 3.
+        // (The System monitor's 2 went with it to its own folder.)
+        329,
         "{call_inline}"
     );
 

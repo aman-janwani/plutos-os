@@ -1075,8 +1075,8 @@ impl Browser {
             {
                 Err(verbs::NOT_HERE.to_owned())
             }
-            AppCall::BrowserOpen { url, new_tab } => {
-                let url = verbs::target(&url).map_err(str::to_owned)?;
+            AppCall::BrowserOpen { address, new_tab } => {
+                let url = verbs::target(&address).map_err(str::to_owned)?;
                 let tabs = self.tabs.get().ok_or_else(|| CHECKING.to_owned())?;
                 popover::close(self);
                 let front = tabs.front();
@@ -1095,8 +1095,8 @@ impl Browser {
                 };
                 Ok(json!({ "token": token.to_token() }))
             }
-            AppCall::BrowserDownload { url } => {
-                let url = verbs::target(&url).map_err(str::to_owned)?;
+            AppCall::BrowserDownload { address } => {
+                let url = verbs::target(&address).map_err(str::to_owned)?;
                 let view = self.front_view()?;
                 // As a click on a download link: Downloads takes it from the
                 // session's `download-started`, and asks where only as it

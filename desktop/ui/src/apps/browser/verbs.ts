@@ -35,7 +35,7 @@ export function registerBrowserVerbs(): () => void {
         try {
           const r = (await appCall({
             call: "browser_open",
-            args: { url: p.url as string, new_tab: p.new_tab === true },
+            args: { address: p.url as string, new_tab: p.new_tab === true },
           })) as { token?: unknown } | null;
           const token = typeof r?.token === "string" ? r.token : undefined;
           return token ? { status: "done", undoToken: token } : done;
@@ -62,7 +62,7 @@ export function registerBrowserVerbs(): () => void {
       },
       async (p) => {
         try {
-          await appCall({ call: "browser_download", args: { url: p.link as string } });
+          await appCall({ call: "browser_download", args: { address: p.link as string } });
           return done;
         } catch (e) {
           return refused(e);

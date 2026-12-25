@@ -376,8 +376,9 @@ pub(crate) fn check_browser(call: &AppCall) -> Result<(), AppError> {
             bad("find text too long")
         }
         AppCall::BrowserZoom { level } if !level.is_finite() => bad("no such zoom level"),
-        AppCall::BrowserOpen { url, .. } | AppCall::BrowserDownload { url }
-            if url.len() > MAX_BROWSER_INPUT_BYTES || url.contains(['\n', '\r', '\0']) =>
+        AppCall::BrowserOpen { address, .. } | AppCall::BrowserDownload { address }
+            if address.len() > MAX_BROWSER_INPUT_BYTES
+                || address.contains(['\n', '\r', '\0']) =>
         {
             bad("not an address")
         }
