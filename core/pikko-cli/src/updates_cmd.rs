@@ -81,7 +81,6 @@ pub fn channel(to: Option<updates::Channel>) -> u8 {
     0
 }
 
-/// The last few lines a program said, with control characters removed.
 /// What `pikko-snapup prepare` prints when there is nothing to update.
 const SNAPUP_NOTHING: &str = "Nothing to update.";
 
@@ -98,6 +97,7 @@ fn snapup_words(out: &std::process::Output) -> String {
     )
 }
 
+/// The last few lines a program said, with control characters removed.
 fn tail(out: &std::process::Output) -> String {
     let text = format!(
         "{}\n{}",
