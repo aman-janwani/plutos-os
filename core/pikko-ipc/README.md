@@ -42,7 +42,7 @@ fields under `"data"`:
 ```json response
 {"type":"done","data":{"message":"Set brightness to 60%","where":"device","change_id":"69718339-c5df-4418-9fb5-0a0817ed2851"}}
 {"type":"needs_approval","data":{"id":"3f1c1cf5-8b2e-4b0a-9d52-2f1f1b7f9a10","summary":"Moves 14.3 KB to a recoverable area; the space is freed after 7 days or when you empty it now.","details":["/home/sam/Downloads/setup.deb"],"not_run":[],"approve_label":"Free up 14.3 KB","where":"device"}}
-{"type":"pending","data":[{"id":"3f1c1cf5-8b2e-4b0a-9d52-2f1f1b7f9a10","summary":"Send the email to Sam","details":[],"where":"device"}]}
+{"type":"pending","data":[{"id":"3f1c1cf5-8b2e-4b0a-9d52-2f1f1b7f9a10","summary":"Press Send in Mail","details":["Mail, the Send button"],"where":"device"}]}
 {"type":"history","data":[{"at_unix":1798197386,"summary":"Set brightness to 60%","undoable":true,"change_id":"69718339-c5df-4418-9fb5-0a0817ed2851","kind":"setting"}]}
 {"type":"refused","data":{"message":"That is switched off in Settings."}}
 {"type":"error","data":{"message":"I didn't understand that request."}}
@@ -98,6 +98,7 @@ anywhere, then talk to it with `socat`:
 
 ```sh
 cargo run -p agentd -- --socket /tmp/pikko/agentd.sock --fake-system &
+sleep 5   # wait for it to start (the first build takes longer)
 
 echo '{"type":"status"}' | socat -t 2 - UNIX-CONNECT:/tmp/pikko/agentd.sock
 echo '{"type":"ask","text":"brightness up"}' | socat -t 2 - UNIX-CONNECT:/tmp/pikko/agentd.sock
