@@ -47,8 +47,9 @@ fn undo_of_a_paste_leaves_what_has_the_copys_name_now() {
 }
 
 /// A tree to copy: `Goa/day 1/beach.txt`, `Goa/day 2/boat.txt` and
-/// `Goa/notes.txt`, in a folder of the test's own.
-fn goa(root: &Path) -> PathBuf {
+/// `Goa/notes.txt`, in a folder of the test's own, which has no link on its way.
+fn goa(dir: &tempfile::TempDir) -> (PathBuf, PathBuf) {
+    let root = fs::canonicalize(dir.path()).unwrap();
     let goa = root.join("Goa");
     for day in ["day 1", "day 2"] {
         fs::create_dir_all(goa.join(day)).unwrap();
@@ -56,14 +57,14 @@ fn goa(root: &Path) -> PathBuf {
     fs::write(goa.join("day 1/beach.txt"), "Sand").unwrap();
     fs::write(goa.join("day 2/boat.txt"), "Waves").unwrap();
     fs::write(goa.join("notes.txt"), "Towel").unwrap();
-    goa
+    (root, goa)
 }
 
 #[test]
 fn a_folder_is_copied_whole() {
     let dir = tempfile::tempdir().unwrap();
-    let goa = goa(dir.path());
-    let part = dir.path().join("Goa.pikko-part");
+    let (root, goa) = goa(&dir);
+    let part = root.join("Goa.pikko-part");
     copy_folder(&goa, &part, &mut |_| {}).unwrap();
     for (at, text) in [
         ("day 1/beach.txt", "Sand"),
@@ -79,10 +80,10 @@ fn a_folder_is_copied_whole() {
 #[test]
 fn a_link_in_a_new_folders_place_is_not_followed() {
     let dir = tempfile::tempdir().unwrap();
-    let goa = goa(dir.path());
-    let mail = dir.path().join("mail");
+    let (root, goa) = goa(&dir);
+    let mail = root.join("mail");
     fs::create_dir(&mail).unwrap();
-    let part = dir.path().join("Goa.pikko-part");
+    let part = root.join("Goa.pikko-part");
     let copied = copy_folder(&goa, &part, &mut |made| {
         let aside = made.with_file_name("aside");
         if !aside.exists() {

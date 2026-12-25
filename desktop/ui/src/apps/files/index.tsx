@@ -1897,7 +1897,7 @@ function Files({ app }: { app: AppApi }) {
           <div class="listwrap">
             <div
               ref={listRef}
-              class={`list ${layout}`}
+              class={layout === "grid" ? "list grid" : "list rows"}
               data-pap-key="files.list"
               role="listbox"
               aria-label={inBin ? "Bin" : "Files"}

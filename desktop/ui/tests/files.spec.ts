@@ -52,6 +52,13 @@ test("golden files-list", async ({ page }) => {
   await expect(page).toHaveScreenshot("files-list.png");
 });
 
+test("golden files-grid", async ({ page }) => {
+  await showDocuments(page);
+  await page.getByRole("button", { name: "Grid", exact: true }).click();
+  await page.mouse.move(0, 0);
+  await expect(page).toHaveScreenshot("files-grid.png");
+});
+
 test("golden files-zip-lines", async ({ page }) => {
   await showZipLines(page);
   await expect(page.getByRole("region", { name: "Zip files" })).toContainText("Photos 2025 is ready.");
