@@ -242,6 +242,9 @@ pub struct Executor {
     events: Arc<EventHub>,
     /// Where the undo store reaches apps' own undo (Task 17a), if it can.
     app_undo: Option<Arc<crate::undo::AppUndoSlot>>,
+    /// Where changes to settings are kept so they survive a restart, and a
+    /// lock so two saves never run at once.
+    settings_log: Option<(crate::settings_log::SettingsLog, Mutex<()>)>,
 }
 
 impl Executor {
@@ -266,6 +269,7 @@ impl Executor {
             clock: Arc::new(Instant::now),
             events: Arc::new(EventHub::new()),
             app_undo: None,
+            settings_log: None,
         }
     }
 
@@ -274,6 +278,51 @@ impl Executor {
     pub fn with_app_undo(mut self, slot: Arc<crate::undo::AppUndoSlot>) -> Self {
         self.app_undo = Some(slot);
         self
+    }
+
+    /// Keeps changes to settings (volume, brightness, text size) in `log`, so
+    /// History and Undo for them still work after agentd restarts.
+    pub fn with_settings_log(mut self, log: crate::settings_log::SettingsLog) -> Self {
+        self.settings_log = Some((log, Mutex::new(())));
+        self
+    }
+
+    /// Brings back the saved setting changes. Returns what to tell the person
+    /// when the saved list was damaged (it is kept aside and a new one starts).
+    pub fn load_settings_history(&self) -> Option<String> {
+        let (log, _) = self.settings_log.as_ref()?;
+        let (entries, notice) = log.load();
+        self.load_history(entries);
+        notice
+    }
+
+    /// Writes the setting changes that can still be put back (newest 200).
+    /// A failure never stops the change itself; it is logged in plain words.
+    fn persist_settings(&self) {
+        let Some((log, lock)) = &self.settings_log else {
+            return;
+        };
+        let _one_at_a_time = lock.lock().unwrap();
+        let entries: Vec<(String, SystemTime, Snapshot)> = {
+            let history = self.history.lock().unwrap();
+            let undone = self.undone.lock().unwrap();
+            let unusable = self.unrecoverable.lock().unwrap();
+            history
+                .iter()
+                .filter_map(|h| {
+                    let s = h.snapshot.as_ref()?;
+                    (matches!(s.kind, SnapshotKind::Setting { .. })
+                        && !undone.contains(&s.id)
+                        && !unusable.contains(&s.id))
+                    .then(|| (h.summary.clone(), h.at, s.clone()))
+                })
+                .collect()
+        };
+        if log.save(&entries).is_err() {
+            eprintln!(
+                "I couldn't save the list of setting changes, so Undo for them won't survive a restart."
+            );
+        }
     }
 
     pub fn app_undo_slot(&self) -> Option<Arc<crate::undo::AppUndoSlot>> {
@@ -1074,6 +1123,9 @@ impl Executor {
                         }
                     }
                 }
+                if matches!(snapshot.kind, SnapshotKind::Setting { .. }) {
+                    self.persist_settings();
+                }
                 for (change_id, summary) in put_back {
                     self.events.publish(Response::Changed {
                         change_id: Some(change_id),
@@ -1180,7 +1232,14 @@ impl Executor {
         };
         let undo_id = entry.undo_id();
         let summary = entry.summary.clone();
+        let is_setting = matches!(
+            entry.snapshot.as_ref().map(|s| &s.kind),
+            Some(SnapshotKind::Setting { .. })
+        );
         self.history.lock().unwrap().push(entry);
+        if is_setting {
+            self.persist_settings();
+        }
         // The summary is the plan's short fixed sentence, never its details
         // (which can hold file names).
         self.events.publish(Response::Changed {

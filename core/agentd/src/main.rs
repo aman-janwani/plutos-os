@@ -382,9 +382,15 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
         let app_undo = Arc::new(pikko_agent::undo::AppUndoSlot::default());
         let undo =
             pikko_agent::undo::RoutedUndo::staging(Box::new(undo)).with_app_undo(app_undo.clone());
-        let executor =
-            Executor::new(Policy::defaults(), registry, Box::new(undo)).with_app_undo(app_undo);
+        let executor = Executor::new(Policy::defaults(), registry, Box::new(undo))
+            .with_app_undo(app_undo)
+            .with_settings_log(pikko_agent::settings_log::SettingsLog::new(
+                base.join("settings_history.json"),
+            ));
         executor.load_history(load_file_snapshots(&staging_for_history));
+        if let Some(notice) = executor.load_settings_history() {
+            eprintln!("{notice}");
+        }
         // The pretend lock screen: locked while this file exists.
         let lock = Arc::new(FileLock::new(base.join("fake-locked")));
         let mut service = Service::new(executor, chooser, lock)
@@ -524,8 +530,15 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
     }
     let device_only_path = data.join("device_only");
     chooser.set_device_only(args.device_only || load_device_only(&device_only_path));
-    let executor = Executor::new(policy, registry, undo).with_app_undo(app_undo);
+    let executor = Executor::new(policy, registry, undo)
+        .with_app_undo(app_undo)
+        .with_settings_log(pikko_agent::settings_log::SettingsLog::new(
+            data.join("settings_history.json"),
+        ));
     executor.load_history(load_file_snapshots(&staging));
+    if let Some(notice) = executor.load_settings_history() {
+        eprintln!("{notice}");
+    }
     let service = Service {
         policy_path: Some(policy_path),
         device_only_path: Some(device_only_path),

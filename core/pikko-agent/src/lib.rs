@@ -21,6 +21,7 @@ pub mod router;
 pub mod secrets;
 pub mod selfrestart;
 pub mod service;
+pub mod settings_log;
 pub mod spend_log;
 pub mod standing;
 pub mod summarise;
