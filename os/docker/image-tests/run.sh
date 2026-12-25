@@ -2,6 +2,8 @@
 # Image tests (plan Task 17). Build role only, --privileged; it builds the floor ISO and
 # inspects the rootfs and the ISO, it never boots anything:
 #   os/docker/os-run.sh --privileged os/docker/image-tests/run.sh [t_packages t_identity t_size t_trim t_live_medium]
+# A name with no t_<name>.sh beside this script is refused (exit 2, with the list) before
+# anything is built.
 # Floor build: stubs for the SP1-5 debs (at the release version), the real SP6 debs from
 # build-debs.sh, the real archive set of packages.list + floor-extra.list.
 # IMAGE_TRIM_UPTO (default 1) is the trim step build-iso.sh goes up to.
@@ -11,8 +13,28 @@
 #   os/docker/os-run.sh --privileged env IMAGE_TESTS_REUSE=1 os/docker/image-tests/run.sh
 set -uo pipefail
 
-[ "${OS_ROLE:-}" = build ] || { echo "FAIL: run through os/docker/os-run.sh --privileged (build role)" >&2; exit 1; }
 HERE="$(cd "$(dirname "$0")" && pwd)"
+TESTS=("$@")
+[ "${#TESTS[@]}" -gt 0 ] || TESTS=(t_packages t_identity t_size t_trim t_live_medium)
+
+# Check the names first: the build below takes a long time, and a typo should not wait for it.
+# A name is valid when a t_<name>.sh is next to this script. Tested by names-test.sh.
+VALID=()
+for f in "$HERE"/t_*.sh; do
+  f="${f##*/}"
+  VALID+=("${f%.sh}")
+done
+for t in "${TESTS[@]}"; do
+  ok=0
+  for v in "${VALID[@]}"; do [ "$t" = "$v" ] && ok=1; done
+  if [ "$ok" = 0 ]; then
+    echo "There is no image test called '$t'. The image tests are:" >&2
+    printf '  %s\n' "${VALID[@]}" >&2
+    exit 2
+  fi
+done
+
+[ "${OS_ROLE:-}" = build ] || { echo "FAIL: run through os/docker/os-run.sh --privileged (build role)" >&2; exit 1; }
 OS="$(cd "$HERE/../.." && pwd)"
 
 export IMG_VERSION="${PIKKO_VERSION:-0.0.0~dev}"
@@ -23,8 +45,6 @@ export IMG_ROOT="$IMG_WORK/rootfs"
 export IMG_OUT="${IMAGE_TESTS_OUT:-/work/image-tests}"
 export IMG_SQUASH="$IMG_WORK/filesystem.squashfs"
 TRIM="${IMAGE_TRIM_UPTO:-1}"
-TESTS=("$@")
-[ "${#TESTS[@]}" -gt 0 ] || TESTS=(t_packages t_identity t_size t_trim t_live_medium)
 
 mkdir -p "$IMG_WORK" "$IMG_OUT"
 log() { echo "[image-tests $(date +%H:%M:%S)] $*" >&2; }
