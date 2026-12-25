@@ -8,4 +8,7 @@ Depends: @SHLIBS@
 Description: Plutos OS system programs
  Snapshot updates with automatic fallback, the recovery menu, the boot report,
  the first-boot import and pikko-bootctl (each added by its own task).
- Installing it changes nothing about the running desktop.
+ .
+ Installing it already turns on a watchdog for the whole computer, before you
+ switch to Plutos: if the computer stops responding for a minute, it restarts.
+ It also adds the Unbounded font.

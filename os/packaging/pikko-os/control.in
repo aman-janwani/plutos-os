@@ -7,5 +7,11 @@ Priority: optional
 Depends: pikko (= @VERSION@), pikko-convert (= @VERSION@), pikko-system (= @VERSION@), pikko-desktop (= @VERSION@), pikko-labwc, pikko-greeter, pikko-branding, pikko-apps, greetd, plymouth, snapper | btrfs-progs
 Recommends: unattended-upgrades
 Description: Plutos OS (metapackage)
- Brings in every part of Plutos OS at one version. It holds no programs and
- changes nothing about the running desktop; run pikko-convert to switch.
+ Brings in every part of Plutos OS at one version. It holds no programs; run
+ pikko-convert to switch this computer to Plutos.
+ .
+ Installing it already changes three settings for every desktop on this
+ computer, Ubuntu's too, before you switch: text is drawn with grey smoothing
+ instead of coloured edges, the system log is kept across restarts with each
+ person's messages in their own file, and a watchdog restarts the computer if
+ it stops responding for a minute.

@@ -4,5 +4,17 @@ pikko-os
 The Plutos OS metapackage. It holds no programs: it only depends on the packages
 that make up Plutos OS (all at one version), so one install brings them all.
 
-Installing it changes nothing about the running desktop. To switch this Ubuntu
-computer to Plutos, run pikko-convert; to go back, run: sudo pikko-convert --undo
+To switch this Ubuntu computer to Plutos, run pikko-convert; to go back, run:
+sudo pikko-convert --undo
+
+Installing it already changes three settings for every desktop on this computer,
+Ubuntu's too, before you switch:
+
+  - text is drawn with grey smoothing instead of coloured edges (pikko-desktop,
+    /etc/fonts/conf.d/52-pikko-rendering.conf);
+  - the system log is kept across restarts, with each person's messages in their
+    own file (pikko-desktop, /usr/lib/systemd/journald.conf.d/50-pikko.conf);
+  - a watchdog restarts the computer if it stops responding for a minute
+    (pikko-system, /usr/lib/systemd/system.conf.d/pikko-watchdog.conf, and the
+    kernel's software watchdog from /usr/lib/modules-load.d/pikko-softdog.conf
+    for computers without one of their own).
