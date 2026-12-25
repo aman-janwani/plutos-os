@@ -211,3 +211,27 @@ fn similar_text_without_the_exact_marker_is_not_widened() {
         assert_eq!(route(t, false), Route::Local, "{t:?}");
     }
 }
+
+#[test]
+fn please_can_end_any_fixed_command() {
+    assert_eq!(
+        route("Set the volume to 40 please", false),
+        direct("audio.set_volume", json!({"percent": 40}))
+    );
+    assert_eq!(
+        route("pause the music please", false),
+        direct("media.pause", json!({}))
+    );
+    assert_eq!(
+        route("next song please", false),
+        direct("media.next", json!({}))
+    );
+    assert_eq!(
+        route("make the text bigger please", false),
+        direct("display.adjust_text_scale", json!({"direction": "bigger"}))
+    );
+    assert_eq!(
+        route("play the music please", false),
+        direct("media.play", json!({}))
+    );
+}

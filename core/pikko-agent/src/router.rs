@@ -41,7 +41,7 @@ fn patterns() -> &'static Patterns {
         )
         .unwrap(),
         set: Regex::new(
-            r"(?i)^(?:please\s+)?(?:set|change|make)\s+(?:the\s+)?(brightness|volume)\s+(?:to|at)\s+(\d{1,3})\s*(?:%|percent)?$",
+            r"(?i)^(?:please\s+)?(?:set|change|make)\s+(?:the\s+)?(brightness|volume)\s+(?:to|at)\s+(\d{1,3})\s*(?:%|percent)?(?:\s+please)?$",
         )
         .unwrap(),
         mute: Regex::new(
@@ -56,14 +56,14 @@ fn patterns() -> &'static Patterns {
             r"(?i)\b(make|create|write|draft|build|generate)\b(?:\W+\w+){0,2}?\W+(slides?|presentation|deck|document|doc|letter|report|spreadsheet|sheet|table|app|tool|tracker|timetable|poster|email)\b",
         )
         .unwrap(),
-        play: Regex::new(r"(?i)^(?:please\s+)?(?:play|resume)(?:\s+(?:the\s+)?music)?$").unwrap(),
-        pause: Regex::new(r"(?i)^(?:please\s+)?(?:pause|stop)(?:\s+the)?\s+music$|^pause$").unwrap(),
+        play: Regex::new(r"(?i)^(?:please\s+)?(?:play|resume)(?:\s+(?:the\s+)?music)?(?:\s+please)?$").unwrap(),
+        pause: Regex::new(r"(?i)^(?:please\s+)?(?:pause|stop)(?:\s+the)?\s+music(?:\s+please)?$|^(?:please\s+)?pause(?:\s+please)?$").unwrap(),
         mix: Regex::new(
             r"(?i)^(?:please\s+)?play\s+(?:my\s+|the\s+)?(recently[ _]added|on[ _]repeat|focus|evening|workout|tamil|hindi)(?:\s+(?:mix|music))?(?:\s+please)?$",
         )
         .unwrap(),
-        next: Regex::new(r"(?i)^(?:please\s+)?(?:next|skip)(?:\s+(?:this|the))?\s+(?:song|track)$").unwrap(),
-        text_size: Regex::new(r"(?i)^(?:please\s+)?make\s+the\s+text\s+(bigger|larger|smaller)$").unwrap(),
+        next: Regex::new(r"(?i)^(?:please\s+)?(?:next|skip)(?:\s+(?:this|the))?\s+(?:song|track)(?:\s+please)?$").unwrap(),
+        text_size: Regex::new(r"(?i)^(?:please\s+)?make\s+the\s+text\s+(bigger|larger|smaller)(?:\s+please)?$").unwrap(),
     })
 }
 
