@@ -51,3 +51,27 @@ test("a remark about one's things and a style wish are not jobs", () => {
   }
   expect(draftFrom("Keep my Downloads tidy")).not.toBeNull();
 });
+
+test("stacked request words, and questions without a question mark", () => {
+  for (const said of [
+    "Please can you tell me how many people visit Paris every day?",
+    "Please, could you explain why my laptop gets slow every evening?",
+    "Do you back up my photos every Sunday",
+    "Are there backups every day",
+    "Is it normal that my fan spins every morning",
+    "Could you explain why my laptop gets slow every evening",
+    "Can you tell me how many people visit Paris every day",
+  ]) {
+    expect(draftFrom(said), said).toBeNull();
+  }
+  for (const said of [
+    "Do a backup of my photos every Sunday",
+    "Please, can you check my bills every day",
+    "My bills: check them every Sunday evening",
+    "Keep my answers folder tidy",
+    "Please, keep track of my bills",
+  ]) {
+    expect(draftFrom(said), said).not.toBeNull();
+  }
+  expect(draftFrom("Keep my answers short and simple")).toBeNull();
+});
