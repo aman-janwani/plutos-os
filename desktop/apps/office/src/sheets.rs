@@ -164,6 +164,26 @@ struct Origin {
     baseline: Workbook,
 }
 
+/// Is `input` a date a person typed (2026-12-25, 12/25/2026) or `=TODAY()`, which the engine reads
+/// as a day number (`value`)? Only then does the cell get the Date format.
+fn typed_a_date(input: &str, value: &CalcValue) -> bool {
+    if !matches!(value, CalcValue::Number(_)) {
+        return false;
+    }
+    let t = input.trim();
+    if t.eq_ignore_ascii_case("=TODAY()") {
+        return true;
+    }
+    ['-', '/'].iter().any(|sep| {
+        let parts: Vec<&str> = t.split(*sep).collect();
+        parts.len() == 3
+            && parts
+                .iter()
+                .all(|p| !p.is_empty() && p.len() <= 4 && p.bytes().all(|b| b.is_ascii_digit()))
+            && parts.iter().any(|p| p.len() == 4)
+    })
+}
+
 fn today_days() -> i32 {
     (now_unix().div_euclid(86_400)) as i32
 }
@@ -799,6 +819,17 @@ impl SheetsModule {
             match s.engine.set(sheet as usize, row, col, input) {
                 Ok(changed) => {
                     s.store(sheet, row, col, input);
+                    // A date typed into a cell with no format of its own shows as a date.
+                    let value = s.engine.value(sheet as usize, row, col);
+                    if s.fmt_at(sheet, row, col) == NumFmt::General && typed_a_date(input, &value) {
+                        if let Some(cell) = s
+                            .sheets
+                            .get_mut(sheet as usize)
+                            .and_then(|d| d.cells.get_mut(&(row, col)))
+                        {
+                            cell.fmt = NumFmt::Date;
+                        }
+                    }
                     s.changed();
                     Ok(json!({ "cells": s.changed_json(&changed) }))
                 }
