@@ -110,6 +110,13 @@ function Home() {
   const lastAsk = useRef<string | null>(null);
   // Each ask's number: the newest one decides when "Thinking…" goes.
   const latest = useRef(0);
+  /** The asks not answered yet. The host shows every ask's answer, an older
+   * one's too while a newer one runs: only the last one's answer ends
+   * "Thinking…" (the newest ask's end does too). */
+  const asking = useRef(0);
+  const answered = () => {
+    if (asking.current <= 1) setWorking(null);
+  };
   const loadedRef = useRef(false);
 
   const add = (...more: Item[]) =>
@@ -133,7 +140,7 @@ function Home() {
           setWorking({ place: c.place });
           return;
         }
-        setWorking(null);
+        answered();
         const it = itemFromCard(c);
         if (it) {
           if (it.kind === "approval") seen.current.add(it.approval);
@@ -143,7 +150,7 @@ function Home() {
       on("agent_card_pushed", (c) => pushed(c)),
       on("agent_card_queued", (c) => pushed(c)),
       on("home_files", (d) => {
-        setWorking(null);
+        answered();
         const more: Item[] = [];
         if (d.message) more.push({ id: newId("a"), at: nowSecs(), kind: "assistant", text: d.message, place: d.place });
         for (const f of d.files) more.push(fileItem(f));
@@ -314,10 +321,13 @@ function Home() {
     lastAsk.current = t;
     const mine = ++latest.current;
     setWorking({ place: null });
+    asking.current += 1;
     try {
       await call({ call: "home_ask", args: { text: t } });
     } catch (e) {
       notice(message(e), "retry");
+    } finally {
+      asking.current -= 1;
     }
     // An older ask that ends later leaves the newest one's "Thinking…" alone.
     if (mine === latest.current) setWorking(null);
