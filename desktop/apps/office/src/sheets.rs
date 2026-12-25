@@ -1311,9 +1311,32 @@ impl SheetsModule {
             return Err("There's no kept workbook to open.".to_owned());
         };
         let wb: Workbook = serde_json::from_str(&draft.text).map_err(|_| unreadable())?;
+        // The size and shape rules still apply. A formula Plutos cannot calculate, and a sheet
+        // name with a character the Plutos format does not allow, came from an Excel file and are
+        // kept: the kept copy is checked with those two things set aside.
+        let mut probe = wb.clone();
+        let names: Vec<String> = wb.sheets.iter().map(|s| s.name.clone()).collect();
+        let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        // Formulas that name a sheet can't be checked once the sheets are renamed.
+        let renamed = |n: &str| n.chars().any(|c| "[]:*?/\\'!".contains(c));
+        let any_renamed = names.iter().any(|n| renamed(n));
+        for sheet in &mut probe.sheets {
+            for cell in &mut sheet.cells {
+                if validate_cell_input(&cell.input, &name_refs).is_err()
+                    || (any_renamed && cell.input.starts_with('='))
+                {
+                    cell.input.clear();
+                }
+            }
+        }
+        if any_renamed {
+            for (i, sheet) in probe.sheets.iter_mut().enumerate() {
+                sheet.name = format!("Sheet{}", i + 1);
+            }
+        }
         validate(&Container {
             kind: Kind::Sheet,
-            body: Body::Sheet(wb.clone()),
+            body: Body::Sheet(probe),
             assets: BTreeMap::new(),
         })
         .map_err(|_| unreadable())?;
