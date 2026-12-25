@@ -206,6 +206,37 @@ fn kind_of_code(code: &str) -> NumFmt {
     NumFmt::General
 }
 
+fn builtin_fmt(id: u32) -> NumFmt {
+    match id {
+        2 | 4 => NumFmt::Number2,
+        9 | 10 => NumFmt::Percent,
+        14..=17 | 22 => NumFmt::Date,
+        _ => NumFmt::General,
+    }
+}
+
+fn fmt_code(f: NumFmt) -> Option<&'static str> {
+    match f {
+        NumFmt::General | NumFmt::Number2 | NumFmt::Percent => None,
+        NumFmt::Rupee => Some("\"\u{20B9}\"#,##0.00"),
+        NumFmt::RupeeLakh => Some(
+            "[>=10000000]\"\u{20B9}\"##\\,##\\,##\\,##0.00;[>=100000]\"\u{20B9}\"##\\,##\\,##0.00;\"\u{20B9}\"##,##0.00",
+        ),
+        NumFmt::Date => Some("yyyy\\-mm\\-dd"),
+    }
+}
+
+fn fmt_builtin_id(f: NumFmt) -> Option<u32> {
+    match f {
+        NumFmt::General => Some(0),
+        NumFmt::Number2 => Some(2),
+        NumFmt::Percent => Some(10),
+        _ => None,
+    }
+}
+
+// ------------------------------------------------------------------ the file
+
 thread_local! {
     /// One engine kept for asking what a typed input is worth (see [`typed_number`]).
     static PROBE: std::cell::RefCell<Option<pikko_calc::Engine>> = const { std::cell::RefCell::new(None) };
@@ -239,37 +270,6 @@ pub(crate) fn typed_number(input: &str) -> Option<f64> {
         }
     })
 }
-
-fn builtin_fmt(id: u32) -> NumFmt {
-    match id {
-        2 | 4 => NumFmt::Number2,
-        9 | 10 => NumFmt::Percent,
-        14..=17 | 22 => NumFmt::Date,
-        _ => NumFmt::General,
-    }
-}
-
-fn fmt_code(f: NumFmt) -> Option<&'static str> {
-    match f {
-        NumFmt::General | NumFmt::Number2 | NumFmt::Percent => None,
-        NumFmt::Rupee => Some("\"\u{20B9}\"#,##0.00"),
-        NumFmt::RupeeLakh => Some(
-            "[>=10000000]\"\u{20B9}\"##\\,##\\,##\\,##0.00;[>=100000]\"\u{20B9}\"##\\,##\\,##0.00;\"\u{20B9}\"##,##0.00",
-        ),
-        NumFmt::Date => Some("yyyy\\-mm\\-dd"),
-    }
-}
-
-fn fmt_builtin_id(f: NumFmt) -> Option<u32> {
-    match f {
-        NumFmt::General => Some(0),
-        NumFmt::Number2 => Some(2),
-        NumFmt::Percent => Some(10),
-        _ => None,
-    }
-}
-
-// ------------------------------------------------------------------ the file
 
 fn num_text(v: f64) -> String {
     if v.is_finite() && v.fract() == 0.0 && v.abs() < 1e15 {
