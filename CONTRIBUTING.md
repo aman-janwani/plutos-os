@@ -19,7 +19,7 @@ Issues labelled [help wanted](https://github.com/plutos-operating-system/plutos-
 
 ## Set up
 
-You need [Rust](https://rustup.rs) 1.93.1, the version CI uses (`rustup toolchain install 1.93.1 --component clippy,rustfmt`). Tests of the desktop also need Docker; the interface is built and tested inside it, so you don't need Node on your computer.
+You need [Rust](https://rustup.rs) 1.93.1, the version CI uses (`rustup toolchain install 1.93.1 --component clippy,rustfmt`). Tests of the desktop also need Docker; the interface is built and tested inside it, so you don't need Node on your computer. (After adding or changing a built-in app, generating its lists needs Rust and Node together; [`desktop/apps/README.md`](desktop/apps/README.md#generating-the-registries) says how to do it without Node.)
 
 On Linux, the core also needs a C compiler and the files for building against two system libraries, Flatpak and xkbcommon, which CI installs too. On Ubuntu:
 

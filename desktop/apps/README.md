@@ -82,6 +82,17 @@ After adding or changing an app's folder, from `desktop/ui`:
 npm run apps:gen
 ```
 
+That needs both Rust and Node on your computer. The interface's container
+(`desktop/docker/ui-run.sh`) has Node but no Rust, so `npm run apps:gen` fails
+there with `cargo: not found`. Without Node, run the same three steps from the
+repository root instead:
+
+```
+cargo run --manifest-path desktop/Cargo.toml --locked -p pikko-apps-gen
+cargo metadata --manifest-path desktop/Cargo.toml --format-version 1 >/dev/null
+desktop/docker/ui-run.sh node scripts/gen-appicons.mjs
+```
+
 It writes the registries from every `app.toml` (the crate the app host links,
 `apps.gen.json` for the UI build, `apps.gen.sh` for the rig's scripts, the
 desktop entries, the package's asset lines), updates `desktop/Cargo.lock`, and
