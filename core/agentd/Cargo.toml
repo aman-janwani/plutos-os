@@ -1,5 +1,6 @@
 [package]
 name = "agentd"
+description = "Plutos assistant: ask your computer for things in plain words"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
