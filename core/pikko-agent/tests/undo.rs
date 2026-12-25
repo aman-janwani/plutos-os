@@ -537,3 +537,59 @@ async fn manifests_are_written_atomically() {
             .contains("\"restored\": true")
     );
 }
+
+/// Records the time limit it is given, and runs nothing.
+struct LimitRecorder(std::sync::Mutex<Vec<std::time::Duration>>);
+
+impl CommandRunner for LimitRecorder {
+    fn run(&self, _argv: &[&str]) -> Result<String, UndoError> {
+        Ok(String::new())
+    }
+    fn run_with_timeout(
+        &self,
+        _argv: &[&str],
+        timeout: std::time::Duration,
+    ) -> Result<String, UndoError> {
+        self.0.lock().unwrap().push(timeout);
+        Ok(String::new())
+    }
+}
+
+#[tokio::test]
+async fn a_longer_time_limit_reaches_the_runner() {
+    // docs.export asks for two minutes; the runner used to stop it at ten seconds.
+    let rec = Arc::new(LimitRecorder(Default::default()));
+    let runner: Arc<dyn CommandRunner> = rec.clone();
+    let limit = std::time::Duration::from_secs(120);
+    run_command_with(&runner, &["pikko-export"], limit)
+        .await
+        .unwrap();
+    assert_eq!(*rec.0.lock().unwrap(), vec![limit]);
+}
+
+#[tokio::test]
+async fn the_system_runner_stops_a_program_at_the_limit_it_is_given() {
+    let runner: Arc<dyn CommandRunner> = Arc::new(SystemRunner);
+    let started = std::time::Instant::now();
+    let err = run_command_with(
+        &runner,
+        &["sleep", "30"],
+        std::time::Duration::from_millis(300),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("too long"), "{err}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn the_system_runner_lets_a_program_run_up_to_the_limit_it_is_given() {
+    // Longer than a 200 ms limit would allow, shorter than the one given.
+    let out = SystemRunner
+        .run_with_timeout(
+            &["sh", "-c", "sleep 0.5; echo done"],
+            std::time::Duration::from_secs(20),
+        )
+        .unwrap();
+    assert_eq!(out, "done");
+}

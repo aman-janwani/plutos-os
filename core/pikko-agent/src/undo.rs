@@ -219,6 +219,12 @@ pub fn is_made_app_action(action: &str) -> bool {
 /// Runs an external program with a fixed argv. Never goes through a shell.
 pub trait CommandRunner: Send + Sync {
     fn run(&self, argv: &[&str]) -> Result<String, UndoError>;
+
+    /// Like `run`, but the program may take up to `timeout`. A runner that
+    /// can't stop a program on its own keeps this default and ignores the limit.
+    fn run_with_timeout(&self, argv: &[&str], _timeout: Duration) -> Result<String, UndoError> {
+        self.run(argv)
+    }
 }
 
 /// Runs real programs. The argv is passed straight to the OS.
@@ -226,6 +232,10 @@ pub struct SystemRunner;
 
 impl CommandRunner for SystemRunner {
     fn run(&self, argv: &[&str]) -> Result<String, UndoError> {
+        self.run_with_timeout(argv, COMMAND_TIMEOUT)
+    }
+
+    fn run_with_timeout(&self, argv: &[&str], timeout: Duration) -> Result<String, UndoError> {
         use std::io::Read;
         use std::process::{Command, Stdio};
         let (prog, args) = argv
@@ -255,7 +265,7 @@ impl CommandRunner for SystemRunner {
             let _ = stdout.read_to_string(&mut out);
             out
         });
-        let deadline = std::time::Instant::now() + COMMAND_TIMEOUT;
+        let deadline = std::time::Instant::now() + timeout;
         let status = loop {
             match child.try_wait() {
                 Ok(Some(st)) => break st,
@@ -299,7 +309,7 @@ pub async fn run_command_with(
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
     let job = tokio::task::spawn_blocking(move || {
         let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
-        runner.run(&refs)
+        runner.run_with_timeout(&refs, timeout)
     });
     match tokio::time::timeout(timeout, job).await {
         Ok(Ok(result)) => result,
