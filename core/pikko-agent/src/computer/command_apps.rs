@@ -59,11 +59,7 @@ fn entry_dirs() -> Vec<PathBuf> {
         .ok()
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    bases.extend(
-        dirs.split(':')
-            .filter(|d| !d.is_empty())
-            .map(PathBuf::from),
-    );
+    bases.extend(dirs.split(':').filter(|d| !d.is_empty()).map(PathBuf::from));
     bases.push(PathBuf::from("/var/lib/flatpak/exports/share"));
     if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
         bases.push(Path::new(&home).join(".local/share/flatpak/exports/share"));
@@ -194,7 +190,9 @@ mod tests {
         assert!(!entry_says_terminal(
             "[Desktop Entry]\nCategories=Utility;\n[Desktop Action x]\nCategories=TerminalEmulator;\n"
         ));
-        assert!(!entry_says_terminal("[Desktop Entry]\nCategories=Development;IDE;\n"));
+        assert!(!entry_says_terminal(
+            "[Desktop Entry]\nCategories=Development;IDE;\n"
+        ));
         assert!(!entry_says_terminal("Categories=TerminalEmulator;\n"));
     }
 
@@ -218,7 +216,10 @@ mod tests {
         assert!(terminal_by_entry_in("org.example.Shell", &dirs));
         assert!(!terminal_by_entry_in("org.example.notes", &dirs));
         assert!(!terminal_by_entry_in("org.example.missing", &dirs));
-        assert!(!terminal_by_entry_in("../applications/org.example.shell", &dirs));
+        assert!(!terminal_by_entry_in(
+            "../applications/org.example.shell",
+            &dirs
+        ));
         assert!(!terminal_by_entry_in("", &dirs));
     }
 

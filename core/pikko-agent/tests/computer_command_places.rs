@@ -98,7 +98,10 @@ fn typing_and_keys_ask_first_in_every_terminal() {
         let Verdict::AskFirst { preview } = &v else {
             panic!("{app}: typing gives {v:?}");
         };
-        assert!(preview.contains("Anything typed there can run"), "{app}: {preview}");
+        assert!(
+            preview.contains("Anything typed there can run"),
+            "{app}: {preview}"
+        );
         assert!(asks(&into_focus(&key("enter"), &f)), "{app}: enter");
     }
 }
@@ -123,7 +126,12 @@ fn the_terminals_already_known_still_ask() {
 
 #[test]
 fn a_terminal_part_of_another_app_asks_first() {
-    let f = el("terminal", "Terminal 1", "org.example.CodeEditor", "main.rs");
+    let f = el(
+        "terminal",
+        "Terminal 1",
+        "org.example.CodeEditor",
+        "main.rs",
+    );
     assert!(asks(&into_focus(&typing(), &f)));
     // The editor's text itself is an ordinary field.
     let text = el("AXTextArea", "Editor", "org.example.CodeEditor", "main.rs");
@@ -202,7 +210,7 @@ fn rect(x: i32, y: i32, w: i32, h: i32) -> Option<RectI> {
 /// - 2, Plutos Terminal: 3 "Run again", 4 "Run anyway", 5 "Copy output"
 ///   (press, focus, scroll to), 6 the terminal (set_value); app verb
 ///   `term.rerun` ("Again", read);
-/// - 20, an editor: 21 "Format" (press), 22 its terminal part, holding 23,
+/// - 20, an editor: 21 "Outline" (press), 22 its terminal part, holding 23,
 ///   a "Clear" button.
 fn tree() -> Mirror {
     let node = |id, role, name: &str| Node {
@@ -255,7 +263,7 @@ fn tree() -> Mirror {
         Node {
             bounds: rect(710, 10, 100, 30),
             actions: vec![1],
-            ..node(21, Role::Button, "Format")
+            ..node(21, Role::Button, "Outline")
         },
         Node {
             bounds: rect(710, 300, 680, 280),

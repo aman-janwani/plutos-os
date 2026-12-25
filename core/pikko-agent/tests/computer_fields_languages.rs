@@ -190,10 +190,7 @@ fn ordinary_fields_are_free_in_every_language() {
 #[test]
 fn a_button_or_list_item_named_like_a_field_is_judged_as_before() {
     // The other languages' words name fields only.
-    for (role, name) in [
-        ("AXButton", "Pan"),
-        ("AXCell", "Sandi Putri"),
-    ] {
+    for (role, name) in [("AXButton", "Pan"), ("AXCell", "Sandi Putri")] {
         assert_eq!(click(&el(role, name, "Photos")), Verdict::Allow, "{name}");
     }
     // The English words still stop at any role.
@@ -253,7 +250,11 @@ fn ordinary_windows_are_free_in_every_language() {
         "受信トレイ",
         "받은편지함",
     ] {
-        assert_eq!(click(&el("AXButton", "Next", title)), Verdict::Allow, "{title}");
+        assert_eq!(
+            click(&el("AXButton", "Next", title)),
+            Verdict::Allow,
+            "{title}"
+        );
     }
 }
 

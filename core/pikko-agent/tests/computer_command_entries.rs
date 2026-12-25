@@ -65,10 +65,7 @@ fn a_terminal_by_its_desktop_entry_asks_first() {
         )
     };
     for app in ["org.example.Shell", "org.example.Shell.desktop"] {
-        assert!(
-            matches!(judged(app), Verdict::AskFirst { .. }),
-            "{app}"
-        );
+        assert!(matches!(judged(app), Verdict::AskFirst { .. }), "{app}");
     }
     assert_eq!(judged("org.example.Notes"), Verdict::Allow);
 }
