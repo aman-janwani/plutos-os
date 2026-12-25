@@ -68,3 +68,20 @@ async fn another_failure_is_not_said_as_not_installed() {
         other => panic!("{other:?}"),
     }
 }
+
+/// On a real session bus with no Music app (none running, none it can
+/// start), the agent says it isn't installed. zbus 6 reports the bus's
+/// `ServiceUnknown` as `zbus::Error::FDO`, not as a `MethodError`. Needs a
+/// session bus: the rig's `with-bus.sh` gives one.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn with_no_music_app_on_the_bus_it_is_not_installed() {
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+        eprintln!("note: no session bus here, so nothing to ask; run it under with-bus.sh");
+        return;
+    }
+    assert_eq!(
+        music::SessionMusicBus.play_mix("focus").await,
+        Err(MusicBusError::NotInstalled)
+    );
+}
