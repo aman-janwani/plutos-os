@@ -589,9 +589,8 @@ fn a_search_that_stopped_early_or_was_cut_says_so() {
     let r = search_limited(&home, &none, 3, 100);
     assert!(r.hits.is_empty() && r.stopped_early);
     let text = result_text(&r);
-    assert!(
-        text.starts_with("I didn't find any files like that."),
-        "{text}"
+    assert_eq!(
+        text,
+        "I didn't find any files like that. I looked through a lot of files and stopped early, so there may be more."
     );
-    assert!(text.contains("stopped early"), "{text}");
 }
