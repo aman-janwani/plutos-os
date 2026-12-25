@@ -64,7 +64,10 @@ impl Rig {
     }
     fn err(&self, call: Value) -> String {
         let r = self.call(call.clone());
-        r["err"].as_str().unwrap_or_else(|| panic!("{call} -> {r}")).to_owned()
+        r["err"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{call} -> {r}"))
+            .to_owned()
     }
     fn spec(&self) -> Value {
         json!({
@@ -88,20 +91,29 @@ const ID: &str = "asha@example.org";
 #[test]
 fn an_account_is_added_with_a_password_typed_in_the_hosts_field() {
     let r = rig();
-    assert_eq!(r.ok(json!({"call": "mail_accounts"})), json!({"accounts": []}));
+    assert_eq!(
+        r.ok(json!({"call": "mail_accounts"})),
+        json!({"accounts": []})
+    );
 
     // Cancel: nothing is saved, and the server was never asked.
     r.h.answer_secrets(None);
     let ok = r.ok(json!({"call": "mail_account_add", "args": {"account": r.spec()}}));
     assert_eq!(ok, json!({"account": null}));
-    assert_eq!(r.ok(json!({"call": "mail_accounts"})), json!({"accounts": []}));
+    assert_eq!(
+        r.ok(json!({"call": "mail_accounts"})),
+        json!({"accounts": []})
+    );
 
     // A wrong password: the server says no, nothing is saved.
     r.h.answer_secrets(Some("wrong"));
     let e = r.err(json!({"call": "mail_account_add", "args": {"account": r.spec()}}));
     assert_eq!(e, "127.0.0.1 didn't accept the user name or app password.");
     assert!(r.store.names().is_empty());
-    assert_eq!(r.ok(json!({"call": "mail_accounts"})), json!({"accounts": []}));
+    assert_eq!(
+        r.ok(json!({"call": "mail_accounts"})),
+        json!({"accounts": []})
+    );
 
     // The right one: kept in the keyring, the rest in the accounts file.
     let added = r.add();
@@ -112,7 +124,10 @@ fn an_account_is_added_with_a_password_typed_in_the_hosts_field() {
     let listed = r.ok(json!({"call": "mail_accounts"}));
     assert_eq!(listed["accounts"][0]["imap_host"], "127.0.0.1");
     assert_eq!(
-        r.h.secret_asks().iter().map(|a| (a.title.as_str(), a.field_label.as_str())).collect::<Vec<_>>(),
+        r.h.secret_asks()
+            .iter()
+            .map(|a| (a.title.as_str(), a.field_label.as_str()))
+            .collect::<Vec<_>>(),
         [("App password for Asha@example.org", "App password"); 3],
         "the host's own field each time"
     );
@@ -157,7 +172,13 @@ fn folders_inbox_first_then_by_use_and_never_one_that_holds_no_mail() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|f| (f["id"].as_str().unwrap(), f["name"].as_str().unwrap(), f["role"].as_str().unwrap()))
+        .map(|f| {
+            (
+                f["id"].as_str().unwrap(),
+                f["name"].as_str().unwrap(),
+                f["role"].as_str().unwrap(),
+            )
+        })
         .collect();
     assert_eq!(
         names,
@@ -187,7 +208,10 @@ fn the_inbox_newest_first_and_listing_marks_nothing_read() {
     assert_eq!(m[1]["from"], "Northwind Bank");
     assert_eq!(m[2]["seen"], true);
     let s = r.server.state.lock().unwrap();
-    assert!(s.folder("INBOX").mails[2].flags.is_empty(), "EXAMINE and PEEK");
+    assert!(
+        s.folder("INBOX").mails[2].flags.is_empty(),
+        "EXAMINE and PEEK"
+    );
     assert!(s.commands.iter().any(|c| c.contains("EXAMINE \"INBOX\"")));
 }
 
@@ -195,10 +219,16 @@ fn the_inbox_newest_first_and_listing_marks_nothing_read() {
 fn a_plain_mail_is_read_and_marked_read() {
     let r = rig();
     r.add();
-    let m = r.ok(json!({"call": "mail_read", "args": {"account": ID, "folder": "INBOX", "uid": 102}}));
+    let m =
+        r.ok(json!({"call": "mail_read", "args": {"account": ID, "folder": "INBOX", "uid": 102}}));
     assert_eq!(m["subject"], "Saturday at the bakery");
     assert_eq!(m["to"], json!(["Asha Rao <asha@example.org>"]));
-    assert!(m["text"].as_str().unwrap().contains("Shall we meet at ten?"));
+    assert!(
+        m["text"]
+            .as_str()
+            .unwrap()
+            .contains("Shall we meet at ten?")
+    );
     assert_eq!(m["html"], Value::Null);
     assert_eq!(m["message_id"], "saturday@example.org");
     let s = r.server.state.lock().unwrap();
@@ -209,25 +239,46 @@ fn a_plain_mail_is_read_and_marked_read() {
 fn an_html_mail_runs_nothing_and_loads_no_picture() {
     let r = rig();
     r.add();
-    let m = r.ok(json!({"call": "mail_read", "args": {"account": ID, "folder": "INBOX", "uid": 101}}));
+    let m =
+        r.ok(json!({"call": "mail_read", "args": {"account": ID, "folder": "INBOX", "uid": 101}}));
     let html = m["html"].to_string();
-    for gone in ["<script", "<style", "onclick", "style=", "<form", "<input", "track.example.net", "javascript", "src="] {
+    for gone in [
+        "<script",
+        "<style",
+        "onclick",
+        "style=",
+        "<form",
+        "<input",
+        "track.example.net",
+        "javascript",
+        "src=",
+    ] {
         assert!(!html.contains(gone), "{gone} in {html}");
     }
     assert!(html.contains("Your statement is ready"), "{html}");
     assert!(html.contains("See your statement"), "{html}");
     assert_eq!(m["remote_pictures"], 2);
-    assert_eq!(m["links"], json!(["https://northwind-statements.example.net/s?id=4410"]));
+    assert_eq!(
+        m["links"],
+        json!(["https://northwind-statements.example.net/s?id=4410"])
+    );
     assert_eq!(m["text"], Value::Null);
 
     // The link opens only by its number, and only from the mail read last.
-    assert_eq!(r.ok(json!({"call": "mail_open_link", "args": {"link": 0}})), Value::Null);
-    assert_eq!(*r.opened.borrow(), ["https://northwind-statements.example.net/s?id=4410"]);
+    assert_eq!(
+        r.ok(json!({"call": "mail_open_link", "args": {"link": 0}})),
+        Value::Null
+    );
+    assert_eq!(
+        *r.opened.borrow(),
+        ["https://northwind-statements.example.net/s?id=4410"]
+    );
     assert_eq!(
         r.err(json!({"call": "mail_open_link", "args": {"link": 1}})),
         "That link isn't in the mail that is open."
     );
-    let _ = r.ok(json!({"call": "mail_read", "args": {"account": ID, "folder": "INBOX", "uid": 102}}));
+    let _ =
+        r.ok(json!({"call": "mail_read", "args": {"account": ID, "folder": "INBOX", "uid": 102}}));
     assert_eq!(
         r.err(json!({"call": "mail_open_link", "args": {"link": 0}})),
         "That link isn't in the mail that is open."
@@ -239,7 +290,8 @@ fn an_html_mail_runs_nothing_and_loads_no_picture() {
 fn attachments_are_named_not_opened() {
     let r = rig();
     r.add();
-    let m = r.ok(json!({"call": "mail_read", "args": {"account": ID, "folder": "INBOX", "uid": 100}}));
+    let m =
+        r.ok(json!({"call": "mail_read", "args": {"account": ID, "folder": "INBOX", "uid": 100}}));
     assert_eq!(m["attachments"], json!([{"name": "due.pdf", "size": 9}]));
     assert!(m["text"].as_str().unwrap().contains("Two books are due"));
 }
@@ -277,8 +329,14 @@ fn sending_goes_through_smtp_and_keeps_a_copy_in_sent() {
     assert_eq!(t.from, "Asha@example.org");
     assert_eq!(t.to, ["rosa@example.org"]);
     let data = String::from_utf8_lossy(&t.data);
-    assert!(data.contains("Subject: Re: Saturday at the bakery"), "{data}");
-    assert!(data.contains("In-Reply-To: <saturday@example.org>"), "{data}");
+    assert!(
+        data.contains("Subject: Re: Saturday at the bakery"),
+        "{data}"
+    );
+    assert!(
+        data.contains("In-Reply-To: <saturday@example.org>"),
+        "{data}"
+    );
     assert!(data.contains("Ten is good."), "{data}");
     let sent = &s.folder("Sent").mails;
     assert_eq!(sent.len(), 1);
@@ -291,11 +349,19 @@ fn a_send_without_an_address_or_with_a_bad_one_is_refused_before_smtp() {
     let r = rig();
     r.add();
     let send = |to: Value| {
-        r.err(json!({"call": "mail_send", "args": {"account": ID, "draft": {
-            "to": to, "cc": [], "subject": "Hi", "body": "Hi", "in_reply_to": null}}}))
+        r.err(
+            json!({"call": "mail_send", "args": {"account": ID, "draft": {
+            "to": to, "cc": [], "subject": "Hi", "body": "Hi", "in_reply_to": null}}}),
+        )
     };
-    assert_eq!(send(json!([])), "Who is this mail to? Type an address in To.");
-    assert_eq!(send(json!(["rosa"])), "\u{201C}rosa\u{201D} isn't an email address.");
+    assert_eq!(
+        send(json!([])),
+        "Who is this mail to? Type an address in To."
+    );
+    assert_eq!(
+        send(json!(["rosa"])),
+        "\u{201C}rosa\u{201D} isn't an email address."
+    );
     assert!(r.server.state.lock().unwrap().taken.is_empty());
 }
 
@@ -303,9 +369,15 @@ fn a_send_without_an_address_or_with_a_bad_one_is_refused_before_smtp() {
 fn removing_an_account_deletes_its_password() {
     let r = rig();
     r.add();
-    assert_eq!(r.ok(json!({"call": "mail_account_remove", "args": {"account": ID}})), Value::Null);
+    assert_eq!(
+        r.ok(json!({"call": "mail_account_remove", "args": {"account": ID}})),
+        Value::Null
+    );
     assert!(r.store.names().is_empty());
-    assert_eq!(r.ok(json!({"call": "mail_accounts"})), json!({"accounts": []}));
+    assert_eq!(
+        r.ok(json!({"call": "mail_accounts"})),
+        json!({"accounts": []})
+    );
 }
 
 #[test]
@@ -320,7 +392,10 @@ fn a_password_turned_off_is_typed_again() {
     r.h.answer_secrets(Some("new-pass-5678"));
     let ok = r.ok(json!({"call": "mail_account_password", "args": {"account": ID}}));
     assert_eq!(ok["account"]["id"], ID);
-    assert_eq!(r.store.get("mail:asha@example.org").as_deref(), Some("new-pass-5678"));
+    assert_eq!(
+        r.store.get("mail:asha@example.org").as_deref(),
+        Some("new-pass-5678")
+    );
     let _ = r.ok(json!({"call": "mail_folders", "args": {"account": ID}}));
 }
 

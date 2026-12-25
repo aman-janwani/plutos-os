@@ -57,9 +57,49 @@ pub enum MailNode {
 /// The elements a mail's formatted part keeps. Everything else goes, and
 /// what was inside it stays as long as it is not a script or a style.
 pub const TAGS: &[&str] = &[
-    "a", "abbr", "b", "blockquote", "br", "caption", "code", "dd", "del", "div", "dl", "dt", "em", "h1",
-    "h2", "h3", "h4", "h5", "h6", "hr", "i", "ins", "kbd", "li", "mark", "ol", "p", "pre", "q", "s",
-    "small", "span", "strong", "sub", "sup", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "u",
+    "a",
+    "abbr",
+    "b",
+    "blockquote",
+    "br",
+    "caption",
+    "code",
+    "dd",
+    "del",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "hr",
+    "i",
+    "ins",
+    "kbd",
+    "li",
+    "mark",
+    "ol",
+    "p",
+    "pre",
+    "q",
+    "s",
+    "small",
+    "span",
+    "strong",
+    "sub",
+    "sup",
+    "table",
+    "tbody",
+    "td",
+    "tfoot",
+    "th",
+    "thead",
+    "tr",
+    "u",
     "ul",
 ];
 const VOID: &[&str] = &["br", "hr"];
@@ -117,11 +157,16 @@ fn people(a: Option<&Address<'_>>) -> Vec<String> {
     let Some(a) = a else { return Vec::new() };
     a.iter()
         .take(100)
-        .map(|p| match (p.name().map(str::trim).filter(|n| !n.is_empty()), p.address()) {
-            (Some(n), Some(ad)) => format!("{} <{}>", clean_line(n, 200), clean_line(ad, 254)),
-            (None, Some(ad)) => clean_line(ad, 254),
-            (Some(n), None) => clean_line(n, 200),
-            (None, None) => String::new(),
+        .map(|p| {
+            match (
+                p.name().map(str::trim).filter(|n| !n.is_empty()),
+                p.address(),
+            ) {
+                (Some(n), Some(ad)) => format!("{} <{}>", clean_line(n, 200), clean_line(ad, 254)),
+                (None, Some(ad)) => clean_line(ad, 254),
+                (Some(n), None) => clean_line(n, 200),
+                (None, None) => String::new(),
+            }
         })
         .filter(|s| !s.is_empty())
         .collect()
@@ -131,7 +176,9 @@ fn people(a: Option<&Address<'_>>) -> Vec<String> {
 /// `max` characters.
 pub fn clean_line(s: &str, max: usize) -> String {
     s.chars()
-        .filter(|c| !c.is_control() && !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+        })
         .take(max)
         .collect()
 }
@@ -231,7 +278,10 @@ struct Found {
 
 fn is_remote(value: &str) -> bool {
     let v = value.trim_start().to_ascii_lowercase();
-    v.starts_with("http:") || v.starts_with("https:") || v.starts_with("//") || v.starts_with("ftp:")
+    v.starts_with("http:")
+        || v.starts_with("https:")
+        || v.starts_with("//")
+        || v.starts_with("ftp:")
 }
 
 /// Cleans a mail's HTML with ammonia: only the elements in [`TAGS`] and
@@ -250,9 +300,12 @@ pub fn clean_html(html: &str) -> Cleaned {
     b.tags(tags)
         .generic_attributes(HashSet::new())
         .tag_attributes(
-            [("a", ["href"].into_iter().collect()), ("img", ["src", "srcset", "alt"].into_iter().collect())]
-                .into_iter()
-                .collect(),
+            [
+                ("a", ["href"].into_iter().collect()),
+                ("img", ["src", "srcset", "alt"].into_iter().collect()),
+            ]
+            .into_iter()
+            .collect(),
         )
         .link_rel(None)
         .url_schemes(["http", "https", "mailto"].into_iter().collect())
@@ -274,7 +327,8 @@ pub fn clean_html(html: &str) -> Cleaned {
                     if !ok || f.links.len() >= MAX_LINKS {
                         return None;
                     }
-                    f.links.push(v.chars().filter(|c| !c.is_control()).take(2000).collect());
+                    f.links
+                        .push(v.chars().filter(|c| !c.is_control()).take(2000).collect());
                     Some(Cow::Owned(format!("#mail-link-{}", f.links.len() - 1)))
                 }
                 (_, "href" | "src" | "cite" | "background" | "poster") => None,
@@ -306,13 +360,17 @@ fn unescape(s: &str) -> String {
 /// no raw text); anything else is dropped. A link's `href` is
 /// `#mail-link-<n>`, so the tree keeps `n`; a picture is its description in
 /// brackets, or nothing.
+/// The elements open while [`tree`] reads: each one's tag and link (none
+/// for the root), and its children so far.
+type Open = Vec<(Option<(String, Option<u32>)>, Vec<MailNode>)>;
+
 pub fn tree(cleaned: &str) -> Vec<MailNode> {
     // The open elements: their tag and link, and the children so far. The
     // first is the root, which has no tag. One past MAX_DEPTH, an element's
     // contents go into its parent and its close is matched by `skipped`.
-    let mut open: Vec<(Option<(String, Option<u32>)>, Vec<MailNode>)> = vec![(None, Vec::new())];
+    let mut open: Open = vec![(None, Vec::new())];
     let mut skipped: Vec<String> = Vec::new();
-    let push = |open: &mut Vec<(Option<(String, Option<u32>)>, Vec<MailNode>)>, n: MailNode| {
+    let push = |open: &mut Open, n: MailNode| {
         let kids = &mut open.last_mut().expect("the root stays").1;
         match (kids.last_mut(), n) {
             (Some(MailNode::Text(a)), MailNode::Text(b)) => a.push_str(&b),
@@ -340,11 +398,21 @@ pub fn tree(cleaned: &str) -> Vec<MailNode> {
                 continue;
             }
             // Close up to the element of that name, if one is open.
-            if let Some(at) = open.iter().rposition(|(t, _)| t.as_ref().is_some_and(|(n, _)| *n == name)) {
+            if let Some(at) = open
+                .iter()
+                .rposition(|(t, _)| t.as_ref().is_some_and(|(n, _)| *n == name))
+            {
                 while open.len() > at {
                     let (t, children) = open.pop().expect("at least the root");
                     let (tag, link) = t.expect("only the root has no tag");
-                    push(&mut open, MailNode::Element { tag, link, children });
+                    push(
+                        &mut open,
+                        MailNode::Element {
+                            tag,
+                            link,
+                            children,
+                        },
+                    );
                 }
             }
             continue;
@@ -360,7 +428,10 @@ pub fn tree(cleaned: &str) -> Vec<MailNode> {
             Some(unescape(&inner[at..end]))
         };
         if name == "img" {
-            if let Some(alt) = attr("alt").map(|a| clean_line(&a, 200)).filter(|a| !a.trim().is_empty()) {
+            if let Some(alt) = attr("alt")
+                .map(|a| clean_line(&a, 200))
+                .filter(|a| !a.trim().is_empty())
+            {
                 push(&mut open, MailNode::Text(format!("[{alt}]")));
             }
             continue;
@@ -369,13 +440,19 @@ pub fn tree(cleaned: &str) -> Vec<MailNode> {
             continue;
         }
         let link = if name == "a" {
-            attr("href")
-                .and_then(|h| h.strip_prefix("#mail-link-").and_then(|n| n.parse().ok()))
+            attr("href").and_then(|h| h.strip_prefix("#mail-link-").and_then(|n| n.parse().ok()))
         } else {
             None
         };
         if VOID.contains(&name.as_str()) {
-            push(&mut open, MailNode::Element { tag: name, link: None, children: Vec::new() });
+            push(
+                &mut open,
+                MailNode::Element {
+                    tag: name,
+                    link: None,
+                    children: Vec::new(),
+                },
+            );
         } else if open.len() > MAX_DEPTH {
             skipped.push(name);
         } else {
@@ -385,7 +462,14 @@ pub fn tree(cleaned: &str) -> Vec<MailNode> {
     while open.len() > 1 {
         let (t, children) = open.pop().expect("more than the root");
         let (tag, link) = t.expect("only the root has no tag");
-        push(&mut open, MailNode::Element { tag, link, children });
+        push(
+            &mut open,
+            MailNode::Element {
+                tag,
+                link,
+                children,
+            },
+        );
     }
     open.pop().map(|(_, kids)| kids).unwrap_or_default()
 }
@@ -478,7 +562,10 @@ mod tests {
         let c = clean_html(
             r#"<a href="https://bank.example.net/s?id=1" title="t">See your statement</a> <a href="javascript:alert(1)">bad</a> <a href="mailto:rosa@example.org">Rosa</a> <a href="file:///etc/passwd">f</a>"#,
         );
-        assert_eq!(c.links, ["https://bank.example.net/s?id=1", "mailto:rosa@example.org"]);
+        assert_eq!(
+            c.links,
+            ["https://bank.example.net/s?id=1", "mailto:rosa@example.org"]
+        );
         assert!(c.html.contains(r##"href="#mail-link-0""##), "{}", c.html);
         assert!(c.html.contains(r##"href="#mail-link-1""##), "{}", c.html);
         assert!(!c.html.contains("javascript"), "{}", c.html);
@@ -524,9 +611,19 @@ mod tests {
             [el(
                 "div",
                 vec![
-                    el("p", vec![t("A & B <script> \"q\"\u{a0}x"), el("br", vec![]), t("next")]),
+                    el(
+                        "p",
+                        vec![
+                            t("A & B <script> \"q\"\u{a0}x"),
+                            el("br", vec![]),
+                            t("next")
+                        ]
+                    ),
                     t("kept"),
-                    el("table", vec![el("tbody", vec![el("tr", vec![el("td", vec![t("1")])])])]),
+                    el(
+                        "table",
+                        vec![el("tbody", vec![el("tr", vec![el("td", vec![t("1")])])])]
+                    ),
                 ]
             )]
         );
@@ -553,7 +650,10 @@ mod tests {
     fn a_plain_mail_has_no_made_up_html() {
         let raw = b"From: Rosa Marin <rosa@example.org>\r\nTo: asha@example.org\r\nSubject: Saturday\r\nDate: Thu, 24 Dec 2026 18:05:00 +0000\r\nMessage-ID: <1@example.org>\r\n\r\nHi Asha,\r\n\r\nSaturday works.\r\n";
         let m = read(7, raw).unwrap();
-        assert_eq!((m.from.as_str(), m.from_address.as_str()), ("Rosa Marin", "rosa@example.org"));
+        assert_eq!(
+            (m.from.as_str(), m.from_address.as_str()),
+            ("Rosa Marin", "rosa@example.org")
+        );
         assert_eq!(m.to, ["asha@example.org"]);
         assert_eq!(m.subject, "Saturday");
         assert_eq!(m.message_id.as_deref(), Some("1@example.org"));
@@ -582,7 +682,11 @@ mod tests {
 
     #[test]
     fn header_text_loses_control_and_direction_characters() {
-        let s = summary(3, b"From: \"Bank\xe2\x80\xae\" <a@b.example>\r\nSubject: Hi\x07 there\r\n\r\n", false);
+        let s = summary(
+            3,
+            b"From: \"Bank\xe2\x80\xae\" <a@b.example>\r\nSubject: Hi\x07 there\r\n\r\n",
+            false,
+        );
         assert_eq!(s.from, "Bank");
         assert_eq!(s.subject, "Hi there");
         assert_eq!(s.date, 0);

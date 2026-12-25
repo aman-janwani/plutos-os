@@ -88,7 +88,11 @@ impl State {
                 folder(
                     "INBOX",
                     "\\HasNoChildren",
-                    &[(ATTACHED_MAIL, true), (HTML_MAIL, false), (PLAIN_MAIL, false)],
+                    &[
+                        (ATTACHED_MAIL, true),
+                        (HTML_MAIL, false),
+                        (PLAIN_MAIL, false),
+                    ],
                 ),
                 folder("Sent", "\\HasNoChildren \\Sent", &[]),
                 folder("Drafts", "\\HasNoChildren \\Drafts", &[]),
@@ -199,7 +203,13 @@ fn words(line: &str) -> Vec<String> {
 fn set(spec: &str, max: u32) -> Vec<u32> {
     let mut out = Vec::new();
     for part in spec.split(',') {
-        let n = |s: &str| if s == "*" { max } else { s.parse().unwrap_or(0) };
+        let n = |s: &str| {
+            if s == "*" {
+                max
+            } else {
+                s.parse().unwrap_or(0)
+            }
+        };
         match part.split_once(':') {
             Some((a, b)) => {
                 let (a, b) = (n(a), n(b));
@@ -233,7 +243,10 @@ fn imap_session(c: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
         {
             let mut s = state.lock().unwrap();
             let logged = if cmd == "LOGIN" {
-                format!("{tag} LOGIN {} ***", args.first().cloned().unwrap_or_default())
+                format!(
+                    "{tag} LOGIN {} ***",
+                    args.first().cloned().unwrap_or_default()
+                )
             } else {
                 line.clone()
             };
@@ -274,7 +287,11 @@ fn imap_session(c: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
             "SELECT" | "EXAMINE" => {
                 let s = state.lock().unwrap();
                 let name = args.first().cloned().unwrap_or_default();
-                match s.folders.iter().find(|f| f.name == name && !f.attrs.contains("Noselect")) {
+                match s
+                    .folders
+                    .iter()
+                    .find(|f| f.name == name && !f.attrs.contains("Noselect"))
+                {
                     Some(f) => {
                         selected = Some((name, cmd == "SELECT"));
                         out.extend(
@@ -292,13 +309,21 @@ fn imap_session(c: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
             }
             "FETCH" | "UID" => {
                 let by_uid = cmd == "UID";
-                let args: Vec<String> = if by_uid { args[1..].to_vec() } else { args.to_vec() };
+                let args: Vec<String> = if by_uid {
+                    args[1..].to_vec()
+                } else {
+                    args.to_vec()
+                };
                 let Some((folder, writable)) = selected.clone() else {
                     out.extend(format!("{tag} BAD select first\r\n").bytes());
                     w.write_all(&out)?;
                     continue;
                 };
-                let items = args.get(1).cloned().unwrap_or_default().to_ascii_uppercase();
+                let items = args
+                    .get(1)
+                    .cloned()
+                    .unwrap_or_default()
+                    .to_ascii_uppercase();
                 let mut s = state.lock().unwrap();
                 let f = s.folders.iter_mut().find(|f| f.name == folder).unwrap();
                 let max = if by_uid {
@@ -314,7 +339,10 @@ fn imap_session(c: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
                     };
                     let Some(i) = found else { continue };
                     let m = &mut f.mails[i];
-                    if items.contains("BODY[]") && writable && !m.flags.iter().any(|x| x == "\\Seen") {
+                    if items.contains("BODY[]")
+                        && writable
+                        && !m.flags.iter().any(|x| x == "\\Seen")
+                    {
                         m.flags.push("\\Seen".into());
                     }
                     let mut attrs: Vec<u8> = format!("UID {}", m.uid).into_bytes();
@@ -325,7 +353,11 @@ fn imap_session(c: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
                         attrs.extend(format!(" RFC822.SIZE {}", m.raw.len()).bytes());
                     }
                     if items.contains("BODY.PEEK[HEADER]") {
-                        let end = m.raw.windows(4).position(|w| w == b"\r\n\r\n").map_or(m.raw.len(), |p| p + 4);
+                        let end = m
+                            .raw
+                            .windows(4)
+                            .position(|w| w == b"\r\n\r\n")
+                            .map_or(m.raw.len(), |p| p + 4);
                         attrs.extend(format!(" BODY[HEADER] {{{end}}}\r\n").bytes());
                         attrs.extend(&m.raw[..end]);
                     }
@@ -345,7 +377,13 @@ fn imap_session(c: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
                 let flags = args
                     .iter()
                     .find(|a| a.starts_with('('))
-                    .map(|f| f.trim_matches(['(', ')']).split(' ').filter(|x| !x.is_empty()).map(str::to_owned).collect())
+                    .map(|f| {
+                        f.trim_matches(['(', ')'])
+                            .split(' ')
+                            .filter(|x| !x.is_empty())
+                            .map(str::to_owned)
+                            .collect()
+                    })
                     .unwrap_or_default();
                 let len: usize = args
                     .last()
@@ -408,7 +446,12 @@ fn smtp_session(c: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
         }
         let line = line.trim_end_matches(['\r', '\n']).to_owned();
         let upper = line.to_ascii_uppercase();
-        let addr = |l: &str| l.split_once('<').and_then(|(_, a)| a.split_once('>')).map(|(a, _)| a.to_owned()).unwrap_or_default();
+        let addr = |l: &str| {
+            l.split_once('<')
+                .and_then(|(_, a)| a.split_once('>'))
+                .map(|(a, _)| a.to_owned())
+                .unwrap_or_default()
+        };
         if upper.starts_with("EHLO") || upper.starts_with("HELO") {
             w.write_all(b"250-practice.test\r\n250-AUTH PLAIN\r\n250 8BITMIME\r\n")?;
         } else if upper.starts_with("AUTH PLAIN") {
@@ -452,7 +495,11 @@ fn smtp_session(c: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
                 if l == b".\r\n" {
                     break;
                 }
-                let l = if l.starts_with(b"..") { l[1..].to_vec() } else { l };
+                let l = if l.starts_with(b"..") {
+                    l[1..].to_vec()
+                } else {
+                    l
+                };
                 data.extend(l);
             }
             state.lock().unwrap().taken.push(Taken {

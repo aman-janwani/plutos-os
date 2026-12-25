@@ -220,7 +220,10 @@ fn the_real_table_holds_with_the_real_manifests() {
     // A manifest can't take a namespace the table doesn't give it.
     assert_eq!(
         check(
-            &claims(&[("org.pikkoos.Monitor", &["monitor", "notes"])]),
+            &claims(&[
+                ("org.pikkoos.Mail", &["mail"]),
+                ("org.pikkoos.Monitor", &["monitor", "notes"]),
+            ]),
             &grants
         ),
         Err(vec![RightsError::NotGranted {

@@ -44,7 +44,8 @@ const MAX_HOST: usize = 253;
 const MAX_ADDRESS: usize = 254;
 
 fn plain(s: &str) -> bool {
-    !s.chars().any(|c| c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+    !s.chars()
+        .any(|c| c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
 }
 
 /// A host name: letters, digits, dots and dashes, no empty label, no label
@@ -72,7 +73,9 @@ pub fn valid_address(a: &str) -> bool {
         && !domain.contains('@')
         && valid_host(domain)
         && plain(a)
-        && !a.chars().any(|c| c.is_whitespace() || matches!(c, '<' | '>' | '"' | ',' | ';' | '(' | ')'))
+        && !a
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '<' | '>' | '"' | ',' | ';' | '(' | ')'))
 }
 
 impl MailAccountSpec {
@@ -217,11 +220,28 @@ mod tests {
         for ok in ["imap.example.org", "127.0.0.1", "localhost", "a-b.c"] {
             assert!(valid_host(ok), "{ok}");
         }
-        for bad in ["", "-a.org", "a-.org", "a..org", "a b.org", "a/b", "ä.org", "a.org:993"] {
+        for bad in [
+            "",
+            "-a.org",
+            "a-.org",
+            "a..org",
+            "a b.org",
+            "a/b",
+            "ä.org",
+            "a.org:993",
+        ] {
             assert!(!valid_host(bad), "{bad}");
         }
         assert!(valid_address("rosa@example.org"));
-        for bad in ["rosa", "@example.org", "rosa@", "a@b@c.org", "Rosa <rosa@example.org>", "a b@c.org", "a@c.org\n"] {
+        for bad in [
+            "rosa",
+            "@example.org",
+            "rosa@",
+            "a@b@c.org",
+            "Rosa <rosa@example.org>",
+            "a b@c.org",
+            "a@c.org\n",
+        ] {
             assert!(!valid_address(bad), "{bad:?}");
         }
     }
@@ -237,7 +257,10 @@ mod tests {
         assert_eq!(s.problem(), Some("A port is a number from 1 to 65535."));
         let mut s = spec();
         s.smtp_host = "smtp example".into();
-        assert_eq!(s.problem(), Some("That outgoing mail server doesn't look right."));
+        assert_eq!(
+            s.problem(),
+            Some("That outgoing mail server doesn't look right.")
+        );
     }
 
     #[test]

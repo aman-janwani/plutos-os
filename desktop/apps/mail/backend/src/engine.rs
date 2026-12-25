@@ -205,8 +205,8 @@ async fn imap(spec: &MailAccountSpec, pass: &str, security: Security) -> Result<
         Security::PlainLoopback => Conn::Plain(tcp),
         Security::Tls => {
             let config = tls_config().map_err(|_| Fail::Certificate(host.to_owned()))?;
-            let name = rustls::pki_types::ServerName::try_from(host.to_owned())
-                .map_err(|_| reach())?;
+            let name =
+                rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| reach())?;
             let tls = timeout(
                 WAIT,
                 tokio_rustls::TlsConnector::from(config).connect(name, tcp),
@@ -401,7 +401,10 @@ pub async fn list(
             .iter()
             .filter_map(|f| {
                 let uid = f.uid?;
-                Some((f.message, message::summary(uid, f.header().unwrap_or_default(), seen(f))))
+                Some((
+                    f.message,
+                    message::summary(uid, f.header().unwrap_or_default(), seen(f)),
+                ))
             })
             .collect()
     };

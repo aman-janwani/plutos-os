@@ -115,7 +115,7 @@ function Field(props: {
     <label class={props.wide ? "field wide" : "field"}>
       <span>{props.label}</span>
       <input
-        type={props.type ?? "text"}
+        type={props.type === "email" ? "email" : "text"}
         name={props.name}
         value={props.value}
         inputMode={props.inputMode}

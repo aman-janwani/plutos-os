@@ -128,7 +128,10 @@ impl Call for MailCall {
             MailCall::MailAccountPassword { account }
             | MailCall::MailAccountRemove { account }
             | MailCall::MailFolders { account } => short(account, MAX_ID, "account"),
-            MailCall::MailList { account, folder } | MailCall::MailRead { account, folder, .. } => {
+            MailCall::MailList { account, folder }
+            | MailCall::MailRead {
+                account, folder, ..
+            } => {
                 short(account, MAX_ID, "account")?;
                 short(folder, MAX_FOLDER, "folder")
             }
@@ -142,7 +145,11 @@ impl Call for MailCall {
                 }
                 short(&draft.subject, MAX_SUBJECT, "subject")?;
                 short(&draft.body, MAX_BODY, "body")?;
-                short(draft.in_reply_to.as_deref().unwrap_or(""), MAX_SUBJECT, "in_reply_to")
+                short(
+                    draft.in_reply_to.as_deref().unwrap_or(""),
+                    MAX_SUBJECT,
+                    "in_reply_to",
+                )
             }
         }
     }
@@ -338,8 +345,15 @@ impl Mail {
         if !cc.is_empty() {
             b = b.mailbox(lettre::message::header::Cc::from(Mailboxes::from_iter(cc)));
         }
-        if let Some(id) = draft.in_reply_to.as_deref().filter(|i| !i.trim().is_empty()) {
-            let id = format!("<{}>", id.trim().trim_start_matches('<').trim_end_matches('>'));
+        if let Some(id) = draft
+            .in_reply_to
+            .as_deref()
+            .filter(|i| !i.trim().is_empty())
+        {
+            let id = format!(
+                "<{}>",
+                id.trim().trim_start_matches('<').trim_end_matches('>')
+            );
             b = b.in_reply_to(id.clone()).references(id);
         }
         b.header(ContentType::TEXT_PLAIN)
@@ -383,7 +397,12 @@ impl App for Mail {
     async fn handle(&self, call: MailCall, ctx: &AppCtx) -> Result<Value, String> {
         match call {
             MailCall::MailAccounts => reply(&MailAccountsReply {
-                accounts: self.accounts.all().iter().map(MailAccountSpec::view).collect(),
+                accounts: self
+                    .accounts
+                    .all()
+                    .iter()
+                    .map(MailAccountSpec::view)
+                    .collect(),
             }),
             MailCall::MailAccountAdd { account } => {
                 if let Some(p) = account.problem() {
@@ -441,7 +460,9 @@ impl App for Mail {
                         Box::pin(async move { engine::read(&s, &p.0, sec, &folder, uid).await })
                     })
                     .await?;
-                self.links.borrow_mut().insert(ctx.win_id(), m.links.clone());
+                self.links
+                    .borrow_mut()
+                    .insert(ctx.win_id(), m.links.clone());
                 reply(&m)
             }
             MailCall::MailOpenLink { link } => {
