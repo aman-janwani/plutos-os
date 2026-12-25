@@ -19,7 +19,8 @@ system's accessibility, screen capture and input calls instead.
 
 | Path | What it is |
 |---|---|
-| [`src/main.rs`](src/main.rs) | Start-up, the arguments, and `--selftest` |
+| [`src/main.rs`](src/main.rs) | Start-up and the arguments |
+| [`src/selftest.rs`](src/selftest.rs), [`src/pikko/selftest.rs`](src/pikko/selftest.rs) | `--selftest`, on macOS and on Linux |
 | [`src/server.rs`](src/server.rs) | Serves `agentd` over the socket pair |
 | [`src/logic.rs`](src/logic.rs) | Decisions that don't touch the screen (permissions, element names, what to list), tested on every system |
 | [`src/walk.rs`](src/walk.rs) | Reads an app's accessibility tree and decides what is hidden whole: what can't be fully read is hidden, not guessed |
@@ -43,7 +44,7 @@ It describes what it will not show or do, and the tests hold it to that:
 ## Run it
 
 ```sh
-cargo run -p pikko-input-helper -- --selftest
+cargo run --manifest-path core/Cargo.toml -p pikko-input-helper -- --selftest
 ```
 
 `--selftest` only reads. On Linux it checks that the desktop's screen socket
@@ -63,8 +64,10 @@ cargo +1.93.1 test --manifest-path core/Cargo.toml -p pikko-input-helper --featu
 CI runs both. The tests need no compositor, but on Linux building the crate
 needs `libxkbcommon` and its development files, and the layout tests read
 `xkeyboard-config`'s layouts (`us`, `fr`, ...); on Ubuntu, `libxkbcommon-dev`
-and `xkb-data` (as in CI's and the rig's images). On a Mac they build and run as on Linux, except the Linux-only
-parts (Wayland, xkb, AT-SPI), which need Linux.
+and `xkb-data` (as in CI's and the rig's images).
+
+On a Mac they build and run as on Linux, except the Linux-only parts
+(Wayland, xkb, AT-SPI), which need Linux.
 
 **`test-hooks` must never be in a shipped build.** It adds seams for tests,
 such as a fake shell guard (`--fake-guard`), reading idle stamps, and extra
