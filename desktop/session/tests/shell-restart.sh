@@ -29,17 +29,21 @@ key() { sed -n "s/^$2=//p" "$1" | tail -n 1; }
 # ----------------------------------------------------------- 1. the numbers
 burst="$(key "$U" StartLimitBurst)" interval="$(key "$U" StartLimitIntervalSec)"
 timeout="$(key "$U" TimeoutStartSec)" rsec="$(key "$U" RestartSec)"
-need=$((burst * timeout + (burst - 1) * rsec))
-echo "shell-restart: $burst starts, ${timeout}s start timeout, ${rsec}s between, window ${interval}s (hung starts need ${need}s)"
+# The start that systemd refuses comes RestartSec after the last timeout: it
+# must still be inside the window, or systemd keeps trying and never gives up.
+need=$((burst * (timeout + rsec)))
+echo "shell-restart: $(systemctl --version | head -n 1)"
+echo "shell-restart: $burst starts, ${timeout}s start timeout, ${rsec}s between, window ${interval}s (the refused start comes at ${need}s)"
 [ "$interval" -gt "$need" ] ||
-  fail "StartLimitIntervalSec=$interval: $burst hung starts take ${need}s, so the start limit is never hit and the card never shows"
+  fail "StartLimitIntervalSec=$interval: after $burst hung starts the next one comes at ${need}s, outside the window, so the start limit is never hit and the card never shows"
 [ "$(key "$U" RestartMode)" = direct ] ||
   fail "RestartMode=direct is missing: OnFailure= (the card) would fire on every failure systemd is about to retry"
 
 # --------------------------------------------------------- 2. the behaviour
-# Scaled: 1 s of the stub's time stands for SCALE s of the shell's.
+# Scaled: 1 s of the stub's time stands for SCALE s of the shell's (the
+# timeout rounded up, the window and RestartSec down, so the margin only shrinks).
 SCALE=10
-t_timeout=$(((timeout + SCALE - 1) / SCALE)) t_interval=$(((interval + SCALE - 1) / SCALE))
+t_timeout=$(((timeout + SCALE - 1) / SCALE)) t_interval=$((interval / SCALE)) t_rsec_ms=$((rsec * 1000 / SCALE))
 T="$(mktemp -d /run/pikko-shell-restart.XXXXXX)"
 SH=pikko-restart-test-shell.service SAFE=pikko-restart-test-safe.service
 cleanup() {
@@ -79,6 +83,7 @@ unit() { # MODE DELAY
     -e '/^\(PartOf\|After\|EnvironmentFile\|Slice\)=/d' \
     -e "s/^TimeoutStartSec=.*/TimeoutStartSec=$t_timeout/" \
     -e "s/^StartLimitIntervalSec=.*/StartLimitIntervalSec=$t_interval/" \
+    -e "s/^RestartSec=.*/RestartSec=${t_rsec_ms}ms/" \
     -e "s/^OnFailure=.*/OnFailure=$SAFE/" "$U" >"/run/systemd/system/$SH"
   printf '[Service]\nType=oneshot\nExecStart=/bin/sh -c "date +%%s.%%N >>%s/card"\n' "$T" >"/run/systemd/system/$SAFE"
   systemctl stop "$SH" "$SAFE" 2>/dev/null || true
@@ -89,6 +94,7 @@ unit() { # MODE DELAY
 starts() { cat "$T/count" 2>/dev/null || echo 0; }
 cards() { [ -f "$T/card" ] && wc -l <"$T/card" || echo 0; }
 state() { systemctl show -P ActiveState "$SH"; }
+result() { systemctl show -P Result "$SH"; }
 wait_for() { # SECONDS COMMAND...
   local end=$(($(date +%s) + $1)); shift
   until "$@"; do [ "$(date +%s)" -lt "$end" ] || return 1; sleep 0.2; done
@@ -102,7 +108,7 @@ systemctl start --no-block "$SH"
 wait_for 20 is_active || fail "crash-once: the shell never came up (state $(state), starts $(starts))"
 sleep 2
 [ "$(cards)" = 0 ] || fail "crash-once: the card showed after one failed start that systemd retried"
-echo "shell-restart: crash-once: $(starts) starts, state $(state), cards $(cards)"
+echo "shell-restart: crash-once: $(starts) starts, state $(state) ($(result)), cards $(cards)"
 
 # A slow start inside the (scaled) timeout: let through, no card.
 unit good "$((t_timeout - 1)).5"
@@ -110,7 +116,7 @@ systemctl start --no-block "$SH"
 wait_for $((t_timeout + 5)) is_active || fail "slow start: not active (state $(state), starts $(starts))"
 [ "$(starts)" = 1 ] || fail "slow start: $(starts) starts, want 1"
 [ "$(cards)" = 0 ] || fail "slow start: the card showed"
-echo "shell-restart: slow start: $(starts) starts, state $(state), cards $(cards)"
+echo "shell-restart: slow start: $(starts) starts, state $(state) ($(result)), cards $(cards)"
 
 # Always crashing: the card once, after the last start.
 unit crash 0
@@ -119,18 +125,18 @@ wait_for 30 is_failed || fail "crash: systemd never gave up (state $(state), sta
 sleep 2
 [ "$(starts)" = "$burst" ] || fail "crash: $(starts) starts, want $burst"
 [ "$(cards)" = 1 ] || fail "crash: the card showed $(cards) times, want once"
-echo "shell-restart: crash: $(starts) starts, state $(state), cards $(cards)"
+echo "shell-restart: crash: $(starts) starts, state $(state) ($(result)), cards $(cards)"
 
 # Never READY=1: the card once, after the last timeout (and not before).
 unit hang 0
 systemctl start --no-block "$SH"
-wait_for $((burst * (t_timeout + rsec) - 1)) is_failed && fail "hang: systemd gave up before $burst timeouts"
+wait_for $((burst * t_timeout - 1)) is_failed && fail "hang: systemd gave up before $burst timeouts"
 [ "$(cards)" = 0 ] || fail "hang: the card showed before the last timeout"
 wait_for $((t_interval + 10)) is_failed || fail "hang: systemd never gave up (state $(state), starts $(starts))"
 sleep 2
 [ "$(starts)" = "$burst" ] || fail "hang: $(starts) starts, want $burst"
 [ "$(cards)" = 1 ] || fail "hang: the card showed $(cards) times, want once"
-echo "shell-restart: hang: $(starts) starts, state $(state), cards $(cards)"
+echo "shell-restart: hang: $(starts) starts, state $(state) ($(result)), cards $(cards)"
 
 [ "$fails" = 0 ] || { echo "shell-restart: $fails failed" >&2; exit 1; }
 echo "shell-restart: OK"

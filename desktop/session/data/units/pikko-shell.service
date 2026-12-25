@@ -10,9 +10,10 @@
 # The numbers come from the live image on a slow computer (one CPU, no KVM):
 # the shell took 18 to 29 s to say READY=1, and 30 s was killing starts that
 # were still on their way (plutos-os boot test, shell-journal.txt). 90 s is
-# three times the slowest good start. The window holds three hung starts
-# (3 x 90 s + 2 x 1 s = 272 s); desktop/session/tests/shell-restart.sh checks
-# both on a real systemd.
+# three times the slowest good start. After three hung starts the next one
+# comes at 3 x (90 s + 1 s) = 273 s, inside the window, so systemd refuses it
+# and the card shows; desktop/session/tests/shell-restart.sh checks both on a
+# real systemd.
 [Unit]
 Description=Pikko shell
 PartOf=graphical-session.target
