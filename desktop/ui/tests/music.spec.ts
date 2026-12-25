@@ -1,8 +1,8 @@
 // Music as a white window (board PvMusic): the pages in the middle at the top,
 // the song that plays with its queue under it, and Play / Pause at the bottom.
 import { expect, test } from "@playwright/test";
-import { appCalls } from "./harness";
-import { openMusic } from "./music-view";
+import { appCalls, setReply } from "./harness";
+import { openMusic, PLAYER } from "./music-view";
 
 const AGAIN = "Look through the Music folder again";
 
@@ -52,4 +52,17 @@ test("golden music-now", async ({ page }) => {
 test("golden music-mixes", async ({ page }) => {
   await page.mouse.move(0, 0);
   await expect(page).toHaveScreenshot("music-mixes.png");
+});
+
+test("the library says how many songs it doesn't show, and how to find them", async ({ page }) => {
+  await page.getByRole("tab", { name: "Library" }).click();
+  await expect(page.getByRole("list", { name: "Songs" }).getByRole("listitem")).toHaveCount(4);
+  const more = page.locator(".mu-more");
+  await expect(more).toHaveCount(0);
+  await setReply(page, "music_search", { items: PLAYER.queue, total: 150, scan: PLAYER.scan });
+  const search = page.getByRole("searchbox", { name: "Search your music" });
+  await search.fill("a");
+  await expect(more).toHaveText("Showing 4 of 150 songs that match. Add a word to find fewer.");
+  await search.fill("");
+  await expect(more).toHaveText("Showing 4 of 150 songs. Search to find the others.");
 });

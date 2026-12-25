@@ -162,6 +162,21 @@ fn search_ignores_case_beyond_a_to_z() {
 }
 
 #[test]
+fn count_says_how_many_match_beyond_a_page() {
+    let lib = Library::open_in_memory().unwrap();
+    for i in 0..150 {
+        lib.insert_track(&track(&format!("{i}.mp3"), &format!("Song {i:03}")), "")
+            .unwrap();
+    }
+    lib.insert_track(&track("x.mp3", "Été"), "").unwrap();
+    assert_eq!(lib.tracks("", 0, 100).len(), 100);
+    assert_eq!(lib.count(""), 151);
+    assert_eq!(lib.count("song 1"), 50);
+    assert_eq!(lib.count("ÉTÉ"), 1);
+    assert_eq!(lib.count("nothing like it"), 0);
+}
+
+#[test]
 fn record_play_changes_on_repeat() {
     use pikko_music_core::{Mix, build_mix};
     let lib = Library::open_in_memory().unwrap();
