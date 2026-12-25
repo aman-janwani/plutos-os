@@ -1,7 +1,7 @@
 // Photos as a white window (board PvPhotos): a month over the photos, with no
 // bar on top; by month or by place, and the note about edits, beside them.
 import { expect, test } from "@playwright/test";
-import { appCalls } from "./harness";
+import { appCalls, setReply } from "./harness";
 import { drawn, openPhotos } from "./photos-view";
 
 test.beforeEach(async ({ page }) => {
@@ -45,4 +45,10 @@ test("golden photos", async ({ page }) => {
   await drawn(page);
   await page.mouse.move(0, 0);
   await expect(page).toHaveScreenshot("photos.png");
+});
+
+test("one photo is said as one while the folder is looked through", async ({ page }) => {
+  await setReply(page, "photos_groups", { by: "place", places_available: true, total: 1, groups: [], scan: { running: true, done: 0, total: 1, cancelled: false } });
+  await page.getByRole("radio", { name: "By place" }).click();
+  await expect(page.locator(".ph-scan span")).toHaveText("Looking through 1 photo…");
 });
