@@ -118,9 +118,7 @@ impl Call for ClockCall {
             }
             ClockCall::ClockSetAlarm {
                 hour, minute, days, ..
-            } if *hour > 23 || *minute > 59 || *days > MAX_CLOCK_DAYS => {
-                Err("no such time".into())
-            }
+            } if *hour > 23 || *minute > 59 || *days > MAX_CLOCK_DAYS => Err("no such time".into()),
             ClockCall::ClockStartTimer { seconds, .. }
                 if !(1..=MAX_CLOCK_TIMER_S).contains(seconds) =>
             {

@@ -410,7 +410,6 @@ mod tests {
         assert!(app.0.view().stopwatch.runs);
     }
 
-
     #[test]
     fn its_own_calls_need_no_ringer() {
         let dir = tempfile::tempdir().expect("a folder");
@@ -459,7 +458,11 @@ mod tests {
         let h = plutos_app::testing::Harness::new(app, &["clock"]);
         assert_eq!(h.top_tabs(), ["Alarms", "Stopwatch", "World clock"]);
         let r = h.call(r#"{"id":3,"body":{"call":"clock_find_city","args":{"text":"bombay"}}}"#);
-        assert_eq!((&r["id"], &r["ok"]["cities"][0]["id"]), (&json!(3), &json!(MUMBAI)), "{r}");
+        assert_eq!(
+            (&r["id"], &r["ok"]["cities"][0]["id"]),
+            (&json!(3), &json!(MUMBAI)),
+            "{r}"
+        );
         // Another app's call, and one Clock hasn't got.
         let r = h.call(r#"{"id":4,"body":{"call":"notes_list"}}"#);
         assert_eq!(r["err"], "This app can't do that.", "{r}");

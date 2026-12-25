@@ -7,7 +7,8 @@ use plutos_app::registry::Entry;
 /// Every framework app.
 #[rustfmt::skip]
 pub static APPS: &[Entry] = &[
-    Entry { id: "org.pikkoos.Monitor", name: "System monitor", command: "monitor", aliases: &[], width: 720, height: 600, targets: false, owns: &["monitor"], pap: true, make: Some(|| plutos_app::erase(pikko_monitor::new())) },
+    Entry { id: "org.pikkoos.Clock", name: "Clock", command: "clock", aliases: &[], width: 560, height: 704, targets: false, owns: &["clock"], pap: true, make: Some(|| plutos_app::erase(pikko_clock::new())), flags: &["--alarm <id>"], launch: Some(pikko_clock::parse_launch), top_icon: Some(include_bytes!("../../apps/clock/icon.svg") as &[u8]) },
+    Entry { id: "org.pikkoos.Monitor", name: "System monitor", command: "monitor", aliases: &[], width: 720, height: 600, targets: false, owns: &["monitor"], pap: true, make: Some(|| plutos_app::erase(pikko_monitor::new())), flags: &[], launch: None, top_icon: None },
 ];
 
 /// The app that runs as `pikko-app <command>`, by its command or an alias.

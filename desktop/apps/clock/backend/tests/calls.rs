@@ -104,7 +104,10 @@ fn the_clock_calls_are_bounded() {
         timer(86_401, 0),
         timer(600, 61),
         call("clock_stopwatch", json!({"press": "again"})),
-        call("clock_add_city", json!({"id": 1275339, "zone": "Asia/Kolkata"})),
+        call(
+            "clock_add_city",
+            json!({"id": 1275339, "zone": "Asia/Kolkata"}),
+        ),
         call("clock_add_city", json!({"id": 1.5})),
         call("clock_state", json!({"extra": 1})),
         call("calc_grouping", Value::Null),

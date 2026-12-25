@@ -2538,6 +2538,7 @@ dependencies = [
 name = "pikko-apps-registry"
 version = "0.1.0"
 dependencies = [
+ "pikko-clock",
  "pikko-monitor",
  "plutos-app",
 ]
@@ -2659,6 +2660,24 @@ dependencies = [
  "imageproc",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "pikko-clock"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "chrono",
+ "gio",
+ "pikko-apps-core",
+ "pikko-ringer",
+ "pikko-shell-core",
+ "plutos-app",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ts-rs",
+ "uuid",
 ]
 
 [[package]]

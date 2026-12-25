@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 plutos-app = { path = "../../core/plutos-app" }
+pikko-clock = { path = "../apps/clock/backend", features = ["host"] }
 pikko-monitor = { path = "../apps/monitor/backend", features = ["host"] }
 
 [features]

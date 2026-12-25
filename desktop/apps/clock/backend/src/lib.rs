@@ -32,7 +32,8 @@ use pikko_apps_core::clock::cities::{self, City};
 use pikko_apps_core::clock::keeper::AlarmEdit;
 use pikko_apps_core::clock::kept::Kept;
 use pikko_apps_core::clock::phrases::{Asked, Half, NotClear, understand_in};
-use pikko_apps_core::clock::{Days, Now, instant, words, world};
+use pikko_apps_core::clock::{Now, instant, words, world};
+use pikko_apps_core::private;
 use pikko_ringer::client::{NO_ANSWER, Told};
 use pikko_ringer::service::{AlarmState, State, TimerState};
 use serde_json::{Value, json};
@@ -515,7 +516,6 @@ fn which<Z: TimeZone>(
     })
 }
 
-
 /// What `pikko-app clock` was launched with, as its page hears it in `launch` of its `app_ready`
 /// answer: `{"alarm": <id>}` for `--alarm <id>`, the alarm to show ready to change, and
 /// `{"alarm": null}` without. The app host has the flags as given, each once.
@@ -550,10 +550,12 @@ fn alarm_asked(launch: &Value) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pikko_ringer::service::NOT_SAVED;
     use chrono::{FixedOffset, TimeDelta};
+    use pikko_apps_core::clock::Days;
     use pikko_apps_core::clock::keeper::Sentence;
+    use pikko_ringer::service::NOT_SAVED;
     use std::os::unix::fs::symlink;
+    use uuid::Uuid;
 
     pub(crate) const LONDON: u32 = 2643743;
     const LONDON_CANADA: u32 = 6058560;
