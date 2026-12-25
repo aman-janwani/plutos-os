@@ -29,7 +29,7 @@ type View = typeof VIEW & Record<string, unknown>;
 async function open(page: Page, view: Partial<View> = {}) {
   const v = { ...VIEW, ...view };
   await mountApp(page, "recorder", { replies: { recorder_view: v } });
-  await page.getByRole("button", { name: "Record" }).waitFor();
+  await page.getByRole("button", { name: "Record", exact: true }).waitFor();
 }
 
 const sent = async (page: Page, call: string) => (await appCalls(page)).filter((c) => c.call === call);
@@ -39,15 +39,15 @@ test("first use asks for the microphone, in a part only the person can press", a
   const ask = page.getByRole("region", { name: "Let Voice recorder use the microphone?" });
   await expect(ask).toBeVisible();
   await expect(ask).toHaveAttribute("data-pap-see-only", "");
-  await expect(page.getByRole("button", { name: "Record" })).toHaveAttribute("aria-disabled", "true");
-  await page.getByRole("button", { name: "Record" }).click();
+  await expect(page.getByRole("button", { name: "Record", exact: true })).toHaveAttribute("aria-disabled", "true");
+  await page.getByRole("button", { name: "Record", exact: true }).click();
   expect(await sent(page, "recorder_start")).toEqual([]);
 
   await setReply(page, "recorder_allow", VIEW);
   await ask.getByRole("button", { name: "Allow" }).click();
   expect(await sent(page, "recorder_allow")).toEqual([{ call: "recorder_allow", args: { allow: true } }]);
   await expect(ask).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Record" })).not.toHaveAttribute("aria-disabled", "true");
+  await expect(page.getByRole("button", { name: "Record", exact: true })).not.toHaveAttribute("aria-disabled", "true");
 });
 
 test("turned down: it says where to allow it", async ({ page }) => {
@@ -61,9 +61,9 @@ test("turned down: it says where to allow it", async ({ page }) => {
 test("record, see the level and the time, pause, stop", async ({ page }) => {
   await open(page);
   await setReply(page, "recorder_start", { ...VIEW, recording: { name: "Recording 2", seconds: 0, paused: false } });
-  await page.getByRole("button", { name: "Record" }).click();
+  await page.getByRole("button", { name: "Record", exact: true }).click();
   await expect(page.getByRole("status").filter({ hasText: "Recording" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Record" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Record", exact: true })).toHaveCount(0);
   await expect(page.getByRole("combobox", { name: "Microphone" })).toBeDisabled();
 
   await emitApp(page, { event: "recorder_level", data: { level: 62, seconds: 65 } });
@@ -72,15 +72,15 @@ test("record, see the level and the time, pause, stop", async ({ page }) => {
   await expect(page.getByRole("timer")).toHaveAccessibleName("Recorded 1 minute 5 seconds");
 
   await setReply(page, "recorder_pause", { ...VIEW, recording: { name: "Recording 2", seconds: 65, paused: true } });
-  await page.getByRole("button", { name: "Pause" }).click();
+  await page.getByRole("button", { name: "Pause", exact: true }).click();
   expect(await sent(page, "recorder_pause")).toEqual([{ call: "recorder_pause", args: { paused: true } }]);
-  await expect(page.getByRole("button", { name: "Resume" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Resume", exact: true })).toBeVisible();
   await expect(page.getByRole("meter", { name: "Microphone level" })).toHaveAttribute("aria-valuenow", "0");
 
   const saved = { name: "Recording 2", seconds: 65, bytes: 400_000, made: 1_766_660_000 };
   await setReply(page, "recorder_stop", { ...VIEW, recordings: [saved, ...ITEMS] });
-  await page.getByRole("button", { name: "Stop" }).click();
-  await expect(page.getByRole("button", { name: "Record" })).toBeVisible();
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Record", exact: true })).toBeVisible();
   await expect(page.locator("li.item").first()).toHaveAttribute("data-name", "Recording 2");
   await expect(page.getByRole("timer")).toHaveText("0:00");
 });
@@ -98,7 +98,7 @@ test("choose the microphone", async ({ page }) => {
 test("no microphone: it says so and Record is off", async ({ page }) => {
   await open(page, { microphones: [] });
   await expect(page.getByText("No microphone found.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Record" })).toHaveAttribute("aria-disabled", "true");
+  await expect(page.getByRole("button", { name: "Record", exact: true })).toHaveAttribute("aria-disabled", "true");
 });
 
 test("the list: newest first, with lengths read aloud; play, pause and the position", async ({ page }) => {
@@ -127,7 +127,7 @@ test("the list: newest first, with lengths read aloud; play, pause and the posit
 test("rename in place, and delete after asking", async ({ page }) => {
   await open(page);
   await page.getByRole("button", { name: /^Recording 1/ }).click();
-  await page.getByRole("button", { name: "Rename" }).click();
+  await page.getByRole("button", { name: "Rename", exact: true }).click();
   const field = page.getByRole("textbox", { name: "New name for Recording 1" });
   await field.fill("Shopping list");
   await setReply(page, "recorder_rename", { ...VIEW, recordings: [ITEMS[0], { ...ITEMS[1], name: "Shopping list" }] });
@@ -136,11 +136,11 @@ test("rename in place, and delete after asking", async ({ page }) => {
   await expect(page.locator('li.item[data-name="Shopping list"]')).toBeVisible();
 
   await page.getByRole("button", { name: /^Interview with Ana/ }).click();
-  await page.getByRole("button", { name: "Delete" }).click();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
   const confirm = page.getByRole("group", { name: "Move Interview with Ana to the Trash?" });
   await confirm.getByRole("button", { name: "Cancel" }).click();
   expect(await sent(page, "recorder_delete")).toEqual([]);
-  await page.getByRole("button", { name: "Delete" }).click();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
   await setReply(page, "recorder_delete", { ...VIEW, recordings: [{ ...ITEMS[1], name: "Shopping list" }] });
   await confirm.getByRole("button", { name: "Move to Trash" }).click();
   expect(await sent(page, "recorder_delete")).toEqual([{ call: "recorder_delete", args: { name: "Interview with Ana" } }]);
@@ -150,7 +150,7 @@ test("rename in place, and delete after asking", async ({ page }) => {
 test("Escape leaves the name as it was", async ({ page }) => {
   await open(page);
   await page.getByRole("button", { name: /^Recording 1/ }).click();
-  await page.getByRole("button", { name: "Rename" }).click();
+  await page.getByRole("button", { name: "Rename", exact: true }).click();
   const field = page.getByRole("textbox", { name: "New name for Recording 1" });
   await field.fill("Something else");
   await field.press("Escape");
