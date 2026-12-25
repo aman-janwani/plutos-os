@@ -9,3 +9,5 @@
 /desktop/app-host/src/framework.rs @Arunachalamkalimuthu
 /desktop/apps-registry/ @Arunachalamkalimuthu
 /.github/workflows/ci.yml @Arunachalamkalimuthu
+# How an app's backend reaches the internet (ADR-0061).
+/desktop/fetch/ @Arunachalamkalimuthu
