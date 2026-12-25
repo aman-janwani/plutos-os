@@ -268,3 +268,55 @@ fn paging_wide_rows_never_skips_a_row() {
     }
     assert_eq!(seen, (0..100).collect::<Vec<u64>>());
 }
+
+/// Rows whose role is skipped print no line of their own, but what is under
+/// them does, at the same depth: they must not be counted as read when the
+/// line budget ends the text first.
+#[test]
+fn skipped_row_roles_do_not_inflate_read() {
+    let rows: Vec<u64> = (0..100).map(|i| 1_000 + i).collect();
+    let mut nodes = vec![
+        Node {
+            children: vec![2],
+            ..node(1, Role::Window, "Files")
+        },
+        Node {
+            children: rows,
+            ..node(2, Role::List, "Files")
+        },
+    ];
+    for i in 0..100u64 {
+        let labels: Vec<u64> = (0..12).map(|j| 100_000 + i * 100 + j).collect();
+        nodes.push(Node {
+            children: labels.clone(),
+            ..node(1_000 + i, Role::GenericContainer, "")
+        });
+        for (j, id) in labels.into_iter().enumerate() {
+            nodes.push(node(id, Role::Label, &format!("Cell {i}.{j}")));
+        }
+    }
+    let m = Mirror::from_tree(1, 1, nodes, None);
+    let refs = Refs::new(&m);
+    let shape = Shape {
+        skip_roles: vec![Role::GenericContainer],
+        max_lines: Some(50),
+        ..Shape::default()
+    };
+    let page = outline_children(&m, &shape, &refs, 2, 0, 40).unwrap();
+    // The text holds the labels of rows 0 to 3 and the start of row 4.
+    let in_text: std::collections::BTreeSet<&str> = page
+        .text
+        .lines()
+        .filter_map(|l| l.split_once("label \"Cell ")?.1.split_once('.'))
+        .map(|(row, _)| row)
+        .collect();
+    assert_eq!(page.read, in_text.len(), "{}", page.text);
+    assert!(page.read < 10, "{}", page.read);
+    // The next page starts at the first row the text did not reach.
+    let next = outline_children(&m, &shape, &refs, 2, page.read, 1).unwrap();
+    assert!(
+        next.text.contains(&format!("Cell {}.0", page.read)),
+        "{}",
+        next.text
+    );
+}

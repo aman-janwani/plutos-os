@@ -227,9 +227,14 @@ struct Budget {
     lines: Vec<String>,
     max: usize,
     over: usize,
-    /// How many top-level items (depth 0) were reached while a line was
-    /// still free: for [`outline_children`], the children it really read.
+    /// The page's own start items ([`outline_children`]'s children), and how
+    /// many of them have a line in the text: what it really read. A start
+    /// item that prints no line (its role is skipped) counts with the first
+    /// line of what is under it.
+    starts: HashSet<u64>,
     reached: usize,
+    /// A start item is waiting for its first line.
+    pending: bool,
 }
 
 impl Budget {
@@ -238,7 +243,9 @@ impl Budget {
             lines: Vec::new(),
             max,
             over: 0,
+            starts: HashSet::new(),
             reached: 0,
+            pending: false,
         }
     }
 
@@ -251,6 +258,9 @@ impl Budget {
     fn push(&mut self, line: String, count: usize) {
         if self.lines.len() < self.max {
             self.lines.push(line);
+            if std::mem::take(&mut self.pending) {
+                self.reached += 1;
+            }
         } else {
             self.over += count;
         }
@@ -474,6 +484,7 @@ pub fn outline_children(
     }
     start.reverse();
     let mut out = Budget::new(cap(shape.max_lines));
+    out.starts = kids[from..end].iter().copied().collect();
     // The parent is never walked into again from below.
     walk_outline(
         m,
@@ -486,7 +497,7 @@ pub fn outline_children(
     );
     // The line budget can run out inside the page: only the children whose
     // own line is in the text were read, and the next page starts after them.
-    let read = out.reached.min(end - from);
+    let read = out.reached;
     Some(ChildrenRead {
         text: out.finish(),
         total,
@@ -526,6 +537,7 @@ fn walk_outline(
                     "  ".repeat(depth),
                     refs.name(parent)
                 );
+                out.pending = false;
                 out.push(line, count);
                 continue;
             }
@@ -535,9 +547,6 @@ fn walk_outline(
         };
         if !seen.insert(id) || !shown(n) {
             continue;
-        }
-        if depth == 0 && out.has_room() {
-            out.reached += 1;
         }
         let mut kids: Vec<u64> = n
             .children
@@ -553,6 +562,14 @@ fn walk_outline(
             kids.insert(0, f);
         }
         let printed = !shape.skip_roles.contains(&n.role);
+        if out.starts.contains(&id) {
+            out.pending = out.has_room();
+            if out.pending && !printed && kids.is_empty() {
+                // Nothing of it to show: it is read.
+                out.pending = false;
+                out.reached += 1;
+            }
+        }
         if printed {
             let mut line = "  ".repeat(depth);
             write_line(&mut line, n, &refs.name(id), true, false);
