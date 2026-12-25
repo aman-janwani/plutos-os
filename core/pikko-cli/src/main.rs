@@ -15,7 +15,10 @@ use pikko_agent::text::strip_control;
 use uuid::Uuid;
 
 mod models_cli;
+mod out;
 mod updates_cmd;
+
+use out::say;
 
 #[derive(Parser)]
 #[command(
@@ -274,7 +277,7 @@ fn show(resp: Response) -> u8 {
     let block = |s: &str| strip_control(s, true);
     match resp {
         Response::Done { message, .. } => {
-            println!("{}", block(&message));
+            say!("{}", block(&message));
             0
         }
         Response::NeedsApproval {
@@ -284,37 +287,37 @@ fn show(resp: Response) -> u8 {
             not_run,
             ..
         } => {
-            println!("{}", line(&summary));
+            say!("{}", line(&summary));
             for d in details.iter().take(8) {
-                println!("  {}", line(d));
+                say!("  {}", line(d));
             }
             if details.len() > 8 {
-                println!("  ...and {} more", details.len() - 8);
+                say!("  ...and {} more", details.len() - 8);
             }
             if !not_run.is_empty() {
-                println!("Not run yet: {}", line(&not_run.join(", ")));
+                say!("Not run yet: {}", line(&not_run.join(", ")));
             }
-            println!("Approval id: {id}");
-            println!("To go ahead, run: pikko approve {id}");
+            say!("Approval id: {id}");
+            say!("To go ahead, run: pikko approve {id}");
             0
         }
         Response::Refused { message, .. } => {
-            println!("{}", block(&message));
+            say!("{}", block(&message));
             2
         }
         Response::History(items) => {
             if items.is_empty() {
-                println!("Nothing has been done yet.");
+                say!("Nothing has been done yet.");
             }
             for i in items {
                 let undo = if i.undoable { " (can be put back)" } else { "" };
-                println!("{}: {}{undo}", ago(i.at_unix), line(&i.summary));
+                say!("{}: {}{undo}", ago(i.at_unix), line(&i.summary));
             }
             0
         }
         Response::Tiers(items) => {
             for i in items {
-                println!("{:<24} {}", line(&i.action), tier_words(i.tier));
+                say!("{:<24} {}", line(&i.action), tier_words(i.tier));
             }
             0
         }
@@ -323,28 +326,28 @@ fn show(resp: Response) -> u8 {
             1
         }
         Response::Looked { description, .. } => {
-            println!("{}", block(&description));
+            say!("{}", block(&description));
             0
         }
         Response::Pending(items) => {
             if items.is_empty() {
-                println!("Nothing is waiting for an answer.");
+                say!("Nothing is waiting for an answer.");
             }
             for q in items {
-                println!("{}", line(&q.summary));
+                say!("{}", line(&q.summary));
                 for d in q.details.iter().take(8) {
-                    println!("  {}", line(d));
+                    say!("  {}", line(d));
                 }
-                println!("To go ahead, run: pikko approve {}", q.id);
+                say!("To go ahead, run: pikko approve {}", q.id);
             }
             0
         }
         Response::Session(v) => {
-            println!("{}", block(&v.text));
+            say!("{}", block(&v.text));
             0
         }
         Response::PapDump { json } => {
-            println!("{json}");
+            say!("{json}");
             0
         }
         // Replies this command never asks for.
@@ -383,10 +386,10 @@ fn show(resp: Response) -> u8 {
 fn show_look(resp: Response) -> u8 {
     match resp {
         Response::Looked { description, place } => {
-            println!("{}", strip_control(&description, true));
+            say!("{}", strip_control(&description, true));
             match place {
-                Some(Where::Cloud) => println!("(looked using the cloud)"),
-                Some(Where::Device) => println!("(looked on this device)"),
+                Some(Where::Cloud) => say!("(looked using the cloud)"),
+                Some(Where::Device) => say!("(looked on this device)"),
                 None => {}
             }
             0
@@ -397,11 +400,11 @@ fn show_look(resp: Response) -> u8 {
             details,
             ..
         } => {
-            println!("{}", strip_control(&summary, false));
+            say!("{}", strip_control(&summary, false));
             for d in details.iter().take(8) {
-                println!("  {}", strip_control(d, false));
+                say!("  {}", strip_control(d, false));
             }
-            println!("Run: pikko approve {id}");
+            say!("Run: pikko approve {id}");
             3
         }
         other => show(other),
@@ -414,18 +417,18 @@ fn show_pending(resp: Response, ids_only: bool) -> u8 {
         Response::Pending(items) => {
             if items.is_empty() {
                 if !ids_only {
-                    println!("Nothing is waiting for you.");
+                    say!("Nothing is waiting for you.");
                 }
                 return 0;
             }
             for q in items {
                 if ids_only {
-                    println!("{}", q.id);
+                    say!("{}", q.id);
                     continue;
                 }
-                println!("{}  {}", q.id, strip_control(&q.summary, false));
+                say!("{}  {}", q.id, strip_control(&q.summary, false));
                 for d in q.details.iter().take(8) {
-                    println!("  {}", strip_control(d, false));
+                    say!("  {}", strip_control(d, false));
                 }
             }
             0
@@ -446,7 +449,7 @@ fn screen_access(state: Option<ScreenState>) -> u8 {
             }
         }
     }
-    println!(
+    say!(
         "Screen access is {}.",
         if access.allowed() { "on" } else { "off" }
     );
@@ -457,12 +460,14 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     // Completions come from the command line's own shape; the daemon isn't needed.
     if let Cmd::Completions { shell } = cli.command {
+        let mut script = Vec::new();
         clap_complete::generate(
             clap_complete::Shell::from(shell),
             &mut Cli::command(),
             "pikko",
-            &mut std::io::stdout(),
+            &mut script,
         );
+        out::bytes(&script);
         return ExitCode::SUCCESS;
     }
     if let Cmd::ScreenAccess { state } = cli.command {

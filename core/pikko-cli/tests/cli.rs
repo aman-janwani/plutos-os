@@ -582,3 +582,89 @@ fn completions_reject_an_unknown_shell() {
         .unwrap();
     assert!(!out.status.success());
 }
+
+// ---- output that can't be written ----
+
+/// A fake daemon that waits for `go` before it answers, so the test can
+/// close the reader first.
+fn slow_daemon(reply: Response) -> (PathBuf, tempfile::TempDir, std::sync::mpsc::Sender<()>) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("slow.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let line = serde_json::to_string(&reply).unwrap();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut r = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut req = String::new();
+            let _ = r.read_line(&mut req);
+            let _ = wait.recv();
+            let mut w = stream;
+            let _ = writeln!(w, "{line}");
+        }
+    });
+    (path, dir, go)
+}
+
+fn history_item(summary: String) -> pikko_ipc::HistoryItem {
+    pikko_ipc::HistoryItem {
+        at_unix: 0,
+        summary,
+        undoable: false,
+        change_id: None,
+        kind: None,
+        by: None,
+    }
+}
+
+fn many_history_lines() -> Response {
+    Response::History(
+        (0..2000)
+            .map(|i| history_item(format!("Change {i}")))
+            .collect(),
+    )
+}
+
+#[test]
+fn a_closed_pipe_stops_quietly() {
+    let (sock, _d, go) = slow_daemon(many_history_lines());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pikko"))
+        .arg("--socket")
+        .arg(&sock)
+        .arg("history")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Like `pikko history | head -0`: the reader is gone before the answer.
+    drop(child.stdout.take());
+    go.send(()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("panicked"), "{err}");
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(err.is_empty(), "{err}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_disk_gets_a_plain_message() {
+    let (sock, _d) = canned(Response::History(vec![history_item("One".into())]));
+    let out = Command::new(env!("CARGO_BIN_EXE_pikko"))
+        .arg("--socket")
+        .arg(&sock)
+        .arg("history")
+        .stdout(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap(),
+        )
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("panicked"), "{err}");
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("no space left"), "{err}");
+}
