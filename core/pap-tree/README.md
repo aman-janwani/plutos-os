@@ -22,10 +22,12 @@ that tree, compares mirrors, and writes the short lines the model reads.
   to point at a node.
 - **Wait-for** (`waitfor::parse`, `Waiter`): reads conditions such as
   `node save enabled` or `settled 150` and checks them on every applied frame.
-- **Care with words** (`risk`, `secret_words`, `card`, `site`): what counts as
-  a risky action, a secret or card field, and which site a web page belongs to.
+- **Care with words** (`node_risk`, `names_secret`, `names_card_field`,
+  `hide_card_numbers`, `Site`, `site_of`): what counts as a risky action, a
+  secret or card field, and which site a web page belongs to.
 
-The crate docs in [`src/lib.rs`](src/lib.rs) list every public item.
+The crate docs in [`src/lib.rs`](src/lib.rs) describe the main parts; the
+`pub use` lines there list every public item.
 
 ## Feature `test-hooks`
 
@@ -43,6 +45,12 @@ cargo +1.93.1 test --manifest-path core/Cargo.toml -p pap-tree --features test-h
 ```
 
 The tests are in [`tests/`](tests), one file per part (`mirror`, `outline`,
-`waitfor`, `risk`, `site`, `web`). CI formats and lints with
-`cargo fmt --manifest-path core/Cargo.toml --all --check` and
-`cargo +1.93.1 clippy --manifest-path core/Cargo.toml -p pap-tree --all-targets --locked -- -D warnings`.
+`outline_children`, `outline_find`, `waitfor`, `risk`, `site`, `web`). CI runs
+the crate's tests without the feature, and the library and `waitfor` tests
+with it. It formats and lints the whole `core` workspace, which includes this
+crate:
+
+```sh
+cargo fmt --manifest-path core/Cargo.toml --all --check
+cargo +1.93.1 clippy --manifest-path core/Cargo.toml --workspace --all-targets --locked -- -D warnings
+```
