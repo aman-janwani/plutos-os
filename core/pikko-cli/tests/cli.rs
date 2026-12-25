@@ -625,24 +625,56 @@ fn many_history_lines() -> Response {
     )
 }
 
-#[test]
-fn a_closed_pipe_stops_quietly() {
-    let (sock, _d, go) = slow_daemon(many_history_lines());
+/// Runs `pikko args` with `reply` from a fake daemon and its output pipe
+/// already closed; returns the exit code and what it said on stderr.
+fn run_into_a_closed_pipe(reply: Response, args: &[&str]) -> (Option<i32>, String) {
+    let (sock, _d, go) = slow_daemon(reply);
     let mut child = Command::new(env!("CARGO_BIN_EXE_pikko"))
         .arg("--socket")
         .arg(&sock)
-        .arg("history")
+        .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    // Like `pikko history | head -0`: the reader is gone before the answer.
+    // Like `pikko ... | head -0`: the reader is gone before the answer.
     drop(child.stdout.take());
     go.send(()).unwrap();
     let out = child.wait_with_output().unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn a_closed_pipe_stops_quietly() {
+    let (code, err) = run_into_a_closed_pipe(many_history_lines(), &["history"]);
     assert!(!err.contains("panicked"), "{err}");
-    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert_eq!(code, Some(0), "{err}");
+    assert!(err.is_empty(), "{err}");
+}
+
+#[test]
+fn a_closed_pipe_keeps_the_exit_code_the_command_would_give() {
+    // Waiting for an OK is 3, and a refusal is 2, with or without a reader.
+    let approval = Response::NeedsApproval {
+        id: uuid::Uuid::new_v4(),
+        summary: "Let me do this on your screen?".into(),
+        details: (1..=10).map(|i| format!("Detail {i}")).collect(),
+        not_run: vec![],
+        approve_label: None,
+        place: None,
+    };
+    let (code, err) = run_into_a_closed_pipe(approval, &["do", "open", "mail"]);
+    assert_eq!(code, Some(3), "{err}");
+    assert!(err.is_empty(), "{err}");
+    let refused = Response::Refused {
+        message: "No.".into(),
+        place: None,
+    };
+    let (code, err) = run_into_a_closed_pipe(refused, &["ask", "something"]);
+    assert_eq!(code, Some(2), "{err}");
     assert!(err.is_empty(), "{err}");
 }
 

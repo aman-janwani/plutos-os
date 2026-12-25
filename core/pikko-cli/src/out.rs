@@ -2,6 +2,12 @@
 //! shows a person a Rust backtrace for `pikko tiers | head -1` or a full disk.
 
 use std::io::{self, ErrorKind, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Set once the reader has gone away. The rest of the output is dropped, but
+/// the command carries on to the exit code it would have given: with
+/// `set -o pipefail`, `pikko do X | head -1` must still say 3.
+static READER_GONE: AtomicBool = AtomicBool::new(false);
 
 /// What to do about a failed write to the terminal or a pipe.
 #[derive(Debug, PartialEq, Eq)]
@@ -22,9 +28,12 @@ pub fn classify(kind: ErrorKind) -> WriteFailure {
     }
 }
 
-/// Writes `args` and a newline to standard output, or ends the program
-/// the way `classify` says.
+/// Writes `args` and a newline to standard output. A closed pipe drops the
+/// output quietly; any other failure ends the program (see `classify`).
 pub fn line(args: std::fmt::Arguments<'_>) {
+    if READER_GONE.load(Ordering::Relaxed) {
+        return;
+    }
     let mut out = io::stdout().lock();
     if let Err(e) = out.write_fmt(args).and_then(|()| out.write_all(b"\n")) {
         fail(&e);
@@ -33,15 +42,18 @@ pub fn line(args: std::fmt::Arguments<'_>) {
 
 /// Writes raw bytes to standard output.
 pub fn bytes(data: &[u8]) {
+    if READER_GONE.load(Ordering::Relaxed) {
+        return;
+    }
     let mut out = io::stdout().lock();
     if let Err(e) = out.write_all(data).and_then(|()| out.flush()) {
         fail(&e);
     }
 }
 
-fn fail(e: &io::Error) -> ! {
+fn fail(e: &io::Error) {
     match classify(e.kind()) {
-        WriteFailure::Quiet => std::process::exit(0),
+        WriteFailure::Quiet => READER_GONE.store(true, Ordering::Relaxed),
         WriteFailure::Say(words) => {
             let _ = writeln!(io::stderr(), "{words}");
             std::process::exit(1)
