@@ -397,6 +397,39 @@
   grid-column: 2;
 }
 .mu-player .mu-volume {
+  grid-column: 3;
+  justify-self: end;
+  width: 100%;
+  max-width: 14rem;
+}
+/* A narrow window: the volume under the controls. */
+@media (max-width: 45rem) {
+  .mu-player .mu-controls,
+  .mu-player .mu-volume {
+    grid-column: 1 / -1;
+    justify-self: center;
+  }
+}
+.mu-seek {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.mu-seek input[type="range"],
+.mu-volume input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--brand);
+  min-height: 1.5rem;
+}
+.mu-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+}
+.mu-volume {
   display: flex;
   align-items: center;
   gap: 0.5rem;

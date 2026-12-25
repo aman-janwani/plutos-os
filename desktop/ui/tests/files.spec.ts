@@ -76,6 +76,7 @@ test("search is a button that opens a field, by the pointer and by Ctrl+F", asyn
   await page.keyboard.press("Tab");
   await expect(field).toHaveCount(0);
   await page.keyboard.press("Control+f");
+  await expect(field).toBeFocused();
   await page.keyboard.type("menu");
   await page.keyboard.press("Tab");
   await expect(field).toHaveValue("menu");
@@ -118,7 +119,8 @@ test("More has New folder, the sorting and the folders from everywhere", async (
 
   // A press anywhere else closes the menu.
   await more.click();
-  await page.getByRole("complementary", { name: "Preview" }).click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.getByRole("listbox", { name: "Files" }).click({ position: { x: 20, y: 400 } });
   await expect(page.getByRole("menu")).toHaveCount(0);
 });
 

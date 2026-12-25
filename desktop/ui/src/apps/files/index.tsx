@@ -23,7 +23,7 @@
 // it is only shown. Compress, in the side panel and the menu, makes a zip of
 // what is chosen; the new one is chosen then, with its name open for changing.
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { AgentCard } from "../../gen/AgentCard";
 import type { AppAgentReply } from "../../gen/apps/AppAgentReply";
 import type { BinEmptyAsk } from "../../gen/apps/BinEmptyAsk";
@@ -914,7 +914,7 @@ function Files({ app }: { app: AppApi }) {
 
   // The field takes the keyboard when it opens, and is a button again once it
   // is empty and the keyboard is elsewhere.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (finding) filterRef.current?.focus();
   }, [finding]);
   useEffect(() => {
