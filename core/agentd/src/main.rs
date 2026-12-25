@@ -108,6 +108,9 @@ fn debug_env_or(name: &str, default: &str) -> String {
     }
 }
 
+/// How long to wait after a failed accept (the open-file limit) before trying again.
+const ACCEPT_RETRY_AFTER: Duration = Duration::from_millis(100);
+
 fn env_or(name: &str, default: &str) -> String {
     std::env::var(name)
         .ok()
@@ -936,8 +939,14 @@ async fn main() -> std::process::ExitCode {
                 }
             }
             accepted = listener.accept() => {
-                if let Ok((stream, _)) = accepted {
-                    tokio::spawn(serve_connection(service.clone(), in_flight.clone(), stream));
+                match accepted {
+                    Ok((stream, _)) => {
+                        tokio::spawn(serve_connection(service.clone(), in_flight.clone(), stream));
+                    }
+                    // Out of open files or memory: the connection stays queued
+                    // and the next accept fails at once, so wait a moment
+                    // instead of using a whole CPU core until some close.
+                    Err(_) => tokio::time::sleep(ACCEPT_RETRY_AFTER).await,
                 }
             }
             _ = restart_check.tick() => {
