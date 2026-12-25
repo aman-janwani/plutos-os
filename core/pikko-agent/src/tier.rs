@@ -60,6 +60,10 @@ const DEFAULTS: &[(&str, Tier)] = &[
     ("screen.send", Tier::AsksFirst),
     ("screen.delete", Tier::AsksFirst),
     ("screen.spend", Tier::AsksFirst),
+    // Connectors (SPEC-0033): every call to another service asks, whatever
+    // the server says about its tools. `connector.<id>.read`, `.change`,
+    // `.send`, `.delete`; paying is `payment.connector.<id>` (User only).
+    ("connector.*", Tier::AsksFirst),
 ];
 
 /// The stricter of two tiers: `UserOnly`, then `Off`, then `AsksFirst`, then `JustDoesIt`.
@@ -110,6 +114,8 @@ fn must_ask(action: &str) -> bool {
         || action == "files.delete"
         // Sending, deleting and spending on screen can't be taken back.
         || matches!(action, "screen.send" | "screen.delete" | "screen.spend")
+        // What reaches another service can't be taken back here.
+        || action.starts_with("connector.")
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

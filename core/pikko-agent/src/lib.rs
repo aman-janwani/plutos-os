@@ -2,6 +2,7 @@ pub mod appsrc_runner;
 pub mod asker;
 pub mod clock;
 pub mod computer;
+pub mod connectors;
 pub mod editors;
 pub mod events;
 pub mod executor;

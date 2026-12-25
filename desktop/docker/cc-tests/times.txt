@@ -10,6 +10,7 @@ cc cc_service 15
 cc cc_stop 90
 cc ccbar 5
 cc check_upstream 5
+cc connectors 30
 cc dev_guide 5
 cc elements 5
 cc input 20

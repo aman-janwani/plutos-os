@@ -32,6 +32,7 @@ use pikko_agent::service::{Service, load_device_only};
 use pikko_agent::spend_log::CloudLog;
 use pikko_agent::tools::files_write;
 use pikko_agent::tools::storage::{STAGING_KEEP_DAYS, purge_staging};
+use pikko_agent::connectors::Connectors;
 use pikko_agent::tools::{default_registry, registry_for};
 use pikko_agent::undo::{
     CommandRunner, FallbackUndo, SystemRunner, detect_undo_store, load_file_snapshots,
@@ -382,6 +383,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
         let app_undo = Arc::new(pikko_agent::undo::AppUndoSlot::default());
         let undo =
             pikko_agent::undo::RoutedUndo::staging(Box::new(undo)).with_app_undo(app_undo.clone());
+        let connector_tools = registry.connector_tools();
         let executor =
             Executor::new(Policy::defaults(), registry, Box::new(undo)).with_app_undo(app_undo);
         executor.load_history(load_file_snapshots(&staging_for_history));
@@ -397,6 +399,11 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
             .with_cloud_log(CloudLog::load(&base.join("cloud-log.json")));
         service.files_home = Some(home_for_files);
         service.clock = clock;
+        service = service.with_connectors(Arc::new(Connectors::open(
+            &base,
+            Arc::new(MemoryStore::default()),
+            connector_tools,
+        )));
         if let Some(j) = journal {
             service = service.with_journal(j);
         }
@@ -524,6 +531,11 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
     }
     let device_only_path = data.join("device_only");
     chooser.set_device_only(args.device_only || load_device_only(&device_only_path));
+    let connectors = Arc::new(Connectors::open(
+        &data,
+        secret_store(),
+        registry.connector_tools(),
+    ));
     let executor = Executor::new(policy, registry, undo).with_app_undo(app_undo);
     executor.load_history(load_file_snapshots(&staging));
     let service = Service {
@@ -542,7 +554,8 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
     }
     .with_prefs(prefs, Some(prefs_path))
     .with_never_show_file(config.join("never-show.toml"))
-    .with_cloud_log(CloudLog::load(&data.join("cloud-log.json")));
+    .with_cloud_log(CloudLog::load(&data.join("cloud-log.json")))
+    .with_connectors(connectors);
     let service = match journal {
         Some(j) => service.with_journal(j),
         None => service,
@@ -625,7 +638,13 @@ async fn serve_connection(service: Arc<Service>, in_flight: Arc<AtomicUsize>, st
         // The line a cloud key arrived in is wiped at once, and so is the
         // reader's buffer it passed through; the key itself is wiped when
         // the request is done with it.
-        if let Ok(Request::SetCloudKey { .. }) = request {
+        if let Ok(
+            Request::SetCloudKey { .. }
+            | Request::ConnectorAdd {
+                token: Some(_), ..
+            },
+        ) = request
+        {
             wipe(std::mem::take(&mut line));
             wipe_buffered(&mut reader).await;
         }

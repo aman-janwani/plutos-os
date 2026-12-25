@@ -190,3 +190,15 @@ mod safe_mode {
         assert!(!load_policy(&path).0.is_safe_mode());
     }
 }
+
+#[test]
+fn connector_calls_always_ask_and_paying_is_yours() {
+    let mut p = Policy::defaults();
+    assert_eq!(p.tier_for("connector.local.read"), Tier::AsksFirst);
+    assert_eq!(p.tier_for("connector.local.change"), Tier::AsksFirst);
+    p.set("connector.local.read", Tier::JustDoesIt).unwrap();
+    p.set("connector.*", Tier::JustDoesIt).unwrap();
+    assert_eq!(p.tier_for("connector.local.read"), Tier::AsksFirst);
+    assert_eq!(p.tier_for("payment.connector.local"), Tier::UserOnly);
+    assert!(p.set("payment.connector.local", Tier::AsksFirst).is_err());
+}

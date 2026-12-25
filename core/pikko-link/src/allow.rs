@@ -289,6 +289,12 @@ pub fn is_phone_request(r: &Request) -> bool {
         | Request::ReviewUndo { .. }
         | Request::ReviewAccept { .. }
         // Stop all jobs from a phone comes with the phone's own review work.
-        | Request::StopAll => false,
+        | Request::StopAll
+        // Connectors (and their tokens) are added and removed at the computer.
+        | Request::ConnectorList
+        | Request::ConnectorAdd { .. }
+        | Request::ConnectorRemove { .. }
+        | Request::ConnectorAllowChanges { .. }
+        | Request::ConnectorRefresh { .. } => false,
     }
 }

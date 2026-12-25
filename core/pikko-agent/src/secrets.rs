@@ -10,7 +10,17 @@ pub struct SecretError(pub String);
 pub trait SecretStore: Send + Sync {
     fn get(&self, name: &str) -> Option<String>;
     fn set(&self, name: &str, value: &str) -> Result<(), SecretError>;
+    /// Removes the secret called `name`, so a later `get` finds nothing.
+    /// Removing one that isn't stored is fine. A store that doesn't say
+    /// how to remove (one written before this method) refuses.
+    fn delete(&self, name: &str) -> Result<(), SecretError> {
+        let _ = name;
+        Err(SecretError(CANT_REMOVE.into()))
+    }
 }
+
+/// What the default `delete` says.
+pub const CANT_REMOVE: &str = "this store can't remove a secret";
 
 /// Keeps secrets in memory only. For tests.
 #[derive(Default)]
@@ -27,6 +37,10 @@ impl SecretStore for MemoryStore {
             .lock()
             .unwrap()
             .insert(name.to_string(), value.to_string());
+        Ok(())
+    }
+    fn delete(&self, name: &str) -> Result<(), SecretError> {
+        self.items.lock().unwrap().remove(name);
         Ok(())
     }
 }

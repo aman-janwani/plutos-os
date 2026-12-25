@@ -339,6 +339,86 @@ pub enum Request {
     /// on. Answered with `Response::AllStopped`. It undoes nothing. An older
     /// agentd answers `Error`.
     StopAll,
+    /// Connectors (SPEC-0033): the remote MCP servers added, as
+    /// `Response::Connectors`. An older agentd answers `Error` to these.
+    ConnectorList,
+    /// Add a remote MCP server by its address (`https`, or `http` to this
+    /// computer). Its tools are listed and registered; nothing is called. A
+    /// token the service gave goes straight to the key store.
+    ConnectorAdd {
+        address: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<SecretString>,
+    },
+    /// Remove a connector, its tools and its saved token.
+    ConnectorRemove {
+        id: String,
+    },
+    /// Let a connector's change tools be used (each still asks), or take
+    /// that back. A new connector may only read.
+    ConnectorAllowChanges {
+        id: String,
+        on: bool,
+    },
+    /// List a connector's tools again and accept what they say now (after
+    /// "changed what its tools do").
+    ConnectorRefresh {
+        id: String,
+    },
+}
+
+/// What a connector's tool does, as Plutos reads it (never lower than its
+/// words say, whatever the server claims).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectorKind {
+    Read,
+    Change,
+    Send,
+    Delete,
+    Pay,
+}
+
+/// One tool of a connector, as listed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorToolView {
+    /// The server's name for it (its own word, cleaned).
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub kind: ConnectorKind,
+    /// The assistant may use it now (it still asks each time).
+    pub usable: bool,
+    /// Why not, or what to know, in plain words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// One connector, as listed. Never carries its token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorView {
+    pub id: String,
+    /// The name it gave itself, or its host.
+    pub name: String,
+    pub address: String,
+    pub has_token: bool,
+    pub changes_allowed: bool,
+    pub added_unix: u64,
+    /// A tool changed what it says it does; it is held until refreshed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub changed: bool,
+    pub tools: Vec<ConnectorToolView>,
+}
+
+/// The reply to every `Connector*` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorsView {
+    pub connectors: Vec<ConnectorView>,
+    /// "This device only" is on, so no connector is used.
+    pub device_only: bool,
+    /// What just happened, in plain words, for the request that changed something.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// What the person chose for a change they edited after the run did.
@@ -942,6 +1022,8 @@ pub enum Response {
     /// The standing jobs (the reply to `JobList`, `JobCreate` and the other
     /// job requests, and an event whenever any of them changes).
     Jobs(Vec<JobView>),
+    /// The connectors (the reply to every `Connector*` request).
+    Connectors(ConnectorsView),
     /// A run's review (the reply to the `Review*` requests).
     ReviewState(ReviewView),
     /// The reply to `StopAll`: how many jobs were paused, how many running

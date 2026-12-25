@@ -103,6 +103,11 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<ModelsCmd>,
     },
+    /// Show the services the assistant may use (connectors), or add or remove one.
+    Connectors {
+        #[command(subcommand)]
+        action: Option<ConnectorCmd>,
+    },
     /// Print tab completion for your shell, for example:
     /// pikko completions bash > ~/.local/share/bash-completion/completions/pikko
     Completions { shell: CompletionShell },
@@ -123,6 +128,28 @@ impl From<CompletionShell> for clap_complete::Shell {
             CompletionShell::Fish => clap_complete::Shell::Fish,
         }
     }
+}
+
+#[derive(Subcommand)]
+enum ConnectorCmd {
+    /// Show each connector and its tools.
+    List,
+    /// Add a remote MCP server by its address, for example:
+    /// pikko connectors add https://example.com/mcp
+    Add {
+        address: String,
+        /// Read the token the service gave you from standard input (it goes
+        /// straight to the keyring).
+        #[arg(long)]
+        token: bool,
+    },
+    /// Remove a connector, its tools and its saved token.
+    Remove { id: String },
+    /// Let a connector's tools change things (each change still asks), or
+    /// take that back. A new connector may only read.
+    AllowChanges { id: String, state: OnOff },
+    /// List a connector's tools again and accept what they say now.
+    Refresh { id: String },
 }
 
 #[derive(Subcommand)]
@@ -347,6 +374,42 @@ fn show(resp: Response) -> u8 {
             println!("{json}");
             0
         }
+        Response::Connectors(v) => {
+            if let Some(m) = &v.message {
+                println!("{}", block(m));
+            }
+            if v.device_only {
+                println!("\"This device only\" is on, so no connector is used.");
+            }
+            if v.connectors.is_empty() {
+                println!("No connectors yet.");
+            }
+            for c in &v.connectors {
+                let may = if c.changes_allowed {
+                    "may read and change things, asking each time"
+                } else {
+                    "may only read, asking each time"
+                };
+                println!("{}  {}  {}", line(&c.id), line(&c.name), line(&c.address));
+                println!("  {may}");
+                if c.changed {
+                    println!("  A tool changed what it does. Run: pikko connectors refresh {}", line(&c.id));
+                }
+                for t in &c.tools {
+                    let kind = match t.kind {
+                        pikko_agent::ipc::ConnectorKind::Read => "reads",
+                        pikko_agent::ipc::ConnectorKind::Change => "changes",
+                        pikko_agent::ipc::ConnectorKind::Send => "sends",
+                        pikko_agent::ipc::ConnectorKind::Delete => "deletes",
+                        pikko_agent::ipc::ConnectorKind::Pay => "pays",
+                    };
+                    let state = if t.usable { "usable" } else { "not usable" };
+                    let note = t.note.as_deref().map(|n| format!(": {}", line(n))).unwrap_or_default();
+                    println!("    {}  {kind}  {state}{note}", line(&t.name));
+                }
+            }
+            0
+        }
         // Replies this command never asks for.
         Response::Working { .. }
         | Response::Status(_)
@@ -551,6 +614,28 @@ fn main() -> ExitCode {
             on: matches!(state, OnOff::On),
         },
         Cmd::History => Request::History,
+        Cmd::Connectors { action } => match action {
+            None | Some(ConnectorCmd::List) => Request::ConnectorList,
+            Some(ConnectorCmd::Add { address, token }) => {
+                let token = if token {
+                    let mut t = String::new();
+                    if std::io::stdin().read_line(&mut t).is_err() || t.trim().is_empty() {
+                        eprintln!("I didn't get a token on standard input.");
+                        return ExitCode::from(1);
+                    }
+                    Some(pikko_agent::ipc::SecretString::new(t.trim()))
+                } else {
+                    None
+                };
+                Request::ConnectorAdd { address, token }
+            }
+            Some(ConnectorCmd::Remove { id }) => Request::ConnectorRemove { id },
+            Some(ConnectorCmd::AllowChanges { id, state }) => Request::ConnectorAllowChanges {
+                id,
+                on: matches!(state, OnOff::On),
+            },
+            Some(ConnectorCmd::Refresh { id }) => Request::ConnectorRefresh { id },
+        },
         Cmd::Tiers { action: None } => Request::Tiers,
         Cmd::Tiers {
             action: Some(TierCmd::Ok),

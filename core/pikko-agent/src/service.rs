@@ -124,6 +124,9 @@ pub struct Service {
     /// Alarms and timers, where there is a ringer. The `clock.*` tools use
     /// the same one.
     pub clock: Option<Arc<Clock>>,
+    /// The remote MCP servers the person added (SPEC-0033). Their tools are
+    /// in the executor's registry.
+    pub connectors: Option<Arc<crate::connectors::Connectors>>,
 }
 
 const NO_LOCAL_MODEL: &str = "I can't sort windows without the on-device model.";
@@ -168,6 +171,7 @@ fn only_looks(req: &Request) -> bool {
             | Request::PapDump { .. }
             | Request::JobList
             | Request::ReviewOpen { .. }
+            | Request::ConnectorList
     )
 }
 
@@ -382,6 +386,40 @@ impl Service {
             jobs: crate::standing::JobManager::in_memory(),
             journal: None,
             clock: None,
+            connectors: None,
+        }
+    }
+
+    /// Answers the `Connector*` requests with `connectors`, whose tools are
+    /// already in the executor's registry. They follow this service's
+    /// "This device only" switch.
+    pub fn with_connectors(mut self, connectors: Arc<crate::connectors::Connectors>) -> Service {
+        let chooser = self.chooser.clone();
+        connectors.set_device_only(Arc::new(move || chooser.is_device_only()));
+        self.connectors = Some(connectors);
+        self
+    }
+
+    async fn connector_request(&self, req: Request) -> Response {
+        let Some(c) = &self.connectors else {
+            return Response::Error {
+                message: "Connectors aren't available here.".into(),
+            };
+        };
+        let answer = match req {
+            Request::ConnectorList => Ok(c.view(None)),
+            Request::ConnectorAdd { address, token } => c.add(&address, token).await,
+            Request::ConnectorRemove { id } => c.remove(&id).await,
+            Request::ConnectorAllowChanges { id, on } => c.allow_changes(&id, on).await,
+            Request::ConnectorRefresh { id } => c.refresh(&id).await,
+            _ => unreachable!("only connector requests come here"),
+        };
+        match answer {
+            Ok(view) => Response::Connectors(view),
+            Err(message) => Response::Refused {
+                message,
+                place: None,
+            },
         }
     }
 
@@ -929,6 +967,11 @@ impl Service {
             } => self.review_undo(run, line, confirm, choice).await,
             Request::ReviewAccept { run } => self.review_accept(run).await,
             Request::StopAll => self.stop_all(),
+            req @ (Request::ConnectorList
+            | Request::ConnectorAdd { .. }
+            | Request::ConnectorRemove { .. }
+            | Request::ConnectorAllowChanges { .. }
+            | Request::ConnectorRefresh { .. }) => self.connector_request(req).await,
         }
     }
 
