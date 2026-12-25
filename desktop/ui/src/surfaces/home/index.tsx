@@ -326,9 +326,8 @@ function Home() {
       await call({ call: "home_ask", args: { text: t } });
     } catch (e) {
       notice(message(e), "retry");
-    } finally {
-      asking.current -= 1;
     }
+    asking.current -= 1;
     // An older ask that ends later leaves the newest one's "Thinking…" alone.
     if (mine === latest.current) setWorking(null);
   }
