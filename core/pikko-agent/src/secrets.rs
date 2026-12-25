@@ -42,6 +42,10 @@ impl SecretStore for MemoryStore {
             .insert(name.to_string(), value.to_string());
         Ok(())
     }
+    fn delete(&self, name: &str) -> Result<(), SecretError> {
+        self.items.lock().unwrap().remove(name);
+        Ok(())
+    }
 }
 
 /// One stored item, as [`delete_all`] sees it: the Secret Service's items in
@@ -59,15 +63,31 @@ trait Removable {
 fn delete_all<'a, I: Removable + 'a>(
     items: impl IntoIterator<Item = &'a I>,
 ) -> Result<(), SecretError> {
-    let _ = items.into_iter().count();
-    Ok(())
+    let mut first = None;
+    for item in items {
+        let done = item
+            .is_locked()
+            .and_then(|locked| if locked { item.unlock() } else { Ok(()) })
+            .and_then(|()| item.remove());
+        if let Err(e) = done {
+            first.get_or_insert(e);
+        }
+    }
+    first.map_or(Ok(()), Err)
 }
 
 /// The keyring's error as a fixed sentence. Its own text (which, from a
 /// D-Bus reply, is whatever the service chose to say) is never kept.
 #[cfg(target_os = "linux")]
 fn keyring_error(e: &secret_service::Error) -> SecretError {
-    SecretError(e.to_string())
+    use secret_service::Error as E;
+    let why = match e {
+        E::Unavailable => "the keyring isn't running",
+        E::Locked => "the keyring is locked",
+        E::Prompt | E::PromptDisconnected => "the keyring wasn't unlocked",
+        _ => "the keyring didn't do it",
+    };
+    SecretError(why.into())
 }
 
 /// The system keyring, through the Secret Service on D-Bus.
@@ -123,6 +143,17 @@ impl SecretStore for KeyringStore {
             )
             .map_err(err)?;
         Ok(())
+    }
+
+    /// Removes every item with this name, in every collection (the default
+    /// one, the session one, a copy an older build left), so `get`, which
+    /// searches them all, finds nothing after.
+    fn delete(&self, name: &str) -> Result<(), SecretError> {
+        use secret_service::{EncryptionType, blocking::SecretService};
+        let err = |e: secret_service::Error| keyring_error(&e);
+        let ss = SecretService::connect(EncryptionType::Dh).map_err(err)?;
+        let found = ss.search_items(Self::attrs(name)).map_err(err)?;
+        delete_all(found.unlocked.iter().chain(found.locked.iter()))
     }
 }
 
