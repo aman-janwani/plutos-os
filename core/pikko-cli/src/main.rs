@@ -646,10 +646,15 @@ mod tests {
         for page in &pages {
             assert!(!page.contains("Pikko"), "old product name in:\n{page}");
         }
-        for unit in ["pikko-agentd.service", "pikko-linkd.service"] {
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../packaging")
-                .join(unit);
+        for unit in [
+            "../packaging/pikko-agentd.service",
+            "../packaging/pikko-linkd.service",
+            "../../os/snapup/data/pikko-snapup.service",
+            "../../os/snapup/data/pikko-snapup.timer",
+            "../../os/snapup/data/pikko-snapup-restart.service",
+            "../../os/snapup/data/pikko-snapup-restart.timer",
+        ] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(unit);
             let text = std::fs::read_to_string(&path).unwrap();
             let description = text
                 .lines()
