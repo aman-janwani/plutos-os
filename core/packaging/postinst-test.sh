@@ -8,11 +8,6 @@ trap 'rm -rf "$work"' EXIT
 fail() { echo "FAIL: $*"; exit 1; }
 
 mkdir "$work/bin"
-cat > "$work/bin/systemctl" <<STUB
-#!/bin/sh
-echo "\$*" >> "$work/calls"
-STUB
-chmod +x "$work/bin/systemctl"
 
 # dpkg only compares versions here. Use the real one when there is one (CI),
 # else a stand-in that sorts plain versions.
@@ -79,13 +74,27 @@ run prerm remove
 run postinst configure 0.4.2
 [ ! -s "$work/calls" ] || fail "an install turned back on what the administrator turned off"
 
-# 7. Removed by an older version (no marker): treated like a first install.
+# 7. An upgrade from 0.4.1 (preinst upgrade) leaves what the administrator
+# chose: nothing is marked, so postinst leaves the service alone.
+rm -f "$work/enabled"
+run preinst upgrade 0.4.1
+[ ! -e "$PIKKO_PKG_STATE_DIR/disabled-by-package" ] || fail "an upgrade was marked"
+run postinst configure 0.4.1
+[ ! -s "$work/calls" ] || fail "an upgrade from 0.4.1 turned back on what the administrator turned off"
+
+# 8. Removed by an older version (no marker), then installed: preinst sees
+# "install <old>" and marks it, so the assistant comes back on.
+run preinst install 0.4.1
+[ -e "$PIKKO_PKG_STATE_DIR/disabled-by-package" ] || fail "an older version's remove was not marked"
 run postinst configure 0.4.1
 enabled || fail "installing over a package an older version removed left the assistant off"
-run postinst configure 0.4.0
-enabled || fail "an older version's remove left the assistant off"
+# A first install, and a reinstall after a remove by this version, are not marked here.
+run preinst install
+[ ! -e "$PIKKO_PKG_STATE_DIR/disabled-by-package" ] || fail "a first install was marked"
+run preinst install 0.4.2
+[ ! -e "$PIKKO_PKG_STATE_DIR/disabled-by-package" ] || fail "a reinstall after this version's remove was marked"
 
-# 8. Purge clears the marker.
+# 9. Purge clears the marker.
 mkdir -p "$PIKKO_PKG_STATE_DIR" && : > "$PIKKO_PKG_STATE_DIR/disabled-by-package"
 run postrm purge
 [ ! -e "$PIKKO_PKG_STATE_DIR/disabled-by-package" ] || fail "purge left the marker"

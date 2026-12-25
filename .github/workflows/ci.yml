@@ -292,7 +292,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - run: shellcheck -s sh core/packaging/brew/*.sh core/packaging/release/*.sh core/packaging/debian/postinst core/packaging/debian/prerm core/packaging/debian/postrm core/packaging/postinst-test.sh
+      - run: shellcheck -s sh core/packaging/brew/*.sh core/packaging/release/*.sh core/packaging/debian/preinst core/packaging/debian/postinst core/packaging/debian/prerm core/packaging/debian/postrm core/packaging/postinst-test.sh
       - run: sh core/packaging/brew/bump-formula-test.sh
       - run: sh core/packaging/brew/verify-formula-test.sh
       - run: sh core/packaging/postinst-test.sh

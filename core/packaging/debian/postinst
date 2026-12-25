@@ -1,7 +1,5 @@
 #!/bin/sh
 set -e
-# The first version whose prerm leaves the marker.
-FIRST_WITH_MARKER="0.4.2~"
 if [ "$1" = "configure" ]; then
     # Start agentd for every user at their next login, on the first install
     # only: $2 is empty then. An upgrade must not undo a
@@ -12,9 +10,8 @@ if [ "$1" = "configure" ]; then
     # marker prerm leaves tells that case (the package's own disable) apart
     # from an administrator's.
     marker="${PIKKO_PKG_STATE_DIR:-/var/lib/pikko}/disabled-by-package"
-    # Versions before this fix (0.4.1 and older) left no marker when they were
-    # removed, so for them a remove then an install is treated as a first one.
-    if [ -z "${2:-}" ] || [ -e "$marker" ] || dpkg --compare-versions "$2" lt "$FIRST_WITH_MARKER"; then
+    # (A package an older version removed has no marker; preinst leaves one.)
+    if [ -z "${2:-}" ] || [ -e "$marker" ]; then
         rm -f "$marker"
         systemctl --global enable pikko-agentd.service >/dev/null 2>&1 || true
         echo "Plutos is installed. It starts at your next login, or now with: systemctl --user start pikko-agentd"
