@@ -1129,6 +1129,16 @@ impl ModelChooser {
                 .await
                 .map(|r| (r, Used::Local, notice))
         };
+        // The cloud failed with `e`: this device answers, or, when it can't
+        // either, the person hears about the cloud's problem (a busy service,
+        // no credit), not that no model is set up.
+        let after_cloud = |e: ModelError| async move {
+            let notice = cloud_fallback_notice(&e).to_string();
+            match local(Some(notice)).await {
+                Err(ModelError::LocalUnavailable) => Err(e),
+                other => other,
+            }
+        };
         if route != Route::Cloud || self.device_only.load(Ordering::SeqCst) {
             return local(None).await;
         }
@@ -1137,7 +1147,7 @@ impl ModelChooser {
             on_route(Used::Cloud);
             return match client.chat(msgs, tools).await {
                 Ok(r) => Ok((r, Used::Cloud, None)),
-                Err(e) => local(Some(cloud_fallback_notice(&e).into())).await,
+                Err(e) => after_cloud(e).await,
             };
         }
 
@@ -1164,11 +1174,7 @@ impl ModelChooser {
             .await;
         }
         if self.spend.remaining() <= 0.0 {
-            return local(Some(
-                "You've reached your monthly limit for cloud AI, so I used this device instead."
-                    .into(),
-            ))
-            .await;
+            return after_cloud(ModelError::CapReached).await;
         }
         let client = OpenAiCompatClient::cloud(
             self.cloud_base_url.clone(),
@@ -1183,7 +1189,7 @@ impl ModelChooser {
             .await
         {
             Ok(r) => Ok((r, Used::Cloud, None)),
-            Err(e) => local(Some(cloud_fallback_notice(&e).into())).await,
+            Err(e) => after_cloud(e).await,
         }
     }
 }

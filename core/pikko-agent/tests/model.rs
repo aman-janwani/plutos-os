@@ -151,6 +151,34 @@ async fn cap_reached_falls_back_to_local() {
 }
 
 #[tokio::test]
+async fn a_cloud_problem_with_no_device_model_is_reported_as_the_cloud_problem() {
+    // Nothing runs on this device, and the cloud says it is busy.
+    let down = server_with(ResponseTemplate::new(500)).await;
+    let cloud = server_with(ResponseTemplate::new(429)).await;
+    let c = chooser(&down, &cloud, Some("k"), 5.0);
+    let err = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap_err();
+    assert!(matches!(err, ModelError::Status(429)), "{err}");
+    // Out of credit the same way, and the monthly limit.
+    let cloud = server_with(ResponseTemplate::new(402)).await;
+    let c = chooser(&down, &cloud, Some("k"), 5.0);
+    let err = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap_err();
+    assert!(matches!(err, ModelError::Status(402)), "{err}");
+    let c = chooser(&down, &cloud, Some("k"), 0.0);
+    let err = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap_err();
+    assert!(matches!(err, ModelError::CapReached), "{err}");
+    // With no key and nothing on this device, a model really is missing.
+    let c = chooser(&down, &cloud, None, 5.0);
+    let err = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap_err();
+    assert!(matches!(err, ModelError::LocalUnavailable), "{err}");
+    // And a device that answers still wins over the cloud's problem.
+    let local = server_with(ResponseTemplate::new(200).set_body_json(text_reply("local"))).await;
+    let c = chooser(&local, &cloud, Some("k"), 5.0);
+    let (_, used, notice) = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap();
+    assert_eq!(used, Used::Local);
+    assert!(notice.is_some());
+}
+
+#[tokio::test]
 async fn device_only_never_calls_cloud() {
     let local = server_with(ResponseTemplate::new(200).set_body_json(text_reply("local"))).await;
     let cloud = MockServer::start().await;
