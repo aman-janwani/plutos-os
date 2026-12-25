@@ -40,13 +40,17 @@ enum Cmd {
     },
     /// Say yes to something that is waiting for your OK.
     Approve {
+        #[arg(value_parser = approval_id)]
         id: Uuid,
         /// Keep the yes (an app's first-use question: "Always").
         #[arg(long)]
         always: bool,
     },
     /// Say no to something that is waiting for your OK.
-    Decline { id: Uuid },
+    Decline {
+        #[arg(value_parser = approval_id)]
+        id: Uuid,
+    },
     /// Put back the last change.
     Undo,
     /// Show what has been done.
@@ -189,6 +193,12 @@ enum TierCmd {
         #[arg(required = true, num_args = 1..)]
         tier: Vec<String>,
     },
+}
+
+/// An approval id typed by hand, with a plain message when it is wrong.
+fn approval_id(s: &str) -> Result<Uuid, String> {
+    Uuid::parse_str(s.trim())
+        .map_err(|_| "That isn't an approval id. Run pikko pending to see them.".to_string())
 }
 
 fn parse_tier(s: &str) -> Option<Tier> {

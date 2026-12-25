@@ -582,3 +582,21 @@ fn completions_reject_an_unknown_shell() {
         .unwrap();
     assert!(!out.status.success());
 }
+
+#[test]
+fn a_mistyped_approval_id_gets_plain_words() {
+    for cmd in ["approve", "decline"] {
+        let out = assert_cmd::Command::new(env!("CARGO_BIN_EXE_pikko"))
+            .args([cmd, "not-an-id"])
+            .output()
+            .unwrap();
+        assert_ne!(out.status.code(), Some(0), "{cmd}");
+        assert!(out.stdout.is_empty(), "{cmd}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("That isn't an approval id. Run pikko pending to see them."),
+            "{cmd}: {err}"
+        );
+        assert!(!err.contains("urn:uuid"), "{cmd}: {err}");
+    }
+}
