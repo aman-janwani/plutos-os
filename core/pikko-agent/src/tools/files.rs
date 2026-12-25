@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use regex::Regex;
 use serde_json::{Value, json};
+use unicode_normalization::UnicodeNormalization;
 
 use super::storage::human_size;
 use crate::ipc::FileHit;
@@ -55,7 +56,9 @@ impl FindArgs {
                 .as_str()
                 .ok_or_else(|| bad("name must be text"))?
                 .trim()
-                .to_lowercase();
+                .to_lowercase()
+                .nfc()
+                .collect::<String>();
             if n.len() > 100 || n.chars().any(|c| c.is_control() || c == '/') {
                 return Err(bad("That isn't a file name I can look for."));
             }
@@ -118,7 +121,8 @@ pub fn find(home: &Path, args: &FindArgs) -> Vec<FileHit> {
             if !ft.is_file() || !path.starts_with(home) {
                 continue;
             }
-            let lower = name.to_lowercase();
+            // Same Unicode form as the search text, however the name was saved.
+            let lower: String = name.to_lowercase().nfc().collect();
             if !args.ext.is_empty() {
                 let ext = Path::new(&lower)
                     .extension()

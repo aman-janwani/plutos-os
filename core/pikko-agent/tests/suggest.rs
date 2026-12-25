@@ -554,3 +554,28 @@ fn plain_file_searches_match_fixed_patterns_and_nothing_else() {
         assert!(parse_request(no).is_none(), "{no}");
     }
 }
+
+#[test]
+fn find_matches_accented_names_however_they_were_saved() {
+    use pikko_agent::tools::files::{FindArgs, find};
+    let composed = "r\u{e9}sum\u{e9}.txt";
+    let decomposed = "re\u{301}sume\u{301}.txt";
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    // Two different folders, so a file system that treats the two spellings
+    // as one name still keeps both files.
+    std::fs::create_dir_all(home.join("a")).unwrap();
+    std::fs::create_dir_all(home.join("b")).unwrap();
+    std::fs::write(home.join("a").join(decomposed), b"x").unwrap();
+    std::fs::write(home.join("b").join(composed), b"x").unwrap();
+
+    for search in [composed, decomposed] {
+        let args = FindArgs::from_json(&json!({"name": &search[..search.len() - 4]})).unwrap();
+        let hits = find(&home, &args);
+        assert_eq!(hits.len(), 2, "searching {search:?}: {hits:?}");
+        // The path in the answer is exactly what is on the disk.
+        let paths: Vec<_> = hits.iter().map(|h| h.path.as_str()).collect();
+        assert!(paths.iter().any(|p| p.ends_with(decomposed)), "{paths:?}");
+        assert!(paths.iter().any(|p| p.ends_with(composed)), "{paths:?}");
+    }
+}
