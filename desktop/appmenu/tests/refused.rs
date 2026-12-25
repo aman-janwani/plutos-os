@@ -63,7 +63,10 @@ fn a_refused_menu_is_heard_and_a_missing_shell_is_not_a_refusal() {
     let why = rx
         .recv_timeout(Duration::from_secs(10))
         .expect("the refusal is heard on publish");
-    assert!(why.contains("only the built-in apps may publish a menu"), "{why}");
+    assert!(
+        why.contains("only the built-in apps may publish a menu"),
+        "{why}"
+    );
     leave(&refusing);
 
     // A shell that takes it: nothing is refused.

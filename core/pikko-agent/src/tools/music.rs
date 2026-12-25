@@ -41,9 +41,8 @@ pub enum MusicBusError {
 /// a failure.
 pub fn bus_error(name: &str) -> MusicBusError {
     match name {
-        "org.freedesktop.DBus.Error.ServiceUnknown" | "org.freedesktop.DBus.Error.NameHasNoOwner" => {
-            MusicBusError::NotInstalled
-        }
+        "org.freedesktop.DBus.Error.ServiceUnknown"
+        | "org.freedesktop.DBus.Error.NameHasNoOwner" => MusicBusError::NotInstalled,
         _ => MusicBusError::Failed,
     }
 }

@@ -171,6 +171,13 @@ impl Greeter {
         }
     }
 
+    /// Everything the page shows, sent once it says it listens.
+    fn tell(&self) {
+        // First, so nothing it shows moves before it knows.
+        self.emit(&self.a11y());
+        self.emit(&Event::Greeter(self.state()));
+    }
+
     fn emit(&self, ev: &Event) {
         if let Some(p) = self.page.borrow().as_ref() {
             view::emit(&p.view, ev);
@@ -637,8 +644,6 @@ impl Greeter {
                 return;
             }
             let Some(g) = g.upgrade() else { return };
-            view::emit(v, &g.a11y());
-            view::emit(v, &Event::Greeter(g.state()));
             let g2 = g.clone();
             v.call_async_javascript_function(
                 "return JSON.stringify([...document.querySelectorAll('input')].map(i => i.type));",
@@ -692,8 +697,12 @@ fn make_handler(field: PasswordField, slots: NativeSlots, g: Weak<Greeter>) -> H
                 return Err("The sign-in screen is closing.".into());
             };
             match envelope.body {
-                Call::SurfaceReady
-                | Call::SurfaceSetInputRects { .. }
+                // Not when the page has loaded: what it is told before it listens is lost.
+                Call::SurfaceReady => {
+                    greeter.tell();
+                    Ok(json!(true))
+                }
+                Call::SurfaceSetInputRects { .. }
                 | Call::SurfaceRequestHeight { .. }
                 | Call::SurfaceReleaseKeyboard => Ok(json!(true)),
                 Call::SurfaceSetNativeSlot {
