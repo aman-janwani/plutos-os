@@ -64,3 +64,27 @@ fn saves_at_the_same_time_never_mix_their_bytes() {
     assert!(got == a || got == b, "the file holds a mix of two saves");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
+
+#[test]
+fn a_leftover_temp_file_is_never_reused_or_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f.json");
+    // Pretend a crashed run left temp files with the names this process would pick next.
+    for n in 0..2000 {
+        let _ = std::fs::write(
+            dir.path()
+                .join(format!("f.json.{}.{n}.tmp", std::process::id())),
+            b"leftover",
+        );
+    }
+    write_atomic(&path, b"new").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    for n in 0..2000 {
+        let left = dir
+            .path()
+            .join(format!("f.json.{}.{n}.tmp", std::process::id()));
+        if left.exists() {
+            assert_eq!(std::fs::read(&left).unwrap(), b"leftover", "{left:?}");
+        }
+    }
+}
