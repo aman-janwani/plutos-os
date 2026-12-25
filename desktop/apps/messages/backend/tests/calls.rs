@@ -58,7 +58,7 @@ fn only_its_own_calls_in_their_exact_shape() {
         r#"{"id":7,"body":{"call":"messages_sign_in","args":{"server":"matrix.org","user":"rosa","password":"x"}}}"#,
         r#"{"id":8,"body":{"call":"messages_sign_in","args":{"server":"matrix.org"}}}"#,
         r#"{"id":9,"body":{"call":"messages_send","args":{"room":"!a:b","text":"   "}}}"#,
-        r#"{"id":10,"body":{"call":"messages_send","args":{"room":"#alias:b","text":"hi"}}}"#,
+        r##"{"id":10,"body":{"call":"messages_send","args":{"room":"#alias:b","text":"hi"}}}"##,
         r#"{"id":11,"body":{"call":"messages_read","args":{"room":"x"}}}"#,
         r#"{"id":12,"body":{"call":"messages_state","args":{}}}"#,
         r#"{"id":13,"body":{"call":"messages_send_all"}}"#,
