@@ -137,7 +137,7 @@ impl Net {
         v.push((prefix.to_string(), a));
         self
     }
-    fn fetcher(&self) -> snap::Fetcher {
+    fn fetcher(&self) -> web::Fetcher {
         let me = self.clone();
         Arc::new(move |r: &Fetch| {
             me.seen

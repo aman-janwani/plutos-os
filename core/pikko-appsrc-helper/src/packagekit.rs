@@ -377,13 +377,8 @@ where
 // ---------------------------------------------------------------------------------------
 // The AppStream catalogue
 
-#[derive(Default)]
-struct Catalogue {
-    /// package name -> its desktop-application component
-    apps: HashMap<String, AppEntry>,
-    /// any catalogue file exists at all
-    has_data: bool,
-}
+/// Package name -> its desktop-application component.
+type Catalogue = HashMap<String, AppEntry>;
 
 fn files_in(dir: &Path, exts: &[&str]) -> Vec<PathBuf> {
     let Ok(rd) = std::fs::read_dir(dir) else {
@@ -614,8 +609,8 @@ fn each_listing(cfg: &Config, mut f: impl FnMut(Listing)) -> bool {
 
 /// Reads the catalogue for the wanted package names (`None` = every app).
 fn load_catalogue(cfg: &Config, wanted: Option<&HashSet<String>>) -> Catalogue {
-    let mut apps: HashMap<String, AppEntry> = HashMap::new();
-    let has_data = each_listing(cfg, |l| match l {
+    let mut apps = Catalogue::new();
+    each_listing(cfg, |l| match l {
         Listing::Dep11 { doc, origin, .. } => {
             // a cheap text check first: only wanted documents are parsed as YAML
             let Some(pkg) = pkg_line(doc) else { return };
@@ -634,7 +629,7 @@ fn load_catalogue(cfg: &Config, wanted: Option<&HashSet<String>>) -> Catalogue {
             }
         }
     });
-    Catalogue { apps, has_data }
+    apps
 }
 
 /// A DEP-11 document as an app's page: `entry_from_dep11` and the longer texts.
@@ -874,7 +869,7 @@ impl SourceBackend for PackageKitBackend {
             let mut entries: Vec<(AppEntry, String)> = Vec::new();
             for p in &found {
                 let entry = if with_appstream {
-                    cat.apps.get(p.name()).cloned()
+                    cat.get(p.name()).cloned()
                 } else {
                     AppRef::parse(Source::Apt, p.name())
                         .ok()
@@ -1010,7 +1005,7 @@ impl SourceBackend for PackageKitBackend {
                     continue;
                 };
                 if with_appstream {
-                    if let Some(e) = cat.apps.get(p.name()) {
+                    if let Some(e) = cat.get(p.name()) {
                         list.push(InstalledApp {
                             app,
                             name: e.name.clone(),

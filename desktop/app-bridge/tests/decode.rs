@@ -523,8 +523,9 @@ fn no_call_takes_a_path_or_command() {
     assert_eq!(
         call_inline.matches("{ \"call\": ").count(),
         // main's 305, Plutos Browser's: 45b 8, 45c 5, 45d 6, 45i 2. (The
-        // System monitor's 2 went with it to its own folder.)
-        326,
+        // System monitor's 2 went with it to its own folder.) The App store's
+        // front page, categories and app pages: 4.
+        330,
         "{call_inline}"
     );
 
