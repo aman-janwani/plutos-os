@@ -1644,4 +1644,6 @@ fn pending_approvals_is_its_own_request_and_pending_is_unchanged() {
         serde_json::from_str::<Request>(r#"{"type":"pending_approvals"}"#).unwrap(),
         Request::PendingApprovals
     );
+    // An older agentd doesn't know it, and says so with an error.
+    assert!(serde_json::from_str::<v030::Request>(r#"{"type":"pending_approvals"}"#).is_err());
 }

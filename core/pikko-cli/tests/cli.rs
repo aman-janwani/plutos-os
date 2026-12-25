@@ -592,6 +592,25 @@ fn pending_daemon(
     held: Vec<PendingQuestion>,
     old: bool,
 ) -> (PathBuf, tempfile::TempDir) {
+    pending_daemon_answering(screen, held, move || {
+        if old {
+            Response::Error {
+                message: "I didn't understand that request.".into(),
+            }
+        } else {
+            Response::Pending(vec![])
+        }
+    })
+}
+
+/// Like `pending_daemon`; `held_reply` answers `pending_approvals` when it is
+/// not the list (the list answers when `held_reply` gives `Pending([])` and
+/// `held` is not empty).
+fn pending_daemon_answering(
+    screen: Vec<PendingQuestion>,
+    held: Vec<PendingQuestion>,
+    held_reply: impl Fn() -> Response + Send + 'static,
+) -> (PathBuf, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("p.sock");
     let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
@@ -601,12 +620,9 @@ fn pending_daemon(
             let mut req = String::new();
             let _ = r.read_line(&mut req);
             let reply = if req.contains("pending_approvals") {
-                if old {
-                    Response::Error {
-                        message: "I didn't understand that request.".into(),
-                    }
-                } else {
-                    Response::Pending(held.clone())
+                match held_reply() {
+                    Response::Pending(_) => Response::Pending(held.clone()),
+                    other => other,
                 }
             } else {
                 Response::Pending(screen.clone())
@@ -677,4 +693,36 @@ fn pending_finds_a_cleanup_that_is_waiting_for_an_ok() {
     pikko(&d.socket, &["approve", &id]);
     let (_, out) = pikko(&d.socket, &["pending"]);
     assert_eq!(out, "Nothing is waiting for you.\n");
+}
+
+#[test]
+fn pending_says_so_when_the_approvals_cannot_be_listed() {
+    // Not "Nothing is waiting for you": an approval may be waiting.
+    let a = uuid::Uuid::new_v4();
+    for failure in [
+        Response::Refused {
+            message: "That isn't allowed now.".into(),
+            place: None,
+        },
+        Response::Error {
+            message: "Something went wrong.".into(),
+        },
+    ] {
+        let (sock, _d) =
+            pending_daemon_answering(vec![], vec![question(a, "x")], move || failure.clone());
+        let out = assert_cmd::Command::new(env!("CARGO_BIN_EXE_pikko"))
+            .arg("--socket")
+            .arg(&sock)
+            .arg("pending")
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_ne!(out.status.code(), Some(0), "{said}");
+        assert!(!said.contains("Nothing is waiting"), "{said}");
+        assert!(!said.is_empty());
+    }
 }
