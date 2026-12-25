@@ -29,7 +29,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build the stub ISO, then boot it with Secure Boot
         run: os/docker/os-run.sh --privileged --both os/docker/image-tests/t_boot.sh
   grub-menu:
@@ -37,7 +37,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: The live menu under Secure Boot (plain text, no errors) and without it (the theme)
         run: os/docker/os-run.sh --privileged --both os/docker/image-tests/t_grub_menu.sh
   browser-sandbox:
@@ -45,7 +45,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Boot the stub ISO and check the browser's sandbox and codecs
         run: os/docker/os-run.sh --privileged --both os/docker/image-tests/t_browser_sandbox.sh
   memory:
@@ -54,6 +54,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Boot the stub ISO with 8 GB and report whole-system memory
         run: os/docker/os-run.sh --privileged --both os/docker/image-tests/t_memory.sh

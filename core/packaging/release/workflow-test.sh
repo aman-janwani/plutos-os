@@ -345,4 +345,11 @@ grep -q '^NOT_TESTS = ("testing-channel", "full-report", "labwc-upstream")$' "$r
 # sign-addons.yml signs only a commit with a green full run.
 # shellcheck disable=SC2016 # literal workflow text
 grep -q 'python3 tools/ci-full-run.py green "$GITHUB_SHA"' "$root/.github/workflows/sign-addons.yml" || fail "sign-addons.yml does not require a green full run"
+# Every action from outside this repository is named by a full commit, with its version in
+# a comment after it (Dependabot moves both together). Local ones (./...) are exempt.
+for f in "$root"/.github/workflows/*.yml "$root"/.github/actions/*/action.yml; do
+    bad=$(grep -nE '^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]' "$f" | grep -vE 'uses:[[:space:]]+\./' |
+        grep -vE 'uses:[[:space:]]+[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40} # v?[0-9]+(\.[0-9]+)*[[:space:]]*$' || true)
+    [ -z "$bad" ] || fail "$(basename "$f"): an outside action is not named by a full commit and its version: $bad"
+done
 echo "WORKFLOW TEST OK"
