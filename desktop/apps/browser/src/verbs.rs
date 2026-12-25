@@ -45,7 +45,8 @@ pub const CANT_UNDO: &str = "I can't take that back any more.";
 /// without a sign-in in it, as written. Anything else (a file, data, a
 /// script, plain http elsewhere) is refused with [`NOT_A_SITE`].
 pub fn target(url: &str) -> Result<String, &'static str> {
-    let url = url.trim();
+    // As given: an address with a space or a line break in it, even at its
+    // ends, is not taken.
     if url.is_empty()
         || url.chars().any(|c| c.is_control() || c.is_whitespace())
         || Site::from_url(url).is_none()
