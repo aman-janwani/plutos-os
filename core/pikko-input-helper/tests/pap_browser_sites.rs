@@ -540,7 +540,8 @@ async fn invoke_under_an_allowed_site_reaches_the_browser() {
     let seen = mirror_of(&read(&mut d, &native));
     let d = Mutex::new(d);
     let env = Env::default();
-    let task = invoke(&d, &native, &RequestIds::new(), &env, press(&seen, link(&seen)));
+    let ids = RequestIds::new();
+    let task = invoke(&d, &native, &ids, &env, press(&seen, link(&seen)));
     let (out, got) = tokio::join!(task, async { rx.recv().await });
     assert!(got.is_some(), "the press went to the browser");
     assert!(out.is_ok());
