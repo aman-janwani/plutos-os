@@ -142,10 +142,21 @@ fn now_unix() -> u64 {
 impl Store {
     /// Reads the state, or makes the computer's key pair the first time.
     pub fn open(secrets: Arc<dyn SecretStore>) -> Result<Store, StoreError> {
-        let existing = secrets
-            .get(SECRET_NAME)
-            .filter(|s| !s.is_empty())
-            .and_then(|s| serde_json::from_str::<State>(&s).ok());
+        // Only "nothing saved" is a first start. A keyring that doesn't answer,
+        // or a record that can't be read, must not be written over: that would
+        // forget every paired phone.
+        let saved = secrets.read(SECRET_NAME).map_err(|_| {
+            StoreError(
+                "The keyring didn't answer, so I left your phones as they are. Unlock it, then try again."
+                    .into(),
+            )
+        })?;
+        let existing = match saved.filter(|s| !s.is_empty()) {
+            None => None,
+            Some(text) => Some(serde_json::from_str::<State>(&text).map_err(|_| {
+                StoreError("The saved phones couldn't be read, so I left them as they are.".into())
+            })?),
+        };
         let state = match existing {
             Some(s) => s,
             None => {

@@ -9,6 +9,13 @@ pub struct SecretError(pub String);
 
 pub trait SecretStore: Send + Sync {
     fn get(&self, name: &str) -> Option<String>;
+    /// Like `get`, but tells "nothing is saved under that name" (`Ok(None)`)
+    /// from "I couldn't ask the keyring" (`Err`), so a caller that would
+    /// start afresh on `None` doesn't do it just because the keyring didn't
+    /// answer. A store that can't tell the two apart reports `get`'s answer.
+    fn read(&self, name: &str) -> Result<Option<String>, SecretError> {
+        Ok(self.get(name))
+    }
     fn set(&self, name: &str, value: &str) -> Result<(), SecretError>;
 }
 
@@ -44,6 +51,23 @@ impl KeyringStore {
 
 #[cfg(target_os = "linux")]
 impl SecretStore for KeyringStore {
+    fn read(&self, name: &str) -> Result<Option<String>, SecretError> {
+        use secret_service::{EncryptionType, blocking::SecretService};
+        let err = |e: secret_service::Error| SecretError(e.to_string());
+        let ss = SecretService::connect(EncryptionType::Dh).map_err(err)?;
+        let found = ss.search_items(Self::attrs(name)).map_err(err)?;
+        let Some(item) = found.unlocked.first().or(found.locked.first()) else {
+            return Ok(None);
+        };
+        if item.is_locked().map_err(err)? {
+            item.unlock().map_err(err)?;
+        }
+        let bytes = item.get_secret().map_err(err)?;
+        String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|_| SecretError("it isn't text".into()))
+    }
+
     fn get(&self, name: &str) -> Option<String> {
         use secret_service::{EncryptionType, blocking::SecretService};
         let ss = SecretService::connect(EncryptionType::Dh).ok()?;
@@ -91,6 +115,18 @@ impl MacKeychainStore {
 
 #[cfg(target_os = "macos")]
 impl SecretStore for MacKeychainStore {
+    fn read(&self, name: &str) -> Result<Option<String>, SecretError> {
+        /// errSecItemNotFound: nothing is saved under that name.
+        const NOT_FOUND: i32 = -25300;
+        match security_framework::passwords::get_generic_password(KEYCHAIN_SERVICE, name) {
+            Ok(bytes) => String::from_utf8(bytes)
+                .map(Some)
+                .map_err(|_| SecretError("it isn't text".into())),
+            Err(e) if e.code() == NOT_FOUND => Ok(None),
+            Err(e) => Err(SecretError(e.to_string())),
+        }
+    }
+
     fn get(&self, name: &str) -> Option<String> {
         let bytes =
             security_framework::passwords::get_generic_password(KEYCHAIN_SERVICE, name).ok()?;

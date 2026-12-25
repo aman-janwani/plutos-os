@@ -187,6 +187,67 @@ fn a_handshake_for_one_room_fails_in_another() {
     assert!(noise::read(&mut c, &m1).is_err());
 }
 
+/// A keyring that can fail to answer, as when its unlock prompt is dismissed.
+struct FlakyKeyring {
+    inner: MemoryStore,
+    fail_reads: std::sync::atomic::AtomicBool,
+}
+
+impl SecretStore for FlakyKeyring {
+    fn get(&self, name: &str) -> Option<String> {
+        self.inner.get(name)
+    }
+    fn read(&self, name: &str) -> Result<Option<String>, pikko_agent::secrets::SecretError> {
+        if self.fail_reads.load(std::sync::atomic::Ordering::SeqCst) {
+            Err(pikko_agent::secrets::SecretError("no answer".into()))
+        } else {
+            Ok(self.inner.get(name))
+        }
+    }
+    fn set(&self, name: &str, value: &str) -> Result<(), pikko_agent::secrets::SecretError> {
+        self.inner.set(name, value)
+    }
+}
+
+#[test]
+fn a_keyring_that_does_not_answer_does_not_forget_the_phones() {
+    let keyring = Arc::new(FlakyKeyring {
+        inner: MemoryStore::default(),
+        fail_reads: false.into(),
+    });
+    let store = Store::open(keyring.clone()).unwrap();
+    let key = store.public_key();
+    store
+        .add_phone("Pixel 8", &[9u8; 32], &[4u8; 65], Level::ViewAndApprove)
+        .unwrap();
+    let before = keyring.inner.get(SECRET_NAME).unwrap();
+    // The keyring gives no answer: opening says so, and changes nothing.
+    keyring
+        .fail_reads
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let err = Store::open(keyring.clone()).err().expect("an error");
+    assert!(err.to_string().contains("keyring"), "{err}");
+    assert_eq!(keyring.inner.get(SECRET_NAME).unwrap(), before);
+    // When it answers again, the phones and the key are still there.
+    keyring
+        .fail_reads
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let again = Store::open(keyring.clone()).unwrap();
+    assert_eq!(again.phones().len(), 1);
+    assert_eq!(again.public_key(), key);
+}
+
+#[test]
+fn a_saved_record_that_cannot_be_read_is_left_alone() {
+    let secrets = Arc::new(MemoryStore::default());
+    secrets.set(SECRET_NAME, "{ not json").unwrap();
+    let err = Store::open(secrets.clone()).err().expect("an error");
+    assert!(err.to_string().contains("saved"), "{err}");
+    assert_eq!(secrets.get(SECRET_NAME).unwrap(), "{ not json");
+    // Nothing saved at all is a first start, as before.
+    assert!(Store::open(Arc::new(MemoryStore::default())).is_ok());
+}
+
 #[test]
 fn the_store_keeps_phones_in_the_secret_store_and_removing_all_changes_the_key() {
     let secrets = Arc::new(MemoryStore::default());
