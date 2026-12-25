@@ -22,6 +22,8 @@ A window opens with a name, minutes, Start and "Tea: 5:00, not started".
 | [`org.example.Timer.svg`](org.example.Timer.svg) | Its icon |
 | [`test_timer.py`](test_timer.py) | Tests for the time and status words. They need no display |
 
+The timer takes up to 180 minutes. An hour or more is written `2:00:00`, shorter times `59:59`, which is easier to read and to hear.
+
 ## Test it
 
 `time_left` and `status` sit above the GTK import, so they run without a display or GTK installed:

@@ -40,5 +40,19 @@ class Status(unittest.TestCase):
         self.assertEqual(status("", 30, 60), "Timer: 0:30 left")
 
 
+class TimeLeftHours(unittest.TestCase):
+    def test_just_under_an_hour_stays_minutes_and_seconds(self):
+        self.assertEqual(time_left(3599), "59:59")
+
+    def test_an_hour_shows_hours(self):
+        self.assertEqual(time_left(3600), "1:00:00")
+
+    def test_longest_timer(self):
+        self.assertEqual(time_left(10800), "3:00:00")
+
+    def test_hours_pad_minutes_and_seconds(self):
+        self.assertEqual(time_left(3600 + 5 * 60 + 7), "1:05:07")
+
+
 if __name__ == "__main__":
     unittest.main()
