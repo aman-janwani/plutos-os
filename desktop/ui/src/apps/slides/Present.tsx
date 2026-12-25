@@ -2,7 +2,7 @@
 // Down and Down go on; Left, Page Up, Backspace and Up go back; Home and End
 // jump; Esc ends it. Enter and Space press a button that has the keyboard
 // instead. The page never leaves this view by itself.
-import { useEffect } from "preact/hooks";
+import { useEffect, useRef } from "preact/hooks";
 import { SlideView } from "./SlideView";
 import type { Deck } from "./types";
 
@@ -55,6 +55,10 @@ function pressesItself(target: EventTarget | null): boolean {
 
 /** Keys for a show or presenter view: calls `go` with the new index, `end` on Esc. */
 export function useShowKeys(index: number, count: number, go: (i: number) => void, end: () => void): void {
+  // The listener is added once and reads what is current from here. Adding it
+  // again after each paint left a gap in which a key still used the old slide.
+  const now = useRef({ index, count, go, end });
+  now.current = { index, count, go, end };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -63,12 +67,19 @@ export function useShowKeys(index: number, count: number, go: (i: number) => voi
       // Enter and Space press a focused button; they only turn the slide when none has the keyboard.
       if ((e.key === "Enter" || e.key === " ") && pressesItself(e.target)) return;
       e.preventDefault();
-      if (step === "end") end();
-      else go(move(index, count, step));
+      const c = now.current;
+      if (step === "end") {
+        c.end();
+        return;
+      }
+      // The slide this key went to is the one the next key starts from, even before the page has painted.
+      const next = move(c.index, c.count, step);
+      c.index = next;
+      c.go(next);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [index, count, go, end]);
+  }, []);
 }
 
 export function Present({ deck, index, go, end }: { deck: Deck; index: number; go: (i: number) => void; end: () => void }) {

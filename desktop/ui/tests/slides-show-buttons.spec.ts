@@ -46,3 +46,32 @@ test("Presenter view: Enter and Space press Back and End, and otherwise go on", 
   await page.keyboard.press("Space");
   await expect(presenter).toHaveCount(0);
 });
+
+test("Presenter view: two keys in a row each go from the slide the one before reached", async ({ page }) => {
+  await page.route(`**${DECK_URL}`, (r) =>
+    r.fulfill({ contentType: "text/javascript", body: `window.__pikkoSlidesBody = ${JSON.stringify(DECK)};` }),
+  );
+  await mountApp(page, "office", {
+    replies: {
+      office_recent: { files: [] },
+      slides_new: { name: "Untitled", saved: false, body_url: DECK_URL },
+      slides_present: { mode: "presenter" },
+    },
+  });
+  await expect.poll(async () => (await appCalls(page)).some((c) => c.call === "office_dirty")).toBe(true);
+  await page.getByRole("button", { name: "New presentation", exact: true }).click();
+  const frame = page.frameLocator('iframe[title^="Presentation"]');
+  await frame.getByRole("button", { name: "Present", exact: true }).click();
+  const presenter = frame.getByTestId("presenter");
+  const where = presenter.getByText(/^\d+ \/ 3$/);
+  await expect(where).toHaveText("1 / 3");
+  // Both keys arrive before the page has painted the first one's slide.
+  await frame.locator("body").evaluate(() => {
+    for (const key of ["ArrowRight", "ArrowRight"]) window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  });
+  await expect(where).toHaveText("3 / 3");
+  await frame.locator("body").evaluate(() => {
+    for (const key of ["ArrowLeft", "ArrowLeft"]) window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  });
+  await expect(where).toHaveText("1 / 3");
+});
