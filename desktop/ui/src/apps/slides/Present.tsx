@@ -2,7 +2,7 @@
 // Down and Down go on; Left, Page Up, Backspace and Up go back; Home and End
 // jump; Esc ends it. Enter and Space press a button that has the keyboard
 // instead. The page never leaves this view by itself.
-import { useEffect, useRef } from "preact/hooks";
+import { useLayoutEffect, useRef } from "preact/hooks";
 import { SlideView } from "./SlideView";
 import type { Deck } from "./types";
 
@@ -59,7 +59,8 @@ export function useShowKeys(index: number, count: number, go: (i: number) => voi
   // again after each paint left a gap in which a key still used the old slide.
   const now = useRef({ index, count, go, end });
   now.current = { index, count, go, end };
-  useEffect(() => {
+  // Before the first paint: a key pressed in the first frame of the show is not lost.
+  useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const step = stepFor(e.key);
