@@ -18,6 +18,56 @@ fn brightness_up() {
 }
 
 #[test]
+fn everyday_words_for_louder_and_brighter() {
+    let up_vol = direct("audio.adjust_volume", json!({"delta": 10}));
+    let down_vol = direct("audio.adjust_volume", json!({"delta": -10}));
+    let up_br = direct("display.adjust_brightness", json!({"delta": 10}));
+    let down_br = direct("display.adjust_brightness", json!({"delta": -10}));
+    for t in [
+        "louder",
+        "Louder please",
+        "make it louder",
+        "make it a bit louder",
+        "please make it louder",
+        "make it louder a bit please",
+        "Louder!",
+    ] {
+        assert_eq!(route(t, false), up_vol, "{t}");
+    }
+    for t in [
+        "quieter",
+        "softer",
+        "make it a bit quieter",
+        "please make it softer",
+    ] {
+        assert_eq!(route(t, false), down_vol, "{t}");
+    }
+    for t in [
+        "brighter",
+        "make it brighter",
+        "make it a bit brighter please",
+    ] {
+        assert_eq!(route(t, false), up_br, "{t}");
+    }
+    for t in [
+        "dimmer",
+        "darker",
+        "make it a little dimmer",
+        "please make it darker",
+    ] {
+        assert_eq!(route(t, false), down_br, "{t}");
+    }
+    for t in [
+        "why is it so quiet",
+        "it is too loud",
+        "make it louder than the neighbours",
+        "make the quieter option the default",
+    ] {
+        assert_eq!(route(t, false), Route::Local, "{t}");
+    }
+}
+
+#[test]
 fn volume_down() {
     assert_eq!(
         route("turn the volume down", false),
