@@ -136,16 +136,29 @@ fn memory(s: &dyn Sys) -> PartResult {
     let Some(kb) = kb else {
         return PartResult::unknown(Part::Memory);
     };
-    let bytes = kb * 1024;
-    let gb = bytes as f64 / 1e9;
+    let bytes = kb.saturating_mul(1024);
+    let gb = sticker_gb(kb);
     if bytes >= MIN_MEMORY_BYTES {
-        ok(Part::Memory, format!("{gb:.0} GB of memory. Plenty."))
+        ok(Part::Memory, format!("{gb} GB of memory. Plenty."))
+    } else if gb >= 8 {
+        // Under the limit, but it would round to "8 GB", the size it needs.
+        no(
+            Part::Memory,
+            "This computer has a little less than 8 GB of memory. Plutos OS needs at least 8 GB.",
+        )
     } else {
         no(
             Part::Memory,
-            format!("This computer has {gb:.1} GB of memory. Plutos OS needs at least 8 GB."),
+            format!("This computer has {gb} GB of memory. Plutos OS needs at least 8 GB."),
         )
     }
+}
+
+/// Memory as it is sold: `MemTotal` is a little under the real size (the
+/// firmware and kernel keep a share), and sellers count memory in binary
+/// gigabytes, so round KiB up to the next whole GiB. 15.4 GiB reads 16.
+fn sticker_gb(kib: u64) -> u64 {
+    kib.div_ceil(1 << 20)
 }
 
 fn storage(s: &dyn Sys) -> PartResult {
