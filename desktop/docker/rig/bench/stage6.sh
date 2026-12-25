@@ -14,8 +14,9 @@
 # agentd starts it (the test driver, copied as agentd):
 #   still     nothing on the canvas changes; the canvas is asked for back
 #             to back
-#   anim-50   the top half of the canvas changes every frame (about 60 a
-#             second); asked for back to back, so the cap sets the pace
+#   anim-50   the top half of the canvas changes every frame (about 30 a
+#             second, a new colour each time); asked for back to back, so
+#             the cap sets the pace
 #   anim-100  all of it changes every frame; asked for back to back
 #   idle-100  all of it changes every frame, but after the first picture
 #             nobody asks: what the helper costs while a canvas it has

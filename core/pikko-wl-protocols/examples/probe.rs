@@ -143,7 +143,7 @@
 //!                            runs until killed
 //!   probe pap-anim APP_ID WxH PERCENT  a plain window of that size whose
 //!                            top PERCENT % changes colour every frame (about
-//!                            60 a second), the rest still; 0 never changes.
+//!                            30 a second), the rest still; 0 never changes.
 //!                            Prints {"mapped":true} and runs until stopped
 //!                            (the canvas bench, PAP stage 6)
 //!   probe pap-lock           locks the session (ext-session-lock) with one
@@ -3025,27 +3025,27 @@ mod linux {
             Ok(buf)
         }
 
-        /// A WIDTH x HEIGHT buffer: its top `band` rows `top`, the rest `rest`.
-        fn buffer_split(
+        /// Two WIDTH x HEIGHT buffers in one pool, both `rest` all over, and
+        /// the memfd behind them (the second starts `stride * height` in).
+        fn buffer_pair(
             shm: &WlShm,
             qh: &QueueHandle<Pap>,
             (width, height): (i32, i32),
-            band: i32,
-            top: [u8; 3],
             rest: [u8; 3],
-        ) -> Result<WlBuffer, String> {
+        ) -> Result<(File, [WlBuffer; 2]), String> {
             let stride = width * 4;
-            let len = (stride * height) as usize;
-            let mut f = memfd(c"probe-split", 0)?;
-            let split = (stride * band.clamp(0, height)) as usize;
-            let mut px: Vec<u8> = [top[2], top[1], top[0], 0xFF].repeat(split / 4);
-            px.extend([rest[2], rest[1], rest[0], 0xFF].repeat((len - split) / 4));
+            let one = (stride * height) as usize;
+            let mut f = memfd(c"probe-anim", 0)?;
+            let px: Vec<u8> = [rest[2], rest[1], rest[0], 0xFF].repeat(one / 4);
             f.write_all(&px).map_err(|e| format!("buffer: {e}"))?;
-            let pool = shm.create_pool(f.as_fd(), len as i32, qh, ());
-            let buf =
-                pool.create_buffer(0, width, height, stride, wl_shm::Format::Xrgb8888, qh, ());
+            f.write_all(&px).map_err(|e| format!("buffer: {e}"))?;
+            let pool = shm.create_pool(f.as_fd(), (2 * one) as i32, qh, ());
+            let make = |at: usize| {
+                pool.create_buffer(at as i32, width, height, stride, wl_shm::Format::Xrgb8888, qh, ())
+            };
+            let bufs = [make(0), make(one)];
             pool.destroy();
-            Ok(buf)
+            Ok((f, bufs))
         }
 
         fn colour(s: &str) -> Result<[u8; 3], String> {
@@ -3194,11 +3194,12 @@ mod linux {
 
         /// `pap-anim`: a plain window of WxH (no tree: with `pixels` it is one
         /// canvas, Task 34) whose top PERCENT % changes colour every frame,
-        /// about 60 a second, and the rest stays still; 0 is a window that
+        /// about 30 a second, never to a colour it had, and the rest stays still; 0 is a window that
         /// never changes. For the canvas bench (PAP stage 6,
         /// desktop/docker/rig/bench/stage6.sh). Prints `{"mapped":true}`,
         /// then runs until it is stopped.
         pub fn anim_app(app: &str, dims: &str, percent: &str) -> Result<(), String> {
+            use std::os::unix::fs::FileExt;
             let (w, h) = size(dims)?;
             let pct: i32 = percent
                 .parse()
@@ -3225,25 +3226,36 @@ mod linux {
             let top = xdg.get_toplevel(&qh, ());
             top.set_app_id(app.to_string());
             top.set_title("AnimProbe".to_string());
-            let still = [0x20, 0x40, 0x80];
-            let a = buffer_split(&shm, &qh, (w, h), band, [0xFF, 0x80, 0x00], still)?;
-            let b = buffer_split(&shm, &qh, (w, h), band, [0x00, 0xC0, 0x40], still)?;
-            if !map_xdg(&mut queue, &mut state, (&surface, &xdg, 1), &a, (w, h))? {
+            let (file, bufs) = buffer_pair(&shm, &qh, (w, h), [0x20, 0x40, 0x80])?;
+            if !map_xdg(&mut queue, &mut state, (&surface, &xdg, 1), &bufs[0], (w, h))? {
                 return Ok(());
             }
             emit("{\"mapped\":true}");
-            let mut flip = false;
+            // Every frame the band gets a colour it never had before (from
+            // the frame's number), drawn into the buffer not on screen, so
+            // any two pictures of it differ wherever it is.
+            let one = (w * 4 * h) as u64;
+            let mut band_px = vec![0u8; (w * 4 * band) as usize];
+            let mut frame: u32 = 0;
             loop {
                 if band > 0 {
-                    flip = !flip;
-                    surface.attach(Some(if flip { &b } else { &a }), 0, 0);
+                    frame = frame.wrapping_add(1);
+                    let back = (frame % 2) as usize;
+                    let c = frame.wrapping_mul(2_654_435_761);
+                    let px = [(c >> 8) as u8, (c >> 16) as u8, (c >> 24) as u8, 0xFF];
+                    for chunk in band_px.chunks_exact_mut(4) {
+                        chunk.copy_from_slice(&px);
+                    }
+                    file.write_all_at(&band_px, back as u64 * one)
+                        .map_err(|e| format!("buffer: {e}"))?;
+                    surface.attach(Some(&bufs[back]), 0, 0);
                     surface.damage_buffer(0, 0, w, band);
                     surface.commit();
                 }
                 if !roundtrip(&mut queue, &mut state)? {
                     return Ok(());
                 }
-                std::thread::sleep(Duration::from_millis(if band > 0 { 16 } else { 100 }));
+                std::thread::sleep(Duration::from_millis(if band > 0 { 33 } else { 100 }));
             }
         }
 

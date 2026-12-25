@@ -130,7 +130,7 @@ KIB=262144
 # ---- snapshot time: the target at three sizes
 for rows in $ROW_SIZES; do
   measure "snapshot-target-$rows" "{\"app\":\"target\",\"rows\":$rows,\"ring\":$KIB}" \
-    "snapshot=$SNAPS" "$(target "$KIB" "$rows" 16)" "$AK_WIN"
+    "snapshot=$SNAPS" "$(target "$KIB" "$rows" 16)" "$AK_ID"
 done
 
 # ---- snapshot time: Plutos's own apps, read over their rings
@@ -160,16 +160,16 @@ fi
 
 # ---- invoke round trip: presses of the target's counter
 measure invoke-target-40 "{\"app\":\"target\",\"rows\":40,\"ring\":$KIB}" \
-  "invoke=$PRESSES" "$(target "$KIB" 40 16)" "$AK_WIN"
+  "invoke=$PRESSES" "$(target "$KIB" 40 16)" "$AK_ID"
 measure invoke-target-5000 "{\"app\":\"target\",\"rows\":5000,\"ring\":$KIB}" \
-  "invoke=$BIG_PRESSES" "$(target "$KIB" 5000 16)" "$AK_WIN"
+  "invoke=$BIG_PRESSES" "$(target "$KIB" 5000 16)" "$AK_ID"
 
 # ---- ring overflow and resync: floods at three ring sizes and three paces
 for ring in $RINGS; do
   for pace in $PACES; do
     for ((k = 1; k <= FLOODS; k++)); do
       measure "flood-$ring-$pace-$k" "{\"app\":\"target\",\"rows\":40,\"ring\":$ring,\"per_turn\":$pace,\"try\":$k}" \
-        "flood=4194304" "$(target "$ring" 40 "$pace")" "$AK_WIN"
+        "flood=4194304" "$(target "$ring" 40 "$pace")" "$AK_ID"
     done
   done
 done
