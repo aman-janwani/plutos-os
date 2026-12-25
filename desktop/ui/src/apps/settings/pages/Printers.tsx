@@ -6,7 +6,7 @@
 // token it was given. Each button's name says which printer or scanner it acts
 // on ("Remove Office laser"), its visible words first. Errors are the plain
 // words the computer gives.
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useState } from "preact/hooks";
 import type { FoundPrinterView } from "../../../gen/apps/FoundPrinterView";
 import type { PrintDiscoverReply } from "../../../gen/apps/PrintDiscoverReply";
 import type { PrintListReply } from "../../../gen/apps/PrintListReply";
@@ -15,6 +15,7 @@ import type { PrinterView } from "../../../gen/apps/PrinterView";
 import type { ScanDoneReply } from "../../../gen/apps/ScanDoneReply";
 import type { ScanListReply } from "../../../gen/apps/ScanListReply";
 import { appCall } from "@plutos/app/appbridge";
+import { useAskFocus } from "./ask";
 import "./small.css";
 
 const words = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -40,7 +41,11 @@ export function Printers() {
   const [asking, setAsking] = useState<Asking | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const cancel = useRef<HTMLButtonElement>(null);
+  const box = useAskFocus(asking !== null);
+  const dismiss = () => {
+    box.returning();
+    setAsking(null);
+  };
 
   const fail = useCallback((e: unknown) => setError(words(e)), []);
 
@@ -48,10 +53,6 @@ export function Printers() {
     appCall({ call: "print_list" }).then((r) => setList(r as PrintListReply), fail);
     appCall({ call: "scan_list" }).then((r) => setScanners(r as ScanListReply), fail);
   }, [fail]);
-
-  useEffect(() => {
-    if (asking) cancel.current?.focus();
-  }, [asking]);
 
   /** A call that changes a printer; it replies with the new list. */
   const change = (call: Parameters<typeof appCall>[0]) => {
@@ -146,7 +147,10 @@ export function Printers() {
                         class="small-button"
                         aria-label={`Remove ${p.name}`}
                         disabled={busy}
-                        onClick={() => setAsking({ kind: "remove", name: p.name })}
+                        onClick={(e) => {
+                          box.openedBy(e.currentTarget);
+                          setAsking({ kind: "remove", name: p.name });
+                        }}
                       >
                         Remove
                       </button>
@@ -181,7 +185,10 @@ export function Printers() {
                         class="small-button"
                         aria-label={`Add ${f.name}`}
                         disabled={busy}
-                        onClick={() => setAsking({ kind: "add", found: f })}
+                        onClick={(e) => {
+                          box.openedBy(e.currentTarget);
+                          setAsking({ kind: "add", found: f });
+                        }}
                       >
                         Add
                       </button>
@@ -191,7 +198,13 @@ export function Printers() {
               )
             ) : null}
             {asking ? (
-              <div class="small-ask" role="alertdialog" aria-labelledby="print-ask-h" aria-describedby="print-ask-d">
+              <div
+                class="small-ask"
+                role="alertdialog"
+                aria-labelledby="print-ask-h"
+                aria-describedby="print-ask-d"
+                onKeyDown={box.escape(dismiss)}
+              >
                 <p id="print-ask-h" class="small-ask-h">
                   {asking.kind === "add" ? "Add this printer?" : "Remove this printer?"}
                 </p>
@@ -214,7 +227,7 @@ export function Printers() {
                   >
                     {asking.kind === "add" ? "Add" : "Remove"}
                   </button>
-                  <button type="button" class="small-button" ref={cancel} onClick={() => setAsking(null)}>
+                  <button type="button" class="small-button" ref={box.cancel} onClick={dismiss}>
                     Cancel
                   </button>
                 </div>
