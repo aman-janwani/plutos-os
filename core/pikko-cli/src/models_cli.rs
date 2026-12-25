@@ -29,6 +29,9 @@ fn price_words(per_token: &str) -> String {
         return "price not known".into();
     };
     let per_million = per_token * 1_000_000.0;
+    if !per_million.is_finite() {
+        return "price not known".into();
+    }
     if per_million == 0.0 {
         "free".into()
     } else if per_million < 0.005 {
@@ -134,6 +137,7 @@ mod tests {
             ("-1", "price not known"),
             ("NaN", "price not known"),
             ("inf", "price not known"),
+            ("1e303", "price not known"),
         ] {
             assert_eq!(price_words(given), said, "price {given:?}");
         }
