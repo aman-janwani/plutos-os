@@ -334,14 +334,16 @@ jobs:
           done
           [ -s "$RUNNER_TEMP/trim" ] || { echo "::error::no trim level produced an ISO"; exit 1; }
           ls -l "$out"
-      - name: Boot the result to the greeter and take screenshots
+      - name: Boot the result to the greeter and take screenshots (and the desktop's journal)
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: os/docker/os-run.sh --role run bash os/image/boot-screenshot.sh "/work/iso/pikko-os-$VERSION-amd64.iso" /work/shots
       - uses: actions/upload-artifact@v7
         with:
           name: image-screenshots
-          path: os/target/work/shots/*.png
+          path: |
+            os/target/work/shots/*.png
+            os/target/work/shots/shell-journal.txt
       - name: Sign the checksums and check the signature before anything is uploaded
         env:
           PIKKO_IMAGE_SIGNING_KEY: ${{ secrets.PIKKO_IMAGE_SIGNING_KEY }}
