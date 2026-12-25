@@ -1,4 +1,4 @@
-//! `pikko`: a command-line client for the Pikko assistant.
+//! `pikko`: a command-line client for the Plutos assistant.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -60,7 +60,7 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<TierCmd>,
     },
-    /// Show whether Pikko updates itself, or turn that on or off.
+    /// Show whether Plutos updates itself, or turn that on or off.
     Updates {
         #[command(subcommand)]
         action: Option<UpdatesCmd>,
@@ -71,19 +71,19 @@ enum Cmd {
         #[arg(long)]
         window: Option<String>,
     },
-    /// Ask Pikko to do something on the screen, for example: pikko do "open the calculator"
+    /// Ask Plutos to do something on the screen, for example: pikko do "open the calculator"
     Do {
         /// Allow this even while the screen is shared or a call is on.
         #[arg(long)]
         even_while_sharing: bool,
-        /// Do it yourself: Pikko points at each step and waits for you to do
+        /// Do it yourself: Plutos points at each step and waits for you to do
         /// it. It never clicks or types.
         #[arg(long)]
         show_me: bool,
         #[arg(required = true, num_args = 1..)]
         goal: Vec<String>,
     },
-    /// Stop what Pikko is doing on the screen.
+    /// Stop what Plutos is doing on the screen.
     Stop,
     /// Show what is waiting for your answer.
     Pending {
@@ -91,7 +91,7 @@ enum Cmd {
         #[arg(long)]
         ids: bool,
     },
-    /// Let Pikko see and use the screen, or stop it. Without a word: show which.
+    /// Let Plutos see and use the screen, or stop it. Without a word: show which.
     ScreenAccess { state: Option<ScreenState> },
     /// See what the assistant sees on the screen.
     Pap {
@@ -146,7 +146,7 @@ enum ModelsCmd {
 enum UpdatesCmd {
     /// Show whether automatic updates are on, this version and the last check.
     Status,
-    /// Let Pikko install its own updates (the default).
+    /// Let Plutos install its own updates (the default).
     On,
     /// Stop automatic updates. On Ubuntu this needs: sudo pikko updates off
     Off,
@@ -156,7 +156,7 @@ enum UpdatesCmd {
         /// Leave out to show the channel.
         name: Option<ChannelName>,
     },
-    /// Update Pikko right now and say what happened (Ubuntu). Needs: sudo pikko updates now
+    /// Update Plutos right now and say what happened (Ubuntu). Needs: sudo pikko updates now
     Now,
 }
 
@@ -625,6 +625,37 @@ mod tests {
     fn user_only_and_unknown_tiers_are_not_choices() {
         for input in ["user_only", "user-only", tier_words(Tier::UserOnly), "ask"] {
             assert_eq!(parse_tier(input), None, "{input}");
+        }
+    }
+
+    /// The product is Plutos; only the command is called pikko.
+    #[test]
+    fn help_and_services_call_the_product_plutos() {
+        use clap::CommandFactory;
+
+        fn walk(cmd: &mut clap::Command, path: &str, out: &mut Vec<String>) {
+            out.push(format!("{path}:\n{}", cmd.render_long_help()));
+            for sub in cmd.get_subcommands_mut() {
+                let name = format!("{path} {}", sub.get_name());
+                walk(sub, &name, out);
+            }
+        }
+
+        let mut pages = Vec::new();
+        walk(&mut super::Cli::command(), "pikko", &mut pages);
+        for page in &pages {
+            assert!(!page.contains("Pikko"), "old product name in:\n{page}");
+        }
+        for unit in ["pikko-agentd.service", "pikko-linkd.service"] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../packaging")
+                .join(unit);
+            let text = std::fs::read_to_string(&path).unwrap();
+            let description = text
+                .lines()
+                .find(|l| l.starts_with("Description="))
+                .unwrap();
+            assert!(!description.contains("Pikko"), "{unit}: {description}");
         }
     }
 
