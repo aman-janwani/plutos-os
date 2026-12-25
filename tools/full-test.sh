@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2329 # the st_ functions are called by name, as "st_$s"
 # Everything CI checks (.github/workflows/ci.yml and image.yml), on one Linux x86_64
 # machine with Docker and KVM, in Docker only: the jobs CI runs with cargo on the
 # runner itself run inside the rig image here. Meant for the test box:
@@ -8,8 +9,8 @@
 # test-artifacts/full/<stage>.log, and a summary ends the run. Exits non-zero
 # when any stage failed, and 2 for a stage name it doesn't know.
 # STAGE names (default: all, in this order):
-#   attribution fmt core desktop-logic notices ui session cc office appsrc pap
-#   os core-package desktop-package apps-package firefox packaging-scripts image
+#   attribution tools fmt core desktop-logic notices ui session cc office appsrc
+#   pap os core-package desktop-package apps-package firefox packaging-scripts image
 # To rerun only some tests of a long stage, name them (space-separated):
 #   FULL_TEST_SESSION="units lock" tools/full-test.sh session
 #     session-tests/run.sh runs only those; the cargo and app tests are skipped.
@@ -38,10 +39,10 @@ export PIKKO_RIG_APPARMOR="${PIKKO_RIG_APPARMOR-}"
 export QEMU_ALLOW_KVM="${QEMU_ALLOW_KVM-1}"
 DMEM=(); [ -n "$PIKKO_DOCKER_MEMORY" ] && DMEM=(--memory "$PIKKO_DOCKER_MEMORY" --memory-swap "$PIKKO_DOCKER_MEMORY")
 
-ALL=(attribution fmt core desktop-logic notices ui session cc office appsrc pap
-  os core-package desktop-package apps-package firefox packaging-scripts image)
+ALL=(attribution tools fmt core desktop-logic notices ui session cc office appsrc
+  pap os core-package desktop-package apps-package firefox packaging-scripts image)
 usage() { # the comment at the top of this file, then the stage names
-  sed -n '2,/^set /p' "$SELF" | sed -e '$d' -e 's/^# \{0,1\}//'
+  sed -n '2,/^set /p' "$SELF" | sed -e '$d' -e '/^# shellcheck /d' -e 's/^# \{0,1\}//'
   echo
   echo "Stages: ${ALL[*]}"
 }
@@ -65,8 +66,16 @@ ui_deps() { [ "$ui_deps_done" = 1 ] || { $UI npm ci && ui_deps_done=1; }; }
 st_attribution() {
   sh core/docker/no-attribution-test.sh && core/docker/no-attribution.sh "origin/main..HEAD"
 }
+# CI: none yet (a GitHub-hosted job could run the same commands; it has shellcheck)
+st_tools() {
+  # Every script in tools/ through shellcheck, and the tests of the tools themselves.
+  docker run --rm ${DMEM[@]+"${DMEM[@]}"} -v "$PWD":/src -w /src ubuntu:26.04 bash -c '
+    apt-get -qq update >/dev/null && apt-get -qq install -y shellcheck git >/dev/null &&
+    sh tools/shellcheck.test.sh && sh tools/shellcheck.sh && bash tools/full-test.test.sh'
+}
 # CI: ci.yml desktop-logic (its rustfmt step)
 st_fmt() {
+  # shellcheck disable=SC2016 # $w is the rig's, expanded inside the container
   $RIG bash -c 'for w in core desktop os; do cargo fmt --manifest-path /src/$w/Cargo.toml --all --check || exit 1; done'
 }
 # CI: ci.yml test, test-hooks and core-clippy
@@ -82,6 +91,7 @@ st_core() {
 st_desktop-logic() {
   # The pure crates, apps-gen, and each framework app's backend, which
   # desktop/apps/apps.gen.sh lists (APPS_GEN_CRATES; it may be empty).
+  # shellcheck disable=SC2016 # the script is the rig's, expanded inside the container
   $RIG bash -c 'cd /src && . desktop/apps/apps.gen.sh || exit 1
     pkgs=(-p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office -p pikko-ringer -p pikko-signin-core -p pikko-browser-core -p pikko-apps-gen)
     for c in $APPS_GEN_CRATES; do pkgs+=(-p "$c"); done

@@ -132,4 +132,9 @@ expect os 'cargo clippy --manifest-path os/Cargo.toml --workspace --all-targets 
 # ... and the installer's plain-Python unit tests.
 expect os 'python3 -B os/calamares/tests/t_unit.py'
 
+# tools shellchecks the scripts in tools/ and runs the tools' own tests.
+run tools >/dev/null || fail "tools failed with stand-ins"
+expect tools 'sh tools/shellcheck.test.sh && sh tools/shellcheck.sh'
+expect tools 'bash tools/full-test.test.sh'
+
 echo "FULL TEST TEST OK"
