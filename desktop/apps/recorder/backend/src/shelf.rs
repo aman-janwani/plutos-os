@@ -283,10 +283,17 @@ impl Shelf {
     }
 }
 
-/// A file's length in whole seconds, 0 when it can't be read.
+/// A file's length in whole seconds, 0 when it can't be read. Read as Ogg
+/// Opus, the only kind it writes: guessing from the name would take `.ogg`
+/// for Vorbis and fail.
 pub fn seconds_of(path: &Path) -> u32 {
+    use lofty::config::ParseOptions;
     use lofty::file::AudioFile;
-    lofty::read_from_path(path)
-        .map(|f| u32::try_from(f.properties().duration().as_secs()).unwrap_or(u32::MAX))
-        .unwrap_or(0)
+    use lofty::ogg::OpusFile;
+    fs::File::open(path)
+        .ok()
+        .and_then(|mut f| OpusFile::read_from(&mut f, ParseOptions::new()).ok())
+        .map_or(0, |f| {
+            u32::try_from(f.properties().duration().as_secs()).unwrap_or(u32::MAX)
+        })
 }
