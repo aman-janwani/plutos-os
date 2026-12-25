@@ -117,7 +117,9 @@ fn token(d: &gst::Device) -> String {
 
 fn plain(name: &str) -> String {
     name.chars()
-        .filter(|c| !c.is_control() && !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+        })
         .take(MAX_MIC_NAME)
         .collect::<String>()
         .trim()
@@ -184,11 +186,13 @@ impl Desktop for Host {
         let file = self.consent_file.clone();
         async move {
             if let Some(file) = file {
-                return Ok(match std::fs::read_to_string(file).as_deref().map(str::trim) {
-                    Ok("yes") => Some(true),
-                    Ok("no") => Some(false),
-                    _ => None,
-                });
+                return Ok(
+                    match std::fs::read_to_string(file).as_deref().map(str::trim) {
+                        Ok("yes") => Some(true),
+                        Ok("no") => Some(false),
+                        _ => None,
+                    },
+                );
             }
             let conn = session().await?;
             let reply = conn
@@ -409,9 +413,7 @@ impl Desktop for Host {
         pipeline
             .add_many([&src, &demux])
             .map_err(|_| CANT_PLAY.to_owned())?;
-        pipeline
-            .add_many(&rest)
-            .map_err(|_| CANT_PLAY.to_owned())?;
+        pipeline.add_many(&rest).map_err(|_| CANT_PLAY.to_owned())?;
         src.link(&demux).map_err(|_| CANT_PLAY.to_owned())?;
         gst::Element::link_many(&rest).map_err(|_| CANT_PLAY.to_owned())?;
         let decode_in = decode.static_pad("sink").ok_or(CANT_PLAY)?;

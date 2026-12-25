@@ -8,8 +8,8 @@
 //! couldn't type, and the file must be a plain file in this folder (never a
 //! link).
 
-use std::collections::HashMap;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -39,7 +39,9 @@ pub fn clean_name(raw: &str) -> Result<String, &'static str> {
     }
     if name.starts_with('.')
         || name.contains(['/', '\\'])
-        || name.chars().any(|c| c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+        || name.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+        })
     {
         return Err(BAD_NAME);
     }
@@ -93,7 +95,8 @@ impl Shelf {
 
     /// Whether `name` is taken, by a recording or by one being made.
     fn taken(&self, name: &str) -> bool {
-        self.file_of(name).symlink_metadata().is_ok() || self.part_of(name).symlink_metadata().is_ok()
+        self.file_of(name).symlink_metadata().is_ok()
+            || self.part_of(name).symlink_metadata().is_ok()
     }
 
     /// "Recording N", one more than the highest N in the folder.
@@ -134,7 +137,11 @@ impl Shelf {
             .flatten()
             .filter_map(|e| e.file_name().into_string().ok())
             .filter_map(|f| {
-                let f = f.strip_prefix('.').and_then(|f| f.strip_suffix(".part")).unwrap_or(&f).to_owned();
+                let f = f
+                    .strip_prefix('.')
+                    .and_then(|f| f.strip_suffix(".part"))
+                    .unwrap_or(&f)
+                    .to_owned();
                 f.strip_suffix(&format!(".{EXT}")).map(str::to_owned)
             })
             .collect()
@@ -193,7 +200,9 @@ impl Shelf {
             return s;
         }
         let s = seconds_of(path);
-        self.lengths.borrow_mut().insert(name.to_owned(), (bytes, made, s));
+        self.lengths
+            .borrow_mut()
+            .insert(name.to_owned(), (bytes, made, s));
         s
     }
 

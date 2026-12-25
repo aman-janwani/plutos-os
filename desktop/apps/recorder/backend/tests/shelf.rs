@@ -12,13 +12,20 @@ fn put(dir: &Path, file: &str, bytes: &[u8]) {
 }
 
 fn made_at(dir: &Path, file: &str, secs: u64) {
-    let f = fs::File::options().write(true).open(dir.join(file)).unwrap();
-    f.set_modified(UNIX_EPOCH + Duration::from_secs(secs)).unwrap();
+    let f = fs::File::options()
+        .write(true)
+        .open(dir.join(file))
+        .unwrap();
+    f.set_modified(UNIX_EPOCH + Duration::from_secs(secs))
+        .unwrap();
 }
 
 #[test]
 fn names_a_person_can_type() {
-    assert_eq!(clean_name("  Interview with Ana  "), Ok("Interview with Ana".into()));
+    assert_eq!(
+        clean_name("  Interview with Ana  "),
+        Ok("Interview with Ana".into())
+    );
     assert_eq!(clean_name("Idée n° 3"), Ok("Idée n° 3".into()));
     for bad in [
         "",
@@ -76,7 +83,14 @@ fn the_list_is_recordings_only_newest_first() {
     assert_eq!(list[0].seconds, 0);
 
     assert!(shelf.file("Old").is_ok());
-    for not in ["Link", "Folder", "Being made", ".hidden", "../Old", "Missing"] {
+    for not in [
+        "Link",
+        "Folder",
+        "Being made",
+        ".hidden",
+        "../Old",
+        "Missing",
+    ] {
         assert!(shelf.file(not).is_err(), "{not}");
     }
 }
@@ -132,7 +146,10 @@ fn rename_keeps_to_the_rules() {
     put(d, "Recording 2.ogg", b"two");
     let shelf = Shelf::new(d.to_path_buf());
 
-    assert_eq!(shelf.rename("Recording 1", "  Ana, 3 June "), Ok("Ana, 3 June".into()));
+    assert_eq!(
+        shelf.rename("Recording 1", "  Ana, 3 June "),
+        Ok("Ana, 3 June".into())
+    );
     assert_eq!(fs::read(d.join("Ana, 3 June.ogg")).unwrap(), b"one");
     assert_eq!(
         shelf.rename("Recording 2", "Ana, 3 June"),
@@ -141,6 +158,9 @@ fn rename_keeps_to_the_rules() {
     assert!(shelf.rename("Recording 2", "../outside").is_err());
     assert!(shelf.rename("Recording 2", ".hidden").is_err());
     assert!(shelf.rename("Recording 9", "Other").is_err());
-    assert_eq!(shelf.rename("Recording 2", "Recording 2"), Ok("Recording 2".into()));
+    assert_eq!(
+        shelf.rename("Recording 2", "Recording 2"),
+        Ok("Recording 2".into())
+    );
     assert!(!t.path().parent().unwrap().join("outside.ogg").exists());
 }

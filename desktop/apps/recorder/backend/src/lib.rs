@@ -50,23 +50,40 @@ pub enum RecorderCall {
     RecorderView,
     /// The person's answer to "Let Voice recorder use the microphone?". The
     /// page asks in a part only the person can press.
-    RecorderAllow { allow: bool },
+    RecorderAllow {
+        allow: bool,
+    },
     /// The microphone to record from next: one of the view's `microphones`,
     /// or null for the computer's own choice.
-    RecorderMicrophone { id: Option<String> },
+    RecorderMicrophone {
+        id: Option<String>,
+    },
     /// Starts recording, as "Recording N".
     RecorderStart,
-    RecorderPause { paused: bool },
+    RecorderPause {
+        paused: bool,
+    },
     /// Stops and saves the recording.
     RecorderStop,
     /// Plays a recording from the start.
-    RecorderPlay { name: String },
-    RecorderPlayPause { paused: bool },
-    RecorderSeek { seconds: u32 },
+    RecorderPlay {
+        name: String,
+    },
+    RecorderPlayPause {
+        paused: bool,
+    },
+    RecorderSeek {
+        seconds: u32,
+    },
     RecorderPlayStop,
-    RecorderRename { name: String, to: String },
+    RecorderRename {
+        name: String,
+        to: String,
+    },
     /// Moves a recording to the Trash.
-    RecorderDelete { name: String },
+    RecorderDelete {
+        name: String,
+    },
 }
 
 /// The longest text a call may carry, in bytes.
@@ -189,7 +206,12 @@ pub trait Desktop: 'static {
     fn set_consent(&self, allow: bool) -> impl Future<Output = Result<(), String>>;
     fn microphones(&self) -> Vec<RecorderMicrophone>;
     /// Starts recording from `mic` (None: the computer's choice) into `file`.
-    fn record(&self, mic: Option<&str>, file: &Path, heard: Box<dyn Fn(Heard)>) -> Result<(), String>;
+    fn record(
+        &self,
+        mic: Option<&str>,
+        file: &Path,
+        heard: Box<dyn Fn(Heard)>,
+    ) -> Result<(), String>;
     fn pause_recording(&self, paused: bool) -> Result<(), String>;
     /// Ends the recording, so its file is complete.
     fn finish_recording(&self) -> Result<(), String>;
@@ -346,7 +368,8 @@ impl<D: Desktop> Recorder<D> {
                 Heard::Failed(words) => ctx2.emit("recorder_failed", json!({ "message": words })),
             }
         });
-        self.desk.record(mic.as_deref(), &self.shelf.part_of(&name), heard)?;
+        self.desk
+            .record(mic.as_deref(), &self.shelf.part_of(&name), heard)?;
         clock.borrow_mut().pause(false);
         *self.making.borrow_mut() = Some(Making { name, clock });
         Ok(())
@@ -387,7 +410,10 @@ impl<D: Desktop> Recorder<D> {
                     if let Some(now) = slot.as_mut() {
                         now.seconds = seconds;
                         now.length = length;
-                        ctx2.emit("recorder_playing", serde_json::to_value(&*now).unwrap_or(Value::Null));
+                        ctx2.emit(
+                            "recorder_playing",
+                            serde_json::to_value(&*now).unwrap_or(Value::Null),
+                        );
                     }
                 }
                 Played::Ended => {
@@ -433,7 +459,12 @@ impl<D: Desktop> Recorder<D> {
 
     fn delete(&self, name: &str) -> Result<(), String> {
         let file = self.shelf.file(name)?;
-        if self.playing.borrow().as_ref().is_some_and(|p| p.name == name) {
+        if self
+            .playing
+            .borrow()
+            .as_ref()
+            .is_some_and(|p| p.name == name)
+        {
             self.stop_playing();
         }
         self.desk.trash(&file)
@@ -486,7 +517,11 @@ impl<D: Desktop> App for Recorder<D> {
                 let to = {
                     let mut slot = self.playing.borrow_mut();
                     let p = slot.as_mut().ok_or(NOT_PLAYING)?;
-                    let to = if p.length > 0 { seconds.min(p.length) } else { seconds };
+                    let to = if p.length > 0 {
+                        seconds.min(p.length)
+                    } else {
+                        seconds
+                    };
                     p.seconds = to;
                     to
                 };

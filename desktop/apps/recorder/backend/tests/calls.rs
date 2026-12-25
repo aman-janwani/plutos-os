@@ -49,7 +49,12 @@ impl Desktop for Fake {
         ]
     }
 
-    fn record(&self, mic: Option<&str>, file: &Path, heard: Box<dyn Fn(Heard)>) -> Result<(), String> {
+    fn record(
+        &self,
+        mic: Option<&str>,
+        file: &Path,
+        heard: Box<dyn Fn(Heard)>,
+    ) -> Result<(), String> {
         // What a recording writes first: its first page.
         fs::write(file, b"OggS").map_err(|e| e.to_string())?;
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
@@ -146,22 +151,34 @@ fn nothing_records_before_the_person_says_yes() {
     assert_eq!(v["consent"], "ask");
     assert_eq!(v["recording"], Value::Null);
     assert_eq!(v["recordings"], json!([]));
-    assert_eq!(v["microphones"][1], json!({ "id": "usb", "name": "USB headset" }));
+    assert_eq!(
+        v["microphones"][1],
+        json!({ "id": "usb", "name": "USB headset" })
+    );
 
     let no = "Voice recorder may not use the microphone. Allow it here, or in Settings, Apps.";
     assert_eq!(err(&h, json!({ "call": "recorder_start" })), no);
-    ok(&h, json!({ "call": "recorder_allow", "args": { "allow": false } }));
+    ok(
+        &h,
+        json!({ "call": "recorder_allow", "args": { "allow": false } }),
+    );
     assert_eq!(view(&h)["consent"], "denied");
     assert_eq!(err(&h, json!({ "call": "recorder_start" })), no);
     assert!(!fake.log.borrow().iter().any(|l| l.starts_with("record")));
     assert!(!d.exists(), "not even the folder is made");
 
-    ok(&h, json!({ "call": "recorder_allow", "args": { "allow": true } }));
+    ok(
+        &h,
+        json!({ "call": "recorder_allow", "args": { "allow": true } }),
+    );
     assert_eq!(view(&h)["consent"], "allowed");
     let v = ok(&h, json!({ "call": "recorder_start" }));
     assert_eq!(v["recording"]["name"], "Recording 1");
     assert_eq!(v["recording"]["paused"], false);
-    assert_eq!(fake.log.borrow().last().unwrap(), "record default .Recording 1.ogg.part");
+    assert_eq!(
+        fake.log.borrow().last().unwrap(),
+        "record default .Recording 1.ogg.part"
+    );
 }
 
 #[test]
@@ -172,7 +189,10 @@ fn record_pause_stop_and_save() {
 
     ok(&h, json!({ "call": "recorder_start" }));
     assert!(d.join(".Recording 1.ogg.part").is_file());
-    assert_eq!(err(&h, json!({ "call": "recorder_start" })), "Voice recorder is already recording.");
+    assert_eq!(
+        err(&h, json!({ "call": "recorder_start" })),
+        "Voice recorder is already recording."
+    );
 
     // The meter goes to the page that started it, with the time.
     (fake.heard.borrow().as_ref().unwrap())(Heard::Level(140));
@@ -181,9 +201,15 @@ fn record_pause_stop_and_save() {
     assert_eq!(events.last().unwrap().1["level"], 100);
     assert_eq!(events.last().unwrap().1["seconds"], 0);
 
-    let v = ok(&h, json!({ "call": "recorder_pause", "args": { "paused": true } }));
+    let v = ok(
+        &h,
+        json!({ "call": "recorder_pause", "args": { "paused": true } }),
+    );
     assert_eq!(v["recording"]["paused"], true);
-    ok(&h, json!({ "call": "recorder_pause", "args": { "paused": false } }));
+    ok(
+        &h,
+        json!({ "call": "recorder_pause", "args": { "paused": false } }),
+    );
 
     let v = ok(&h, json!({ "call": "recorder_stop" }));
     assert_eq!(v["recording"], Value::Null);
@@ -197,9 +223,15 @@ fn record_pause_stop_and_save() {
     // A late report from the ended recording is dropped.
     (fake.heard.borrow().as_ref().unwrap())(Heard::Level(50));
     assert_eq!(h.events().len(), events.len());
-    assert_eq!(err(&h, json!({ "call": "recorder_stop" })), "Nothing is being recorded.");
     assert_eq!(
-        err(&h, json!({ "call": "recorder_pause", "args": { "paused": true } })),
+        err(&h, json!({ "call": "recorder_stop" })),
+        "Nothing is being recorded."
+    );
+    assert_eq!(
+        err(
+            &h,
+            json!({ "call": "recorder_pause", "args": { "paused": true } })
+        ),
         "Nothing is being recorded."
     );
 
@@ -217,7 +249,13 @@ fn a_failing_microphone_tells_the_page_and_stop_keeps_what_was_recorded() {
     ok(&h, json!({ "call": "recorder_start" }));
     (fake.heard.borrow().as_ref().unwrap())(Heard::Failed("The microphone went away.".into()));
     let (event, data) = h.events().last().unwrap().clone();
-    assert_eq!((event.as_str(), data), ("recorder_failed", json!({ "message": "The microphone went away." })));
+    assert_eq!(
+        (event.as_str(), data),
+        (
+            "recorder_failed",
+            json!({ "message": "The microphone went away." })
+        )
+    );
     let v = ok(&h, json!({ "call": "recorder_stop" }));
     assert_eq!(names(&v), ["Recording 1"]);
 }
@@ -227,20 +265,35 @@ fn choose_the_microphone() {
     let (_t, d) = dir();
     let (h, fake) = app(&d);
     fake.consent.set(Some(true));
-    let v = ok(&h, json!({ "call": "recorder_microphone", "args": { "id": "usb" } }));
+    let v = ok(
+        &h,
+        json!({ "call": "recorder_microphone", "args": { "id": "usb" } }),
+    );
     assert_eq!(v["microphone"], "usb");
     assert_eq!(
-        err(&h, json!({ "call": "recorder_microphone", "args": { "id": "gone" } })),
+        err(
+            &h,
+            json!({ "call": "recorder_microphone", "args": { "id": "gone" } })
+        ),
         "That microphone isn't connected any more."
     );
     ok(&h, json!({ "call": "recorder_start" }));
-    assert_eq!(fake.log.borrow().last().unwrap(), "record usb .Recording 1.ogg.part");
     assert_eq!(
-        err(&h, json!({ "call": "recorder_microphone", "args": { "id": null } })),
+        fake.log.borrow().last().unwrap(),
+        "record usb .Recording 1.ogg.part"
+    );
+    assert_eq!(
+        err(
+            &h,
+            json!({ "call": "recorder_microphone", "args": { "id": null } })
+        ),
         "Voice recorder is already recording."
     );
     ok(&h, json!({ "call": "recorder_stop" }));
-    let v = ok(&h, json!({ "call": "recorder_microphone", "args": { "id": null } }));
+    let v = ok(
+        &h,
+        json!({ "call": "recorder_microphone", "args": { "id": null } }),
+    );
     assert_eq!(v["microphone"], Value::Null);
 }
 
@@ -251,36 +304,76 @@ fn play_pause_seek_and_the_end() {
     fs::write(d.join("Idea.ogg"), b"OggS").unwrap();
     let (h, fake) = app(&d);
 
-    let v = ok(&h, json!({ "call": "recorder_play", "args": { "name": "Idea" } }));
-    assert_eq!(v["playing"], json!({ "name": "Idea", "seconds": 0, "length": 0, "paused": false }));
-    (fake.played.borrow().as_ref().unwrap())(Played::At { seconds: 3, length: 9 });
+    let v = ok(
+        &h,
+        json!({ "call": "recorder_play", "args": { "name": "Idea" } }),
+    );
+    assert_eq!(
+        v["playing"],
+        json!({ "name": "Idea", "seconds": 0, "length": 0, "paused": false })
+    );
+    (fake.played.borrow().as_ref().unwrap())(Played::At {
+        seconds: 3,
+        length: 9,
+    });
     assert_eq!(
         h.events().last().unwrap().clone(),
-        ("recorder_playing".to_owned(), json!({ "name": "Idea", "seconds": 3, "length": 9, "paused": false }))
+        (
+            "recorder_playing".to_owned(),
+            json!({ "name": "Idea", "seconds": 3, "length": 9, "paused": false })
+        )
     );
-    let v = ok(&h, json!({ "call": "recorder_play_pause", "args": { "paused": true } }));
+    let v = ok(
+        &h,
+        json!({ "call": "recorder_play_pause", "args": { "paused": true } }),
+    );
     assert_eq!(v["playing"]["paused"], true);
-    assert_eq!(ok(&h, json!({ "call": "recorder_seek", "args": { "seconds": 60 } })), Value::Null);
+    assert_eq!(
+        ok(
+            &h,
+            json!({ "call": "recorder_seek", "args": { "seconds": 60 } })
+        ),
+        Value::Null
+    );
     (fake.played.borrow().as_ref().unwrap())(Played::Ended);
-    assert_eq!(h.events().last().unwrap().clone(), ("recorder_played".to_owned(), json!({ "name": "Idea" })));
+    assert_eq!(
+        h.events().last().unwrap().clone(),
+        ("recorder_played".to_owned(), json!({ "name": "Idea" }))
+    );
     assert_eq!(view(&h)["playing"], Value::Null);
     assert_eq!(
         fake.log.borrow()[..],
         ["play Idea.ogg", "play-pause true", "seek 9"].map(String::from)
     );
     assert_eq!(
-        err(&h, json!({ "call": "recorder_seek", "args": { "seconds": 1 } })),
+        err(
+            &h,
+            json!({ "call": "recorder_seek", "args": { "seconds": 1 } })
+        ),
         "Nothing is playing."
     );
 
     // Recording stops what plays.
-    ok(&h, json!({ "call": "recorder_play", "args": { "name": "Idea" } }));
+    ok(
+        &h,
+        json!({ "call": "recorder_play", "args": { "name": "Idea" } }),
+    );
     fake.consent.set(Some(true));
     ok(&h, json!({ "call": "recorder_start" }));
-    assert_eq!(fake.log.borrow().iter().filter(|l| *l == "play-stop").count(), 1);
+    assert_eq!(
+        fake.log
+            .borrow()
+            .iter()
+            .filter(|l| *l == "play-stop")
+            .count(),
+        1
+    );
     assert_eq!(view(&h)["playing"], Value::Null);
     assert_eq!(
-        err(&h, json!({ "call": "recorder_play", "args": { "name": "Idea" } })),
+        err(
+            &h,
+            json!({ "call": "recorder_play", "args": { "name": "Idea" } })
+        ),
         "Voice recorder is already recording."
     );
 }
@@ -293,20 +386,32 @@ fn rename_and_delete_only_recordings_in_the_folder() {
     fs::write(t.path().join("outside.ogg"), b"keep").unwrap();
     let (h, fake) = app(&d);
 
-    let v = ok(&h, json!({ "call": "recorder_rename", "args": { "name": "Recording 1", "to": "Ana" } }));
+    let v = ok(
+        &h,
+        json!({ "call": "recorder_rename", "args": { "name": "Recording 1", "to": "Ana" } }),
+    );
     assert_eq!(names(&v), ["Ana"]);
     assert_eq!(
-        err(&h, json!({ "call": "recorder_rename", "args": { "name": "Ana", "to": "../x" } })),
+        err(
+            &h,
+            json!({ "call": "recorder_rename", "args": { "name": "Ana", "to": "../x" } })
+        ),
         "A name can't start with a dot or have / in it."
     );
     for name in ["../outside", "Recording 1", ""] {
         assert_eq!(
-            err(&h, json!({ "call": "recorder_delete", "args": { "name": name } })),
+            err(
+                &h,
+                json!({ "call": "recorder_delete", "args": { "name": name } })
+            ),
             "That recording isn't there any more.",
             "{name}"
         );
     }
-    let v = ok(&h, json!({ "call": "recorder_delete", "args": { "name": "Ana" } }));
+    let v = ok(
+        &h,
+        json!({ "call": "recorder_delete", "args": { "name": "Ana" } }),
+    );
     assert_eq!(v["recordings"], json!([]));
     assert_eq!(fake.log.borrow()[..], ["trash Ana.ogg".to_owned()]);
     assert!(t.path().join("outside.ogg").is_file());
@@ -353,10 +458,13 @@ fn calls_stay_with_their_app_and_their_shape() {
         r#"{"id":7,"body":{"call":"recorder_view","args":{}}}"#.to_owned(),
         r#"{"id":8,"body":{"call":"recorder_allow"}}"#.to_owned(),
         r#"{"id":9,"body":{"call":"recorder_allow","args":{"allow":"yes"}}}"#.to_owned(),
-        r#"{"id":10,"body":{"call":"recorder_play","args":{"name":"a","path":"/etc/passwd"}}}"#.to_owned(),
+        r#"{"id":10,"body":{"call":"recorder_play","args":{"name":"a","path":"/etc/passwd"}}}"#
+            .to_owned(),
         r#"{"id":11,"body":{"call":"recorder_seek","args":{"seconds":-1}}}"#.to_owned(),
         r#"{"id":12,"body":{"call":"recorder_seek","args":{"seconds":1.5}}}"#.to_owned(),
-        format!(r#"{{"id":13,"body":{{"call":"recorder_rename","args":{{"name":"a","to":"{long}"}}}}}}"#),
+        format!(
+            r#"{{"id":13,"body":{{"call":"recorder_rename","args":{{"name":"a","to":"{long}"}}}}}}"#
+        ),
         r#"{"id":14,"body":{"call":"recorder_record_secretly"}}"#.to_owned(),
     ] {
         assert_eq!(e(&raw), "I didn't understand that request.", "{raw}");
