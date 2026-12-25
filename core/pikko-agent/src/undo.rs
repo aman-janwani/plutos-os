@@ -48,7 +48,12 @@ impl From<io::Error> for UndoError {
 
 /// What went wrong with a file, in words for someone who has never used
 /// Linux. Never the system's own text ("os error 13").
-pub fn plain_io(e: &io::Error) -> &'static str {
+pub fn plain_io(e: &io::Error) -> String {
+    // An error this crate made itself ("it contains a special file I can't
+    // copy") already says it in plain words; only the system's are mapped.
+    if e.raw_os_error().is_none() && e.get_ref().is_some() {
+        return e.to_string();
+    }
     match e.kind() {
         io::ErrorKind::PermissionDenied => "I'm not allowed to change it",
         io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => "the disk is full",
@@ -56,6 +61,7 @@ pub fn plain_io(e: &io::Error) -> &'static str {
         io::ErrorKind::ReadOnlyFilesystem => "that place is read-only",
         _ => "something unexpected went wrong",
     }
+    .to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

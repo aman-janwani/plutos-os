@@ -570,20 +570,34 @@ async fn a_failed_put_back_is_in_plain_words_with_no_system_error() {
 
 #[test]
 fn every_kind_of_file_error_has_a_plain_sentence() {
-    use std::io::{Error, ErrorKind};
-    for kind in [
-        ErrorKind::PermissionDenied,
-        ErrorKind::StorageFull,
-        ErrorKind::NotFound,
-        ErrorKind::ReadOnlyFilesystem,
-        ErrorKind::Other,
+    use std::io::Error;
+    // Real system errors carry "(os error N)" in their own text; none may
+    // reach the person. (EACCES, ENOSPC, ENOENT, EROFS, EIO.)
+    for (code, want) in [
+        (13, "not allowed"),
+        (28, "disk is full"),
+        (2, "isn't there"),
+        (30, "read-only"),
+        (5, "something unexpected"),
     ] {
-        let text = UndoError::from(Error::from(kind)).to_string();
+        let raw = Error::from_raw_os_error(code);
+        assert!(
+            raw.to_string().contains("os error"),
+            "the input must be a system error"
+        );
+        let text = UndoError::from(raw).to_string();
         assert!(!text.contains("os error"), "{text}");
-        assert!(!text.is_empty());
+        assert!(text.contains(want), "{text}");
     }
-    let raw = Error::from_raw_os_error(13);
-    let text = UndoError::from(raw).to_string();
-    assert!(!text.contains("os error"), "{text}");
-    assert!(text.contains("not allowed"), "{text}");
+}
+
+#[test]
+fn an_error_this_crate_wrote_keeps_its_own_plain_words() {
+    let e = std::io::Error::other("it contains a special file I can't copy");
+    let text = UndoError::from(e).to_string();
+    assert!(
+        text.contains("it contains a special file I can't copy"),
+        "{text}"
+    );
+    assert!(!text.contains("unexpected"), "{text}");
 }
