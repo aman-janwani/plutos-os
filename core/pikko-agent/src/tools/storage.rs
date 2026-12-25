@@ -290,6 +290,40 @@ pub fn purge_staging(staging: &Path, max_age: Duration) -> std::io::Result<usize
     Ok(removed)
 }
 
+/// Removes one batch the person asked to empty. Folders cleaned up from caches
+/// can be read-only (Go's module cache is one); they are the person's own
+/// files, so they are made writable first. Links are never followed.
+fn remove_batch(batch: &Path) -> std::io::Result<()> {
+    match fs::remove_dir_all(batch) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            make_writable(batch);
+            fs::remove_dir_all(batch)
+        }
+        other => other,
+    }
+}
+
+#[cfg(unix)]
+fn make_writable(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = fs::symlink_metadata(dir) else {
+        return;
+    };
+    if !meta.is_dir() {
+        return;
+    }
+    let mode = meta.permissions().mode();
+    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(mode | 0o700));
+    if let Ok(rd) = fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            make_writable(&entry.path());
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn make_writable(_dir: &Path) {}
+
 /// Empties the recoverable area now. Unlike everything else, this can't be undone.
 #[derive(Clone)]
 pub struct StorageEmptyStaging {
@@ -398,12 +432,21 @@ impl Tool for StorageEmptyStaging {
             chosen.push(path);
         }
         tokio::task::spawn_blocking(move || {
-            for b in chosen {
-                if b.exists() {
-                    fs::remove_dir_all(&b).map_err(|e| {
-                        ToolError::Failed(format!("I couldn't remove everything ({e})"))
-                    })?;
+            let mut stuck = 0;
+            for b in &chosen {
+                if b.exists() && remove_batch(b).is_err() {
+                    stuck += 1;
                 }
+            }
+            if stuck > 0 {
+                return Err(ToolError::Failed(format!(
+                    "I couldn't remove everything. {} still in the recoverable area; the rest is gone.",
+                    if stuck == 1 {
+                        "1 folder is".to_string()
+                    } else {
+                        format!("{stuck} folders are")
+                    }
+                )));
             }
             Ok(Outcome::Done {
                 message: "Emptied. That space is free now.".into(),
