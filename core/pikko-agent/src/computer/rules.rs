@@ -1717,3 +1717,38 @@ pub fn judge_pap_with(
         None => v,
     }
 }
+
+// ---- Plutos Browser: what may be opened (Task 45m) ---------------------------
+
+/// What a session knows of the sites' rights, for [`judge_open`].
+pub trait SiteRights {
+    /// Whether the person lets Plutos see `site` (`pap_tree::Site` as it
+    /// writes it): None while it hasn't been asked.
+    fn may_see(&self, site: &str) -> Option<bool>;
+}
+
+/// What [`judge_open`] says of an address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenVerdict {
+    Go,
+    /// Asks first, with this question.
+    Ask(String),
+    /// Never, for this reason.
+    Refuse(String),
+}
+
+/// Whether `browser.open` may open `url` (stub).
+pub fn judge_open(
+    _url: &str,
+    _request_words: &str,
+    _read: &BTreeSet<String>,
+    _rights: Option<&dyn SiteRights>,
+) -> OpenVerdict {
+    OpenVerdict::Go
+}
+
+/// Whether a yes to a question with `preview` and `notes` must come from
+/// this computer (stub).
+pub fn approve_on_computer_only(_preview: &str, notes: &[String]) -> bool {
+    notes.iter().any(|n| n == crate::ipc::APPROVE_ON_COMPUTER)
+}

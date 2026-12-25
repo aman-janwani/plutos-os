@@ -40,9 +40,9 @@ pub use outline::{
     compact_outline_finding, is_element_id, outline_children, outline_diff, outline_line,
 };
 pub use risk::{
-    MARK_CLOSE, MARK_OPEN, PageMarks, amount_words, has_words, in_word, node_risk, page_marks,
-    plutos_risk, readings, risk_in_other_languages, risk_in_spaced_languages, risk_name,
-    risky_list_words, site_of, wire_text,
+    MARK_CLOSE, MARK_OPEN, PageMarks, amount_words, has_words, in_word, leaves_site,
+    link_destination, node_risk, page_marks, plutos_risk, readings, risk_in_other_languages,
+    risk_in_spaced_languages, risk_name, risky_list_words, site_of, wire_text,
 };
 pub use roles::{is_control, role_name};
 pub use secret_words::{
