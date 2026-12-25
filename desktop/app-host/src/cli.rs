@@ -65,7 +65,7 @@ pub fn usage() -> String {
     let mut s = USAGE.to_owned();
     for e in pikko_apps_registry::APPS {
         let files = if e.targets { " [FILE_OR_URI…]" } else { "" };
-        s += &format!("\n       pikko-app {}{files}", e.command);
+        s.push_str(&format!("\n       pikko-app {}{files}", e.command));
     }
     s
 }
