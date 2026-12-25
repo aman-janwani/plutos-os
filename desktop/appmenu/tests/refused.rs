@@ -44,10 +44,9 @@ fn a_refused_menu_is_heard_and_a_missing_shell_is_not_a_refusal() {
 
     // No shell on the bus yet: it gets the menu when it comes, so nothing is refused.
     client.publish(&groups).expect("the menu is valid");
-    assert!(
-        rx.recv_timeout(Duration::from_secs(2)).is_err(),
-        "no shell is not a refusal"
-    );
+    if let Ok(why) = rx.recv_timeout(Duration::from_secs(2)) {
+        panic!("no shell is not a refusal, but the app heard: {why}");
+    }
 
     // A shell that refuses this app: heard when it comes and takes the menu sent again…
     let refusing = shell(false);
@@ -73,9 +72,8 @@ fn a_refused_menu_is_heard_and_a_missing_shell_is_not_a_refusal() {
     let taking = shell(true);
     std::thread::sleep(Duration::from_secs(1));
     client.publish(&groups).expect("the menu is valid");
-    assert!(
-        rx.recv_timeout(Duration::from_secs(2)).is_err(),
-        "a menu that was taken is not refused"
-    );
+    if let Ok(why) = rx.recv_timeout(Duration::from_secs(2)) {
+        panic!("a menu that was taken is not refused, but the app heard: {why}");
+    }
     leave(&taking);
 }
