@@ -235,6 +235,8 @@ struct Budget {
     reached: usize,
     /// A start item is waiting for its first line.
     pending: bool,
+    /// The start item being written: how many lines were cut when it began.
+    open: Option<usize>,
 }
 
 impl Budget {
@@ -246,12 +248,31 @@ impl Budget {
             starts: HashSet::new(),
             reached: 0,
             pending: false,
+            open: None,
         }
     }
 
     /// Whether a line is still free.
     fn has_room(&self) -> bool {
         self.lines.len() < self.max
+    }
+
+    /// Ends the start item being written. One that never got a line, with
+    /// nothing cut meanwhile, had nothing to show (a hidden or empty
+    /// container): it is read. One that was cut part-way is not counted, so
+    /// the next page starts at it, unless it is the only one: a page always
+    /// moves on.
+    fn close_row(&mut self) {
+        if let Some(over_then) = self.open.take() {
+            if self.pending {
+                if self.over == over_then {
+                    self.reached += 1;
+                }
+            } else if self.over > over_then && self.reached > 1 {
+                self.reached -= 1;
+            }
+            self.pending = false;
+        }
     }
 
     /// Adds a line that stands for `count` lines.
@@ -419,9 +440,10 @@ pub struct ChildrenRead {
     pub text: String,
     /// How many children the parent has (those the outline would show).
     pub total: usize,
-    /// How many of them were read: those whose own line is in the text. The
-    /// line budget can end the text before the page does, and the next page
-    /// starts at `from + read`.
+    /// How many of them were read: those shown whole. The line budget can end
+    /// the text before the page does, and the next page starts at
+    /// `from + read`; a child cut part-way is read again there, unless it is
+    /// the first of the page (then it counts, so the page moves on).
     pub read: usize,
     /// "rows" under a list, table, grid or tree, else "items": the word the
     /// elision lines use.
@@ -537,7 +559,7 @@ fn walk_outline(
                     "  ".repeat(depth),
                     refs.name(parent)
                 );
-                out.pending = false;
+                out.close_row();
                 out.push(line, count);
                 continue;
             }
@@ -563,11 +585,14 @@ fn walk_outline(
         }
         let printed = !shape.skip_roles.contains(&n.role);
         if out.starts.contains(&id) {
-            out.pending = out.has_room();
-            if out.pending && !printed && kids.is_empty() {
-                // Nothing of it to show: it is read.
-                out.pending = false;
-                out.reached += 1;
+            out.close_row();
+            if out.has_room() {
+                out.open = Some(out.over);
+                out.pending = true;
+                if !printed && kids.is_empty() {
+                    // Nothing of it to show: it is read.
+                    out.close_row();
+                }
             }
         }
         if printed {
@@ -630,6 +655,7 @@ fn walk_outline(
         }
         stack.extend(kids.iter().rev().map(|&c| Item::Node(c, child_depth)));
     }
+    out.close_row();
 }
 
 /// The nodes that are, or are above, the focus or a selected node (with

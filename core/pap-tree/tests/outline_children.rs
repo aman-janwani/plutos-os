@@ -243,30 +243,90 @@ fn rows_cut_off_by_the_line_budget_are_not_counted_as_read() {
     let page = outline_children(&m, &Shape::default(), &refs, 2, 0, 40).unwrap();
     let shown = rows_in(&page.text);
     assert!(shown.len() < 40, "the budget should run out: {}", page.text);
-    assert_eq!(page.read, shown.len(), "{}", page.text);
-    assert_eq!(shown.last().copied(), Some(page.read as u64 - 1));
+    // The last row shown is cut part-way: it is not read, and the next page
+    // starts at it, so none of its cells is missed.
+    assert_eq!(page.read, shown.len() - 1, "{}", page.text);
     assert!(page.text.ends_with(" more not shown"), "{}", page.text);
-
-    // The next page starts at the first row the text did not reach.
     let next = outline_children(&m, &Shape::default(), &refs, 2, page.read, 40).unwrap();
     assert_eq!(rows_in(&next.text).first().copied(), Some(page.read as u64));
+    assert!(next.text.contains("Cell 30.11"), "{}", next.text);
 }
 
 #[test]
-fn paging_wide_rows_never_skips_a_row() {
+fn paging_wide_rows_reaches_every_cell() {
     let m = wide_rows();
     let refs = Refs::new(&m);
-    let mut seen = Vec::new();
+    let mut cells = std::collections::BTreeSet::new();
     let mut from = 0;
     loop {
         let page = outline_children(&m, &Shape::default(), &refs, 2, from, 40).unwrap();
         if page.read == 0 {
             break;
         }
-        seen.extend(rows_in(&page.text));
+        for l in page.text.lines() {
+            if let Some((_, c)) = l.split_once("label \"Cell ") {
+                cells.insert(c.trim_end_matches('"').to_string());
+            }
+        }
         from += page.read;
     }
-    assert_eq!(seen, (0..100).collect::<Vec<u64>>());
+    assert_eq!(from, 100);
+    assert_eq!(cells.len(), 1200);
+}
+
+/// A skipped-role row with nothing to print (empty, or hidden whole) is read.
+fn rows_with_a_quiet_first(hidden: bool) -> Mirror {
+    let first = if hidden {
+        Node {
+            children: vec![20],
+            states: States::HIDDEN,
+            ..node(10, Role::GenericContainer, "")
+        }
+    } else {
+        node(10, Role::GenericContainer, "")
+    };
+    let mut nodes = vec![
+        Node {
+            children: vec![2],
+            ..node(1, Role::Window, "Files")
+        },
+        Node {
+            children: vec![10, 11, 12],
+            ..node(2, Role::List, "Files")
+        },
+        first,
+        node(11, Role::Label, "Eleven"),
+        node(12, Role::Label, "Twelve"),
+    ];
+    if hidden {
+        nodes.push(node(20, Role::Label, "Inside"));
+    }
+    Mirror::from_tree(1, 1, nodes, None)
+}
+
+#[test]
+fn a_quiet_skipped_row_is_read_and_the_page_moves_on() {
+    for hidden in [false, true] {
+        let m = rows_with_a_quiet_first(hidden);
+        let refs = Refs::new(&m);
+        let shape = Shape {
+            skip_roles: vec![Role::GenericContainer],
+            ..Shape::default()
+        };
+        let one = outline_children(&m, &shape, &refs, 2, 0, 1).unwrap();
+        assert_eq!(
+            (one.total, one.read),
+            (3, 1),
+            "hidden {hidden}: {}",
+            one.text
+        );
+        let all = outline_children(&m, &shape, &refs, 2, 0, 3).unwrap();
+        assert_eq!(all.read, 3, "hidden {hidden}: {}", all.text);
+        assert!(all.text.contains("Twelve"), "{}", all.text);
+        // Paging one at a time reaches each row once.
+        let two = outline_children(&m, &shape, &refs, 2, one.read, 2).unwrap();
+        assert_eq!(two.read, 2, "{}", two.text);
+    }
 }
 
 /// Rows whose role is skipped print no line of their own, but what is under
@@ -310,7 +370,9 @@ fn skipped_row_roles_do_not_inflate_read() {
         .filter_map(|l| l.split_once("label \"Cell ")?.1.split_once('.'))
         .map(|(row, _)| row)
         .collect();
-    assert_eq!(page.read, in_text.len(), "{}", page.text);
+    // The last row in the text is cut part-way: not read, the next page
+    // starts at it.
+    assert_eq!(page.read, in_text.len() - 1, "{}", page.text);
     assert!(page.read < 10, "{}", page.read);
     // The next page starts at the first row the text did not reach.
     let next = outline_children(&m, &shape, &refs, 2, page.read, 1).unwrap();
