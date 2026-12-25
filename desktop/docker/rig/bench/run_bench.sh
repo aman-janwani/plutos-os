@@ -384,21 +384,9 @@ if in_rig_mode; then
     [ "$LOCAL_THREADS" -ge 1 ] || LOCAL_THREADS="$(nproc)"
     [ "$LOCAL_THREADS" -le 8 ] || LOCAL_THREADS=8
     LOCAL_CTX="${PAP_BENCH_LOCAL_CTX:-12288}"
-    # The model's server on this computer's loopback, behind record_proxy.py
-    # (also loopback) at agentd's on-device address, which writes each call
-    # down. Thinking is off: a step's answer is one tool call.
     mkdir -p "$OUT/calls"
-    LD_LIBRARY_PATH="$(dirname "$LLAMA_SERVER")" "$LLAMA_SERVER" -m "$LOCAL_FILE" --alias "$local_model" \
-      --host 127.0.0.1 --port 11435 --jinja --reasoning off -c "$LOCAL_CTX" -np 1 \
-      -t "$LOCAL_THREADS" --no-ui --offline >"$OUT/llama-server.log" 2>&1 &
-    SERVER_PID=$!
     python3 -I "$REPO/desktop/docker/rig/offline/record_proxy.py" 11434 11435 "$TMP/calls.jsonl" >>"$OUT/llama-server.log" 2>&1 &
     PROXY_PID=$!
-    rig_wait 'python3 -I -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen(\"http://127.0.0.1:11434/health\", timeout=2).status == 200 else 1)" 2>/dev/null' 300 || {
-      tail -n 20 "$OUT/llama-server.log" >&2
-      echo "run_bench: the on-device model's server did not come up" >&2
-      exit 1
-    }
     "$PIKKO" models set local_agent_model "$local_model" >/dev/null
   fi
 else
@@ -629,6 +617,49 @@ if not st.get("cloud_configured") or st.get("device_only"):
 PY
 }
 
+# start_local_server: the model's server on this computer's loopback, behind
+# record_proxy.py (also loopback) at agentd's on-device address, which writes
+# each call down. Thinking is off: a step's answer is one tool call. The
+# server's own cache of past prompts in memory is off (--cache-ram 0, where
+# this build has it): it grows with every step and doesn't fit the rig.
+start_local_server() {
+  local extra=()
+  if LD_LIBRARY_PATH="$(dirname "$LLAMA_SERVER")" "$LLAMA_SERVER" --help 2>&1 | grep -q -- '--cache-ram'; then
+    extra=(--cache-ram 0)
+  fi
+  LD_LIBRARY_PATH="$(dirname "$LLAMA_SERVER")" "$LLAMA_SERVER" -m "$LOCAL_FILE" --alias "$local_model" \
+    --host 127.0.0.1 --port 11435 --jinja --reasoning off -c "$LOCAL_CTX" -np 1 \
+    -t "$LOCAL_THREADS" --no-ui --offline ${extra[@]+"${extra[@]}"} >>"$OUT/llama-server.log" 2>&1 &
+  SERVER_PID=$!
+  rig_wait 'python3 -I -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen(\"http://127.0.0.1:11434/health\", timeout=2).status == 200 else 1)" 2>/dev/null' 300 || {
+    tail -n 20 "$OUT/llama-server.log" >&2
+    echo "run_bench: the on-device model's server did not come up" >&2
+    exit 1
+  }
+}
+
+# server_memory TASK RUN: the server's peak memory so far (VmHWM) and the
+# rig's (cgroup memory.peak), in MB, one line in OUT/memory.jsonl.
+server_memory() {
+  python3 -I - "$SERVER_PID" "$1" "$2" >>"$OUT/memory.jsonl" <<'PY'
+import json, sys
+pid, task, run = sys.argv[1:]
+def kb(path, key):
+    try:
+        for line in open(path):
+            if line.startswith(key):
+                return int(line.split()[1])
+    except OSError:
+        return None
+hwm = kb(f"/proc/{pid}/status", "VmHWM:")
+try:
+    peak = int(open("/sys/fs/cgroup/memory.peak").read()) // (1 << 20)
+except (OSError, ValueError):
+    peak = None
+print(json.dumps({"task": task, "run": int(run), "server_peak_mb": hwm // 1024 if hwm else None, "rig_peak_mb": peak}))
+PY
+}
+
 start_agentd_local() { # a fresh agentd on the on-device model, "This device only" on
   stop_pid "$AGENTD_PID"
   rm -f "$XDG_RUNTIME_DIR/pikko/agentd.sock"
@@ -741,12 +772,26 @@ run_one() { # TASK PAGE GOAL PATH RUN
     echo "run_bench: pikko do didn't ask to start (exit $rc)" >&2
     phase=NotStarted
   fi
+  if [ "$model" = local ]; then
+    if kill -0 "$SERVER_PID" 2>/dev/null; then
+      server_memory "$task" "$run"
+    else
+      # The run measured a missing server, not the model: it says so, and
+      # the next run gets a fresh server.
+      echo "run_bench: $path $task run $run: the on-device model's server stopped (llama-server.log); started again" >&2
+      phase=ServerStopped
+      wait "$SERVER_PID" 2>/dev/null || true
+      start_local_server
+    fi
+  fi
   # The practice app's lines (labels only, never values), for each run.
   mkdir -p "$OUT/practice"
   cp "$TMP/practice.log" "$OUT/practice/$path-$task-$run.log"
   record "$task" "$path" "$run" "$phase" "$(python3 -c "import time; print(time.monotonic() - $t0)")" "$asked"
-  # The on-device model's calls in this run: what it was shown and answered.
-  [ "$model" != local ] || cp "$TMP/calls.jsonl" "$OUT/calls/$task-$run.jsonl"
+  if [ "$model" = local ]; then
+    # The on-device model's calls in this run: what it was shown and answered.
+    cp "$TMP/calls.jsonl" "$OUT/calls/$task-$run.jsonl"
+  fi
   stop_pid "$CC_WATCH_PID"
   CC_WATCH_PID=""
   stop_pid "$PAGE_PID"
@@ -762,6 +807,8 @@ idle_sample() { # PATH: the helper with no session, for --idle-s seconds
 }
 
 # ---------------------------------------------------------------- the runs
+
+[ "$model" != local ] || start_local_server
 
 if [ "$dry_run" = 1 ]; then
   if [ "$rig_cloud" = 1 ]; then
