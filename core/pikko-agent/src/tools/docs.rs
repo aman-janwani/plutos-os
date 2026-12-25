@@ -19,6 +19,8 @@ use crate::generate::{DocGenerator, GenError, Rewrite, TEMPLATE_NOTICE, source};
 use crate::ipc::Where;
 use crate::text::strip_control;
 use crate::tool::{ActionPlan, Outcome, Tool, ToolContext, ToolError};
+use unicode_normalization::char::is_combining_mark;
+
 use crate::undo::{CommandRunner, UndoError, run_command_with};
 
 const MAX_PROMPT_CHARS: usize = 4000;
@@ -139,7 +141,12 @@ fn file_stem(title: &str) -> String {
     let mapped: String = title
         .chars()
         .map(|c| {
-            if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '(' | ')') {
+            // Marks (a Tamil or Hindi vowel sign, a virama, an accent typed as
+            // its own character) and the joiners are part of the letters.
+            if c.is_alphanumeric()
+                || is_combining_mark(c)
+                || matches!(c, ' ' | '-' | '_' | '(' | ')' | '\u{200c}' | '\u{200d}')
+            {
                 c
             } else {
                 ' '

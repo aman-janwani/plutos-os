@@ -523,6 +523,32 @@ async fn awkward_titles_make_safe_names() {
 }
 
 #[tokio::test]
+async fn titles_in_tamil_hindi_and_thai_keep_their_marks() {
+    for title in [
+        "தமிழ் பாடம்",
+        "हिन्दी निबंध",
+        "ภาษาไทย ที่นี่",
+        // An accent typed as its own character.
+        "re\u{301}sume\u{301}",
+    ] {
+        let e = env();
+        let g = FakeGen {
+            place: Where::Device,
+            template: false,
+            title: title.into(),
+            seen: Mutex::new(vec![]),
+        };
+        let ex = executor(&e, Arc::new(g), Arc::new(TouchRunner::default()));
+        let (r, ..) = make(&ex, json!({"kind": "doc", "prompt": "x"})).await;
+        let p = PathBuf::from(r["path"].as_str().unwrap());
+        assert_eq!(
+            p.file_name().unwrap().to_str().unwrap(),
+            format!("{title}.pikkodoc")
+        );
+    }
+}
+
+#[tokio::test]
 async fn create_result_is_path_and_kind() {
     let e = env();
     let ex = executor(
