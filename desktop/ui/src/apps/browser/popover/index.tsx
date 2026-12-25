@@ -31,10 +31,17 @@ function Popover() {
         menu("close");
       }
     };
+    // The view is taller than a short card: a press under the card is a press
+    // beside it.
+    const onPress = (e: PointerEvent) => {
+      if (e.target instanceof Element && !e.target.closest(".bt-pop")) menu("close");
+    };
     window.addEventListener("keydown", onKey);
+    window.addEventListener("pointerdown", onPress);
     return () => {
       off();
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", onPress);
     };
   }, []);
 

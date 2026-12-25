@@ -147,8 +147,13 @@ test("the big field suggests like the address bar", async ({ page }) => {
   await expect(page.getByRole("option")).toHaveCount(0);
   await expect(big(page)).toHaveValue("bread");
   await big(page).fill("bread ");
-  await expect(page.getByRole("option")).toHaveCount(2);
+  await expect
+    .poll(async () => (await appCalls(page)).flatMap((c) => (c.call === "browser_suggest" ? [c.args.text] : [])))
+    .toEqual(["bread", "bread "]);
+  // The line chosen before Escape isn't chosen any more.
+  await expect(page.getByRole("option", { selected: true })).toHaveCount(0);
   await big(page).press("ArrowDown");
+  await expect(page.getByRole("option").first()).toHaveAttribute("aria-selected", "true");
   await big(page).press("Enter");
   expect(await opened(page)).toEqual(["https://bread.example/"]);
 });
@@ -228,6 +233,9 @@ test("the More menu is a white card, and dark in a private window", async ({ pag
   expect(await card()).toBe("rgb(255, 255, 255)");
   await expect(page).toHaveScreenshot("browser-menu.png");
   expect(await serious(page)).toEqual([]);
+  // The card ends after its last line, and a press under it closes it.
+  await page.mouse.click(100, 580);
+  expect((await appCalls(page)).flatMap((c) => (c.call === "browser_menu" ? [c.args.item] : []))).toEqual(["close"]);
   await emitApp(page, { event: "browser_state", data: { ...TWO, private: true, tools: menu } });
   await expect.poll(card).toBe("rgb(18, 21, 28)");
   expect(await serious(page)).toEqual([]);

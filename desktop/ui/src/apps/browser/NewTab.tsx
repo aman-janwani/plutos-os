@@ -7,7 +7,7 @@
 // The sites and pages are data-pap-secure: the assistant is told that
 // something is there, never what, as with the title of a tab on a site the
 // person didn't allow (Tabs.tsx).
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { BrowserStart } from "../../gen/apps/BrowserStart";
 import { appCall } from "@plutos/app/appbridge";
 import { Suggestions, inputOf, optionId, useSuggestions } from "./Suggestions";
@@ -17,7 +17,7 @@ const LIST_ID = "browser-start-suggestions";
 const DAY = 24 * 60 * 60 * 1000;
 
 /** The tiles' colours (browser.css); white reads on each. */
-const TILES = ["brand", "orange", "teal", "purple", "magenta", "slate"] as const;
+const TILES = ["brand", "orange", "teal", "purple", "magenta", "blue"] as const;
 
 function asStart(v: unknown): BrowserStart {
   const s = v as Partial<BrowserStart> | null;
@@ -44,7 +44,8 @@ function BigSearch({ onOpen }: { onOpen: (input: string) => void }) {
   const [closed, setClosed] = useState(false);
   const items = useSuggestions(text);
   const open = items.length > 0 && !closed;
-  useEffect(() => setActive(-1), [items]);
+  // Before the next key can arrive, as in the address bar.
+  useLayoutEffect(() => setActive(-1), [items]);
 
   return (
     <div class="br-big" role="search">
@@ -69,6 +70,7 @@ function BigSearch({ onOpen }: { onOpen: (input: string) => void }) {
           value={text}
           onInput={(e) => {
             setText(e.currentTarget.value);
+            setActive(-1);
             setClosed(false);
           }}
           onBlur={() => setClosed(true)}
@@ -85,6 +87,7 @@ function BigSearch({ onOpen }: { onOpen: (input: string) => void }) {
               if (input) onOpen(input);
             } else if (e.key === "Escape" && open) {
               e.preventDefault();
+              setActive(-1);
               setClosed(true);
             }
           }}

@@ -504,8 +504,8 @@
 .br-site-tile[data-tile="magenta"] {
   background: var(--tile-magenta);
 }
-.br-site-tile[data-tile="slate"] {
-  background: var(--tile-slate);
+.br-site-tile[data-tile="blue"] {
+  background: var(--tile-blue);
 }
 .br-site-name {
   max-inline-size: 100%;
