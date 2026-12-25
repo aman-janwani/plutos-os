@@ -412,14 +412,14 @@ jobs:
       # and each framework app's backend, which desktop/apps/apps.gen.sh lists
       # (without its host feature it has no GLib either). The list may be empty.
       - if: needs.changes.outputs.code == 'true'
-        run: tools/ci-run.sh bash -c '. desktop/apps/apps.gen.sh || exit 1; set --; for c in $APPS_GEN_CRATES; do set -- "$@" -p "$c"; done; cargo test --manifest-path desktop/Cargo.toml --locked -p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office -p pikko-ringer -p pikko-signin-core -p pikko-browser-core -p pikko-apps-gen "$@"'
+        run: tools/ci-run.sh bash -c '. desktop/apps/apps.gen.sh || exit 1; set --; for c in $APPS_GEN_CRATES; do set -- "$@" -p "$c"; done; cargo test --manifest-path desktop/Cargo.toml --locked -p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office -p pikko-ringer -p pikko-signin-core -p pikko-browser-core -p pikko-store -p pikko-apps-gen "$@"'
       # The registries are generated from desktop/apps/*/app.toml and
       # committed: this fails, naming each file, when running apps-gen would
       # change one (run `npm run apps:gen` in desktop/ui and commit).
       - if: needs.changes.outputs.code == 'true'
         run: tools/ci-run.sh cargo run --manifest-path desktop/Cargo.toml --locked -p pikko-apps-gen -- --check
       - if: needs.changes.outputs.code == 'true'
-        run: tools/ci-run.sh bash -c '. desktop/apps/apps.gen.sh || exit 1; set --; for c in $APPS_GEN_CRATES; do set -- "$@" -p "$c"; done; cargo clippy --manifest-path desktop/Cargo.toml --locked -p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office -p pikko-ringer -p pikko-signin-core -p pikko-browser-core -p pikko-apps-gen "$@" --all-targets -- -D warnings'
+        run: tools/ci-run.sh bash -c '. desktop/apps/apps.gen.sh || exit 1; set --; for c in $APPS_GEN_CRATES; do set -- "$@" -p "$c"; done; cargo clippy --manifest-path desktop/Cargo.toml --locked -p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office -p pikko-ringer -p pikko-signin-core -p pikko-browser-core -p pikko-store -p pikko-apps-gen "$@" --all-targets -- -D warnings'
       # Every workspace is rustfmt-clean (formatting only; once, on Linux).
       # Each is checked, and a diff in any of them fails the step (a bare loop
       # kept only the last one's exit code, so core's and desktop's were lost).
