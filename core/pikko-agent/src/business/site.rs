@@ -370,7 +370,7 @@ impl Fetcher for HttpFetcher {
             .send()
             .await
             .map_err(unreadable)?;
-        let header = |name| {
+        let header = |name: reqwest::header::HeaderName| {
             resp.headers()
                 .get(name)
                 .and_then(|v: &reqwest::header::HeaderValue| v.to_str().ok())

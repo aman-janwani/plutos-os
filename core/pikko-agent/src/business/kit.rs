@@ -196,7 +196,7 @@ pub fn match_kit(text: &str, min: usize) -> Option<&'static Kit> {
     scored.sort_by(|a, b| b.0.cmp(&a.0));
     match scored.as_slice() {
         [] => None,
-        [(_, k)] => Some(k),
+        [(_, k)] => Some(*k),
         [(a, k), (b, _), ..] => (a > b).then_some(*k),
     }
 }
