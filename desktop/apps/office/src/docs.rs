@@ -302,16 +302,27 @@ pub(crate) fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
     if std::fs::metadata(target).is_ok_and(|m| m.permissions().readonly()) {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, ReadOnly));
     }
-    let tmp = dir.join(format!(
-        ".pikko-save-{}-{}",
-        std::process::id(),
-        TMP_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    let done = (|| {
-        let mut f = std::fs::OpenOptions::new()
+    // A name another program left (a crashed one's, with this number) is not
+    // ours: it is skipped, never written over or removed.
+    let mut tries = 0;
+    let (tmp, mut f) = loop {
+        let tmp = dir.join(format!(
+            ".pikko-save-{}-{}",
+            std::process::id(),
+            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&tmp)?;
+            .open(&tmp)
+        {
+            Ok(f) => break (tmp, f),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < 1000 => tries += 1,
+            Err(e) => return Err(e),
+        }
+    };
+    // From here the file is ours.
+    let done = (|| {
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
@@ -1406,6 +1417,45 @@ mod tests {
         write_atomic(&file, b"new").unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"new");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    /// A temporary file left by a program that crashed, under a name this one
+    /// would pick next, is another's: it is not written over or deleted.
+    #[test]
+    fn a_leftover_temporary_file_is_skipped_and_not_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.pikkodoc");
+        // Every name the next saves could pick (other tests take numbers too).
+        let first = TMP_SEQ.load(Ordering::Relaxed);
+        let stale: Vec<PathBuf> = (first..first + 200)
+            .map(|n| {
+                dir.path()
+                    .join(format!(".pikko-save-{}-{n}", std::process::id()))
+            })
+            .collect();
+        for p in &stale {
+            std::fs::write(p, b"theirs").unwrap();
+        }
+        write_atomic(&file, b"mine").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"mine");
+        for p in &stale {
+            assert_eq!(std::fs::read(p).unwrap(), b"theirs", "{p:?}");
+        }
+    }
+
+    /// A save that fails after its temporary file was made takes only that file away.
+    #[test]
+    fn a_failed_save_removes_its_own_temporary_file_only() {
+        let dir = tempfile::tempdir().unwrap();
+        // A folder where the file should go: the rename can't replace it.
+        let file = dir.path().join("a.pikkodoc");
+        std::fs::create_dir(&file).unwrap();
+        write_atomic(&file, b"mine").expect_err("a folder is in the way");
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("a.pikkodoc")]);
     }
 
     #[test]
