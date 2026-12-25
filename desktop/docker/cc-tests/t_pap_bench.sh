@@ -11,6 +11,8 @@
 #   helper_sampled_working_and_idle
 #   wait_for_latency_in_a_built_in_app (stage 4, Task 30)
 #   max_sessions_stops_the_run
+#   stage3_and_stage6_benches_measure (Tasks 27 and 37: --tasks none,
+#     stage3.sh and stage6.sh quick, every stage 3 and 6 row measured)
 # Whether each task succeeds is the benchmark's finding, not this test's: the
 # runs and the report are printed for the log.
 # shellcheck source-path=SCRIPTDIR
@@ -203,5 +205,35 @@ grep -qF "stopped at 1 of 2 sessions (--max-sessions 1)" "$TMP/stage4.err" \
   || { echo "it didn't say it stopped" >&2; cat "$TMP/stage4.err" >&2; exit 1; }
 rig_assert_eq "$(wc -l <"$OUT4/runs.jsonl" | tr -d ' ')" 1 "one run, not two"
 echo "ok: max_sessions_stops_the_run"
+
+# ---- stage3_and_stage6_benches_measure
+OUT6="$TMP/out6"
+PAP_BENCH_QUICK=1 "$BENCH/run_bench.sh" --stage 6 --tasks none --model script \
+  --out "$OUT6" >"$TMP/report6.md" 2>"$TMP/stage6.err" || { tail -n 40 "$TMP/stage6.err" >&2; exit 1; }
+echo "--- stage 3 and 6 lines"
+cat "$OUT6/stage3.jsonl" "$OUT6/stage6.jsonl" | cut -c -300
+echo "--- stage 6 report"
+cat "$TMP/report6.md"
+rig_assert_eq "$(jq -c 'select(.bench == "error")' "$OUT6/stage3.jsonl" "$OUT6/stage6.jsonl" | wc -l | tr -d ' ')" 0 \
+  "no stage 3 or 6 measurement failed"
+for kind in snapshot invoke flood; do
+  n="$(jq -c --arg k "$kind" 'select(.bench == $k)' "$OUT6/stage3.jsonl" | wc -l | tr -d ' ')"
+  [ "$n" -ge 1 ] || { echo "stage3.jsonl has no $kind line" >&2; exit 1; }
+done
+rig_assert_eq "$(jq -c 'select(.bench == "invoke" and .status != "done")' "$OUT6/stage3.jsonl" | wc -l | tr -d ' ')" 0 \
+  "every press was answered done"
+rig_assert_eq "$(jq -r 'select(.bench == "flood") | .ring' "$OUT6/stage3.jsonl" | sort -u)" 262144 \
+  "the ring is the size the provider was given"
+rig_assert_eq "$(jq -r 'select(.bench == "canvas") | .case' "$OUT6/stage6.jsonl" | paste -sd, -)" \
+  still,anim-50,anim-100,idle-100 "the four canvas cases ran"
+# The cap: a moving canvas asked back to back is pictured at most canvas_fps
+# (5) times a second, with a little room for the first ask's timing.
+jq -e 'select(.bench == "canvas" and .case == "anim-100") | .pictures / .secs <= 6 and .pictures >= 1' \
+  "$OUT6/stage6.jsonl" >/dev/null || { echo "the moving canvas went past its cap, or was never pictured" >&2; exit 1; }
+for label in "Snapshot time" "Ring overflow and resync" "Invoke round trip" "Damage-tile capture"; do
+  python3 "$BENCH/report.py" "$OUT6" --stage 3,6 | grep -F "| $label |" | grep -vqE '\| (no data|placeholder[^|]*) \|$' \
+    || { echo "the $label row was not measured" >&2; exit 1; }
+done
+echo "ok: stage3_and_stage6_benches_measure"
 
 echo "pap_bench OK"

@@ -50,9 +50,16 @@ How each row is worked out (see README.md):
   so no ratio is drawn. Medians and 95th percentiles by nearest rank; under
   20 values, the largest in place of the 95th.
 
-Rows a stage needs that this harness doesn't measure yet are placeholders:
-every cell says "placeholder" and the result names the task that will
-measure them, so nobody reads them as results.
+- Stages 3 and 6 (Tasks 27 and 37) are in stages.py: protocol overhead
+  from the PAP steps (read, build and action; no model, no settle), and
+  snapshot time, ring overflow and resync, invoke round trip and the
+  damage-tile capture from stage3.sh's and stage6.sh's lines
+  (stage3.jsonl, stage6.jsonl, helper/canvas-<case>.jsonl).
+
+Rows a stage needs that this harness doesn't measure yet (stage 7's
+offline task) are placeholders: every cell says "placeholder" and the
+result names the task that will measure them, so nobody reads them as
+results.
 
 --per-task prints a second table instead: one line per task and path, with
 success, steps a run, the parts of a step (mean, and p95 for read and act),
@@ -65,6 +72,8 @@ import json
 import os
 import sys
 import tempfile
+
+import stages
 
 PATHS = ("screenshot", "pap")
 PARTS = ("read_ms", "redact_ms", "model_ms", "act_ms", "settle_ms")
@@ -266,10 +275,14 @@ def load(out):
     working, idle = {p: [] for p in PATHS}, {p: [] for p in PATHS}
     by_task = {}
     idle_gone = {}
+    canvas_cost = {}
     for f in sorted(glob.glob(os.path.join(out, "helper", "*.jsonl"))):
         name = os.path.basename(f)[:-len(".jsonl")]
         samples = load_jsonl(f)
-        if name.startswith("idle-"):
+        if name.startswith("canvas-"):
+            # Stage 6's cases (stage6.sh): not a path's working cost.
+            canvas_cost[name[len("canvas-"):]] = helper_cost(samples)
+        elif name.startswith("idle-"):
             path = name[len("idle-"):]
             if path in idle:
                 cost = helper_cost(samples)
@@ -296,7 +309,10 @@ def load(out):
             "working": {p: pool_cost(v) for p, v in working.items()},
             "working_by_task": {k: pool_cost(v) for k, v in by_task.items()},
             "idle": {p: pool_cost(v) for p, v in idle.items()},
-            "idle_gone": idle_gone}
+            "idle_gone": idle_gone,
+            "stage3": load_jsonl(os.path.join(out, "stage3.jsonl")),
+            "stage6": load_jsonl(os.path.join(out, "stage6.jsonl")),
+            "canvas_cost": canvas_cost}
 
 
 # ---------------------------------------------------------------- numbers
@@ -574,7 +590,7 @@ def wait_row(d, target):
 
 
 # Rows of later stages this harness measures, by label.
-MEASURED = {"Wait-for latency": wait_row}
+MEASURED = {"Wait-for latency": wait_row, **stages.ROWS}
 
 
 def rows_for(d, stages):
@@ -735,6 +751,7 @@ def step_line(path, run, n, tokens, parts, sbytes, picture=False, fallback=None,
 
 def self_test():
     failed, _ = doctest.testmod(verbose=False)
+    failed += doctest.testmod(stages, verbose=False)[0]
     if failed:
         raise SystemExit(f"report.py self-test: {failed} doctest(s) failed")
     d = tempfile.mkdtemp(prefix="pap-report-")
@@ -909,12 +926,12 @@ def self_test():
         {"bench": "error", "what": "snapshot-apps", "why": "no app build"}])
     st3 = {r[0]: r for r in rows_for(load(d), {3})}
     snap = st3["Snapshot time"]
-    assert "target, 40 rows (52 nodes): p50 2 / max 4 ms (2)" in snap[2], snap
+    assert "target, 40 rows (52 nodes): p50 2.0 / max 4.0 ms (2)" in snap[2], snap
     assert "Notes, 50 notes (400 nodes): p50 30 / max 30 ms (1)" in snap[2], snap
     assert "target, 5,000 rows: 1 lost" in snap[2], snap
     assert snap[5] == "report only", snap
     inv = st3["Invoke round trip"]
-    assert "p50 5 / p95 400 / p99 400 ms (3)" in inv[2], inv
+    assert "target, 40 rows: p50 5.0 / p95 400 / p99 400 ms (3)" in inv[2], inv
     # The timeout stays at least 4 times the p99: 4 x 400 ms is under 2 s.
     assert inv[5] == "keep 2 s (4 x p99 = 1,600 ms)", inv
     ring = st3["Ring overflow and resync"]

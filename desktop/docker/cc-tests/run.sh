@@ -70,9 +70,10 @@ for name in "${names[@]}"; do
   # sp1_on_pikko_labwc runs SP1's whole session suite (about 12 minutes on CI).
   this="$limit"
   [ "$name" = sp1_on_pikko_labwc ] && this="${CC_SP1_TIMEOUT:-2400}"
-  # pap_bench runs the scripted bench twice (stage 1, then Notes for stage 4,
-  # which builds pikko-app first): about 12 minutes on CI.
-  [ "$name" = pap_bench ] && this="${CC_PAP_BENCH_TIMEOUT:-1500}"
+  # pap_bench runs the scripted bench three times (stage 1, then Notes for
+  # stage 4, which builds pikko-app first, then stage 3's and 6's own quick
+  # benches): about 17 minutes on CI.
+  [ "$name" = pap_bench ] && this="${CC_PAP_BENCH_TIMEOUT:-2100}"
   # browser_mem makes the browser's release build, then opens heavy tabs one
   # by one, ten of them for its budget: 10 to 17 minutes on CI.
   [ "$name" = browser_mem ] && this="${CC_BROWSER_MEM_TIMEOUT:-1800}"

@@ -137,6 +137,15 @@
 //!                            left at X,Y of the window), `popdown`, `window
 //!                            APP_ID RRGGBB WxH` (a second window, mapped),
 //!                            `unwindow` (it unmaps)
+//!   probe pap-anim APP_ID WxH PERCENT  a plain window whose top PERCENT %
+//!                            changes colour about 60 times a second (0: it
+//!                            never changes); prints {"mapped":true}, then
+//!                            runs until killed
+//!   probe pap-anim APP_ID WxH PERCENT  a plain window of that size whose
+//!                            top PERCENT % changes colour every frame (about
+//!                            60 a second), the rest still; 0 never changes.
+//!                            Prints {"mapped":true} and runs until stopped
+//!                            (the canvas bench, PAP stage 6)
 //!   probe pap-lock           locks the session (ext-session-lock) with one
 //!                            lock surface that has a scene (made before the
 //!                            role, its ring set after) and a good ring;
@@ -3016,6 +3025,29 @@ mod linux {
             Ok(buf)
         }
 
+        /// A WIDTH x HEIGHT buffer: its top `band` rows `top`, the rest `rest`.
+        fn buffer_split(
+            shm: &WlShm,
+            qh: &QueueHandle<Pap>,
+            (width, height): (i32, i32),
+            band: i32,
+            top: [u8; 3],
+            rest: [u8; 3],
+        ) -> Result<WlBuffer, String> {
+            let stride = width * 4;
+            let len = (stride * height) as usize;
+            let mut f = memfd(c"probe-split", 0)?;
+            let split = (stride * band.clamp(0, height)) as usize;
+            let mut px: Vec<u8> = [top[2], top[1], top[0], 0xFF].repeat(split / 4);
+            px.extend([rest[2], rest[1], rest[0], 0xFF].repeat((len - split) / 4));
+            f.write_all(&px).map_err(|e| format!("buffer: {e}"))?;
+            let pool = shm.create_pool(f.as_fd(), len as i32, qh, ());
+            let buf =
+                pool.create_buffer(0, width, height, stride, wl_shm::Format::Xrgb8888, qh, ());
+            pool.destroy();
+            Ok(buf)
+        }
+
         fn colour(s: &str) -> Result<[u8; 3], String> {
             let v = u32::from_str_radix(s.trim_start_matches('#'), 16)
                 .ok()
@@ -3157,6 +3189,61 @@ mod linux {
                     return Ok(());
                 }
                 std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// `pap-anim`: a plain window of WxH (no tree: with `pixels` it is one
+        /// canvas, Task 34) whose top PERCENT % changes colour every frame,
+        /// about 60 a second, and the rest stays still; 0 is a window that
+        /// never changes. For the canvas bench (PAP stage 6,
+        /// desktop/docker/rig/bench/stage6.sh). Prints `{"mapped":true}`,
+        /// then runs until it is stopped.
+        pub fn anim_app(app: &str, dims: &str, percent: &str) -> Result<(), String> {
+            let (w, h) = size(dims)?;
+            let pct: i32 = percent
+                .parse()
+                .ok()
+                .filter(|p| (0..=100).contains(p))
+                .ok_or_else(|| format!("{percent} is not a percentage from 0 to 100"))?;
+            let band = h * pct / 100;
+            let conn = Connection::connect_to_env().map_err(|e| format!("cannot connect: {e}"))?;
+            let (globals, mut queue) =
+                registry_queue_init::<Pap>(&conn).map_err(|e| format!("registry: {e}"))?;
+            let qh = queue.handle();
+            let mut state = Pap::default();
+            let compositor: WlCompositor = globals
+                .bind(&qh, 1..=4, ())
+                .map_err(|_| "no wl_compositor".to_string())?;
+            let shm: WlShm = globals
+                .bind(&qh, 1..=1, ())
+                .map_err(|_| "no wl_shm".to_string())?;
+            let wm: XdgWmBase = globals
+                .bind(&qh, 1..=3, ())
+                .map_err(|_| "no xdg_wm_base".to_string())?;
+            let surface = compositor.create_surface(&qh, ());
+            let xdg = wm.get_xdg_surface(&surface, &qh, 1u32);
+            let top = xdg.get_toplevel(&qh, ());
+            top.set_app_id(app.to_string());
+            top.set_title("AnimProbe".to_string());
+            let still = [0x20, 0x40, 0x80];
+            let a = buffer_split(&shm, &qh, (w, h), band, [0xFF, 0x80, 0x00], still)?;
+            let b = buffer_split(&shm, &qh, (w, h), band, [0x00, 0xC0, 0x40], still)?;
+            if !map_xdg(&mut queue, &mut state, (&surface, &xdg, 1), &a, (w, h))? {
+                return Ok(());
+            }
+            emit("{\"mapped\":true}");
+            let mut flip = false;
+            loop {
+                if band > 0 {
+                    flip = !flip;
+                    surface.attach(Some(if flip { &b } else { &a }), 0, 0);
+                    surface.damage_buffer(0, 0, w, band);
+                    surface.commit();
+                }
+                if !roundtrip(&mut queue, &mut state)? {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(if band > 0 { 16 } else { 100 }));
             }
         }
 
@@ -3335,9 +3422,13 @@ mod linux {
                 [_, app, rgb, dims] => pap::popup_app(app, rgb, dims),
                 _ => Err("pap-popup needs APP_ID RRGGBB WxH".to_string()),
             },
+            Some("pap-anim") => match args.as_slice() {
+                [_, app, dims, pct] => pap::anim_app(app, dims, pct),
+                _ => Err("pap-anim needs APP_ID WxH PERCENT".to_string()),
+            },
             Some("pap-flood") => num(args.get(1), "N")
                 .and_then(|n| pap::flood(n, args.get(2).is_some_and(|a| a == "hold"))),
-            _ => Err("usage: probe toplevels | activity | last | vptr-move X Y [W H] | vptr-hold [clean MS] | vkbd-hold KEYCODE [clean MS] | shell-action APP_ID ACTION | shell-action-stale APP_ID ACTION | shell-action-not-window APP_ID ACTION | globals | sandbox-socket PATH | pap-provider APP_ID [RING] | pap-tree-provider APP_ID TITLE SAYS | pap-consumer | pap-admin | pap-layer NAMESPACE [again|early-again] | pap-shell NAMESPACE | pap-lock | pap-popup APP_ID RRGGBB WxH | pap-flood N [hold]".to_string()),
+            _ => Err("usage: probe toplevels | activity | last | vptr-move X Y [W H] | vptr-hold [clean MS] | vkbd-hold KEYCODE [clean MS] | shell-action APP_ID ACTION | shell-action-stale APP_ID ACTION | shell-action-not-window APP_ID ACTION | globals | sandbox-socket PATH | pap-provider APP_ID [RING] | pap-tree-provider APP_ID TITLE SAYS | pap-consumer | pap-admin | pap-layer NAMESPACE [again|early-again] | pap-shell NAMESPACE | pap-lock | pap-popup APP_ID RRGGBB WxH | pap-anim APP_ID WxH PERCENT | pap-flood N [hold]".to_string()),
         };
         if let Err(e) = result {
             eprintln!("probe: {e}");
