@@ -169,3 +169,47 @@ async fn a_stuck_command_gives_up_with_a_plain_message() {
         .unwrap_err();
     assert!(err.to_string().contains("too long"), "{err}");
 }
+
+#[tokio::test]
+async fn a_text_size_change_that_did_nothing_is_not_kept_for_undo() {
+    use pikko_agent::undo::FallbackUndo;
+    use pikko_agent::{Executor, Policy, Submit, ToolCall};
+
+    // The text is already as small as it goes (1.0).
+    let runner = FakeRunner::new("1.0");
+    let reg = default_registry_for(
+        Platform::Linux,
+        Arc::new(runner.clone()),
+        "/tmp/pikko-test-staging".into(),
+    );
+    let undo = FallbackUndo::new("/tmp/pikko-test-staging".into())
+        .with_platform(Platform::Linux)
+        .with_runner(Arc::new(runner.clone()));
+    let exec = Executor::new(Policy::defaults(), reg, Box::new(undo));
+
+    let call = |direction: &str| ToolCall {
+        tool: "display.adjust_text_scale".into(),
+        args: json!({"direction": direction}),
+    };
+    match exec.submit(call("bigger"), false).await {
+        Submit::Done { change_id, .. } => assert!(change_id.is_some()),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(exec.history().len(), 1);
+
+    match exec.submit(call("smaller"), false).await {
+        Submit::Done {
+            outcome: Outcome::Done { message, .. },
+            change_id,
+        } => {
+            assert!(message.contains("already as small"), "{message}");
+            assert!(change_id.is_none(), "nothing changed, so nothing to undo");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        exec.history().len(),
+        1,
+        "undo still points at the real change"
+    );
+}

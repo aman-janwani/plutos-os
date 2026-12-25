@@ -1159,6 +1159,11 @@ impl Executor {
         snapshot: Option<Snapshot>,
         run: &Option<RunCtx>,
     ) -> Option<Uuid> {
+        // A text size step that found the text already at its limit changed
+        // nothing; keeping it would make the next Undo "put back" nothing.
+        if plan.action == crate::tools::display::TEXT_ACTION && plan.details.is_empty() {
+            return None;
+        }
         let from_snapshot = match &snapshot {
             Some(Snapshot {
                 kind: SnapshotKind::Journal { run, .. },
