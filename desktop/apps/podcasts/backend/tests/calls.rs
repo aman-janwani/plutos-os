@@ -14,12 +14,15 @@ use serde_json::{Value, json};
 const OWNS: &[&str] = &["podcasts"];
 const NOW: i64 = 1_766_620_800; // 25 December 2025, 00:00 UTC
 
+/// One address asked, with the headers sent.
+type Asked = (String, Vec<(String, String)>);
+
 #[derive(Default)]
 struct World {
     /// What each address answers.
     pages: RefCell<HashMap<String, Hop>>,
     /// Every address asked, in order, with its headers.
-    asked: RefCell<Vec<(String, Vec<(String, String)>)>>,
+    asked: RefCell<Vec<Asked>>,
     offline: Cell<bool>,
     player: RefCell<PlayerState>,
     played: RefCell<Vec<(PathBuf, u32, u16)>>,
