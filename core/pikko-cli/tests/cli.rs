@@ -678,6 +678,24 @@ fn a_closed_pipe_keeps_the_exit_code_the_command_would_give() {
     assert!(err.is_empty(), "{err}");
 }
 
+#[test]
+fn a_closed_standard_error_does_not_panic_either() {
+    // Nothing is listening, so pikko has an error to print on stderr.
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pikko"))
+        .arg("--socket")
+        .arg(dir.path().join("none.sock"))
+        .arg("history")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stderr.take());
+    // Give it time to hit the closed pipe, as `2>&1 | head -1` would.
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{:?}", out.status);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_full_disk_gets_a_plain_message() {

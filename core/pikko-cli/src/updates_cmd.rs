@@ -7,7 +7,7 @@ use pikko_agent::text::strip_control;
 use pikko_agent::updates::{self, AptState};
 
 use crate::ago;
-use crate::out::say;
+use crate::out::{esay, say};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -59,7 +59,7 @@ fn is_root() -> bool {
 /// `pikko updates channel [stable|testing]`: shows the channel, or (as root) changes it.
 pub fn channel(to: Option<updates::Channel>) -> u8 {
     if Platform::current() != Platform::Linux {
-        eprintln!("Update channels are for Ubuntu. On a Mac, Plutos comes from Homebrew.");
+        esay!("Update channels are for Ubuntu. On a Mac, Plutos comes from Homebrew.");
         return 1;
     }
     let (conf, sources) = (apt_dir(), sources_dir());
@@ -68,7 +68,7 @@ pub fn channel(to: Option<updates::Channel>) -> u8 {
         return 0;
     };
     if let Err(e) = updates::channel_set(&conf, &sources, to) {
-        eprintln!("{e}");
+        esay!("{e}");
         return 1;
     }
     match to {
@@ -110,11 +110,11 @@ fn installed_pikko_version() -> Option<String> {
 /// the update is prepared in a snapshot like the nightly one, never installed in place.
 pub fn now() -> u8 {
     if Platform::current() != Platform::Linux {
-        eprintln!("On a Mac, update with: brew update && brew upgrade pikko");
+        esay!("On a Mac, update with: brew update && brew upgrade pikko");
         return 1;
     }
     if !is_root() {
-        eprintln!("Updating needs administrator rights. Run: sudo pikko updates now");
+        esay!("Updating needs administrator rights. Run: sudo pikko updates now");
         return 1;
     }
     let before = installed_pikko_version();
@@ -125,11 +125,11 @@ pub fn now() -> u8 {
     {
         Ok(o) if o.status.success() => {}
         Ok(o) => {
-            eprintln!("I couldn't get the list of updates:\n{}", tail(&o));
+            esay!("I couldn't get the list of updates:\n{}", tail(&o));
             return 1;
         }
         Err(e) => {
-            eprintln!("I couldn't run apt-get: {e}");
+            esay!("I couldn't run apt-get: {e}");
             return 1;
         }
     }
@@ -160,12 +160,12 @@ pub fn now() -> u8 {
     let out = match run {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("I couldn't start the update: {e}");
+            esay!("I couldn't start the update: {e}");
             return 1;
         }
     };
     if !out.status.success() {
-        eprintln!("The update did not finish:\n{}", tail(&out));
+        esay!("The update did not finish:\n{}", tail(&out));
         return 1;
     }
     if via_snapup {
@@ -187,7 +187,7 @@ fn ubuntu(on: Option<bool>) -> u8 {
     let dir = apt_dir();
     if let Some(on) = on {
         if let Err(e) = updates::apt_set(&dir, on) {
-            eprintln!("{e}");
+            esay!("{e}");
             return 1;
         }
         say!(
@@ -266,12 +266,12 @@ fn periodic_setting() -> Option<String> {
 
 fn mac(on: Option<bool>) -> u8 {
     let Some(settings) = updates::settings_path() else {
-        eprintln!("I couldn't find your home folder.");
+        esay!("I couldn't find your home folder.");
         return 1;
     };
     if let Some(on) = on {
         if let Err(e) = updates::save_auto_updates(&settings, on) {
-            eprintln!("I couldn't save that: {e}");
+            esay!("I couldn't save that: {e}");
             return 1;
         }
         say!(

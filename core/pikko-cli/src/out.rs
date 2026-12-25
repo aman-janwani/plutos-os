@@ -61,6 +61,17 @@ fn fail(e: &io::Error) {
     }
 }
 
+/// Like `eprintln!`, without the panic: a closed or full standard error is
+/// not worth stopping for.
+macro_rules! esay {
+    ($($arg:tt)*) => {{
+        let mut err = std::io::stderr().lock();
+        let _ = std::io::Write::write_fmt(&mut err, format_args!($($arg)*))
+            .and_then(|()| std::io::Write::write_all(&mut err, b"\n"));
+    }};
+}
+pub(crate) use esay;
+
 /// Like `println!`, without the panic.
 macro_rules! say {
     () => { $crate::out::line(format_args!("")) };

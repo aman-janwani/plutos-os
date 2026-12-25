@@ -18,7 +18,7 @@ mod models_cli;
 mod out;
 mod updates_cmd;
 
-use out::say;
+use out::{esay, say};
 
 #[derive(Parser)]
 #[command(
@@ -322,7 +322,7 @@ fn show(resp: Response) -> u8 {
             0
         }
         Response::Error { message } => {
-            eprintln!("{}", block(&message));
+            esay!("{}", block(&message));
             1
         }
         Response::Looked { description, .. } => {
@@ -376,7 +376,7 @@ fn show(resp: Response) -> u8 {
         | Response::Prefs(_)
         | Response::Spend(_)
         | Response::WindowGroups(_) => {
-            eprintln!("I got an answer I wasn't expecting.");
+            esay!("I got an answer I wasn't expecting.");
             1
         }
     }
@@ -444,7 +444,7 @@ fn screen_access(state: Option<ScreenState>) -> u8 {
         ScreenState::Status => {}
         s => {
             if access.set(matches!(s, ScreenState::On)).is_err() {
-                eprintln!("I couldn't change that setting.");
+                esay!("I couldn't change that setting.");
                 return 1;
             }
         }
@@ -499,11 +499,11 @@ fn main() -> ExitCode {
     let socket = match cli.socket.map(Ok).unwrap_or_else(default_socket) {
         Ok(s) => s,
         Err(SocketPathError::NotFound) => {
-            eprintln!("I couldn't find where the assistant listens. Use --socket to tell me.");
+            esay!("I couldn't find where the assistant listens. Use --socket to tell me.");
             return ExitCode::from(1);
         }
         Err(e) => {
-            eprintln!("{e}");
+            esay!("{e}");
             return ExitCode::from(1);
         }
     };
@@ -523,7 +523,7 @@ fn main() -> ExitCode {
             // An assistant from before show-me would read it as an
             // ordinary `do`, and act: it is asked first.
             if show_me && let Err(words) = can_show_me(&socket) {
-                eprintln!("{words}");
+                esay!("{words}");
                 return ExitCode::from(1);
             }
             // The approval is shown the same way as for `look`: exit 3.
@@ -567,7 +567,7 @@ fn main() -> ExitCode {
             action: Some(TierCmd::Set { action, tier }),
         } => {
             let Some(tier) = parse_tier(&tier.join(" ")) else {
-                eprintln!("Pick one of: just_does_it, asks_first, off.");
+                esay!("Pick one of: just_does_it, asks_first, off.");
                 return ExitCode::from(1);
             };
             Request::SetTier { action, tier }
@@ -581,7 +581,7 @@ fn main() -> ExitCode {
         Ok(resp) if matches!(req, Request::Pending) => ExitCode::from(show_pending(resp, ids_only)),
         Ok(resp) => ExitCode::from(show(resp)),
         Err(msg) => {
-            eprintln!("{}", strip_control(&msg, true));
+            esay!("{}", strip_control(&msg, true));
             ExitCode::from(1)
         }
     }

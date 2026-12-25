@@ -1,6 +1,6 @@
 //! `pikko models`: the screen-reading models and the image-capable list.
 
-use crate::out::say;
+use crate::out::{esay, say};
 use pikko_agent::model::OPENROUTER_KEY;
 use pikko_agent::models_cmd::{
     ReqwestGet, default_models_file, list_image_models, parse_key, read_models, set_model,
@@ -20,13 +20,13 @@ fn key_present() -> bool {
 
 pub fn show() -> u8 {
     let Some(file) = default_models_file() else {
-        eprintln!("I couldn't find your home folder.");
+        esay!("I couldn't find your home folder.");
         return 1;
     };
     let models = match read_models(&file) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("{e}");
+            esay!("{e}");
             return 1;
         }
     };
@@ -54,7 +54,7 @@ pub fn show() -> u8 {
         Err(_) => Vec::new(),
     };
     if list.is_empty() {
-        eprintln!("I couldn't reach OpenRouter.");
+        esay!("I couldn't reach OpenRouter.");
         return 0;
     }
     say!("Models that can read images:");
@@ -78,7 +78,7 @@ pub fn set(key: &str, id: &str) -> u8 {
         }
     };
     let Some(file) = default_models_file() else {
-        eprintln!("I couldn't find your home folder.");
+        esay!("I couldn't find your home folder.");
         return 1;
     };
     match set_model(&file, key, id) {
@@ -87,7 +87,7 @@ pub fn set(key: &str, id: &str) -> u8 {
             0
         }
         Err(e) => {
-            eprintln!("{e}");
+            esay!("{e}");
             1
         }
     }
