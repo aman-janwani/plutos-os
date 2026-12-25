@@ -1629,3 +1629,56 @@ fn status_says_a_screen_session_runs() {
     s.screen_session = true;
     assert!(json(&s).contains(r#""screen_session":true"#));
 }
+
+#[test]
+fn connector_requests_have_their_wire_names_and_an_old_agentd_rejects_them() {
+    assert_eq!(json(&Request::ConnectorList), r#"{"type":"connector_list"}"#);
+    assert_eq!(
+        json(&Request::ConnectorAdd {
+            address: "https://example.com/mcp".into(),
+            token: None,
+        }),
+        r#"{"type":"connector_add","data":{"address":"https://example.com/mcp"}}"#
+    );
+    assert_eq!(
+        json(&Request::ConnectorAllowChanges {
+            id: "example".into(),
+            on: true,
+        }),
+        r#"{"type":"connector_allow_changes","data":{"id":"example","on":true}}"#
+    );
+    let with_token = Request::ConnectorAdd {
+        address: "https://example.com/mcp".into(),
+        token: Some(SecretString::new("t")),
+    };
+    assert!(!format!("{with_token:?}").contains("\"t\""));
+    assert_eq!(
+        serde_json::from_str::<Request>(&json(&with_token)).unwrap(),
+        with_token
+    );
+    assert!(serde_json::from_str::<v030::Request>(r#"{"type":"connector_list"}"#).is_err());
+    let r = Response::Connectors(ConnectorsView {
+        connectors: vec![ConnectorView {
+            id: "example".into(),
+            name: "Example".into(),
+            address: "https://example.com/mcp".into(),
+            has_token: false,
+            changes_allowed: false,
+            added_unix: 1,
+            changed: false,
+            tools: vec![ConnectorToolView {
+                name: "list_events".into(),
+                title: None,
+                kind: ConnectorKind::Read,
+                usable: true,
+                note: None,
+            }],
+        }],
+        device_only: false,
+        message: None,
+    });
+    let text = json(&r);
+    assert_eq!(serde_json::from_str::<Response>(&text).unwrap(), r);
+    assert!(text.starts_with(r#"{"type":"connectors","data":{"connectors":[{"id":"example""#), "{text}");
+    assert!(!text.contains("changed"), "false is left out: {text}");
+}

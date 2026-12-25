@@ -408,7 +408,12 @@ fn allowed_while_locked(req: &Request) -> bool {
         | Request::ReviewOpen { .. }
         | Request::ReviewUndo { .. }
         | Request::ReviewAccept { .. }
-        | Request::StopAll => false,
+        | Request::StopAll
+        | Request::ConnectorList
+        | Request::ConnectorAdd { .. }
+        | Request::ConnectorRemove { .. }
+        | Request::ConnectorAllowChanges { .. }
+        | Request::ConnectorRefresh { .. } => false,
     }
 }
 
@@ -484,6 +489,17 @@ fn every_request() -> Vec<Request> {
             run: Uuid::new_v4(),
         },
         Request::StopAll,
+        Request::ConnectorList,
+        Request::ConnectorAdd {
+            address: "https://example.com/mcp".into(),
+            token: None,
+        },
+        Request::ConnectorRemove { id: "x".into() },
+        Request::ConnectorAllowChanges {
+            id: "x".into(),
+            on: true,
+        },
+        Request::ConnectorRefresh { id: "x".into() },
         Request::Snapshot,
         Request::PapDump { window: None },
         Request::PapStopReading {

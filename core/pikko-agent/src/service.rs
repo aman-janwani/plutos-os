@@ -617,6 +617,9 @@ impl Service {
         if self.computer.is_some() {
             f.push(crate::ipc::FEATURE_SHOW_ME.into());
         }
+        if self.connectors.is_some() {
+            f.push(crate::ipc::FEATURE_CONNECTORS.into());
+        }
         f
     }
 
