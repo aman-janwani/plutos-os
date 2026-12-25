@@ -19,10 +19,24 @@ test("an hour with afternoon, evening or night is read as pm, and other times as
   // Late at night is the small hours, not the afternoon.
   expect(at("Every night at 2, back up my photos")).toBe("02:00");
   expect(at("Every night at 12, back up my photos")).toBe("00:00");
+  // An evening ends at midnight, so evening at 12 is midnight too.
+  expect(at("Every evening at 12, back up my photos")).toBe("00:00");
+  expect(at("Every afternoon at 12, water the plants")).toBe("12:00");
   // What already worked stays the same.
   expect(at("Every day at 8 am, check my bills")).toBe("08:00");
   expect(at("Every evening at 8 am, check my bills")).toBe("08:00");
   expect(at("Every evening at 20:00, check my bills")).toBe("20:00");
   expect(at("Every morning at 8, check my bills")).toBe("08:00");
   expect(at("Every evening, check my bills")).toBe("18:00");
+});
+
+test("a part of the day counts only right after the clock time", () => {
+  const at = (said: string) => {
+    const s = draftFrom(said)?.schedule;
+    return s && s.kind !== "manual" ? s.at : null;
+  };
+  expect(at("Every day, tell me what happened at night")).toBe("08:00");
+  expect(at("Every day at 8, sum up what I wrote in the evening")).toBe("08:00");
+  expect(at("Every day at 8 tell me about the evening news")).toBe("08:00");
+  expect(at("Every day at 6:30 in the evening, list my files")).toBe("18:30");
 });
