@@ -17,6 +17,7 @@ pub mod models_cmd;
 pub mod paths;
 pub mod platform;
 pub mod prefs;
+pub mod repeats;
 pub mod router;
 pub mod secrets;
 pub mod selfrestart;

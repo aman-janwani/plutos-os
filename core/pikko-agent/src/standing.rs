@@ -419,6 +419,11 @@ impl JobManager {
         }
     }
 
+    /// The time now, from this manager's clock.
+    pub fn now(&self) -> i64 {
+        self.clock.now_unix()
+    }
+
     fn day_of(&self, now: i64) -> i64 {
         (now + self.clock.utc_offset(now)).div_euclid(86400)
     }
@@ -569,6 +574,43 @@ impl JobManager {
         }
         self.save();
         self.list_response()
+    }
+
+    /// Puts a job on `schedule` (the answer to a suggestion's Make). A run
+    /// it missed before now is not made up. The brief keeps its own.
+    pub fn set_schedule(&self, id: Uuid, schedule: JobSchedule) -> Response {
+        if id == BRIEF_ID {
+            return refused("The morning brief keeps its own time.".into());
+        }
+        match &schedule {
+            JobSchedule::Daily { at } | JobSchedule::Weekly { at, .. } if parse_at(at).is_none() => {
+                return refused(
+                    "I couldn't read that time. Use hours and minutes, like 18:00.".into(),
+                );
+            }
+            _ => {}
+        }
+        let now = self.clock.now_unix();
+        match self.with_job(id, |e| {
+            e.stored.spec.schedule = schedule;
+            e.stored.resumed_unix = now;
+        }) {
+            Some(()) => {
+                self.save();
+                self.wake.notify_one();
+                self.list_response()
+            }
+            None => no_such_job(),
+        }
+    }
+
+    /// A job's name, while it exists.
+    pub fn name_of(&self, id: Uuid) -> Option<String> {
+        self.lock()
+            .jobs
+            .iter()
+            .find(|e| e.stored.id == id)
+            .map(|e| e.stored.spec.name.clone())
     }
 
     /// Asks for one run now, whatever the schedule says.
@@ -1022,6 +1064,7 @@ impl Service {
             }
             Ok(Response::Done { message, .. }) => {
                 self.jobs.finish(id, &first_line(&message), false);
+                let result = message.clone();
                 self.publish_job(
                     id,
                     run,
@@ -1031,6 +1074,7 @@ impl Service {
                     Some((3, 3)),
                     None,
                 );
+                self.after_result(id, &due.spec, &result);
             }
             Ok(Response::NeedsApproval {
                 id: approval,
@@ -1082,6 +1126,26 @@ impl Service {
         self.publish_jobs();
     }
 
+    /// A run ended with `result`: it goes into the made app this job fills
+    /// (if the person agreed to one), the run is counted (when suggestions
+    /// are on), and an offer, if one is due, comes right after the result.
+    fn after_result(&self, id: Uuid, spec: &JobSpec, result: &str) {
+        if let (Some(app), Some(store)) = (self.repeats.feed_for(id), &self.made_apps)
+            && let Err(e) = crate::repeats::feed_app(store, &app, self.jobs.now(), result)
+        {
+            eprintln!("agentd: a job's result not put into its app: {}", e.words());
+        }
+        let facts = crate::repeats::RunFacts {
+            job: id,
+            name: &spec.name,
+            schedule: &spec.schedule,
+            brief: id == BRIEF_ID,
+        };
+        if let Some(offer) = self.repeats.after_run(&facts, self.apps_possible()) {
+            self.events.publish(Response::Offer(offer));
+        }
+    }
+
     /// The scheduler's one pass: runs that went on too long are stopped,
     /// then due jobs start (not while locked or in safe mode).
     pub fn start_due_jobs(self: &Arc<Self>) {
@@ -1122,6 +1186,8 @@ pub fn spawn_scheduler(service: Arc<Service>) {
         loop {
             match rx.recv().await {
                 Ok(r) => {
+                    // An app made for a suggestion: its job fills it from now on.
+                    let _ = watcher.repeats.observe(&r);
                     if let Some((id, message)) = watcher.jobs.observe(&r) {
                         watcher.publish_job(
                             id,

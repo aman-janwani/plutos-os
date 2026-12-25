@@ -1027,3 +1027,35 @@ mod scripted_tests {
         assert_eq!(fs::read(dump.join("last.png")).unwrap(), b"PNGBYTES");
     }
 }
+
+/// The standing jobs' and the suggestions' clock for a test: the time is
+/// the number in `PIKKO_TEST_NOW_FILE` (unix seconds) while that file reads
+/// as one, the real time otherwise; the offset is UTC's. Only `--fake-system`
+/// in a debug build reads it, so a test can move the date across days.
+pub struct FileClock {
+    path: std::path::PathBuf,
+}
+
+impl FileClock {
+    pub fn from_env() -> Option<FileClock> {
+        if !cfg!(debug_assertions) {
+            return None;
+        }
+        let path = std::env::var_os("PIKKO_TEST_NOW_FILE").filter(|p| !p.is_empty())?;
+        Some(FileClock { path: path.into() })
+    }
+}
+
+impl pikko_agent::standing::Clock for FileClock {
+    fn now_unix(&self) -> i64 {
+        use pikko_agent::standing::Clock as _;
+        fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|t| t.trim().parse::<i64>().ok())
+            .unwrap_or_else(|| pikko_agent::standing::SystemClock.now_unix())
+    }
+
+    fn utc_offset(&self, _unix: i64) -> i64 {
+        0
+    }
+}

@@ -1629,3 +1629,44 @@ fn status_says_a_screen_session_runs() {
     s.screen_session = true;
     assert!(json(&s).contains(r#""screen_session":true"#));
 }
+
+#[test]
+fn repeat_offers_are_new_types_an_old_agentd_rejects() {
+    let id = Uuid::nil();
+    let answer = Request::OfferAnswer {
+        id,
+        answer: OfferChoice::NotNow,
+    };
+    assert_eq!(
+        json(&answer),
+        r#"{"type":"offer_answer","id":"00000000-0000-0000-0000-000000000000","answer":"not_now"}"#
+    );
+    for (r, line) in [
+        (Request::Repeats, r#"{"type":"repeats"}"#),
+        (Request::RepeatsSet { on: true }, r#"{"type":"repeats_set","on":true}"#),
+        (Request::RepeatsClear, r#"{"type":"repeats_clear"}"#),
+    ] {
+        assert_eq!(json(&r), line);
+        assert_eq!(serde_json::from_str::<Request>(line).unwrap(), r);
+        assert!(serde_json::from_str::<v030::Request>(line).is_err());
+    }
+    let offer = Response::Offer(OfferView {
+        id,
+        job: id,
+        kind: OfferKind::App,
+        text: "Want a small app?".into(),
+        make_label: "Make it".into(),
+    });
+    let line = json(&offer);
+    assert!(line.starts_with(r#"{"type":"offer","data":{"#), "{line}");
+    assert!(line.contains(r#""kind":"app""#), "{line}");
+    assert_eq!(serde_json::from_str::<Response>(&line).unwrap(), offer);
+    // An empty view is just the switch.
+    let view = Response::Repeats(RepeatsView {
+        on: false,
+        note: String::new(),
+        noticed: vec![],
+        feeds: vec![],
+    });
+    assert_eq!(json(&view), r#"{"type":"repeats","data":{"on":false}}"#);
+}

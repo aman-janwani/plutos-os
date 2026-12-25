@@ -387,11 +387,20 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
         executor.load_history(load_file_snapshots(&staging_for_history));
         // The pretend lock screen: locked while this file exists.
         let lock = Arc::new(FileLock::new(base.join("fake-locked")));
+        // A test may move the date (PIKKO_TEST_NOW_FILE, debug builds only).
+        let job_clock: Arc<dyn pikko_agent::standing::Clock> = match fake::FileClock::from_env() {
+            Some(c) => Arc::new(c),
+            None => Arc::new(pikko_agent::standing::SystemClock),
+        };
         let mut service = Service::new(executor, chooser, lock)
             .with_made_apps(made)
             .with_jobs(pikko_agent::standing::JobManager::open(
                 base.join("jobs.json"),
-                Arc::new(pikko_agent::standing::SystemClock),
+                job_clock.clone(),
+            ))
+            .with_repeats(pikko_agent::repeats::Repeats::open(
+                base.join("repeats.json"),
+                job_clock,
             ))
             .with_prefs_file(prefs_path)
             .with_cloud_log(CloudLog::load(&base.join("cloud-log.json")));
@@ -540,6 +549,12 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
         ),
         ..Service::new(executor, chooser, system_lock()).with_made_apps(made)
     }
+    // ~/.local/share/pikko/repeats.json: suggestions for repeated jobs, kept
+    // on this computer only.
+    .with_repeats(pikko_agent::repeats::Repeats::open(
+        data.join("repeats.json"),
+        Arc::new(pikko_agent::standing::SystemClock),
+    ))
     .with_prefs(prefs, Some(prefs_path))
     .with_never_show_file(config.join("never-show.toml"))
     .with_cloud_log(CloudLog::load(&data.join("cloud-log.json")));

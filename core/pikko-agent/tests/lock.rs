@@ -408,7 +408,11 @@ fn allowed_while_locked(req: &Request) -> bool {
         | Request::ReviewOpen { .. }
         | Request::ReviewUndo { .. }
         | Request::ReviewAccept { .. }
-        | Request::StopAll => false,
+        | Request::StopAll
+        | Request::OfferAnswer { .. }
+        | Request::Repeats
+        | Request::RepeatsSet { .. }
+        | Request::RepeatsClear => false,
     }
 }
 
@@ -484,6 +488,13 @@ fn every_request() -> Vec<Request> {
             run: Uuid::new_v4(),
         },
         Request::StopAll,
+        Request::OfferAnswer {
+            id: Uuid::new_v4(),
+            answer: pikko_agent::ipc::OfferChoice::Make,
+        },
+        Request::Repeats,
+        Request::RepeatsSet { on: true },
+        Request::RepeatsClear,
         Request::Snapshot,
         Request::PapDump { window: None },
         Request::PapStopReading {

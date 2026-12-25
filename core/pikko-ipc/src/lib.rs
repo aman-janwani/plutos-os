@@ -27,6 +27,10 @@ pub const PROTOCOL_VERSION: u32 = 6;
 /// ordinary `do`, and act.
 pub const FEATURE_SHOW_ME: &str = "show_me";
 
+/// The `features` word of an agentd that counts repeated jobs and answers
+/// `Repeats`, `RepeatsSet`, `RepeatsClear` and `OfferAnswer`.
+pub const FEATURE_REPEAT_OFFERS: &str = "repeat_offers";
+
 pub mod app_rights;
 pub mod pap_rights;
 pub use pap_rights::GrantUntil;
@@ -339,6 +343,88 @@ pub enum Request {
     /// on. Answered with `Response::AllStopped`. It undoes nothing. An older
     /// agentd answers `Error`.
     StopAll,
+    /// Suggestions for repeated jobs (feature `repeat_offers`): the answer to
+    /// an offer card. `Make` puts the job on the offered schedule, or asks to
+    /// make the offered app (`apps.make` still asks first). An older agentd
+    /// answers `Error` to these unknown types.
+    OfferAnswer {
+        id: Uuid,
+        answer: OfferChoice,
+    },
+    /// The switch, what was noticed and which jobs fill an app, as
+    /// `Response::Repeats`.
+    Repeats,
+    /// Turn suggestions on or off (off by default). Off counts nothing.
+    RepeatsSet {
+        on: bool,
+    },
+    /// Forget everything noticed, every "don't suggest" and every job that
+    /// fills an app. The switch stays as it is.
+    RepeatsClear,
+}
+
+/// The person's answer to an offer card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OfferChoice {
+    Make,
+    /// Hide this offer; the same job is quiet for 4 weeks.
+    NotNow,
+    /// Never offer anything for this job again, until Clear.
+    Never,
+}
+
+/// What an offer is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OfferKind {
+    /// Run a job the person runs by hand on a schedule.
+    Schedule,
+    /// A small app that keeps a job's results on one page.
+    App,
+}
+
+/// An offer for a job the person repeats (`Response::Offer`). Its words are a
+/// fixed template and the job's own name; no model writes them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfferView {
+    pub id: Uuid,
+    /// The job it is about.
+    pub job: Uuid,
+    pub kind: OfferKind,
+    pub text: String,
+    /// The Make button's words ("Run it for me", "Make it").
+    pub make_label: String,
+}
+
+/// One job Plutos noticed, for Settings: its name and on how many days in
+/// the last 4 weeks it ran.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoticedJob {
+    pub job: Uuid,
+    pub name: String,
+    pub days: u32,
+}
+
+/// A job that fills a made app's data folder, with the person's yes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobFeed {
+    pub job: Uuid,
+    pub name: String,
+    pub app: String,
+}
+
+/// The reply to `Repeats`, `RepeatsSet` and `RepeatsClear`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepeatsView {
+    pub on: bool,
+    /// Why some offers can't come now, in plain words; empty when all can.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub noticed: Vec<NoticedJob>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeds: Vec<JobFeed>,
 }
 
 /// What the person chose for a change they edited after the run did.
@@ -1058,6 +1144,11 @@ pub enum Response {
     PapReading {
         apps: Vec<PapReadingApp>,
     },
+    /// Event, right after the `Result` of the run that made the repeat: an
+    /// offer for a job the person repeats (feature `repeat_offers`).
+    Offer(OfferView),
+    /// The reply to `Repeats`, `RepeatsSet` and `RepeatsClear`.
+    Repeats(RepeatsView),
 }
 
 /// One app a screen session reads (`Response::PapReading`): its id (as the

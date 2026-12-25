@@ -124,6 +124,9 @@ pub struct Service {
     /// Alarms and timers, where there is a ringer. The `clock.*` tools use
     /// the same one.
     pub clock: Option<Arc<Clock>>,
+    /// Suggestions for repeated jobs (see [`crate::repeats`]); off until the
+    /// person turns them on.
+    pub repeats: Arc<crate::repeats::Repeats>,
 }
 
 const NO_LOCAL_MODEL: &str = "I can't sort windows without the on-device model.";
@@ -168,6 +171,7 @@ fn only_looks(req: &Request) -> bool {
             | Request::PapDump { .. }
             | Request::JobList
             | Request::ReviewOpen { .. }
+            | Request::Repeats
     )
 }
 
@@ -382,6 +386,97 @@ impl Service {
             jobs: crate::standing::JobManager::in_memory(),
             journal: None,
             clock: None,
+            repeats: crate::repeats::Repeats::in_memory(Arc::new(
+                crate::standing::SystemClock,
+            )),
+        }
+    }
+
+    /// Keeps the suggestions' counter in `repeats` (the one with a file).
+    pub fn with_repeats(mut self, repeats: Arc<crate::repeats::Repeats>) -> Service {
+        self.repeats = repeats;
+        self
+    }
+
+    /// True when a small app could be made now: there is a made-app store
+    /// and "This device only" is off (making an app needs the cloud).
+    pub(crate) fn apps_possible(&self) -> bool {
+        self.made_apps.is_some() && !self.chooser.is_device_only()
+    }
+
+    fn repeats_view(&self) -> Response {
+        let note = if self.apps_possible() {
+            ""
+        } else {
+            crate::repeats::DEVICE_ONLY_NOTE
+        };
+        Response::Repeats(self.repeats.view(&|id| self.jobs.name_of(id), note))
+    }
+
+    /// The answer to an offer card. Make puts the job on the offered
+    /// schedule, or asks `apps.make` for the offered app (which asks first);
+    /// the other answers are kept by the counter.
+    async fn offer_answer(&self, id: uuid::Uuid, answer: crate::ipc::OfferChoice) -> Response {
+        let open = match self.repeats.answer(id, answer) {
+            Ok(o) => o,
+            Err(message) => {
+                return Response::Refused {
+                    message: message.into(),
+                    place: None,
+                };
+            }
+        };
+        let done = |message: String| Response::Done {
+            message,
+            place: None,
+            change_id: None,
+            result: None,
+        };
+        match (answer, open.kind, open.schedule) {
+            (crate::ipc::OfferChoice::NotNow, ..) => {
+                done("OK. I won't suggest anything for that job for 4 weeks.".into())
+            }
+            (crate::ipc::OfferChoice::Never, ..) => done(
+                "OK. I won't suggest anything for that job again. You can change this in Settings."
+                    .into(),
+            ),
+            (_, crate::ipc::OfferKind::Schedule, Some(schedule)) => {
+                let words = crate::repeats::schedule_words(&schedule);
+                match self.jobs.set_schedule(open.job, schedule) {
+                    Response::Jobs(list) => {
+                        self.events.publish(Response::Jobs(list));
+                        done(format!(
+                            "\u{201c}{}\u{201d} now runs {words}. You can pause or delete it in your jobs.",
+                            open.name
+                        ))
+                    }
+                    other => other,
+                }
+            }
+            (_, crate::ipc::OfferKind::Schedule, None) => Response::Refused {
+                message: "That suggestion isn't open any more.".into(),
+                place: None,
+            },
+            (_, crate::ipc::OfferKind::App, _) => {
+                let (name, description) = crate::repeats::app_request(&open.name);
+                let call = ToolCall {
+                    tool: "apps.make".into(),
+                    args: serde_json::json!({ "name": name, "description": description }),
+                };
+                let submitted = self.executor.submit(call, false).await;
+                match &submitted {
+                    Submit::NeedsApproval { id, .. } => self.repeats.making(*id, open.job),
+                    Submit::Done { outcome, .. } => {
+                        if let Outcome::Done { result, .. } = outcome
+                            && let Some(app) = crate::repeats::made_app_id(result.as_ref())
+                        {
+                            self.repeats.link(open.job, &app);
+                        }
+                    }
+                    Submit::Refused(_) => {}
+                }
+                submit_response(submitted)
+            }
         }
     }
 
@@ -564,6 +659,7 @@ impl Service {
             "phone_events",
             ACCEPT_FILE_RESULTS,
             "standing_jobs",
+            crate::ipc::FEATURE_REPEAT_OFFERS,
         ]
         .map(String::from)
         .into();
@@ -929,6 +1025,16 @@ impl Service {
             } => self.review_undo(run, line, confirm, choice).await,
             Request::ReviewAccept { run } => self.review_accept(run).await,
             Request::StopAll => self.stop_all(),
+            Request::OfferAnswer { id, answer } => self.offer_answer(id, answer).await,
+            Request::Repeats => self.repeats_view(),
+            Request::RepeatsSet { on } => {
+                self.repeats.set_on(on);
+                self.repeats_view()
+            }
+            Request::RepeatsClear => {
+                self.repeats.clear();
+                self.repeats_view()
+            }
         }
     }
 
