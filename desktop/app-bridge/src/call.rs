@@ -98,7 +98,7 @@ impl AppId {
 /// The pages of Settings, by id, in the order the sidebar shows them. The
 /// command line (`pikko-app settings --page <id>`) and the `open-page` action
 /// accept only these.
-pub const SETTINGS_PAGES: [&str; 20] = [
+pub const SETTINGS_PAGES: [&str; 21] = [
     "wifi",
     "bluetooth",
     "displays",
@@ -108,6 +108,7 @@ pub const SETTINGS_PAGES: [&str; 20] = [
     "appearance",
     "notifications",
     "ai",
+    "connectors",
     "accounts",
     "language",
     "accessibility",
@@ -1363,6 +1364,30 @@ pub enum AppCall {
         app_id: String,
         rights: AiPapSwitches,
     },
+    /// Settings, Connectors: the services the assistant may use (an
+    /// [`AiConnectorsReply`](crate::ai::AiConnectorsReply)).
+    AiConnectorList,
+    /// For developers, "Add a server by address": the host opens its own
+    /// window for the address and a token (the page names neither), and
+    /// agentd lists the server's tools. Replies like `AiConnectorList`, or
+    /// null when the person cancelled.
+    AiConnectorAdd,
+    /// Removes a connector (an id from the list), its tools and its token.
+    /// Replies like `AiConnectorList`.
+    AiConnectorRemove {
+        id: String,
+    },
+    /// Lets a connector's tools change things (each still asks), or takes
+    /// that back. Replies like `AiConnectorList`.
+    AiConnectorAllowChanges {
+        id: String,
+        on: bool,
+    },
+    /// Accepts what a connector's tools say they do now. Replies like
+    /// `AiConnectorList`.
+    AiConnectorRefresh {
+        id: String,
+    },
     /// "Control from your phone": the switch, the paired phones and where a
     /// pairing is (a [`PhoneInfoReply`](crate::phone::PhoneInfoReply)).
     PhoneInfo,
@@ -2493,6 +2518,11 @@ impl AppCall {
             | AppCall::AiPrivacyDashboard
             | AppCall::AiPapRights
             | AppCall::AiPapSet { .. }
+            | AppCall::AiConnectorList
+            | AppCall::AiConnectorAdd
+            | AppCall::AiConnectorRemove { .. }
+            | AppCall::AiConnectorAllowChanges { .. }
+            | AppCall::AiConnectorRefresh { .. }
             | AppCall::PhoneInfo
             | AppCall::PhoneSetOn { .. }
             | AppCall::PhonePairStart

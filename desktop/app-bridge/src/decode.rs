@@ -298,6 +298,13 @@ fn check_ai(call: &AppCall) -> Result<(), AppError> {
         AppCall::AiPapSet { app_id, .. } if app_id.is_empty() || app_id.len() > 255 => {
             bad("app id")
         }
+        AppCall::AiConnectorRemove { id }
+        | AppCall::AiConnectorAllowChanges { id, .. }
+        | AppCall::AiConnectorRefresh { id }
+            if !connector_id_ok(id) =>
+        {
+            bad("connector id")
+        }
         _ => Ok(()),
     }
 }
@@ -690,4 +697,12 @@ fn check_music(call: &AppCall) -> Result<(), AppError> {
         }
         _ => Ok(()),
     }
+}
+
+/// A connector's id as agentd makes them: 1 to 12 lowercase letters and digits.
+fn connector_id_ok(id: &str) -> bool {
+    (1..=12).contains(&id.len())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }

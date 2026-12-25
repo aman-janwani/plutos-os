@@ -12,6 +12,7 @@ export type PageId =
   | "appearance"
   | "notifications"
   | "ai"
+  | "connectors"
   | "accounts"
   | "language"
   | "accessibility"
@@ -57,6 +58,7 @@ export const LOCK_OPTIONS = false;
 
 export const PAGES: PageInfo[] = [
   { id: "ai", group: "assistant", label: "AI & privacy", icon: "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z", tone: "coral", keywords: "assistant, artificial intelligence, chatbot, cloud, on device, model, gemini, chatgpt, grok, phone, remote, permissions", ready: true },
+  { id: "connectors", group: "assistant", label: "Connectors", icon: "M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0zM12 16v5", tone: "coral", keywords: "services, calendar, drive, notes, mcp, server, connect, apps, integrations, tools", ready: true },
   { id: "accounts", group: "assistant", label: "Accounts & family", icon: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14a6 6 0 0 1 3.5 6", tone: "purple", keywords: "users, people, password, sign in, login, profile, picture, child, parent, administrator", ready: true },
   { id: "wifi", group: "connections", label: "Wi-Fi & network", icon: "M5 12.5a10 10 0 0 1 14 0M8 15.5a6 6 0 0 1 8 0M12 19h.01M2 9.5a14 14 0 0 1 20 0", tone: "blue", keywords: "internet, network, hotspot, wireless, ethernet, wired, vpn, proxy, connection, online", ready: true },
   { id: "bluetooth", group: "connections", label: "Bluetooth", icon: "M7 7l10 10-5 4V3l5 4L7 17", tone: "blue", keywords: "pair, wireless, headphones, devices, speaker, earbuds", ready: true },

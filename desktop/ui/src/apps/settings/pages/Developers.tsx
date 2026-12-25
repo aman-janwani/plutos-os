@@ -1,9 +1,12 @@
-// For developers: "show me how", remote login (only when the computer has it)
-// and the one ask that sets up developer tools. Remote login asks first, in
+// For developers: "show me how", remote login (only when the computer has it),
+// the one ask that sets up developer tools, and "Add a server by address"
+// (connectors, SPEC-0033: the host asks for the address and a token in its own
+// window; the page names neither). Remote login asks first, in
 // the page, and the system asks for permission too. The tools ask is a fixed
 // ask sent through the ask bar; the page sends no text.
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { DevInfoReply } from "../../../gen/apps/DevInfoReply";
+import type { AiConnectorsReply } from "../../../gen/apps/AiConnectorsReply";
 import { appCall } from "@plutos/app/appbridge";
 import "./small.css";
 
@@ -14,6 +17,7 @@ export function Developers() {
   const [error, setError] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
   const [sent, setSent] = useState(false);
+  const [added, setAdded] = useState<string | null>(null);
   const cancel = useRef<HTMLButtonElement>(null);
 
   const fail = useCallback((e: unknown) => setError(words(e)), []);
@@ -46,6 +50,15 @@ export function Developers() {
     setError(null);
     setSent(false);
     appCall({ call: "dev_ask_tools" }).then(() => setSent(true), fail);
+  };
+
+  const addServer = () => {
+    setError(null);
+    setAdded(null);
+    appCall({ call: "ai_connector_add" }).then((r) => {
+      // Null: the person cancelled the window.
+      if (r) setAdded((r as AiConnectorsReply).message ?? "Added.");
+    }, fail);
   };
 
   const ssh = info?.ssh ?? null;
@@ -83,6 +96,21 @@ export function Developers() {
         {sent ? (
           <p class="small-note" role="status">
             Sent. Watch the ask bar to see what it plans.
+          </p>
+        ) : null}
+      </section>
+
+      <section aria-labelledby="dev-conn-h">
+        <h2 id="dev-conn-h">Connectors</h2>
+        <div class="small-row">
+          <span class="small-name">Let the assistant use a remote MCP server Plutos hasn't checked</span>
+          <button type="button" class="small-button" data-pap-key="settings.developers.add_server" onClick={addServer}>
+            Add a server by address
+          </button>
+        </div>
+        {added ? (
+          <p class="small-note" role="status">
+            {added} <a href="#connectors">See it in Connectors</a>
           </p>
         ) : null}
       </section>
