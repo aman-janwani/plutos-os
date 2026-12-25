@@ -242,6 +242,12 @@ fn human_size_formats() {
     assert_eq!(human_size(512), "512 B");
     assert_eq!(human_size(1_500), "1.5 KB");
     assert_eq!(human_size(2_000_000), "2.0 MB");
+    // A value that rounds up to 1000 belongs to the next unit.
+    assert_eq!(human_size(999), "999 B");
+    assert_eq!(human_size(999_949), "999.9 KB");
+    assert_eq!(human_size(999_950), "1.0 MB");
+    assert_eq!(human_size(999_950_000), "1.0 GB");
+    assert_eq!(human_size(999_950_000_000), "1.0 TB");
 }
 
 #[cfg(unix)]

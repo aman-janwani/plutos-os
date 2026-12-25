@@ -25,7 +25,9 @@ pub fn human_size(bytes: u64) -> String {
     }
     let mut value = bytes as f64;
     let mut unit = 0;
-    while value >= 1000.0 && unit < UNITS.len() - 1 {
+    // Compare the value as it will be printed (one decimal), so 999.95 KB
+    // becomes "1.0 MB" and not "1000.0 KB".
+    while (value * 10.0).round() >= 10_000.0 && unit < UNITS.len() - 1 {
         value /= 1000.0;
         unit += 1;
     }
