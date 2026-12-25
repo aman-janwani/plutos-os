@@ -2,11 +2,11 @@
 // drafts (at most every 300 ms), checklist boxes the host toggles, Summarise
 // with its where-tag, and a 10 second Undo for Delete. The page works nothing
 // out and keeps nothing: every answer comes from the host, here
-// src/lib/mock-appbridge.ts (the real one is Rust, tested in the app host and
-// in the rig, docker/app-tests/t_notes.sh).
+// desktop/ui/src/lib/mock-appbridge.ts (the real one is Rust,
+// desktop/apps/notes/backend, tested there and in the rig, tests/t_notes.sh).
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import { appCalls, emitApp, mountApp, type MockNote } from "./harness";
+import { appCalls, emitApp, mountApp, type MockNote } from "../../../ui/tests/harness";
 
 const SHOP = "00000000-0000-4000-8000-000000000001";
 const TRIP = "00000000-0000-4000-8000-000000000002";
