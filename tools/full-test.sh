@@ -3,12 +3,15 @@
 # machine with Docker and KVM, in Docker only: the jobs CI runs with cargo on the
 # runner itself run inside the rig image here. Meant for the test box:
 #   tools/box-run.sh --fetch -- tools/full-test.sh [STAGE...]
+#   tools/full-test.sh --help      (prints this and the stage names)
 # Every stage runs even after a failure; each one's output goes to
 # test-artifacts/full/<stage>.log, and a summary ends the run. Exits non-zero
-# when any stage failed. STAGE names (default: all, in this order):
+# when any stage failed, and 2 for a stage name it doesn't know.
+# STAGE names (default: all, in this order):
 #   attribution fmt core desktop-logic notices ui session cc office appsrc pap
-#   core-package desktop-package apps-package packaging-scripts image
+#   core-package desktop-package apps-package firefox packaging-scripts image
 set -uo pipefail
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 cd "$(dirname "$0")/.." || exit 2
 # At most 16 GB per container (one runs at a time), so the box keeps the rest of
 # its memory; PIKKO_DOCKER_MEMORY changes it ("" for no limit).
@@ -22,8 +25,18 @@ DMEM=(); [ -n "$PIKKO_DOCKER_MEMORY" ] && DMEM=(--memory "$PIKKO_DOCKER_MEMORY" 
 
 ALL=(attribution fmt core desktop-logic notices ui session cc office appsrc pap
   core-package desktop-package apps-package firefox packaging-scripts image)
+usage() { # the comment at the top of this file, then the stage names
+  sed -n '2,/^set /p' "$SELF" | sed -e '$d' -e 's/^# \{0,1\}//'
+  echo
+  echo "Stages: ${ALL[*]}"
+}
+case "${1:-}" in -h | --help) usage; exit 0 ;; esac
 STAGES=("$@")
 [ ${#STAGES[@]} -gt 0 ] || STAGES=("${ALL[@]}")
+# Checked before anything in the checkout changes.
+for s in "${STAGES[@]}"; do
+  case " ${ALL[*]} " in *" $s "*) ;; *) echo "full-test: no stage '$s' (have: ${ALL[*]})" >&2; exit 2 ;; esac
+done
 
 OUT=test-artifacts/full
 mkdir -p "$OUT" && chmod 777 test-artifacts "$OUT"
@@ -123,9 +136,6 @@ st_image() {
 }
 
 declare -A RESULT TIME
-for s in "${STAGES[@]}"; do
-  declare -F "st_$s" >/dev/null || { echo "full-test: no stage '$s' (have: ${ALL[*]})" >&2; exit 2; }
-done
 for s in "${STAGES[@]}"; do
   start=$(date +%s)
   echo "==> $s  ($(date +%H:%M:%S))"
