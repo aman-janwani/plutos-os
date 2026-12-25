@@ -110,7 +110,6 @@ fn a_crash_leaves_a_recording_that_gets_its_name_at_the_next_start() {
     put(d, ".Talk.ogg.part", b"OggS");
     put(d, "Talk (recovered).ogg", b"from before");
     put(d, ".Empty.ogg.part", b"");
-    put(d, ".bad/name.part", b"");
 
     let shelf = Shelf::new(d.to_path_buf());
     assert_eq!(

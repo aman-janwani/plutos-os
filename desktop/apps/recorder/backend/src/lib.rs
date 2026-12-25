@@ -452,8 +452,52 @@ impl<D: Desktop> Drop for Recorder<D> {
 impl<D: Desktop> App for Recorder<D> {
     type Call = RecorderCall;
 
-    async fn handle(&self, _call: RecorderCall, _ctx: &AppCtx) -> Result<Value, String> {
-        Err("Not built yet.".into())
+    async fn handle(&self, call: RecorderCall, ctx: &AppCtx) -> Result<Value, String> {
+        match call {
+            RecorderCall::RecorderView => {}
+            RecorderCall::RecorderAllow { allow } => {
+                self.desk.set_consent(allow).await?;
+            }
+            RecorderCall::RecorderMicrophone { id } => {
+                if self.making.borrow().is_some() {
+                    return Err(BUSY.into());
+                }
+                if let Some(id) = &id
+                    && !self.desk.microphones().iter().any(|m| &m.id == id)
+                {
+                    return Err(NO_MIC.into());
+                }
+                *self.microphone.borrow_mut() = id;
+            }
+            RecorderCall::RecorderStart => self.start(ctx).await?,
+            RecorderCall::RecorderPause { paused } => self.pause(paused)?,
+            RecorderCall::RecorderStop => {
+                self.stop()?;
+            }
+            RecorderCall::RecorderPlay { name } => self.play(&name, ctx)?,
+            RecorderCall::RecorderPlayPause { paused } => {
+                {
+                    let mut slot = self.playing.borrow_mut();
+                    slot.as_mut().ok_or(NOT_PLAYING)?.paused = paused;
+                }
+                self.desk.pause_playing(paused);
+            }
+            RecorderCall::RecorderSeek { seconds } => {
+                let to = {
+                    let mut slot = self.playing.borrow_mut();
+                    let p = slot.as_mut().ok_or(NOT_PLAYING)?;
+                    let to = if p.length > 0 { seconds.min(p.length) } else { seconds };
+                    p.seconds = to;
+                    to
+                };
+                self.desk.seek(to);
+                return Ok(Value::Null);
+            }
+            RecorderCall::RecorderPlayStop => self.stop_playing(),
+            RecorderCall::RecorderRename { name, to } => self.rename(&name, &to)?,
+            RecorderCall::RecorderDelete { name } => self.delete(&name)?,
+        }
+        self.view().await
     }
 }
 
