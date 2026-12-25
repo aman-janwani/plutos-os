@@ -244,6 +244,20 @@ pub struct Executor {
     app_undo: Option<Arc<crate::undo::AppUndoSlot>>,
 }
 
+/// The most changes kept in memory for History and Undo. agentd runs for
+/// weeks and every volume or brightness step is a change, so the oldest are
+/// dropped. Undo checks only the changes newer than the one it puts back,
+/// so dropping old ones never weakens those checks.
+pub const MAX_HISTORY: usize = 500;
+
+fn push_history(history: &mut Vec<HistoryEntry>, entry: HistoryEntry) {
+    history.push(entry);
+    if history.len() > MAX_HISTORY {
+        let extra = history.len() - MAX_HISTORY;
+        history.drain(..extra);
+    }
+}
+
 impl Executor {
     /// The tiers, as `set_tier` keeps them, for the computer service.
     pub fn policy_handle(&self) -> Arc<Mutex<Policy>> {
@@ -348,6 +362,10 @@ impl Executor {
             .collect();
         loaded.append(&mut history);
         loaded.sort_by_key(|h| h.at);
+        if loaded.len() > MAX_HISTORY {
+            let extra = loaded.len() - MAX_HISTORY;
+            loaded.drain(..extra);
+        }
         *history = loaded;
     }
 
@@ -1180,7 +1198,7 @@ impl Executor {
         };
         let undo_id = entry.undo_id();
         let summary = entry.summary.clone();
-        self.history.lock().unwrap().push(entry);
+        push_history(&mut self.history.lock().unwrap(), entry);
         // The summary is the plan's short fixed sentence, never its details
         // (which can hold file names).
         self.events.publish(Response::Changed {
@@ -1324,7 +1342,7 @@ impl ScreenChanges for ExecutorScreen {
             what: Some(ChangeWhat::Screen),
         };
         let undo_id = entry.undo_id();
-        self.history.lock().unwrap().push(entry);
+        push_history(&mut self.history.lock().unwrap(), entry);
         // Events never carry file names: the app's words alone.
         self.events.publish(Response::Changed {
             change_id: undo_id,
