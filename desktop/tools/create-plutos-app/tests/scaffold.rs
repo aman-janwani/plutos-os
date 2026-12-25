@@ -247,8 +247,9 @@ fn names_already_taken_are_refused_and_nothing_is_written() {
             &["desktop/apps/monitor", "pick another name"][..],
         ),
         (&["camera"], &["desktop/apps/camera"]),
-        // The old apps' command words.
-        (&["notes"], &["LEGACY_COMMANDS"]),
+        // The old apps' command words (Files and Calculator: apps that are
+        // moving to their own folders would leave the list).
+        (&["files"], &["LEGACY_COMMANDS"]),
         (&["calculator"], &["LEGACY_COMMANDS"]),
         // A namespace the old path decodes.
         (&["calc"], &["namespace calc", "AppNs.ts"]),
@@ -258,8 +259,8 @@ fn names_already_taken_are_refused_and_nothing_is_written() {
             &["org.pikkoos.AppStore", "another app's id"],
         ),
         (
-            &["mine", "--id", "org.pikkoos.Notes"],
-            &["org.pikkoos.Notes", "another app's id"],
+            &["mine", "--id", "org.pikkoos.Files"],
+            &["org.pikkoos.Files", "another app's id"],
         ),
         (
             &["mine", "--id", "org.pikkoos.Monitor"],
@@ -345,7 +346,7 @@ fn an_outside_app_is_refused_what_it_cant_have() {
             &["built-in app's kind of id"],
         ),
         (
-            &["notes", "--id", "com.example.Notes"],
+            &["files", "--id", "com.example.Files"],
             &["LEGACY_COMMANDS"],
         ),
         (
