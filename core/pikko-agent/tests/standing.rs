@@ -284,6 +284,24 @@ fn a_damaged_file_is_moved_aside_not_trusted() {
     );
 }
 
+#[test]
+fn a_file_that_cannot_be_read_is_kept_aside_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("jobs.json");
+    // Not valid text: reading it as text fails before any JSON is parsed.
+    let bytes = b"{\"v\":1,\"jobs\":[\"\xff\"]}".to_vec();
+    std::fs::write(&path, &bytes).unwrap();
+    let m = JobManager::open(
+        path.clone(),
+        TestClock::new(at(2026, 12, 13, 9, 0, IST), IST),
+    );
+    assert_eq!(jobs_of(m.list_response()).len(), 1, "only the brief");
+    assert_eq!(
+        std::fs::read(dir.path().join("jobs.json.bad")).unwrap(),
+        bytes
+    );
+}
+
 // ------------------------------------------------------------ when they run
 
 #[test]

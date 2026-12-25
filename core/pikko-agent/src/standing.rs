@@ -344,7 +344,7 @@ impl JobManager {
         JobManager::build(None, clock)
     }
 
-    fn build(path: Option<PathBuf>, clock: Arc<dyn Clock>) -> Arc<JobManager> {
+    fn build(mut path: Option<PathBuf>, clock: Arc<dyn Clock>) -> Arc<JobManager> {
         let mut jobs: Vec<Entry> = Vec::new();
         if let Some(p) = &path {
             match std::fs::read_to_string(p) {
@@ -367,7 +367,16 @@ impl JobManager {
                     }
                 },
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => eprintln!("agentd: standing jobs file not read: {e}"),
+                Err(e) => {
+                    // Not found is a first start; anything else (bad bytes,
+                    // a passing read error) must not be written over.
+                    eprintln!("agentd: standing jobs file not read: {e}");
+                    if std::fs::rename(p, p.with_extension("json.bad")).is_err() {
+                        // Could not keep it aside: leave the file alone and
+                        // keep this run's jobs in memory only.
+                        path = None;
+                    }
+                }
             }
         }
         if !jobs.iter().any(|e| e.stored.id == BRIEF_ID) {
