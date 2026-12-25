@@ -150,28 +150,70 @@ pub fn next_occurrence(sched: &JobSchedule, now: i64, offset: i64) -> Option<i64
     Some(latest + period)
 }
 
+/// The first moment the local clock reads `wall` (a local time, as seconds counted on the clock),
+/// in a zone whose offset changes (summer time). A time in an hour that happens twice (clocks going
+/// back) is its first pass; a time the clocks skip (going forward) is the moment they jump.
+fn first_moment_clock_reads(wall: i64, offset_at: &impl Fn(i64) -> i64) -> i64 {
+    // The local clock is never more than a day away from UTC, so the moment is in this window,
+    // which holds at most one change.
+    let (a, b) = (wall - 86400, wall + 86400);
+    let (before, after) = (offset_at(a), offset_at(b));
+    if before == after {
+        return wall - before;
+    }
+    // The first moment of the new offset.
+    let (mut lo, mut hi) = (a, b);
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if offset_at(mid) == before {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let change = hi;
+    let on_old_clock = wall - before;
+    if on_old_clock < change {
+        return on_old_clock;
+    }
+    let on_new_clock = wall - after;
+    if on_new_clock >= change {
+        on_new_clock
+    } else {
+        // Skipped: the clock jumps over it.
+        change
+    }
+}
+
 /// Like [`next_occurrence`], but for a zone whose offset changes (summer
-/// time): the time is worked out with the offset of `now`, then moved to
-/// the offset in force at that time, so 08:00 stays 08:00 on the wall clock.
+/// time). It is the first moment after `now` that a job at that wall-clock
+/// time would run: 08:00 stays 08:00 on the wall clock; a time in the hour
+/// the clocks repeat counts at its first pass only (so once that has gone,
+/// the next run is the next day's); a time the clocks skip is the moment
+/// they jump. This is the rule `latest_occurrence_across_changes` gives
+/// `take_due`, written as a search forward from `now`; the two are meant
+/// to be one function when both are in.
 pub fn next_occurrence_across_changes(
     sched: &JobSchedule,
     now: i64,
     offset_at: impl Fn(i64) -> i64,
 ) -> Option<i64> {
     let off = offset_at(now);
-    let candidate = next_occurrence(sched, now, off)?;
-    let corrected = candidate + off - offset_at(candidate);
-    // Keep the first answer when the correction is not sound: it lands on
-    // the other side of the change from the offset it was made with (a time
-    // the clocks skip, such as 01:30 when they go forward at 01:00), or it
-    // is not after now.
-    Some(
-        if corrected > now && offset_at(corrected) == offset_at(candidate) {
-            corrected
-        } else {
-            candidate
-        },
-    )
+    // The latest time the clock has read, as a wall-clock time.
+    let mut wall = latest_occurrence(sched, now, off)? + off;
+    let period = match sched {
+        JobSchedule::Weekly { .. } => 7 * 86400,
+        _ => 86400,
+    };
+    // The first one whose first moment is still to come.
+    for _ in 0..3 {
+        wall += period;
+        let first = first_moment_clock_reads(wall, &offset_at);
+        if first > now {
+            return Some(first);
+        }
+    }
+    next_occurrence(sched, now, off)
 }
 
 /// What a job's scopes allow, as tool-name prefixes.
