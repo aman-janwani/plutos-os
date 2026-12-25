@@ -582,3 +582,61 @@ fn completions_reject_an_unknown_shell() {
         .unwrap();
     assert!(!out.status.success());
 }
+
+// ---- long approvals ----
+
+fn ten_details(n: usize) -> Vec<String> {
+    (1..=n).map(|i| format!("Detail {i}")).collect()
+}
+
+#[test]
+fn do_says_how_many_details_it_left_out() {
+    let id = uuid::Uuid::new_v4();
+    let (sock, _d) = canned(Response::NeedsApproval {
+        id,
+        summary: "Let me do this on your screen?".into(),
+        details: ten_details(10),
+        not_run: vec!["Open Mail".into(), "Send it".into()],
+        approve_label: None,
+        place: Some(Where::Cloud),
+    });
+    let (code, out) = pikko(&sock, &["do", "open", "mail"]);
+    assert_eq!(code, 3, "{out}");
+    assert!(out.contains("  Detail 8\n"), "{out}");
+    assert!(!out.contains("Detail 9"), "{out}");
+    assert!(out.contains("  ...and 2 more\n"), "{out}");
+    assert!(out.contains("Not run yet: Open Mail, Send it\n"), "{out}");
+}
+
+#[test]
+fn look_with_a_short_approval_has_no_overflow_line() {
+    let (sock, _d) = canned(Response::NeedsApproval {
+        id: uuid::Uuid::new_v4(),
+        summary: "Let me look at your screen?".into(),
+        details: ten_details(8),
+        not_run: vec![],
+        approve_label: None,
+        place: None,
+    });
+    let (_, out) = pikko(&sock, &["look"]);
+    assert!(out.contains("Detail 8"), "{out}");
+    assert!(!out.contains("more"), "{out}");
+    assert!(!out.contains("Not run yet"), "{out}");
+}
+
+#[test]
+fn pending_says_how_many_details_it_left_out() {
+    let id = uuid::Uuid::new_v4();
+    let (sock, _d) = canned(Response::Pending(vec![PendingQuestion {
+        id,
+        summary: "Clean up?".into(),
+        details: ten_details(10),
+        approve_label: None,
+        place: None,
+    }]));
+    let (code, out) = pikko(&sock, &["pending"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("  Detail 8\n"), "{out}");
+    assert!(!out.contains("Detail 9"), "{out}");
+    assert!(out.contains("  ...and 2 more\n"), "{out}");
+}

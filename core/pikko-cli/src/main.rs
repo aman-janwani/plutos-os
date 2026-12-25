@@ -268,6 +268,27 @@ fn dump_reply(resp: Response) -> Response {
     }
 }
 
+/// How many detail lines of an approval are printed before the rest are counted.
+const DETAIL_LINES: usize = 8;
+
+/// Prints an approval's detail lines, and says how many it left out, so a
+/// person never approves something part of which is hidden.
+fn print_details(details: &[String]) {
+    for d in details.iter().take(DETAIL_LINES) {
+        println!("  {}", strip_control(d, false));
+    }
+    if details.len() > DETAIL_LINES {
+        println!("  ...and {} more", details.len() - DETAIL_LINES);
+    }
+}
+
+/// Prints what has not been run yet, if anything.
+fn print_not_run(not_run: &[String]) {
+    if !not_run.is_empty() {
+        println!("Not run yet: {}", strip_control(&not_run.join(", "), false));
+    }
+}
+
 /// Prints a response and returns the exit code: 0 fine, 1 error, 2 refused.
 fn show(resp: Response) -> u8 {
     let line = |s: &str| strip_control(s, false);
@@ -285,15 +306,8 @@ fn show(resp: Response) -> u8 {
             ..
         } => {
             println!("{}", line(&summary));
-            for d in details.iter().take(8) {
-                println!("  {}", line(d));
-            }
-            if details.len() > 8 {
-                println!("  ...and {} more", details.len() - 8);
-            }
-            if !not_run.is_empty() {
-                println!("Not run yet: {}", line(&not_run.join(", ")));
-            }
+            print_details(&details);
+            print_not_run(&not_run);
             println!("Approval id: {id}");
             println!("To go ahead, run: pikko approve {id}");
             0
@@ -332,9 +346,7 @@ fn show(resp: Response) -> u8 {
             }
             for q in items {
                 println!("{}", line(&q.summary));
-                for d in q.details.iter().take(8) {
-                    println!("  {}", line(d));
-                }
+                print_details(&q.details);
                 println!("To go ahead, run: pikko approve {}", q.id);
             }
             0
@@ -395,12 +407,12 @@ fn show_look(resp: Response) -> u8 {
             id,
             summary,
             details,
+            not_run,
             ..
         } => {
             println!("{}", strip_control(&summary, false));
-            for d in details.iter().take(8) {
-                println!("  {}", strip_control(d, false));
-            }
+            print_details(&details);
+            print_not_run(&not_run);
             println!("Run: pikko approve {id}");
             3
         }
@@ -424,9 +436,7 @@ fn show_pending(resp: Response, ids_only: bool) -> u8 {
                     continue;
                 }
                 println!("{}  {}", q.id, strip_control(&q.summary, false));
-                for d in q.details.iter().take(8) {
-                    println!("  {}", strip_control(d, false));
-                }
+                print_details(&q.details);
             }
             0
         }
