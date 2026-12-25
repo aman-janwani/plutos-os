@@ -1044,13 +1044,19 @@ mod tests {
             ))
         };
         let every = rule("org.pikkoos.*", "yes").expect("the rule for every app");
-        for (app, _) in ICONS {
-            let own = rule(app.app_id(), "no");
-            assert!(own.is_some_and(|at| at > every), "{}", app.app_id());
+        // The apps that draw their own top: their manifests say top_tabs.
+        let own_tops: Vec<_> = pikko_apps_registry::APPS
+            .iter()
+            .filter(|e| e.top_icon.is_some())
+            .collect();
+        assert!(own_tops.iter().any(|e| e.id == "org.pikkoos.Clock"));
+        for entry in &own_tops {
+            let own = rule(entry.id, "no");
+            assert!(own.is_some_and(|at| at > every), "{}", entry.id);
         }
         assert_eq!(
             rc.matches(r#"serverDecoration="no""#).count(),
-            ICONS.len(),
+            own_tops.len(),
             "a window without any top"
         );
     }
