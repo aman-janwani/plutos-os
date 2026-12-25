@@ -75,9 +75,13 @@ impl Prefs {
                     }
                     (p, None)
                 }
-                Err(_) => (Prefs::default(), Some(CORRUPT_NOTE.into())),
+                Err(_) => (Prefs::default(), Some(keep_damaged(path))),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Prefs::default(), None),
+            // Not text: damaged too, and worth keeping.
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                (Prefs::default(), Some(keep_damaged(path)))
+            }
             Err(_) => (Prefs::default(), Some(CORRUPT_NOTE.into())),
         }
     }
@@ -99,6 +103,21 @@ impl Prefs {
             notes_cloud: self.notes_cloud,
             cloud_folders: self.cloud_folders.clone(),
         }
+    }
+}
+
+/// Copies a file that can't be read to `<name>.damaged` beside it, because the
+/// next change in Settings writes a new file over it. The words to show.
+fn keep_damaged(path: &Path) -> String {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".damaged");
+    let copy = PathBuf::from(name);
+    match std::fs::copy(path, &copy) {
+        Ok(_) => format!(
+            "{CORRUPT_NOTE} A copy of the damaged file is kept at {}.",
+            copy.display()
+        ),
+        Err(_) => CORRUPT_NOTE.into(),
     }
 }
 
