@@ -11,30 +11,47 @@ const PAD = 24;
 
 const nums = (v: (number | null)[]): number[] => v.map((n) => (typeof n === "number" && Number.isFinite(n) ? n : 0));
 
+/** Where numbers go up and down the chart: from the lowest (never above zero) to the highest (never below zero). */
+function scaleOf(values: number[]) {
+  const lo = Math.min(0, ...values);
+  // With nothing below zero the top is at least 1, as it always was.
+  const hi = lo === 0 ? Math.max(1, ...values) : Math.max(0, ...values);
+  const span = hi - lo;
+  const y = (v: number) => H - PAD - ((v - lo) / span) * (H - PAD * 2);
+  return { y, zero: y(0), negative: lo < 0 };
+}
+
+function ZeroLine({ y }: { y: number }) {
+  return <line data-part="zero" x1={PAD} x2={W - PAD} y1={y} y2={y} stroke="currentColor" stroke-opacity="0.5" stroke-width="1" />;
+}
+
 function Bars({ c }: { c: ChartData }) {
   const values = nums(c.series[0]?.values ?? []);
-  const top = Math.max(1, ...values.map(Math.abs));
+  const { y, zero, negative } = scaleOf(values);
   const step = (W - PAD * 2) / Math.max(1, values.length);
   return (
     <g>
-      {values.map((v, i) => {
-        const h = (Math.abs(v) / top) * (H - PAD * 2);
-        return (
-          <rect key={i} x={PAD + i * step + 2} y={H - PAD - h} width={Math.max(1, step - 4)} height={h} fill={PALETTE[0]}>
-            <title>{`${c.series[0]?.labels[i] ?? i + 1}: ${v}`}</title>
-          </rect>
-        );
-      })}
+      {values.map((v, i) => (
+        <rect key={i} x={PAD + i * step + 2} y={Math.min(y(v), zero)} width={Math.max(1, step - 4)} height={Math.abs(zero - y(v))} fill={PALETTE[0]}>
+          <title>{`${c.series[0]?.labels[i] ?? i + 1}: ${v}`}</title>
+        </rect>
+      ))}
+      {negative && <ZeroLine y={zero} />}
     </g>
   );
 }
 
 function Line({ c }: { c: ChartData }) {
   const values = nums(c.series[0]?.values ?? []);
-  const top = Math.max(1, ...values.map(Math.abs));
+  const { y, zero, negative } = scaleOf(values);
   const step = (W - PAD * 2) / Math.max(1, values.length - 1);
-  const pts = values.map((v, i) => `${PAD + i * step},${H - PAD - (Math.abs(v) / top) * (H - PAD * 2)}`).join(" ");
-  return <polyline points={pts} fill="none" stroke={PALETTE[0]} stroke-width="2" />;
+  const pts = values.map((v, i) => `${PAD + i * step},${y(v)}`).join(" ");
+  return (
+    <g>
+      {negative && <ZeroLine y={zero} />}
+      <polyline points={pts} fill="none" stroke={PALETTE[0]} stroke-width="2" />
+    </g>
+  );
 }
 
 function Pie({ c }: { c: ChartData }) {
