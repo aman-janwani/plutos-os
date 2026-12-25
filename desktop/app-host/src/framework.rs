@@ -3,11 +3,11 @@
 //!
 //! A page's message is routed first (`plutos_app::route`): the host's own
 //! calls, `app_*` and `pap_*`, are decoded by the bridge with only `App` and
-//! `Pap` allowed and answered as for every app; a call in
-//! a namespace the app owns goes to its backend; anything else is refused.
-//! The apps on the old path may not use a framework app's namespaces. Those
-//! rules are in `pikko_app_bridge::framework`, which has no GLib, so their
-//! tests run on every pull request.
+//! `Pap` allowed and answered as for every app; a call in a namespace the app
+//! owns goes to its backend; anything else is refused. The apps on the old
+//! path may not use a framework app's namespaces. Those rules are in
+//! `pikko_app_bridge::framework`, which has no GLib, so their tests run on
+//! every pull request.
 //!
 //! The separate `pikko-browser` and `pikko-camera` programs don't link the
 //! registry: they decode with the bridge alone, which knows no framework

@@ -43,9 +43,10 @@ pub fn route_framework(entry: &Entry, raw: &str) -> Result<Framed, CallError> {
 }
 
 /// Decodes one raw message from a page of the built-in app `app`, on the old
-/// path. `apps` are the framework apps (the generated registry's). Its size is held to the bridge's cap first, before anything reads
-/// it; then a call in a namespace a framework app owns is refused: the old
-/// path never answers one, whatever it still decodes.
+/// path; `apps` are the framework apps (the generated registry's). Its size
+/// is held to the bridge's cap first, before anything reads it; then a call
+/// in a namespace a framework app owns is refused: the old path never
+/// answers one, whatever it still decodes.
 pub fn decode_legacy(apps: &[Entry], app: AppId, raw: &str) -> Result<AppEnvelope, CallError> {
     if raw.len() > max_message_bytes(app) {
         return Err(CallError::TooLarge);

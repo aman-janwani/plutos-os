@@ -22,7 +22,7 @@ use crate::ctx::{AppCtx, Host};
 use crate::route::{MAX_CALL_BYTES, Target, route};
 
 /// How long one call may wait before the test fails, unless
-/// [`Harness::limit`] says otherwise.
+/// [`Harness::with_time_limit`] says otherwise.
 const CALL_LIMIT: Duration = Duration::from_secs(30);
 
 pub struct Harness {
@@ -57,7 +57,7 @@ impl Harness {
 
     /// The same harness, giving each call at most `limit` (30 seconds unless
     /// set).
-    pub fn limit(self, limit: Duration) -> Harness {
+    pub fn with_time_limit(self, limit: Duration) -> Harness {
         Harness { limit, ..self }
     }
 
