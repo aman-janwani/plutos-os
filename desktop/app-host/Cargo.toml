@@ -195,6 +195,8 @@ assets = [
   ["../ui/src/lib/appicons/org.pikkoos.WebApp.YouTube.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   # The framework apps' entries and icons, from their folders (desktop/apps/<name>).
   # apps-gen: begin (generated from desktop/apps/*/app.toml; don't edit)
+  ["../apps/data/org.pikkoos.Messages.desktop", "usr/share/applications/", "644"],
+  ["../apps/messages/icon.svg", "usr/share/icons/hicolor/scalable/apps/org.pikkoos.Messages.svg", "644"],
   ["../apps/data/org.pikkoos.Monitor.desktop", "usr/share/applications/", "644"],
   ["../apps/monitor/icon.svg", "usr/share/icons/hicolor/scalable/apps/org.pikkoos.Monitor.svg", "644"],
   # apps-gen: end

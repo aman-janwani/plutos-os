@@ -11,7 +11,7 @@ use matrix_sdk::authentication::matrix::MatrixSession;
 use matrix_sdk::config::SyncSettings;
 use matrix_sdk::deserialized_responses::{TimelineEvent, TimelineEventKind};
 use matrix_sdk::room::MessagesOptions;
-use matrix_sdk::ruma::api::client::error::ErrorKind;
+use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::events::room::message::{MessageType, RoomMessageEventContent};
 use matrix_sdk::ruma::events::{AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent};
 use matrix_sdk::ruma::{OwnedRoomId, OwnedUserId, RoomId, UInt};
@@ -209,9 +209,9 @@ impl Core {
         if let Err(e) = login {
             self.folder.remove_store();
             return Err(match e.client_api_error_kind() {
-                Some(ErrorKind::Forbidden { .. }) => WRONG_PASSWORD.to_owned(),
+                Some(ErrorKind::Forbidden) => WRONG_PASSWORD.to_owned(),
                 Some(ErrorKind::UserDeactivated) => "That account was closed.".to_owned(),
-                Some(ErrorKind::LimitExceeded { .. }) => {
+                Some(ErrorKind::LimitExceeded(_)) => {
                     "The server asked to wait a little. Try again in a minute.".to_owned()
                 }
                 _ => format!("I couldn't reach {typed_server}. Check your connection and try again."),
