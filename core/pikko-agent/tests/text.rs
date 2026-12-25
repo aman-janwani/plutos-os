@@ -67,24 +67,37 @@ fn saves_at_the_same_time_never_mix_their_bytes() {
 
 #[test]
 fn a_leftover_temp_file_is_never_reused_or_overwritten() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("f.json");
-    // Pretend a crashed run left temp files with the names this process would pick next.
-    for n in 0..2000 {
-        let _ = std::fs::write(
-            dir.path()
-                .join(format!("f.json.{}.{n}.tmp", std::process::id())),
-            b"leftover",
-        );
-    }
-    write_atomic(&path, b"new").unwrap();
-    assert_eq!(std::fs::read(&path).unwrap(), b"new");
-    for n in 0..2000 {
-        let left = dir
-            .path()
-            .join(format!("f.json.{}.{n}.tmp", std::process::id()));
-        if left.exists() {
+    let pid = std::process::id();
+    let plant = |dir: &std::path::Path, upto: u32| {
+        for n in 0..upto {
+            std::fs::write(dir.join(format!("f.json.{pid}.{n}.tmp")), b"leftover").unwrap();
+        }
+    };
+    // Every planted leftover must still be there and unchanged afterwards:
+    // the old code took the first name it met, wrote over it and renamed it.
+    let check = |dir: &std::path::Path, upto: u32| {
+        for n in 0..upto {
+            let left = dir.join(format!("f.json.{pid}.{n}.tmp"));
             assert_eq!(std::fs::read(&left).unwrap(), b"leftover", "{left:?}");
         }
-    }
+    };
+
+    // A crashed run left temp files under the names this process would pick
+    // next (the counter is small here: only a few other saves ran).
+    let dir = tempfile::tempdir().unwrap();
+    plant(dir.path(), 400);
+    let path = dir.path().join("f.json");
+    write_atomic(&path, b"new").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    check(dir.path(), 400);
+
+    // Past about a thousand names taken, it gives up with an error instead
+    // of looping, and still touches none of them.
+    let dir = tempfile::tempdir().unwrap();
+    plant(dir.path(), 5000);
+    let path = dir.path().join("f.json");
+    let err = write_atomic(&path, b"new").unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert!(!path.exists());
+    check(dir.path(), 5000);
 }

@@ -45,6 +45,9 @@ pub fn strip_control(text: &str, keep_newlines: bool) -> String {
     out
 }
 
+/// How many temporary names `write_atomic` tries before it gives up.
+const MAX_TMP_TRIES: u32 = 1000;
+
 /// Writes a file atomically: a temporary file in the same folder, flushed to
 /// disk, then renamed over the target. A crash leaves the old file or the new
 /// one, never half of one.
@@ -58,7 +61,9 @@ pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
     // temporary file and mix their bytes. `create_new` also refuses to reuse
     // a leftover from a crashed run with the same name; then we try the next.
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut tries = 0;
     let (tmp, mut f) = loop {
+        tries += 1;
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut unique = name.clone();
         unique.push(format!(".{}.{n}.tmp", std::process::id()));
@@ -69,7 +74,9 @@ pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
             .open(&tmp)
         {
             Ok(f) => break (tmp, f),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < MAX_TMP_TRIES => {
+                continue;
+            }
             Err(e) => return Err(e),
         }
     };
