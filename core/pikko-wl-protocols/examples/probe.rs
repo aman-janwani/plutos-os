@@ -92,7 +92,8 @@
 //!                            event (scene_added opens the ring with
 //!                            pap-schema's RingConsumer and prints its first
 //!                            frame), and stdin commands `features LIST`,
-//!                            `subscribe`, `unsubscribe`, `invoke HEX` (the
+//!                            `subscribe`, `unsubscribe`, `resubscribe` (both
+//!                            in one flush), `invoke HEX` (the
 //!                            bytes to every scene it holds), `invoke-n N
 //!                            HEX` (N of them at once), `invoke-sync-n N` (N
 //!                            at once, each its own number as 4 bytes and
@@ -110,7 +111,9 @@
 //!                            and `sites-chunk APP_ID FLAGS TEXT` (one chunk
 //!                            as it is: TEXT's commas become NULs, `-` is
 //!                            empty, `big` is 3073 bytes), each answered by
-//!                            {"done":"<command>"}
+//!                            {"done":"<command>"}; at version 3 (less with
+//!                            PROBE_PAP_ADMIN_VERSION) it prints reading as
+//!                            {"reading":{"apps":[...],"more":false}}
 //!   probe pap-layer NAMESPACE [again|early-again]  a layer-shell surface in
 //!                            that namespace with a scene (made after the
 //!                            role; with early-again, before it) and a good
@@ -1066,7 +1069,32 @@ mod linux {
         delegate_noop!(Pap: XdgPositioner);
         delegate_noop!(Pap: ignore PlutosAgentProviderV1);
         delegate_noop!(Pap: ignore PlutosAgentSceneHandleV1);
-        delegate_noop!(Pap: PlutosAgentAdminV1);
+
+        impl Dispatch<PlutosAgentAdminV1, ()> for Pap {
+            fn event(
+                _: &mut Self,
+                _: &PlutosAgentAdminV1,
+                event: <PlutosAgentAdminV1 as Proxy>::Event,
+                _: &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                use pikko_wl_protocols::plutos_agent::client::plutos_agent_admin_v1::Event as E;
+                // Version 3: the apps read now, NUL-terminated identities.
+                if let E::Reading { apps, flags } = event {
+                    let apps: Vec<String> = apps
+                        .split(|b| *b == 0)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| esc(&String::from_utf8_lossy(s)))
+                        .collect();
+                    emit(&format!(
+                        "{{\"reading\":{{\"apps\":[{}],\"more\":{}}}}}",
+                        apps.join(","),
+                        flags & 1 == 1
+                    ));
+                }
+            }
+        }
         delegate_noop!(Pap: ignore WlOutput);
         delegate_noop!(Pap: ZwlrLayerShellV1);
         delegate_noop!(Pap: ExtSessionLockManagerV1);
@@ -1968,7 +1996,12 @@ mod linux {
                 registry_queue_init::<Pap>(&conn).map_err(|e| format!("registry: {e}"))?;
             let qh = queue.handle();
             let mut state = Pap::default();
-            let admin: PlutosAgentAdminV1 = globals.bind(&qh, 1..=2, ()).map_err(|_| {
+            // Version 3 (reading) unless PROBE_PAP_ADMIN_VERSION says less.
+            let most = std::env::var("PROBE_PAP_ADMIN_VERSION")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(3);
+            let admin: PlutosAgentAdminV1 = globals.bind(&qh, 1..=most, ()).map_err(|_| {
                 "this compositor does not offer plutos_agent_admin_v1 (the shell only)".to_string()
             })?;
             if !roundtrip(&mut queue, &mut state)? {
@@ -3305,6 +3338,12 @@ mod linux {
                         "follow" => state.follow = Some(rest.to_string()),
                         "subscribe" => state.handles.iter().for_each(|h| consumer.subscribe(h)),
                         "unsubscribe" => state.handles.iter().for_each(|h| consumer.unsubscribe(h)),
+                        // Both in one flush, as the helper asks for a fresh
+                        // snapshot.
+                        "resubscribe" => state.handles.iter().for_each(|h| {
+                            consumer.unsubscribe(h);
+                            consumer.subscribe(h);
+                        }),
                         "invoke" => {
                             let bytes = unhex(rest)?;
                             state

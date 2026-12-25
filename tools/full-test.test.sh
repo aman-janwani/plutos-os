@@ -84,7 +84,7 @@ expect core 'cargo clippy --workspace --all-targets --locked -- -D warnings'
 run desktop-logic >/dev/null || fail "desktop-logic failed with stand-ins"
 expect desktop-logic '. desktop/apps/apps.gen.sh'
 expect desktop-logic 'for c in $APPS_GEN_CRATES; do pkgs+=(-p "$c"); done'
-expect desktop-logic '-p pikko-browser-core -p pikko-apps-gen'
+expect desktop-logic '-p pikko-browser-core -p pikko-store -p pikko-apps-gen'
 expect desktop-logic 'cargo test --manifest-path desktop/Cargo.toml --locked "${pkgs[@]}"'
 expect desktop-logic 'cargo run --manifest-path desktop/Cargo.toml --locked -p pikko-apps-gen -- --check'
 expect desktop-logic 'cargo clippy --manifest-path desktop/Cargo.toml --locked "${pkgs[@]}" --all-targets -- -D warnings'

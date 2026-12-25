@@ -98,7 +98,7 @@ st_desktop-logic() {
   # desktop/apps/apps.gen.sh lists (APPS_GEN_CRATES; it may be empty).
   # shellcheck disable=SC2016 # the script is the rig's, expanded inside the container
   $RIG bash -c 'cd /src && . desktop/apps/apps.gen.sh || exit 1
-    pkgs=(-p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office -p pikko-ringer -p pikko-signin-core -p pikko-browser-core -p pikko-apps-gen)
+    pkgs=(-p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office -p pikko-ringer -p pikko-signin-core -p pikko-browser-core -p pikko-store -p pikko-apps-gen)
     for c in $APPS_GEN_CRATES; do pkgs+=(-p "$c"); done
     cargo test --manifest-path desktop/Cargo.toml --locked "${pkgs[@]}" &&
     cargo run --manifest-path desktop/Cargo.toml --locked -p pikko-apps-gen -- --check &&

@@ -19,6 +19,12 @@
 //!   ([`reading_list`], from agentd's `PapReading`); its "Stop reading
 //!   <App>" takes that app's `see` away for the session, and with it see
 //!   text, act and pixels ([`RightsTable::stop_reading`]). Nothing is saved.
+//!   The compositor says which apps are read too (`plutos_agent_admin_v1`'s
+//!   `reading`, version 3, [`compositor_reading`]): every app whose tree a
+//!   reader subscribes to, whatever read asked for it (a session, a local
+//!   dump) and wherever its window is. [`reading_list_from`] lists those
+//!   first, then what agentd reads that the compositor can't see (pictures,
+//!   accessibility trees).
 //! - Sites (Task 44a): a browser's page has its site's rights too, under
 //!   `[sites."https://…"]` with the browser it was allowed in. The shell
 //!   writes them ("Always" to a site's question, Settings' changes through
@@ -638,6 +644,94 @@ pub fn reading_list_with_sites<'a>(
             name,
             site: site.and_then(reading_site),
         });
+    }
+    out
+}
+
+/// What the compositor says is read (`plutos_agent_admin_v1.reading`): the
+/// apps with a tree a reader subscribes to, by identity, and whether the
+/// compositor cut its list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompositorReading {
+    pub apps: Vec<String>,
+    pub more: bool,
+}
+
+/// `reading`'s `more` flag.
+pub const READING_MORE: u32 = 1;
+
+/// The `reading` event as it came: NUL-terminated identities and its flags.
+/// An identity the compositor would never send (not UTF-8, not an app id)
+/// is left out, as is a repeat.
+pub fn compositor_reading(apps: &[u8], flags: u32) -> CompositorReading {
+    let mut out: Vec<String> = Vec::new();
+    for id in apps.split(|b| *b == 0) {
+        let Ok(id) = std::str::from_utf8(id) else {
+            continue;
+        };
+        if valid_app_id(id) && !out.iter().any(|a| a == id) {
+            out.push(id.to_string());
+        }
+    }
+    CompositorReading {
+        apps: out,
+        more: flags & READING_MORE != 0,
+    }
+}
+
+/// The looking dot's list, and whether more apps are read than it names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReadingList {
+    pub apps: Vec<ReadingApp>,
+    pub more: bool,
+}
+
+/// The looking dot's list: the apps the compositor says are
+/// read, in its order, then those agentd says its session reads that the
+/// compositor didn't name (its pictures and accessibility reads), at most
+/// [`MAX_READING`]. An app agentd names keeps agentd's name and site;
+/// another is named by `name_of` (its desktop entry), else by its id.
+/// Never a never-show app. `agentd` is already a [`reading_list`]. With no
+/// word from the compositor (`None`: one older than version 3, or none),
+/// agentd's list alone, as before.
+pub fn reading_list_from(
+    compositor: Option<&CompositorReading>,
+    agentd: &[ReadingApp],
+    name_of: impl Fn(&str) -> Option<String>,
+    never_show: &NeverShow,
+) -> ReadingList {
+    let Some(compositor) = compositor else {
+        return ReadingList {
+            apps: agentd.iter().take(MAX_READING).cloned().collect(),
+            more: agentd.len() > MAX_READING,
+        };
+    };
+    let mut out = ReadingList {
+        apps: Vec::new(),
+        more: compositor.more,
+    };
+    fn add(out: &mut ReadingList, app: ReadingApp) {
+        if out.apps.iter().any(|a| a.app_id == app.app_id) {
+            return;
+        }
+        if out.apps.len() >= MAX_READING {
+            out.more = true;
+        } else {
+            out.apps.push(app);
+        }
+    }
+    for id in &compositor.apps {
+        if let Some(a) = agentd.iter().find(|a| a.app_id == *id) {
+            add(&mut out, a.clone());
+            continue;
+        }
+        let name = name_of(id).unwrap_or_default();
+        for app in reading_list([(id.as_str(), name.as_str())], never_show) {
+            add(&mut out, app);
+        }
+    }
+    for a in agentd {
+        add(&mut out, a.clone());
     }
     out
 }

@@ -39,6 +39,7 @@ interface Props {
   onEdit(): void;
   onView(view: View): void;
   onUndo(): void;
+  onRedo(): void;
   gridRef: { current: HTMLDivElement | null };
 }
 
@@ -105,9 +106,13 @@ export function Grid(p: Props) {
 
   const onKeyDown = (e: KeyboardEvent) => {
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
-      if (e.key.toLowerCase() === "z" && !e.shiftKey) {
+      const k = e.key.toLowerCase();
+      if (k === "z" && !e.shiftKey) {
         e.preventDefault();
         p.onUndo();
+      } else if (k === "y" || k === "z") {
+        e.preventDefault();
+        p.onRedo();
       }
       return;
     }
