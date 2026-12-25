@@ -7,7 +7,7 @@
 
 use std::any::TypeId;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use ts_rs::{Config, TS, TypeVisitor};
 
 use crate::call::{App, DynApp, erase};
-use crate::ctx::{AppCtx, Host};
+use crate::ctx::{AppCtx, Host, Secret, SecretFuture};
 use crate::route::{MAX_CALL_BYTES, Target, route};
 
 pub struct Harness {
@@ -28,11 +28,24 @@ pub struct Harness {
 }
 
 #[derive(Default)]
-struct Events(RefCell<Vec<(String, Value)>>);
+struct Events {
+    sent: RefCell<Vec<(String, Value)>>,
+    /// What the person types in the host's password field, next first;
+    /// `None` is Cancel. Nothing queued is Cancel too.
+    typed: RefCell<VecDeque<Option<String>>>,
+    /// The title of each password field asked for.
+    asked: RefCell<Vec<String>>,
+}
 
 impl Host for Events {
     fn emit(&self, event: &str, data: Value) {
-        self.0.borrow_mut().push((event.to_string(), data));
+        self.sent.borrow_mut().push((event.to_string(), data));
+    }
+
+    fn ask_secret(&self, title: &str, _field: &str) -> SecretFuture {
+        self.asked.borrow_mut().push(title.to_owned());
+        let typed = self.typed.borrow_mut().pop_front().flatten();
+        Box::pin(std::future::ready(typed.map(|t| Secret::new(&t))))
     }
 }
 
@@ -81,7 +94,22 @@ impl Harness {
 
     /// Every event the app has sent so far, oldest first.
     pub fn events(&self) -> Vec<(String, Value)> {
-        self.events.0.borrow().clone()
+        self.events.sent.borrow().clone()
+    }
+
+    /// The person will type `text` in the next password field the app asks
+    /// for (`None`: they press Cancel).
+    pub fn will_type(&self, text: Option<&str>) {
+        self.events
+            .typed
+            .borrow_mut()
+            .push_back(text.map(str::to_owned));
+    }
+
+    /// The title of every password field the app has asked for, oldest
+    /// first.
+    pub fn secrets_asked(&self) -> Vec<String> {
+        self.events.asked.borrow().clone()
     }
 }
 

@@ -109,13 +109,26 @@ fn from_bridge(e: AppError) -> CallError {
     }
 }
 
-/// A window's page, as a framework app sends it events.
+/// A window's page, as a framework app sends it events, and the host's own
+/// password field over it.
 struct PageHost(WindowHandle);
 
 impl Host for PageHost {
     fn emit(&self, event: &str, data: Value) {
         self.0
             .emit(&json!({ "event": event, "data": data }).to_string());
+    }
+
+    /// The same native prompt Settings uses (`secret_dialog::ask`): what is
+    /// typed goes from the entry to the app's backend and nowhere else.
+    fn ask_secret(&self, title: &str, field: &str) -> plutos_app::SecretFuture {
+        let parent = self.0.parent();
+        let (title, field) = (title.to_owned(), field.to_owned());
+        Box::pin(async move {
+            let parent = parent?;
+            let typed = crate::secret_dialog::ask(&parent, &title, &field).await?;
+            Some(plutos_app::Secret::new(typed.expose()))
+        })
     }
 }
 
