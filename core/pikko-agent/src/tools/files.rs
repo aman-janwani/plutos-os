@@ -80,22 +80,49 @@ impl FindArgs {
     }
 }
 
+/// What a search found, and whether it is the whole story.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FindResult {
+    pub hits: Vec<FileHit>,
+    /// The search gave up after looking at too many entries.
+    pub stopped_early: bool,
+    /// More files matched than are listed here.
+    pub cut: bool,
+}
+
 /// Searches `home` and returns up to [`MAX_HITS`] files, newest first. Links
 /// (to files or folders) and hidden folders are skipped, so nothing outside
 /// `home` can be listed. Nothing is changed.
 pub fn find(home: &Path, args: &FindArgs) -> Vec<FileHit> {
+    search(home, args).hits
+}
+
+/// Like [`find`], and also says when the answer is not complete.
+pub fn search(home: &Path, args: &FindArgs) -> FindResult {
+    search_limited(home, args, MAX_VISITED, MAX_HITS)
+}
+
+/// [`search`] with its two limits given, so tests can use small ones.
+pub fn search_limited(
+    home: &Path,
+    args: &FindArgs,
+    max_visited: usize,
+    max_hits: usize,
+) -> FindResult {
     let now = SystemTime::now();
     let days = |d: u64| std::time::Duration::from_secs(86_400u64.saturating_mul(d));
     let mut hits: Vec<FileHit> = Vec::new();
     let mut stack = vec![home.to_path_buf()];
     let mut visited = 0usize;
+    let mut stopped_early = false;
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
             visited += 1;
-            if visited > MAX_VISITED {
+            if visited > max_visited {
+                stopped_early = true;
                 stack.clear();
                 break;
             }
@@ -175,8 +202,47 @@ pub fn find(home: &Path, args: &FindArgs) -> Vec<FileHit> {
             .cmp(&a.modified)
             .then_with(|| a.path.cmp(&b.path))
     });
-    hits.truncate(MAX_HITS);
-    hits
+    let cut = hits.len() > max_hits;
+    hits.truncate(max_hits);
+    FindResult {
+        hits,
+        stopped_early,
+        cut,
+    }
+}
+
+/// A plain sentence about an answer that isn't complete, or nothing.
+fn incomplete_note(r: &FindResult) -> String {
+    let mut note = String::new();
+    if r.stopped_early {
+        note.push_str(" I looked through a lot of files and stopped early, so there may be more.");
+    }
+    if r.cut {
+        note.push_str(&format!(
+            " More files matched than I can list, so these are the {} newest.",
+            r.hits.len()
+        ));
+    }
+    note
+}
+
+/// [`hits_text`], with a note when the search stopped early or the list was cut.
+pub fn result_text(r: &FindResult) -> String {
+    let mut out = hits_text(&r.hits);
+    let note = incomplete_note(r);
+    if r.hits.is_empty() && !note.is_empty() {
+        out = "I didn't find any files like that.".into();
+    }
+    if !note.is_empty() {
+        out.push_str(if r.hits.is_empty() { "" } else { "\n" });
+        out.push_str(note.trim_start());
+    }
+    out
+}
+
+/// [`hits_message`], with a note when the search stopped early or the list was cut.
+pub fn result_message(r: &FindResult) -> String {
+    format!("{}{}", hits_message(&r.hits), incomplete_note(r))
 }
 
 /// The plain-words list of what was found, one file per line.
@@ -351,11 +417,11 @@ impl Tool for FilesFind {
     async fn apply(&self, _plan: &ActionPlan, args: &Value) -> Result<Outcome, ToolError> {
         let a = FindArgs::from_json(args)?;
         let home = self.home.clone();
-        let hits = tokio::task::spawn_blocking(move || find(&home, &a))
+        let result = tokio::task::spawn_blocking(move || search(&home, &a))
             .await
             .map_err(|_| ToolError::Failed("I couldn't search your files.".into()))?;
         Ok(Outcome::Done {
-            message: hits_text(&hits),
+            message: result_text(&result),
             result: None,
         })
     }

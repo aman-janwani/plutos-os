@@ -554,3 +554,44 @@ fn plain_file_searches_match_fixed_patterns_and_nothing_else() {
         assert!(parse_request(no).is_none(), "{no}");
     }
 }
+
+#[test]
+fn a_search_that_stopped_early_or_was_cut_says_so() {
+    use pikko_agent::tools::files::{FindArgs, result_message, result_text, search_limited};
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    for i in 0..6 {
+        std::fs::write(home.join(format!("file{i}.pdf")), b"x").unwrap();
+    }
+    let all = FindArgs::default();
+
+    // Complete: nothing to add.
+    let r = search_limited(&home, &all, 100, 100);
+    assert!(!r.stopped_early && !r.cut);
+    assert_eq!(result_message(&r), "I found 6 files.");
+    assert!(!result_text(&r).contains("stopped early"));
+
+    // Too many matches for the list.
+    let r = search_limited(&home, &all, 100, 4);
+    assert!(r.cut && !r.stopped_early);
+    assert_eq!(r.hits.len(), 4);
+    assert!(result_message(&r).contains("More files matched than I can list"));
+    assert!(result_text(&r).contains("4 newest"), "{}", result_text(&r));
+
+    // Looked at too many entries.
+    let r = search_limited(&home, &all, 3, 100);
+    assert!(r.stopped_early);
+    assert!(result_message(&r).contains("stopped early"));
+    assert!(result_text(&r).contains("there may be more"));
+
+    // Nothing found, but it didn't look everywhere.
+    let none = FindArgs::from_json(&json!({"name": "nothing-like-this"})).unwrap();
+    let r = search_limited(&home, &none, 3, 100);
+    assert!(r.hits.is_empty() && r.stopped_early);
+    let text = result_text(&r);
+    assert!(
+        text.starts_with("I didn't find any files like that."),
+        "{text}"
+    );
+    assert!(text.contains("stopped early"), "{text}");
+}

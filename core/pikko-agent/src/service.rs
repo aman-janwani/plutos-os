@@ -1477,14 +1477,16 @@ impl Service {
         let Ok(find_args) = crate::tools::files::FindArgs::from_json(&args) else {
             return text;
         };
-        let Ok(hits) =
-            tokio::task::spawn_blocking(move || crate::tools::files::find(&home, &find_args)).await
+        let Ok(result) =
+            tokio::task::spawn_blocking(move || crate::tools::files::search(&home, &find_args))
+                .await
         else {
             return text;
         };
-        let files: Vec<FileHit> = hits;
+        let message = format!("{prefix}{}", crate::tools::files::result_message(&result));
+        let files: Vec<FileHit> = result.hits;
         Response::FileResults {
-            message: format!("{prefix}{}", crate::tools::files::hits_message(&files)),
+            message,
             files,
             place: Some(at),
         }
