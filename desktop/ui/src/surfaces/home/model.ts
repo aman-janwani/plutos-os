@@ -187,8 +187,12 @@ const A_QUESTION = /^(?:how|what|why|when|where|who|whom|whose|which)\b/i;
 const ASKS_ABOUT =
   /^(?:do (?:you|i|we|they)|(?:does|did|is|are|was|were) (?:you|i|we|they|he|she|it|there|my|the|this|that))\b/i;
 /** A command after a question: "Is my disk full? Check every morning and
- * tell me" is a job. */
-const A_COMMAND = /^(?:check|tell|let|remind|list|tidy|clean|clear|back up|send|show|find|keep|make|sum up|look|watch|move|run|give|do|empty|delete|update)\b/i;
+ * tell me" is a job, when the command says when or the whole starts with
+ * when ("Every morning, is my disk full? Tell me"). A bare "Tell me" after
+ * a question is still the question. */
+const A_COMMAND = /^(?:check|tell|let|remind|list|tidy|clean|clear|back up|send|show|find|keep|make|sum up|watch|move|run|give|empty|delete|update)\b/i;
+const SAYS_WHEN = /\b(?:every|each)\b/i;
+const STARTS_WITH_WHEN = /^(?:every|each)\b/i;
 /** A request to be told something: "Can you tell me how many ...". */
 const TO_BE_TOLD = /^(?:(?:tell|show) (?:me|us) |explain (?:to (?:me|us) )?)?(?:how|what|why|when|where|who|which|whether|if)\b/i;
 /** A remark about someone's things: "My cat sleeps every afternoon". Not
@@ -219,7 +223,8 @@ export function draftFrom(text: string): HomeJobSpec | null {
   const asked = t.includes("?");
   // A question followed by a command: the command is the job, and the
   // question only says what it is about.
-  const jobAfter = asked && A_COMMAND.test(t.slice(t.lastIndexOf("?") + 1).trim());
+  const after = asked ? t.slice(t.lastIndexOf("?") + 1).trim() : "";
+  const jobAfter = A_COMMAND.test(after) && (SAYS_WHEN.test(after) || STARTS_WITH_WHEN.test(t));
   if (!jobAfter && (request ? TO_BE_TOLD.test(rest) : asked || A_QUESTION.test(t) || ASKS_ABOUT.test(t))) return null;
   if (A_REMARK.test(t) || A_STYLE.test(rest)) return null;
   const every = /\b(?:every|each)\s+(day|morning|evening|night|afternoon|weekday|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b(?:\s+(morning|evening|night|afternoon))?/i.exec(t);

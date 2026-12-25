@@ -99,3 +99,20 @@ test("do with a thing is a command; did, does and is with one are questions", ()
   }
   expect(draftFrom("Keep my messages short")).toBeNull();
 });
+
+test("a short follow-up after a question doesn't make it a job", () => {
+  for (const said of [
+    "Why is my laptop slow every evening? Tell me",
+    "How many people visit Paris every day? Tell me",
+    "Is it raining every day in London? Let me know",
+    "What changed every day? Show me",
+    "Does it rain every day in London? Tell me please",
+    "Why is it slow every evening? Do you know",
+    "Why does my fan spin every morning? Look, it is loud",
+  ]) {
+    expect(draftFrom(said), said).toBeNull();
+  }
+  // When the command after it says when, or the whole starts with when, it is one.
+  expect(draftFrom("Is my disk full? Check every morning and tell me")).not.toBeNull();
+  expect(draftFrom("Every morning, is my disk full? Tell me")).not.toBeNull();
+});
