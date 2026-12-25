@@ -118,5 +118,9 @@ PIKKO_RIG_APPARMOR=other FULL_TEST_APPARMOR_DIR="$work/aa" run fmt >/dev/null ||
 # shard.py need it).
 run packaging-scripts >/dev/null || fail "packaging-scripts failed with stand-ins"
 grep -q 'apt-get -qq install -y .* python3' "$log" || fail "packaging-scripts' container gets no python3: $(cat "$log")"
+# ... and runs the packaging tests through core/packaging/run-tests.sh, the
+# list it shares with ci.yml.
+grep -q 'sh core/packaging/run-tests-test.sh && sh core/packaging/run-tests.sh' "$log" || fail "packaging-scripts does not call core/packaging/run-tests.sh"
+! grep -q 'for t in' "$log" || fail "packaging-scripts still keeps its own list of tests"
 
 echo "FULL TEST TEST OK"

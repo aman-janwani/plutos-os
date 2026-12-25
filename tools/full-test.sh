@@ -171,14 +171,10 @@ st_firefox() {
 }
 # CI: ci.yml packaging-scripts
 st_packaging-scripts() {
+  # core/packaging/run-tests.sh has the list of tests (the same as ci.yml's).
   docker run --rm ${DMEM[@]+"${DMEM[@]}"} -v "$PWD":/src -w /src ubuntu:26.04 bash -c '
     apt-get -qq update >/dev/null && apt-get -qq install -y shellcheck apt-utils dpkg-dev gnupg curl ca-certificates jq python3 >/dev/null &&
-    shellcheck -s sh core/packaging/brew/*.sh core/packaging/release/*.sh &&
-    for t in core/packaging/brew/bump-formula-test.sh core/packaging/brew/verify-formula-test.sh \
-      core/packaging/release/check-tag-test.sh core/packaging/release/phase-percent-test.sh \
-      core/packaging/release/phase-packages-test.sh core/packaging/release/build-apt-site-test.sh \
-      core/packaging/release/phase-fetch-test.sh core/packaging/release/workflow-test.sh; do
-      sh "$t" || { echo "FAILED: $t"; exit 1; }; done'
+    sh core/packaging/run-tests-test.sh && sh core/packaging/run-tests.sh'
 }
 # CI: image.yml boot and memory
 st_image() {
