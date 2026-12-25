@@ -1009,13 +1009,15 @@ fn overflow(d: &mut dyn Driver) -> Verdict {
 mod tests {
     use super::*;
     use pap_schema::{Body, StringTable, encode_frame, encode_parts, states};
-    use pap_tree::{Action, Mirror, Risk, States, UndoKind, diff};
+    use pap_tree::{Action, Mirror, NodeValue, Risk, States, UndoKind, diff};
 
     const WINDOW: u64 = 1;
     const COUNTER: u64 = 2;
     const COUNT: u64 = 3;
     const SECRET_FIELD: u64 = 4;
+    const TEXT_FIELD: u64 = 5;
     const RENAME_VERB: u32 = FIRST_APP_VERB;
+    const TYPE_VERB: u32 = FIRST_APP_VERB + 1;
 
     /// What the fake provider gets wrong, one rule at a time.
     #[derive(Default, Clone, Copy)]
@@ -1026,10 +1028,12 @@ mod tests {
         runs_unknown_verbs: bool,
         /// The password field is a plain text field.
         secret_not_secure: bool,
+        /// Typing sends the field's whole new value, not a text delta.
+        typing_resends_value: bool,
     }
 
-    /// A counter, a label, a secure field and one app verb, answering like a
-    /// provider that follows the rules.
+    /// A counter, a label, a text field, a secure field and two app verbs,
+    /// answering like a provider that follows the rules.
     struct Fake {
         broken: Broken,
         stream: Stream,
@@ -1037,6 +1041,8 @@ mod tests {
         tree: Mirror,
         strings: StringTable,
         count: u64,
+        /// The text field's value: astral and other non-ASCII characters.
+        text: String,
         seq: u64,
         now: u64,
         /// Frames written and not yet read by the checker.
@@ -1051,6 +1057,7 @@ mod tests {
                 tree: Mirror::new(),
                 strings: StringTable::default(),
                 count: 0,
+                text: "café 😀".to_string(),
                 seq: 0,
                 now: 1_000_000,
                 outbox: Vec::new(),
@@ -1062,7 +1069,7 @@ mod tests {
         fn make_tree(&self) -> Mirror {
             let nodes = vec![
                 Node {
-                    children: vec![COUNTER, COUNT, SECRET_FIELD],
+                    children: vec![COUNTER, COUNT, SECRET_FIELD, TEXT_FIELD],
                     ..Node::new(WINDOW, Role::Window)
                 },
                 Node {
@@ -1078,6 +1085,12 @@ mod tests {
                     ..Node::new(COUNT, Role::Label)
                 },
                 Node {
+                    key: Some(keys::TEXT.into()),
+                    states: States::ENABLED,
+                    value: Some(NodeValue::Text(self.text.clone())),
+                    ..Node::new(TEXT_FIELD, Role::TextInput)
+                },
+                Node {
                     key: Some(keys::SECRET.into()),
                     states: if self.broken.secret_not_secure {
                         States::ENABLED
@@ -1088,15 +1101,19 @@ mod tests {
                 },
             ];
             let mut tree = Mirror::from_tree(0, WINDOW, nodes, None);
-            tree.set_actions(vec![Action {
-                index: RENAME_VERB,
-                id: verbs::RENAME.into(),
-                label: "Rename".into(),
+            let verb = |index, id: &str, label: &str| Action {
+                index,
+                id: id.into(),
+                label: label.into(),
                 params: Vec::new(),
                 risk: Risk::Change,
                 undo: UndoKind::None,
                 shortcut: None,
-            }]);
+            };
+            tree.set_actions(vec![
+                verb(RENAME_VERB, verbs::RENAME, "Rename"),
+                verb(TYPE_VERB, verbs::TYPE, "Type"),
+            ]);
             tree
         }
 
@@ -1162,6 +1179,43 @@ mod tests {
                 let seq = if self.broken.no_result_seq { 0 } else { seq };
                 return self.answer(inv.request_id, Done, seq, None);
             }
+            if inv.node.is_none() && inv.action == TYPE_VERB {
+                let param = |name: &str| {
+                    inv.params
+                        .iter()
+                        .find(|p| p.name == name)
+                        .and_then(|p| p.value.clone())
+                };
+                let (
+                    Some(pb::param_value::Value::Text(typed)),
+                    Some(pb::param_value::Value::Number(at)),
+                ) = (param("text"), param("at"))
+                else {
+                    return self.answer(inv.request_id, Refused, 0, Some("bad request"));
+                };
+                let at = at as usize;
+                let seq = if self.broken.typing_resends_value {
+                    self.text = insert_at(&self.text, at, &typed);
+                    self.publish()
+                } else {
+                    let delta = pb::TextDelta {
+                        node: TEXT_FIELD,
+                        start: at as u32,
+                        delete_len: 0,
+                        insert: typed.clone(),
+                    };
+                    self.text = insert_at(&self.text, at, &typed);
+                    self.tree = self.make_tree();
+                    self.outbox.push(encode_frame(
+                        self.seq + 1,
+                        self.seq,
+                        &Body::TextDelta(delta),
+                    ));
+                    self.seq += 1;
+                    self.seq
+                };
+                return self.answer(inv.request_id, Done, seq, None);
+            }
             let status = if self.broken.runs_unknown_verbs {
                 Done
             } else {
@@ -1196,7 +1250,7 @@ mod tests {
         run(&mut fake).into_iter().map(|o| (o.name, o)).collect()
     }
 
-    const MINE: [&str; 6] = [HELLO, APPLY, PRESS, LATE, UNKNOWN_VERB, SECURE];
+    const MINE: [&str; 7] = [HELLO, APPLY, PRESS, LATE, UNKNOWN_VERB, SECURE, TEXT];
 
     #[test]
     fn a_provider_that_follows_the_rules_passes_the_scenarios_it_plays() {
@@ -1236,6 +1290,23 @@ mod tests {
             out[UNKNOWN_VERB].detail
         );
         for name in MINE.into_iter().filter(|&n| n != UNKNOWN_VERB) {
+            assert!(out[name].pass, "{name}: {}", out[name].detail);
+        }
+    }
+
+    #[test]
+    fn typing_that_resends_the_whole_value_fails_text_delta_matches_value() {
+        let out = report(Broken {
+            typing_resends_value: true,
+            ..Broken::default()
+        });
+        assert!(!out[TEXT].pass);
+        assert!(
+            out[TEXT].detail.contains("no text delta"),
+            "{}",
+            out[TEXT].detail
+        );
+        for name in MINE.into_iter().filter(|&n| n != TEXT) {
             assert!(out[name].pass, "{name}: {}", out[name].detail);
         }
     }
