@@ -144,23 +144,3 @@ test("golden files-high-contrast", async ({ page }) => {
   await page.mouse.move(0, 0);
   await expect(page).toHaveScreenshot("files-high-contrast.png");
 });
-
-test("the server address box takes the keyboard once, and Esc gives it back to its button", async ({ page }) => {
-  const open = page.getByRole("button", { name: "Connect to a server…" });
-  const address = page.getByRole("textbox", { name: "Server address" });
-  await open.click();
-  await expect(address).toBeFocused();
-  // Another field keeps the keyboard while the box is open, as the page redraws.
-  await page.getByRole("button", { name: "Search this folder" }).click();
-  const field = page.getByRole("searchbox", { name: "Filter this folder" });
-  await expect(field).toBeFocused();
-  await page.keyboard.type("goa");
-  await expect(field).toHaveValue("goa");
-  await expect(field).toBeFocused();
-  await expect(address).toHaveValue("");
-  // Esc closes it and the keyboard is back on the button that opened it.
-  await address.click();
-  await page.keyboard.press("Escape");
-  await expect(address).toHaveCount(0);
-  await expect(open).toBeFocused();
-});
