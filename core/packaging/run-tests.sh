@@ -21,7 +21,8 @@ core/packaging/release/phase-fetch-test.sh
 core/packaging/release/testing-channel-test.sh
 core/packaging/release/workflow-test.sh"
 # Tests that are not run here, each with where it does run.
-# apt-phasing-test.sh needs the OS rig: os/docker/os-run.sh core/packaging/release/apt-phasing-test.sh
+# apt-phasing-test.sh needs the OS rig's apt: tools/full-test.sh packaging-scripts
+# runs it with os/docker/os-run.sh core/packaging/release/apt-phasing-test.sh
 NOT_HERE="core/packaging/release/apt-phasing-test.sh"
 
 # A new test is either in one of the two lists or this fails, so a test can't

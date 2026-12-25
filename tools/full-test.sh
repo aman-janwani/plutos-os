@@ -172,9 +172,12 @@ st_firefox() {
 # CI: ci.yml packaging-scripts
 st_packaging-scripts() {
   # core/packaging/run-tests.sh has the list of tests (the same as ci.yml's).
+  # apt-phasing-test.sh, which no CI job runs yet, proves apt really holds
+  # back a phased update; it needs the OS rig's apt.
   docker run --rm ${DMEM[@]+"${DMEM[@]}"} -v "$PWD":/src -w /src ubuntu:26.04 bash -c '
     apt-get -qq update >/dev/null && apt-get -qq install -y shellcheck apt-utils dpkg-dev gnupg curl ca-certificates jq python3 >/dev/null &&
-    sh core/packaging/run-tests-test.sh && sh core/packaging/run-tests.sh'
+    sh core/packaging/run-tests-test.sh && sh core/packaging/run-tests.sh' &&
+    os/docker/os-run.sh core/packaging/release/apt-phasing-test.sh
 }
 # CI: image.yml boot and memory
 st_image() {

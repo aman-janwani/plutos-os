@@ -122,5 +122,7 @@ grep -q 'apt-get -qq install -y .* python3' "$log" || fail "packaging-scripts' c
 # list it shares with ci.yml.
 grep -q 'sh core/packaging/run-tests-test.sh && sh core/packaging/run-tests.sh' "$log" || fail "packaging-scripts does not call core/packaging/run-tests.sh"
 ! grep -q 'for t in' "$log" || fail "packaging-scripts still keeps its own list of tests"
+# ... and the apt phasing test in the OS rig, as that test's header says.
+grep -q '^os-run.sh core/packaging/release/apt-phasing-test.sh$' "$log" || fail "packaging-scripts does not run apt-phasing-test.sh in the OS rig"
 
 echo "FULL TEST TEST OK"
