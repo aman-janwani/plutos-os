@@ -109,7 +109,8 @@ opened() {
   names opened | grep -qF "Your statement is ready"
 }
 rig_wait opened 20 || fail "the opened mail is not in the tree: $(names opened | head -n 60)"
-names opened | grep -qF "2 pictures from the internet are hidden" || fail "the hidden pictures are not counted: $(names opened | head -n 60)"
+# The status's words are its text, not its name.
+grep -qF "2 pictures from the internet are hidden" "$TMP/opened.jsonl" || fail "the hidden pictures are not counted: $(jq -c '.nodes[]? | select(.role == "Status")' "$TMP/opened.jsonl")"
 has opened "Link:See your statement" || fail "the link is not there by its words: $(names opened | grep -i link)"
 rig_assert_eq "$(grep -cE "track\.example\.net|<script|onclick" "$TMP/opened.jsonl" || true)" 0 "no picture address or script reached the tree"
 rig_assert_eq "$(app_json 's["refused_loads"]')" "[]" "nothing was loaded from outside pikko://"
@@ -123,7 +124,12 @@ echo "ok: password_never_in_the_tree"
 
 # ---- no_rights_no_tree
 pap_grant org.pikkoos.Mail 0
-dump bridged
-grep -q "have their app's own tree" "$TMP/bridged.err" && fail "a tree without rights was used: $(cat "$TMP/bridged.err")"
-rig_assert_eq "$(names bridged | grep -c "^Button:Write$" || true)" 0 "nothing of Mail's own tree is left"
+# The window is still read, through the bridge (the accessibility tree, which
+# has no PAP keys); none of Mail's own tree is used.
+mail_keys() { jq -r '.nodes[]?.key // empty' "$TMP/bridged.jsonl" | grep -c '^mail\.' || true; }
+bridged() {
+  dump bridged
+  ! grep -q "have their app's own tree" "$TMP/bridged.err" && [ "$(mail_keys)" = 0 ]
+}
+rig_wait bridged 30 || fail "Mail's own tree was still used: $(grep 'pap read' "$TMP/bridged.err"), $(mail_keys) keys"
 echo "ok: no_rights_no_tree"
