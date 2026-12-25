@@ -30,7 +30,13 @@ mkdir -p "$TMP/site"
 cp core/pikko-agent/tests/data/business/maya/*.html "$TMP/site/"
 PORT="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
 
-rig_up
+# No compositor: agentd, the CLI and the practice site need only a runtime
+# folder and a private session bus.
+export XDG_RUNTIME_DIR="$TMP/run" XDG_CONFIG_HOME="$TMP/run/config"
+mkdir -p -m 700 "$XDG_RUNTIME_DIR" && mkdir -p "$XDG_CONFIG_HOME"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+rig_spawn dbus-daemon --session --nofork --nopidfile --address="$DBUS_SESSION_BUS_ADDRESS"
+rig_wait '[ -S "$XDG_RUNTIME_DIR/bus" ]' 10 || { echo "session bus did not start" >&2; exit 1; }
 rig_spawn python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$TMP/site" >"$TMP/site.log" 2>&1
 rig_wait "python3 -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:$PORT/\")'" 15 ||
   { echo "the practice site did not start" >&2; exit 1; }
