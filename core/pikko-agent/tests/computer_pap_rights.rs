@@ -2609,3 +2609,63 @@ async fn a_phone_can_not_say_yes_to_a_web_send() {
             .is_none()
     );
 }
+
+// ---- Task 45m (D6): a spend is said yes to on the computer, in any app ------
+
+/// Mail (2) alone, with "Pay invoice" (7): no web page anywhere.
+fn svc_spend_desk() -> Mirror {
+    let nodes = vec![
+        Node {
+            key: Some("desktop".into()),
+            children: vec![2],
+            bounds: rect(0, 0, 200, 150),
+            ..Node::new(1, Role::Desktop)
+        },
+        Node {
+            key: Some(format!("window.{MAIL}")),
+            name: "Invoices".into(),
+            bounds: rect(0, 0, 100, 75),
+            children: vec![7],
+            ..Node::new(2, Role::Window)
+        },
+        Node {
+            bounds: rect(60, 20, 30, 10),
+            actions: vec![1],
+            ..node(7, Role::Button, "Pay invoice")
+        },
+    ];
+    Mirror::from_tree(0, 1, nodes, Some(7))
+}
+
+#[tokio::test]
+async fn a_phone_can_never_say_yes_to_a_spend() {
+    let s = svc(Some(MAIL_SAVED));
+    s.helper.push_pap(snap(&svc_spend_desk(), 10));
+    s.model
+        .push(ACT, json!({ "node": "#7", "action": "press" }));
+    s.model.push(DONE, json!({ "summary": "Paid." }));
+    let ask = s.computer.start("Pay the invoice".into(), false).await;
+    s.computer.approve(approval_id(&ask)).await.expect("ours");
+    until("the press question", || !s.computer.pending().is_empty()).await;
+    let q = s.computer.pending()[0].clone();
+    assert!(q.summary.contains("Pay invoice"), "{q:?}");
+    // Every card says where to say yes, a phone's too.
+    assert_eq!(
+        q.details.last().map(String::as_str),
+        Some(pikko_agent::ipc::APPROVE_ON_COMPUTER)
+    );
+    // A phone's yes is refused, whatever its signature says, and the
+    // question stays for the computer.
+    match s.computer.refuses_remote_yes(q.id) {
+        Some(Response::Refused { message, .. }) => {
+            assert_eq!(message, pikko_agent::ipc::APPROVE_ON_COMPUTER)
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(s.computer.pending_one(q.id).is_some());
+    assert!(s.helper.invokes().is_empty(), "nothing paid");
+    // The computer's yes goes.
+    s.computer.approve(q.id).await.expect("ours");
+    until("the session to end", || !s.computer.session_active()).await;
+    assert_eq!(s.helper.invokes().len(), 1);
+}

@@ -28,7 +28,7 @@ use super::pap::{
 use super::redact::{card_png, crop_redacted, is_notification_owner, ocr_png, redact};
 use super::rules::{
     Judging, LIMITED_UNDO, NO_ACT_SITE_WORDS, NO_ACT_WORDS, NeverShow, PagePress, PapPlan,
-    RIGHTS_WORDS, SEE_ONLY_WORDS, SETTINGS_WORDS, UNPROVEN_WORDS, Verdict, changes,
+    RIGHTS_WORDS, SEE_ONLY_WORDS, SETTINGS_WORDS, SiteRights, UNPROVEN_WORDS, Verdict, changes,
     from_request_counted, input_refused, judge, judge_pap_with, judge_text, namespace, node_risk,
     page_press, path_at, path_to, plan_pap, read_mark_words, shown_site, site_of,
 };
@@ -304,6 +304,20 @@ pub const CANT_SHOW_BUTTON: &str = "I can't show the button here.";
 pub const BUTTON_MOVED: &str = "The button moved while I looked, so I can't show it here.";
 
 /// The card's first line for a press on a web page (Task 44f): the site,
+
+/// `card`, saying that only this computer may say yes to it when
+/// `only_here` (a card made for it when there was none).
+fn computer_only_card(card: Option<ApprovalCard>, only_here: bool) -> Option<ApprovalCard> {
+    if !only_here {
+        return card;
+    }
+    let mut c = card.unwrap_or_default();
+    if !c.notes.iter().any(|n| n == APPROVE_ON_COMPUTER) {
+        c.notes.push(APPROVE_ON_COMPUTER.to_string());
+    }
+    Some(c)
+}
+
 /// as its browser gives it, so a page can't pass for another.
 pub fn site_card_words(site: &str) -> String {
     format!("This is on {}.", shown_site(site))
@@ -1725,6 +1739,7 @@ impl Session {
             read: &self.text.read_sites,
             typed: &self.text.typed,
             hidden: &self.text.hidden,
+            sites: None,
         }
     }
 
@@ -2360,13 +2375,18 @@ impl Session {
         // On a web page, typing asks, and after reading one a change
         // elsewhere asks (Task 44f).
         if let Some(v) = &self.pap {
+            let rights = deps.rights.lock().unwrap_or_else(|e| e.into_inner());
+            let judging = Judging {
+                sites: Some(&*rights as &dyn SiteRights),
+                ..self.judging()
+            };
             extra.push(judge_pap_with(
                 &action,
                 &v.mirror,
                 &v.refs,
                 &never_show,
                 &deps.policy,
-                &self.judging(),
+                &judging,
             ));
         }
         // A picture step can't tell where an action lands: after reading a
@@ -2554,14 +2574,21 @@ impl Session {
             self.log(format!("Skipped: {NO_TREE}"));
             return Ok(());
         };
-        let verdict = judge_pap_with(
-            &action,
-            &view.mirror,
-            &view.refs,
-            &never_show,
-            &deps.policy,
-            &self.judging(),
-        );
+        let verdict = {
+            let rights = deps.rights.lock().unwrap_or_else(|e| e.into_inner());
+            let judging = Judging {
+                sites: Some(&*rights as &dyn SiteRights),
+                ..self.judging()
+            };
+            judge_pap_with(
+                &action,
+                &view.mirror,
+                &view.refs,
+                &never_show,
+                &deps.policy,
+                &judging,
+            )
+        };
         // The tree judged: the helper acts only while the node is as it was.
         let pap_seq = view.mirror.seq();
         // Undo (Task 17a): the files a change may touch go into the task's
@@ -2651,6 +2678,10 @@ impl Session {
                     }
                     c
                 });
+                // A spend is said yes to on this computer only, in an app
+                // as on a page (D6): a phone's yes never pays for anything.
+                let spend = plan.as_ref().is_some_and(|p| p.risk >= Risk::Spend);
+                let card = computer_only_card(card, spend);
                 let id = self.next_id;
                 self.next_id += 1;
                 self.log(format!("Asked you first: {preview}"));
@@ -2857,6 +2888,11 @@ impl Session {
                     && !approved.iter().any(|p| p.ends_with(CANT_CHECK_TOP)) =>
             {
                 let preview = format!("{}. {CANT_CHECK_TOP}", plan.preview);
+                // Asked again: a send or more on a page, and any spend, is
+                // still this computer's to say yes to.
+                let only_here =
+                    plan.risk >= Risk::Spend || (plan.site.is_some() && plan.risk >= Risk::Send);
+                self.card = computer_only_card(self.card.take(), only_here);
                 let id = self.next_id;
                 self.next_id += 1;
                 self.log(format!("Asked you first: {preview}"));

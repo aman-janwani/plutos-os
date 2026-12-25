@@ -693,8 +693,10 @@ pub struct PendingQuestion {
 pub const CHECK_ON_COMPUTER: &str = "Check the screen on your computer before you approve.";
 
 /// The last line of a question about a send, delete or spend on a web page
-/// (Task 44f): only this computer, which shows the real button, can say yes
-/// to it. pikko-link refuses a phone's yes to a question with this line.
+/// (Task 44f), and of every question about a spend, in an app as on a page
+/// (Task 45m, D6): only this computer, which shows the real button, can say
+/// yes to it. pikko-link refuses a phone's yes to a question with this
+/// line, and agentd refuses one sent on behalf of a phone whatever it says.
 pub const APPROVE_ON_COMPUTER: &str = "Approve this on your computer.";
 
 /// Where a screen session is.

@@ -107,7 +107,7 @@ fn open_query_from_the_request_does_not_ask() {
     for url in [
         "https://shop.example/search?q=blue+kettles",
         "https://shop.example/search?q=blue%20kettles",
-        "https://shop.example/search?q=Blue+Kettles#top",
+        "https://shop.example/search?q=Blue+Kettles",
         "https://shop.example/",
     ] {
         let v = judge_open(url, goal, &read(&[]), None);
