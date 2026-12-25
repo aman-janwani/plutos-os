@@ -3,7 +3,9 @@
 // a page to a PDF. Adding and removing ask first, in the page. Names come from
 // the devices and are shown as plain text; the page names a printer only by
 // its name from the latest list and a found printer or scanner only by the
-// token it was given. Errors are the plain words the computer gives.
+// token it was given. Each button's name says which printer or scanner it acts
+// on ("Remove Office laser"), its visible words first. Errors are the plain
+// words the computer gives.
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { FoundPrinterView } from "../../../gen/apps/FoundPrinterView";
 import type { PrintDiscoverReply } from "../../../gen/apps/PrintDiscoverReply";
@@ -123,6 +125,7 @@ export function Printers() {
                         <button
                           type="button"
                           class="small-button"
+                          aria-label={`Make default: ${p.name}`}
                           disabled={busy}
                           onClick={() => change({ call: "print_set_default", args: { name: p.name } })}
                         >
@@ -132,6 +135,7 @@ export function Printers() {
                       <button
                         type="button"
                         class="small-button"
+                        aria-label={`Use A4 paper for ${p.name}`}
                         disabled={busy}
                         onClick={() => change({ call: "print_set_a4", args: { name: p.name } })}
                       >
@@ -140,6 +144,7 @@ export function Printers() {
                       <button
                         type="button"
                         class="small-button"
+                        aria-label={`Remove ${p.name}`}
                         disabled={busy}
                         onClick={() => setAsking({ kind: "remove", name: p.name })}
                       >
@@ -174,6 +179,7 @@ export function Printers() {
                       <button
                         type="button"
                         class="small-button"
+                        aria-label={`Add ${f.name}`}
                         disabled={busy}
                         onClick={() => setAsking({ kind: "add", found: f })}
                       >
@@ -229,7 +235,13 @@ export function Printers() {
             {scanners.scanners.map((s) => (
               <li key={s.token} class="small-row">
                 <span class="small-name">{s.name}</span>
-                <button type="button" class="small-button" disabled={scanning} onClick={() => scan(s.token)}>
+                <button
+                  type="button"
+                  class="small-button"
+                  aria-label={`Scan a page with ${s.name}`}
+                  disabled={scanning}
+                  onClick={() => scan(s.token)}
+                >
                   Scan a page
                 </button>
               </li>
