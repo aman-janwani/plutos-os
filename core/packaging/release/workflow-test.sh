@@ -148,8 +148,10 @@ grep -q '^  workflow_call:' "$tw" || fail "testing.yml is not a called workflow"
 if grep -Eq '^  (push|pull_request|pull_request_target|workflow_dispatch|schedule):' "$tw"; then fail "testing.yml can be started by something other than ci.yml"; fi
 awk '/^defaults:/ { d = 1; next } d && /^  run:/ { r = 1; next } d && r && /^    shell: bash[ \t]*$/ { ok = 1 } /^[a-z]/ { d = 0; r = 0 } END { exit !ok }' "$tw" \
     || fail "testing.yml has no top-level defaults.run.shell: bash"
-[ "$(grep -c 'secrets\.PIKKO_APT_SIGNING_KEY' "$tw")" = 1 ] || fail "testing.yml must read the apt signing key exactly once"
 tp=$(awk '$0 == "  publish:" { f = 1; print; next } f && /^  [a-z]/ { exit } f { print }' "$tw")
+# The key is read twice, both in publish: to sign the list of this build's debs, and the site.
+[ "$(grep -c 'secrets\.PIKKO_APT_SIGNING_KEY' "$tw")" = 2 ] || fail "testing.yml must read the apt signing key exactly twice"
+[ "$(echo "$tp" | grep -c 'secrets\.PIKKO_APT_SIGNING_KEY')" = 2 ] || fail "testing.yml reads the apt signing key outside the publish job"
 echo "$tp" | grep -q 'secrets\.PIKKO_APT_SIGNING_KEY' || fail "the signing key is not in the publish job"
 echo "$tp" | grep -q '^      name: github-pages$' || fail "testing publish is not in the github-pages environment"
 echo "$tp" | grep -q '^      group: pikko-pages$' || fail "testing publish is not in the pikko-pages group"
