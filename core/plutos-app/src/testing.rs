@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use ts_rs::{Config, TS, TypeVisitor};
 
 use crate::call::{App, DynApp, erase};
-use crate::ctx::{AppCtx, Host};
+use crate::ctx::{AppCtx, Host, Secret, SecretAsk, SecretFuture};
 use crate::route::{MAX_CALL_BYTES, Target, route};
 
 pub struct Harness {
@@ -28,11 +28,22 @@ pub struct Harness {
 }
 
 #[derive(Default)]
-struct Events(RefCell<Vec<(String, Value)>>);
+struct Events {
+    sent: RefCell<Vec<(String, Value)>>,
+    /// What the desktop's prompt answers; `None`: cancelled.
+    secret: RefCell<Option<String>>,
+    asked: RefCell<Vec<SecretAsk>>,
+}
 
 impl Host for Events {
     fn emit(&self, event: &str, data: Value) {
-        self.0.borrow_mut().push((event.to_string(), data));
+        self.sent.borrow_mut().push((event.to_string(), data));
+    }
+
+    fn ask_secret(&self, ask: SecretAsk) -> SecretFuture {
+        self.asked.borrow_mut().push(ask);
+        let answer = self.secret.borrow().as_deref().map(Secret::new);
+        Box::pin(async move { answer })
     }
 }
 
@@ -81,7 +92,18 @@ impl Harness {
 
     /// Every event the app has sent so far, oldest first.
     pub fn events(&self) -> Vec<(String, Value)> {
-        self.events.0.borrow().clone()
+        self.events.sent.borrow().clone()
+    }
+
+    /// What the desktop's password prompt answers from now on, as if the
+    /// person typed it; `None` (the default) is Cancel.
+    pub fn answer_secrets(&self, secret: Option<&str>) {
+        *self.events.secret.borrow_mut() = secret.map(str::to_owned);
+    }
+
+    /// Every time the app asked for a secret, oldest first.
+    pub fn secret_asks(&self) -> Vec<SecretAsk> {
+        self.events.asked.borrow().clone()
     }
 }
 

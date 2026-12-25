@@ -431,6 +431,38 @@ jobs:
           docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db chown -R "$(id -u):$(id -g)" /w
           tools/box-ci-cache.sh stamp
 
+  # Messages' backend against a real Matrix server on this runner: Conduit in a
+  # container, on a Docker network with no way out, and the tests in the rig on
+  # that network alone (desktop/apps/messages/tests/homeserver.sh). No outside
+  # server is used.
+  messages-homeserver:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))) && fromJSON('["self-hosted", "hetzner"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    steps:
+      # Our runners keep their workspace: start from an empty one (nothing a
+      # job before left, its .git hooks and config included, survives).
+      - name: Start from an empty workspace (self-hosted)
+        if: runner.environment == 'self-hosted'
+        working-directory: ${{ runner.temp }}
+        run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: This computer's caches (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          tools/box-ci-cache.sh room 60
+          tools/box-ci-cache.sh env >> "$GITHUB_ENV"
+          chmod -R a+rwX .
+      - run: desktop/apps/messages/tests/homeserver.sh
+      - name: Give back the checkout, mark the caches used (self-hosted)
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db chown -R "$(id -u):$(id -g)" /w
+          tools/box-ci-cache.sh stamp
+
   # The fast desktop checks every pull request needs: ESLint and the markup
   # ban (npm run lint), TypeScript (npm run typecheck), and clippy -D warnings
   # on the crates that link GTK, WebKit or Wayland (desktop/docker/rig/clippy.sh).

@@ -20,10 +20,11 @@ use pikko_app_bridge::{
 };
 use pikko_web_host::view::{self, refused_with};
 use plutos_app::registry::Entry;
-use plutos_app::{CallError, Host, Target, owner_prefix, route};
+use plutos_app::{CallError, Host, Secret, SecretAsk, SecretFuture, Target, owner_prefix, route};
 use serde_json::{Value, json};
 
 use crate::backend::{AppBackend, AppCtx};
+use crate::secret_dialog;
 use crate::window::{AppEnv, AppWindow, WindowHandle, shared_call};
 
 /// A framework app's backend as the window sees it: every policy the
@@ -116,6 +117,17 @@ impl Host for PageHost {
     fn emit(&self, event: &str, data: Value) {
         self.0
             .emit(&json!({ "event": event, "data": data }).to_string());
+    }
+
+    /// The one native secret prompt, above this window; no window, no prompt.
+    fn ask_secret(&self, ask: SecretAsk) -> SecretFuture {
+        let parent = self.0.parent();
+        Box::pin(async move {
+            let parent = parent?;
+            let typed =
+                secret_dialog::ask_with(&parent, &ask.title, &ask.field_label, &ask.accept).await?;
+            Some(Secret::new(typed.expose()))
+        })
     }
 }
 
