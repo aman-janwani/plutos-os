@@ -4,8 +4,6 @@ import { expect, test } from "@playwright/test";
 import { appCalls, setReply } from "./harness";
 import { drawn, openPhotos, PHOTOS } from "./photos-view";
 
-import { drawn, openPhotos } from "./photos-view";
-
 test.beforeEach(async ({ page }) => {
   await openPhotos(page);
 });
@@ -43,12 +41,6 @@ test("the arrow keys move by the columns the window has", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Photo 6.jpg" })).toBeFocused();
 });
 
-test("golden photos", async ({ page }) => {
-  await drawn(page);
-  await page.mouse.move(0, 0);
-  await expect(page).toHaveScreenshot("photos.png");
-});
-
 test("the viewer says which photo is showing after a move, once", async ({ page }) => {
   await page.getByRole("button", { name: "Photo 1.jpg" }).click();
   const said = page.locator('.ph-viewer [aria-live="polite"]');
@@ -60,6 +52,7 @@ test("the viewer says which photo is showing after a move, once", async ({ page 
   await expect(said).toHaveText("Photo 3.jpg, 3 of 60");
   await page.keyboard.press("ArrowLeft");
   await expect(said).toHaveText("Photo 2.jpg, 2 of 60");
+});
 
 test("after Save a copy, the editor stays on the photo it has, though the copy comes before it", async ({ page }) => {
   await setReply(page, "photos_open", { id: 1, name: "Photo 1.jpg", w: 1600, h: 1100, taken: null, place: null, size: 1_200_000, view: "/wallpaper/thumbs/dawn.jpg" });
@@ -81,6 +74,7 @@ test("after Save a copy, the editor stays on the photo it has, though the copy c
   await page.getByRole("button", { name: "Back to photo" }).click();
   await expect(page.locator(".ph-count")).toHaveText("2 of 61");
   expect(await opened()).not.toContain(61);
+});
 
 test("a zoomed photo can be scrolled to all four edges, and zooming in keeps the middle", async ({ page }) => {
   await setReply(page, "photos_open", { id: 1, name: "Photo 1.jpg", w: 3840, h: 2160, taken: null, place: null, size: 1_200_000, view: "/__harness/wallpaper.jpg" });
@@ -107,4 +101,10 @@ test("a zoomed photo can be scrolled to all four edges, and zooming in keeps the
     expect(p.x + p.width).toBeLessThanOrEqual(f.x + f.width + 0.5);
     expect(p.y + p.height).toBeLessThanOrEqual(f.y + f.height + 0.5);
   }
+});
+
+test("golden photos", async ({ page }) => {
+  await drawn(page);
+  await page.mouse.move(0, 0);
+  await expect(page).toHaveScreenshot("photos.png");
 });
