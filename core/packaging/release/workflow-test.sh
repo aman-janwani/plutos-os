@@ -74,6 +74,19 @@ done
 # shellcheck disable=SC2016 # the literal text of the workflow
 grep -q 'PIKKO_APT_SIGNING_KEY: ${{ secrets.PIKKO_APT_SIGNING_KEY }}' "$phase" || fail "phase.yml does not pass the signing key to the build"
 grep -q -- '--require-version' "$phase" || fail "phase.yml does not require the newest release in the pool"
+# A full release and a test build attach the signed list of the debs their own build
+# jobs made, and the site builds take a release's debs only when they match it.
+# shellcheck disable=SC2016 # the literal text of the workflows
+{
+    grep -qF 'sh core/packaging/release/debs-list.sh sign list/SHA256SUMS-debs.asc "$GITHUB_REF_NAME" debs/*.deb' "$wf" || fail "release.yml does not sign the list of its debs"
+    grep -qF 'if [ "$kind" = --latest ]; then files+=(list/SHA256SUMS-debs.asc); fi' "$wf" || fail "release.yml does not attach the list to a full release"
+    tyml="$root/.github/workflows/testing.yml"
+    grep -qF 'sh core/packaging/release/debs-list.sh sign list/SHA256SUMS-debs.asc "$TAG" debs/*.deb' "$tyml" || fail "testing.yml does not sign the list of its debs"
+    grep -qF 'gh release create "$TAG" debs/*.deb list/SHA256SUMS-debs.asc ' "$tyml" || fail "testing.yml does not attach the list"
+    for s in phase-fetch.sh testing-fetch.sh; do
+        grep -qF 'sh "$here/debs-list.sh" check "$tag" ' "$root/core/packaging/release/$s" || fail "$s takes debs without checking them against their list"
+    done
+}
 
 # 7. phase.yml: daily 03:30 UTC plus manual runs, bash -eo pipefail, full
 #    releases only, and it never builds code.

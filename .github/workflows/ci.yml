@@ -300,6 +300,7 @@ jobs:
       - run: sh core/packaging/release/phase-packages-test.sh
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq apt-utils
       - run: sh core/packaging/release/build-apt-site-test.sh
+      - run: sh core/packaging/release/debs-list-test.sh
       - run: sh core/packaging/release/phase-fetch-test.sh
       - run: sh core/packaging/release/testing-channel-test.sh
       - run: sh core/packaging/release/workflow-test.sh

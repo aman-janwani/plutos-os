@@ -82,13 +82,22 @@ jobs:
           pattern: testing-deb-*
           merge-multiple: true
           path: debs
+      # Later site builds take this build's debs only if they are the ones listed here:
+      # the debs this run's build jobs made.
+      - name: Sign the list of this build's packages
+        env:
+          PIKKO_APT_SIGNING_KEY: ${{ secrets.PIKKO_APT_SIGNING_KEY }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          mkdir -p list
+          sh core/packaging/release/debs-list.sh sign list/SHA256SUMS-debs.asc "$TAG" debs/*.deb
       - name: Keep this build as a pre-release, so later site builds can include it
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
-          gh release create "$TAG" debs/*.deb --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+          gh release create "$TAG" debs/*.deb list/SHA256SUMS-debs.asc --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --title "Test build $VERSION" \
             --notes "Test build of the next release for the testing update channel (sudo pikko updates channel testing). Not a release: it is never Latest, and the next full release replaces it."
       - name: The last few test builds, and the full releases the stable suite needs

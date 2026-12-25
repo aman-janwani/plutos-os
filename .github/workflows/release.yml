@@ -51,6 +51,7 @@ jobs:
           sh core/packaging/release/phase-percent-test.sh
           sh core/packaging/release/phase-packages-test.sh
           sh core/packaging/release/build-apt-site-test.sh
+          sh core/packaging/release/debs-list-test.sh
           sh core/packaging/release/phase-fetch-test.sh
           sh core/packaging/release/testing-channel-test.sh
           sh core/packaging/release/workflow-test.sh
@@ -252,6 +253,15 @@ jobs:
         env:
           PIKKO_APT_SIGNING_KEY: ${{ secrets.PIKKO_APT_SIGNING_KEY }}
         run: sh core/packaging/release/build-apt-site.sh site site/pool "$RUNNER_TEMP/phase-table" testing-debs
+      # Later site builds (phase.yml, testing.yml, the next release) take this release's
+      # debs only if they are the ones listed here: the debs this run's build jobs made.
+      - name: Sign the list of this release's packages
+        if: needs.version.outputs.prerelease == 'false'
+        env:
+          PIKKO_APT_SIGNING_KEY: ${{ secrets.PIKKO_APT_SIGNING_KEY }}
+        run: |
+          mkdir -p list
+          sh core/packaging/release/debs-list.sh sign list/SHA256SUMS-debs.asc "$GITHUB_REF_NAME" debs/*.deb
       - name: Verify the site, or deploy nothing
         if: needs.version.outputs.prerelease == 'false'
         env:
@@ -278,7 +288,10 @@ jobs:
           else
             notes="Ubuntu: sudo apt install pikko (see the README). Mac: brew install plutos-operating-system/plutos/pikko. Contains the Plutos AI core (agentd) and the pikko command. pikko-os is a metapackage that brings in every part of Plutos OS at one version; it changes nothing until you run pikko-convert. Plutos now updates itself automatically. If you installed 0.2.x, update once by hand (sudo apt update && sudo apt upgrade, or brew update && brew upgrade pikko) to start getting updates automatically."
           fi
-          gh release create "$GITHUB_REF_NAME" debs/*.deb mac/*.tar.gz mac/SHA256SUMS-macos.txt \
+          files=(debs/*.deb mac/*.tar.gz mac/SHA256SUMS-macos.txt)
+          # A full release carries the signed list of its debs (a pre-release is never in the apt site).
+          if [ "$kind" = --latest ]; then files+=(list/SHA256SUMS-debs.asc); fi
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --title "Plutos $GITHUB_REF_NAME" \
             "$kind" \
