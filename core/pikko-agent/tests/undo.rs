@@ -537,3 +537,53 @@ async fn manifests_are_written_atomically() {
             .contains("\"restored\": true")
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_put_back_is_in_plain_words_with_no_system_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("Downloads");
+    fs::create_dir_all(&folder).unwrap();
+    let a = folder.join("a.zip");
+    fs::write(&a, b"a").unwrap();
+    let store = FallbackUndo::new(tmp.path().join("staging"));
+    let snap = store
+        .before(&plan("storage.delete", "x", vec![a.display().to_string()]))
+        .await
+        .unwrap();
+
+    // The folder it came from can't be written to now.
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = fs::write(folder.join("probe"), b"x");
+    let result = store.restore(&snap).await;
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    if probe.is_ok() {
+        eprintln!("skipped: permissions don't apply here (running as root?)");
+        return;
+    }
+
+    let err = result.unwrap_err().to_string();
+    assert!(!err.contains("os error"), "{err}");
+    assert!(err.contains("not allowed"), "{err}");
+}
+
+#[test]
+fn every_kind_of_file_error_has_a_plain_sentence() {
+    use std::io::{Error, ErrorKind};
+    for kind in [
+        ErrorKind::PermissionDenied,
+        ErrorKind::StorageFull,
+        ErrorKind::NotFound,
+        ErrorKind::ReadOnlyFilesystem,
+        ErrorKind::Other,
+    ] {
+        let text = UndoError::from(Error::from(kind)).to_string();
+        assert!(!text.contains("os error"), "{text}");
+        assert!(!text.is_empty());
+    }
+    let raw = Error::from_raw_os_error(13);
+    let text = UndoError::from(raw).to_string();
+    assert!(!text.contains("os error"), "{text}");
+    assert!(text.contains("not allowed"), "{text}");
+}
