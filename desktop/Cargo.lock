@@ -2834,6 +2834,7 @@ dependencies = [
 name = "pikko-office"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "pikko-app-bridge",
  "pikko-apps-common",
  "pikko-apps-core",

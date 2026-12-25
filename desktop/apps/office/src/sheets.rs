@@ -164,8 +164,16 @@ struct Origin {
     baseline: Workbook,
 }
 
+/// The day number of `unix` seconds on a clock `offset` seconds ahead of UTC.
+fn today_days_at(unix: i64, offset: i32) -> i32 {
+    ((unix + i64::from(offset)).div_euclid(86_400)) as i32
+}
+
+/// Today by the computer's own clock (its time zone), not UTC's.
 fn today_days() -> i32 {
-    (now_unix().div_euclid(86_400)) as i32
+    use chrono::Offset;
+    let offset = chrono::Local::now().offset().fix().local_minus_utc();
+    today_days_at(now_unix(), offset)
 }
 
 impl Session {
@@ -1572,6 +1580,20 @@ impl SheetsModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn today_is_the_day_on_the_computers_clock() {
+        // 2026-12-25 20:30 UTC.
+        let at = 1798230600_i64;
+        let utc_day = (at / 86_400) as i32;
+        // India, 5.5 hours ahead: it is already 02:00 the next day.
+        assert_eq!(today_days_at(at, 5 * 3600 + 1800), utc_day + 1);
+        // New York, 5 hours behind: still the same day at 15:30,
+        assert_eq!(today_days_at(at, -5 * 3600), utc_day);
+        // and at 02:00 UTC the next morning it is still the evening before.
+        assert_eq!(today_days_at(at + 5 * 3600 + 1800, -5 * 3600), utc_day);
+        assert_eq!(today_days_at(at, 0), utc_day);
+    }
 
     /// A home with one saved workbook (A1 "1"), open in window 1.
     fn saved(dir: &Path) -> (Arc<SheetsModule>, Roots, PathBuf) {
