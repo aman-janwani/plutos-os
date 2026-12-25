@@ -150,6 +150,26 @@ pub fn next_occurrence(sched: &JobSchedule, now: i64, offset: i64) -> Option<i64
     Some(latest + period)
 }
 
+/// Like [`next_occurrence`], but for a zone whose offset changes (summer
+/// time): the time is worked out with the offset of `now`, then moved to
+/// the offset in force at that time, so 08:00 stays 08:00 on the wall clock.
+pub fn next_occurrence_across_changes(
+    sched: &JobSchedule,
+    now: i64,
+    offset_at: impl Fn(i64) -> i64,
+) -> Option<i64> {
+    let off = offset_at(now);
+    let candidate = next_occurrence(sched, now, off)?;
+    let corrected = candidate + off - offset_at(candidate);
+    // A correction can pull the time back to or before now (a run that has
+    // just passed); the schedule's own answer is still the best one then.
+    Some(if corrected > now {
+        corrected
+    } else {
+        candidate
+    })
+}
+
 /// What a job's scopes allow, as tool-name prefixes.
 pub fn scope_prefixes(scopes: &[Scope]) -> Vec<&'static str> {
     scopes
@@ -424,7 +444,6 @@ impl JobManager {
     }
 
     fn view(&self, e: &Entry, now: i64) -> JobView {
-        let off = self.clock.utc_offset(now);
         let s = &e.stored;
         let (state, step, of, status) =
             if e.rt.running.as_ref().is_some_and(|r| r.stop.is_stopped()) {
@@ -460,7 +479,11 @@ impl JobManager {
             status,
             last_run_unix: s.last_run_unix.map(|t| t.max(0) as u64),
             next_run_unix: (!s.paused)
-                .then(|| next_occurrence(&s.spec.schedule, now, off))
+                .then(|| {
+                    next_occurrence_across_changes(&s.spec.schedule, now, |t| {
+                        self.clock.utc_offset(t)
+                    })
+                })
                 .flatten()
                 .map(|t| t.max(0) as u64),
             runs_today,

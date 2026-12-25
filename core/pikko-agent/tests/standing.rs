@@ -62,6 +62,24 @@ impl Clock for TestClock {
     }
 }
 
+/// Europe/London in 2026: summer time starts at 01:00 UTC on 29 March.
+struct LondonClock(AtomicI64);
+
+const LONDON_SPRING_FORWARD: i64 = 1_774_746_000;
+
+impl Clock for LondonClock {
+    fn now_unix(&self) -> i64 {
+        self.0.load(SeqCst)
+    }
+    fn utc_offset(&self, unix: i64) -> i64 {
+        if unix >= LONDON_SPRING_FORWARD {
+            3600
+        } else {
+            0
+        }
+    }
+}
+
 const IST: i64 = 5 * 3600 + 1800;
 
 fn spec(name: &str, schedule: JobSchedule) -> JobSpec {
@@ -153,6 +171,41 @@ fn weekly_names_the_right_day() {
     assert_eq!(
         next_occurrence(&mon, sunday_noon, IST),
         Some(at(2026, 12, 14, 9, 30, IST))
+    );
+}
+
+#[test]
+fn next_run_uses_the_offset_of_the_day_it_runs() {
+    // The clocks go forward on Sunday 29 March 2026 (London).
+    assert_eq!(at(2026, 3, 29, 1, 0, 0), LONDON_SPRING_FORWARD);
+    // Saturday evening: a daily 08:00 job runs next at 08:00 summer time,
+    // which is 07:00 UTC, not 08:00 UTC.
+    let m = JobManager::with_clock(Arc::new(LondonClock(AtomicI64::new(at(
+        2026, 3, 28, 20, 0, 0,
+    )))));
+    let daily_job = jobs_of(m.create(spec("Daily", daily("08:00"))))
+        .into_iter()
+        .find(|j| j.spec.name == "Daily")
+        .unwrap();
+    assert_eq!(
+        daily_job.next_run_unix,
+        Some(at(2026, 3, 29, 8, 0, 3600) as u64)
+    );
+    // Wednesday: a weekly Monday 09:30 job runs next on the 30th, in summer time.
+    let m = JobManager::with_clock(Arc::new(LondonClock(AtomicI64::new(at(
+        2026, 3, 25, 12, 0, 0,
+    )))));
+    let weekly = JobSchedule::Weekly {
+        day: Weekday::Mon,
+        at: "09:30".into(),
+    };
+    let weekly_job = jobs_of(m.create(spec("Weekly", weekly)))
+        .into_iter()
+        .find(|j| j.spec.name == "Weekly")
+        .unwrap();
+    assert_eq!(
+        weekly_job.next_run_unix,
+        Some(at(2026, 3, 30, 9, 30, 3600) as u64)
     );
 }
 
