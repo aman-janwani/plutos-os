@@ -20,6 +20,23 @@ for bad in t_nope t_sizes t_size.sh ../lib lib "" "t_packages t_identity"; do
   case "$out" in *"build role"*) fail "'$bad': got past the name check: $out" ;; esac
 done
 
+# A test that runs in two halves (its usage line says --both) can't be run from here: refused
+# before the build, with the command that does run it, and not offered in the list of names.
+halves=0
+for both in "$HERE"/t_*.sh; do
+  grep -q -- '--both' "$both" || continue
+  halves=$((halves + 1))
+  t="$(basename "$both" .sh)"
+  out="$(run "$t")"
+  rc=$?
+  [ "$rc" = 2 ] || fail "'$t' (two halves): exit $rc, expected 2"
+  case "$out" in *"--both os/docker/image-tests/$t.sh"*) ;; *) fail "'$t': the --both command is not given: $out" ;; esac
+  case "$out" in *"build role"*) fail "'$t': got past the name check: $out" ;; esac
+  out="$(run t_nope)"
+  case "$out" in *"  $t"*) fail "'$t' is offered as a name to pass here: $out" ;; esac
+done
+[ "$halves" -gt 0 ] || fail "no two-half test found, so the check above checked nothing"
+
 # One bad name among good ones is still refused.
 out="$(run t_packages t_nope t_size)"
 rc=$?
