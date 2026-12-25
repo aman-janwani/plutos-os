@@ -1059,11 +1059,18 @@ mod tests {
         assert_eq!(got, vec![0u8; 64]);
     }
 
-    /// The process umask, read without changing it (Linux 4.7 and later).
+    /// The process umask, read without changing it: the bits a new folder,
+    /// asked for with every bit set, comes out without. (Not from /proc: macOS
+    /// has none.)
     fn process_umask() -> u32 {
-        let status = std::fs::read_to_string("/proc/self/status").unwrap();
-        let line = status.lines().find(|l| l.starts_with("Umask:")).unwrap();
-        u32::from_str_radix(line["Umask:".len()..].trim(), 8).unwrap()
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = tempfile::tempdir().unwrap();
+        let probe = dir.path().join("probe");
+        std::fs::DirBuilder::new()
+            .mode(0o777)
+            .create(&probe)
+            .unwrap();
+        0o777 & !std::fs::metadata(&probe).unwrap().permissions().mode()
     }
 
     /// The umask is the whole process's, so a bind that changes
