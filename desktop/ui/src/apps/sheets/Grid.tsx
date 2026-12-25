@@ -149,6 +149,8 @@ export function Grid(p: Props) {
 
   const rowTop = (r: number) => (r - firstRow) * ROW_H - (scroll.top - firstRow * ROW_H);
   const colLeft = (c: number) => (c - firstCol) * COL_W - (scroll.left - firstCol * COL_W);
+  // Focus stays on the grid; it names the selected cell while that cell is in the page.
+  const selectedShown = p.row >= firstRow && p.row < rowEnd && p.col >= firstCol && p.col < colEnd;
   const rows = [];
   for (let r = firstRow; r < rowEnd; r++) {
     const cells = [];
@@ -162,10 +164,11 @@ export function Grid(p: Props) {
       cells.push(
         <div
           key={c}
+          id={`cell-${cellRef(r, c)}`}
           role="gridcell"
           aria-colindex={c + 2}
           aria-selected={selected ? "true" : "false"}
-          aria-label={text === "" ? cellRef(r, c) : undefined}
+          aria-label={text === "" ? cellRef(r, c) : `${cellRef(r, c)}, ${text}`}
           class={`cell ${kind}${selected ? " sel" : ""}${data?.bold ? " bold" : ""}`}
           data-cell={cellRef(r, c)}
           data-pap-key={shows ? `sheet.cell.${cellRef(r, c)}` : undefined}
@@ -223,6 +226,7 @@ export function Grid(p: Props) {
       role="grid"
       tabIndex={0}
       aria-label="Spreadsheet"
+      aria-activedescendant={selectedShown ? `cell-${cellRef(p.row, p.col)}` : undefined}
       aria-rowcount={p.totalRows + 1}
       aria-colcount={p.totalCols + 1}
       onScroll={onScroll}
