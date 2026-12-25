@@ -264,12 +264,51 @@ async fn a_corrupt_spend_file_pauses_the_cloud_instead_of_resetting() {
     );
     let (_, used, notice) = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap();
     assert_eq!(used, Used::Local);
-    assert!(notice.unwrap().contains("spending record"));
-    // The bad file was not silently overwritten.
+    let notice = notice.unwrap();
+    assert!(notice.contains("spending record"), "{notice}");
+    assert!(notice.contains("until next month"), "{notice}");
+    assert!(!notice.contains("monthly limit"), "{notice}");
+    // The damaged file was kept, not lost or overwritten.
     assert_eq!(
-        std::fs::read_to_string(&file).unwrap(),
+        std::fs::read_to_string(dir.path().join("spend.json.bad")).unwrap(),
         "{ this is not json"
     );
+}
+
+#[test]
+fn a_damaged_record_holds_this_month_and_the_cap_comes_back_next_month() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("spend.json");
+    std::fs::write(&file, "").unwrap();
+    let spend = SpendTracker::with_file(5.0, file.clone());
+    assert!(spend.is_corrupt());
+    assert_eq!(spend.remaining(), 0.0);
+    assert!(spend.snapshot().0 <= 5.0, "{:?}", spend.snapshot());
+    // The pause is saved: a restart does not forget it, or keep another copy.
+    let again = SpendTracker::with_file(5.0, file.clone());
+    assert!(again.is_corrupt());
+    assert_eq!(again.remaining(), 0.0);
+    assert!(!dir.path().join("spend.json.bad.1").exists());
+    // Next month it lifts by itself.
+    let later = SystemTime::now() + Duration::from_secs(40 * 86_400);
+    assert_eq!(again.remaining_at(later), 5.0);
+    // The file is never left half-written.
+    again.record_at(1.0, later);
+    assert!(!dir.path().join("spend.json.tmp").exists());
+    assert_eq!(again.remaining_at(later), 4.0);
+}
+
+#[test]
+fn a_second_damaged_record_never_overwrites_the_first_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("spend.json");
+    std::fs::write(&file, "first").unwrap();
+    let _ = SpendTracker::with_file(5.0, file.clone());
+    std::fs::write(&file, "second").unwrap();
+    let _ = SpendTracker::with_file(5.0, file.clone());
+    let read = |n: &str| std::fs::read_to_string(dir.path().join(n)).unwrap();
+    assert_eq!(read("spend.json.bad"), "first");
+    assert_eq!(read("spend.json.bad.1"), "second");
 }
 
 struct SleepyStore(Duration);
