@@ -26,16 +26,45 @@ fn agentd_binary() -> PathBuf {
 }
 
 fn build_agentd() -> PathBuf {
-    // The daemon lives in another package, so make sure it is built.
+    // The daemon lives in another package, so make sure it is built, and ask
+    // Cargo where it put the program: the test program's own folder differs
+    // between Cargo versions.
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let status = Command::new(cargo)
-        .args(["build", "-p", "agentd", "--quiet"])
-        .status()
+    let out = Command::new(cargo)
+        .args(["build", "-p", "agentd", "--quiet", "--message-format=json"])
+        .stderr(Stdio::inherit())
+        .output()
         .expect("run cargo");
-    assert!(status.success(), "could not build agentd");
-    // .../target/debug/deps/cli-xxxx -> .../target/debug/agentd
-    let exe = std::env::current_exe().unwrap();
-    exe.parent().unwrap().parent().unwrap().join("agentd")
+    assert!(out.status.success(), "could not build agentd");
+    agentd_from_cargo_messages(&String::from_utf8_lossy(&out.stdout))
+        .expect("cargo did not say where it put agentd")
+}
+
+/// The path of the `agentd` program in the output of
+/// `cargo build --message-format=json`.
+fn agentd_from_cargo_messages(messages: &str) -> Option<PathBuf> {
+    messages
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == "agentd")
+        .filter(|m| m["target"]["kind"] == serde_json::json!(["bin"]))
+        .find_map(|m| m["executable"].as_str().map(PathBuf::from))
+}
+
+#[test]
+fn agentd_is_found_from_cargos_own_words() {
+    let messages = [
+        r#"{"reason":"compiler-artifact","target":{"name":"pikko-agent","kind":["lib"]},"executable":null}"#,
+        r#"{"reason":"compiler-artifact","target":{"name":"agentd","kind":["bin"]},"executable":"/x/target/debug/agentd"}"#,
+        r#"{"reason":"build-finished","success":true}"#,
+        "not json at all",
+    ]
+    .join("\n");
+    assert_eq!(
+        agentd_from_cargo_messages(&messages),
+        Some(PathBuf::from("/x/target/debug/agentd"))
+    );
+    assert_eq!(agentd_from_cargo_messages("{}"), None);
 }
 
 fn start() -> Daemon {
