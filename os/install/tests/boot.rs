@@ -31,9 +31,18 @@ struct Fw {
     append_on_create: bool,
     /// A broken firmware that forgets entry 0000 when we create ours.
     drops_old_on_create: bool,
+    /// The partition GUID `sfdisk -J` reports for every partition of the target disk
+    /// (#623; `None` is "BBBB", which our entries' "bbbb" matches without regard to case).
+    esp_partuuid: Option<&'static str>,
+    /// `sfdisk -J` fails, so the ESP's partition GUID cannot be read.
+    partuuid_unreadable: bool,
 }
 
 impl Fw {
+    fn partuuid(&self) -> &'static str {
+        self.esp_partuuid.unwrap_or("BBBB")
+    }
+
     fn with_windows() -> Fw {
         Fw {
             entries: vec![
@@ -107,7 +116,7 @@ impl H {
                 "--disk",
                 _,
                 "--part",
-                _,
+                part,
                 "--label",
                 label,
                 "--loader",
@@ -116,10 +125,11 @@ impl H {
                 let n = (0..=0xFFFFu16)
                     .find(|n| !fw.entries.iter().any(|e| e.0 == *n))
                     .unwrap();
+                let guid = fw.partuuid().to_ascii_lowercase();
                 fw.entries.push((
                     n,
                     label.to_string(),
-                    format!("HD(1,GPT,bbbb,0x800,0x32000)/File({loader})"),
+                    format!("HD({part},GPT,{guid},0x800,0x32000)/File({loader})"),
                 ));
                 if fw.append_on_create {
                     fw.order.push(n);
@@ -142,6 +152,21 @@ impl H {
             other => (2, format!("unexpected efibootmgr call {other:?}")),
         }
     }
+    /// `sfdisk -J <disk>`: a GPT with partitions 1 and 2, both with the firmware's GUID.
+    fn sfdisk(&self, disk: &str) -> (i32, String) {
+        let fw = self.0.fw.borrow();
+        if fw.partuuid_unreadable {
+            return (1, format!("sfdisk: cannot open {disk}: No such device"));
+        }
+        let g = fw.partuuid();
+        (
+            0,
+            format!(
+                r#"{{"partitiontable":{{"label":"gpt","device":"{disk}","partitions":[{{"node":"{disk}1","start":2048,"size":204800,"type":"C12A7328-F81F-11D2-BA4B-00A0C93EC93B","uuid":"{g}"}},{{"node":"{disk}2","start":206848,"size":204800,"type":"0FC63DAF-8483-4772-8E79-3D69D8477DE4","uuid":"{g}"}}]}}}}"#
+            ),
+        )
+    }
+
     fn out(&self, argv: &[&str]) -> Output {
         self.0
             .calls
@@ -150,6 +175,7 @@ impl H {
         let (code, text) = match (self.0.extra)(argv) {
             Some(a) => a,
             None if argv[0] == "efibootmgr" => self.efi(argv),
+            None if argv[..2] == ["sfdisk", "-J"] => self.sfdisk(argv[2]),
             None => (0, String::new()),
         };
         Output {
@@ -300,10 +326,10 @@ fn only_additions_check_catches_edits_and_reordering() {
     let before = efi::parse(SAMPLE);
     let mut renamed = before.clone();
     renamed.entries[1].label = "Something".into();
-    assert!(efi::check_only_additions(&before, &renamed).is_err());
+    assert!(efi::check_only_additions(&before, &renamed, "BBBB").is_err());
     let mut swapped = before.clone();
     swapped.order = vec![0, 1, 2];
-    assert!(efi::check_only_additions(&before, &swapped).is_err());
+    assert!(efi::check_only_additions(&before, &swapped, "BBBB").is_err());
     let mut added = before.clone();
     added.entries.push(efi::BootEntry {
         num: 9,
@@ -312,7 +338,7 @@ fn only_additions_check_catches_edits_and_reordering() {
         detail: String::new(),
     });
     added.order.insert(0, 9);
-    assert!(efi::check_only_additions(&before, &added).is_ok());
+    assert!(efi::check_only_additions(&before, &added, "BBBB").is_ok());
 }
 
 // ---- #623: installing again when our entry is no longer first
@@ -376,19 +402,19 @@ fn only_our_own_entry_may_move_and_only_to_the_front() {
         s
     };
     // ours to the front, the others in their old order
-    assert!(efi::check_only_additions(&before, &with_order(&[3, 1, 0, 2])).is_ok());
+    assert!(efi::check_only_additions(&before, &with_order(&[3, 1, 0, 2]), "BBBB").is_ok());
     // ours to the front, but two others swapped
-    assert!(efi::check_only_additions(&before, &with_order(&[3, 0, 1, 2])).is_err());
+    assert!(efi::check_only_additions(&before, &with_order(&[3, 0, 1, 2]), "BBBB").is_err());
     // ours to the front, and another entry left the boot order
-    assert!(efi::check_only_additions(&before, &with_order(&[3, 1, 2])).is_err());
+    assert!(efi::check_only_additions(&before, &with_order(&[3, 1, 2]), "BBBB").is_err());
     // ours moved, but not to the front
-    assert!(efi::check_only_additions(&before, &with_order(&[1, 3, 0, 2])).is_err());
+    assert!(efi::check_only_additions(&before, &with_order(&[1, 3, 0, 2]), "BBBB").is_err());
     // another entry moved to the front instead of ours
-    assert!(efi::check_only_additions(&before, &with_order(&[2, 1, 0, 3])).is_err());
+    assert!(efi::check_only_additions(&before, &with_order(&[2, 1, 0, 3]), "BBBB").is_err());
     // ours to the front, and another entry is gone from the firmware
     let mut lost = with_order(&[3, 1, 2]);
     lost.entries.retain(|e| e.num != 0);
-    assert!(efi::check_only_additions(&before, &lost).is_err());
+    assert!(efi::check_only_additions(&before, &lost, "BBBB").is_err());
 }
 
 #[test]
@@ -406,13 +432,134 @@ fn a_look_alike_entry_is_not_ours_and_may_not_move() {
     assert!(before.pikko().is_none());
     let mut moved = before.clone();
     moved.order = vec![5, 1, 0, 2];
-    assert!(efi::check_only_additions(&before, &moved).is_err());
+    assert!(efi::check_only_additions(&before, &moved, "BBBB").is_err());
     // registering adds our own entry first and leaves the look-alike where it was
     let h = world(fw, |_| None);
     let (_, after) = efi::register(&h, "/dev/sda", 1, efi::PIKKO_LOADER).unwrap();
     let ours = after.pikko().unwrap().num;
     assert_ne!(ours, 5);
     assert_eq!(after.order, [ours, 1, 0, 5, 2]);
+}
+
+/// Our entry from an install whose ESP is gone: a Replace install writes a new partition table,
+/// so the new ESP has a new partition GUID and the old entry points at nothing.
+fn dead_entry() -> (u16, String, String) {
+    (
+        3,
+        efi::PIKKO_LABEL.into(),
+        format!(
+            "HD(1,GPT,dead-old-partition,0x800,0x32000)/File({})",
+            efi::PIKKO_LOADER
+        ),
+    )
+}
+
+#[test]
+fn an_entry_of_ours_for_a_partition_that_is_gone_is_left_alone_and_a_new_one_made() {
+    let mut fw = Fw::with_windows();
+    fw.entries.push(dead_entry());
+    fw.order = vec![1, 0, 3, 2];
+    let h = world(fw, |_| None);
+    let (before, after) = efi::register(&h, "/dev/sdb", 1, efi::PIKKO_LOADER).unwrap();
+    let creates = h
+        .called("efibootmgr")
+        .iter()
+        .filter(|c| c.iter().any(|a| a == "--create"))
+        .count();
+    assert_eq!(creates, 1, "an entry for the new ESP is made");
+    let new = after.pikko_on("BBBB").unwrap().num;
+    assert_ne!(new, 3);
+    assert_eq!(
+        after.order,
+        [new, 1, 0, 3, 2],
+        "the dead entry stays where it was"
+    );
+    assert_eq!(
+        after.entry(3),
+        before.entry(3),
+        "and is never edited or deleted"
+    );
+}
+
+#[test]
+fn with_two_entries_of_ours_the_one_on_this_esp_is_used() {
+    let mut fw = Fw::with_windows();
+    fw.entries.push(dead_entry());
+    fw.entries.push((
+        7,
+        efi::PIKKO_LABEL.into(),
+        format!("HD(1,GPT,bbbb,0x800,0x32000)/File({})", efi::PIKKO_LOADER),
+    ));
+    fw.order = vec![1, 7, 0, 3, 2];
+    let h = world(fw, |_| None);
+    let (_, after) = efi::register(&h, "/dev/sda", 1, efi::PIKKO_LOADER).unwrap();
+    assert!(
+        !h.called("efibootmgr")
+            .iter()
+            .any(|c| c.iter().any(|a| a == "--create"))
+    );
+    assert_eq!(
+        after.order,
+        [7, 1, 0, 3, 2],
+        "the live entry, numbered higher, goes first"
+    );
+}
+
+#[test]
+fn an_esp_whose_partition_id_cannot_be_read_stops_before_the_firmware_is_touched() {
+    for fw in [
+        Fw {
+            partuuid_unreadable: true,
+            ..installed_before_then_windows_first()
+        },
+        // the disk is read, but it has no partition with that number
+        Fw::with_windows(),
+    ] {
+        let h = world(fw, |_| None);
+        let part = if h.0.fw.borrow().partuuid_unreadable {
+            1
+        } else {
+            9
+        };
+        let e = efi::register(&h, "/dev/sda", part, efi::PIKKO_LOADER).unwrap_err();
+        assert!(e.contains("could not be read"), "{e}");
+        let writes = h
+            .called("efibootmgr")
+            .iter()
+            .filter(|c| c.len() > 2 || c.get(1).is_some_and(|a| a != "-v"))
+            .count();
+        assert_eq!(
+            writes,
+            0,
+            "no entry made and no order written: {:?}",
+            h.calls()
+        );
+    }
+}
+
+#[test]
+fn an_entry_added_ahead_of_ours_is_fine_when_ours_did_not_move() {
+    let before = efi::parse(&installed_before_then_windows_first().render());
+    let mut after = before.clone();
+    after.entries.push(efi::BootEntry {
+        num: 9,
+        active: true,
+        label: "x".into(),
+        detail: String::new(),
+    });
+    after.order = vec![1, 9, 0, 3, 2];
+    assert!(efi::check_only_additions(&before, &after, "BBBB").is_ok());
+}
+
+#[test]
+fn a_dead_entry_of_ours_may_not_be_moved() {
+    let mut fw = Fw::with_windows();
+    fw.entries.push(dead_entry());
+    fw.order = vec![1, 0, 3, 2];
+    let before = efi::parse(&fw.render());
+    let mut moved = before.clone();
+    moved.order = vec![3, 1, 0, 2];
+    assert!(efi::check_only_additions(&before, &moved, "BBBB").is_err());
 }
 
 // ---- the menu
