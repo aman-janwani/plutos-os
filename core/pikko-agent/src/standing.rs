@@ -92,7 +92,8 @@ impl Clock for SystemClock {
 /// "08:00" as seconds into the day.
 pub fn parse_at(at: &str) -> Option<i64> {
     let (h, m) = at.split_once(':')?;
-    if h.len() != 2 || m.len() != 2 {
+    let two_digits = |t: &str| t.len() == 2 && t.bytes().all(|b| b.is_ascii_digit());
+    if !two_digits(h) || !two_digits(m) {
         return None;
     }
     let (h, m): (i64, i64) = (h.parse().ok()?, m.parse().ok()?);

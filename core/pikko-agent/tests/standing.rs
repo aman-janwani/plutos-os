@@ -94,7 +94,9 @@ fn jobs_of(r: Response) -> Vec<JobView> {
 fn times_are_read_strictly() {
     assert_eq!(parse_at("08:00"), Some(8 * 3600));
     assert_eq!(parse_at("23:59"), Some(23 * 3600 + 59 * 60));
-    for bad in ["8:00", "24:00", "08:60", "0800", "", "08:00:00", "ab:cd"] {
+    for bad in [
+        "8:00", "24:00", "08:60", "0800", "", "08:00:00", "ab:cd", "+8:+5", "+1:00", "08:+5",
+    ] {
         assert_eq!(parse_at(bad), None, "{bad}");
     }
 }
