@@ -917,6 +917,8 @@ def self_test():
         {"bench": "invoke", "app": "target", "rows": 40, "i": 1, "ms": 3.0, "status": "done"},
         {"bench": "invoke", "app": "target", "rows": 40, "i": 2, "ms": 5.0, "status": "done"},
         {"bench": "invoke", "app": "target", "rows": 40, "i": 3, "ms": 400.0, "status": "done"},
+        {"bench": "invoke", "app": "target", "rows": 40, "i": 4, "ms": None, "refused": 2},
+        {"bench": "invoke", "app": "target", "rows": 40, "i": 5, "ms": None, "refused": 0},
         {"bench": "flood", "ring": 131072, "per_turn": 4, "try": 1, "bytes": 4194304, "ms": 2000.0,
          "finished": True, "resyncs": 2, "snapshots": 2},
         {"bench": "flood", "ring": 262144, "per_turn": 4, "try": 1, "bytes": 4194304, "ms": 2000.0,
@@ -932,6 +934,10 @@ def self_test():
     assert snap[5] == "report only", snap
     inv = st3["Invoke round trip"]
     assert "target, 40 rows: p50 5.0 / p95 400 / p99 400 ms (3)" in inv[2], inv
+    # A press over the compositor's 64 a second is the bench's pace, not a
+    # slow answer: it is named apart from a refusal for another reason.
+    assert "1 over the compositor's 64 invokes a second" in inv[2], inv
+    assert "1 refused (reason 0)" in inv[2] and "not done" not in inv[2], inv
     # The timeout stays at least 4 times the p99: 4 x 400 ms is under 2 s.
     assert inv[5] == "keep 2 s (4 x p99 = 1,600 ms)", inv
     ring = st3["Ring overflow and resync"]
