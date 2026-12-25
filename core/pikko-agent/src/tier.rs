@@ -248,6 +248,13 @@ fn must_ask(action: &str) -> bool {
         || matches!(action, "screen.send" | "screen.delete" | "screen.spend")
 }
 
+/// True for an action (or a `family.*` name) that is held to "asks first"
+/// whatever is chosen, so a request to let it "just do it" can be answered
+/// honestly.
+pub fn always_asks(action: &str) -> bool {
+    must_ask(action)
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct PolicyFile {
     #[serde(default)]
