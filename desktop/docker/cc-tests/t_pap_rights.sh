@@ -217,7 +217,9 @@ begin pap-rights-reading.json "Keep reading the unknown app" --fake-vision-step-
 rig_wait '[ "$(dot)" = True ]' 30 || fail "the looking dot didn't come on with the session"
 rig_wait '[ "$(observed)" = 1 ]' 30 || fail "the app's ring was never read: $(tail -n 3 "$TMP/app.out")"
 rig_wait 'case " $(reading) " in *" $UNKNOWN "*) true ;; *) false ;; esac' 30 || fail "the dot doesn't list the app: '$(reading)'"
-jq -e --arg a "$UNKNOWN" 'select(.type == "pap_reading") | .data.apps | map(.app_id) | index($a)' "$EVENTS" >/dev/null \
+# The compositor names it as soon as the ring is subscribed; agentd says so
+# after its step.
+rig_wait 'jq -e --arg a "$UNKNOWN" "select(.type == \"pap_reading\") | .data.apps | map(.app_id) | index(\$a)" "$EVENTS" >/dev/null' 30 \
   || fail "agentd never said it reads the app"
 # "Stop reading Unknown" on the dot (the menu bar's own call).
 reply="$(shell_call_as menu_bar "{\"id\":1,\"body\":{\"call\":\"shell_stop_reading\",\"args\":{\"app_id\":\"$UNKNOWN\"}}}")"

@@ -772,7 +772,7 @@ rig_wait '[ "$(last_reading)" = "[]" ]' 15 || fail "an app is read before anyone
 # reading_lists_every_subscribed_app: every app whose scene A holds (those
 # with see), each by its identity, never an xdg app_id.
 cmd 7 "$CONS" subscribe 'select(.done == "subscribe")'
-WANT="$(jq -nc --arg id "$ID" '[$id, "org.pikkoos.PapFlat", "papsnap", "org.pikkoos.PapDockApp"] | sort')"
+WANT="$(jq -nc --arg id "$ID" '[$id, "org.pikkoos.PapFlat", "papsnap", "org.pikkoos.PapDockApp", "org.pikkoos.PapLong"] | sort')"
 rig_wait '[ "$(last_reading)" = "$WANT" ]' 15 || fail "the admin wasn't told the apps read: $(last_reading), want $WANT"
 rig_assert_eq "$(jq -c "$READING | .more" "$ADM" | tail -n 1)" false "the whole list fits"
 echo "ok: reading_lists_every_subscribed_app"
@@ -835,7 +835,7 @@ n="$(readings)"
 { echo subscribe; sleep 2; } | timeout 4 "$BIN/pap-conformance" pap-consumer >"$TMP/brief.out" 2>"$TMP/brief.err" || true
 grep -q '"done":"subscribe"' "$TMP/brief.out" || fail "the brief consumer didn't subscribe: $(cat "$TMP/brief.out" "$TMP/brief.err")"
 rig_wait '[ "$(last_reading)" = "[]" ]' 15 || fail "the reads outlived their consumer: $(last_reading)"
-rig_assert_eq "$(jq -c "$READING | .apps | length" "$ADM" | tail -n "+$((n + 1))" | sort -n | tail -n 1)" 5 "while it read, five apps were listed"
+rig_assert_eq "$(jq -c "$READING | .apps | length" "$ADM" | tail -n "+$((n + 1))" | sort -n | tail -n 1)" "$(($(jq length <<<"$WANT") + 1))" "while it read, every app was listed (PapMin too)"
 kill -0 "$RIG_LABWC_PID" 2>/dev/null || fail "labwc died"
 echo "ok: a_consumer_that_goes_ends_its_reads"
 
