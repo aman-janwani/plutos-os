@@ -18,6 +18,9 @@ use crate::tool::{ActionPlan, Outcome, Tool, ToolCall, ToolError};
 pub const MAX_HITS: usize = 200;
 /// The most folder entries one search looks at, so a huge home can't hang it.
 const MAX_VISITED: usize = 200_000;
+/// The longest file name to search for, counted in characters (a Tamil or
+/// Hindi letter is three bytes).
+const MAX_NAME_CHARS: usize = 100;
 const ACTION: &str = "files.find";
 
 /// What to look for. Every filter that is set must match.
@@ -56,7 +59,7 @@ impl FindArgs {
                 .ok_or_else(|| bad("name must be text"))?
                 .trim()
                 .to_lowercase();
-            if n.len() > 100 || n.chars().any(|c| c.is_control() || c == '/') {
+            if n.chars().count() > MAX_NAME_CHARS || n.chars().any(|c| c.is_control() || c == '/') {
                 return Err(bad("That isn't a file name I can look for."));
             }
             if !n.is_empty() {
