@@ -21,9 +21,19 @@ cd "$(dirname "$0")/.." || exit 2
 # At most 16 GB per container (one runs at a time), so the box keeps the rest of
 # its memory; PIKKO_DOCKER_MEMORY changes it ("" for no limit).
 export PIKKO_DOCKER_MEMORY="${PIKKO_DOCKER_MEMORY-16g}"
-# The rig's containers run under the pikko-rig AppArmor profile (user
-# namespaces for WebKit's sandbox; load it once with tools/box-apparmor.sh).
-export PIKKO_RIG_APPARMOR="${PIKKO_RIG_APPARMOR-pikko-rig}"
+# On the test box the rig's containers run under the pikko-rig AppArmor
+# profile (user namespaces for WebKit's sandbox, which Ubuntu 24.04 and later
+# deny by default). tools/box-apparmor.sh installs it in /etc/apparmor.d and
+# loads it; Docker refuses to start a container under a profile that isn't
+# loaded, so it is used only where it is installed. Elsewhere the containers
+# keep Docker's default profile: the stages that start WebKit (session, cc)
+# may then need `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`,
+# as ci.yml's desktop-session job does, or the profile in tools/box/pikko-rig.apparmor.
+# PIKKO_RIG_APPARMOR set (even to "") wins; FULL_TEST_APPARMOR_DIR is for the tests.
+if [ -z "${PIKKO_RIG_APPARMOR+set}" ] && [ -f "${FULL_TEST_APPARMOR_DIR:-/etc/apparmor.d}/pikko-rig" ]; then
+  PIKKO_RIG_APPARMOR=pikko-rig
+fi
+export PIKKO_RIG_APPARMOR="${PIKKO_RIG_APPARMOR-}"
 # The box has KVM: the image tests boot their VMs with it (TCG is many times slower).
 export QEMU_ALLOW_KVM="${QEMU_ALLOW_KVM-1}"
 DMEM=(); [ -n "$PIKKO_DOCKER_MEMORY" ] && DMEM=(--memory "$PIKKO_DOCKER_MEMORY" --memory-swap "$PIKKO_DOCKER_MEMORY")
@@ -162,7 +172,7 @@ st_firefox() {
 # CI: ci.yml packaging-scripts
 st_packaging-scripts() {
   docker run --rm ${DMEM[@]+"${DMEM[@]}"} -v "$PWD":/src -w /src ubuntu:26.04 bash -c '
-    apt-get -qq update >/dev/null && apt-get -qq install -y shellcheck apt-utils dpkg-dev gnupg curl ca-certificates jq >/dev/null &&
+    apt-get -qq update >/dev/null && apt-get -qq install -y shellcheck apt-utils dpkg-dev gnupg curl ca-certificates jq python3 >/dev/null &&
     shellcheck -s sh core/packaging/brew/*.sh core/packaging/release/*.sh &&
     for t in core/packaging/brew/bump-formula-test.sh core/packaging/brew/verify-formula-test.sh \
       core/packaging/release/check-tag-test.sh core/packaging/release/phase-percent-test.sh \

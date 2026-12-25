@@ -15,8 +15,8 @@ log="$work/calls.log"
 mkdir -p "$tree/tools" "$tree/bin" "$tree/desktop/docker" "$tree/desktop/ui" "$tree/os/docker" "$tree/os/pikko-labwc"
 cp "$here/full-test.sh" "$tree/tools/full-test.sh"
 stub() { # path: a stand-in that logs its name and arguments, then succeeds
-  printf '#!/bin/sh\nprintf "%%s" "$(basename "$0")" >>"%s"\nfor a in "$@"; do printf " %%s" "$a" >>"%s"; done\necho >>"%s"\n' \
-    "$log" "$log" "$log" >"$1"
+  printf '#!/bin/sh\nprintf "%%s" "$(basename "$0")" >>"%s"\nfor a in "$@"; do printf " %%s" "$a" >>"%s"; done\necho >>"%s"\necho "${PIKKO_RIG_APPARMOR-unset}" >"%s"\n' \
+    "$log" "$log" "$log" "$work/apparmor" >"$1"
   chmod +x "$1"
 }
 stub "$tree/desktop/docker/rig-run.sh"
@@ -102,5 +102,21 @@ FULL_TEST_SESSION="units lock" run session >/dev/null || fail "session with FULL
 grep -q 'rig-run.sh desktop/docker/session-tests/run.sh units lock$' "$log" || fail "FULL_TEST_SESSION is not passed on: $(cat "$log")"
 grep -q 'build:test' "$log" || fail "session with FULL_TEST_SESSION no longer builds the interface"
 ! grep -q 'app-tests/run.sh\|cargo-tests.sh' "$log" || fail "session with FULL_TEST_SESSION still runs the other suites"
+
+# The rig runs under the pikko-rig AppArmor profile only where it is
+# installed (tools/box-apparmor.sh); elsewhere Docker's default is kept.
+mkdir -p "$work/aa"
+FULL_TEST_APPARMOR_DIR="$work/aa" run fmt >/dev/null || fail "fmt failed with stand-ins"
+[ "$(cat "$work/apparmor")" = "" ] || [ "$(cat "$work/apparmor")" = unset ] || fail "no profile installed, but the rig got apparmor=$(cat "$work/apparmor")"
+: >"$work/aa/pikko-rig"
+FULL_TEST_APPARMOR_DIR="$work/aa" run fmt >/dev/null || fail "fmt failed with stand-ins"
+[ "$(cat "$work/apparmor")" = pikko-rig ] || fail "profile installed, but the rig got apparmor=$(cat "$work/apparmor")"
+PIKKO_RIG_APPARMOR=other FULL_TEST_APPARMOR_DIR="$work/aa" run fmt >/dev/null || fail "fmt failed with stand-ins"
+[ "$(cat "$work/apparmor")" = other ] || fail "PIKKO_RIG_APPARMOR=other was not kept"
+
+# packaging-scripts installs python3 in its container (workflow-test.sh and
+# shard.py need it).
+run packaging-scripts >/dev/null || fail "packaging-scripts failed with stand-ins"
+grep -q 'apt-get -qq install -y .* python3' "$log" || fail "packaging-scripts' container gets no python3: $(cat "$log")"
 
 echo "FULL TEST TEST OK"
