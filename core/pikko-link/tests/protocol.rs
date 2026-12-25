@@ -264,6 +264,41 @@ fn a_saved_record_that_cannot_be_read_is_kept_aside_and_the_link_starts_afresh()
 }
 
 #[test]
+fn a_record_that_is_not_text_is_kept_aside_as_bytes_and_the_link_starts_afresh() {
+    // The keyring hands back non-text records as NOT_TEXT and hex.
+    let bytes = vec![0xff, 0xfe, 0x00, 0x41];
+    let text = pikko_agent::secrets::text_or_hex(bytes);
+    assert_eq!(text, "not-text:fffe0041");
+    let secrets = Arc::new(MemoryStore::default());
+    secrets.set(SECRET_NAME, &text).unwrap();
+    let store = Store::open(secrets.clone()).unwrap();
+    assert!(store.phones().is_empty());
+    assert_eq!(
+        secrets.get(&format!("{SECRET_NAME}.bad")).unwrap(),
+        "not-text:fffe0041"
+    );
+    // Text is returned as it is.
+    assert_eq!(pikko_agent::secrets::text_or_hex(b"ok".to_vec()), "ok");
+}
+
+#[test]
+fn twenty_old_copies_say_so_and_change_nothing() {
+    let secrets = Arc::new(MemoryStore::default());
+    for n in 0..20 {
+        let name = if n == 0 {
+            format!("{SECRET_NAME}.bad")
+        } else {
+            format!("{SECRET_NAME}.bad.{n}")
+        };
+        secrets.set(&name, "old").unwrap();
+    }
+    secrets.set(SECRET_NAME, "{ not json").unwrap();
+    let err = Store::open(secrets.clone()).err().expect("an error");
+    assert!(err.to_string().contains("20 old copies"), "{err}");
+    assert_eq!(secrets.get(SECRET_NAME).unwrap(), "{ not json");
+}
+
+#[test]
 fn a_damaged_record_that_cannot_be_kept_is_left_alone() {
     struct NoRoom(MemoryStore);
     impl SecretStore for NoRoom {

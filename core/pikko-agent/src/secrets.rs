@@ -7,12 +7,29 @@ use std::sync::Mutex;
 #[error("I couldn't save that securely: {0}")]
 pub struct SecretError(pub String);
 
+/// What [`SecretStore::read`] gives for a record that isn't text: this, then
+/// the record's bytes in hex. It is kept as it is, and fails any parse.
+pub const NOT_TEXT: &str = "not-text:";
+
+/// A record's bytes as text: itself when it is UTF-8, else [`NOT_TEXT`] and
+/// its bytes in hex, so nothing about it is lost.
+pub fn text_or_hex(bytes: Vec<u8>) -> String {
+    match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(e) => {
+            let hex: String = e.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+            format!("{NOT_TEXT}{hex}")
+        }
+    }
+}
+
 pub trait SecretStore: Send + Sync {
     fn get(&self, name: &str) -> Option<String>;
     /// Like `get`, but tells "nothing is saved under that name" (`Ok(None)`)
     /// from "I couldn't ask the keyring" (`Err`), so a caller that would
     /// start afresh on `None` doesn't do it just because the keyring didn't
-    /// answer. A store that can't tell the two apart reports `get`'s answer.
+    /// answer. A record that isn't text comes back as [`NOT_TEXT`] and its
+    /// bytes in hex, not as an error, so it can be kept and replaced. A store that can't tell the two apart reports `get`'s answer.
     fn read(&self, name: &str) -> Result<Option<String>, SecretError> {
         Ok(self.get(name))
     }
@@ -63,9 +80,7 @@ impl SecretStore for KeyringStore {
             item.unlock().map_err(err)?;
         }
         let bytes = item.get_secret().map_err(err)?;
-        String::from_utf8(bytes)
-            .map(Some)
-            .map_err(|_| SecretError("it isn't text".into()))
+        Ok(Some(text_or_hex(bytes)))
     }
 
     fn get(&self, name: &str) -> Option<String> {
@@ -119,9 +134,7 @@ impl SecretStore for MacKeychainStore {
         /// errSecItemNotFound: nothing is saved under that name.
         const NOT_FOUND: i32 = -25300;
         match security_framework::passwords::get_generic_password(KEYCHAIN_SERVICE, name) {
-            Ok(bytes) => String::from_utf8(bytes)
-                .map(Some)
-                .map_err(|_| SecretError("it isn't text".into())),
+            Ok(bytes) => Ok(Some(text_or_hex(bytes))),
             Err(e) if e.code() == NOT_FOUND => Ok(None),
             Err(e) => Err(SecretError(e.to_string())),
         }

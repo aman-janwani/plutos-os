@@ -148,6 +148,12 @@ fn keep_damaged(secrets: &dyn SecretStore, text: &str) -> Result<(), StoreError>
                 .into(),
         )
     };
+    let full = || {
+        StoreError(
+            "The saved phones couldn't be read, and 20 old copies of damaged records already exist, so I left them as they are. Remove the old link.state.bad entries from the keyring, then try again."
+                .into(),
+        )
+    };
     for n in 0..20 {
         let name = if n == 0 {
             format!("{SECRET_NAME}.bad")
@@ -155,12 +161,19 @@ fn keep_damaged(secrets: &dyn SecretStore, text: &str) -> Result<(), StoreError>
             format!("{SECRET_NAME}.bad.{n}")
         };
         match secrets.read(&name) {
-            Ok(None) => return secrets.set(&name, text).map_err(|_| cant()),
+            Ok(None) => {
+                secrets.set(&name, text).map_err(|_| cant())?;
+                // Said once, in plain words; never what the record held.
+                eprintln!(
+                    "pikko-link: the saved link record couldn't be read. A copy was kept as \"{name}\" in the keyring, and your phones need pairing again."
+                );
+                return Ok(());
+            }
             Ok(Some(_)) => continue,
             Err(_) => return Err(cant()),
         }
     }
-    Err(cant())
+    Err(full())
 }
 
 impl Store {
