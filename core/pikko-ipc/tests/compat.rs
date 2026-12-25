@@ -1629,3 +1629,19 @@ fn status_says_a_screen_session_runs() {
     s.screen_session = true;
     assert!(json(&s).contains(r#""screen_session":true"#));
 }
+
+/// `pending_approvals` lists the questions the assistant itself holds (a
+/// cleanup, an install), which `pending` does not. It is a separate request so
+/// that `pending`, which a phone and the desktop use, answers what it always did.
+#[test]
+fn pending_approvals_is_its_own_request_and_pending_is_unchanged() {
+    assert_eq!(json(&Request::Pending), r#"{"type":"pending"}"#);
+    assert_eq!(
+        json(&Request::PendingApprovals),
+        r#"{"type":"pending_approvals"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<Request>(r#"{"type":"pending_approvals"}"#).unwrap(),
+        Request::PendingApprovals
+    );
+}

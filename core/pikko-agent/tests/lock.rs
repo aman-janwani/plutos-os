@@ -398,6 +398,7 @@ fn allowed_while_locked(req: &Request) -> bool {
         | Request::PapDump { .. }
         | Request::PapStopReading { .. }
         | Request::QuestionDetails { .. }
+        | Request::PendingApprovals
         | Request::OnBehalf { .. }
         | Request::JobCreate { .. }
         | Request::JobList
@@ -490,6 +491,7 @@ fn every_request() -> Vec<Request> {
             app_id: "org.example.Mail".into(),
         },
         Request::QuestionDetails { id: Uuid::new_v4() },
+        Request::PendingApprovals,
         Request::OnBehalf {
             from: "Pixel 8".into(),
             // Wrapped, the request is judged as itself.
