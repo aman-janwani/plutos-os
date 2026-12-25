@@ -222,7 +222,7 @@ export interface MountAppOptions {
 /**
  * Opens a built app page (dist/apps/<app>/) at its window size (an app in its
  * own folder: its manifest's; 380x600 for
- * the Calculator, 960x640 for Notes and the Viewer) with src/lib/mock-appbridge.ts in place of the app host,
+ * the Calculator, 960x640 for Notes, the Viewer, Photos and Music) with src/lib/mock-appbridge.ts in place of the app host,
  * under the same CSP as the surfaces, and waits until the page has drawn its
  * first frame and the host has answered `app_ready`.
  */
@@ -240,7 +240,7 @@ export async function mountApp(page: Page, app: string, opts: MountAppOptions = 
   await page.setViewportSize(
     framework
       ? { width: framework.width, height: framework.height }
-      : app === "notes" || app === "viewer"
+      : app === "notes" || app === "viewer" || app === "photos" || app === "music"
         ? { width: 960, height: 640 }
         : app === "office" || app === "files" || app === "browser"
           ? { width: 1200, height: 720 }

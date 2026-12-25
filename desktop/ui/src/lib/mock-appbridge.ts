@@ -62,6 +62,10 @@ export interface MockItem {
   /** The folder it is in; null for a place (Home). */
   parent: string | null;
   is_dir: boolean;
+  /** In bytes; 1200 when unset. */
+  size?: number;
+  /** Unix seconds; a day in 2023 when unset. */
+  modified?: number;
 }
 
 /** Files: a zip, and what the host says about it. */
@@ -417,10 +421,10 @@ function itemOf(fs: MockFs, token: string): MockItem {
   return it;
 }
 
-function entryOf(it: MockItem) {
+function entryOf(fs: MockFs, it: MockItem) {
   const ext = /\.([a-z0-9]+)$/i.exec(it.name)?.[1]?.toLowerCase();
   const kind = it.is_dir ? "folder" : ext === "pdf" ? "pdf" : ext === "txt" ? "text" : ext === "docx" ? "document" : ext === "zip" ? "archive" : "other";
-  return { token: it.token, name: it.name, kind, size: it.is_dir ? 0 : 1200, modified: 1_700_000_000, is_dir: it.is_dir, hidden: it.name.startsWith("."), link_outside: false };
+  return { token: it.token, name: it.name, kind, size: it.is_dir ? 0 : (it.size ?? 1200), modified: it.modified ?? 1_700_000_000, is_dir: it.is_dir, hidden: it.name.startsWith("."), link_outside: false, items: it.is_dir ? fs.items.filter((x) => x.parent === it.token && !x.name.startsWith(".")).length : null };
 }
 
 const PLACE_KINDS = ["home", "desktop", "documents", "downloads", "pictures", "music", "videos", "recent", "bin"];
@@ -459,7 +463,19 @@ function answerFs(fs: MockFs, body: AppCall): { ok: unknown } | null {
       // A file's token lists the folder it is in.
       const it = itemOf(fs, body.args.token);
       const dir = it.is_dir ? it : itemOf(fs, it.parent!);
-      return { ok: { crumbs: crumbs(dir.token), entries: fs.items.filter((x) => x.parent === dir.token).map(entryOf), next_offset: null } };
+      if (fs.places.some((p) => p.id === "recent" && p.token === dir.token)) {
+        const files = fs.items.filter((x) => !x.is_dir).map((x) => entryOf(fs, x));
+        return { ok: { crumbs: crumbs(dir.token), entries: files.sort((a, b) => b.modified - a.modified), next_offset: null } };
+      }
+      return { ok: { crumbs: crumbs(dir.token), entries: fs.items.filter((x) => x.parent === dir.token).map((x) => entryOf(fs, x)), next_offset: null } };
+    }
+    case "files_smart": {
+      const { which } = body.args;
+      const entries = fs.items
+        .filter((x) => !x.is_dir)
+        .map((x) => entryOf(fs, x))
+        .filter((e) => which === "recent" || (which === "documents" && (e.kind === "document" || e.kind === "pdf")) || (which === "large_files" && e.size >= 100_000_000));
+      return { ok: { crumbs: [], entries, next_offset: null } };
     }
     case "files_preview":
       if (fs.zips?.[itemOf(fs, body.args.token).token]) return { ok: { kind: "zip" } };
@@ -477,7 +493,7 @@ function answerFs(fs: MockFs, body: AppCall): { ok: unknown } | null {
       named(body.args.name);
       const it: MockItem = { token: newToken(), name: unique(dir.token, body.args.name), parent: dir.token, is_dir: true };
       fs.items.push(it);
-      return { ok: entryOf(it) };
+      return { ok: entryOf(fs, it) };
     }
     case "files_rename": {
       const it = itemOf(fs, body.args.token);
@@ -492,7 +508,7 @@ function answerFs(fs: MockFs, body: AppCall): { ok: unknown } | null {
       const zip = fs.zips?.[it.token];
       if (zip) fs.zips![now.token] = zip;
       for (const [job, token] of Object.entries(fs.made ?? {})) if (token === it.token) fs.made![Number(job)] = now.token;
-      return { ok: entryOf(now) };
+      return { ok: entryOf(fs, now) };
     }
     case "files_trash": {
       let count = 0;
