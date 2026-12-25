@@ -2725,19 +2725,17 @@ async fn snapshot_blacks_out_an_app_whose_see_is_off() {
 async fn look_and_snapshot_black_out_a_page_that_is_never_read() {
     let s = svc(Some(BROWSER_SAVED));
     s.helper.push_step(
-        vec![el(
-            "c",
-            "Compose",
-            FIREFOX,
-            frame(10.0, 50.0, 100.0, 30.0),
-        )],
+        vec![el("c", "Compose", FIREFOX, frame(10.0, 50.0, 100.0, 30.0))],
         cap(),
     );
     s.helper.advance();
     s.helper
         .push_pap(snap(&browser_desk(Some(NEVER_READ_SITE), false), 10));
     let call = look_now(&s).await;
-    assert!(black(&call.png, 0, 0, 200, 150), "none of the page's pixels");
+    assert!(
+        black(&call.png, 0, 0, 200, 150),
+        "none of the page's pixels"
+    );
     assert!(!call.outline.contains("Compose"), "{}", call.outline);
     let img = snapshot_now(&s).await;
     assert!(dark(&img, 4, 4, 196, 146), "none of the page's pixels");
@@ -2747,17 +2745,10 @@ async fn look_and_snapshot_black_out_a_page_that_is_never_read() {
 
 #[tokio::test]
 async fn look_shows_a_page_whose_site_may_be_seen() {
-    let saved = format!(
-        "{BROWSER_SAVED}[sites.\"{MAIL_SITE}\"]\nsee = true\nsee_text = true\n"
-    );
+    let saved = format!("{BROWSER_SAVED}[sites.\"{MAIL_SITE}\"]\nsee = true\nsee_text = true\n");
     let s = svc(Some(&saved));
     s.helper.push_step(
-        vec![el(
-            "c",
-            "Compose",
-            FIREFOX,
-            frame(10.0, 50.0, 100.0, 30.0),
-        )],
+        vec![el("c", "Compose", FIREFOX, frame(10.0, 50.0, 100.0, 30.0))],
         cap(),
     );
     s.helper.advance();
@@ -2806,4 +2797,3 @@ async fn look_on_the_device_leaves_out_an_app_whose_see_is_off() {
     assert!(!call.outline.contains("Apply"), "{}", call.outline);
     assert!(call.outline.contains("New note"), "{}", call.outline);
 }
-
