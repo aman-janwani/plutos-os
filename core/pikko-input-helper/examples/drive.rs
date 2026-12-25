@@ -41,7 +41,8 @@
 //! trees can come meanwhile. `DRIVE_PAP_SITES` (a JSON object of site to
 //! rights bits, `{"https://a.example": 7}`) is sent first as the sites'
 //! rights a text-loop session decided (`PapSites`, Task 44a): a browser's
-//! page is read by them.
+//! page is read by them. A named action (`PapInvoke`, `PapClick`) sends
+//! them too, before it reads.
 //!
 //! Among the requests, with the same helper all along (`t_pap_consumer.sh`):
 //! `pap-tree` reads the whole desktop as a session does (from the tree it
@@ -555,6 +556,16 @@ impl Named {
             .pap_config(config.clone())
             .await
             .map_err(|e| format!("The helper didn't start: {e}"))?;
+        // A browser's page is used by the sites a session decided, as
+        // pap-dump reads it (Task 45m's cc tests press on pages).
+        if let Ok(text) = std::env::var("DRIVE_PAP_SITES") {
+            let sites: std::collections::BTreeMap<String, u8> = serde_json::from_str(&text)
+                .map_err(|e| format!("DRIVE_PAP_SITES isn't an object of site to rights: {e}"))?;
+            remote
+                .pap_sites(sites)
+                .await
+                .map_err(|e| format!("The helper didn't take the sites: {e}"))?;
+        }
         let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             let read = PapRead {
