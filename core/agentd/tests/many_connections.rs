@@ -71,7 +71,7 @@ fn running_out_of_open_files_does_not_use_a_whole_cpu_core() {
         std::thread::sleep(Duration::from_millis(50));
     }
 
-    // Leave 90 connections idle: more than the daemon may have open.
+    // Leave 200 connections idle: more than the daemon may have open.
     let held: Vec<UnixStream> = (0..200)
         .filter_map(|_| UnixStream::connect(&socket).ok())
         .collect();
@@ -80,8 +80,10 @@ fn running_out_of_open_files_does_not_use_a_whole_cpu_core() {
 
     let pid = daemon.0.id();
     let before = cpu_seconds(pid);
-    std::thread::sleep(Duration::from_secs(3));
+    std::thread::sleep(Duration::from_secs(5));
     let used = cpu_seconds(pid) - before;
-    assert!(used < 1.0, "agentd used {used}s of CPU in 3s while waiting");
+    // `ps` gives whole seconds on Linux, so two readings can differ by one
+    // second with nothing used; a spinning daemon uses about all 5.
+    assert!(used < 2.0, "agentd used {used}s of CPU in 5s while waiting");
     drop(held);
 }
