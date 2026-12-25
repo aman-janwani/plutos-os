@@ -233,7 +233,7 @@ pub fn next_steps(plan: &Plan) -> String {
                 );
             }
             out += &format!(
-                "  npx playwright test --project apps {}\n\
+                "  npx playwright test --project=apps {}\n\
                  \x20     (its page's tests)\n\
                  Commit the folder, the two lines and what apps:gen changed.\n",
                 n.command
@@ -352,7 +352,32 @@ pub fn cli(
         return 1;
     }
     let _ = write!(out, "{}", next_steps(&plan));
+    if !format_rust(&plan) {
+        let _ = writeln!(
+            out,
+            "rustfmt didn't run: run cargo fmt on the backend before you commit it."
+        );
+    }
     0
+}
+
+/// Formats the backend's Rust as `cargo fmt` would: its lines depend on the
+/// name's length. False when rustfmt isn't there or fails.
+fn format_rust(plan: &Plan) -> bool {
+    let files: Vec<PathBuf> = plan
+        .files
+        .iter()
+        .filter(|(path, _)| path.extension().is_some_and(|e| e == "rs"))
+        .map(|(path, _)| plan.folder.join(path))
+        .collect();
+    if files.is_empty() {
+        return true;
+    }
+    std::process::Command::new("rustfmt")
+        .args(["--edition", "2024"])
+        .args(&files)
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 /// Everything already taken that the new app would clash with.
@@ -444,7 +469,10 @@ fn check_clashes(
     }
     if known.builtin.contains(&n.id.as_str())
         || known.namespaces.iter().any(|(id, _)| *id == n.id)
-        || root.join(DATA_DIR).join(format!("{}.desktop", n.id)).exists()
+        || root
+            .join(DATA_DIR)
+            .join(format!("{}.desktop", n.id))
+            .exists()
     {
         errors.push(format!(
             "--id: {} is another app's id already (BUILTIN_APPS, APP_NAMESPACES or {DATA_DIR}); pick another name or --id",
@@ -510,7 +538,8 @@ fn is_name(name: &str) -> bool {
         && name.starts_with(|c: char| c.is_ascii_lowercase())
         && name.split('-').all(|w| {
             w.starts_with(|c: char| c.is_ascii_lowercase())
-                && w.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                && w.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         })
 }
 

@@ -160,20 +160,36 @@ fn a_built_in_app_passes_apps_gen_with_its_two_lines() {
     assert!(!out.contains("@"), "a word was left unfilled: {out}");
     for (path, text) in snapshot(&folder) {
         let text = String::from_utf8(text).unwrap();
-        for word in ["@COMMAND@", "@NS@", "@PASCAL@", "@TITLE", "@ID@", "@PACKAGE@", "@LIB@"] {
+        for word in [
+            "@COMMAND@",
+            "@NS@",
+            "@PASCAL@",
+            "@TITLE",
+            "@ID@",
+            "@PACKAGE@",
+            "@LIB@",
+        ] {
             assert!(!text.contains(word), "{} has {word}", path.display());
         }
     }
 
     // It printed the two lines, for a person to add; it wrote nothing else.
     assert!(out.contains("core/pikko-ipc/src/app_rights.rs"), "{out}");
-    assert!(out.contains(r#"("org.pikkoos.VoiceMemo", &["voice_memo"]),"#), "{out}");
+    assert!(
+        out.contains(r#"("org.pikkoos.VoiceMemo", &["voice_memo"]),"#),
+        "{out}"
+    );
     assert!(out.contains("core/pikko-ipc/src/pap_rights.rs"), "{out}");
     assert!(out.contains(r#""org.pikkoos.VoiceMemo","#), "{out}");
     assert!(out.contains("built-in PAP rights"), "{out}");
     let after = snapshot(root);
     let added: Vec<&PathBuf> = after.keys().filter(|p| !before.contains_key(*p)).collect();
-    assert!(added.iter().all(|p| p.starts_with("desktop/apps/voice-memo")), "{added:#?}");
+    assert!(
+        added
+            .iter()
+            .all(|p| p.starts_with("desktop/apps/voice-memo")),
+        "{added:#?}"
+    );
     assert!(before.iter().all(|(p, text)| after.get(p) == Some(text)));
 
     // Without its lines apps-gen refuses it, and with them it generates.
@@ -184,7 +200,10 @@ fn a_built_in_app_passes_apps_gen_with_its_two_lines() {
     let (code, said) = apps_gen(root, false, Some(line));
     assert_eq!(code, 0, "{said}");
     let registry = fs::read_to_string(root.join("desktop/apps-registry/Cargo.toml")).unwrap();
-    assert!(registry.contains("pikko-voice-memo = { path = \"../apps/voice-memo/backend\""), "{registry}");
+    assert!(
+        registry.contains("pikko-voice-memo = { path = \"../apps/voice-memo/backend\""),
+        "{registry}"
+    );
     let (code, said) = apps_gen(root, true, Some(line));
     assert_eq!(code, 0, "apps-gen --check: {said}");
 }
@@ -193,7 +212,10 @@ fn a_built_in_app_passes_apps_gen_with_its_two_lines() {
 fn a_page_only_built_in_app_passes_apps_gen_too() {
     let dir = real_copy();
     let root = dir.path();
-    let (code, out, err) = create(root, &["tally", "--page-only", "--title", "Tally \"cards\""]);
+    let (code, out, err) = create(
+        root,
+        &["tally", "--page-only", "--title", "Tally \"cards\""],
+    );
     assert_eq!(code, 0, "{err}");
     let folder = root.join("desktop/apps/tally");
     assert!(!folder.join("backend").exists());
@@ -220,7 +242,10 @@ fn names_already_taken_are_refused_and_nothing_is_written() {
     let before = snapshot(root);
     for (args, words) in [
         // An app in its own folder, and an older app's folder.
-        (&["monitor"][..], &["desktop/apps/monitor", "pick another name"][..]),
+        (
+            &["monitor"][..],
+            &["desktop/apps/monitor", "pick another name"][..],
+        ),
         (&["camera"], &["desktop/apps/camera"]),
         // The old apps' command words.
         (&["notes"], &["LEGACY_COMMANDS"]),
@@ -228,9 +253,18 @@ fn names_already_taken_are_refused_and_nothing_is_written() {
         // A namespace the old path decodes.
         (&["calc"], &["namespace calc", "AppNs.ts"]),
         // An id another app has.
-        (&["app-store"], &["org.pikkoos.AppStore", "another app's id"]),
-        (&["mine", "--id", "org.pikkoos.Notes"], &["org.pikkoos.Notes", "another app's id"]),
-        (&["mine", "--id", "org.pikkoos.Monitor"], &["org.pikkoos.Monitor", "desktop/apps/monitor"]),
+        (
+            &["app-store"],
+            &["org.pikkoos.AppStore", "another app's id"],
+        ),
+        (
+            &["mine", "--id", "org.pikkoos.Notes"],
+            &["org.pikkoos.Notes", "another app's id"],
+        ),
+        (
+            &["mine", "--id", "org.pikkoos.Monitor"],
+            &["org.pikkoos.Monitor", "desktop/apps/monitor"],
+        ),
         // A crate's name in the workspace.
         (&["shell"], &["pikko-shell", "Cargo.lock"]),
         // Words that mean something else to pikko-app, and bad names.
@@ -282,7 +316,10 @@ fn an_outside_app_is_page_only_with_an_id_of_its_own() {
     assert!(!out.contains("BUILTIN_APPS"), "{out}");
     assert!(out.contains("Not ready yet"), "{out}");
     let page = fs::read_to_string(folder.join("ui/index.tsx")).unwrap();
-    assert!(!page.contains("appbridge"), "a page-only app asks no backend: {page}");
+    assert!(
+        !page.contains("appbridge"),
+        "a page-only app asks no backend: {page}"
+    );
     // Nothing landed in the repository.
     assert!(!real.join("desktop/apps/memo").exists());
 }
@@ -299,10 +336,22 @@ fn an_outside_app_is_refused_what_it_cant_have() {
     };
     for (extra, words) in [
         (&["memo"][..], &["--id", "id of your own"][..]),
-        (&["memo", "--id", "org.pikkoos.Memo"], &["built-in app's kind of id"]),
-        (&["memo", "--id", "org.plutos.Memo"], &["built-in app's kind of id"]),
-        (&["notes", "--id", "com.example.Notes"], &["LEGACY_COMMANDS"]),
-        (&["monitor", "--id", "com.example.Mon"], &["desktop/apps/monitor"]),
+        (
+            &["memo", "--id", "org.pikkoos.Memo"],
+            &["built-in app's kind of id"],
+        ),
+        (
+            &["memo", "--id", "org.plutos.Memo"],
+            &["built-in app's kind of id"],
+        ),
+        (
+            &["notes", "--id", "com.example.Notes"],
+            &["LEGACY_COMMANDS"],
+        ),
+        (
+            &["monitor", "--id", "com.example.Mon"],
+            &["desktop/apps/monitor"],
+        ),
     ] {
         let (code, _, err) = outside(extra);
         assert_eq!(code, 1, "{extra:?}: {err}");
