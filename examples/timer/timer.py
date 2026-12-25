@@ -121,9 +121,17 @@ def main() -> int:
                 self.show()
                 return GLib.SOURCE_CONTINUE
             # 5. When time is up, the text says so, and the window rings and
-            #    asks to come forward, to be noticed from another app.
+            #    asks to come forward, to be noticed from another app. A
+            #    label that changes is not spoken by a screen reader in
+            #    another app, so GTK 4.14 and later also announce the text
+            #    with high priority. Older GTK has no announce(): skipped.
             self.ends, self.left = None, 0
             self.show()
+            if hasattr(self, "announce"):
+                self.announce(
+                    self.status.get_label(),
+                    Gtk.AccessibleAnnouncementPriority.HIGH,
+                )
             self.error_bell()
             self.present()
             return GLib.SOURCE_REMOVE

@@ -13,6 +13,8 @@ python3 timer.py
 
 A window opens with a name, minutes, Start and "Tea: 5:00, not started".
 
+When time is up the window rings, asks to come forward and, on GTK 4.14 or later, announces "Tea: time is up" to screen readers with high priority. The label alone would not be heard from another app. Older GTK has no `announce`, so it does nothing extra there.
+
 ## What's here
 
 | File | What it is |
