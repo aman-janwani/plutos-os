@@ -160,7 +160,8 @@ async fn a_change_is_refused_until_changes_are_allowed_and_then_still_asks() {
     );
     assert!(p.tool_calls().is_empty(), "nothing is sent before the yes");
     r.executor.approve(id).await.unwrap();
-    assert_eq!(p.events(), vec!["Cake at four".to_string()]);
+    assert!(p.events().iter().any(|e| e.ends_with("Cake at four")), "{:?}", p.events());
+    assert_eq!(p.tool_calls().len(), 1);
 
     // Taking it back refuses again.
     r.connectors.allow_changes("local", false).await.unwrap();

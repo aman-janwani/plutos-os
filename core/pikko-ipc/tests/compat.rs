@@ -1638,14 +1638,14 @@ fn connector_requests_have_their_wire_names_and_an_old_agentd_rejects_them() {
             address: "https://example.com/mcp".into(),
             token: None,
         }),
-        r#"{"type":"connector_add","data":{"address":"https://example.com/mcp"}}"#
+        r#"{"type":"connector_add","address":"https://example.com/mcp"}"#
     );
     assert_eq!(
         json(&Request::ConnectorAllowChanges {
             id: "example".into(),
             on: true,
         }),
-        r#"{"type":"connector_allow_changes","data":{"id":"example","on":true}}"#
+        r#"{"type":"connector_allow_changes","id":"example","on":true}"#
     );
     let with_token = Request::ConnectorAdd {
         address: "https://example.com/mcp".into(),

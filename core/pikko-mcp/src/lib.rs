@@ -181,6 +181,37 @@ fn chain_text(e: &(dyn std::error::Error + 'static)) -> String {
 }
 
 /// Sorts a failure into the few kinds the person is told about.
+/// What a failed start means. The transport's own error isn't the start
+/// error's `source`, so it is read on its own: reqwest says plainly whether
+/// nothing answered or it took too long.
+fn classify_start(e: &rmcp::service::ClientInitializeError) -> McpError {
+    if let rmcp::service::ClientInitializeError::TransportError { error, .. } = e {
+        let inner: &(dyn std::error::Error + 'static) = error.error.as_ref();
+        if let Some(kind) = network_kind(inner) {
+            return kind;
+        }
+        return classify(&format!("{e} | {}", chain_text(inner)));
+    }
+    classify(&chain_text(e))
+}
+
+/// `Unreachable` or `TimedOut` when a reqwest error in the chain says so.
+fn network_kind(e: &(dyn std::error::Error + 'static)) -> Option<McpError> {
+    let mut next = Some(e);
+    while let Some(err) = next {
+        if let Some(r) = err.downcast_ref::<reqwest::Error>() {
+            if r.is_timeout() {
+                return Some(McpError::TimedOut);
+            }
+            if r.is_connect() {
+                return Some(McpError::Unreachable);
+            }
+        }
+        next = err.source();
+    }
+    None
+}
+
 fn classify(text: &str) -> McpError {
     let t = text.to_ascii_lowercase();
     if t.contains("exceeded the maximum size") || t.contains("too large") || t.contains("too big")
@@ -276,7 +307,7 @@ impl Server {
                 limits: self.limits,
             }),
             Err(e) if e.is_authorization_required() => Err(McpError::SignInNeeded),
-            Err(e) => Err(classify(&chain_text(&e))),
+            Err(e) => Err(classify_start(&e)),
         }
     }
 }
