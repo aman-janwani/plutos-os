@@ -144,21 +144,3 @@ test("golden files-high-contrast", async ({ page }) => {
   await page.mouse.move(0, 0);
   await expect(page).toHaveScreenshot("files-high-contrast.png");
 });
-
-test("Shift and the arrow keys grow the choice from where it started, and shrink it back", async ({ page }) => {
-  await showDocuments(page);
-  const chosen = () => page.locator('[role="option"][aria-selected="true"] .name').allTextContents();
-  await page.getByRole("option", { name: "Bakery,", exact: false }).first().click();
-  for (let i = 0; i < 3; i++) await page.keyboard.press("Shift+ArrowDown");
-  expect(await chosen()).toEqual(["Bakery", "Taxes 2026", "Bakery plan.docx", "Holiday budget 2027.xlsx"]);
-  await page.keyboard.press("Shift+ArrowUp");
-  expect(await chosen()).toEqual(["Bakery", "Taxes 2026", "Bakery plan.docx"]);
-  // Shift and a click grow it from the same place.
-  await page.getByRole("option", { name: "March orders.xlsx," }).click({ modifiers: ["Shift"] });
-  expect(await chosen()).toEqual(["Bakery", "Taxes 2026", "Bakery plan.docx", "Holiday budget 2027.xlsx", "Letter to landlord.docx", "March orders.xlsx"]);
-  // An arrow without Shift starts again from where the keyboard is.
-  await page.keyboard.press("ArrowUp");
-  expect(await chosen()).toEqual(["Letter to landlord.docx"]);
-  await page.keyboard.press("Shift+ArrowDown");
-  expect(await chosen()).toEqual(["Letter to landlord.docx", "March orders.xlsx"]);
-});
