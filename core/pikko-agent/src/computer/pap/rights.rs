@@ -354,6 +354,19 @@ impl PapRights {
         Decision::Undecided
     }
 
+    /// Whether `app_id` may be shown in a picture taken with no tree read
+    /// (no gate ran on that screen): decided with `see` and `see text`. A
+    /// browser isn't, with a gate (Task 44a): without a read, nobody knows
+    /// which site its page is.
+    pub fn may_show_unread(&self, app_id: &str) -> bool {
+        match self.decision(app_id) {
+            Decision::Decided(r) => {
+                r.contains(Rights::SEE | Rights::SEE_TEXT) && (self.open || !is_browser(app_id))
+            }
+            Decision::Undecided => false,
+        }
+    }
+
     /// The person's answer for this session (a never-show app stays as it
     /// is). False, and nothing changes, once the session has ended.
     pub fn grant(&mut self, app_id: &str, rights: Rights) -> bool {

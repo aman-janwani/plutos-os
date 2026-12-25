@@ -1683,27 +1683,7 @@ impl Session {
 
     /// Secure stand-ins for the windows a picture must black out (Task 24).
     fn blackout_elements(&self) -> Vec<Element> {
-        self.text
-            .blackout
-            .iter()
-            .map(|b| Element {
-                id: super::action::ElementId(String::new()),
-                role: "AXWindow".into(),
-                name: String::new(),
-                frame: Rect {
-                    x: f64::from(b.x),
-                    y: f64::from(b.y),
-                    width: f64::from(b.w),
-                    height: f64::from(b.h),
-                },
-                secure: true,
-                enabled: false,
-                app_bundle: String::new(),
-                window_title: String::new(),
-                default_button: false,
-                default_button_unknown: false,
-            })
-            .collect()
+        blackout_elements(&self.text.blackout)
     }
 
     /// The never-show list with the apps the person said no to this
@@ -3335,19 +3315,39 @@ fn card_target(m: &Mirror, p: &PapPlan) -> Option<CardTarget> {
     })
 }
 
+/// Secure stand-ins for the windows (or parts) `rects` a picture must black
+/// out (Task 24): `redact` always hides them.
+pub(crate) fn blackout_elements(rects: &[pap_tree::RectI]) -> Vec<Element> {
+    rects
+        .iter()
+        .map(|b| Element {
+            id: super::action::ElementId(String::new()),
+            role: "AXWindow".into(),
+            name: String::new(),
+            frame: Rect {
+                x: f64::from(b.x),
+                y: f64::from(b.y),
+                width: f64::from(b.w),
+                height: f64::from(b.h),
+            },
+            secure: true,
+            enabled: false,
+            app_bundle: String::new(),
+            window_title: String::new(),
+            default_button: false,
+            default_button_unknown: false,
+        })
+        .collect()
+}
+
 /// True when this session's rights let `app` be seen (and its text read).
 /// A browser isn't, with a gate (Task 44a): without a read, nobody knows
 /// which site its page is.
 fn may_see(deps: &SessionDeps, app: &str) -> bool {
-    use pikko_ipc::pap_rights::Rights;
-    let rights = deps.rights.lock().unwrap_or_else(|e| e.into_inner());
-    match rights.decision(app) {
-        super::pap::Decision::Decided(r) => {
-            r.contains(Rights::SEE | Rights::SEE_TEXT)
-                && (rights.is_open() || !pap_tree::is_browser(app))
-        }
-        super::pap::Decision::Undecided => false,
-    }
+    deps.rights
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .may_show_unread(app)
 }
 
 /// A look's answer (one snapshot, kept nowhere) as a tree of its own.
