@@ -263,6 +263,18 @@ function Slides({ app }: { app: AppApi }) {
     }
   };
 
+  // The question takes the keyboard when it appears, and gives it back after.
+  const questionRef = useRef<HTMLDivElement | null>(null);
+  const asking = confirm !== null;
+  useEffect(() => {
+    if (!asking) return;
+    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    questionRef.current?.querySelector<HTMLElement>("button")?.focus();
+    return () => {
+      if (before?.isConnected) before.focus();
+    };
+  }, [asking]);
+
   /** Before anything that would replace the deck: keep, drop or cancel (not
    * asked again about a deck that wasn't changed since). */
   const guard = (): Promise<boolean> => {
@@ -660,7 +672,19 @@ function Slides({ app }: { app: AppApi }) {
         </div>
       )}
       {confirm && (
-        <div class="notice" role="alertdialog" aria-label="Unsaved changes">
+        <div
+          class="notice"
+          role="alertdialog"
+          aria-label="Unsaved changes"
+          ref={questionRef}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              confirm("cancel");
+            }
+          }}
+        >
           This deck has changes that aren't saved.
           <button type="button" class="slides-go" onClick={() => confirm("save")}>
             Save
