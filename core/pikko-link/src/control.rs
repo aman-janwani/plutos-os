@@ -23,14 +23,25 @@ pub fn bind(path: &Path) -> std::io::Result<UnixListener> {
     if path.exists() {
         std::fs::remove_file(path)?;
     }
+    let l = bind_private(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(l)
+}
+
+fn bind_private(socket: &Path) -> std::io::Result<UnixListener> {
+    bind_private_with(socket, |at: &Path| UnixListener::bind(at))
+}
+
+fn bind_private_with(
+    socket: &Path,
+    bind: impl FnOnce(&Path) -> std::io::Result<UnixListener>,
+) -> std::io::Result<UnixListener> {
     // A mask of 0o177 makes the socket 0600 at birth, however open the umask.
     // SAFETY: umask only sets this process's file-creation mask.
     let old = unsafe { libc::umask(0o177) };
-    let bound = UnixListener::bind(path);
+    let bound = bind(socket);
     unsafe { libc::umask(old) };
-    let l = bound?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    Ok(l)
+    bound
 }
 
 pub async fn serve(listener: UnixListener, link: Link) {
@@ -122,5 +133,156 @@ pub async fn handle(link: &Link, v: &Value) -> Value {
         },
         "remove_all" => ok(json!({"removed": link.remove_all()})),
         _ => err("Unknown command."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// The process umask, read without changing it (Linux 4.7 and later).
+    fn process_umask() -> u32 {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let line = status.lines().find(|l| l.starts_with("Umask:")).unwrap();
+        u32::from_str_radix(line["Umask:".len()..].trim(), 8).unwrap()
+    }
+
+    /// The umask is the whole process's, so a bind that changes it, even
+    /// briefly, gives a file another thread makes at that moment the wrong
+    /// mode. The bind is run inside a seam, so "at that moment" is certain,
+    /// not a race the test might miss.
+    #[tokio::test]
+    async fn binding_leaves_the_process_umask_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let outside = process_umask();
+        let other = dir.path().join("made-by-another-thread");
+        let listener = bind_private_with(&socket, |at| {
+            assert_eq!(
+                process_umask(),
+                outside,
+                "the umask is the same during the bind"
+            );
+            let made = other.clone();
+            std::thread::spawn(move || {
+                use std::os::unix::fs::OpenOptionsExt;
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o666)
+                    .open(&made)
+                    .unwrap();
+            })
+            .join()
+            .unwrap();
+            UnixListener::bind(at)
+        })
+        .unwrap();
+        let mode = std::fs::metadata(&other).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode,
+            0o666 & !outside,
+            "another thread's file got its usual mode"
+        );
+        assert_eq!(process_umask(), outside);
+        drop(listener);
+    }
+
+    /// While the socket is being made, nobody else can reach it: it is born in
+    /// a folder only this user can enter, and the final path only appears once
+    /// the socket is 0600.
+    #[tokio::test]
+    async fn the_socket_is_unreachable_until_it_is_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let listener = bind_private_with(&socket, |at| {
+            assert!(!socket.exists(), "nothing is at the final path yet");
+            let nest = at.parent().unwrap();
+            assert_ne!(nest, dir.path(), "born in a folder of its own");
+            let meta = std::fs::metadata(nest).unwrap();
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+            assert_eq!(meta.uid(), unsafe { libc::geteuid() });
+            UnixListener::bind(at)
+        })
+        .unwrap();
+        let mode = std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            left,
+            vec![std::ffi::OsString::from("s.sock")],
+            "the folder is gone"
+        );
+        UnixStream::connect(&socket).await.unwrap();
+        let (_stream, _) = listener.accept().await.unwrap();
+    }
+
+    /// The private bind never replaces a socket already at the path. (`bind`
+    /// clears an old one first, as it always has.)
+    #[tokio::test]
+    async fn a_socket_already_there_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let _first = bind_private(&socket).unwrap();
+        assert!(bind_private(&socket).is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    /// `bind` still makes the folder 0700, clears an old socket and leaves a
+    /// 0600 socket that a client can reach.
+    #[tokio::test]
+    async fn bind_replaces_an_old_socket_and_keeps_it_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("run").join("control.sock");
+        drop(bind(&socket).unwrap());
+        assert!(socket.exists(), "the old socket is still there");
+        let listener = bind(&socket).unwrap();
+        let mode = std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let folder = std::fs::metadata(socket.parent().unwrap()).unwrap();
+        assert_eq!(folder.permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::read_dir(socket.parent().unwrap()).unwrap().count(), 1);
+        UnixStream::connect(&socket).await.unwrap();
+        let (_stream, _) = listener.accept().await.unwrap();
+    }
+
+    const WIDE_UMASK_CHILD: &str = "PIKKO_LINK_TEST_WIDE_UMASK_DIR";
+
+    /// Even under a wide-open umask the socket ends up 0600. Setting the umask
+    /// is itself process-wide, so that part runs in a child test process.
+    #[tokio::test]
+    async fn the_socket_is_private_even_with_a_wide_open_umask() {
+        if let Some(dir) = std::env::var_os(WIDE_UMASK_CHILD) {
+            let socket = PathBuf::from(dir).join("s.sock");
+            // SAFETY: umask only changes this (child) process's mask.
+            unsafe { libc::umask(0) };
+            let listener = bind_private(&socket).unwrap();
+            let mode = std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+            assert_eq!(process_umask(), 0, "the umask is put back");
+            drop(listener);
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "control::tests::the_socket_is_private_even_with_a_wide_open_umask",
+                "--test-threads=1",
+            ])
+            .env(WIDE_UMASK_CHILD, dir.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }
