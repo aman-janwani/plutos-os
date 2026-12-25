@@ -43,7 +43,13 @@ export type Item = Base &
     | { kind: "progress"; job: string; run: string; name: string; step: number; of: number; lines: string[]; open: boolean }
     | { kind: "review"; run: string; job: string; name: string; rev: number }
     | { kind: "job_draft"; spec: HomeJobSpec; state: "draft" | "started" | "dropped"; open: boolean }
-    | { kind: "notice"; text: string; action?: "start_assistant" | "retry" }
+    | {
+        kind: "notice";
+        text: string;
+        action?: "start_assistant" | "retry";
+        /** For Try again: the question that failed, kept with the thread. */
+        ask?: string;
+      }
   );
 
 export type Thread = { v: number; items: Item[] };
