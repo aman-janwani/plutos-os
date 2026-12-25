@@ -159,7 +159,11 @@ export function railLine(j: HomeJob): string {
 
 const PERIOD_AT: Record<string, string> = { morning: "08:00", evening: "18:00", night: "21:00", afternoon: "15:00" };
 
-function clock(text: string): string | null {
+/** "at 8", "at 8:30 pm", "at 20:00" as "HH:MM". A plain hour said with
+ * `period` is read by it: afternoon or evening at 8 is 20:00, night at 11 is
+ * 23:00, night at 12 is midnight, and night at 1 to 5 stays the small hours.
+ * An am or pm, or a 24-hour time, is taken as it is. */
+function clock(text: string, period = ""): string | null {
   const m = /\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i.exec(text);
   if (!m) return null;
   let h = Number(m[1]);
@@ -167,6 +171,10 @@ function clock(text: string): string | null {
   const ap = m[3]?.toLowerCase();
   if (ap === "pm" && h < 12) h += 12;
   if (ap === "am" && h === 12) h = 0;
+  if (!ap && h >= 1 && h <= 12) {
+    if ((period === "afternoon" || period === "evening") && h < 12) h += 12;
+    if (period === "night" && h >= 6) h = h === 12 ? 0 : h + 12;
+  }
   if (h > 23 || min > 59) return null;
   return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
 }
@@ -188,8 +196,12 @@ export function draftFrom(text: string): HomeJobSpec | null {
   let schedule: HomeSchedule = { kind: "daily", at: "08:00" };
   if (every) {
     const word = every[1]!.toLowerCase();
-    const period = (every[2] ?? (PERIOD_AT[word] ? word : "")).toLowerCase();
-    const at = clock(t) ?? PERIOD_AT[period] ?? (DAYS.some((d) => word.startsWith(d)) ? "18:00" : "08:00");
+    // The part of the day: "every evening", "every Sunday evening", or one
+    // said later ("every day at 6 in the evening").
+    const said = /\b(?:in the (morning|afternoon|evening)|at (night))\b/i.exec(t.slice(every.index + every[0].length));
+    const later = said?.[1] ?? said?.[2];
+    const period = (every[2] ?? (PERIOD_AT[word] ? word : later ?? "")).toLowerCase();
+    const at = clock(t, period) ?? PERIOD_AT[period] ?? (DAYS.some((d) => word.startsWith(d)) ? "18:00" : "08:00");
     const day = DAYS.find((d) => word.startsWith(d));
     schedule = day ? { kind: "weekly", day, at } : { kind: "daily", at };
   }
