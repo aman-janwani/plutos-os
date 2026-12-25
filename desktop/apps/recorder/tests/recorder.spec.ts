@@ -40,7 +40,8 @@ test("first use asks for the microphone, in a part only the person can press", a
   await expect(ask).toBeVisible();
   await expect(ask).toHaveAttribute("data-pap-see-only", "");
   await expect(page.getByRole("button", { name: "Record", exact: true })).toHaveAttribute("aria-disabled", "true");
-  await page.getByRole("button", { name: "Record", exact: true }).click();
+  // Playwright won't press a button marked disabled; force the press to show it does nothing.
+  await page.getByRole("button", { name: "Record", exact: true }).click({ force: true });
   expect(await sent(page, "recorder_start")).toEqual([]);
 
   await setReply(page, "recorder_allow", VIEW);

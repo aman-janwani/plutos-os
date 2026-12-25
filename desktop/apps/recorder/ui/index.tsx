@@ -235,8 +235,14 @@ function Recorder() {
       } else if (e.event === "recorder_played") {
         setView((v) => (v ? { ...v, playing: null } : v));
       } else if (e.event === "recorder_failed") {
+        // Show what stopped, and refresh the rest without clearing the words.
         setError(e.data.message);
-        void run({ call: "recorder_view" });
+        void call<RecorderCall>({ call: "recorder_view" }).then(
+          (r) => {
+            if (r !== null && typeof r === "object") setView(r as RecorderView);
+          },
+          () => undefined,
+        );
       }
     });
   }, []);
