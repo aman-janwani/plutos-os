@@ -206,6 +206,40 @@ fn kind_of_code(code: &str) -> NumFmt {
     NumFmt::General
 }
 
+thread_local! {
+    /// One engine kept for asking what a typed input is worth (see [`typed_number`]).
+    static PROBE: std::cell::RefCell<Option<pikko_calc::Engine>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The number the calculation engine reads in a typed input (5%, 1,000, +5, 2026-12-25), if it
+/// reads one. The file holds that number, as the cell shows it, not the text that was typed.
+pub(crate) fn typed_number(input: &str) -> Option<f64> {
+    if !input.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    PROBE.with(|p| {
+        let mut p = p.borrow_mut();
+        let engine = p.get_or_insert_with(|| {
+            let wb = Workbook {
+                format_version: FORMAT_VERSION,
+                title: String::new(),
+                sheets: vec![Sheet {
+                    name: "Sheet1".into(),
+                    col_widths: Vec::new(),
+                    cells: Vec::new(),
+                    charts: Vec::new(),
+                }],
+            };
+            pikko_calc::Engine::new(&wb, 0)
+        });
+        engine.set(0, 0, 0, input).ok()?;
+        match engine.value(0, 0, 0) {
+            Value::Number(n) if n.is_finite() => Some(n),
+            _ => None,
+        }
+    })
+}
+
 fn builtin_fmt(id: u32) -> NumFmt {
     match id {
         2 | 4 => NumFmt::Number2,
@@ -1439,7 +1473,7 @@ impl XlsxFile {
         let result = (|| {
             let changes = self.apply_inner(&ops, today_days)?;
             let got = self.view()?;
-            if !crate::sync::same_workbook(&got, new) {
+            if !crate::sync::same_after_save(&got, new) {
                 return Err(OoxmlError::Unsupported(
                     "Some of these changes can't be saved into an Excel file yet. Use Save as Plutos format to keep them."
                         .into(),
@@ -1606,6 +1640,13 @@ fn build_cell(
             .push(Node::Elem(Elem::new(&w("v")).with_text(input)));
         return Some(c);
     }
+    if !input.starts_with('\'')
+        && let Some(n) = typed_number(input)
+    {
+        c.children
+            .push(Node::Elem(Elem::new(&w("v")).with_text(&num_text(n))));
+        return Some(c);
+    }
     if input.eq_ignore_ascii_case("TRUE") || input.eq_ignore_ascii_case("FALSE") {
         c.attrs.push(("t".into(), "b".into()));
         let v = if input.eq_ignore_ascii_case("TRUE") {
@@ -1619,7 +1660,10 @@ fn build_cell(
     c.attrs.push(("t".into(), "inlineStr".into()));
     let mut te = Elem::new(&w("t"));
     te.attrs.push(("xml:space".into(), "preserve".into()));
-    te.children.push(Node::Text(escape_text(input)));
+    // A leading apostrophe is how text is marked as text; the file holds the text without it.
+    te.children.push(Node::Text(escape_text(
+        input.strip_prefix('\'').unwrap_or(input),
+    )));
     te.self_closed = false;
     let mut is = Elem::new(&w("is"));
     is.self_closed = false;
