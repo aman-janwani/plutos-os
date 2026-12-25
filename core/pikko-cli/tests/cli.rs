@@ -582,3 +582,47 @@ fn completions_reject_an_unknown_shell() {
         .unwrap();
     assert!(!out.status.success());
 }
+
+// ---- pikko models set ----
+
+fn models_set(home: &Path, args: &[&str]) -> std::process::Output {
+    assert_cmd::Command::new(env!("CARGO_BIN_EXE_pikko"))
+        .env("HOME", home)
+        .args(["models", "set"])
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn models_set_writes_the_file_and_says_okay() {
+    let home = tempfile::tempdir().unwrap();
+    let out = models_set(home.path(), &["cloud_vision_model", "acme/vision-1"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "Okay, cloud_vision_model is now acme/vision-1.\n"
+    );
+    assert!(out.stderr.is_empty());
+    let file = std::fs::read_to_string(home.path().join(".config/pikko/models.toml")).unwrap();
+    assert!(file.contains("cloud_vision_model"), "{file}");
+    assert!(file.contains("acme/vision-1"), "{file}");
+}
+
+#[test]
+fn models_set_with_an_unknown_key_says_so_on_stderr_and_exits_2() {
+    let home = tempfile::tempdir().unwrap();
+    let out = models_set(home.path(), &["nonsense_model", "x"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        out.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("I only know cloud_vision_model and local_agent_model"),
+        "{err}"
+    );
+    assert!(!home.path().join(".config/pikko/models.toml").exists());
+}
