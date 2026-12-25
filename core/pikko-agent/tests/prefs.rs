@@ -185,3 +185,55 @@ fn prefs_file_corrupt_falls_back_to_defaults_and_says_so() {
     let note = note.expect("says so");
     assert!(!note.is_empty());
 }
+
+#[test]
+fn a_typed_cap_is_a_finite_number_from_0_to_1000() {
+    for (text, want) in [
+        ("abc", None),
+        ("", None),
+        ("nan", None),
+        ("NaN", None),
+        ("inf", None),
+        ("-1", None),
+        ("1001", None),
+        ("1e9", None),
+        ("0", Some(0.0)),
+        ("20", Some(20.0)),
+        (" 7.5 ", Some(7.5)),
+        ("1000", Some(1000.0)),
+    ] {
+        assert_eq!(prefs::parse_cap(text), want, "{text:?}");
+    }
+}
+
+#[test]
+fn a_typed_fallback_price_is_a_finite_number_of_0_or_more() {
+    for (text, want) in [
+        ("abc", None),
+        ("nan", None),
+        ("inf", None),
+        ("-0.1", None),
+        ("0", Some(0.0)),
+        ("0.00001", Some(0.00001)),
+    ] {
+        assert_eq!(prefs::parse_fallback_price(text), want, "{text:?}");
+    }
+}
+
+#[test]
+fn loading_replaces_a_cap_outside_0_to_1000_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prefs.toml");
+    for bad in ["50000.0", "-3.0", "inf", "nan"] {
+        std::fs::write(&path, format!("spend_cap_usd = {bad}\ntone = \"chatty\"\n")).unwrap();
+        let (p, note) = Prefs::load(&path);
+        assert_eq!(p.spend_cap_usd, 5.0, "{bad}");
+        // The rest of the file is kept.
+        assert_eq!(p.tone, Tone::Chatty, "{bad}");
+        assert!(note.unwrap().contains("monthly limit"), "{bad}");
+    }
+    std::fs::write(&path, "spend_cap_usd = 20.0\n").unwrap();
+    let (p, note) = Prefs::load(&path);
+    assert_eq!(p.spend_cap_usd, 20.0);
+    assert_eq!(note, None);
+}

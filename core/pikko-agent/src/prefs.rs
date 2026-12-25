@@ -49,6 +49,26 @@ pub enum PrefError {
     BadFolder,
 }
 
+/// The monthly limit, in dollars, that a person may choose.
+fn cap_ok(c: f64) -> bool {
+    c.is_finite() && (0.0..=1000.0).contains(&c)
+}
+
+/// A monthly limit typed as text (an environment variable): a finite number
+/// from 0 to 1000, or nothing.
+pub fn parse_cap(text: &str) -> Option<f64> {
+    text.trim().parse::<f64>().ok().filter(|c| cap_ok(*c))
+}
+
+/// A price in dollars for one token, typed as text: a finite number of 0 or
+/// more, or nothing.
+pub fn parse_fallback_price(text: &str) -> Option<f64> {
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|p| p.is_finite() && *p >= 0.0)
+}
+
 fn model_ok(id: &str) -> bool {
     !crate::model::is_router_alias(id)
         && (1..=80).contains(&id.len())
@@ -72,6 +92,11 @@ impl Prefs {
                     // An older file may still name a router alias.
                     if crate::model::is_router_alias(&p.cloud_model) {
                         p.cloud_model = crate::model::DEFAULT_CLOUD_MODEL.into();
+                    }
+                    // A hand-edited limit that `apply` would refuse is not used.
+                    if !cap_ok(p.spend_cap_usd) {
+                        p.spend_cap_usd = Prefs::default().spend_cap_usd;
+                        return (p, Some(BAD_CAP_NOTE.into()));
                     }
                     (p, None)
                 }
@@ -105,6 +130,8 @@ impl Prefs {
 const CORRUPT_NOTE: &str =
     "I couldn't read your saved assistant choices, so I'm using the usual ones.";
 
+const BAD_CAP_NOTE: &str = "The monthly limit in your saved choices isn't between $0 and $1000, so I'm using the usual $5.";
+
 /// `~/.config/pikko/prefs.toml` under the given home folder.
 pub fn default_path(home: &Path) -> PathBuf {
     home.join(".config/pikko/prefs.toml")
@@ -120,7 +147,7 @@ pub fn apply(p: &mut Prefs, pref: AiPref) -> Result<(), PrefError> {
             p.cloud_model = m;
         }
         AiPref::SpendCapUsd(c) => {
-            if !c.is_finite() || !(0.0..=1000.0).contains(&c) {
+            if !cap_ok(c) {
                 return Err(PrefError::BadCap);
             }
             p.spend_cap_usd = c;
