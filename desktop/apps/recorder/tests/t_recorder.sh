@@ -32,16 +32,18 @@ shell_build
 app_build
 
 rig_up
+# The recordings, the home and the Trash on one file system, as on a computer:
+# the Trash only takes a file from the home's own disk.
+export HOME="$RIG_RUNTIME/home"
+export XDG_DATA_HOME="$HOME/.local/share"
+DIR="$HOME/Recordings"
+mkdir -p "$DIR" "$XDG_DATA_HOME"
 shell_start
 
-DIR="$RIG_OUT/Recordings"
-mkdir -p "$DIR"
 export PIKKO_TEST_RECORDER_SOURCE=1
 export PIKKO_TEST_RECORDER_DIR="$DIR"
 export PIKKO_TEST_RECORDER_CONSENT="$RIG_OUT/recorder-consent"
 rm -f "$PIKKO_TEST_RECORDER_CONSENT"
-export XDG_DATA_HOME="$RIG_OUT/data"
-mkdir -p "$XDG_DATA_HOME"
 
 names() {
   rig_atspi_dump | python3 -c '
