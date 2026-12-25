@@ -21,7 +21,6 @@ mod apps;
 mod bluetooth;
 mod browser;
 mod call;
-mod clock;
 mod decode;
 mod displays;
 mod files;
@@ -66,11 +65,6 @@ pub use call::{
     PrefValue, Recovered, Repeat, SETTINGS_PAGES, ScanEnhance, SettingsEvent, SheetChartKind,
     SheetEdit, SheetExportFormat, SheetFormat, SlideExportFormat, UnitGroup, UnitView, ViewerChunk,
     ViewerInfoReply, ViewerPdfInfoReply, allowed,
-};
-pub use clock::{
-    ClockAlarm, ClockCity, ClockEvent, ClockFound, ClockFoundReply, ClockHalf, ClockMadeReply,
-    ClockPress, ClockRinger, ClockSaidReply, ClockTimer, ClockView, ClockWatch, ClockWhich,
-    MAX_CLOCK_DAYS, MAX_CLOCK_NAME, MAX_CLOCK_TEXT, MAX_CLOCK_TIMER_S,
 };
 pub use decode::{
     AppError, MAX_CALC_EXPR_CHARS, MAX_CALC_HISTORY, MAX_COMPRESS_ITEMS, MAX_MADE_MESSAGE_BYTES,

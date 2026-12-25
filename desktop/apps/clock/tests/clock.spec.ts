@@ -1,13 +1,14 @@
 // Clock's window below its bar: its three pages,
 // the box an alarm or a timer is made in, and the line at the bottom. The host is the pretend one in
-// src/lib/mock-appbridge.ts. axe, contrast and motion are in a11y.spec.ts, the assistant's verbs in
-// pap-apps.spec.ts.
+// desktop/ui/src/lib/mock-appbridge.ts (the real one is desktop/apps/clock/backend). axe, contrast
+// and motion are in desktop/ui/tests/a11y.spec.ts, the assistant's verbs in pap-apps.spec.ts.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { inHour, leftText, readDays, readTime, step, timeText, watchText } from "../src/apps/clock/entry";
-import type { AppCall } from "../src/gen/apps/AppCall";
-import type { ClockView } from "../src/gen/apps/ClockView";
-import { clockWith, twelve } from "./clock-view";
-import { appCalls, emitApp, mountApp, setReply, tokenRgb, type MountAppOptions } from "./harness";
+import type { AppCall } from "../../../ui/src/gen/apps/AppCall";
+import { clockWith, twelve } from "../../../ui/tests/clock-view";
+import { appCalls, emitApp, mountApp, setReply, tokenRgb, type MountAppOptions } from "../../../ui/tests/harness";
+import { inHour, leftText, readDays, readTime, step, timeText, watchText } from "../ui/entry";
+import type { ClockCall } from "../ui/gen/ClockCall";
+import type { ClockView } from "../ui/gen/ClockView";
 
 const GONE = "Alarms aren't working right now.";
 
@@ -23,7 +24,7 @@ const menu = (page: Page, item: string) => emitApp(page, { event: "menu", data: 
 const tell = (page: Page, view: ClockView) => emitApp(page, { event: "clock", data: view });
 
 /** What was asked of the host with `call`, in order. */
-async function asked(page: Page, call: AppCall["call"]) {
+async function asked(page: Page, call: (ClockCall | AppCall)["call"]) {
   return (await appCalls(page)).filter((c) => c.call === call).map((c) => ("args" in c ? c.args : null));
 }
 

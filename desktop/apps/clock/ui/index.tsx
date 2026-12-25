@@ -2,10 +2,10 @@
 // the time in other cities. The bar above the page, with the names of the three pages, is the
 // window's own: the host is told which page shows, and tells which one was chosen there.
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { AppCall } from "../../gen/apps/AppCall";
-import type { ClockMadeReply } from "../../gen/apps/ClockMadeReply";
-import { followContrast } from "../../lib/a11y";
-import { appCall, onHostEvent } from "@plutos/app/appbridge";
+import type { ClockCall } from "./gen/ClockCall";
+import type { ClockMadeReply } from "./gen/ClockMadeReply";
+import { followContrast } from "../../../ui/src/lib/a11y";
+import { call as appCall, onHostEvent } from "@plutos/app/appbridge";
 import { registerVerb, type VerbResult } from "@plutos/app/pap/verbs";
 import { type AppApi, startApp } from "@plutos/app";
 import { done, refused, startPap } from "@plutos/app/frame/pap";
@@ -21,9 +21,9 @@ function Clock({ app }: { app: AppApi }) {
 
   /** What the assistant asks for. A new alarm or timer is marked in its list, but the page and the
    * keyboard stay where the person has them. */
-  const ring = async (call: AppCall): Promise<VerbResult> => {
+  const ring = async (call: ClockCall): Promise<VerbResult> => {
     try {
-      const made = (await appCall(call)) as ClockMadeReply | null;
+      const made = (await appCall<ClockCall>(call)) as ClockMadeReply | null;
       if (made) clock.added("ring", made.id);
       return done();
     } catch (e) {

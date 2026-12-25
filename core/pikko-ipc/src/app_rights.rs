@@ -21,6 +21,7 @@ use std::collections::BTreeSet;
 pub const APP_NAMESPACES: &[(&str, &[&str])] = &[
     ("org.pikkoos.Browser", &["browser"]),
     ("org.pikkoos.Camera", &["camera"]),
+    ("org.pikkoos.Clock", &["clock"]),
     ("org.pikkoos.Docs", &["docs"]),
     ("org.pikkoos.Monitor", &["monitor"]),
     ("org.pikkoos.Sheets", &["sheets"]),

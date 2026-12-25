@@ -117,6 +117,16 @@ impl Host for PageHost {
         self.0
             .emit(&json!({ "event": event, "data": data }).to_string());
     }
+
+    fn is_open(&self) -> bool {
+        self.0.has_page()
+    }
+}
+
+/// What a framework app's backend is handed with a call from `win`'s page:
+/// the window's number, and a way to tell its page things, now or later.
+pub fn page_ctx(win: &AppWindow) -> plutos_app::AppCtx {
+    plutos_app::AppCtx::new(win.id, Rc::new(PageHost(win.handle())))
 }
 
 /// One message from a page of `win`, as the framework app `entry`. A refused
@@ -140,7 +150,14 @@ pub async fn handle(env: &Rc<AppEnv>, win: &Rc<AppWindow>, entry: &Entry, raw: &
             else {
                 return refused_with(id, CallError::NotAllowed(ns.to_owned()).words());
             };
-            let ctx = plutos_app::AppCtx::new(win.id, Rc::new(PageHost(win.handle())));
+            let ctx = page_ctx(win);
+            // The page listens by now: a second launch asked for since its
+            // `app_ready` comes first.
+            if !win.page_ready.replace(true)
+                && let Some(launch) = win.app_launch.take()
+            {
+                app.launched_again(launch, &ctx);
+            }
             match app.call(ns, &body, &ctx) {
                 Ok(running) => match running.await {
                     Ok(value) => Reply::ok(id, value),
@@ -183,6 +200,8 @@ mod tests {
                     "monitor_force_quit",
                     r#"{"id":"org.pikkoos.Notes.desktop"}"#,
                 ),
+                msg("clock_state"),
+                with_args("clock_stopwatch", r#"{"press":"start"}"#),
             ] {
                 match decode_legacy(app, &raw) {
                     Err(e @ CallError::NotAllowed(_)) => {

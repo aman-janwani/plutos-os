@@ -16,7 +16,7 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use pikko_app_bridge::roots::Roots;
 use pikko_app_bridge::token::TokenTable;
-use pikko_app_bridge::{AppCall, AppEnvelope, AppId, AppNs, ClockEvent, MAX_OFFICE_TABS, Reply};
+use pikko_app_bridge::{AppCall, AppEnvelope, AppId, AppNs, MAX_OFFICE_TABS, Reply};
 use pikko_shell_core::agent::AgentClient;
 use pikko_web_host::pap::{PapSurface, WaylandCarrier};
 use pikko_web_host::scheme;
@@ -148,8 +148,9 @@ pub struct Launch {
     /// Office: the kind of blank file to start (`pikko-app docs` and the
     /// other old words).
     pub new_kind: Option<Kind>,
-    /// `clock --alarm`: the alarm to show, ready to change.
-    pub alarm: Option<u32>,
+    /// A framework app's flags as its backend read them (`clock --alarm`):
+    /// its page hears them as `launch` in its `app_ready` answer.
+    pub app: Option<Value>,
 }
 
 /// Everything one `pikko-app` process shares.
@@ -226,7 +227,7 @@ impl AppEnv {
             .backend
             .window_title()
             .unwrap_or_else(|| self.app.title().to_owned());
-        let tabs = self.backend.top_tabs();
+        let tabs = self.top_tabs();
         let window = gtk4::ApplicationWindow::builder()
             .application(app)
             .title(title)
@@ -235,15 +236,16 @@ impl AppEnv {
             .default_height(h)
             .build();
         let view = Rc::new(RefCell::new(None));
-        // Only an app on the old path draws its own top.
-        let top = tabs.zip(self.app.legacy()).map(|(tabs, app)| {
+        // A framework app draws its own top when its manifest has `top_tabs`
+        // (the registry has its icon then); its backend names the tabs.
+        let top = tabs.zip(self.top_icon()).map(|(tabs, icon)| {
             let page = WindowHandle {
                 window: window.downgrade(),
                 view: view.clone(),
                 events: self.events.clone(),
                 tab: None,
             };
-            Top::new(&window, app, self.app.title(), tabs, page)
+            Top::new(&window, icon, self.app.title(), tabs, page)
         });
         if let Some(page) = launch.page {
             self.settings_page.set(Some(page));
@@ -268,7 +270,7 @@ impl AppEnv {
             state: RefCell::new(None),
             last_death: Cell::new(None),
             tokens: Rc::new(RefCell::new(tokens)),
-            alarm: Cell::new(launch.alarm),
+            app_launch: RefCell::new(launch.app.clone()),
             launch,
             events: self.events.clone(),
             shown: Cell::new(false),
@@ -315,7 +317,7 @@ impl AppEnv {
                 }
                 // What was typed is kept; with no window left, so is the
                 // rule that nothing nobody typed into stays.
-                env.backend.flush(env.windows.borrow().is_empty());
+                env.flush(env.windows.borrow().is_empty());
             }
             glib::Propagation::Proceed
         });
@@ -361,6 +363,31 @@ impl AppEnv {
         }
     }
 
+    /// A window is closing (`closing_last`: it was the last) or the app is
+    /// being hidden (`false`): the backend keeps what was typed, a framework
+    /// app's own backend included.
+    /// The icon of the window's own top: a framework app's whose manifest
+    /// has `top_tabs`. The compositor draws every other app's.
+    fn top_icon(&self) -> Option<&'static [u8]> {
+        match self.app {
+            HostApp::Framework(entry) => entry.top_icon,
+            HostApp::Legacy(_) => None,
+        }
+    }
+
+    /// The tabs of the window's own top, which its backend names.
+    fn top_tabs(&self) -> Option<&'static [&'static str]> {
+        self.top_icon()?;
+        self.framework.as_deref().map(|app| app.top_tabs())
+    }
+
+    fn flush(&self, closing_last: bool) {
+        self.backend.flush(closing_last);
+        if let Some(app) = &self.framework {
+            app.flush(closing_last);
+        }
+    }
+
     /// The app is hidden (`true`): each window's view is destroyed, so the
     /// web process exits; or shown again (`false`): each view comes back and
     /// its page gets its kept state at `app_ready`.
@@ -369,7 +396,7 @@ impl AppEnv {
             return;
         }
         if hidden {
-            self.backend.flush(false);
+            self.flush(false);
         }
         let windows: Vec<_> = self.windows.borrow().clone();
         for w in windows {
@@ -403,11 +430,13 @@ pub struct AppWindow {
     pub launch: Launch,
     events: Rc<EventLog>,
     shown: Cell<bool>,
-    /// Office and Clock: the page is listening for events (its first
-    /// `office_dirty` or `clock_state` since its view was made).
-    page_ready: Cell<bool>,
-    /// Clock: the alarm that was asked for, until the page hears of it.
-    alarm: Cell<Option<u32>>,
+    /// Office and the framework apps with flags: the page is listening for
+    /// events (its first `office_dirty`, or call to the app's own namespaces,
+    /// since its `app_ready`).
+    pub page_ready: Cell<bool>,
+    /// A framework app's launch (what its backend made of its flags), until
+    /// the page hears of it: with its `app_ready`, or as a second launch.
+    pub app_launch: RefCell<Option<Value>>,
     /// Office: files asked for (a second launch) while the page could not hear
     /// them; its first `office_dirty` (it is listening) gets them.
     pending_open: RefCell<Vec<Value>>,
@@ -485,16 +514,22 @@ impl AppWindow {
         }
     }
 
-    /// Clock: an alarm was asked for (`--alarm`). The page hears it as the
-    /// `open_alarm` event; one that can't hear yet gets it with its
+    /// A framework app was launched again with flags (`clock --alarm 7`),
+    /// read by its backend into `launch`. A page that listens hears of it
+    /// from the backend now; one that can't hear yet gets it with its
     /// `app_ready`, or when it begins to listen.
-    pub fn open_alarm(&self, id: u32) {
-        if self.page_ready.get() && self.has_view() {
-            self.handle()
-                .emit(&json!(ClockEvent::OpenAlarm { id }).to_string());
-        } else {
-            self.alarm.set(Some(id));
+    pub fn launched_again(&self, env: &AppEnv, launch: Value) {
+        match &env.framework {
+            Some(app) if self.page_ready.get() && self.has_view() => {
+                app.launched_again(launch, &self.app_ctx());
+            }
+            _ => *self.app_launch.borrow_mut() = Some(launch),
         }
+    }
+
+    /// What a framework app's backend is handed with a call from this window.
+    pub fn app_ctx(&self) -> plutos_app::AppCtx {
+        crate::framework::page_ctx(self)
     }
 
     /// Shows `what` in the window: below its own top, if it draws one.
@@ -788,14 +823,6 @@ pub async fn handle_message(
             shared_call(env, win, id, body, tab).await
         }
         other => {
-            // Clock's page listens by now: what was asked for since its
-            // `app_ready` comes here.
-            if matches!(other, AppCall::ClockState) {
-                win.page_ready.set(true);
-                if let Some(alarm) = win.alarm.take() {
-                    win.open_alarm(alarm);
-                }
-            }
             // Office: every call has a tab or is Home's; a tab is held to the
             // one editor it first used, and has a session of its own.
             let mut session = win.id;
@@ -839,11 +866,25 @@ pub async fn shared_call(
     match body {
         AppCall::AppReady => {
             let mut reply = json!({ "state": win.state.borrow().clone() });
-            // A framework app's page gets its kept state only; its backend
-            // looks up now what its answers need.
-            if matches!(env.app, HostApp::Framework(_)) {
+            // A framework app's page gets its kept state, and how it was
+            // launched when it takes flags; its backend looks up now what its
+            // answers need.
+            if let HostApp::Framework(entry) = env.app {
                 if let Some(app) = &env.framework {
                     app.starting();
+                }
+                // Once: a page that starts again doesn't hear it anew. It
+                // can't hear events yet; its first call to the app's own
+                // namespaces says when it can.
+                if let Some(parse) = entry.launch {
+                    let launch = win.app_launch.take().or_else(|| parse(&[]).ok());
+                    reply["launch"] = launch.unwrap_or(Value::Null);
+                    win.page_ready.set(false);
+                }
+                // As below, a window with its own top tells its page the
+                // contrast each time a page starts.
+                if let Some(top) = &win.top {
+                    top.tell_contrast();
                 }
                 return Reply::ok(id, reply);
             }
@@ -892,17 +933,10 @@ pub async fn shared_call(
             if env.app == AppId::Settings {
                 reply["launch"] = json!({ "page": env.settings_page.get() });
             }
-            // Clock learns which alarm it was asked to show, once: a page that
-            // starts again doesn't open it anew. As above, it can't hear yet:
-            // its first `clock_state` says when it can.
-            if env.app == AppId::Clock {
-                reply["launch"] = json!({ "alarm": win.alarm.take() });
-                win.page_ready.set(false);
-            }
             // A window that draws its own top tells its page the contrast,
             // each time a page starts (a page made anew after the app was
-            // hidden or stopped too). Clock's page listens for it from its
-            // first line, so it hears this one before it can hear others.
+            // hidden or stopped too). A page with tabs at the top listens for it
+            // from its first line, so it hears this one before it can hear others.
             if let Some(top) = &win.top {
                 top.tell_contrast();
             }

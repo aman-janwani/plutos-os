@@ -14,7 +14,7 @@ use pikko_app_bridge::{
 use serde_json::{Value, json};
 use ts_rs::{Config, TS};
 
-const ALL_APPS: [AppId; 18] = [
+const ALL_APPS: [AppId; 17] = [
     AppId::Calculator,
     AppId::Notes,
     AppId::Files,
@@ -32,7 +32,6 @@ const ALL_APPS: [AppId; 18] = [
     AppId::Settings,
     AppId::Office,
     AppId::Browser,
-    AppId::Clock,
 ];
 
 fn envelope(call: &str, args: Value) -> String {

@@ -1,7 +1,7 @@
 // What Clock's pages are made of.
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { AppCall } from "../../gen/apps/AppCall";
+import type { ClockCall } from "./gen/ClockCall";
 import { Button } from "@plutos/app/components/Button";
 import type { Clock, Gone } from "./state";
 
@@ -156,7 +156,7 @@ export function useAdded(clock: Clock, kind: "ring" | "city", id: number, words:
 }
 
 /** Takes back what was just added; `then` has the keyboard after that. */
-export function UndoAdded({ clock, at, call, then }: { clock: Clock; at: string; call: AppCall; then: string }) {
+export function UndoAdded({ clock, at, call, then }: { clock: Clock; at: string; call: ClockCall; then: string }) {
   return (
     <Button class="next" onClick={() => clock.takeBack(at, call, then)}>
       Undo

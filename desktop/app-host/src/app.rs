@@ -250,7 +250,7 @@ pub fn build(app_id: HostApp, made: Option<&str>) -> gtk4::Application {
             detail: args.detail,
             made: args.made,
             new_kind: args.new_kind,
-            alarm: args.alarm,
+            app: args.launch,
         };
         // A person who asks for the app again wants to see it.
         env.set_hidden(false);
@@ -280,10 +280,13 @@ pub fn build(app_id: HostApp, made: Option<&str>) -> gtk4::Application {
                 }
                 win.window.present();
             }
-            // So has Clock: a second launch shows the alarm asked for in it.
-            Some(win) if app_id == AppId::Clock => {
-                if let Some(alarm) = launch.alarm {
-                    win.open_alarm(alarm);
+            // So has a framework app that takes flags (Clock): a second launch
+            // with them reaches it (`clock --alarm 7` shows that alarm).
+            Some(win) if launch.app.is_some() => {
+                if args.flagged
+                    && let Some(asked) = launch.app
+                {
+                    win.launched_again(env, asked);
                 }
                 win.window.present();
             }

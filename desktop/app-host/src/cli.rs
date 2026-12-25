@@ -1,7 +1,7 @@
 //! The command line, fixed (5.3.2):
 //! `pikko-app <calculator|notes|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]`.
 //! `pikko-app <calculator|notes|files|viewer> [--place <home|recent|bin>] [FILE_OR_URI…]`,
-//! `pikko-app settings [--page <id>]`, `pikko-app clock [--alarm <id>]`,
+//! `pikko-app settings [--page <id>]`,
 //! and for sub-project 7: `pikko-app store [--detail <source>:<id>]`,
 //! `pikko-app <office|photos|music> [FILE_OR_URI…]` (`docs`, `sheets` and
 //! `slides` are aliases that run Office: see [`app_of`]) and
@@ -9,13 +9,17 @@
 //! here: they are the separate `pikko-camera` and `pikko-browser` binaries'.)
 //! Each app in its own folder (`desktop/apps/<name>`) runs as `pikko-app
 //! <command>` (or an alias), from the generated registry, with its files and
-//! addresses if its manifest has `targets`, and nothing else.
+//! addresses if its manifest has `targets`, the flags its manifest names
+//! (`pikko-app clock --alarm <id>`), each once and read by its backend, and
+//! nothing else.
 //! Anything else is refused, and the process exits 2 before any toolkit starts.
 //! The file and URI arguments are the user's own act (the OS or Files hands
 //! them over); the host turns each into a token before any page sees it.
 
 use pikko_app_bridge::{AppId, LEGACY_COMMANDS, SETTINGS_PAGES};
 use pikko_appsrc::{AppRef, Source};
+use plutos_app::registry::Entry;
+use serde_json::Value;
 
 use crate::apps::office::{Kind, alias_kind};
 use crate::host_app::HostApp;
@@ -38,7 +42,7 @@ impl Place {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Args {
     pub app: HostApp,
     pub place: Option<Place>,
@@ -53,11 +57,14 @@ pub struct Args {
     /// `docs`, `sheets` or `slides` (the old apps' words, now aliases for
     /// Office) without a file: the kind of blank file to start.
     pub new_kind: Option<Kind>,
-    /// `clock --alarm <id>`: the alarm to show, ready to change.
-    pub alarm: Option<u32>,
+    /// A framework app's flags (its manifest's `flags`), as its backend's
+    /// `parse_launch` read them; `None` for an app that takes none.
+    pub launch: Option<Value>,
+    /// Whether any of those flags was given.
+    pub flagged: bool,
 }
 
-const USAGE: &str = "usage: pikko-app <calculator|notes|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]\n       pikko-app store [--detail <apt|snap|flatpak>:<id>]\n       pikko-app <office|docs|sheets|slides|photos|music> [FILE_OR_URI…]\n       pikko-app made <id>\n       pikko-app settings [--page <id>]\n       pikko-app clock [--alarm <id>]";
+const USAGE: &str = "usage: pikko-app <calculator|notes|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]\n       pikko-app store [--detail <apt|snap|flatpak>:<id>]\n       pikko-app <office|docs|sheets|slides|photos|music> [FILE_OR_URI…]\n       pikko-app made <id>\n       pikko-app settings [--page <id>]";
 
 /// What `pikko-app` takes: the old apps' words, then one line for each app
 /// in the registry.
@@ -65,7 +72,8 @@ pub fn usage() -> String {
     let mut s = USAGE.to_owned();
     for e in pikko_apps_registry::APPS {
         let files = if e.targets { " [FILE_OR_URI…]" } else { "" };
-        s += &format!("\n       pikko-app {}{files}", e.command);
+        let flags: String = e.flags.iter().map(|f| format!(" [{f}]")).collect();
+        s += &format!("\n       pikko-app {}{flags}{files}", e.command);
     }
     s
 }
@@ -90,7 +98,6 @@ pub fn app_name(app: AppId) -> &'static str {
         AppId::Settings => "settings",
         AppId::Office => "office",
         AppId::Browser => "browser",
-        AppId::Clock => "clock",
     }
 }
 
@@ -128,7 +135,6 @@ pub fn legacy_app_of(name: &str) -> Option<AppId> {
         AppId::Music,
         AppId::MadeApp,
         AppId::Settings,
-        AppId::Clock,
     ]
     .into_iter()
     .find(|a| app_name(*a) == name)
@@ -161,15 +167,6 @@ pub fn page_of(name: &str) -> Option<&'static str> {
     SETTINGS_PAGES.into_iter().find(|p| *p == name)
 }
 
-/// An alarm's number: digits and nothing else.
-fn alarm_of(value: &str) -> Option<u32> {
-    if value.bytes().all(|b| b.is_ascii_digit()) {
-        value.parse().ok()
-    } else {
-        None
-    }
-}
-
 fn place_of(name: &str) -> Option<Place> {
     [Place::Home, Place::Recent, Place::Bin]
         .into_iter()
@@ -198,8 +195,11 @@ impl Args {
             detail: None,
             made: None,
             new_kind: None,
-            alarm: None,
+            launch: None,
+            flagged: false,
         };
+        // A framework app's flags, each once, for its backend to read.
+        let mut flags: Vec<(String, String)> = Vec::new();
         while let Some(a) = it.next() {
             let (opt, inline) = match a.split_once('=') {
                 Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
@@ -226,15 +226,15 @@ impl Args {
                     return Err("--detail given twice".into());
                 }
                 out.detail = Some(detail_of(&value)?);
-            } else if opt == "--alarm" && app == AppId::Clock {
-                let value = match inline {
-                    Some(v) => v,
-                    None => it.next().cloned().ok_or("--alarm needs a number")?,
-                };
-                if out.alarm.is_some() {
-                    return Err("--alarm given twice".into());
+            } else if let HostApp::Framework(entry) = app
+                && entry.flag_words().any(|w| w == opt)
+            {
+                // A missing value is the backend's to refuse, as an empty one.
+                let value = inline.or_else(|| it.next().cloned()).unwrap_or_default();
+                if flags.iter().any(|(f, _)| f == opt) {
+                    return Err(format!("{opt} given twice"));
                 }
-                out.alarm = Some(alarm_of(&value).ok_or("--alarm needs a number")?);
+                flags.push((opt.to_owned(), value));
             } else if opt == "--page" {
                 if app != AppId::Settings {
                     return Err("--page is only for settings".into());
@@ -268,7 +268,7 @@ impl Args {
         if app == AppId::Office && out.targets.is_empty() {
             out.new_kind = alias_kind(name);
         }
-        if matches!(app.legacy(), Some(AppId::Settings | AppId::Clock)) && !out.targets.is_empty() {
+        if app == AppId::Settings && !out.targets.is_empty() {
             return Err(format!("{name} takes no files"));
         }
         if let HostApp::Framework(entry) = app
@@ -276,6 +276,14 @@ impl Args {
             && !out.targets.is_empty()
         {
             return Err(format!("{} takes no files", entry.command));
+        }
+        if let HostApp::Framework(Entry {
+            launch: Some(parse),
+            ..
+        }) = app
+        {
+            out.flagged = !flags.is_empty();
+            out.launch = Some(parse(&flags)?);
         }
         Ok(out)
     }
@@ -335,11 +343,31 @@ mod tests {
 
     #[test]
     fn clock_takes_an_alarms_number_and_nothing_else() {
+        // Clock is in its own folder: its backend reads the flag its manifest names.
         let a = p(&["clock"]).unwrap();
-        assert_eq!((a.app, a.alarm), (AppId::Clock.into(), None));
+        assert_eq!(a.app.app_id(), "org.pikkoos.Clock");
+        assert_eq!(
+            (a.launch, a.flagged),
+            (Some(serde_json::json!({ "alarm": null })), false)
+        );
         for words in [&["clock", "--alarm", "12"][..], &["clock", "--alarm=12"]] {
-            assert_eq!(p(words).unwrap().alarm, Some(12), "{words:?}");
+            let a = p(words).unwrap();
+            assert_eq!(
+                (a.launch, a.flagged),
+                (Some(serde_json::json!({ "alarm": 12 })), true),
+                "{words:?}"
+            );
         }
+        assert_eq!(
+            p(&["clock", "--alarm", "Yoga"]).unwrap_err(),
+            "--alarm needs a number"
+        );
+        assert_eq!(
+            p(&["clock", "--alarm", "1", "--alarm", "2"]).unwrap_err(),
+            "--alarm given twice"
+        );
+        assert_eq!(p(&["clock", "/tmp/a.txt"]).unwrap_err(), "clock takes no files");
+        assert!(usage().contains("\n       pikko-app clock [--alarm <id>]"), "{}", usage());
         for bad in [
             &["clock", "--alarm"][..],
             &["clock", "--alarm", ""],
@@ -442,6 +470,14 @@ mod tests {
             for bad in ["--place", "--page", "--detail", "--alarm"] {
                 assert!(p(&[e.command, bad, "x"]).is_err(), "{} {bad}", e.command);
             }
+            // Only an app with flags has them read, and then always.
+            assert_eq!(e.flags.is_empty(), e.launch.is_none(), "{}", e.command);
+            assert_eq!(
+                p(&[e.command]).unwrap().launch.is_some(),
+                e.launch.is_some(),
+                "{}",
+                e.command
+            );
         }
     }
 }

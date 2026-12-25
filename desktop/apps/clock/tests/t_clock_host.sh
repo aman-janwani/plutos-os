@@ -13,14 +13,14 @@
 # shellcheck disable=SC2016
 # shellcheck source-path=SCRIPTDIR
 set -euo pipefail
-cd "$(dirname "$0")/../../.."
-# shellcheck source=../rig/rig.sh
+cd "$(dirname "$0")/../../../.."
+# shellcheck source=../../../docker/rig/rig.sh
 . desktop/docker/rig/rig.sh
-# shellcheck source=../rig/ringer.sh
+# shellcheck source=../../../docker/rig/ringer.sh
 . desktop/docker/rig/ringer.sh
-# shellcheck source=../session-tests/shell.sh
+# shellcheck source=../../../docker/session-tests/shell.sh
 . desktop/docker/session-tests/shell.sh
-# shellcheck source=apphost.sh
+# shellcheck source=../../../docker/app-tests/apphost.sh
 . desktop/docker/app-tests/apphost.sh
 trap rig_down EXIT
 

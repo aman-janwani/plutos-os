@@ -1,9 +1,10 @@
 // The time in other cities, and the line that finds one to add.
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { ClockCity } from "../../gen/apps/ClockCity";
-import type { ClockFound } from "../../gen/apps/ClockFound";
-import type { ClockFoundReply } from "../../gen/apps/ClockFoundReply";
-import { appCall } from "@plutos/app/appbridge";
+import type { ClockCall } from "./gen/ClockCall";
+import type { ClockCity } from "./gen/ClockCity";
+import type { ClockFound } from "./gen/ClockFound";
+import type { ClockFoundReply } from "./gen/ClockFoundReply";
+import { call as appCall } from "@plutos/app/appbridge";
 import { Button } from "@plutos/app/components/Button";
 import { Figures, GoneRow, Page, RowText, UndoAdded, useAdded, Words } from "./parts";
 import { type Clock, withGone } from "./state";
@@ -76,7 +77,7 @@ function AddCity({ clock }: { clock: Clock }) {
     };
     if (text === "") answer([]);
     else {
-      appCall({ call: "clock_find_city", args: { text } }).then(
+      appCall<ClockCall>({ call: "clock_find_city", args: { text } }).then(
         (reply) => answer((reply as ClockFoundReply).cities),
         () => answer([]),
       );

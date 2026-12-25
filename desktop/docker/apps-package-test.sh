@@ -44,7 +44,7 @@ done
 # desktop/apps/apps.gen.sh, which the Dockerfile copies in beside this script).
 # shellcheck source=../apps/apps.gen.sh
 . "$(dirname "$0")/apps.gen.sh"
-ENTRIES="Browser Calculator Camera Clock Files Notes Office Terminal Viewer $APPS_GEN_ENTRIES"
+ENTRIES="Browser Calculator Camera Files Notes Office Terminal Viewer $APPS_GEN_ENTRIES"
 for a in $ENTRIES; do
   f="/usr/share/applications/org.pikkoos.$a.desktop"
   [ -f "$f" ] || fail "$f is missing"

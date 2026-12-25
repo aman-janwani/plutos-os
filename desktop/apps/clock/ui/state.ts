@@ -2,15 +2,15 @@
 // and the cities: the page shows the last view it was sent and asks for changes. A change is there
 // when the next view has it, which comes before the answer to the call or after it.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { AppCall } from "../../gen/apps/AppCall";
-import type { ClockAlarm } from "../../gen/apps/ClockAlarm";
-import type { ClockEvent } from "../../gen/apps/ClockEvent";
-import type { ClockHalf } from "../../gen/apps/ClockHalf";
-import type { ClockMadeReply } from "../../gen/apps/ClockMadeReply";
-import type { ClockSaidReply } from "../../gen/apps/ClockSaidReply";
-import type { ClockWhich } from "../../gen/apps/ClockWhich";
-import type { ClockView } from "../../gen/apps/ClockView";
-import { appCall, onAppMenu, onHostEvent } from "@plutos/app/appbridge";
+import type { ClockCall } from "./gen/ClockCall";
+import type { ClockAlarm } from "./gen/ClockAlarm";
+import type { ClockEvent } from "./gen/ClockEvent";
+import type { ClockHalf } from "./gen/ClockHalf";
+import type { ClockMadeReply } from "./gen/ClockMadeReply";
+import type { ClockSaidReply } from "./gen/ClockSaidReply";
+import type { ClockWhich } from "./gen/ClockWhich";
+import type { ClockView } from "./gen/ClockView";
+import { call as appCall, onAppMenu, onHostEvent } from "@plutos/app/appbridge";
 import type { AppApi } from "@plutos/app";
 import { focusWhenHere } from "@plutos/app/frame/keyboard";
 
@@ -98,7 +98,7 @@ export interface Gone {
   /** "Deleted", "Stopped" or "Removed". */
   word: string;
   /** What brings it back. */
-  back: AppCall;
+  back: ClockCall;
 }
 
 /** The last thing that can be taken back. It stays until the next change, not a few seconds. */
@@ -192,7 +192,7 @@ export function useClock(app: AppApi) {
    * for the first one's answer (`key`, when another thing asked from there needn't wait). `then` gets
    * the answer, which can come seconds later, and `move`, which gives the keyboard to a `data-at`
    * unless the person has taken it somewhere else meanwhile. */
-  const ask = (at: string, call: AppCall, then: (reply: unknown, move: (to: string) => void) => void = () => undefined, key = at) => {
+  const ask = (at: string, call: ClockCall, then: (reply: unknown, move: (to: string) => void) => void = () => undefined, key = at) => {
     if (asking.current.has(key)) return;
     asking.current.add(key);
     setRefusal(null);
@@ -201,7 +201,7 @@ export function useClock(app: AppApi) {
       const here = document.activeElement;
       if (here === from || !here || here === document.body) focus(to);
     };
-    void appCall(call)
+    void appCall<ClockCall>(call)
       .then(
         (reply) => {
           // What could be taken back stays until the next change, which may bring its own.
@@ -253,7 +253,7 @@ export function useClock(app: AppApi) {
   const added = (kind: "ring" | "city", id: number, said: string | null = null) => setUndo({ added: { kind, id, said } });
 
   /** The answer to what a box asked closes it, unless another one is open by then. */
-  const fromBox = (call: AppCall, then: (id: number) => void) => {
+  const fromBox = (call: ClockCall, then: (id: number) => void) => {
     const mine = boxes.current;
     ask("box", call, (reply, move) => {
       const { id } = reply as ClockMadeReply;
@@ -264,7 +264,7 @@ export function useClock(app: AppApi) {
     });
   };
 
-  const save = (args: Extract<AppCall, { call: "clock_set_alarm" }>["args"]) =>
+  const save = (args: Extract<ClockCall, { call: "clock_set_alarm" }>["args"]) =>
     fromBox({ call: "clock_set_alarm", args }, (id) => {
       if (args.id === null) added("ring", id);
     });
@@ -288,7 +288,7 @@ export function useClock(app: AppApi) {
     });
 
   /** Takes something away, so that it can come back. */
-  const remove = (at: string, call: AppCall, gone: Gone) => {
+  const remove = (at: string, call: ClockCall, gone: Gone) => {
     const mine = boxes.current;
     ask(at, call, (_, move) => {
       setUndo({ gone });
@@ -300,7 +300,7 @@ export function useClock(app: AppApi) {
   const putBack = ({ kind, id, back }: Gone) => ask("undo", back, (_, move) => move(`${kind}-${id}`));
 
   /** Takes back what was just added, and gives the sentence that did it back to be said again. */
-  const takeBack = (at: string, call: AppCall, then: string) => {
+  const takeBack = (at: string, call: ClockCall, then: string) => {
     const said = undo.added?.said;
     ask(at, call, (_, move) => {
       if (said) setKept((k) => (k.line === "" ? { ...k, line: said } : k));
@@ -329,7 +329,7 @@ export function useClock(app: AppApi) {
       // What came as an event meanwhile is newer.
       if (!now.current.view) take(view);
     };
-    appCall({ call: "clock_state" }).then(
+    appCall<ClockCall>({ call: "clock_state" }).then(
       (view) => first(view as ClockView),
       (e: unknown) => first(nothing(wordsOf(e))),
     );

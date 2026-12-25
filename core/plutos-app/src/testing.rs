@@ -79,6 +79,23 @@ impl Harness {
         reply(routed.id, answer)
     }
 
+    /// What the host does when a window closes (`closing_last`: the last
+    /// one) or the app is hidden (`false`).
+    pub fn flush(&self, closing_last: bool) {
+        self.app.flush(closing_last);
+    }
+
+    /// The app is launched again with `launch` (what its `parse_launch`
+    /// made of the flags) while its page listens.
+    pub fn launched_again(&self, launch: Value) {
+        self.app.launched_again(launch, &self.ctx);
+    }
+
+    /// The tabs its window's own top shows.
+    pub fn top_tabs(&self) -> &'static [&'static str] {
+        self.app.top_tabs()
+    }
+
     /// Every event the app has sent so far, oldest first.
     pub fn events(&self) -> Vec<(String, Value)> {
         self.events.0.borrow().clone()
