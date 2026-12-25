@@ -161,6 +161,13 @@ impl Registry {
         all
     }
 
+    /// The action names of the registered tools, for checking permission names.
+    /// The connectors' tools are included: a connector's action
+    /// (`connector.<id>.read`) is a name the person may set while it is added.
+    pub fn actions(&self) -> Vec<String> {
+        self.all().iter().map(|t| t.action().to_owned()).collect()
+    }
+
     /// Tool definitions in OpenAI tool-call format, for a model.
     pub fn schemas(&self) -> Vec<Value> {
         self.all()
