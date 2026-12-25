@@ -54,8 +54,8 @@ struct Inner {
     looks: Cell<bool>,
 }
 
-/// Clock, as the registry makes it for `pikko-app clock`.
-pub fn new() -> ClockApp {
+/// Clock, as the registry makes it for `pikko-app clock` (`crate::new`).
+pub(crate) fn made() -> ClockApp {
     let xdg = std::env::var("XDG_STATE_HOME").ok();
     let file = private::state_file(xdg.as_deref(), &glib::home_dir(), FILE);
     ClockApp::with(file, interface_settings())

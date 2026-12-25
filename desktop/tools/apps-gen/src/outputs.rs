@@ -105,7 +105,10 @@ pub(crate) fn registry_rs(apps: &[App]) -> String {
                 _ => "None".into(),
             };
             let top_icon = if m.top_tabs {
-                format!("Some(include_bytes!(\"../../apps/{}/icon.svg\") as &[u8])", app.dir)
+                format!(
+                    "Some(include_bytes!(\"../../apps/{}/icon.svg\") as &[u8])",
+                    app.dir
+                )
             } else {
                 "None".into()
             };
@@ -238,7 +241,13 @@ pub(crate) fn rc_xml(text: &str, apps: &[App]) -> Result<String, String> {
             )
         })
         .collect();
-    fill_region(text, RC_BEGIN, RC_END, "after the windowRule for org.pikkoos.*", region)
+    fill_region(
+        text,
+        RC_BEGIN,
+        RC_END,
+        "after the windowRule for org.pikkoos.*",
+        region,
+    )
 }
 
 /// `text` with the lines between the marker lines `begin` and `end` (each

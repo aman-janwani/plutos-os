@@ -38,7 +38,13 @@ use pikko_ringer::service::{AlarmState, State, TimerState};
 use serde_json::{Value, json};
 
 #[cfg(feature = "host")]
-pub use app::{ClockApp, new};
+pub use app::ClockApp;
+
+/// Clock, as the registry makes it for `pikko-app clock`.
+#[cfg(feature = "host")]
+pub fn new() -> ClockApp {
+    app::made()
+}
 pub use view::*;
 
 const FILE: &str = "clock.json";

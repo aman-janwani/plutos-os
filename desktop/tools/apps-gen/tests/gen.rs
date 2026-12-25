@@ -489,9 +489,7 @@ fn refuses_phase_two_fields() {
     put(
         root,
         "desktop/apps/beta/app.toml",
-        &format!(
-            "{beta}framed_pages = true\ncsp = \"made-app\"\ntargets = true\n"
-        ),
+        &format!("{beta}framed_pages = true\ncsp = \"made-app\"\ntargets = true\n"),
     );
     let errors = errors_of(root, &grants(), BUILTIN);
     for field in ["framed_pages", "csp", "targets"] {
@@ -531,16 +529,25 @@ fn flags_and_own_tops_need_a_backend_that_reads_them() {
     );
     let errors = errors_of(root, &grants(), BUILTIN);
     assert!(
-        has(&errors, &["desktop/apps/beta/app.toml", "flags", "only a backend"]),
+        has(
+            &errors,
+            &["desktop/apps/beta/app.toml", "flags", "only a backend"]
+        ),
         "{errors:#?}"
     );
     assert!(
-        has(&errors, &["desktop/apps/beta/app.toml", "top_tabs", "only a backend"]),
+        has(
+            &errors,
+            &["desktop/apps/beta/app.toml", "top_tabs", "only a backend"]
+        ),
         "{errors:#?}"
     );
     // Alpha's backend has no parse_launch yet.
     assert!(
-        has(&errors, &["desktop/apps/alpha/backend", "pub fn parse_launch("]),
+        has(
+            &errors,
+            &["desktop/apps/alpha/backend", "pub fn parse_launch("]
+        ),
         "{errors:#?}"
     );
     assert_eq!(errors.len(), 3, "{errors:#?}");

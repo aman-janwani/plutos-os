@@ -366,8 +366,15 @@ mod tests {
             p(&["clock", "--alarm", "1", "--alarm", "2"]).unwrap_err(),
             "--alarm given twice"
         );
-        assert_eq!(p(&["clock", "/tmp/a.txt"]).unwrap_err(), "clock takes no files");
-        assert!(usage().contains("\n       pikko-app clock [--alarm <id>]"), "{}", usage());
+        assert_eq!(
+            p(&["clock", "/tmp/a.txt"]).unwrap_err(),
+            "clock takes no files"
+        );
+        assert!(
+            usage().contains("\n       pikko-app clock [--alarm <id>]"),
+            "{}",
+            usage()
+        );
         for bad in [
             &["clock", "--alarm"][..],
             &["clock", "--alarm", ""],
