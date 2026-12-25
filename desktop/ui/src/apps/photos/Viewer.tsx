@@ -61,6 +61,8 @@ export function Viewer({ index, pages, onIndex, onClose, onDeleted, onSaved }: P
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
   /** The point of the photo in the middle of the view, as a share of its width and height. */
   const middle = useRef({ x: 0.5, y: 0.5 });
+  /** Where the viewer itself last scrolled the frame to: that scroll moves no middle. */
+  const placed = useRef<{ left: number; top: number } | null>(null);
 
   // Walking past the first 200 photos: bring in the page this one is on.
   useEffect(() => {
@@ -150,11 +152,18 @@ export function Viewer({ index, pages, onIndex, onClose, onDeleted, onSaved }: P
     if (zoom === 0) middle.current = { x: 0.5, y: 0.5 };
     el.scrollLeft = middle.current.x * el.scrollWidth - el.clientWidth / 2;
     el.scrollTop = middle.current.y * el.scrollHeight - el.clientHeight / 2;
+    // As the frame keeps them (whole pixels, within its bounds).
+    placed.current = { left: el.scrollLeft, top: el.scrollTop };
   }, [zoom, room, natural]);
 
+  // Only a scroll the person makes moves the middle: the one above would put its rounding
+  // back into it, and one that lands after the next zoom would measure the old size.
   const onScroll = () => {
     const el = frame.current;
     if (!el || zoom === 0) return;
+    const p = placed.current;
+    if (p && p.left === el.scrollLeft && p.top === el.scrollTop) return;
+    placed.current = null;
     middle.current = { x: (el.scrollLeft + el.clientWidth / 2) / el.scrollWidth, y: (el.scrollTop + el.clientHeight / 2) / el.scrollHeight };
   };
 
