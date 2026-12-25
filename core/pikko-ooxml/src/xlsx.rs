@@ -206,6 +206,43 @@ fn kind_of_code(code: &str) -> NumFmt {
     NumFmt::General
 }
 
+/// The input for a cell the file holds as text. Text the engine would take for something else
+/// (00123, =1+1, 3E5, TRUE, 5%) gets a leading apostrophe, which is how a person types "this is text".
+fn as_typed_text(t: String, probe: &mut Option<pikko_calc::Engine>) -> String {
+    if t.is_empty() {
+        return t;
+    }
+    let marked = format!("'{t}");
+    if t.starts_with('=') || t.starts_with('\'') {
+        return marked;
+    }
+    // Only text with a digit, or yes and no, can be taken for another kind of value.
+    let maybe = t.chars().any(|c| c.is_ascii_digit())
+        || t.eq_ignore_ascii_case("true")
+        || t.eq_ignore_ascii_case("false");
+    if !maybe {
+        return t;
+    }
+    let engine = probe.get_or_insert_with(|| {
+        let wb = Workbook {
+            format_version: FORMAT_VERSION,
+            title: String::new(),
+            sheets: vec![Sheet {
+                name: "Sheet1".into(),
+                col_widths: Vec::new(),
+                cells: Vec::new(),
+                charts: Vec::new(),
+            }],
+        };
+        pikko_calc::Engine::new(&wb, 0)
+    });
+    match engine.set(0, 0, 0, &t) {
+        Ok(_) if engine.value(0, 0, 0) == Value::Text(t.clone()) => t,
+        // A value, or text the engine would not take as typed: marked, so it stays text.
+        _ => marked,
+    }
+}
+
 fn builtin_fmt(id: u32) -> NumFmt {
     match id {
         2 | 4 => NumFmt::Number2,
@@ -535,6 +572,7 @@ impl XlsxFile {
     /// The workbook as a Plutos `Workbook`.
     pub fn view(&mut self) -> Result<Workbook, OoxmlError> {
         let info = style_info(&self.st.styles);
+        let mut probe: Option<pikko_calc::Engine> = None;
         let mut sheets = Vec::new();
         for sp in &self.st.sheets {
             let root = sp
@@ -558,7 +596,7 @@ impl XlsxFile {
                         next_col = cc + 1;
                         let s: usize = c.attr("s").and_then(|v| v.parse().ok()).unwrap_or(0);
                         let (fmt, bold) = fmt_for(&info, s);
-                        let input = self.cell_input(c, cr, cc, &mut masters);
+                        let input = self.cell_input(c, cr, cc, &mut masters, &mut probe);
                         if input.is_empty() && fmt == NumFmt::General && !bold {
                             continue;
                         }
@@ -631,7 +669,9 @@ impl XlsxFile {
         row: u32,
         col: u32,
         masters: &mut HashMap<String, (u32, u32, String)>,
+        probe: &mut Option<pikko_calc::Engine>,
     ) -> String {
+        let mut text = |t: String| as_typed_text(t, probe);
         if let Some(f) = c.child("f") {
             let text = strip_xlfn(&f.deep_text());
             if f.attr("t").as_deref() == Some("shared") {
@@ -653,32 +693,35 @@ impl XlsxFile {
         }
         let v = c.child("v").map(|v| v.deep_text()).unwrap_or_default();
         match c.attr("t").as_deref() {
-            Some("s") => v
-                .trim()
-                .parse::<usize>()
-                .ok()
-                .and_then(|i| self.sst.get(i).cloned())
-                .unwrap_or_default(),
-            Some("inlineStr") => c
-                .child("is")
-                .map(|is| {
-                    let mut s = String::new();
-                    for e in is.elems() {
-                        match e.local() {
-                            "t" => s.push_str(&e.deep_text()),
-                            "r" => {
-                                for t in e.elems().filter(|t| t.is("t")) {
-                                    s.push_str(&t.deep_text());
+            Some("s") => text(
+                v.trim()
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|i| self.sst.get(i).cloned())
+                    .unwrap_or_default(),
+            ),
+            Some("inlineStr") => text(
+                c.child("is")
+                    .map(|is| {
+                        let mut s = String::new();
+                        for e in is.elems() {
+                            match e.local() {
+                                "t" => s.push_str(&e.deep_text()),
+                                "r" => {
+                                    for t in e.elems().filter(|t| t.is("t")) {
+                                        s.push_str(&t.deep_text());
+                                    }
                                 }
+                                _ => {}
                             }
-                            _ => {}
                         }
-                    }
-                    s
-                })
-                .unwrap_or_default(),
+                        s
+                    })
+                    .unwrap_or_default(),
+            ),
             Some("b") => if v.trim() == "1" { "TRUE" } else { "FALSE" }.to_string(),
-            Some("str") | Some("e") => v,
+            Some("str") => text(v),
+            Some("e") => v,
             _ => v.trim().to_string(),
         }
     }
@@ -1619,7 +1662,10 @@ fn build_cell(
     c.attrs.push(("t".into(), "inlineStr".into()));
     let mut te = Elem::new(&w("t"));
     te.attrs.push(("xml:space".into(), "preserve".into()));
-    te.children.push(Node::Text(escape_text(input)));
+    // A leading apostrophe is how text is marked as text; the file holds the text without it.
+    te.children.push(Node::Text(escape_text(
+        input.strip_prefix('\'').unwrap_or(input),
+    )));
     te.self_closed = false;
     let mut is = Elem::new(&w("is"));
     is.self_closed = false;
