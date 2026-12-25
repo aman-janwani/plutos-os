@@ -3041,7 +3041,15 @@ mod linux {
             f.write_all(&px).map_err(|e| format!("buffer: {e}"))?;
             let pool = shm.create_pool(f.as_fd(), (2 * one) as i32, qh, ());
             let make = |at: usize| {
-                pool.create_buffer(at as i32, width, height, stride, wl_shm::Format::Xrgb8888, qh, ())
+                pool.create_buffer(
+                    at as i32,
+                    width,
+                    height,
+                    stride,
+                    wl_shm::Format::Xrgb8888,
+                    qh,
+                    (),
+                )
             };
             let bufs = [make(0), make(one)];
             pool.destroy();
@@ -3194,8 +3202,8 @@ mod linux {
 
         /// `pap-anim`: a plain window of WxH (no tree: with `pixels` it is one
         /// canvas, Task 34) whose top PERCENT % changes colour every frame,
-        /// about 30 a second, never to a colour it had, and the rest stays still; 0 is a window that
-        /// never changes. For the canvas bench (PAP stage 6,
+        /// about 30 a second, never to a colour it had, and the rest stays
+        /// still; 0 is a window that never changes. For the canvas bench (PAP stage 6,
         /// desktop/docker/rig/bench/stage6.sh). Prints `{"mapped":true}`,
         /// then runs until it is stopped.
         pub fn anim_app(app: &str, dims: &str, percent: &str) -> Result<(), String> {
