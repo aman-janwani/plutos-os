@@ -7,8 +7,15 @@ import { openMusic, PLAYER } from "./music-view";
 
 const AGAIN = "Look through the Music folder again";
 
+// An error on the page fails the test, though what it checks still shows.
+let pageErrors: string[] = [];
 test.beforeEach(async ({ page }) => {
+  pageErrors = [];
+  page.on("pageerror", (e) => pageErrors.push(e.message));
   await openMusic(page);
+});
+test.afterEach(() => {
+  expect(pageErrors).toEqual([]);
 });
 
 test("looking through the Music folder again is in the More menu, on every page", async ({ page }) => {
@@ -76,8 +83,14 @@ test("the arrow keys go between the pages, and round from the last to the first"
 test("the library: a search with no match says so, and pressing a song plays it by its number", async ({ page }) => {
   await page.getByRole("tab", { name: "Library" }).click();
   const songs = page.getByRole("list", { name: "Songs" });
+  // The host answers with what plays now, as it always does.
+  const mill = { ...PLAYER, now: PLAYER.queue[2], index: 2, position: 0 };
+  await setReply(page, "music_play", mill);
   await songs.getByRole("button", { name: /^Mill Street/ }).click();
   await expect.poll(() => callsOf(page, "music_play")).toEqual([{ call: "music_play", args: { track: 3 } }]);
+  // Set only now: the page asks where things are every second, and its next answer agrees.
+  await setReply(page, "music_queue", mill);
+  await expect(page.getByRole("button", { name: "Open now playing" }).locator(".mu-song-title")).toHaveText("Mill Street");
   await setReply(page, "music_search", { items: [], total: 0, scan: PLAYER.scan });
   await page.getByRole("searchbox", { name: "Search your music" }).fill("no such song");
   await expect(page.getByRole("status").filter({ hasText: "Nothing matches that." })).toBeVisible();
@@ -89,13 +102,15 @@ test("Pause and Play send their calls, and a refusal shows with OK", async ({ pa
   await page.getByRole("tab", { name: "Now playing" }).click();
   const now = page.getByRole("region", { name: "Now playing" });
   const paused = { ...PLAYER, status: "paused" };
+  // The page asks where things are every second: what it is told changes only after each
+  // press, and the checks wait for the next answer to agree.
   await setReply(page, "music_pause", paused);
-  await setReply(page, "music_queue", paused);
   await now.getByRole("button", { name: "Pause", exact: true }).click();
+  await setReply(page, "music_queue", paused);
   await expect(now.getByRole("button", { name: "Play", exact: true })).toBeVisible();
   await setReply(page, "music_resume", PLAYER);
-  await setReply(page, "music_queue", PLAYER);
   await now.getByRole("button", { name: "Play", exact: true }).click();
+  await setReply(page, "music_queue", PLAYER);
   await expect(now.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
   expect((await callsOf(page, "music_pause", "music_resume")).map((c) => c.call)).toEqual(["music_pause", "music_resume"]);
   // The host says no: its words show, with OK to put them away.
