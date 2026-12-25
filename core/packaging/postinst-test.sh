@@ -14,6 +14,26 @@ echo "\$*" >> "$work/calls"
 STUB
 chmod +x "$work/bin/systemctl"
 
+# dpkg only compares versions here. Use the real one when there is one (CI),
+# else a stand-in that sorts plain versions.
+if ! command -v dpkg >/dev/null 2>&1; then
+    cat > "$work/bin/dpkg" <<'STUB'
+#!/bin/sh
+[ "$1" = "--compare-versions" ] && [ "$3" = "lt" ] || exit 2
+[ "$2" != "$4" ] && [ "$(printf '%s\n%s\n' "$2" "$4" | sort -V | head -1)" = "$2" ]
+STUB
+    chmod +x "$work/bin/dpkg"
+fi
+# The enabled state the stand-in reports for is-enabled.
+cat > "$work/bin/systemctl" <<STUB
+#!/bin/sh
+echo "\$*" >> "$work/calls"
+case "\$*" in
+*is-enabled*) [ -e "$work/enabled" ] ;;
+esac
+STUB
+chmod +x "$work/bin/systemctl"
+
 PIKKO_PKG_STATE_DIR="$work/state"
 export PIKKO_PKG_STATE_DIR
 run() {
@@ -29,25 +49,44 @@ run postinst configure
 enabled || fail "a first install did not enable the service"
 
 # 2. An upgrade (or reinstall) keeps the choice the administrator made.
-run postinst configure 0.4.0
+run postinst configure 0.4.3
 [ ! -s "$work/calls" ] || fail "an upgrade touched the service: $(cat "$work/calls")"
 
 # 3. Other maintainer-script steps do nothing.
-run postinst abort-upgrade 0.4.0
+run postinst abort-upgrade 0.4.3
 [ ! -s "$work/calls" ] || fail "abort-upgrade touched the service"
 
 # 4. An upgrade's prerm leaves the service alone.
-run prerm upgrade 0.4.1
+run prerm upgrade 0.4.3
 [ ! -s "$work/calls" ] || fail "an upgrade's prerm touched the service"
 
 # 5. Remove, then install again: the config files stay, so the install has a
 # previous version, but the disable was the package's own: turn it back on.
+: > "$work/enabled"
 run prerm remove
 grep -q -- "--global disable pikko-agentd.service" "$work/calls" || fail "remove did not disable the service"
-run postinst configure 0.4.0
+run postinst configure 0.4.2
 enabled || fail "installing again after a remove left the assistant off"
 [ ! -e "$PIKKO_PKG_STATE_DIR/disabled-by-package" ] || fail "the marker was not cleared"
 # ...and the next upgrade is left alone again.
-run postinst configure 0.4.1
+run postinst configure 0.4.3
 [ ! -s "$work/calls" ] || fail "the upgrade after a reinstall touched the service"
+
+# 6. An administrator who turned it off keeps it off through remove and install.
+rm -f "$work/enabled"
+run prerm remove
+[ ! -e "$PIKKO_PKG_STATE_DIR/disabled-by-package" ] || fail "remove marked a service the administrator had turned off"
+run postinst configure 0.4.2
+[ ! -s "$work/calls" ] || fail "an install turned back on what the administrator turned off"
+
+# 7. Removed by an older version (no marker): treated like a first install.
+run postinst configure 0.4.1
+enabled || fail "installing over a package an older version removed left the assistant off"
+run postinst configure 0.4.0
+enabled || fail "an older version's remove left the assistant off"
+
+# 8. Purge clears the marker.
+mkdir -p "$PIKKO_PKG_STATE_DIR" && : > "$PIKKO_PKG_STATE_DIR/disabled-by-package"
+run postrm purge
+[ ! -e "$PIKKO_PKG_STATE_DIR/disabled-by-package" ] || fail "purge left the marker"
 echo "ok"

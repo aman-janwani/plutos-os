@@ -1,10 +1,13 @@
 #!/bin/sh
 set -e
 if [ "$1" = "remove" ]; then
+    # Only if it was on: an administrator who had already turned it off keeps
+    # it off. Otherwise remember that the disable below is the package's own,
+    # so installing it again turns the assistant back on (see postinst).
+    if systemctl --global is-enabled --quiet pikko-agentd.service >/dev/null 2>&1; then
+        dir="${PIKKO_PKG_STATE_DIR:-/var/lib/pikko}"
+        mkdir -p "$dir" 2>/dev/null && : > "$dir/disabled-by-package" || true
+    fi
     systemctl --global disable pikko-agentd.service >/dev/null 2>&1 || true
-    # Remember that this disable was the package's, not an administrator's, so
-    # installing it again turns the assistant back on (see postinst).
-    dir="${PIKKO_PKG_STATE_DIR:-/var/lib/pikko}"
-    mkdir -p "$dir" 2>/dev/null && : > "$dir/disabled-by-package" || true
 fi
 exit 0
