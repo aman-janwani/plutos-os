@@ -60,7 +60,7 @@ read_page() {
 rig_wait read_page 30 || fail "Messages's page was not read: $(grep 'pap read' "$TMP/page.err") $(nodes page | jq -c '[.role, .name]' | head -n 30)"
 grep -Eq "pap read: 1 window\(s\)" "$TMP/page.err" || fail "Messages's own tree was not read: $(grep 'pap read' "$TMP/page.err")"
 rig_assert_eq "$(nodes page | jq -r 'select(.role == "Button") | .name' | grep -c '^Sign in…$')" 1 "its Sign in button is there"
-rig_assert_eq "$(nodes page | jq -r 'select((.name // "") | startswith("Server")) | .role' | head -n 1)" TextInput "and its Server field"
+rig_assert_eq "$(nodes page | jq -r 'select(.role == "TextInput") | .name // ""' | grep -c '^Server')" 1 "and its Server field"
 echo "ok: messages_tree_arrives_over_ring"
 
 # ---- no_password_in_the_page
