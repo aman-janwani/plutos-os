@@ -4,6 +4,7 @@
 //
 // - Signing in sends only the server and the user name. The password is asked
 //   by the desktop's own field, above this window; this page never has it.
+// - The page publishes its own PAP tree (startPap), so the marks below hold.
 // - Each chat has "Let the assistant read this chat", off until the person
 //   turns it on. While it is off, the chat's words, its preview and its field
 //   are marked data-pap-secure: the assistant can't read them, on screen or
@@ -19,6 +20,7 @@ import type { MessagesRoom } from "./gen/MessagesRoom";
 import type { MessagesStateReply } from "./gen/MessagesStateReply";
 import { call } from "@plutos/app/appbridge";
 import { startApp } from "@plutos/app";
+import { startPap } from "@plutos/app/frame/pap";
 import "./messages.css";
 
 const ask = (c: MessagesCall): Promise<unknown> => call<MessagesCall>(c);
@@ -380,6 +382,10 @@ function Chats({ user, onSignedOut }: { user: string; onSignedOut(s: MessagesSta
 function Messages() {
   const [state, setState] = useState<MessagesStateReply | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The page's own tree for PAP, with the secure marks above. Without it the
+  // window would be read through the accessibility bridge, which can't tell
+  // a chat that is off from one that is on.
+  useEffect(() => void startPap(), []);
   useEffect(() => {
     ask({ call: "messages_state" }).then(
       (r) => setState(r as MessagesStateReply),

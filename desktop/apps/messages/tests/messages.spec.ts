@@ -56,6 +56,8 @@ test("signing in asks only for the server and the user name, and says what isn't
   await expect(page.locator(".note")).toHaveText(
     "Not supported: WhatsApp, Signal and iMessage. They don't let other apps read or send your messages, so Plutos can't connect to them.",
   );
+  // The page publishes its own PAP tree, so its secure marks hold.
+  await expect.poll(async () => (await callsNamed(page, "pap_open")).length).toBeGreaterThan(0);
   // No password field on the page: the desktop asks for it.
   await expect(page.locator('input[type="password"]')).toHaveCount(0);
   await expect(page.getByLabel("Server")).toHaveValue("matrix.org");
