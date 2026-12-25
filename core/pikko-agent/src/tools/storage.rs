@@ -266,8 +266,11 @@ fn old_enough(path: &Path, max_age: Duration) -> bool {
 
 /// Permanently removes staged batches older than `max_age`. This is the only
 /// place anything is really deleted. Returns how many batches were removed.
+/// A batch that can't be removed doesn't stop the others: every old batch is
+/// tried, and the first failure is returned at the end.
 pub fn purge_staging(staging: &Path, max_age: Duration) -> std::io::Result<usize> {
     let mut removed = 0;
+    let mut first_error = None;
     let batches = |dir: &Path| -> Vec<PathBuf> {
         fs::read_dir(dir)
             .map(|rd| {
@@ -283,11 +286,18 @@ pub fn purge_staging(staging: &Path, max_age: Duration) -> std::io::Result<usize
     candidates.extend(batches(staging).into_iter().filter(|p| *p != cleanup));
     for batch in candidates {
         if old_enough(&batch, max_age) {
-            fs::remove_dir_all(&batch)?;
-            removed += 1;
+            match fs::remove_dir_all(&batch) {
+                Ok(()) => removed += 1,
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                }
+            }
         }
     }
-    Ok(removed)
+    match first_error {
+        Some(e) => Err(e),
+        None => Ok(removed),
+    }
 }
 
 /// Empties the recoverable area now. Unlike everything else, this can't be undone.
