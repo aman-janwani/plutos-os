@@ -150,7 +150,7 @@ pictures a second and tiles a copy for each, and says whether the helper
 stays under Task 37's 10% of one core at the cap.
 
 `PAP_BENCH_QUICK=1` makes both benches short (the CI smoke,
-`t_pap_bench.sh`).
+`t_pap_bench_stages.sh`).
 
 ### With the real model, on the 8 GB reference laptop (Task 8)
 
