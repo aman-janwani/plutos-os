@@ -67,6 +67,7 @@ pub mod print;
 pub mod private;
 pub mod reader;
 pub mod restore;
+pub mod sendnet;
 pub mod sites;
 pub mod sleep;
 pub mod tabs;
@@ -74,6 +75,7 @@ pub mod tabs;
 mod test_hooks;
 #[cfg(feature = "test-hooks")]
 pub mod testctl;
+pub mod verbs;
 pub mod views;
 pub mod webapp;
 pub mod window;

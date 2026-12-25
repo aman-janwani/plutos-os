@@ -77,7 +77,8 @@ pub mod wayland;
 pub use encode::{Layout, MERGED_ROOT};
 use encode::{Secrecy, action_pb, cut_diff, diff_parts, drop_secrets, held_cost, node_pb, status};
 /// A page's site, as Plutos Browser stamps it ([`PapSurface::set_source_site`]).
-pub use pap_tree::Site;
+pub use pap_page::browser::SEND_STOPPED;
+pub use pap_tree::{Risk, Site};
 pub use wayland::{DrawnView, WaylandCarrier};
 
 /// Where a surface's frames go and its invokes come from. There is one
@@ -1502,8 +1503,13 @@ impl Inner {
         }
     }
 
-    fn invoke(&mut self, inv: pb::Invoke) {
+    fn invoke(&mut self, mut inv: pb::Invoke) {
         let refused = pb::InvokeStatus::Refused;
+        // How far the step was cleared, and what an outside page's node was
+        // judged as (Task 45m): the input helper's, passed on to the page
+        // with the invoke.
+        let approved = inv.approved_risk.map(Risk::from_pb);
+        let expect = inv.expect.take();
         if inv.request_id == 0 || inv.request_id > MAX_PAP_REQUEST_ID {
             return self.answer(inv.request_id, refused, "Bad invoke.");
         }
@@ -1569,7 +1575,19 @@ impl Inner {
         // With the token of the page it is meant for: if that page has
         // reloaded meanwhile, the new one refuses it.
         let token = self.sources.get(&source).map_or("", |s| s.token.as_str());
-        let event = serde_json::json!({ "event": "pap_invoke", "data": page, "token": token });
+        let mut event = serde_json::json!({ "event": "pap_invoke", "data": page, "token": token });
+        if let Some(r) = approved {
+            event["approvedRisk"] = serde_json::Value::from(risk_word(r));
+        }
+        if let Some(e) = expect {
+            event["expect"] = serde_json::json!({
+                "name": e.name,
+                "shown": e.shown,
+                "address": e.address,
+                "method": e.method,
+                "target": e.target,
+            });
+        }
         self.emit_page_event(source, &event.to_string());
     }
 
@@ -1822,4 +1840,15 @@ fn params(list: &[pb::ParamValue]) -> Option<BTreeMap<String, PapParam>> {
         }
     }
     Some(out)
+}
+
+/// A risk as the pages' contract writes it.
+fn risk_word(r: Risk) -> &'static str {
+    match r {
+        Risk::Read => "read",
+        Risk::Change => "change",
+        Risk::Send => "send",
+        Risk::Delete => "delete",
+        Risk::Spend => "spend",
+    }
 }

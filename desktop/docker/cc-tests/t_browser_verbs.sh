@@ -143,11 +143,11 @@ shell_start
 
 echo '{}' >"$TMP/guard.json"
 SITES="{\"$SITE_A\": 7}"
-# press NAME BUTTON [APP]: drive presses the node named BUTTON as a session
-# that allowed site A; its answer in $TMP/NAME.out.
+# press NAME BUTTON: drive presses the node named BUTTON in the browser as a
+# session that allowed site A; its answer in $TMP/NAME.out.
 press() {
   DRIVE_PAP_SITES="$SITES" "$DRIVE" --fake-guard "$TMP/guard.json" \
-    "{\"PapInvoke\":{\"app_id\":\"${3:-$BROWSER_ID}\",\"verb\":\"press\",\"name\":\"$2\",\"timeout_ms\":5000}}" \
+    "{\"PapInvoke\":{\"app_id\":\"$BROWSER_ID\",\"verb\":\"press\",\"name\":\"$2\",\"timeout_ms\":5000}}" \
     >"$TMP/$1.out" 2>"$TMP/$1.err" || true
 }
 verb() { # NAME VERB PARAMS
@@ -217,7 +217,9 @@ echo "ok: open_from_the_assistant"
 timeout 20 "$AS_BROWSER" --private-window "$SITE_A/send" >>"$TMP/browser.log" 2>&1 || fail "the private window wasn't asked for"
 sleep 3
 before="$(grep -c '^POST /got' "$TMP/hits-a" || true)"
-press private "Send it" "$BROWSER_ID.Private"
+# Its page is under no window the helper names (a window hidden whole), and
+# the ordinary window's front tab has no "Send it": nothing is found.
+press private "Send it"
 [ -z "$(answer private)" ] || fail "a press reached the private window: $(answer private)"
 sleep 2
 rig_assert_eq "$(grep -c '^POST /got' "$TMP/hits-a" || true)" "$before" "nothing was sent from the private window"

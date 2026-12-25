@@ -1118,6 +1118,25 @@ pub enum AppCall {
     /// Browser (Task 45i): the key icon in the address bar was clicked; the
     /// fill window opens for the front tab's site.
     BrowserKey,
+    /// Browser (Task 45m): the assistant's `browser.open` verb. Opens `url`
+    /// (a website's address: https, or http on this computer) in the front
+    /// tab, or in a new tab after it. Answers `{"token": TOKEN}` for
+    /// `browser.undo`. Never in a private window.
+    BrowserOpen {
+        url: String,
+        new_tab: bool,
+    },
+    /// Browser (Task 45m): the assistant's `browser.download`: downloads
+    /// `url` (a website's address) into Downloads, as a click on a download
+    /// link would. Never in a private window.
+    BrowserDownload {
+        url: String,
+    },
+    /// Browser (Task 45m): `browser.undo`, which takes back what a
+    /// `browser.open` did, given the token it answered.
+    BrowserUndo {
+        token: String,
+    },
     /// Made app: the value kept under `key` (`{"value": <json or null>}`).
     /// `key` is `^[a-z0-9_-]{1,40}$`; the host checks it.
     MadeDataGet {
@@ -2427,7 +2446,10 @@ impl AppCall {
             | AppCall::BrowserZoom { .. }
             | AppCall::BrowserPermission { .. }
             | AppCall::BrowserSaveSignIn { .. }
-            | AppCall::BrowserKey => AppNs::Browser,
+            | AppCall::BrowserKey
+            | AppCall::BrowserOpen { .. }
+            | AppCall::BrowserDownload { .. }
+            | AppCall::BrowserUndo { .. } => AppNs::Browser,
             AppCall::MadeDataGet { .. }
             | AppCall::MadeDataSet { .. }
             | AppCall::MadeDataList

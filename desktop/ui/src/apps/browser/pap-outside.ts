@@ -20,8 +20,10 @@
 //
 // To the browser (each a JSON string): `open` with this page's token, `frame`
 // and `result`. From it (plutosPapHost): `pap_observed`, `pap_resync`,
-// `pap_invoke` (with the token of the page it was sent to) and `stop`.
+// `pap_invoke` (with the token of the page it was sent to, and the helper's
+// `expect` for the node) and `stop`.
 import { startProvider, type Provider } from "@plutos/app/pap/observe";
+import { readExpect } from "@plutos/app/pap/outside";
 import type { PapPageInvoke, PapPageResult } from "@plutos/app/pap/types";
 
 declare const PLUTOS_PAP_SITE: string | undefined;
@@ -92,7 +94,7 @@ function start() {
 
   world.plutosPapHost = (raw: unknown) => {
     if (!here.live || !raw || typeof raw !== "object") return;
-    const e = raw as { event?: unknown; data?: { on?: unknown } & PapPageInvoke; token?: unknown };
+    const e = raw as { event?: unknown; data?: { on?: unknown } & PapPageInvoke; token?: unknown; expect?: unknown };
     switch (e.event) {
       case "pap_observed": {
         // The browser answers every `open` with this. Observed again
@@ -130,7 +132,10 @@ function start() {
           post({ kind: "result", result: answer(inv, "That page has changed. Read it again.") });
           return;
         }
-        provider.invoke(inv).then(
+        // What the helper judged the node as (Task 45m): the page does the
+        // action only if the element still shows exactly that; with none,
+        // the outside rules refuse it.
+        provider.invoke(inv, readExpect(e.expect)).then(
           (result) => post({ kind: "result", result }),
           () => post({ kind: "result", result: { ...answer(inv, "The action failed."), status: "failed" } }),
         );
