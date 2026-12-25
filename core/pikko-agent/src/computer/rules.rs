@@ -1924,13 +1924,20 @@ fn open_address(
     let Ok(plan) = plan_pap(action, m, refs, never_show) else {
         return Ok(None);
     };
-    if !plan.app().is_some_and(pap_tree::reads_sites) {
+    if !opens_a_page(&plan) {
         return Ok(None);
     }
     match plan.params.get("url").and_then(|u| u.as_str()) {
         Some(url) => Ok(Some(url.to_string())),
         None => Err(reject(BAD_PARAMS)),
     }
+}
+
+/// Whether `plan` opens an address in a site reader's window (Plutos
+/// Browser's `browser.open`): a web step, which changes no file, so it
+/// takes no file snapshot.
+pub fn opens_a_page(plan: &PapPlan) -> bool {
+    plan.verb == OPEN_VERB && plan.app().is_some_and(pap_tree::reads_sites)
 }
 
 /// The site a press by `action` takes the tab to when it is a link that

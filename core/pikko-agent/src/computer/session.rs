@@ -2604,11 +2604,13 @@ impl Session {
             _ => None,
         };
         let mut undo = StepUndo::default();
-        // A web page's change has no files to copy (Task 44f).
+        // A web page's change has no files to copy (Task 44f), nor has
+        // opening an address in Plutos Browser (Task 45m).
         if let Some(p) = &plan
             && p.risk >= Risk::Change
             && !p.cant_undo
             && p.site.is_none()
+            && !super::rules::opens_a_page(p)
         {
             undo = self.step_undo(deps, p, pap_seq).await?;
         }
