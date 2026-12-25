@@ -20,6 +20,15 @@ A window opens with a name, minutes, Start and "Tea: 5:00, not started".
 | [`timer.py`](timer.py) | The whole app. The comments marked 1 to 5 are what it adds to the shopping list |
 | [`org.example.Timer.desktop`](org.example.Timer.desktop) | Its launcher |
 | [`org.example.Timer.svg`](org.example.Timer.svg) | Its icon |
+| [`test_timer.py`](test_timer.py) | Tests for the time and status words. They need no display |
+
+## Test it
+
+`time_left` and `status` sit above the GTK import, so they run without a display or GTK installed:
+
+```sh
+python3 -m unittest -v
+```
 
 ## Put it in the launcher
 
