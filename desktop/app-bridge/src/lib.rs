@@ -42,7 +42,7 @@ mod updates;
 pub use access::AccessReply;
 pub use accounts::{AccountView, AccountsListReply, PasswordChangeReply};
 pub use ai::{
-    AiAppChoice, AiCloudLogItem, AiEvent, AiFormality, AiKeyReply, AiNeverShowReply, AiNotesCloud,
+    AiAppChoice, AiCloudLogItem, AiConnector, AiConnectorKind, AiConnectorTool, AiConnectorsReply, AiEvent, AiFormality, AiKeyReply, AiNeverShowReply, AiNotesCloud,
     AiOverviewReply, AiPapApp, AiPapReply, AiPapSite, AiPapSwitches, AiPrefChoice, AiPrefsView,
     AiPrivacyReply, AiSpendView, AiStatusView, AiTier, AiTierChoice, AiTierView, AiTone,
 };

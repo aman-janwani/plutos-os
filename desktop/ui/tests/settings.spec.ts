@@ -239,6 +239,9 @@ test("Up and Down move through the rows across groups, and the page follows", as
   await mountApp(page, "settings", { replies: BARE });
   await row(page, "AI & privacy").focus();
   await page.keyboard.press("ArrowDown");
+  await expect(row(page, "Connectors")).toBeFocused();
+  await expect(title(page)).toHaveText("Connectors");
+  await page.keyboard.press("ArrowDown");
   await expect(row(page, "Accounts & family")).toBeFocused();
   await expect(title(page)).toHaveText("Accounts & family");
   await page.keyboard.press("ArrowDown");
@@ -316,7 +319,7 @@ test("search filters rows by label and by keyword, and drops empty groups", asyn
   await search(page).fill("dark mode wallpaper");
   await expect(sidebar(page).getByRole("option")).toHaveText(["Appearance"]);
   await search(page).fill("");
-  await expect(sidebar(page).getByRole("option")).toHaveCount(20);
+  await expect(sidebar(page).getByRole("option")).toHaveCount(21);
   // Enter opens the first match; Esc clears.
   await search(page).fill("battery");
   await page.keyboard.press("Enter");
@@ -362,10 +365,10 @@ test("in a narrow window the arrows only move focus, and Enter opens", async ({ 
   await mountApp(page, "settings", { size: NARROW, replies: BARE });
   await row(page, "AI & privacy").focus();
   await page.keyboard.press("ArrowDown");
-  await expect(row(page, "Accounts & family")).toBeFocused();
+  await expect(row(page, "Connectors")).toBeFocused();
   await expect(sidebar(page)).toBeVisible();
   await page.keyboard.press("Enter");
-  await expect(title(page)).toHaveText("Accounts & family");
+  await expect(title(page)).toHaveText("Connectors");
 });
 
 test("a narrow window launched on a page opens it, and Ctrl+F brings the list back", async ({ page }) => {
