@@ -118,7 +118,8 @@ rig_assert_eq "$(jq '.taken | length' "$TMP/practice.json" 2>/dev/null || echo 0
 echo "ok: a_read_mail_is_text_for_the_assistant"
 
 # ---- password_never_in_the_tree
-LEAKS="$(grep -rlF -- "$TEST_PW" "$TMP"/*.jsonl "$TMP"/*.err "$RIG_OUT" "$XDG_DATA_HOME/pikko" 2>/dev/null || true)"
+# (The runner's trace of this script holds it, as it holds every command.)
+LEAKS="$(grep -rlF --exclude='trace-*' -- "$TEST_PW" "$TMP"/*.jsonl "$TMP"/*.err "$RIG_OUT" "$XDG_DATA_HOME/pikko" 2>/dev/null || true)"
 rig_assert_eq "$LEAKS" "" "no read, log or file holds the app password"
 echo "ok: password_never_in_the_tree"
 
