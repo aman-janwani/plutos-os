@@ -449,7 +449,9 @@ function Home() {
     }
     setClearArmed(false);
     await call({ call: "home_thread_clear" }).catch(() => undefined);
-    setItems([]);
+    // A question still waiting stays, so it can be answered: whatever asked
+    // it waits for that answer. The list is saved again without the rest.
+    setItems((cur) => cur.filter((i) => i.kind === "approval" && i.open));
   }
 
   // The live session only: the same installer the boot menu's entry opens.
