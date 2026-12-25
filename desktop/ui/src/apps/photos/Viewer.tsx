@@ -2,7 +2,7 @@
 // previous photo in the group, + and - zoom, Info shows the date and place
 // text, Rotate and Edit open the editor, Delete moves the photo to the Bin.
 // Nothing here changes the original file. A name or place is drawn as text.
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { appCall } from "@plutos/app/appbridge";
 import { Editor } from "./Editor";
 import type { Pages } from "./Library";
@@ -54,6 +54,13 @@ export function Viewer({ index, pages, onIndex, onClose, onDeleted, onSaved }: P
   const stage = useRef<HTMLDivElement>(null);
   /** Whether the viewer has moved to another photo: only then is it said. */
   const [moved, setMoved] = useState(false);
+  const frame = useRef<HTMLDivElement>(null);
+  /** The frame's size, and the picture's own: a zoomed photo is drawn larger, not scaled,
+   * so that scrolling reaches every edge of it (a transform grows it past the top and left too). */
+  const [room, setRoom] = useState({ w: 0, h: 0 });
+  const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
+  /** The point of the photo in the middle of the view, as a share of its width and height. */
+  const middle = useRef({ x: 0.5, y: 0.5 });
 
   // Walking past the first 200 photos: bring in the page this one is on.
   useEffect(() => {
@@ -66,6 +73,7 @@ export function Viewer({ index, pages, onIndex, onClose, onDeleted, onSaved }: P
     setOpen(null);
     setProblem(null);
     setZoom(0);
+    setNatural(null);
     appCall({ call: "photos_open", args: { id } }).then(
       (r) => live && setOpen(r as OpenReply),
       (e: unknown) => live && setProblem(words(e)),
@@ -124,6 +132,32 @@ export function Viewer({ index, pages, onIndex, onClose, onDeleted, onSaved }: P
     return () => window.removeEventListener("keydown", listen);
   }, []);
 
+  // The frame is measured whole (with any scroll bars), so a scroll bar never changes the fit.
+  useLayoutEffect(() => {
+    const el = frame.current;
+    if (!el) return;
+    const measure = () => setRoom((r) => (r.w === el.offsetWidth && r.h === el.offsetHeight ? r : { w: el.offsetWidth, h: el.offsetHeight }));
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [editing === null]);
+
+  // After a zoom, the same point of the photo is in the middle of the view.
+  useLayoutEffect(() => {
+    const el = frame.current;
+    if (!el) return;
+    if (zoom === 0) middle.current = { x: 0.5, y: 0.5 };
+    el.scrollLeft = middle.current.x * el.scrollWidth - el.clientWidth / 2;
+    el.scrollTop = middle.current.y * el.scrollHeight - el.clientHeight / 2;
+  }, [zoom, room, natural]);
+
+  const onScroll = () => {
+    const el = frame.current;
+    if (!el || zoom === 0) return;
+    middle.current = { x: (el.scrollLeft + el.clientWidth / 2) / el.scrollWidth, y: (el.scrollTop + el.clientHeight / 2) / el.scrollHeight };
+  };
+
   if (editing && open) {
     return (
       <Editor
@@ -136,6 +170,9 @@ export function Viewer({ index, pages, onIndex, onClose, onDeleted, onSaved }: P
   }
 
   const scale = ZOOMS[zoom] ?? 1;
+  // Fitted as at no zoom (never larger than the picture itself), then made `scale` times larger.
+  const fit = natural && room.w > 0 ? Math.min(1, room.w / natural.w, room.h / natural.h) * scale : null;
+  const size = fit !== null && scale > 1 ? { width: `${natural!.w * fit}px`, height: `${natural!.h * fit}px`, maxWidth: "none", maxHeight: "none" } : {};
   return (
     <div class="ph-viewer">
       <div class="ph-bar">
@@ -180,13 +217,17 @@ export function Viewer({ index, pages, onIndex, onClose, onDeleted, onSaved }: P
         <button type="button" class="ph-arrow left" aria-label="Previous photo" disabled={index === 0} onClick={() => go(-1)}>
           ‹
         </button>
-        <div class="ph-frame">
+        <div class="ph-frame" ref={frame} onScroll={onScroll}>
           {open ? (
             <img
               class="ph-view"
               src={open.view}
               alt={open.name}
-              style={{ transform: `scale(${scale})`, cursor: scale > 1 ? "zoom-out" : "zoom-in" }}
+              style={{ ...size, cursor: scale > 1 ? "zoom-out" : "zoom-in" }}
+              onLoad={(e) => {
+                const img = e.currentTarget as HTMLImageElement;
+                setNatural({ w: img.naturalWidth, h: img.naturalHeight });
+              }}
               onClick={() => setZoom(zoom === 0 ? 2 : 0)}
             />
           ) : problem ? null : (

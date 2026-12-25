@@ -4,6 +4,8 @@ import { expect, test } from "@playwright/test";
 import { appCalls, setReply } from "./harness";
 import { drawn, openPhotos, PHOTOS } from "./photos-view";
 
+import { drawn, openPhotos } from "./photos-view";
+
 test.beforeEach(async ({ page }) => {
   await openPhotos(page);
 });
@@ -79,4 +81,30 @@ test("after Save a copy, the editor stays on the photo it has, though the copy c
   await page.getByRole("button", { name: "Back to photo" }).click();
   await expect(page.locator(".ph-count")).toHaveText("2 of 61");
   expect(await opened()).not.toContain(61);
+
+test("a zoomed photo can be scrolled to all four edges, and zooming in keeps the middle", async ({ page }) => {
+  await setReply(page, "photos_open", { id: 1, name: "Photo 1.jpg", w: 3840, h: 2160, taken: null, place: null, size: 1_200_000, view: "/__harness/wallpaper.jpg" });
+  await page.getByRole("button", { name: "Photo 1.jpg" }).click();
+  const photo = page.getByRole("img", { name: "Photo 1.jpg" });
+  await photo.evaluate((i: HTMLImageElement) => i.decode());
+  const frame = page.locator(".ph-frame");
+  const rect = (sel: string) => page.locator(sel).evaluate((el) => el.getBoundingClientRect().toJSON() as DOMRect);
+  for (const steps of [1, 2, 3, 4]) {
+    await page.keyboard.press("0");
+    for (let i = 0; i < steps; i++) await page.keyboard.press("+");
+    // The middle of the photo is in the middle of the view.
+    await expect.poll(async () => {
+      const [f, p] = [await rect(".ph-frame"), await rect(".ph-view")];
+      return Math.round(Math.abs(f.x + f.width / 2 - (p.x + p.width / 2)) + Math.abs(f.y + f.height / 2 - (p.y + p.height / 2)));
+    }).toBeLessThanOrEqual(2);
+    await frame.evaluate((el) => el.scrollTo(0, 0));
+    let [f, p] = [await rect(".ph-frame"), await rect(".ph-view")];
+    expect(p.width).toBeGreaterThan(f.width);
+    expect(p.x).toBeGreaterThanOrEqual(f.x - 0.5);
+    expect(p.y).toBeGreaterThanOrEqual(f.y - 0.5);
+    await frame.evaluate((el) => el.scrollTo(el.scrollWidth, el.scrollHeight));
+    [f, p] = [await rect(".ph-frame"), await rect(".ph-view")];
+    expect(p.x + p.width).toBeLessThanOrEqual(f.x + f.width + 0.5);
+    expect(p.y + p.height).toBeLessThanOrEqual(f.y + f.height + 0.5);
+  }
 });
