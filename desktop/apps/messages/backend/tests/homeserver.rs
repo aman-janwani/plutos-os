@@ -24,7 +24,7 @@ use matrix_sdk::ruma::api::client::account::register::v3 as register;
 use matrix_sdk::ruma::api::client::uiaa::{AuthData, Dummy};
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
 use matrix_sdk::ruma::{OwnedRoomId, UserId};
-use pikko_messages::{Messages, MemoryKeyring};
+use pikko_messages::{MemoryKeyring, Messages};
 use plutos_app::testing::Harness;
 use serde_json::{Value, json};
 
@@ -54,7 +54,9 @@ async fn register(hs: &str, name: &str) {
     req.password = Some(PASSWORD.to_owned());
     req.inhibit_login = true;
     if let Err(e) = c.matrix_auth().register(req.clone()).await {
-        let info = e.as_uiaa_response().expect("open registration asks for m.login.dummy");
+        let info = e
+            .as_uiaa_response()
+            .expect("open registration asks for m.login.dummy");
         let mut dummy = Dummy::new();
         dummy.session = info.session.clone();
         req.auth = Some(AuthData::Dummy(dummy));
@@ -69,7 +71,10 @@ fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
         if let Some(v) = f() {
             return v;
         }
-        assert!(start.elapsed() < Duration::from_secs(60), "waited too long for {what}");
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "waited too long for {what}"
+        );
         std::thread::sleep(Duration::from_millis(500));
     }
 }
@@ -156,7 +161,12 @@ fn an_encrypted_chat_from_sign_in_to_sign_out() {
     });
     let room: OwnedRoomId = rt.block_on(async {
         let me = UserId::parse(&me).unwrap();
-        bob_client.create_dm(&me).await.unwrap().room_id().to_owned()
+        bob_client
+            .create_dm(&me)
+            .await
+            .unwrap()
+            .room_id()
+            .to_owned()
     });
     let room_s = room.to_string();
 
@@ -170,25 +180,39 @@ fn an_encrypted_chat_from_sign_in_to_sign_out() {
             .cloned()
     });
     assert_eq!(invite["assistant"], false, "{invite}");
-    call(&h, json!({"call": "messages_join", "args": {"room": room_s}}));
+    call(
+        &h,
+        json!({"call": "messages_join", "args": {"room": room_s}}),
+    );
 
     // Once the second person sees the join, they send.
     rt.block_on(async {
         let start = Instant::now();
         loop {
-            bob_client.sync_once(SyncSettings::default().timeout(Duration::from_secs(2))).await.unwrap();
+            bob_client
+                .sync_once(SyncSettings::default().timeout(Duration::from_secs(2)))
+                .await
+                .unwrap();
             let r = bob_client.get_room(&room).unwrap();
             if r.joined_members_count() == 2 {
-                r.send(RoomMessageEventContent::text_plain(HELLO)).await.unwrap();
+                r.send(RoomMessageEventContent::text_plain(HELLO))
+                    .await
+                    .unwrap();
                 break;
             }
-            assert!(start.elapsed() < Duration::from_secs(60), "the join never arrived");
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "the join never arrived"
+            );
         }
     });
 
     // It arrives encrypted and is decrypted here.
     let chat = until("the decrypted message", || {
-        let chat = call(&h, json!({"call": "messages_read", "args": {"room": room_s}}));
+        let chat = call(
+            &h,
+            json!({"call": "messages_read", "args": {"room": room_s}}),
+        );
         let got = chat["items"]
             .as_array()
             .unwrap()
@@ -204,7 +228,11 @@ fn an_encrypted_chat_from_sign_in_to_sign_out() {
         .iter()
         .find(|i| i["text"] == HELLO)
         .unwrap();
-    assert_eq!((&item["encrypted"], &item["mine"]), (&json!(true), &json!(false)), "{item}");
+    assert_eq!(
+        (&item["encrypted"], &item["mine"]),
+        (&json!(true), &json!(false)),
+        "{item}"
+    );
 
     // The answer goes encrypted, and the other side decrypts it.
     call(
@@ -214,7 +242,10 @@ fn an_encrypted_chat_from_sign_in_to_sign_out() {
     rt.block_on(async {
         let start = Instant::now();
         loop {
-            bob_client.sync_once(SyncSettings::default().timeout(Duration::from_secs(2))).await.unwrap();
+            bob_client
+                .sync_once(SyncSettings::default().timeout(Duration::from_secs(2)))
+                .await
+                .unwrap();
             let r = bob_client.get_room(&room).unwrap();
             let mut opts = MessagesOptions::backward();
             opts.limit = 10u32.into();
@@ -231,7 +262,10 @@ fn an_encrypted_chat_from_sign_in_to_sign_out() {
             if decrypted {
                 break;
             }
-            assert!(start.elapsed() < Duration::from_secs(60), "the answer never decrypted");
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "the answer never decrypted"
+            );
         }
     });
 
@@ -247,7 +281,10 @@ fn an_encrypted_chat_from_sign_in_to_sign_out() {
         .iter()
         .find(|r| r["room"] == room_s.as_str())
         .unwrap();
-    assert_eq!((&listed["assistant"], &listed["invited"]), (&json!(true), &json!(false)));
+    assert_eq!(
+        (&listed["assistant"], &listed["invited"]),
+        (&json!(true), &json!(false))
+    );
 
     // Nothing in the person's home outside the app's folder holds the words.
     let mut outside = Vec::new();
@@ -267,9 +304,16 @@ fn an_encrypted_chat_from_sign_in_to_sign_out() {
     let h = Harness::new(Messages::new(dir.clone(), keyring.clone(), true), OWNS);
     let state = call(&h, json!({"call": "messages_state"}));
     assert_eq!(state["account"]["user"], me.as_str());
-    let chat = call(&h, json!({"call": "messages_read", "args": {"room": room_s}}));
+    let chat = call(
+        &h,
+        json!({"call": "messages_read", "args": {"room": room_s}}),
+    );
     assert!(
-        chat["items"].as_array().unwrap().iter().any(|i| i["text"] == ANSWER),
+        chat["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["text"] == ANSWER),
         "{chat}"
     );
 

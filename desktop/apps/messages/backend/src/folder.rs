@@ -111,7 +111,10 @@ impl Folder {
 #[cfg(unix)]
 fn make_private_dir(d: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(d)?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(d)?;
     fs::set_permissions(d, fs::Permissions::from_mode(0o700))
 }
 
@@ -265,7 +268,10 @@ mod tests {
     #[test]
     fn user_names_and_ids() {
         assert_eq!(parse_user(" rosa "), Ok("rosa".into()));
-        assert_eq!(parse_user("@rosa:matrix.org"), Ok("@rosa:matrix.org".into()));
+        assert_eq!(
+            parse_user("@rosa:matrix.org"),
+            Ok("@rosa:matrix.org".into())
+        );
         for bad in ["", "ro sa", "@rosa", "a\u{7}"] {
             assert_eq!(parse_user(bad), Err(BAD_USER), "{bad:?}");
         }

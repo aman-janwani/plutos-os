@@ -33,7 +33,7 @@ use ts_rs::TS;
 pub use crate::folder::Folder;
 pub use crate::keyring::{Keyring, MemoryKeyring};
 use crate::matrix::Core;
-pub use crate::matrix::{NOT_SIGNED_IN, NO_SUCH_CHAT, SIGNED_IN_ALREADY, WRONG_PASSWORD};
+pub use crate::matrix::{NO_SUCH_CHAT, NOT_SIGNED_IN, SIGNED_IN_ALREADY, WRONG_PASSWORD};
 
 /// The longest message the page may send, in characters.
 pub const MAX_TEXT: usize = 16_000;
@@ -84,8 +84,7 @@ impl Call for MessagesCall {
         let room_ok = |r: &str| r.starts_with('!') && r.len() <= MAX_ROOM;
         match self {
             MessagesCall::MessagesSignIn { server, user }
-                if server.len() > folder::MAX_SERVER
-                    || user.chars().count() > folder::MAX_USER =>
+                if server.len() > folder::MAX_SERVER || user.chars().count() > folder::MAX_USER =>
             {
                 Err("sign-in fields too long".into())
             }

@@ -120,8 +120,10 @@ test("only the Send button sends the person's words", async ({ page }) => {
     { call: "messages_send", args: { room: FAMILY, text: "I'll be there at 1" } },
   ]);
   await expect(field).toHaveValue("");
-  // An empty field sends nothing.
-  await page.getByRole("button", { name: "Send" }).click();
+  // An empty field sends nothing: Send is marked unavailable, and Enter does nothing.
+  await expect(page.getByRole("button", { name: "Send" })).toHaveAttribute("aria-disabled", "true");
+  await field.press("Enter");
+  await page.waitForTimeout(300);
   expect(await callsNamed(page, "messages_send")).toHaveLength(1);
 });
 

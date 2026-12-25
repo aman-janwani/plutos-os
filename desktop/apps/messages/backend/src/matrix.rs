@@ -13,7 +13,9 @@ use matrix_sdk::deserialized_responses::{TimelineEvent, TimelineEventKind};
 use matrix_sdk::room::MessagesOptions;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::events::room::message::{MessageType, RoomMessageEventContent};
-use matrix_sdk::ruma::events::{AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent};
+use matrix_sdk::ruma::events::{
+    AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
+};
 use matrix_sdk::ruma::{OwnedRoomId, OwnedUserId, RoomId, UInt};
 use matrix_sdk::store::RoomLoadSettings;
 use matrix_sdk::{Client, LoopCtrl, Room, RoomState};
@@ -88,9 +90,10 @@ impl Core {
         let Some(account) = self.folder.account() else {
             return;
         };
-        let (Some(session), Some(passphrase)) =
-            (self.kr_get(SESSION).await, self.kr_get(STORE_PASSPHRASE).await)
-        else {
+        let (Some(session), Some(passphrase)) = (
+            self.kr_get(SESSION).await,
+            self.kr_get(STORE_PASSPHRASE).await,
+        ) else {
             return;
         };
         let Ok(session) = serde_json::from_str::<MatrixSession>(&session) else {
@@ -141,7 +144,9 @@ impl Core {
                                         moved = true;
                                         if let Some(text) = shown_text(ev) {
                                             let ts = ev.timestamp().map_or(0, |t| u64::from(t.0));
-                                            last.lock().unwrap().insert(room.clone(), Last { text, ts });
+                                            last.lock()
+                                                .unwrap()
+                                                .insert(room.clone(), Last { text, ts });
                                         }
                                     }
                                 }
@@ -214,7 +219,9 @@ impl Core {
                 Some(ErrorKind::LimitExceeded(_)) => {
                     "The server asked to wait a little. Try again in a minute.".to_owned()
                 }
-                _ => format!("I couldn't reach {typed_server}. Check your connection and try again."),
+                _ => {
+                    format!("I couldn't reach {typed_server}. Check your connection and try again.")
+                }
             });
         }
         let session = client.matrix_auth().session().ok_or(CANT_STORE)?;
@@ -353,7 +360,12 @@ impl Core {
             });
         }
         // Invites first, then the newest.
-        out.sort_by(|a, b| b.invited.cmp(&a.invited).then(b.ts.cmp(&a.ts)).then(a.name.cmp(&b.name)));
+        out.sort_by(|a, b| {
+            b.invited
+                .cmp(&a.invited)
+                .then(b.ts.cmp(&a.ts))
+                .then(a.name.cmp(&b.name))
+        });
         Ok(out)
     }
 

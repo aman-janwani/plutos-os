@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use pikko_messages::{Messages, MessagesCall, MemoryKeyring, NOT_SIGNED_IN};
+use pikko_messages::{MemoryKeyring, Messages, MessagesCall, NOT_SIGNED_IN};
 use plutos_app::testing::{Harness, call_rule_problems};
 use serde_json::{Value, json};
 
@@ -87,7 +87,10 @@ fn a_bad_server_name_is_refused_before_the_password_is_asked() {
         let r = h.call(&raw.to_string());
         assert_eq!(r["ok"], Value::Null, "{server}");
         assert!(
-            r["err"].as_str().unwrap().starts_with("That isn't a server name."),
+            r["err"]
+                .as_str()
+                .unwrap()
+                .starts_with("That isn't a server name."),
             "{r}"
         );
     }
@@ -98,7 +101,10 @@ fn a_bad_server_name_is_refused_before_the_password_is_asked() {
             .unwrap()
             .starts_with("That isn't a user name.")
     );
-    assert!(h.secret_asks().is_empty(), "no prompt for a refused sign-in");
+    assert!(
+        h.secret_asks().is_empty(),
+        "no prompt for a refused sign-in"
+    );
 }
 
 #[test]
