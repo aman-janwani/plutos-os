@@ -152,7 +152,7 @@ impl Core {
                             // A dropped connection: wait, then go on.
                             Err(_) => tokio::time::sleep(Duration::from_secs(5)).await,
                         }
-                        Ok(LoopCtrl::Continue)
+                        Ok::<_, matrix_sdk::Error>(LoopCtrl::Continue)
                     }
                 })
                 .await;
@@ -375,7 +375,7 @@ impl Core {
                 };
                 items.push(MessagesItem {
                     id: ev.event_id().map(|e| e.to_string()).unwrap_or_default(),
-                    mine: me.as_deref() == Some(sender.as_ref()),
+                    mine: me.as_deref() == Some(&*sender),
                     sender: name,
                     text,
                     ts: ev.timestamp().map_or(0, |t| u64::from(t.0)),

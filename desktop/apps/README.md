@@ -74,6 +74,15 @@ owner (`.github/CODEOWNERS`):
   build refuses an app without it. It gives the app built-in PAP rights, so it
   is a separate choice, reviewed on its own.
 
+## Secrets
+
+No call carries a secret: a page never has a password field of its own.
+When a backend needs one (Messages' sign-in), it asks with
+`AppCtx::ask_secret`, and the app host shows its own native password prompt
+above the window. What was typed comes back as a `plutos_app::Secret`, which
+can't be printed, copied or sent, and is wiped when dropped. In tests,
+`Harness::answer_secrets` answers as the person would.
+
 ## Generating the registries
 
 After adding or changing an app's folder, from `desktop/ui`:
