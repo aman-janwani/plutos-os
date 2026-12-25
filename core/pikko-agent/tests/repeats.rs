@@ -103,6 +103,10 @@ impl Tool for FakeMake {
     fn schema(&self) -> Value {
         json!({"type":"object"})
     }
+    /// A made app is taken back in Apps (as the store's own undo does).
+    fn own_undo(&self) -> bool {
+        true
+    }
     async fn plan(&self, _: &Value) -> Result<ActionPlan, ToolError> {
         Ok(ActionPlan {
             action: "apps.make".into(),
@@ -620,8 +624,8 @@ fn the_counter_keeps_at_most_500_days_and_none_past_eight_weeks() {
             .collect()
     };
     assert_eq!(seen(&path).len(), MAX_SEEN);
-    // Nine weeks on, one more run: everything older than 8 weeks is gone.
-    clock.set(at(2026, 12, 1, 9, 0, IST) + 63 * 86400);
+    // Twelve weeks on, one more run: everything older than 8 weeks is gone.
+    clock.set(at(2026, 12, 1, 9, 0, IST) + 90 * 86400);
     rep.after_run(
         &RunFacts {
             job: jobs[0],

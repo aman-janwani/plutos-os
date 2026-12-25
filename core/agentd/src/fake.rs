@@ -1048,7 +1048,6 @@ impl FileClock {
 
 impl pikko_agent::standing::Clock for FileClock {
     fn now_unix(&self) -> i64 {
-        use pikko_agent::standing::Clock as _;
         fs::read_to_string(&self.path)
             .ok()
             .and_then(|t| t.trim().parse::<i64>().ok())
