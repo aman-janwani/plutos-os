@@ -34,11 +34,15 @@ export type Item = Base &
         details: string[];
         not_run: string[];
         approve_label: string;
+        /** A third answer that is kept (an app's first-use question). */
+        always_label?: string;
+        /** The decline button's words, when not "Not now". */
+        decline_label?: string;
         place: Where | null;
         job?: string;
         /** Waiting for an answer. */
         open: boolean;
-        answer?: "approved" | "declined" | "expired";
+        answer?: "approved" | "always" | "declined" | "expired";
       }
     | { kind: "progress"; job: string; run: string; name: string; step: number; of: number; lines: string[]; open: boolean }
     | { kind: "review"; run: string; job: string; name: string; rev: number }
@@ -88,6 +92,8 @@ export function itemFromCard(card: AgentCard, job?: string): Item | null {
         details: card.details,
         not_run: card.not_run,
         approve_label: card.approve_label,
+        always_label: card.always_label,
+        decline_label: card.decline_label,
         place: card.place,
         job,
         open: true,

@@ -342,13 +342,16 @@ function Home() {
     void ask(t);
   }
 
-  async function approve(i: Extract<Item, { kind: "approval" }>) {
+  /** Approve, or with `always` the kept yes of an app's first-use question. */
+  async function approve(i: Extract<Item, { kind: "approval" }>, always = false) {
     if (busy[i.id]) return;
-    setBusyFor(i.id, "approve");
+    setBusyFor(i.id, always ? "always" : "approve");
     try {
-      const card = asCard(await call({ call: "agent_approve", args: { id: i.approval } }));
+      const card = asCard(
+        await call(always ? { call: "agent_approve_always", args: { id: i.approval } } : { call: "agent_approve", args: { id: i.approval } }),
+      );
       // Not approved: the card keeps its buttons, and the notice says why.
-      if (!didNothing(card)) patch(i.id, (x) => (x.kind === "approval" ? { ...x, open: false, answer: "approved" } : x));
+      if (!didNothing(card)) patch(i.id, (x) => (x.kind === "approval" ? { ...x, open: false, answer: always ? "always" : "approved" } : x));
       const it = card && itemFromCard(card);
       if (it) add(it);
     } catch (e) {
@@ -747,7 +750,8 @@ function rank(j: HomeJob): number {
 type ItemProps = {
   item: Item;
   busy: string | undefined;
-  onApprove(i: Extract<Item, { kind: "approval" }>): void;
+  /** Approve; with `always`, the kept yes (Always allow). */
+  onApprove(i: Extract<Item, { kind: "approval" }>, always?: boolean): void;
   onDecline(i: Extract<Item, { kind: "approval" }>): void;
   onUndo(i: Extract<Item, { kind: "assistant" }>): void;
   onOpen(i: Extract<Item, { kind: "file" }>, how: "default" | "files" | "terminal"): void;
@@ -886,7 +890,8 @@ function Approval(p: ItemProps & { i: Extract<Item, { kind: "approval" }> }) {
   const { i } = p;
   const [list, setList] = useState(false);
   const answered = !i.open;
-  const words = i.answer === "approved" ? "Approved." : i.answer === "declined" ? "Not now. Nothing was changed." : "Expired when Plutos restarted. Ask again if you still want it.";
+  const words =
+    i.answer === "approved" ? "Approved." : i.answer === "always" ? "Allowed from now on." : i.answer === "declined" ? "Not now. Nothing was changed." : "Expired when Plutos restarted. Ask again if you still want it.";
   return (
     <section
       class={`card approval ${answered ? "answered" : ""}`}
@@ -916,8 +921,15 @@ function Approval(p: ItemProps & { i: Extract<Item, { kind: "approval" }> }) {
       {i.open ? (
         <div class="actions">
           <Button primary busy={p.busy === "approve"} onClick={() => p.onApprove(i)}>{i.approve_label}</Button>
+          {i.always_label && (
+            <Button busy={p.busy === "always"} onClick={() => p.onApprove(i, true)}>
+              {i.always_label}
+            </Button>
+          )}
           {i.details.length > 0 && <Button onClick={() => setList(!list)}>{list ? "Hide the list" : "See the list"}</Button>}
-          <Button busy={p.busy === "decline"} onClick={() => p.onDecline(i)}>Not now</Button>
+          <Button busy={p.busy === "decline"} onClick={() => p.onDecline(i)}>
+            {i.decline_label ?? "Not now"}
+          </Button>
         </div>
       ) : (
         <p class="quiet">{words}</p>
