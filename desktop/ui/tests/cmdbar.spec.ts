@@ -109,6 +109,39 @@ test("arrow keys move selection, Enter opens", async ({ page }) => {
   await expect(field(page)).toBeFocused();
 });
 
+test("Enter right after typing waits for what was typed, and opens its top result", async ({ page }) => {
+  await open(page);
+  // The host answers the new search a moment later.
+  await page.evaluate(() => {
+    window.__mockBridge!.replies.search_query = { ok: true, delayMs: 300 };
+  });
+  await clearCalls(page);
+  await field(page).fill("firefox");
+  await page.keyboard.press("Enter");
+  // The search goes out at once, and the old top result (TestApp) isn't opened.
+  await expect.poll(() => named(page, "search_query")).toEqual([{ call: "search_query", args: { text: "firefox", mode: "all" } }]);
+  const firefox: ResultGroup[] = [
+    { kind: "apps", items: [{ token: "t-ff", title: "Firefox", detail: "Application", open_with: [], copyable: false, pinnable: true }] },
+  ];
+  await emit(page, results(firefox, 4));
+  await expect.poll(() => named(page, "search_open")).toEqual([{ call: "search_open", args: { token: "t-ff" } }]);
+  await page.waitForTimeout(200);
+  expect(await named(page, "search_open")).toHaveLength(1);
+});
+
+test("typing on after Enter, before the results come, opens nothing", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    window.__mockBridge!.replies.search_query = { ok: true, delayMs: 300 };
+  });
+  await clearCalls(page);
+  await field(page).fill("fire");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("fox");
+  await page.waitForTimeout(700);
+  expect(await named(page, "search_open")).toEqual([]);
+});
+
 test("a click opens a result; a refused open shows the host's words", async ({ page }) => {
   await mount(page, "cmdbar", [results([], 0)], {
     replies: { search_open: { err: "That app isn't installed." } },
