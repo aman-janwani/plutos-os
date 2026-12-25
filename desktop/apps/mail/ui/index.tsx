@@ -27,6 +27,7 @@ import type { MailSendReply } from "./gen/MailSendReply";
 import type { MailSummary } from "./gen/MailSummary";
 import { call } from "@plutos/app/appbridge";
 import { startApp } from "@plutos/app";
+import { startPap } from "@plutos/app/frame/pap";
 import "./mail.css";
 
 const ask = (c: MailCall): Promise<unknown> => call<MailCall>(c);
@@ -515,6 +516,11 @@ function MailApp() {
     );
   };
   useEffect(loadAccounts, []);
+  // The assistant reads Mail's own tree (with its rights); it has no verbs
+  // of Mail's in this slice, and pressing Send through it is a send that asks.
+  useEffect(() => {
+    startPap();
+  }, []);
 
   const refresh = (id: string, f: string): void => {
     setLoading(true);
