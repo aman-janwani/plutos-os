@@ -71,7 +71,11 @@ async fn ask(agent: &dyn AgentPort, req: Request) -> Result<Value, String> {
                 return Err(NO_CONNECTORS.into());
             }
             let m = clean_label(&message, MESSAGE_MAX);
-            Err(if m.trim().is_empty() { FAILED.into() } else { m })
+            Err(if m.trim().is_empty() {
+                FAILED.into()
+            } else {
+                m
+            })
         }
         _ => Err(BAD_REPLY.into()),
     }
@@ -104,15 +108,13 @@ pub async fn add(
     if address.is_empty() {
         return Err(EMPTY_ADDRESS.into());
     }
-    let token = token
-        .filter(|t| !t.expose().trim().is_empty())
-        .map(|t| {
-            if t.expose().trim().len() == t.expose().len() {
-                t
-            } else {
-                SecretString::new(t.expose().trim())
-            }
-        });
+    let token = token.filter(|t| !t.expose().trim().is_empty()).map(|t| {
+        if t.expose().trim().len() == t.expose().len() {
+            t
+        } else {
+            SecretString::new(t.expose().trim())
+        }
+    });
     ask(
         agent,
         Request::ConnectorAdd {
@@ -178,7 +180,10 @@ mod tests {
         let f = fake(Response::Connectors(view()));
         let v: AiConnectorsReply = serde_json::from_value(list(&f).await.unwrap()).unwrap();
         assert_eq!(v.connectors[0].id, "local");
-        assert!(!v.connectors[0].name.contains('\u{202e}'), "bidi controls are dropped");
+        assert!(
+            !v.connectors[0].name.contains('\u{202e}'),
+            "bidi controls are dropped"
+        );
         assert_eq!(v.connectors[0].tools[0].kind, AiConnectorKind::Change);
         assert_eq!(f.sent.borrow()[0], Request::ConnectorList);
     }
@@ -186,9 +191,13 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn add_trims_and_drops_an_empty_token() {
         let f = fake(Response::Connectors(view()));
-        add(&f, "  https://example.com/mcp \n", Some(SecretString::new("  ")))
-            .await
-            .unwrap();
+        add(
+            &f,
+            "  https://example.com/mcp \n",
+            Some(SecretString::new("  ")),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             f.sent.borrow()[0],
             Request::ConnectorAdd {
@@ -197,9 +206,13 @@ mod tests {
             }
         );
         let f = fake(Response::Connectors(view()));
-        add(&f, "https://example.com/mcp", Some(SecretString::new(" t \n")))
-            .await
-            .unwrap();
+        add(
+            &f,
+            "https://example.com/mcp",
+            Some(SecretString::new(" t \n")),
+        )
+        .await
+        .unwrap();
         let Request::ConnectorAdd { token: Some(t), .. } = &f.sent.borrow()[0] else {
             panic!()
         };
@@ -219,7 +232,12 @@ mod tests {
             message: "That server is already added, as Practice calendar.".into(),
             place: None,
         });
-        assert!(remove(&f, "local".into()).await.unwrap_err().contains("already added"));
+        assert!(
+            remove(&f, "local".into())
+                .await
+                .unwrap_err()
+                .contains("already added")
+        );
         let f = fake(Response::Error {
             message: "I didn't understand that request.".into(),
         });
