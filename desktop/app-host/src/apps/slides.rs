@@ -279,7 +279,7 @@ impl AppBackend for SlidesApp {
                 self.blocking(move |m| m.draft_end(win, doc, upload)).await
             }
             AppCall::SlidesDraftClear { doc } => self.module.draft_clear(win, doc),
-            AppCall::SlidesRecoverFind => self.blocking(|m| Ok(m.recover_find())).await,
+            AppCall::SlidesRecoverFind => self.blocking(move |m| Ok(m.recover_find(win))).await,
             AppCall::SlidesRecoverTake => self.blocking(move |m| m.recover_take(win)).await,
             AppCall::SlidesRecoverDrop => self.blocking(|m| Ok(m.recover_drop())).await,
             AppCall::SlidesSaveAs { doc } => {

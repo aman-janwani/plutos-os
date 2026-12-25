@@ -142,6 +142,9 @@ struct Session {
     uploads: Assembler,
     /// The token and script of the body last handed to the page.
     body: Option<(String, Vec<u8>)>,
+    /// The page was given its window's own kept deck, and hasn't kept anything
+    /// since: it may never have arrived.
+    resumed: bool,
     used: u64,
 }
 
@@ -154,6 +157,7 @@ impl Session {
             assets: BTreeMap::new(),
             uploads: Assembler::new(),
             body: None,
+            resumed: false,
             used,
         }
     }
@@ -287,6 +291,36 @@ impl SlidesModule {
         format!("w{}-{}", self.pid, win)
     }
 
+    /// Starts window `win`'s session over for another deck. What was kept for
+    /// the last one goes, unless the page was handed it back and has kept
+    /// nothing since: that text may never have been shown, so it is set aside.
+    fn reset(&self, win: u32, s: &mut Session) {
+        match self.own_draft(win) {
+            Some(d) if s.resumed => self.set_aside(win, &d),
+            _ => {
+                let _ = self.drafts.clear(&self.draft_key(win));
+            }
+        }
+        let used = s.used;
+        *s = Session::new(used);
+    }
+
+    /// Moves the window's kept deck out of its slot, which the next deck takes.
+    /// A later run offers it as any kept deck.
+    fn set_aside(&self, win: u32, draft: &pikko_apps_core::drafts::Draft) {
+        let aside = format!("{}-unread", self.draft_key(win));
+        let moved = self.drafts.write(&aside, &draft.text, draft.saved_at);
+        if moved.is_ok() {
+            let _ = self.drafts.clear(&self.draft_key(win));
+        }
+    }
+
+    /// This window's own autosave draft, when this process still holds it (the
+    /// page was released while hidden, or its web process died, and has started again).
+    fn own_draft(&self, win: u32) -> Option<pikko_apps_core::drafts::Draft> {
+        self.drafts.read(&self.draft_key(win))
+    }
+
     /// [`SlidesModule::with`], for a call about the deck `doc` names (the `doc`
     /// of the reply that opened it): refused once the window holds another one.
     fn with_doc<T>(
@@ -377,9 +411,7 @@ impl SlidesModule {
     pub fn new_deck(&self, win: u32) -> Result<Value, String> {
         let script = Self::script_of(&blank())?;
         self.with(win, |s| {
-            let used = s.used;
-            *s = Session::new(used);
-            let _ = self.drafts.clear(&self.draft_key(win));
+            self.reset(win, s);
             Ok(Self::hand_over(s, script, "Untitled", false))
         })
     }
@@ -394,10 +426,8 @@ impl SlidesModule {
         };
         let script = Self::script_of(&deck)?;
         self.with(win, |s| {
-            let used = s.used;
-            *s = Session::new(used);
+            self.reset(win, s);
             s.assets = c.assets;
-            let _ = self.drafts.clear(&self.draft_key(win));
             Ok(Self::hand_over(s, script, title, false))
         })
     }
@@ -438,11 +468,9 @@ impl SlidesModule {
         let name = stem(&path);
         let script = Self::script_of(&deck)?;
         self.with(win, |s| {
-            let used = s.used;
-            *s = Session::new(used);
+            self.reset(win, s);
             s.assets = c.assets;
             s.target = Some(path);
-            let _ = self.drafts.clear(&self.draft_key(win));
             Ok(Self::hand_over(s, script, &name, true))
         })
     }
@@ -554,6 +582,7 @@ impl SlidesModule {
             self.drafts
                 .write(&self.draft_key(win), &text, now_unix())
                 .map_err(|_| "I couldn't keep your changes just now.".to_owned())?;
+            s.resumed = false;
             Ok(Value::Null)
         })
     }
@@ -576,29 +605,32 @@ impl SlidesModule {
     }
 
     /// Whether a deck was kept from an earlier run whose owner is gone
-    /// (`{ found, message }`).
-    pub fn recover_find(&self) -> Value {
+    /// (`{ found, message }`), or whether this window already holds an unsaved
+    /// deck of its own (`{ own }`).
+    pub fn recover_find(&self, win: u32) -> Value {
+        if self.own_draft(win).is_some() {
+            return json!({ "found": false, "own": true });
+        }
         match self.newest_orphan() {
             Some(_) => json!({ "found": true, "message": KEPT_DECK }),
             None => json!({ "found": false }),
         }
     }
 
-    /// Opens the kept deck as a new, unsaved one. The draft goes only once it
-    /// is open; pictures were never in a draft, so a slide that had one shows
-    /// none and is counted in `pictures_lost`.
+    /// Puts back this window's own unsaved deck, or opens one kept by an
+    /// earlier run as a new, unsaved deck. A draft goes only once its deck is
+    /// open; a picture that is not in the window's own pictures was never in
+    /// a draft, so its slide shows none and is counted in `pictures_lost`.
     pub fn recover_take(&self, win: u32) -> Result<Value, String> {
+        if let Some(draft) = self.own_draft(win) {
+            return self.resume(win, &draft);
+        }
         let unreadable = || "The kept deck couldn't be read, so I left it where it is.".to_owned();
         let Some(draft) = self.newest_orphan() else {
             return Err("There's no kept deck to open.".to_owned());
         };
         let mut deck: Deck = serde_json::from_str(&draft.text).map_err(|_| unreadable())?;
-        let mut lost = 0;
-        for slide in &mut deck.slides {
-            if slide.image.take().is_some() {
-                lost += 1;
-            }
-        }
+        let lost = drop_missing_pictures(&mut deck, &BTreeMap::new());
         validate(&Container {
             kind: Kind::Deck,
             body: Body::Deck(deck.clone()),
@@ -607,15 +639,51 @@ impl SlidesModule {
         .map_err(|_| unreadable())?;
         let script = Self::script_of(&deck)?;
         let reply = self.with(win, |s| {
-            let used = s.used;
-            *s = Session::new(used);
-            let _ = self.drafts.clear(&self.draft_key(win));
+            self.reset(win, s);
             let mut r = Self::hand_over(s, script, "Recovered deck", false);
             r["pictures_lost"] = json!(lost);
             Ok(r)
         })?;
         let _ = self.drafts.clear(&draft.doc);
         Ok(reply)
+    }
+
+    /// [`SlidesModule::resume_own`], with nothing lost though it can't be read.
+    fn resume(&self, win: u32, draft: &pikko_apps_core::drafts::Draft) -> Result<Value, String> {
+        self.resume_own(win, &draft.text).inspect_err(|_| {
+            // Unless its window has closed: what becomes of it is settled.
+            if let Ok(inner) = lock(&self.inner)
+                && !inner.gone.contains(&win)
+            {
+                self.set_aside(win, draft);
+            }
+        })
+    }
+
+    /// Puts back this window's own unsaved deck. The session (file, Save As
+    /// choice, pictures) is kept, and so is the draft until a save clears it.
+    fn resume_own(&self, win: u32, text: &str) -> Result<Value, String> {
+        let unreadable =
+            || "Your unsaved deck couldn't be read, so I left it where it is.".to_owned();
+        let mut deck: Deck = serde_json::from_str(text).map_err(|_| unreadable())?;
+        self.with(win, |s| {
+            let lost = drop_missing_pictures(&mut deck, &s.assets);
+            let c = Container {
+                kind: Kind::Deck,
+                body: Body::Deck(deck.clone()),
+                assets: s.assets.clone(),
+            };
+            validate(&c).map_err(|_| unreadable())?;
+            let (name, has_file) = match &s.target {
+                Some(p) => (stem(p), true),
+                None => ("Untitled".to_owned(), false),
+            };
+            let mut r = Self::hand_over(s, Self::script_of(&deck)?, &name, has_file);
+            r["pictures_lost"] = json!(lost);
+            r["resumed"] = json!(true);
+            s.resumed = true;
+            Ok(r)
+        })
     }
 
     /// Throws away the kept decks (the person said so).
@@ -836,6 +904,22 @@ impl SlidesModule {
 }
 
 /// `deck` with the pictures of session `s` it uses.
+/// Takes the picture off every slide whose picture is not in `assets`. Returns how many.
+fn drop_missing_pictures(d: &mut Deck, assets: &BTreeMap<AssetId, Vec<u8>>) -> usize {
+    let mut dropped = 0;
+    for slide in &mut d.slides {
+        if slide
+            .image
+            .as_ref()
+            .is_some_and(|id| !assets.contains_key(id))
+        {
+            slide.image = None;
+            dropped += 1;
+        }
+    }
+    dropped
+}
+
 fn container_of(s: &Session, deck: Deck) -> Container {
     let used: Vec<&AssetId> = deck
         .slides
