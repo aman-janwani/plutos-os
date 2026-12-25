@@ -917,12 +917,7 @@ impl SourceBackend for PackageKitBackend {
             if with_appstream {
                 let wanted: HashSet<String> = [name.clone()].into();
                 let cat = load_catalogue(&self.cfg, Some(&wanted));
-                display = cat
-                    .apps
-                    .get(&name)
-                    .ok_or(SourceError::NotFound)?
-                    .name
-                    .clone();
+                display = cat.get(&name).ok_or(SourceError::NotFound)?.name.clone();
             }
             let download_size = simulated_download(&conn, &name).await?;
             Ok(InstallPlan {
