@@ -61,7 +61,7 @@ say() { app_call_as recorder "{\"id\":$1,\"body\":$2}"; }
 err() { json_get "$1" 'j["err"]'; }
 
 APP_PAGE="" app_start recorder
-rig_wait 'shows "^push button:Allow$" && shows "^push button:Record$"' 60 || {
+rig_wait 'shows "^button:Allow$" && shows "^button:Record$"' 60 || {
   cat "$RIG_OUT/app-recorder.log"
   names >&2 || true
   rig_assert_eq "no page" "the recorder's page" "the recorder's own page is up, asking first"
