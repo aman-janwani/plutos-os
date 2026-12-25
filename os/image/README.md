@@ -11,22 +11,24 @@ There are two kinds of build:
   repository. The image starts and reaches its "live system ready" point, but there is no
   real desktop to use. This is what the image tests build.
 - **An image with the real packages** (`--local-debs DIR`). You give it a folder of the real
-  Plutos packages (`.deb` files) for 64-bit Intel or AMD PCs (`amd64`). This is how a
-  release is built.
+  Plutos packages for 64-bit Intel or AMD PCs. A package is one `.deb` file, the format
+  Ubuntu installs programs from; `amd64` in a name is what Linux calls 64-bit Intel and AMD
+  processors. This is how a release is built.
 
 ## What you need
 
 - **Docker**, running. All commands below run from the top folder of this repository.
-- **A 64-bit Intel or AMD computer (`amd64`), or a Mac with Apple silicon.** The image is
+- **A 64-bit Intel or AMD computer, or a Mac with Apple silicon.** The image is
   always built for Intel and AMD PCs. On Apple silicon, Docker emulates that kind of
   processor, which works but is much slower.
 - **Disk space.** The finished ISO is under 2 GB, but while it is built Docker also holds a
   full unpacked system, the packages and its own build images. This hasn't been measured
   exactly; leave at least 20 GB free to be safe.
-- **Time.** This build hasn't been timed as it is now. An early trial of the same steps took
-  about 15 minutes on a 4-processor Intel or AMD machine, not counting the first-time setup
-  of Docker's build images. Under emulation on Apple silicon, expect several times as long.
-  Building the real packages yourself compiles all of Plutos, which takes longer still.
+- **Time.** This build hasn't been timed. An early, smaller trial took about 15 minutes on a
+  4-processor Intel or AMD machine; it compiled none of Plutos's own programs, and this build
+  compiles some of them first, so expect longer. Setting up Docker's build images the first
+  time adds more. Under emulation on Apple silicon, expect several times as long. Building
+  the real packages yourself compiles all of Plutos, which takes longer still.
 - **An internet connection.** The build downloads Ubuntu 26.04's packages.
 
 The build needs `--privileged`, because making the image mounts file systems inside the
@@ -44,7 +46,8 @@ own, then the image.
 
 ## Build an image with the real packages
 
-You need the real `amd64` packages in one folder. Either:
+You need the real packages for Intel and AMD PCs (their names end in `amd64.deb` or
+`all.deb`) in one folder. Either:
 
 - download the `deb-amd64` files from a run of the release workflow
   (`.github/workflows/release.yml`), or
@@ -96,9 +99,10 @@ os/docker/os-run.sh --privileged os/image/build-iso.sh --stub-pikko \
 ## Start the image in QEMU
 
 QEMU is a program that pretends to be a whole computer, so you can start the image without
-a USB stick. It runs inside Docker too (the "run" side of `os/docker/os-run.sh`), using the
-helpers in `os/docker/qemu.sh`. QEMU there has no window; it saves pictures of the screen
-instead.
+a USB stick. It runs inside Docker too. `os/docker/os-run.sh` has two kinds of container:
+one that builds (the default) and one that starts images in QEMU (`--role run`). The
+helpers it uses are in `os/docker/qemu.sh`. QEMU there has no window; it saves pictures of
+the screen instead.
 
 To start your image like a USB stick (with Secure Boot on, and without ever writing to the
 ISO) and save a picture of the screen every minute for 15 minutes:
@@ -120,10 +124,11 @@ os/docker/os-run.sh --privileged --both os/docker/image-tests/t_boot.sh
 To give it your own image, add its path, such as `/work/iso/pikko-os-0.0.0-amd64.iso`,
 at the end.
 
-QEMU emulates the processor, so starting takes a few minutes. On a Linux PC with KVM, put
-`QEMU_ALLOW_KVM=1` before the command (and `--privileged` after `os/docker/os-run.sh`, so
-the container can reach `/dev/kvm`): QEMU then uses the processor directly, which is much
-faster.
+QEMU pretends to be the processor too, so starting takes a few minutes. On a Linux PC whose
+processor can run another system directly (KVM, built into Linux; `/dev/kvm` exists when it
+is there), put `QEMU_ALLOW_KVM=1` before the command and `--privileged` after
+`os/docker/os-run.sh`, so the container can reach `/dev/kvm`. QEMU then uses the processor
+directly, which is much faster.
 
 ## More
 
