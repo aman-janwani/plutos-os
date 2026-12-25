@@ -21,6 +21,12 @@ Issues labelled [help wanted](https://github.com/plutos-operating-system/plutos-
 
 You need [Rust](https://rustup.rs) 1.93.1, the version CI uses (`rustup toolchain install 1.93.1 --component clippy,rustfmt`). Tests of the desktop also need Docker; the interface is built and tested inside it, so you don't need Node on your computer.
 
+On Linux, the core also needs a C compiler and the files for building against two system libraries, Flatpak and xkbcommon, which CI installs too. On Ubuntu:
+
+```sh
+sudo apt install build-essential pkg-config libflatpak-dev libxkbcommon-dev
+```
+
 ```sh
 # The assistant's core, on Linux or a Mac
 cd core && cargo test --workspace
