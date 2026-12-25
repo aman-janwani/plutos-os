@@ -1,8 +1,8 @@
 // Music as a white window (board PvMusic): the pages in the middle at the top,
 // the song that plays with its queue under it, and Play / Pause at the bottom.
 import { expect, test } from "@playwright/test";
-import { appCalls } from "./harness";
-import { openMusic } from "./music-view";
+import { appCalls, setReply } from "./harness";
+import { openMusic, PLAYER } from "./music-view";
 
 const AGAIN = "Look through the Music folder again";
 
@@ -52,4 +52,13 @@ test("golden music-now", async ({ page }) => {
 test("golden music-mixes", async ({ page }) => {
   await page.mouse.move(0, 0);
   await expect(page).toHaveScreenshot("music-mixes.png");
+});
+
+test("the seek slider says hours in a long recording, and minutes and seconds in a song", async ({ page }) => {
+  await page.getByRole("tab", { name: "Now playing" }).click();
+  const seek = page.getByRole("slider", { name: "Seek" });
+  await expect(seek).toHaveAttribute("aria-valuetext", "1 minute 11 seconds of 3 minutes 42 seconds");
+  const long = { ...PLAYER.now, id: 9, title: "A long talk", duration: 3725 };
+  await setReply(page, "music_queue", { ...PLAYER, now: long, position: 3600, queue: [long], queue_total: 1 });
+  await expect(seek).toHaveAttribute("aria-valuetext", "1 hour of 1 hour 2 minutes 5 seconds");
 });
