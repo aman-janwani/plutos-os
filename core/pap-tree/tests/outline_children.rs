@@ -200,3 +200,71 @@ fn viewport_only_counts_and_reads_only_rows_on_screen() {
         Some("Order 100")
     );
 }
+
+/// A window with a list of 100 rows, each a row named "Row {i}" holding 12
+/// labels, so the 400-line budget runs out inside the page.
+fn wide_rows() -> Mirror {
+    let rows: Vec<u64> = (0..100).map(|i| 1_000 + i).collect();
+    let mut nodes = vec![
+        Node {
+            children: vec![2],
+            ..node(1, Role::Window, "Files")
+        },
+        Node {
+            children: rows,
+            ..node(2, Role::List, "Files")
+        },
+    ];
+    for i in 0..100u64 {
+        let labels: Vec<u64> = (0..12).map(|j| 100_000 + i * 100 + j).collect();
+        nodes.push(Node {
+            children: labels.clone(),
+            ..node(1_000 + i, Role::Row, &format!("Row {i}"))
+        });
+        for (j, id) in labels.into_iter().enumerate() {
+            nodes.push(node(id, Role::Label, &format!("Cell {i}.{j}")));
+        }
+    }
+    Mirror::from_tree(1, 1, nodes, None)
+}
+
+/// The numbers of the rows named on row lines of `out`, in order.
+fn rows_in(out: &str) -> Vec<u64> {
+    out.lines()
+        .filter_map(|l| l.split_once("row \"Row ").map(|(_, r)| r))
+        .filter_map(|r| r.split_once('"').and_then(|(n, _)| n.parse().ok()))
+        .collect()
+}
+
+#[test]
+fn rows_cut_off_by_the_line_budget_are_not_counted_as_read() {
+    let m = wide_rows();
+    let refs = Refs::new(&m);
+    let page = outline_children(&m, &Shape::default(), &refs, 2, 0, 40).unwrap();
+    let shown = rows_in(&page.text);
+    assert!(shown.len() < 40, "the budget should run out: {}", page.text);
+    assert_eq!(page.read, shown.len(), "{}", page.text);
+    assert_eq!(shown.last().copied(), Some(page.read as u64 - 1));
+    assert!(page.text.ends_with(" more not shown"), "{}", page.text);
+
+    // The next page starts at the first row the text did not reach.
+    let next = outline_children(&m, &Shape::default(), &refs, 2, page.read, 40).unwrap();
+    assert_eq!(rows_in(&next.text).first().copied(), Some(page.read as u64));
+}
+
+#[test]
+fn paging_wide_rows_never_skips_a_row() {
+    let m = wide_rows();
+    let refs = Refs::new(&m);
+    let mut seen = Vec::new();
+    let mut from = 0;
+    loop {
+        let page = outline_children(&m, &Shape::default(), &refs, 2, from, 40).unwrap();
+        if page.read == 0 {
+            break;
+        }
+        seen.extend(rows_in(&page.text));
+        from += page.read;
+    }
+    assert_eq!(seen, (0..100).collect::<Vec<u64>>());
+}

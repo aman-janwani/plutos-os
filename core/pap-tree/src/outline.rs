@@ -227,6 +227,9 @@ struct Budget {
     lines: Vec<String>,
     max: usize,
     over: usize,
+    /// How many top-level items (depth 0) were reached while a line was
+    /// still free: for [`outline_children`], the children it really read.
+    reached: usize,
 }
 
 impl Budget {
@@ -235,7 +238,13 @@ impl Budget {
             lines: Vec::new(),
             max,
             over: 0,
+            reached: 0,
         }
+    }
+
+    /// Whether a line is still free.
+    fn has_room(&self) -> bool {
+        self.lines.len() < self.max
     }
 
     /// Adds a line that stands for `count` lines.
@@ -400,7 +409,9 @@ pub struct ChildrenRead {
     pub text: String,
     /// How many children the parent has (those the outline would show).
     pub total: usize,
-    /// How many of them were read.
+    /// How many of them were read: those whose own line is in the text. The
+    /// line budget can end the text before the page does, and the next page
+    /// starts at `from + read`.
     pub read: usize,
     /// "rows" under a list, table, grid or tree, else "items": the word the
     /// elision lines use.
@@ -473,10 +484,13 @@ pub fn outline_children(
         HashSet::from([parent]),
         &mut out,
     );
+    // The line budget can run out inside the page: only the children whose
+    // own line is in the text were read, and the next page starts after them.
+    let read = out.reached.min(end - from);
     Some(ChildrenRead {
         text: out.finish(),
         total,
-        read: end - from,
+        read,
         word,
     })
 }
@@ -521,6 +535,9 @@ fn walk_outline(
         };
         if !seen.insert(id) || !shown(n) {
             continue;
+        }
+        if depth == 0 && out.has_room() {
+            out.reached += 1;
         }
         let mut kids: Vec<u64> = n
             .children
