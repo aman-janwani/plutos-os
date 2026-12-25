@@ -585,6 +585,33 @@ async fn titles_with_no_letters_and_long_titles_make_good_names() {
         "a".repeat(79),
         "the letter and its sign are both left out"
     );
+
+    // Joiners at either end are dropped; so is a virama left at the end by a cut.
+    // (U+0B95 ka, U+0BCD virama, U+0BB7 sha: a joined letter.)
+    let tamil_word = "\u{ba4}\u{bae}\u{bbf}\u{bb4}\u{bcd}";
+    let cases = [
+        (format!("{}\u{200d}b", "a".repeat(79)), "a".repeat(79)),
+        ("\u{200d}\u{200c}abc".to_string(), "abc".to_string()),
+        (
+            format!("{}\u{b95}\u{bcd}\u{bb7}", "a".repeat(78)),
+            "a".repeat(78) + "\u{b95}",
+        ),
+        // A title that ends in a virama on its own is kept whole.
+        (tamil_word.to_string(), tamil_word.to_string()),
+    ];
+    for (title, want) in cases {
+        let e = env();
+        let g = FakeGen {
+            place: Where::Device,
+            template: false,
+            title,
+            seen: Mutex::new(vec![]),
+        };
+        let ex = executor(&e, Arc::new(g), Arc::new(TouchRunner::default()));
+        let (r, ..) = make(&ex, json!({"kind": "doc", "prompt": "x"})).await;
+        let p = PathBuf::from(r["path"].as_str().unwrap());
+        assert_eq!(p.file_stem().unwrap().to_str().unwrap(), want);
+    }
 }
 
 #[tokio::test]
