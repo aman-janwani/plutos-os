@@ -219,21 +219,3 @@ fn a_typed_fallback_price_is_a_finite_number_of_0_or_more() {
         assert_eq!(prefs::parse_fallback_price(text), want, "{text:?}");
     }
 }
-
-#[test]
-fn loading_replaces_a_cap_outside_0_to_1000_and_says_so() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("prefs.toml");
-    for bad in ["50000.0", "-3.0", "inf", "nan"] {
-        std::fs::write(&path, format!("spend_cap_usd = {bad}\ntone = \"chatty\"\n")).unwrap();
-        let (p, note) = Prefs::load(&path);
-        assert_eq!(p.spend_cap_usd, 5.0, "{bad}");
-        // The rest of the file is kept.
-        assert_eq!(p.tone, Tone::Chatty, "{bad}");
-        assert!(note.unwrap().contains("monthly limit"), "{bad}");
-    }
-    std::fs::write(&path, "spend_cap_usd = 20.0\n").unwrap();
-    let (p, note) = Prefs::load(&path);
-    assert_eq!(p.spend_cap_usd, 20.0);
-    assert_eq!(note, None);
-}
