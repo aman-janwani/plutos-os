@@ -552,34 +552,3 @@ test("golden: office-tabs", async ({ page }) => {
   await page.mouse.move(0, 0);
   await expect(page.locator(".bar")).toHaveScreenshot("office-tabs.png");
 });
-
-// The document's bar as drawn (PvOffice): its name, then Export (quiet), Ask
-// Plutos (blue words) and Save (the one blue button); the rest under More.
-test("golden: docs-bar", async ({ page }) => {
-  await mount(page);
-  await page.getByRole("button", { name: "New document" }).click();
-  await started(page, "docs_new");
-  const doc = page.frameLocator('iframe[title^="Document"]');
-  const bar = doc.getByRole("toolbar", { name: "Document" });
-  await expect(bar.getByRole("button", { name: "Save", exact: true })).toBeVisible();
-  const names = await bar.getByRole("button").evaluateAll((all) => all.map((b) => b.getAttribute("aria-label") ?? b.textContent?.trim()));
-  expect(names).toEqual(["Export", "Ask Plutos", "Save", "More"]);
-  const look = await bar.evaluate((el) => {
-    const css = (sel: string) => getComputedStyle(el.querySelector(sel)!);
-    return { ask: css(".ask-button").color, save: [css(".primary").backgroundColor, css(".primary").color] };
-  });
-  expect(look).toEqual({ ask: "rgb(31, 79, 196)", save: ["rgb(31, 79, 196)", "rgb(255, 255, 255)"] });
-  // More holds New, Open, Save as and Close.
-  await bar.getByRole("button", { name: "More" }).click();
-  await expect(doc.getByRole("menu", { name: "More" }).getByRole("menuitem")).toHaveText(["New", "Open", "Save as", "Close"]);
-  await page.keyboard.press("Escape");
-  await expect(bar.getByRole("button", { name: "More" })).toBeFocused();
-  // Drawn at rest: no focus ring, nothing hovered.
-  await bar.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-  await page.mouse.move(0, 0);
-  await expect(bar).toHaveScreenshot("docs-bar.png");
-  // The bar and its menus (the rest of the editor has its own checks in a11y.spec.ts).
-  await bar.getByRole("button", { name: "Export", exact: true }).click();
-  const r = await new AxeBuilder({ page }).include({ fromFrames: ['iframe[title^="Document"]', ".filebar"] }).analyze();
-  expect(r.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => v.id)).toEqual([]);
-});

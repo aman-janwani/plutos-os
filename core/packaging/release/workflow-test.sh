@@ -184,7 +184,7 @@ done
 guard_box="(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))"
 guard_int="github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))"
 own_runs_on() { # $1: line -> prints box or integration when it is a guarded form
-    for pre in "" "matrix.arch == 'amd64' && " "matrix.os == 'ubuntu-24.04' && "; do
+    for pre in "" "matrix.arch == 'amd64' && " "matrix.os == 'ubuntu-24.04' && " "matrix.os == 'ubuntu-24.04' && needs.changes.outputs.code == 'true' && "; do
         for hosted in "'ubuntu-24.04'" "matrix.runner" "matrix.os"; do
             [ "$1" = "runs-on: \${{ $pre($guard_box) && fromJSON('[\"self-hosted\", \"hetzner\"]') || $hosted }}" ] && { echo box; return 0; }
             [ "$1" = "runs-on: \${{ $pre($guard_int) && fromJSON('[\"self-hosted\", \"integration\"]') || $hosted }}" ] && { echo integration; return 0; }
@@ -295,9 +295,20 @@ fi
 awk '/^  [a-z][a-z0-9-]*:[ \t]*$/ { job = $1 } /^    if: / { cond[job] = $0 } /^    runs-on: .*"integration"/ { if (cond[job] !~ /needs\.changes\.outputs\.full == .true./) { print job; bad = 1 } } END { exit bad }' "$ci" \
     || fail "ci.yml: a job reaches integration outside a full run"
 # The unit jobs gate a merge: they run on every pull request with code changes.
-for job in test packaging-scripts notices desktop-logic desktop-lint core-office core-appsrc pap; do
+for job in test packaging-scripts notices desktop-lint core-office core-appsrc pap; do
     job_text "$job" | grep -q "^    if: needs.changes.outputs.code == 'true'" || fail "ci.yml: $job is not a unit job"
 done
+# desktop-logic is a matrix job: skipped by a job-level if, it reports one
+# check named just desktop-logic, and the required check
+# "desktop-logic (ubuntu-24.04)" never appears, so a docs-only pull request
+# can't merge. So it has no job-level if, and every step asks for code.
+if job_text desktop-logic | grep -q '^    if: '; then fail "ci.yml: desktop-logic has a job-level if (skipped, it loses its required check name)"; fi
+job_text desktop-logic | awk '
+    function check() { if (step != "" && step !~ /if: (always\(\) && )?needs\.changes\.outputs\.code == .true./) { print step; bad = 1 } step = "" }
+    /^    steps:/ { s = 1; next }
+    s && /^      - / { check() }
+    s && !/^[ \t]*#/ { step = step $0 "\n" }
+    END { check(); exit bad }' || fail "ci.yml: a desktop-logic step (above) runs without code changes"
 # The PAP conformance app runs in the full run: os-labwc's three shards
 # together run every cc-test and every SP1 session test once,
 # t_pap_conformance.sh among them.

@@ -305,6 +305,9 @@ jobs:
       - run: sh core/packaging/release/workflow-test.sh
       # No brown left over from the old look (tools/old-colours.allow has the exceptions).
       - run: node --test tools/old-colours.test.mjs && node tools/old-colours.mjs
+      # The shell's restart rules on a real systemd: the safe desktop only once
+      # systemd gives up on pikko-shell.service (needs root and systemd as PID 1).
+      - run: sudo bash desktop/session/tests/shell-restart.sh
 
   # The third-party notices every package ships (core/packaging/
   # THIRD-PARTY-NOTICES.txt) match the crates and npm packages locked now.
@@ -337,7 +340,7 @@ jobs:
       - if: runner.environment == 'github-hosted'
         uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: '^24.24.0'
           cache: npm
           cache-dependency-path: desktop/ui/package-lock.json
       - if: runner.environment == 'github-hosted'
@@ -362,40 +365,45 @@ jobs:
 
   # The Plutos desktop (desktop/). Pure logic on the hosts; everything that
   # links GTK, WebKit or Wayland runs in Ubuntu 26.04 containers.
+  # No job-level if: a skipped matrix job reports one check named just
+  # desktop-logic, and the merge rule needs "desktop-logic (ubuntu-24.04)".
+  # So the job always runs; when code is false (only *.md changed) it runs on
+  # GitHub's runner and skips every step (each asks for code), reporting the
+  # required name as a success.
   desktop-logic:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
         # macOS in a full run only.
         os: ${{ fromJSON(needs.changes.outputs.full == 'true' && '["ubuntu-24.04", "macos-15"]' || '["ubuntu-24.04"]') }}
-    runs-on: ${{ matrix.os == 'ubuntu-24.04' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))) && fromJSON('["self-hosted", "hetzner"]') || matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-24.04' && needs.changes.outputs.code == 'true' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))) && fromJSON('["self-hosted", "hetzner"]') || matrix.os }}
     timeout-minutes: 45
     steps:
       # Our runners keep their workspace: start from an empty one (nothing a
       # job before left, its .git hooks and config included, survives).
       - name: Start from an empty workspace (self-hosted)
-        if: runner.environment == 'self-hosted'
+        if: needs.changes.outputs.code == 'true' && runner.environment == 'self-hosted'
         working-directory: ${{ runner.temp }}
         run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
-      - uses: actions/checkout@v7
+      - if: needs.changes.outputs.code == 'true'
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
       # This runner's rig image and cache volumes (tools/ci-run.sh runs the
       # commands in the rig). The rig's user writes into the checkout (the
       # generated TypeScript, the notices), so it may.
       - name: This computer's caches (self-hosted)
-        if: runner.environment == 'self-hosted'
+        if: needs.changes.outputs.code == 'true' && runner.environment == 'self-hosted'
         run: |
           tools/box-ci-cache.sh room 60
           tools/box-ci-cache.sh env >> "$GITHUB_ENV"
           chmod -R a+rwX .
-      - if: runner.environment == 'github-hosted'
+      - if: needs.changes.outputs.code == 'true' && runner.environment == 'github-hosted'
         uses: dtolnay/rust-toolchain@1.93.1
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
+      - if: needs.changes.outputs.code == 'true' && runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop
@@ -403,30 +411,34 @@ jobs:
       # files (no GTK, WebKit or Wayland, so they build on macOS too), apps-gen,
       # and each framework app's backend, which desktop/apps/apps.gen.sh lists
       # (without its host feature it has no GLib either). The list may be empty.
-      - run: tools/ci-run.sh bash -c '. desktop/apps/apps.gen.sh || exit 1; set --; for c in $APPS_GEN_CRATES; do set -- "$@" -p "$c"; done; cargo test --manifest-path desktop/Cargo.toml --locked -p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office -p pikko-ringer -p pikko-signin-core -p pikko-browser-core -p pikko-apps-gen "$@"'
+      - if: needs.changes.outputs.code == 'true'
+        run: tools/ci-run.sh bash -c '. desktop/apps/apps.gen.sh || exit 1; set --; for c in $APPS_GEN_CRATES; do set -- "$@" -p "$c"; done; cargo test --manifest-path desktop/Cargo.toml --locked -p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office -p pikko-ringer -p pikko-signin-core -p pikko-browser-core -p pikko-apps-gen "$@"'
       # The registries are generated from desktop/apps/*/app.toml and
       # committed: this fails, naming each file, when running apps-gen would
       # change one (run `npm run apps:gen` in desktop/ui and commit).
-      - run: tools/ci-run.sh cargo run --manifest-path desktop/Cargo.toml --locked -p pikko-apps-gen -- --check
-      - run: tools/ci-run.sh bash -c '. desktop/apps/apps.gen.sh || exit 1; set --; for c in $APPS_GEN_CRATES; do set -- "$@" -p "$c"; done; cargo clippy --manifest-path desktop/Cargo.toml --locked -p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office -p pikko-ringer -p pikko-signin-core -p pikko-browser-core -p pikko-apps-gen "$@" --all-targets -- -D warnings'
+      - if: needs.changes.outputs.code == 'true'
+        run: tools/ci-run.sh cargo run --manifest-path desktop/Cargo.toml --locked -p pikko-apps-gen -- --check
+      - if: needs.changes.outputs.code == 'true'
+        run: tools/ci-run.sh bash -c '. desktop/apps/apps.gen.sh || exit 1; set --; for c in $APPS_GEN_CRATES; do set -- "$@" -p "$c"; done; cargo clippy --manifest-path desktop/Cargo.toml --locked -p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office -p pikko-ringer -p pikko-signin-core -p pikko-browser-core -p pikko-apps-gen "$@" --all-targets -- -D warnings'
       # Every workspace is rustfmt-clean (formatting only; once, on Linux).
       # Each is checked, and a diff in any of them fails the step (a bare loop
       # kept only the last one's exit code, so core's and desktop's were lost).
-      - if: matrix.os == 'ubuntu-24.04'
+      - if: needs.changes.outputs.code == 'true' && matrix.os == 'ubuntu-24.04'
         run: tools/ci-run.sh bash -c 'bad=""; for w in core desktop os; do cargo fmt --manifest-path "$w/Cargo.toml" --all --check || bad="$bad $w"; done; if [ -n "$bad" ]; then echo "rustfmt found a diff in$bad (run cargo fmt there)" >&2; exit 1; fi'
       # pikko-bridge: tests, clippy and the generated TypeScript check.
-      - run: tools/ci-run.sh bash desktop/bridge/run-tests.sh
+      - if: needs.changes.outputs.code == 'true'
+        run: tools/ci-run.sh bash desktop/bridge/run-tests.sh
       # The rig has no git, so run-tests.sh skipped its committed-copy check there.
       # The framework apps' backends write theirs into desktop/apps/<name>/ui/gen
       # when their tests run (above).
       - name: The bridge's and the apps' TypeScript is committed (self-hosted)
-        if: runner.environment == 'self-hosted'
+        if: needs.changes.outputs.code == 'true' && runner.environment == 'self-hosted'
         run: |
           git diff --exit-code -- desktop/ui/src/gen ':(glob)desktop/apps/*/ui/gen/**' || { echo "run desktop/bridge/run-tests.sh and the apps' backend tests, and commit desktop/ui/src/gen and desktop/apps/*/ui/gen" >&2; exit 1; }
           untracked="$(git ls-files --others --exclude-standard -- desktop/ui/src/gen ':(glob)desktop/apps/*/ui/gen/**')"
           [ -z "$untracked" ] || { echo "not committed: $untracked" >&2; exit 1; }
       - name: Give back the checkout, mark the caches used (self-hosted)
-        if: always() && runner.environment == 'self-hosted'
+        if: always() && needs.changes.outputs.code == 'true' && runner.environment == 'self-hosted'
         run: |
           docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db chown -R "$(id -u):$(id -g)" /w
           tools/box-ci-cache.sh stamp

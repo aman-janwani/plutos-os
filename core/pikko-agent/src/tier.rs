@@ -246,10 +246,12 @@ fn must_ask(action: &str) -> bool {
 }
 
 /// Single actions held to "asks first" (the families above are held whole).
-/// Sending, deleting and spending on screen can't be taken back.
-const ALWAYS_ASK: [&str; 5] = [
+/// A file that runs by itself at sign-in, and sending, deleting and spending
+/// on screen, can't be taken back.
+const ALWAYS_ASK: [&str; 6] = [
     "network.disconnect",
     "files.delete",
+    crate::tools::files_write::SIGN_IN_ACTION,
     "screen.send",
     "screen.delete",
     "screen.spend",

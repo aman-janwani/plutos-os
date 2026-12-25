@@ -2539,6 +2539,7 @@ name = "pikko-apps-registry"
 version = "0.1.0"
 dependencies = [
  "pikko-monitor",
+ "pikko-podcasts",
  "plutos-app",
 ]
 
@@ -2891,6 +2892,23 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "walkdir",
+]
+
+[[package]]
+name = "pikko-podcasts"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "gstreamer",
+ "gtk4",
+ "pikko-apps-core",
+ "plutos-app",
+ "serde",
+ "serde_json",
+ "soup3",
+ "tempfile",
+ "ts-rs",
+ "uuid",
 ]
 
 [[package]]

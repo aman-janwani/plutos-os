@@ -23,6 +23,7 @@ pub const APP_NAMESPACES: &[(&str, &[&str])] = &[
     ("org.pikkoos.Camera", &["camera"]),
     ("org.pikkoos.Docs", &["docs"]),
     ("org.pikkoos.Monitor", &["monitor"]),
+    ("org.pikkoos.Podcasts", &["podcasts"]),
     ("org.pikkoos.Sheets", &["sheets"]),
     ("org.pikkoos.Slides", &["slides"]),
     ("org.pikkoos.Terminal", &[]),

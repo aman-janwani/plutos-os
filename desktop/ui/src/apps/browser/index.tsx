@@ -122,4 +122,6 @@ function Browser({ app }: { app: AppApi }) {
   );
 }
 
-startApp((app) => <Browser app={app} />);
+// A private window is dark from its first frame; every other one is white.
+const privateWindow = new URLSearchParams(location.search).get("private") === "1";
+startApp((app) => <Browser app={app} />, { look: privateWindow ? "dark" : "light" });
