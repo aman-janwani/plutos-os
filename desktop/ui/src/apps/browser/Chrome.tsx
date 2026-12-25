@@ -1,5 +1,6 @@
 // The chrome: the tab strip (Task 45c), the bar (back, forward, reload or
-// stop, the address, the star and the menu button, Task 45b and 45d), the
+// stop, the address, the star, the downloads and the menu button, Task 45b
+// and 45d), the new tab page (NewTab.tsx) while the tab has none, the
 // bars that ask or tell (the update, "Send the form again?", find, a site's
 // question, saving a sign-in, the known-sites bar, a tab's note) and the
 // page area under them. The host keeps the page view over the page area, so
@@ -17,6 +18,7 @@ import { CompatBar, signInText } from "./CompatBar";
 import { FindBar } from "./FindBar";
 import { FirstRun } from "./FirstRun";
 import { menu } from "./Menu";
+import { NewTab } from "./NewTab";
 import { PermissionBar } from "./PermissionBar";
 import { Refused } from "./Refused";
 import { ResendBar } from "./ResendBar";
@@ -61,8 +63,8 @@ function usePageArea(on: boolean) {
   return area;
 }
 
-const Icon = ({ d }: { d: string }) => (
-  <svg class="br-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+const Icon = ({ d, kind = "" }: { d: string; kind?: string }) => (
+  <svg class={`br-icon ${kind}`} viewBox="0 0 20 20" aria-hidden="true" focusable="false">
     <path d={d} />
   </svg>
 );
@@ -71,6 +73,9 @@ const BACK = "M12.5 4.5 7 10l5.5 5.5";
 const FORWARD = "M7.5 4.5 13 10l-5.5 5.5";
 const RELOAD = "M15.5 10a5.5 5.5 0 1 1-1.6-3.9M15.5 4v3h-3";
 const STOP = "M5.5 5.5l9 9M14.5 5.5l-9 9";
+const STAR = "m10 3.3 2 4.2 4.7.6-3.4 3.2.9 4.6-4.2-2.3-4.2 2.3.9-4.6-3.4-3.2 4.7-.6z";
+const DOWN = "M10 4v8.5M6.7 9.2 10 12.5l3.3-3.3M4.2 16.5h11.6";
+const MORE = "M5 10h.01M10 10h.01M15 10h.01";
 
 export interface Asks {
   firstRun: BrowserFirstRun | null;
@@ -130,9 +135,11 @@ export function Chrome({ state, focusAsk, asks }: { state: BrowserState; focusAs
         </div>
       ) : null}
       {asks.restart && !refused ? <RestartBar note={asks.restartNote} /> : null}
-      {refused ? null : <Tabs tabs={state.tabs} front={state.front} webApp={webApp !== null} />}
-      <div class="br-bar" role="toolbar" aria-label={webApp ? webApp.name : "Browser"}>
+      <div class="br-top">
         {priv ? <span class="br-private-label">Private</span> : null}
+        {refused ? null : <Tabs tabs={state.tabs} front={state.front} webApp={webApp !== null} />}
+      </div>
+      <div class="br-bar" role="toolbar" aria-label={webApp ? webApp.name : "Browser"}>
         <button
           type="button"
           class="br-key"
@@ -189,9 +196,19 @@ export function Chrome({ state, focusAsk, asks }: { state: BrowserState; focusAs
                 disabled={empty || priv}
                 onClick={() => bookmark({ kind: "toggle" })}
               >
-                <span aria-hidden="true">{tools.bookmarked ? "★" : "☆"}</span>
+                <Icon d={STAR} kind={tools.bookmarked ? "br-star-on" : ""} />
               </button>
             )}
+            <button
+              type="button"
+              class="br-key"
+              aria-label="Downloads"
+              title="Downloads"
+              aria-expanded={tools.popover === "downloads"}
+              onClick={() => menu(tools.popover === "downloads" ? "close" : "downloads")}
+            >
+              <Icon d={DOWN} />
+            </button>
             <button
               type="button"
               class="br-key"
@@ -201,7 +218,7 @@ export function Chrome({ state, focusAsk, asks }: { state: BrowserState; focusAs
               aria-expanded={tools.popover === "menu"}
               onClick={() => menu(tools.popover ? "close" : "show")}
             >
-              <span aria-hidden="true">⋯</span>
+              <Icon d={MORE} kind="br-more" />
             </button>
           </>
         )}
@@ -244,7 +261,7 @@ export function Chrome({ state, focusAsk, asks }: { state: BrowserState; focusAs
         <Refused onFirefox={() => appCall({ call: "browser_open_firefox" })} />
       ) : (
         <div class="br-page" ref={area} data-testid="page-area" role="region" aria-label="Page">
-          {empty && !webApp ? <p class="br-hint">Type a web address to open a page.</p> : null}
+          {!webApp && (!tab || tab.blank) ? <NewTab key={tab?.id ?? 0} tab={tab?.id ?? null} priv={priv} /> : null}
         </div>
       )}
     </div>

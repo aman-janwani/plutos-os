@@ -10,6 +10,7 @@ import { About } from "../About";
 import { Bookmarks } from "../Bookmarks";
 import { Downloads } from "../Downloads";
 import { Menu, menu } from "../Menu";
+import "../browser.css";
 import "../tools.css";
 
 function Popover() {
@@ -40,7 +41,7 @@ function Popover() {
   const tools = state?.tools;
   if (!tools?.popover) return null;
   return (
-    <div class="bt-pop">
+    <div class={state?.private ? "bt-pop browser-private" : "bt-pop"}>
       {tools.popover !== "menu" ? (
         <button type="button" class="bt-back" onClick={() => menu("show")}>
           ‹ Menu
@@ -54,4 +55,4 @@ function Popover() {
   );
 }
 
-startApp(() => <Popover />);
+startApp(() => <Popover />, { look: "light" });

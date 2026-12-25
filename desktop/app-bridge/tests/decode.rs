@@ -1026,6 +1026,7 @@ fn browser_state_is_the_event_the_chrome_reads() {
             note: None,
             needs_firefox: None,
             readable: false,
+            blank: false,
         }],
         window: 1,
         private: false,
