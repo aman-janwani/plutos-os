@@ -322,6 +322,9 @@ impl AppBackend for Settings {
             | AppCall::AiNeverShowList
             | AppCall::AiNeverShowSet { .. }
             | AppCall::AiPrivacyDashboard
+            | AppCall::AiRepeats
+            | AppCall::AiRepeatsSet { .. }
+            | AppCall::AiRepeatsClear
             | AppCall::DevInfo
             | AppCall::DevSetSsh { .. }) => self.inner.handle_ai(c, &self.agent(ctx)?).await,
             c @ (AppCall::PhoneInfo

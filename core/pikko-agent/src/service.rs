@@ -386,9 +386,7 @@ impl Service {
             jobs: crate::standing::JobManager::in_memory(),
             journal: None,
             clock: None,
-            repeats: crate::repeats::Repeats::in_memory(Arc::new(
-                crate::standing::SystemClock,
-            )),
+            repeats: crate::repeats::Repeats::in_memory(Arc::new(crate::standing::SystemClock)),
         }
     }
 

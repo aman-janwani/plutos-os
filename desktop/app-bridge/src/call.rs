@@ -1350,6 +1350,17 @@ pub enum AppCall {
     AiNeverShowSet {
         apps: Vec<String>,
     },
+    /// "Suggest small apps for jobs I repeat": the switch, what was noticed
+    /// and which jobs fill an app (an
+    /// [`AiRepeatsReply`](crate::ai::AiRepeatsReply)).
+    AiRepeats,
+    /// The switch (off until the person turns it on). Replies like `AiRepeats`.
+    AiRepeatsSet {
+        on: bool,
+    },
+    /// Forgets what was noticed, every "don't suggest" and every job that
+    /// fills an app. Replies like `AiRepeats`.
+    AiRepeatsClear,
     /// The cloud log and what is using the camera and microphone now (an
     /// [`AiPrivacyReply`](crate::ai::AiPrivacyReply)).
     AiPrivacyDashboard,
@@ -2491,6 +2502,9 @@ impl AppCall {
             | AppCall::AiNeverShowList
             | AppCall::AiNeverShowSet { .. }
             | AppCall::AiPrivacyDashboard
+            | AppCall::AiRepeats
+            | AppCall::AiRepeatsSet { .. }
+            | AppCall::AiRepeatsClear
             | AppCall::AiPapRights
             | AppCall::AiPapSet { .. }
             | AppCall::PhoneInfo

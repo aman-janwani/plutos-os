@@ -3290,6 +3290,7 @@ mod home {
             serde_json::json!({"call":"home_clock_act","args":{"id":3,"kind":"alarm","title":"7:00","act":"turn_off"}}),
             serde_json::json!({"call":"home_jobs"}),
             serde_json::json!({"call":"home_job_act","args":{"id":Uuid::nil(),"act":"run_now"}}),
+            serde_json::json!({"call":"home_offer_answer","args":{"id":Uuid::nil(),"answer":"not_now"}}),
             serde_json::json!({"call":"home_side_panel","args":{"on":true}}),
             serde_json::json!({"call":"review_open","args":{"run":Uuid::nil()}}),
             serde_json::json!({"call":"review_undo","args":{"run":Uuid::nil(),"line":null,"confirm":false}}),

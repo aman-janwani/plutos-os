@@ -422,7 +422,10 @@ async fn a_scheduled_job_is_offered_an_app_and_the_brief_never_anything() {
     assert_eq!(o.len(), 1, "{all:?}");
     assert_eq!(o[0].kind, OfferKind::App);
     assert_eq!(o[0].make_label, "Make it");
-    assert!(o.iter().all(|o| o.job == id), "the brief ran too, never offered");
+    assert!(
+        o.iter().all(|o| o.job == id),
+        "the brief ran too, never offered"
+    );
 }
 
 #[tokio::test]
@@ -575,7 +578,10 @@ fn turning_it_off_forgets_what_was_counted() {
     rep.set_on(false);
     rep.set_on(true);
     clock.set(at(2026, 12, 3, 9, 0, IST));
-    assert!(rep.after_run(&facts, true).is_none(), "the two days were forgotten");
+    assert!(
+        rep.after_run(&facts, true).is_none(),
+        "the two days were forgotten"
+    );
     let v = rep.view(&|_| Some("Bills".into()), "");
     assert_eq!(v.noticed[0].days, 1);
 }
@@ -688,7 +694,10 @@ async fn make_it_asks_first_and_then_the_job_fills_only_that_app() {
         Response::NeedsApproval { id, .. } => id,
         other => panic!("apps.make asks first: {other:?}"),
     };
-    assert!(r.made.lock().unwrap().is_empty(), "nothing made before the yes");
+    assert!(
+        r.made.lock().unwrap().is_empty(),
+        "nothing made before the yes"
+    );
     assert_eq!(r.svc.repeats.feed_for(id), None);
     // The yes: the app is made (here the fake store answer), and the
     // settled event links the job to it.
@@ -698,7 +707,15 @@ async fn make_it_asks_first_and_then_the_job_fills_only_that_app() {
     let ev = drain(&mut rx);
     let settled = ev
         .iter()
-        .find(|e| matches!(e, Response::ApprovalSettled { how: Settled::Approved, .. }))
+        .find(|e| {
+            matches!(
+                e,
+                Response::ApprovalSettled {
+                    how: Settled::Approved,
+                    ..
+                }
+            )
+        })
         .expect("settled");
     assert_eq!(
         r.svc.repeats.observe(settled),

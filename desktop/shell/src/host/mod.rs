@@ -5219,6 +5219,7 @@ async fn handle(
         | Call::HomeJobs
         | Call::HomeJobCreate { .. }
         | Call::HomeJobAct { .. }
+        | Call::HomeOfferAnswer { .. }
         | Call::ReviewOpen { .. }
         | Call::ReviewUndo { .. }
         | Call::ReviewAccept { .. }

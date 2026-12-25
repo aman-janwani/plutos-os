@@ -583,7 +583,9 @@ impl JobManager {
             return refused("The morning brief keeps its own time.".into());
         }
         match &schedule {
-            JobSchedule::Daily { at } | JobSchedule::Weekly { at, .. } if parse_at(at).is_none() => {
+            JobSchedule::Daily { at } | JobSchedule::Weekly { at, .. }
+                if parse_at(at).is_none() =>
+            {
                 return refused(
                     "I couldn't read that time. Use hours and minutes, like 18:00.".into(),
                 );

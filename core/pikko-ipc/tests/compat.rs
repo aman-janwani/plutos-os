@@ -1643,7 +1643,10 @@ fn repeat_offers_are_new_types_an_old_agentd_rejects() {
     );
     for (r, line) in [
         (Request::Repeats, r#"{"type":"repeats"}"#),
-        (Request::RepeatsSet { on: true }, r#"{"type":"repeats_set","on":true}"#),
+        (
+            Request::RepeatsSet { on: true },
+            r#"{"type":"repeats_set","on":true}"#,
+        ),
         (Request::RepeatsClear, r#"{"type":"repeats_clear"}"#),
     ] {
         assert_eq!(json(&r), line);

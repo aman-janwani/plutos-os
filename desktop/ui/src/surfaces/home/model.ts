@@ -6,6 +6,7 @@ import type { HomeClockRow } from "../../gen/HomeClockRow";
 import type { HomeFile } from "../../gen/HomeFile";
 import type { HomeJob } from "../../gen/HomeJob";
 import type { HomeJobSpec } from "../../gen/HomeJobSpec";
+import type { HomeOfferKind } from "../../gen/HomeOfferKind";
 import type { HomeReviewLine } from "../../gen/HomeReviewLine";
 import type { HomeReviewState } from "../../gen/HomeReviewState";
 import type { HomeSchedule } from "../../gen/HomeSchedule";
@@ -43,6 +44,17 @@ export type Item = Base &
     | { kind: "progress"; job: string; run: string; name: string; step: number; of: number; lines: string[]; open: boolean }
     | { kind: "review"; run: string; job: string; name: string; rev: number }
     | { kind: "job_draft"; spec: HomeJobSpec; state: "draft" | "started" | "dropped"; open: boolean }
+    | {
+        kind: "offer";
+        offer: string;
+        job: string;
+        offer_kind: HomeOfferKind;
+        text: string;
+        make_label: string;
+        /** Not answered yet. */
+        open: boolean;
+        answer?: "make" | "not_now" | "never";
+      }
     | { kind: "notice"; text: string; action?: "start_assistant" | "retry" }
   );
 

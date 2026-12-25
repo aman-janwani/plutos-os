@@ -92,7 +92,7 @@ pub fn days_in_window(days: &[i64], today: i64) -> Vec<i64> {
 
 /// True when `days` hold a repeat on `today`.
 pub fn is_repeat(days: &[i64], today: i64) -> bool {
-    days_in_window(days, today).len() > REPEAT_DAYS
+    days_in_window(days, today).len() >= REPEAT_DAYS
 }
 
 /// True when an offer may come on `today`: none in the last [`OFFER_GAP_DAYS`].
@@ -326,9 +326,6 @@ impl Repeats {
     /// if anything. `apps_possible` is false when no app can be made now
     /// ("This device only", or no made-app store).
     pub fn after_run(&self, run: &RunFacts, apps_possible: bool) -> Option<OfferView> {
-        if std::env::var_os("PIKKO_RED_STUB").is_none() {
-            return None;
-        }
         let mut g = self.lock();
         if !g.form.on || run.brief {
             return None;
@@ -581,9 +578,7 @@ pub fn feed_app(
     text: &str,
 ) -> Result<(), FeedError> {
     let current = store.current(app).map_err(|_| FeedError::NoApp)?;
-    let manifest = store
-        .manifest(app, current)
-        .map_err(|_| FeedError::NoApp)?;
+    let manifest = store.manifest(app, current).map_err(|_| FeedError::NoApp)?;
     if !manifest
         .capabilities
         .contains(&pikko_genapp::Capability::Data)
@@ -606,9 +601,6 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 /// runtime's 256 KB. A link is never followed: a link at `data/` is refused
 /// and one at the key's file is replaced by a real file.
 pub fn write_result(data: &Path, at_unix: i64, text: &str) -> Result<(), FeedError> {
-    if std::env::var_os("PIKKO_RED_STUB").is_none() {
-        return Ok(());
-    }
     match fs::symlink_metadata(data) {
         Ok(m) if m.is_dir() => {}
         Ok(_) => return Err(FeedError::Unsafe),
