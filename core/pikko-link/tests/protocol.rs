@@ -75,6 +75,38 @@ fn frames_round_trip() {
 }
 
 #[test]
+fn an_answer_that_never_reached_agentd_can_be_given_again() {
+    let t0 = Instant::now();
+    let mut q = Questions::new(Duration::from_secs(600));
+    let id = Uuid::new_v4();
+    q.opened(id, t0);
+    assert_eq!(q.take_for_answer(id, true, t0), Ok(()));
+    assert_eq!(q.take_for_answer(id, true, t0), Err(ALREADY_ANSWERED));
+    q.reopen(id);
+    assert!(q.is_open(id));
+    // It keeps the time it had: the clock did not start again.
+    assert!(q.remaining(id, t0 + Duration::from_secs(590)).is_some());
+    assert!(q.remaining(id, t0 + Duration::from_secs(601)).is_none());
+    assert_eq!(q.take_for_answer(id, true, t0), Ok(()));
+    // One that agentd or the computer closed is not brought back.
+    let id2 = Uuid::new_v4();
+    q.opened(id2, t0);
+    q.closed(id2, t0);
+    q.reopen(id2);
+    assert_eq!(q.take_for_answer(id2, true, t0), Err(ALREADY_ANSWERED));
+    // Nor one that was never taken, or that ran out of time.
+    q.reopen(Uuid::new_v4());
+    let id3 = Uuid::new_v4();
+    q.opened(id3, t0);
+    assert_eq!(q.take_for_answer(id3, true, t0), Ok(()));
+    q.reopen(id3);
+    assert_eq!(
+        q.take_for_answer(id3, true, t0 + Duration::from_secs(601)),
+        Err(TOO_LATE)
+    );
+}
+
+#[test]
 fn a_question_takes_one_answer_only() {
     let t0 = Instant::now();
     let mut q = Questions::new(Duration::from_secs(600));
