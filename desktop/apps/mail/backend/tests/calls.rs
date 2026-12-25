@@ -78,7 +78,7 @@ impl Rig {
         })
     }
     fn add(&self) -> Value {
-        self.h.will_type(Some(PASS));
+        self.h.answer_secrets(Some(PASS));
         self.ok(json!({"call": "mail_account_add", "args": {"account": self.spec()}}))
     }
 }
@@ -91,13 +91,13 @@ fn an_account_is_added_with_a_password_typed_in_the_hosts_field() {
     assert_eq!(r.ok(json!({"call": "mail_accounts"})), json!({"accounts": []}));
 
     // Cancel: nothing is saved, and the server was never asked.
-    r.h.will_type(None);
+    r.h.answer_secrets(None);
     let ok = r.ok(json!({"call": "mail_account_add", "args": {"account": r.spec()}}));
     assert_eq!(ok, json!({"account": null}));
     assert_eq!(r.ok(json!({"call": "mail_accounts"})), json!({"accounts": []}));
 
     // A wrong password: the server says no, nothing is saved.
-    r.h.will_type(Some("wrong"));
+    r.h.answer_secrets(Some("wrong"));
     let e = r.err(json!({"call": "mail_account_add", "args": {"account": r.spec()}}));
     assert_eq!(e, "127.0.0.1 didn't accept the user name or app password.");
     assert!(r.store.names().is_empty());
@@ -112,8 +112,8 @@ fn an_account_is_added_with_a_password_typed_in_the_hosts_field() {
     let listed = r.ok(json!({"call": "mail_accounts"}));
     assert_eq!(listed["accounts"][0]["imap_host"], "127.0.0.1");
     assert_eq!(
-        r.h.secrets_asked(),
-        ["App password for Asha@example.org"; 3],
+        r.h.secret_asks().iter().map(|a| (a.title.as_str(), a.field_label.as_str())).collect::<Vec<_>>(),
+        [("App password for Asha@example.org", "App password"); 3],
         "the host's own field each time"
     );
     // The password is nowhere in what the page heard, and not in the file.
@@ -135,7 +135,7 @@ fn a_bad_spec_is_refused_before_anything_is_asked() {
     spec["smtp_host"] = json!("smtp example");
     let e = r.err(json!({"call": "mail_account_add", "args": {"account": spec}}));
     assert_eq!(e, "That outgoing mail server doesn't look right.");
-    assert!(r.h.secrets_asked().is_empty());
+    assert!(r.h.secret_asks().is_empty());
 }
 
 #[test]
@@ -143,7 +143,7 @@ fn without_tls_only_127_0_0_1_is_talked_to() {
     let r = rig();
     let mut spec = r.spec();
     spec["imap_host"] = json!("imap.example.org");
-    r.h.will_type(Some(PASS));
+    r.h.answer_secrets(Some(PASS));
     let e = r.err(json!({"call": "mail_account_add", "args": {"account": spec}}));
     assert_eq!(e, "Without TLS, Mail only talks to 127.0.0.1.");
 }
@@ -317,7 +317,7 @@ fn a_password_turned_off_is_typed_again() {
         r.err(json!({"call": "mail_folders", "args": {"account": ID}})),
         "127.0.0.1 didn't accept the user name or app password."
     );
-    r.h.will_type(Some("new-pass-5678"));
+    r.h.answer_secrets(Some("new-pass-5678"));
     let ok = r.ok(json!({"call": "mail_account_password", "args": {"account": ID}}));
     assert_eq!(ok["account"]["id"], ID);
     assert_eq!(r.store.get("mail:asha@example.org").as_deref(), Some("new-pass-5678"));

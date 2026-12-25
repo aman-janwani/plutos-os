@@ -246,6 +246,17 @@ impl Future for Answer {
 /// cleared from the widget right after it is read, and the answer's memory is
 /// wiped when it is dropped.
 pub async fn ask(parent: &gtk4::Window, title: &str, field_label: &str) -> Option<SecretString> {
+    ask_with(parent, title, field_label, "Save").await
+}
+
+/// [`ask`] with other words on the button that accepts (a framework app's
+/// `AppCtx::ask_secret`: Messages' "Sign in").
+pub async fn ask_with(
+    parent: &gtk4::Window,
+    title: &str,
+    field_label: &str,
+    accept: &str,
+) -> Option<SecretString> {
     let form = build(
         Some(parent),
         &Spec {
@@ -254,7 +265,7 @@ pub async fn ask(parent: &gtk4::Window, title: &str, field_label: &str) -> Optio
             field_label,
             user: None,
             remember: false,
-            accept: "Save",
+            accept,
         },
     );
     let slot = Rc::new(RefCell::new(Slot {

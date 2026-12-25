@@ -20,10 +20,11 @@ use pikko_app_bridge::{
 };
 use pikko_web_host::view::{self, refused_with};
 use plutos_app::registry::Entry;
-use plutos_app::{CallError, Host, Target, owner_prefix, route};
+use plutos_app::{CallError, Host, Secret, SecretAsk, SecretFuture, Target, owner_prefix, route};
 use serde_json::{Value, json};
 
 use crate::backend::{AppBackend, AppCtx};
+use crate::secret_dialog;
 use crate::window::{AppEnv, AppWindow, WindowHandle, shared_call};
 
 /// A framework app's backend as the window sees it: every policy the
@@ -109,8 +110,7 @@ fn from_bridge(e: AppError) -> CallError {
     }
 }
 
-/// A window's page, as a framework app sends it events, and the host's own
-/// password field over it.
+/// A window's page, as a framework app sends it events.
 struct PageHost(WindowHandle);
 
 impl Host for PageHost {
@@ -119,15 +119,14 @@ impl Host for PageHost {
             .emit(&json!({ "event": event, "data": data }).to_string());
     }
 
-    /// The same native prompt Settings uses (`secret_dialog::ask`): what is
-    /// typed goes from the entry to the app's backend and nowhere else.
-    fn ask_secret(&self, title: &str, field: &str) -> plutos_app::SecretFuture {
+    /// The one native secret prompt, above this window; no window, no prompt.
+    fn ask_secret(&self, ask: SecretAsk) -> SecretFuture {
         let parent = self.0.parent();
-        let (title, field) = (title.to_owned(), field.to_owned());
         Box::pin(async move {
             let parent = parent?;
-            let typed = crate::secret_dialog::ask(&parent, &title, &field).await?;
-            Some(plutos_app::Secret::new(typed.expose()))
+            let typed =
+                secret_dialog::ask_with(&parent, &ask.title, &ask.field_label, &ask.accept).await?;
+            Some(Secret::new(typed.expose()))
         })
     }
 }

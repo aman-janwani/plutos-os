@@ -1,5 +1,5 @@
 //! What a call is handled with: which window sent it, a way to tell the
-//! page something later, and the host's own password field.
+//! page something later, and a way to ask the person for a secret.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -8,33 +8,50 @@ use std::sync::atomic::{Ordering, compiler_fence};
 
 use serde_json::Value;
 
-/// Something the person typed in the host's own password field. It has no
-/// `Debug`, `Display`, `Clone` or `Serialize`, so it can't be logged, copied
-/// or sent to a page by accident, and its memory is zeroed when dropped.
-pub struct Secret(Vec<u8>);
+/// What the desktop's own password prompt shows. Plain text, never markup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretAsk {
+    /// The prompt's title ("Password for @rosa:matrix.org").
+    pub title: String,
+    /// What the field is for: its placeholder and accessible name.
+    pub field_label: String,
+    /// The words on the button that accepts ("Sign in").
+    pub accept: String,
+}
+
+/// A secret the person typed in the desktop's own field. It has no `Debug`,
+/// `Display`, `Clone` or `Serialize`, so it can't be printed, copied or sent
+/// anywhere by accident, and its memory is zeroed when it is dropped.
+pub struct Secret {
+    bytes: Vec<u8>,
+}
 
 impl Secret {
     pub fn new(text: &str) -> Secret {
-        Secret(text.as_bytes().to_vec())
+        Secret {
+            bytes: text.as_bytes().to_vec(),
+        }
     }
 
-    /// The text, for the call that stores or uses it and nothing else.
+    /// The text, for the call that uses it and nothing else.
     pub fn expose(&self) -> &str {
-        std::str::from_utf8(&self.0).unwrap_or("")
+        std::str::from_utf8(&self.bytes).unwrap_or("")
     }
 }
 
 impl Drop for Secret {
     fn drop(&mut self) {
-        for b in self.0.iter_mut() {
-            // Volatile, so the writes are not optimised away.
+        for b in self.bytes.iter_mut() {
+            // SAFETY: `b` is a valid, aligned, exclusive reference. A volatile
+            // write is never optimised away, though the memory is freed next.
             unsafe { std::ptr::write_volatile(b, 0) };
         }
         compiler_fence(Ordering::SeqCst);
     }
 }
 
-/// What the host's password field is waiting for.
+/// The answer to [`Host::ask_secret`]: `None` when the person cancelled, or
+/// when the host has no prompt.
 pub type SecretFuture = Pin<Box<dyn Future<Output = Option<Secret>>>>;
 
 /// The host side of a window, as an app sees it.
@@ -42,13 +59,11 @@ pub trait Host {
     /// Sends `{"event": event, "data": data}` to the window's page.
     fn emit(&self, event: &str, data: Value);
 
-    /// Asks the person for a password in the host's own field, drawn over
-    /// the window and never in the page (a page's calls carry no secret).
-    /// `title` heads it; `field` names the field. `None` when they cancel or
-    /// the host has no field.
-    fn ask_secret(&self, title: &str, field: &str) -> SecretFuture {
-        let _ = (title, field);
-        Box::pin(std::future::ready(None))
+    /// Asks the person for a secret in the desktop's own field, above the
+    /// window, never in the page: no call carries a secret, so a page never
+    /// has one to send. A host without a prompt answers `None`.
+    fn ask_secret(&self, _ask: SecretAsk) -> SecretFuture {
+        Box::pin(async { None })
     }
 }
 
@@ -75,9 +90,9 @@ impl AppCtx {
         self.host.emit(event, data);
     }
 
-    /// Asks the person for a password in the host's own field (see
-    /// [`Host::ask_secret`]).
-    pub fn ask_secret(&self, title: &str, field: &str) -> SecretFuture {
-        self.host.ask_secret(title, field)
+    /// Asks the person for a secret in the desktop's own field (see
+    /// [`Host::ask_secret`]). `None`: cancelled.
+    pub fn ask_secret(&self, ask: SecretAsk) -> SecretFuture {
+        self.host.ask_secret(ask)
     }
 }

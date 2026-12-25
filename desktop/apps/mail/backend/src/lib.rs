@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use lettre::message::header::ContentType;
 use lettre::message::{Mailbox, Mailboxes};
-use plutos_app::{App, AppCtx, Call};
+use plutos_app::{App, AppCtx, Call, SecretAsk};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
@@ -280,10 +280,11 @@ impl Mail {
             return Err(BUSY.to_owned());
         }
         let typed = ctx
-            .ask_secret(
-                &format!("App password for {}", spec.address),
-                "App password",
-            )
+            .ask_secret(SecretAsk {
+                title: format!("App password for {}", spec.address),
+                field_label: "App password".to_owned(),
+                accept: "Save".to_owned(),
+            })
             .await;
         self.asking.set(false);
         let Some(typed) = typed else {

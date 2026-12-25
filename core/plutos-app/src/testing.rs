@@ -7,7 +7,7 @@
 
 use std::any::TypeId;
 use std::cell::RefCell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use ts_rs::{Config, TS, TypeVisitor};
 
 use crate::call::{App, DynApp, erase};
-use crate::ctx::{AppCtx, Host, Secret, SecretFuture};
+use crate::ctx::{AppCtx, Host, Secret, SecretAsk, SecretFuture};
 use crate::route::{MAX_CALL_BYTES, Target, route};
 
 pub struct Harness {
@@ -30,11 +30,9 @@ pub struct Harness {
 #[derive(Default)]
 struct Events {
     sent: RefCell<Vec<(String, Value)>>,
-    /// What the person types in the host's password field, next first;
-    /// `None` is Cancel. Nothing queued is Cancel too.
-    typed: RefCell<VecDeque<Option<String>>>,
-    /// The title of each password field asked for.
-    asked: RefCell<Vec<String>>,
+    /// What the desktop's prompt answers; `None`: cancelled.
+    secret: RefCell<Option<String>>,
+    asked: RefCell<Vec<SecretAsk>>,
 }
 
 impl Host for Events {
@@ -42,10 +40,10 @@ impl Host for Events {
         self.sent.borrow_mut().push((event.to_string(), data));
     }
 
-    fn ask_secret(&self, title: &str, _field: &str) -> SecretFuture {
-        self.asked.borrow_mut().push(title.to_owned());
-        let typed = self.typed.borrow_mut().pop_front().flatten();
-        Box::pin(std::future::ready(typed.map(|t| Secret::new(&t))))
+    fn ask_secret(&self, ask: SecretAsk) -> SecretFuture {
+        self.asked.borrow_mut().push(ask);
+        let answer = self.secret.borrow().as_deref().map(Secret::new);
+        Box::pin(async move { answer })
     }
 }
 
@@ -97,18 +95,14 @@ impl Harness {
         self.events.sent.borrow().clone()
     }
 
-    /// The person will type `text` in the next password field the app asks
-    /// for (`None`: they press Cancel).
-    pub fn will_type(&self, text: Option<&str>) {
-        self.events
-            .typed
-            .borrow_mut()
-            .push_back(text.map(str::to_owned));
+    /// What the desktop's password prompt answers from now on, as if the
+    /// person typed it; `None` (the default) is Cancel.
+    pub fn answer_secrets(&self, secret: Option<&str>) {
+        *self.events.secret.borrow_mut() = secret.map(str::to_owned);
     }
 
-    /// The title of every password field the app has asked for, oldest
-    /// first.
-    pub fn secrets_asked(&self) -> Vec<String> {
+    /// Every time the app asked for a secret, oldest first.
+    pub fn secret_asks(&self) -> Vec<SecretAsk> {
         self.events.asked.borrow().clone()
     }
 }
