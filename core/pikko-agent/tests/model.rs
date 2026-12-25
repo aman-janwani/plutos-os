@@ -779,3 +779,12 @@ async fn a_reply_without_usage_leaves_none() {
     client.chat(&msgs(), &[]).await.unwrap();
     assert_eq!(client.last_usage(), None);
 }
+
+#[test]
+fn no_model_set_up_says_a_model_is_needed_and_how_to_add_one() {
+    let text = ModelError::LocalUnavailable.to_string();
+    assert!(text.contains("AI model"), "{text}");
+    assert!(text.contains("Ollama"), "{text}");
+    assert!(text.contains("cloud key"), "{text}");
+    assert!(!text.contains("Is it running?"), "{text}");
+}

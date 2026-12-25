@@ -129,7 +129,9 @@ pub enum ModelError {
     CapReached,
     #[error("The model's answer didn't make sense to me.")]
     BadReply,
-    #[error("I couldn't reach the assistant on this device. Is it running?")]
+    #[error(
+        "I need an AI model for that, and none is set up. Install Ollama and a model that can use tools to run one on this device, or add a cloud key in Settings. If you already did, check that Ollama is running."
+    )]
     LocalUnavailable,
 }
 
