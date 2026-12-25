@@ -600,7 +600,7 @@ fn copy_folder(src: &Path, part: &Path, made: &mut dyn FnMut(&Path)) -> Result<(
         // Both had no links in them when they were checked.
         let from = open_folder(CWD, src, ResolveFlags::NO_SYMLINKS)?;
         let dest = open_folder(CWD, dest, ResolveFlags::NO_SYMLINKS)?;
-        let to = new_folder(&dest, name, part, &mut |_| {})?;
+        let to = make_folder(&dest, name, part, &mut |_| {})?;
         fill(&from, &to, part, made)?;
         set_mode(&to, &fstat(&from)?);
         Ok(())
@@ -636,7 +636,7 @@ fn fill(from: &OwnedFd, to: &OwnedFd, at: &Path, made: &mut dyn FnMut(&Path)) ->
             }
             FileType::Directory => {
                 let inner = open_folder(from, &name, ResolveFlags::NO_SYMLINKS)?;
-                let to_inner = new_folder(to, &name, &at.join(&name), made)?;
+                let to_inner = make_folder(to, &name, &at.join(&name), made)?;
                 fill(&inner, &to_inner, &at.join(&name), made)?;
                 set_mode(&to_inner, &fstat(&inner)?);
             }
@@ -666,7 +666,7 @@ fn fill(from: &OwnedFd, to: &OwnedFd, at: &Path, made: &mut dyn FnMut(&Path)) ->
 
 /// Makes the folder `name` in `folder` and opens it. Where a link or anything
 /// but a folder is in its place by then, it isn't there.
-fn new_folder(
+fn make_folder(
     folder: &OwnedFd,
     name: &OsStr,
     at: &Path,
