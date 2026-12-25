@@ -1860,10 +1860,7 @@ fn carried_words(url: &str) -> Vec<String> {
         }
     }
     for pair in query.split(['&', ';']) {
-        let (key, value) = match pair.split_once('=') {
-            Some((k, v)) => (k, Some(v)),
-            None => ("", Some(pair)),
-        };
+        let (key, value) = pair.split_once('=').unwrap_or(("", pair));
         let plain_key = key.len() <= 16
             && key.bytes().all(|b| {
                 b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'[' | b']')
@@ -1871,9 +1868,7 @@ fn carried_words(url: &str) -> Vec<String> {
         if !plain_key {
             out.push(decoded(key, true));
         }
-        if let Some(v) = value {
-            out.push(decoded(v, true));
-        }
+        out.push(decoded(value, true));
     }
     out.push(decoded(fragment, false));
     out.retain(|w| !w.trim().is_empty());
