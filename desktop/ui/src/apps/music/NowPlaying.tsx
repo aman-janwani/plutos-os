@@ -113,7 +113,7 @@ export function NowPlaying({ player, dragging, onDrag, onPlayer, onError }: Prop
           >
             Shuffle
           </button>
-          <button type="button" class="icon-tool" aria-label="Previous" onClick={() => send({ call: "music_previous" })}>
+          <button type="button" class="icon-tool" aria-label="Previous" disabled={!song} onClick={() => send({ call: "music_previous" })}>
             <LineIcon name="previous" size={18} />
           </button>
           <button
@@ -125,7 +125,7 @@ export function NowPlaying({ player, dragging, onDrag, onPlayer, onError }: Prop
           >
             <LineIcon name={playing ? "pause" : "play"} size={20} />
           </button>
-          <button type="button" class="icon-tool" aria-label="Next" onClick={() => send({ call: "music_next" })}>
+          <button type="button" class="icon-tool" aria-label="Next" disabled={!song} onClick={() => send({ call: "music_next" })}>
             <LineIcon name="next" size={18} />
           </button>
           <button
