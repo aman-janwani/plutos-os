@@ -19,6 +19,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import "@plutos/app/base.css";
 import "./home.css";
 import { call, on, startShellProvider } from "../../lib/bridge";
+import { cannedText } from "../dock/canned";
 import { PROTECTED_ATTR } from "../../lib/protect";
 import { usePresence } from "../../lib/presence";
 import type { AgentCard } from "../../gen/AgentCard";
@@ -166,6 +167,13 @@ function Home() {
       on("home_job_event", (d) => jobEvent(d)),
       on("home_assistant", (d) => setAssistant({ mode: d.mode, name: d.name, provider: d.provider, person: d.person, cloud: d.cloud_configured, online: d.online })),
       on("home_layout", (d) => setPanel(d.panel)),
+      // A one-click ask (Settings' Free up space, the low-disk notice's):
+      // the shell sends it to the page that has the ask box, the home in
+      // this session. Its fixed words go in as if typed.
+      on("dock_canned_ask", (d) => {
+        const words = cannedText(d.kind);
+        if (words !== null) send(words);
+      }),
       on("home_wallpaper", (d) => setBackdrop(backdropOf(d.name))),
       on("home_install", (d) => setCanInstall(d.available)),
       on("indicator", (d) => setOff(d.state.kind === "off")),
