@@ -140,6 +140,31 @@ pub fn latest_occurrence(sched: &JobSchedule, now: i64, offset: i64) -> Option<i
     }
 }
 
+/// Like [`latest_occurrence`], for a zone whose offset changes (summer time).
+/// The wall-clock time is worked out with the offset of `now`; it is then
+/// placed at the first moment that wall-clock time was on the clock. So a
+/// time in the hour that happens twice (clocks going back) is the first one,
+/// and the second never counts as a new time. A time the clocks skip keeps
+/// the plain answer, so the job still runs once, as the clocks jump.
+pub fn latest_occurrence_across_changes(
+    sched: &JobSchedule,
+    now: i64,
+    offset_at: impl Fn(i64) -> i64,
+) -> Option<i64> {
+    let plain = latest_occurrence(sched, now, offset_at(now))?;
+    let wall = plain + offset_at(now);
+    let first = [
+        offset_at(plain),
+        offset_at(plain - 86400),
+        offset_at(plain + 86400),
+    ]
+    .into_iter()
+    .map(|o| wall - o)
+    .filter(|&t| t <= now && offset_at(t) == wall - t)
+    .min();
+    Some(first.unwrap_or(plain))
+}
+
 /// The first time after `now` that `sched` names.
 pub fn next_occurrence(sched: &JobSchedule, now: i64, offset: i64) -> Option<i64> {
     let latest = latest_occurrence(sched, now, offset)?;
@@ -594,7 +619,6 @@ impl JobManager {
     /// once; a due job that has to wait stays due.
     pub fn take_due(&self) -> Vec<DueRun> {
         let now = self.clock.now_unix();
-        let off = self.clock.utc_offset(now);
         let day = self.day_of(now);
         let mut out = Vec::new();
         let mut g = self.lock();
@@ -621,17 +645,20 @@ impl JobManager {
                         JobSchedule::Weekly { .. } => CATCH_UP_WEEKLY_SECS,
                         _ => CATCH_UP_DAILY_SECS,
                     };
-                    let scheduled = match latest_occurrence(&s.spec.schedule, now, off) {
-                        Some(occ) => {
-                            let basis = s
-                                .last_run_unix
-                                .unwrap_or(0)
-                                .max(s.created_unix)
-                                .max(s.resumed_unix);
-                            occ > basis && now - occ < window
-                        }
-                        None => false,
-                    };
+                    let scheduled =
+                        match latest_occurrence_across_changes(&s.spec.schedule, now, |t| {
+                            self.clock.utc_offset(t)
+                        }) {
+                            Some(occ) => {
+                                let basis = s
+                                    .last_run_unix
+                                    .unwrap_or(0)
+                                    .max(s.created_unix)
+                                    .max(s.resumed_unix);
+                                occ > basis && now - occ < window
+                            }
+                            None => false,
+                        };
                     gap_ok && (scheduled || first)
                 });
             if !due {
