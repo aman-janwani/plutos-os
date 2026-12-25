@@ -30,11 +30,10 @@ impl Shared {
                 .any(|i| i.id == id && i.enabled && !i.separator)
         })
     }
-}
 
-impl Shared {
-    /// What came of a `Publish`. No shell on the bus is not a refusal: it gets
-    /// the menu when it comes. Any other error is told, with the shell's words.
+    /// What came of a `Publish`. No shell on the bus, or one that left before
+    /// it answered, is not a refusal: it gets the menu when it comes. Any
+    /// other error is told, with the shell's words.
     fn published(&self, app_id: &str, result: zbus::Result<()>) {
         let why = match result {
             Ok(()) => return,
@@ -43,6 +42,7 @@ impl Shared {
                     name.as_str(),
                     "org.freedesktop.DBus.Error.ServiceUnknown"
                         | "org.freedesktop.DBus.Error.NameHasNoOwner"
+                        | "org.freedesktop.DBus.Error.NoReply"
                 ) =>
             {
                 return;
@@ -54,7 +54,7 @@ impl Shared {
         };
         match lock(&self.on_refused).as_ref() {
             Some(cb) => cb(why),
-            None => eprintln!("pikko-appmenu: {app_id}: the shell refused the menu: {why}"),
+            None => eprintln!("pikko-appmenu: {app_id}: the shell didn't take the menu: {why}"),
         }
     }
 }
@@ -181,8 +181,8 @@ impl AppMenuClient {
         *lock(&self.shared.on_activate) = Some(Box::new(cb));
     }
 
-    /// `cb` gets the shell's words each time it refuses the menu (from the
-    /// bus's thread). Without one, the refusal goes to stderr.
+    /// `cb` gets the shell's words each time it refuses the menu (from
+    /// another thread). Without one, the refusal goes to stderr.
     pub fn on_refused(&self, cb: impl Fn(String) + Send + Sync + 'static) {
         *lock(&self.shared.on_refused) = Some(Box::new(cb));
     }
