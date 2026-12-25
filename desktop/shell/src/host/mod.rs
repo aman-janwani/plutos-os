@@ -5344,6 +5344,10 @@ async fn handle(
             }),
         Call::WindowsAct { id, action } => {
             let host = host.ok_or(NOT_OPEN)?;
+            // A window pressed in the overview: from its own space.
+            if surface == Surface::Overview && action == WindowAction::Activate {
+                return host.overview_bring(id);
+            }
             host.window_act(id, action)?;
             // Switching from the command bar: the bar gets out of the way.
             if surface == Surface::CommandBar && action == WindowAction::Activate {

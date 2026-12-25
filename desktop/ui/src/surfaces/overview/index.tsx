@@ -167,6 +167,13 @@ function Overview() {
     call({ call: "spaces_go", args: { id } }).catch((e: unknown) => setNotice(message(e)));
   };
 
+  /** A window pressed: that window comes up (its space first, when it
+   * isn't the one showing); the space's other windows stay as they are. */
+  const bring = (id: number) => {
+    setNotice("");
+    call({ call: "windows_act", args: { id, action: "activate" } }).catch((e: unknown) => setNotice(message(e)));
+  };
+
   const move = (window_: number, to: number) => {
     setNotice("");
     call({ call: "spaces_move", args: { window: window_, to } }).catch((e: unknown) => setNotice(message(e)));
@@ -363,7 +370,7 @@ function Overview() {
                           data-window={w.id}
                           draggable
                           aria-label={`${w.title}, ${w.app}. Press M to move it to another space.`}
-                          onClick={() => go(s.id)}
+                          onClick={() => bring(w.id)}
                           onDragStart={(e) => {
                             dragging.current = w.id;
                             if (e.dataTransfer) {
