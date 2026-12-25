@@ -221,20 +221,20 @@ pub fn next_steps(plan: &Plan) -> String {
                  \x20  built-in PAP rights: a separate choice, reviewed on its own.\n\
                  \x20      {builtin_line}\n\
                  \n\
-                 Then, from the repository's root:\n"
+                 Then, from the repository's root:\n\
+                 \x20 cd desktop/ui && npm run apps:gen\n\
+                 \x20     (the registries, its desktop entry, Cargo.lock and the icon list)\n"
             );
             if *backend {
                 out += &format!(
-                    "  cargo test --manifest-path desktop/Cargo.toml -p {}\n\
+                    "  cargo test --manifest-path ../Cargo.toml -p {}\n\
                      \x20     (its backend's tests; they also write ui/gen, the page's types)\n",
                     n.package
                 );
             }
             out += &format!(
-                "  cd desktop/ui && npm run apps:gen\n\
-                 \x20     (the registries, the desktop entry, Cargo.lock and the icon list)\n\
-                 \x20 npx playwright test --project apps ../apps/{}\n\
-                 \x20     (its page's tests, after npm run build:test)\n\
+                "  npx playwright test --project apps {}\n\
+                 \x20     (its page's tests)\n\
                  Commit the folder, the two lines and what apps:gen changed.\n",
                 n.command
             );
