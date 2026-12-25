@@ -730,6 +730,7 @@ fn add_package(w: &World) {
 #[test]
 fn is_stale_now_sees_packages_and_etc_changes_but_not_noise() {
     let w = world();
+    write(&w.ctx.root.join("etc/hostname"), "pikko\n");
     age_etc(&w);
     let snap = prepared(&w);
     let sha = snap.dpkg_status_sha.clone();
@@ -757,6 +758,137 @@ fn is_stale_now_sees_packages_and_etc_changes_but_not_noise() {
         backend::is_stale_now(&w.ctx, &snap, &sha),
         "an /etc write after the snapshot"
     );
+}
+
+/// What a person's changes under `/etc` look like besides writing a file: a rename (updates
+/// off), a deletion (a forgotten Wi-Fi network), a link changed (the time zone) or removed (a
+/// service turned off). None of them gives a regular file a newer modification time.
+fn etc_with_links(w: &World) {
+    let etc = w.ctx.root.join("etc");
+    write(
+        &etc.join("NetworkManager/system-connections/Cafe.nmconnection"),
+        "[wifi]\n",
+    );
+    write(&etc.join("systemd/system/cups.service"), "[Unit]\n");
+    std::fs::create_dir_all(etc.join("systemd/system/multi-user.target.wants")).unwrap();
+    std::os::unix::fs::symlink(
+        "/etc/systemd/system/cups.service",
+        etc.join("systemd/system/multi-user.target.wants/cups.service"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("/usr/share/zoneinfo/Etc/UTC", etc.join("localtime")).unwrap();
+    std::os::unix::fs::symlink(
+        "../run/systemd/resolve/stub-resolv.conf",
+        etc.join("resolv.conf"),
+    )
+    .unwrap();
+    age_etc(w);
+}
+
+fn relink(p: &Path, target: &str) {
+    std::fs::remove_file(p).unwrap();
+    std::os::unix::fs::symlink(target, p).unwrap();
+}
+
+#[test]
+fn is_stale_now_sees_renames_deletions_and_links() {
+    let etc = |w: &World, rel: &str| w.ctx.root.join("etc").join(rel);
+    type Change = (&'static str, fn(&World));
+    let changes: [Change; 5] = [
+        ("automatic updates turned off (a rename)", |w| {
+            std::fs::rename(
+                w.ctx.root.join("etc/apt/apt.conf.d/52pikko-auto-updates"),
+                w.ctx
+                    .root
+                    .join("etc/apt/apt.conf.d/52pikko-auto-updates.disabled"),
+            )
+            .unwrap()
+        }),
+        ("a Wi-Fi network forgotten (a deletion)", |w| {
+            std::fs::remove_file(
+                w.ctx
+                    .root
+                    .join("etc/NetworkManager/system-connections/Cafe.nmconnection"),
+            )
+            .unwrap()
+        }),
+        ("the time zone changed (a link's target)", |w| {
+            relink(
+                &w.ctx.root.join("etc/localtime"),
+                "/usr/share/zoneinfo/Asia/Kolkata",
+            )
+        }),
+        ("a service turned off (a link removed)", |w| {
+            std::fs::remove_file(
+                w.ctx
+                    .root
+                    .join("etc/systemd/system/multi-user.target.wants/cups.service"),
+            )
+            .unwrap()
+        }),
+        ("an empty folder made", |w| {
+            std::fs::create_dir(w.ctx.root.join("etc/mine")).unwrap()
+        }),
+    ];
+    for (what, change) in changes {
+        let w = world();
+        etc_with_links(&w);
+        let snap = prepared(&w);
+        let sha = snap.dpkg_status_sha.clone();
+        assert!(
+            !backend::is_stale_now(&w.ctx, &snap, &sha),
+            "{what}: before"
+        );
+        change(&w);
+        assert!(backend::is_stale_now(&w.ctx, &snap, &sha), "{what}");
+    }
+    // The links and files that change on their own all day still say nothing.
+    let w = world();
+    etc_with_links(&w);
+    let snap = prepared(&w);
+    let sha = snap.dpkg_status_sha.clone();
+    relink(&etc(&w, "resolv.conf"), "/run/NetworkManager/resolv.conf");
+    write(&etc(&w, ".pwd.lock"), "");
+    std::fs::remove_file(etc(&w, ".pwd.lock")).unwrap();
+    write(&etc(&w, "ld.so.cache"), "new");
+    std::fs::remove_file(etc(&w, "ld.so.cache")).unwrap();
+    assert!(!backend::is_stale_now(&w.ctx, &snap, &sha), "noise");
+}
+
+#[test]
+fn an_update_prepared_without_the_names_record_counts_as_stale() {
+    // An update waiting from before this check existed cannot be compared: it is dropped and
+    // made again, never booted over changes it cannot see.
+    let w = world();
+    etc_with_links(&w);
+    let mut snap = prepared(&w);
+    let sha = snap.dpkg_status_sha.clone();
+    snap.etc_names_sha = String::new();
+    assert!(backend::is_stale_now(&w.ctx, &snap, &sha));
+    // and such a record still loads
+    let old = r#"{"id":"u1","kind":"Update","created_unix":5,"kernel":"6.8.0-1","dpkg_status_sha":"x","summary":"Updated"}"#;
+    let s: pikko_snapup::state::Snap = serde_json::from_str(old).unwrap();
+    assert_eq!(s.etc_names_sha, "");
+}
+
+#[test]
+fn drop_if_stale_drops_an_update_when_updates_are_turned_off() {
+    use backend::Waiting;
+    let w = world();
+    etc_with_links(&w);
+    let snap = prepared(&w);
+    std::fs::rename(
+        w.ctx.root.join("etc/apt/apt.conf.d/52pikko-auto-updates"),
+        w.ctx
+            .root
+            .join("etc/apt/apt.conf.d/52pikko-auto-updates.disabled"),
+    )
+    .unwrap();
+    assert_eq!(
+        backend::drop_if_stale(&w.ctx, &w.fake).unwrap(),
+        Waiting::Dropped(snap.id.clone())
+    );
+    assert!(!grubenv(&w).contains_key("next_root"));
 }
 
 #[test]

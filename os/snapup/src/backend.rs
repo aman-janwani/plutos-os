@@ -384,12 +384,61 @@ fn changed_since(dir: &Path, since: u64, top: bool) -> bool {
     false
 }
 
+/// Every name under `etc` (not following links), with its kind and, for a link, where it
+/// points, as one sha256. The top-level noise is left out. Renaming, deleting or adding a file
+/// or folder, and adding, removing or re-pointing a link, all change it; writing into a file
+/// does not (`changed_since` sees that).
+pub fn etc_names_sha(etc: &Path) -> String {
+    let mut names = Vec::new();
+    list_names(etc, Path::new(""), true, &mut names);
+    names.sort();
+    Sha256::digest(names.join("\0").as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn list_names(dir: &Path, rel: &Path, top: bool, out: &mut Vec<String>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        out.push(format!("? {}", rel.display()));
+        return;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name();
+        if top && ETC_NOISE.contains(&name.to_string_lossy().as_ref()) {
+            continue;
+        }
+        let rel = rel.join(&name);
+        let Ok(ft) = e.file_type() else {
+            out.push(format!("? {}", rel.display()));
+            continue;
+        };
+        if ft.is_symlink() {
+            let to = std::fs::read_link(e.path()).unwrap_or_default();
+            out.push(format!("l {} -> {}", rel.display(), to.display()));
+        } else if ft.is_dir() {
+            out.push(format!("d {}", rel.display()));
+            list_names(&e.path(), &rel, false, out);
+        } else if ft.is_file() {
+            out.push(format!("f {}", rel.display()));
+        } else {
+            out.push(format!("o {}", rel.display()));
+        }
+    }
+}
+
 /// A prepared root is stale when the running root changed after the snapshot was taken: the
-/// installed packages differ (dpkg status) or something under `/etc` was written (new Wi-Fi
-/// passwords, accounts, settings). Booting it would silently lose those changes.
+/// installed packages differ (dpkg status), something under `/etc` was written (new Wi-Fi
+/// passwords, accounts, settings), or something there was renamed, deleted or re-linked
+/// (automatic updates turned off, a Wi-Fi network forgotten, the time zone changed, a service
+/// turned off). Booting it would silently lose those changes. An update recorded without the
+/// names of `/etc` cannot be compared, so it counts as stale too: dropped, never booted.
 pub fn is_stale_now(ctx: &Ctx, snap: &Snap, current_sha: &str) -> bool {
+    let etc = ctx.root.join("etc");
     retention::is_stale(snap, current_sha)
-        || changed_since(&ctx.root.join("etc"), snap.created_unix, true)
+        || snap.etc_names_sha.is_empty()
+        || etc_names_sha(&etc) != snap.etc_names_sha
+        || changed_since(&etc, snap.created_unix, true)
 }
 
 /// What `drop_if_stale` found.
@@ -702,6 +751,9 @@ fn build(
     before_sha: &str,
 ) -> Result<Option<Snap>> {
     let snap = ctx.snapshot(id);
+    // Just before the snapshot: a change made between the two then counts as one made after,
+    // which drops the update (never the other way round, which would lose the change).
+    let etc_names = etc_names_sha(&ctx.root.join("etc"));
     run_ok(
         r,
         &[
@@ -762,6 +814,7 @@ fn build(
         created_unix: ctx.now,
         kernel: newest,
         dpkg_status_sha: before_sha.to_string(),
+        etc_names_sha: etc_names,
         summary: match changed {
             0 => "Updated".to_string(),
             1 => "1 package updated".to_string(),
