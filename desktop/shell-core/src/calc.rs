@@ -78,17 +78,47 @@ fn show(x: f64, decimals: usize) -> Option<String> {
 /// what an `f64` holds, less one for the rounding of binary fractions.
 const SUM_DIGITS: i32 = 15;
 
-/// `a + b`, rounded to [`SUM_DIGITS`] digits of the larger operand. What
-/// lies past them is the rounding noise of binary fractions: without this
+/// The largest whole number below which every whole `f64` is exact (2^53).
+const EXACT_WHOLE: f64 = 9_007_199_254_740_992.0;
+
+/// `a + b` without the rounding noise of binary fractions: without this
 /// `0.1 + 0.2 - 0.3` is about 5.6e-17, not 0, and `1.000001 - 1` is
-/// 9.99999999917733e-7, not 0.000001.
+/// 9.99999999917733e-7, not 0.000001. Whole numbers an `f64` holds exactly
+/// are added exactly. Otherwise the sum is rounded to [`SUM_DIGITS`] digits
+/// of the larger operand, or to the decimals the operands have, when they
+/// have more (`1234567890.123456 - 1234567890` is 0.123456), up to one
+/// digit more than that.
 fn sum(a: f64, b: f64) -> f64 {
     let v = a + b;
     let big = a.abs().max(b.abs());
     if v == 0.0 || !v.is_finite() || big == 0.0 {
         return v;
     }
-    let places = SUM_DIGITS - 1 - big.log10().floor() as i32;
+    let whole = |x: f64| x.fract() == 0.0 && x.abs() < EXACT_WHOLE;
+    if whole(a) && whole(b) && whole(v) {
+        return v;
+    }
+    let digits = big.log10().floor() as i32;
+    let fewest = SUM_DIGITS - 1 - digits;
+    let most = fewest + 1;
+    let typed = decimals(a, most).max(decimals(b, most));
+    round_to(v, fewest.max(typed.min(most)))
+}
+
+/// The decimals `x` has, as it was typed: the fewest that give it back to
+/// within its own rounding (0.30000000000000004 has 1), at most `most`.
+fn decimals(x: f64, most: i32) -> i32 {
+    if x == 0.0 || most <= 0 || most > 300 {
+        return 0;
+    }
+    (0..most)
+        .find(|&d| (round_to(x, d) - x).abs() <= 1e-15 * x.abs())
+        .unwrap_or(most)
+}
+
+/// `v` rounded to `places` decimals (a negative number of them rounds to
+/// tens, hundreds…); `v` itself when that can't be done in an `f64`.
+fn round_to(v: f64, places: i32) -> f64 {
     if !(-300..=300).contains(&places) {
         return v;
     }

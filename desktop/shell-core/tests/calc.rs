@@ -56,6 +56,26 @@ fn rounding_noise_near_zero_is_zero() {
 }
 
 #[test]
+fn whole_and_long_sums_stay_exact() {
+    // Whole numbers an f64 holds exactly are added exactly.
+    assert_eq!(
+        calc("1000000000000000-1").as_deref(),
+        Some("999999999999999")
+    );
+    assert_eq!(
+        calc("1000000000000001-1000000000000000").as_deref(),
+        Some("1")
+    );
+    // The decimals that were typed are kept, past 15 digits of the larger one.
+    assert_eq!(
+        calc("1234567890.123456-1234567890").as_deref(),
+        Some("0.123456")
+    );
+    // And the noise still goes.
+    assert_eq!(calc("0.1+0.2-0.3").as_deref(), Some("0"));
+}
+
+#[test]
 fn percentages() {
     assert_eq!(calc("15% of 2400").as_deref(), Some("360"));
     assert_eq!(calc("12.5 % of 80").as_deref(), Some("10"));
