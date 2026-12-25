@@ -770,7 +770,9 @@ function Files({ app }: { app: AppApi }) {
   };
 
   const trash = async () => {
-    const tokens = latest.current.selected;
+    // Only what is on screen: what the filter hides stays where it is, though it is still chosen.
+    const { selected: s, rows: r } = latest.current;
+    const tokens = s.filter((t) => r.some((x) => x.token === t));
     if (tokens.length === 0) return;
     if (latest.current.view.kind === "bin") {
       setCard({ kind: "forever", tokens, message: forever(tokens.length) });
