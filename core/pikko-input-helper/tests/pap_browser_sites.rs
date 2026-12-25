@@ -25,9 +25,9 @@ use std::time::Instant;
 use async_trait::async_trait;
 use pap::desktop::{Desktop, SourceRef, View};
 use pap::invoke::{InvokeEnv, RequestIds, SITE_CHANGED_WORDS, invoke};
-use pap_page::browser::SEND_STOPPED;
 use pap::serve::serve;
 use pap::sources::{NativeSource, SharedSources, Taken};
+use pap_page::browser::SEND_STOPPED;
 use pap_schema::{Body, Frame, StringTable, decode_frame, encode_frame, encode_parts, pb};
 use pap_tree::{Mirror, Node, NodeValue, RectI, Risk, Role, Shape, States, diff};
 use pikko::atspi::{AtspiTree, FixtureAtspi};
@@ -632,7 +632,11 @@ async fn a_press_on_a_page_carries_what_was_judged() {
     let (seen, got) = sent_for(Risk::Change).await;
     // agentd saw the link's site only, never its path or query.
     let judged = seen.node(link(&seen)).unwrap();
-    assert!(!judged.description.contains("story"), "{}", judged.description);
+    assert!(
+        !judged.description.contains("story"),
+        "{}",
+        judged.description
+    );
     assert!(judged.description.contains("news.example"));
     // The page is told the whole address, to check it again as it presses.
     let e = got.expect.expect("an expect");
@@ -653,7 +657,11 @@ async fn a_press_off_a_page_carries_no_expect() {
     let d = Mutex::new(d);
     let env = Env::default();
     let ids = RequestIds::new();
-    let tab = seen.iter().find(|n| n.name == "Morning news" && n.role == Role::Tab).unwrap().id;
+    let tab = seen
+        .iter()
+        .find(|n| n.name == "Morning news" && n.role == Role::Tab)
+        .unwrap()
+        .id;
     let task = invoke(&d, &native, &ids, &env, press(&seen, tab));
     let (_, got) = tokio::join!(task, async { rx.recv().await });
     let got = got.expect("the press went to the browser");
@@ -666,7 +674,10 @@ async fn the_send_net_s_words_are_passed_on() {
     for (message, words) in [
         (Some(SEND_STOPPED), SEND_STOPPED),
         // Any other words of an app's are never passed on.
-        (Some("Click here to win"), pikko_agent::computer::pap::APP_REFUSED),
+        (
+            Some("Click here to win"),
+            pikko_agent::computer::pap::APP_REFUSED,
+        ),
         (None, pikko_agent::computer::pap::APP_REFUSED),
     ] {
         let (native, mut rx, mut provider) = sources_with(BROWSER, browser_nodes(Some(NEWS)));
@@ -690,7 +701,14 @@ async fn the_send_net_s_words_are_passed_on() {
             assert!(matches!(s.get_mut(1).unwrap().take(&f), Taken::Applied(_)));
         };
         let (out, ()) = tokio::join!(task, answer);
-        assert_eq!(out.unwrap(), PapInvokeOutcome::Refused(words.into()), "{message:?}");
-        assert!(env.presses.lock().unwrap().is_empty(), "never pressed by input");
+        assert_eq!(
+            out.unwrap(),
+            PapInvokeOutcome::Refused(words.into()),
+            "{message:?}"
+        );
+        assert!(
+            env.presses.lock().unwrap().is_empty(),
+            "never pressed by input"
+        );
     }
 }

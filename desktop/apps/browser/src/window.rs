@@ -1068,7 +1068,9 @@ impl Browser {
                 Ok(Value::Null)
             }
             // The assistant's verbs (Task 45m): never in a private window.
-            AppCall::BrowserOpen { .. } | AppCall::BrowserDownload { .. } | AppCall::BrowserUndo { .. }
+            AppCall::BrowserOpen { .. }
+            | AppCall::BrowserDownload { .. }
+            | AppCall::BrowserUndo { .. }
                 if self.private =>
             {
                 Err(verbs::NOT_HERE.to_owned())
@@ -1080,7 +1082,10 @@ impl Browser {
                 let front = tabs.front();
                 let token = if new_tab {
                     let id = tabs.open_tab(&url, Some(front), true);
-                    verbs::OpenToken { tab: id.0, new: true }
+                    verbs::OpenToken {
+                        tab: id.0,
+                        new: true,
+                    }
                 } else {
                     tabs.open_in_front(&url)?;
                     verbs::OpenToken {
@@ -1101,7 +1106,8 @@ impl Browser {
                 Ok(Value::Null)
             }
             AppCall::BrowserUndo { token } => {
-                let t = verbs::OpenToken::parse(&token).ok_or_else(|| verbs::CANT_UNDO.to_owned())?;
+                let t =
+                    verbs::OpenToken::parse(&token).ok_or_else(|| verbs::CANT_UNDO.to_owned())?;
                 let tabs = self.tabs.get().ok_or_else(|| CHECKING.to_owned())?;
                 let id = TabId(t.tab);
                 let view = tabs.view(id).ok_or_else(|| verbs::CANT_UNDO.to_owned())?;

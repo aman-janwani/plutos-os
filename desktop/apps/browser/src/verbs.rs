@@ -77,6 +77,8 @@ impl OpenToken {
 
     /// The token `browser.open` answered, or None.
     pub fn parse(token: &str) -> Option<OpenToken> {
-        serde_json::from_str(token).ok().filter(|t: &OpenToken| t.tab != 0)
+        serde_json::from_str(token)
+            .ok()
+            .filter(|t: &OpenToken| t.tab != 0)
     }
 }

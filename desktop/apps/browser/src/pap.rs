@@ -47,9 +47,7 @@ use pikko_web_host::view::emit_json;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use webkit6::prelude::*;
-use webkit6::{
-    LoadEvent, NavigationPolicyDecision, NavigationType, PolicyDecisionType, WebView,
-};
+use webkit6::{LoadEvent, NavigationPolicyDecision, NavigationType, PolicyDecisionType, WebView};
 
 use crate::inject::{self, Injected, PAP_HANDLER, PAP_WORLD, should_inject};
 use crate::sendnet::{Decision, Navigation, STOPPED_WORDS, SendNet};

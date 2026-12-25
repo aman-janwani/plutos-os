@@ -714,7 +714,9 @@ async fn invoke_once(
             press,
             doc,
             expect,
-        } => (src, node, action, params, risk, shortcut, press, doc, expect),
+        } => (
+            src, node, action, params, risk, shortcut, press, doc, expect,
+        ),
     };
     // A browser's document: the helper is its only gate (Task 44c).
     if let Some(d) = &doc {

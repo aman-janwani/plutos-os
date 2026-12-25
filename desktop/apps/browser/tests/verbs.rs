@@ -46,7 +46,9 @@ fn no_verb_reaches_passwords_or_private() {
         ]
     );
     for id in ids {
-        for word in ["password", "sign_in", "private", "right", "site", "fill", "key"] {
+        for word in [
+            "password", "sign_in", "private", "right", "site", "fill", "key",
+        ] {
             assert!(!id.contains(word), "{id}");
         }
     }
@@ -55,7 +57,10 @@ fn no_verb_reaches_passwords_or_private() {
 #[test]
 fn print_always_asks() {
     // A print is a send (it leaves the computer) with no undo: agentd asks.
-    let print = VERBS.iter().find(|(id, _, _)| *id == "browser.print").unwrap();
+    let print = VERBS
+        .iter()
+        .find(|(id, _, _)| *id == "browser.print")
+        .unwrap();
     assert_eq!((print.1, print.2), ("send", "none"));
     // Every verb but open has no undo, so each asks first too.
     for (id, risk, undo) in VERBS {
