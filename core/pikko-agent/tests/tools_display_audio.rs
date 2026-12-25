@@ -104,6 +104,49 @@ async fn volume_up_never_lowers_a_boosted_volume() {
 }
 
 #[tokio::test]
+async fn volume_up_that_changes_nothing_is_not_kept_for_undo() {
+    use pikko_agent::undo::FallbackUndo;
+    use pikko_agent::{Executor, Policy, Submit, ToolCall};
+
+    // Already at 130%: "volume up" changes nothing.
+    let runner = FakeRunner::new("Volume: 1.30");
+    let reg = default_registry_for(
+        Platform::Linux,
+        Arc::new(runner.clone()),
+        "/tmp/pikko-test-staging".into(),
+    );
+    let undo = FallbackUndo::new("/tmp/pikko-test-staging".into())
+        .with_platform(Platform::Linux)
+        .with_runner(Arc::new(runner.clone()));
+    let exec = Executor::new(Policy::defaults(), reg, Box::new(undo));
+    let call = |delta: i64| ToolCall {
+        tool: "audio.adjust_volume".into(),
+        args: json!({ "delta": delta }),
+    };
+    // A real change first: down from 130%.
+    match exec.submit(call(-10), false).await {
+        Submit::Done { change_id, .. } => assert!(change_id.is_some()),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(exec.history().len(), 1);
+    match exec.submit(call(10), false).await {
+        Submit::Done {
+            outcome: Outcome::Done { message, .. },
+            change_id,
+        } => {
+            assert!(message.contains("already as loud"), "{message}");
+            assert!(change_id.is_none(), "nothing changed, so nothing to undo");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        exec.history().len(),
+        1,
+        "undo still points at the real change"
+    );
+}
+
+#[tokio::test]
 async fn volume_down_from_a_boosted_volume_steps_down() {
     let (reg, runner) = setup("Volume: 1.30");
     let (summary, _) = run(&reg, "audio.adjust_volume", json!({"delta": -10})).await;

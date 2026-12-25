@@ -68,6 +68,12 @@ pub trait Tool: Send + Sync {
     fn irreversible(&self) -> bool {
         false
     }
+    /// True when this plan, once applied, changes nothing (a volume already
+    /// as loud as it goes). No change is recorded for it, so Undo still puts
+    /// back the last real change.
+    fn changes_nothing(&self, _plan: &ActionPlan) -> bool {
+        false
+    }
     /// True for a tool that only reads: it never changes anything, so it is
     /// never held for a yes, takes no snapshot and leaves no change record.
     fn read_only(&self) -> bool {

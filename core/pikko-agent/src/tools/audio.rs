@@ -10,6 +10,9 @@ use crate::undo::CommandRunner;
 
 const ACTION: &str = "audio.volume";
 const ALREADY_LOUDEST: &str = "Your volume is already as loud as it goes";
+/// The one detail line of a plan that changes nothing: a flag the tool reads
+/// back in `changes_nothing`, not text it matches.
+const NO_CHANGE: &str = "no change";
 
 pub fn register(reg: &mut Registry, platform: Platform, runner: Arc<dyn CommandRunner>) {
     reg.register(Box::new(SetVolume {
@@ -42,7 +45,7 @@ async fn apply_percent(
     runner: &Arc<dyn CommandRunner>,
     plan: &ActionPlan,
 ) -> Result<Outcome, ToolError> {
-    if plan.summary.starts_with(ALREADY_LOUDEST) {
+    if plan.details.first().map(String::as_str) == Some(NO_CHANGE) {
         return Ok(Outcome::Done {
             message: "It's already as loud as it goes.".into(),
             result: None,
@@ -134,7 +137,9 @@ impl Tool for AdjustVolume {
         // Linux lets the sound go past 100%: asking for more never lowers it,
         // and asking for less steps down from where it is.
         if delta > 0 && current >= 100 {
-            return Ok(plan_for(format!("{ALREADY_LOUDEST} ({current}%)")));
+            let mut plan = plan_for(format!("{ALREADY_LOUDEST} ({current}%)"));
+            plan.details = vec![NO_CHANGE.into()];
+            return Ok(plan);
         }
         let target = if delta > 0 {
             (current + delta).min(100)
@@ -142,6 +147,9 @@ impl Tool for AdjustVolume {
             (current + delta).max(0)
         };
         Ok(volume_plan(target))
+    }
+    fn changes_nothing(&self, plan: &ActionPlan) -> bool {
+        plan.details.first().map(String::as_str) == Some(NO_CHANGE)
     }
     async fn apply(&self, plan: &ActionPlan, _args: &Value) -> Result<Outcome, ToolError> {
         apply_percent(self.platform, &self.runner, plan).await
