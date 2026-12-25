@@ -17,12 +17,19 @@ fn args(v: Value) -> Map<String, Value> {
 #[tokio::test]
 async fn lists_tools_from_a_modern_server() {
     let p = practice(Options::default()).await;
-    let s = Server::new(&p.address(), None).unwrap().connect().await.unwrap();
+    let s = Server::new(&p.address(), None)
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
     assert_eq!(s.server_name().as_deref(), Some("Practice calendar"));
     assert_eq!(s.protocol().as_deref(), Some("2026-07-28"));
     let tools = s.tools().await.unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(names, ["list_events", "add_event", "tidy_up", "pay_invoice"]);
+    assert_eq!(
+        names,
+        ["list_events", "add_event", "tidy_up", "pay_invoice"]
+    );
     let list = &tools[0];
     assert_eq!(list.read_only_hint, Some(true));
     assert_eq!(list.title.as_deref(), Some("List events"));
@@ -37,7 +44,11 @@ async fn lists_tools_from_a_modern_server() {
     );
     for x in &seen {
         assert_eq!(x.protocol_header.as_deref(), Some("2026-07-28"), "{x:?}");
-        assert_eq!(x.mcp_method_header.as_deref(), Some(x.method.as_str()), "{x:?}");
+        assert_eq!(
+            x.mcp_method_header.as_deref(),
+            Some(x.method.as_str()),
+            "{x:?}"
+        );
     }
 }
 
@@ -48,7 +59,11 @@ async fn falls_back_to_initialize_for_an_older_server() {
         ..Options::default()
     })
     .await;
-    let s = Server::new(&p.address(), None).unwrap().connect().await.unwrap();
+    let s = Server::new(&p.address(), None)
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
     assert_eq!(s.protocol().as_deref(), Some("2025-11-25"));
     let tools = s.tools().await.unwrap();
     assert_eq!(tools.len(), 4);
@@ -62,7 +77,11 @@ async fn falls_back_to_initialize_for_an_older_server() {
 #[tokio::test]
 async fn calls_a_tool_and_reads_text() {
     let p = practice(Options::default()).await;
-    let s = Server::new(&p.address(), None).unwrap().connect().await.unwrap();
+    let s = Server::new(&p.address(), None)
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
     let r = s
         .call("add_event", args(json!({"title": "Tea", "when": "Monday"})))
         .await
@@ -73,17 +92,28 @@ async fn calls_a_tool_and_reads_text() {
     s.close().await;
     assert_eq!(
         p.tool_calls(),
-        [("add_event".to_owned(), json!({"title": "Tea", "when": "Monday"}))]
+        [(
+            "add_event".to_owned(),
+            json!({"title": "Tea", "when": "Monday"})
+        )]
     );
     assert!(p.events().contains(&"Monday Tea".to_owned()));
-    let call = p.seen().into_iter().find(|x| x.method == "tools/call").unwrap();
+    let call = p
+        .seen()
+        .into_iter()
+        .find(|x| x.method == "tools/call")
+        .unwrap();
     assert_eq!(call.mcp_name_header.as_deref(), Some("add_event"));
 }
 
 #[tokio::test]
 async fn an_error_result_is_reported() {
     let p = practice(Options::default()).await;
-    let s = Server::new(&p.address(), None).unwrap().connect().await.unwrap();
+    let s = Server::new(&p.address(), None)
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
     let r = s.call("add_event", Map::new()).await.unwrap();
     assert!(r.is_error);
     assert_eq!(r.text, "An event needs a title.");
@@ -180,7 +210,11 @@ async fn a_huge_answer_is_refused() {
         ..Options::default()
     })
     .await;
-    let s = Server::new(&p.address(), None).unwrap().connect().await.unwrap();
+    let s = Server::new(&p.address(), None)
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
     assert_eq!(s.tools().await.err(), Some(McpError::TooBig));
     s.close().await;
 }

@@ -393,7 +393,10 @@ fn show(resp: Response) -> u8 {
                 println!("{}  {}  {}", line(&c.id), line(&c.name), line(&c.address));
                 println!("  {may}");
                 if c.changed {
-                    println!("  A tool changed what it does. Run: pikko connectors refresh {}", line(&c.id));
+                    println!(
+                        "  A tool changed what it does. Run: pikko connectors refresh {}",
+                        line(&c.id)
+                    );
                 }
                 for t in &c.tools {
                     let kind = match t.kind {
@@ -404,7 +407,11 @@ fn show(resp: Response) -> u8 {
                         pikko_agent::ipc::ConnectorKind::Pay => "pays",
                     };
                     let state = if t.usable { "usable" } else { "not usable" };
-                    let note = t.note.as_deref().map(|n| format!(": {}", line(n))).unwrap_or_default();
+                    let note = t
+                        .note
+                        .as_deref()
+                        .map(|n| format!(": {}", line(n)))
+                        .unwrap_or_default();
                     println!("    {}  {kind}  {state}{note}", line(&t.name));
                 }
             }

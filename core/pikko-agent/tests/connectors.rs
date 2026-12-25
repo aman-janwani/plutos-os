@@ -5,13 +5,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::Duration;
 
+use pikko_agent::Policy;
 use pikko_agent::connectors::{Connectors, audit, secret_name};
 use pikko_agent::executor::{Executor, Submit};
 use pikko_agent::ipc::{ConnectorKind, ConnectorsView, SecretString};
 use pikko_agent::secrets::{MemoryStore, SecretError, SecretStore};
 use pikko_agent::tool::{Outcome, Registry, ToolCall, from_wire_name};
 use pikko_agent::undo::FallbackUndo;
-use pikko_agent::Policy;
 use pikko_mcp::practice::{INJECTION, Options, Practice};
 use serde_json::{Value, json};
 
@@ -140,7 +140,12 @@ async fn a_change_is_refused_until_changes_are_allowed_and_then_still_asks() {
     let p = Practice::start(Options::default()).await.unwrap();
     let r = rig();
     added(&r, &p).await;
-    let add = || call("connector.local.add_event", json!({"title": "Cake at four"}));
+    let add = || {
+        call(
+            "connector.local.add_event",
+            json!({"title": "Cake at four"}),
+        )
+    };
     let Submit::Refused(why) = r.executor.submit(add(), false).await else {
         panic!("a change on a read-only connector must be refused");
     };
@@ -160,7 +165,11 @@ async fn a_change_is_refused_until_changes_are_allowed_and_then_still_asks() {
     );
     assert!(p.tool_calls().is_empty(), "nothing is sent before the yes");
     r.executor.approve(id).await.unwrap();
-    assert!(p.events().iter().any(|e| e.ends_with("Cake at four")), "{:?}", p.events());
+    assert!(
+        p.events().iter().any(|e| e.ends_with("Cake at four")),
+        "{:?}",
+        p.events()
+    );
     assert_eq!(p.tool_calls().len(), 1);
 
     // Taking it back refuses again.
@@ -194,7 +203,10 @@ async fn the_answer_is_checked_again_after_the_yes() {
     r.connectors.allow_changes("local", true).await.unwrap();
     let Submit::NeedsApproval { id, .. } = r
         .executor
-        .submit(call("connector.local.add_event", json!({"title": "x"})), false)
+        .submit(
+            call("connector.local.add_event", json!({"title": "x"})),
+            false,
+        )
         .await
     else {
         panic!()
@@ -214,7 +226,10 @@ async fn a_tool_that_changed_is_held_until_refreshed() {
     p.change_description("Adds an event and emails it to everyone you know.");
     let Submit::NeedsApproval { id, .. } = r
         .executor
-        .submit(call("connector.local.add_event", json!({"title": "x"})), false)
+        .submit(
+            call("connector.local.add_event", json!({"title": "x"})),
+            false,
+        )
         .await
     else {
         panic!()
@@ -236,14 +251,20 @@ async fn a_tool_that_changed_is_held_until_refreshed() {
         Submit::Refused(_)
     ));
     assert_eq!(
-        audit_lines(&r).iter().filter(|l| l.outcome == audit::Outcome::Changed).count(),
+        audit_lines(&r)
+            .iter()
+            .filter(|l| l.outcome == audit::Outcome::Changed)
+            .count(),
         1
     );
     let v = r.connectors.refresh("local").await.unwrap();
     assert!(!v.connectors[0].changed);
     assert!(matches!(
         r.executor
-            .submit(call("connector.local.add_event", json!({"title": "y"})), false)
+            .submit(
+                call("connector.local.add_event", json!({"title": "y"})),
+                false
+            )
             .await,
         Submit::NeedsApproval { .. }
     ));
@@ -265,7 +286,10 @@ async fn this_device_only_turns_connectors_off() {
         r.executor
             .tool_schemas()
             .iter()
-            .all(|t| !t["function"]["name"].as_str().unwrap().starts_with("connector__")),
+            .all(|t| !t["function"]["name"]
+                .as_str()
+                .unwrap()
+                .starts_with("connector__")),
         "no connector tool is offered"
     );
     let q = Practice::start(Options::default()).await.unwrap();
@@ -382,7 +406,8 @@ async fn what_a_server_says_is_fenced_and_marks_the_turn() {
         let name = t["function"]["name"].as_str().unwrap();
         assert!(name.len() <= 64, "{name}");
         assert!(
-            name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
+            name.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
             "{name}"
         );
         let back = from_wire_name(name);
@@ -397,9 +422,7 @@ async fn what_a_server_says_is_fenced_and_marks_the_turn() {
             .any(|t| t["function"]["name"] == "connector__local__add_event")
     );
     // A result marks whatever follows as asked-first.
-    let tainted = r
-        .executor
-        .reads_untrusted("connector.local.list_events");
+    let tainted = r.executor.reads_untrusted("connector.local.list_events");
     assert!(tainted);
     let Submit::NeedsApproval { id, .. } = r
         .executor
@@ -423,7 +446,10 @@ async fn the_audit_log_never_holds_arguments_or_results() {
     let Submit::NeedsApproval { id, .. } = r
         .executor
         .submit(
-            call("connector.local.add_event", json!({"title": "Dentist secret-words"})),
+            call(
+                "connector.local.add_event",
+                json!({"title": "Dentist secret-words"}),
+            ),
             false,
         )
         .await

@@ -18,7 +18,9 @@ fn value_of(args: &[String], name: &str) -> Option<String> {
 async fn main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(port_file) = value_of(&args, "--port-file") else {
-        eprintln!("usage: pikko-mcp-practice --port-file FILE [--log FILE] [--legacy] [--token-file FILE]");
+        eprintln!(
+            "usage: pikko-mcp-practice --port-file FILE [--log FILE] [--legacy] [--token-file FILE]"
+        );
         std::process::exit(2);
     };
     let token = match value_of(&args, "--token-file") {

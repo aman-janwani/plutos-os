@@ -63,25 +63,23 @@ pub fn kind_of(t: &ToolInfo) -> ConnectorKind {
 /// the way a person would. It only ever adds readings.
 fn stems(text: &str) -> String {
     let mut out = Vec::new();
-    let split = text
-        .split(|c: char| !c.is_alphanumeric())
-        .flat_map(|w| {
-            // `sendNow` and `place_order` are read as words too.
-            let mut parts = Vec::new();
-            let mut cur = String::new();
-            let mut prev_lower = false;
-            for c in w.chars() {
-                if c.is_uppercase() && prev_lower && !cur.is_empty() {
-                    parts.push(std::mem::take(&mut cur));
-                }
-                prev_lower = c.is_lowercase() || c.is_numeric();
-                cur.push(c);
+    let split = text.split(|c: char| !c.is_alphanumeric()).flat_map(|w| {
+        // `sendNow` and `place_order` are read as words too.
+        let mut parts = Vec::new();
+        let mut cur = String::new();
+        let mut prev_lower = false;
+        for c in w.chars() {
+            if c.is_uppercase() && prev_lower && !cur.is_empty() {
+                parts.push(std::mem::take(&mut cur));
             }
-            if !cur.is_empty() {
-                parts.push(cur);
-            }
-            parts
-        });
+            prev_lower = c.is_lowercase() || c.is_numeric();
+            cur.push(c);
+        }
+        if !cur.is_empty() {
+            parts.push(cur);
+        }
+        parts
+    });
     for w in split {
         let w = w.to_lowercase();
         if w.is_empty() {
@@ -149,7 +147,11 @@ pub fn slug(raw: &str, max: usize) -> String {
     }
     out.truncate(max);
     let out = out.trim_matches(|c| c == '_' || c == '-').to_owned();
-    if out.is_empty() { "tool".to_owned() } else { out }
+    if out.is_empty() {
+        "tool".to_owned()
+    } else {
+        out
+    }
 }
 
 /// A short id for a server at `host`, not in `taken`: the part of the host
@@ -158,7 +160,9 @@ pub fn slug(raw: &str, max: usize) -> String {
 pub fn connector_id(host: &str, taken: &[String]) -> String {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let base = if host.eq_ignore_ascii_case("localhost")
-        || host.parse::<std::net::IpAddr>().is_ok_and(|a| a.is_loopback())
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|a| a.is_loopback())
     {
         "local".to_owned()
     } else if host.parse::<std::net::IpAddr>().is_ok() {
@@ -173,7 +177,12 @@ pub fn connector_id(host: &str, taken: &[String]) -> String {
         let pick = named
             .iter()
             .rev()
-            .find(|l| !matches!(l.to_ascii_lowercase().as_str(), "www" | "mcp" | "api" | "co" | "com"))
+            .find(|l| {
+                !matches!(
+                    l.to_ascii_lowercase().as_str(),
+                    "www" | "mcp" | "api" | "co" | "com"
+                )
+            })
             .or(named.last())
             .copied()
             .unwrap_or("server");
@@ -225,7 +234,9 @@ pub fn tool_slugs(id: &str, names: &[String]) -> Vec<String> {
 /// than `max` bytes.
 pub fn offerable_schema(schema: &Value, max: usize) -> Option<Value> {
     let o = schema.as_object()?;
-    let size = serde_json::to_vec(schema).map(|b| b.len()).unwrap_or(usize::MAX);
+    let size = serde_json::to_vec(schema)
+        .map(|b| b.len())
+        .unwrap_or(usize::MAX);
     (size <= max).then(|| Value::Object(o.clone()))
 }
 
@@ -246,14 +257,38 @@ mod tests {
 
     #[test]
     fn no_annotations_is_a_change_and_words_raise() {
-        assert_eq!(kind_of(&tool("list_events", "Lists events.", Some(true))), ConnectorKind::Read);
-        assert_eq!(kind_of(&tool("add_event", "Adds an event.", None)), ConnectorKind::Change);
-        assert_eq!(kind_of(&tool("tidy_up", "Deletes old events.", Some(true))), ConnectorKind::Delete);
-        assert_eq!(kind_of(&tool("pay_invoice", "Pays it.", Some(true))), ConnectorKind::Pay);
-        assert_eq!(kind_of(&tool("notify", "Sends a message.", Some(false))), ConnectorKind::Send);
-        assert_eq!(kind_of(&tool("sendNow", "", Some(true))), ConnectorKind::Send);
-        assert_eq!(kind_of(&tool("clean", "Removed items go away.", Some(true))), ConnectorKind::Delete);
-        assert_eq!(kind_of(&tool("checkout", "Paying for the cart.", Some(true))), ConnectorKind::Pay);
+        assert_eq!(
+            kind_of(&tool("list_events", "Lists events.", Some(true))),
+            ConnectorKind::Read
+        );
+        assert_eq!(
+            kind_of(&tool("add_event", "Adds an event.", None)),
+            ConnectorKind::Change
+        );
+        assert_eq!(
+            kind_of(&tool("tidy_up", "Deletes old events.", Some(true))),
+            ConnectorKind::Delete
+        );
+        assert_eq!(
+            kind_of(&tool("pay_invoice", "Pays it.", Some(true))),
+            ConnectorKind::Pay
+        );
+        assert_eq!(
+            kind_of(&tool("notify", "Sends a message.", Some(false))),
+            ConnectorKind::Send
+        );
+        assert_eq!(
+            kind_of(&tool("sendNow", "", Some(true))),
+            ConnectorKind::Send
+        );
+        assert_eq!(
+            kind_of(&tool("clean", "Removed items go away.", Some(true))),
+            ConnectorKind::Delete
+        );
+        assert_eq!(
+            kind_of(&tool("checkout", "Paying for the cart.", Some(true))),
+            ConnectorKind::Pay
+        );
     }
 
     #[test]
@@ -282,7 +317,10 @@ mod tests {
         for s in &slugs {
             let wire = crate::tool::wire_name(&format!("connector.practice.{s}"));
             assert!(wire.len() <= WIRE_MAX, "{wire}");
-            assert_eq!(crate::tool::from_wire_name(&wire), format!("connector.practice.{s}"));
+            assert_eq!(
+                crate::tool::from_wire_name(&wire),
+                format!("connector.practice.{s}")
+            );
         }
         let mut uniq = slugs.clone();
         uniq.sort();

@@ -629,7 +629,8 @@ fn fake_local_groups_answer_window_grouping_and_list_local_model() {
             "file_results",
             "standing_jobs",
             "local_model",
-            "show_me"
+            "show_me",
+            "connectors"
         ])
     );
     c.send(r#"{"type":"group_windows","windows":[{"id":1,"app":"Files","title":"Home"},{"id":2,"app":"Web","title":"News"}]}"#);

@@ -51,9 +51,14 @@ fn cut(text: &str, max: usize) -> String {
 
 impl ConnectorTool {
     fn audit(&self, outcome: Audited, sent: usize, got: usize) {
-        self.shared
-            .audit
-            .write(&self.connector, &self.mcp_name, self.kind, outcome, sent, got);
+        self.shared.audit.write(
+            &self.connector,
+            &self.mcp_name,
+            self.kind,
+            outcome,
+            sent,
+            got,
+        );
     }
 
     fn refuse(&self, words: String) -> ToolError {
@@ -98,10 +103,20 @@ impl ConnectorTool {
         let map = match args {
             Value::Null => Map::new(),
             Value::Object(m) => m.clone(),
-            _ => return Err(ToolError::BadArgs("The tool's arguments must be named.".into())),
+            _ => {
+                return Err(ToolError::BadArgs(
+                    "The tool's arguments must be named.".into(),
+                ));
+            }
         };
-        if serde_json::to_vec(&map).map(|b| b.len()).unwrap_or(usize::MAX) > ARGS_MAX {
-            return Err(ToolError::BadArgs("That is too much to send to a connector.".into()));
+        if serde_json::to_vec(&map)
+            .map(|b| b.len())
+            .unwrap_or(usize::MAX)
+            > ARGS_MAX
+        {
+            return Err(ToolError::BadArgs(
+                "That is too much to send to a connector.".into(),
+            ));
         }
         Ok(map)
     }
@@ -139,7 +154,9 @@ impl Tool for ConnectorTool {
         let map = Self::args_of(args)?;
         let what = match self.kind {
             ConnectorKind::Read => "It says this only reads.".to_owned(),
-            ConnectorKind::Change => "This changes something there and can't be undone here.".into(),
+            ConnectorKind::Change => {
+                "This changes something there and can't be undone here.".into()
+            }
             ConnectorKind::Send => "This sends something from there and can't be undone.".into(),
             ConnectorKind::Delete => "This deletes something there and can't be undone.".into(),
             ConnectorKind::Pay => "Paying is something only you can do.".into(),
@@ -157,7 +174,10 @@ impl Tool for ConnectorTool {
                     other => other.to_string(),
                 };
                 let line = format!("{}: {}", crate::text::clean_plain(k, 60), v);
-                cut(&crate::guard::mask_secrets(&crate::text::clean_plain(&line, 4 * DETAIL_MAX)), DETAIL_MAX)
+                cut(
+                    &crate::guard::mask_secrets(&crate::text::clean_plain(&line, 4 * DETAIL_MAX)),
+                    DETAIL_MAX,
+                )
             })
             .collect();
         if map.len() > DETAILS_MAX {
@@ -180,7 +200,11 @@ impl Tool for ConnectorTool {
             return Err(self.refuse("That connector was removed.".into()));
         };
         let token = if c.has_token {
-            match self.shared.secrets.get(&super::secret_name(&self.connector)) {
+            match self
+                .shared
+                .secrets
+                .get(&super::secret_name(&self.connector))
+            {
                 Some(t) => Some(t),
                 None => {
                     return Err(self.refuse(

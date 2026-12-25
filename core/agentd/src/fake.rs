@@ -91,7 +91,8 @@ impl ChatClient for FakeCloud {
     }
 }
 
-/// Debug builds only: a request that starts with `#script` is answered with
+/// Debug builds only: a request that starts with `#script` is answered (by the
+/// pretend model on this device and the pretend cloud alike) with
 /// the tool calls in the JSON file `PIKKO_TEST_ASK_SCRIPT` names (as for
 /// [`scripted_job_calls`]), but only those of the tools the request was
 /// offered; with none left it answers in words. So a test sees what a model
@@ -115,7 +116,9 @@ fn scripted_ask_calls(messages: &[Msg], tools: &[Value]) -> Option<Reply> {
     };
     let calls: Vec<_> = calls.into_iter().filter(|c| offered(&c.tool)).collect();
     if calls.is_empty() {
-        return Some(Reply::Text("(pretend cloud: that tool wasn't offered)".into()));
+        return Some(Reply::Text(
+            "(pretend model: that tool wasn't offered)".into(),
+        ));
     }
     Some(Reply::ToolCalls(calls))
 }
@@ -126,8 +129,11 @@ pub struct FakeLocal;
 
 #[async_trait]
 impl ChatClient for FakeLocal {
-    async fn chat(&self, messages: &[Msg], _tools: &[Value]) -> Result<Reply, ModelError> {
+    async fn chat(&self, messages: &[Msg], tools: &[Value]) -> Result<Reply, ModelError> {
         if let Some(calls) = scripted_job_calls(messages) {
+            return Ok(calls);
+        }
+        if let Some(calls) = scripted_ask_calls(messages, tools) {
             return Ok(calls);
         }
         canned_suggestion(messages).ok_or(ModelError::Unreachable)

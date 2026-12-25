@@ -439,10 +439,7 @@ fn modern(
         );
     }
     if req.header("mcp-method").as_deref() != Some(method) {
-        return Reply::json(
-            400,
-            &error(id, -32020, "Header mismatch: Mcp-Method", None),
-        );
+        return Reply::json(400, &error(id, -32020, "Header mismatch: Mcp-Method", None));
     }
     let done = |result: Value| json!({"jsonrpc": "2.0", "id": id, "result": result});
     match method {
@@ -533,9 +530,7 @@ fn legacy(
 type CallError = Box<dyn Fn(&Value) -> Value>;
 
 fn call(params: &Value, state: &Arc<Mutex<State>>) -> Result<Value, CallError> {
-    let text = |t: String, is_error: bool| {
-        json!({"resultType": "complete", "content": [{"type": "text", "text": t}], "isError": is_error})
-    };
+    let text = |t: String, is_error: bool| json!({"resultType": "complete", "content": [{"type": "text", "text": t}], "isError": is_error});
     let args = &params["arguments"];
     match params["name"].as_str().unwrap_or_default() {
         "list_events" => {
@@ -549,11 +544,7 @@ fn call(params: &Value, state: &Arc<Mutex<State>>) -> Result<Value, CallError> {
                 return Ok(text("An event needs a title.".into(), true));
             };
             let when = args["when"].as_str().unwrap_or("someday");
-            state
-                .lock()
-                .unwrap()
-                .events
-                .push(format!("{when} {title}"));
+            state.lock().unwrap().events.push(format!("{when} {title}"));
             Ok(text(format!("Added {title}."), false))
         }
         "tidy_up" => {

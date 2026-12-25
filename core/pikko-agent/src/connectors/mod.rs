@@ -148,7 +148,9 @@ fn load(path: &Path) -> Vec<Saved> {
             let mut aside = path.as_os_str().to_owned();
             aside.push(".broken");
             let _ = std::fs::rename(path, aside);
-            eprintln!("agentd: the connectors file was damaged; it was kept aside and no connector is used.");
+            eprintln!(
+                "agentd: the connectors file was damaged; it was kept aside and no connector is used."
+            );
             Vec::new()
         }
     }
@@ -453,9 +455,15 @@ fn view_of(c: &Saved) -> ConnectorView {
             .iter()
             .map(|t| {
                 let (usable, note) = if t.kind == ConnectorKind::Pay {
-                    (false, Some("Paying is something only you can do.".to_owned()))
+                    (
+                        false,
+                        Some("Paying is something only you can do.".to_owned()),
+                    )
                 } else if t.schema.is_none() {
-                    (false, Some("It describes itself at too great a length to offer.".to_owned()))
+                    (
+                        false,
+                        Some("It describes itself at too great a length to offer.".to_owned()),
+                    )
                 } else if c.changed {
                     (false, Some("Held until you check what changed.".to_owned()))
                 } else if t.kind != ConnectorKind::Read && !c.changes_allowed {

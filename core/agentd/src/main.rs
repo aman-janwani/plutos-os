@@ -15,6 +15,7 @@ use pikko_agent::computer::service::{
     ChooserVision, ComputerService, DEFAULT_IDLE_CLOSE, RemoteHelperFactory, VisionSource,
 };
 use pikko_agent::computer::{ChildLauncher, SystemClock};
+use pikko_agent::connectors::Connectors;
 use pikko_agent::genapp::Store;
 use pikko_agent::generate::{LateChooser, ModelAppGenerator, ModelGenerator};
 use pikko_agent::ipc::{Request, Response, wipe};
@@ -32,7 +33,6 @@ use pikko_agent::service::{Service, load_device_only};
 use pikko_agent::spend_log::CloudLog;
 use pikko_agent::tools::files_write;
 use pikko_agent::tools::storage::{STAGING_KEEP_DAYS, purge_staging};
-use pikko_agent::connectors::Connectors;
 use pikko_agent::tools::{default_registry, registry_for};
 use pikko_agent::undo::{
     CommandRunner, FallbackUndo, SystemRunner, detect_undo_store, load_file_snapshots,
@@ -638,12 +638,8 @@ async fn serve_connection(service: Arc<Service>, in_flight: Arc<AtomicUsize>, st
         // The line a cloud key arrived in is wiped at once, and so is the
         // reader's buffer it passed through; the key itself is wiped when
         // the request is done with it.
-        if let Ok(
-            Request::SetCloudKey { .. }
-            | Request::ConnectorAdd {
-                token: Some(_), ..
-            },
-        ) = request
+        if let Ok(Request::SetCloudKey { .. } | Request::ConnectorAdd { token: Some(_), .. }) =
+            request
         {
             wipe(std::mem::take(&mut line));
             wipe_buffered(&mut reader).await;

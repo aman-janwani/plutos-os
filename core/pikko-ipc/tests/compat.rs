@@ -1632,7 +1632,10 @@ fn status_says_a_screen_session_runs() {
 
 #[test]
 fn connector_requests_have_their_wire_names_and_an_old_agentd_rejects_them() {
-    assert_eq!(json(&Request::ConnectorList), r#"{"type":"connector_list"}"#);
+    assert_eq!(
+        json(&Request::ConnectorList),
+        r#"{"type":"connector_list"}"#
+    );
     assert_eq!(
         json(&Request::ConnectorAdd {
             address: "https://example.com/mcp".into(),
@@ -1679,6 +1682,9 @@ fn connector_requests_have_their_wire_names_and_an_old_agentd_rejects_them() {
     });
     let text = json(&r);
     assert_eq!(serde_json::from_str::<Response>(&text).unwrap(), r);
-    assert!(text.starts_with(r#"{"type":"connectors","data":{"connectors":[{"id":"example""#), "{text}");
+    assert!(
+        text.starts_with(r#"{"type":"connectors","data":{"connectors":[{"id":"example""#),
+        "{text}"
+    );
     assert!(!text.contains("changed"), "false is left out: {text}");
 }

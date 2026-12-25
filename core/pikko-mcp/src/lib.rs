@@ -163,7 +163,9 @@ pub fn check_address(address: &str) -> Result<reqwest::Url, McpError> {
         ));
     }
     if url.fragment().is_some() {
-        return Err(bad("That address has a # part, which a server address can't have."));
+        return Err(bad(
+            "That address has a # part, which a server address can't have.",
+        ));
     }
     Ok(url)
 }
@@ -214,8 +216,7 @@ fn network_kind(e: &(dyn std::error::Error + 'static)) -> Option<McpError> {
 
 fn classify(text: &str) -> McpError {
     let t = text.to_ascii_lowercase();
-    if t.contains("exceeded the maximum size") || t.contains("too large") || t.contains("too big")
-    {
+    if t.contains("exceeded the maximum size") || t.contains("too large") || t.contains("too big") {
         McpError::TooBig
     } else if t.contains("auth required")
         || t.contains("401")
@@ -307,8 +308,32 @@ impl Server {
                 limits: self.limits,
             }),
             Err(e) if e.is_authorization_required() => Err(McpError::SignInNeeded),
-            Err(e) => Err(classify_start(&e)),
+            Err(e) => match classify_start(&e) {
+                // The transport's worker logs why a request failed and
+                // ends the stream, so the start error only says it closed:
+                // a plain connection says whether anything listens there.
+                McpError::NotMcp if !self.listening().await => Err(McpError::Unreachable),
+                kind => Err(kind),
+            },
         }
+    }
+
+    /// Whether anything accepts a connection at the server's host and port
+    /// (asked only after a start failed, to tell "nothing there" from "not
+    /// MCP"). Nothing is sent.
+    async fn listening(&self) -> bool {
+        let Some(host) = self.url.host_str() else {
+            return false;
+        };
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        let Some(port) = self.url.port_or_known_default() else {
+            return false;
+        };
+        let wait = self.limits.connect.min(Duration::from_secs(5));
+        matches!(
+            tokio::time::timeout(wait, tokio::net::TcpStream::connect((host, port))).await,
+            Ok(Ok(_))
+        )
     }
 }
 
@@ -412,7 +437,10 @@ mod tests {
             McpError::TooBig
         );
         assert_eq!(classify("Auth required"), McpError::SignInNeeded);
-        assert_eq!(classify("error sending request: connection refused"), McpError::Unreachable);
+        assert_eq!(
+            classify("error sending request: connection refused"),
+            McpError::Unreachable
+        );
         assert_eq!(classify("something odd"), McpError::NotMcp);
     }
 
