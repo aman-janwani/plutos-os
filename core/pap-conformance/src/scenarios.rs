@@ -384,6 +384,8 @@ fn call(
         params,
         change_id: String::new(),
         deadline_unix_ms: deadline,
+        approved_risk: None,
+        expect: None,
     });
     let answered = wait(d, ANSWER_WITHIN, |s| s.results.contains_key(&request_id));
     let refused = d.take_refusals();
@@ -953,6 +955,8 @@ fn overflow(d: &mut dyn Driver) -> Verdict {
         ],
         change_id: String::new(),
         deadline_unix_ms: deadline,
+        approved_risk: None,
+        expect: None,
     });
     let mut full = false;
     for _ in 0..FLOOD_FILLS_WITHIN / 20 {

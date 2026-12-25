@@ -713,6 +713,8 @@ async fn invoke_once(
         params,
         change_id: inv.change_id.to_string(),
         deadline_unix_ms: env.now_unix_ms().saturating_add(u64::from(inv.timeout_ms)),
+        approved_risk: None,
+        expect: None,
     };
     let sent = match lock(native).by_ref_mut(&src) {
         Some(s) => match doc {
