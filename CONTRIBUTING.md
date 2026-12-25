@@ -43,6 +43,27 @@ On a Mac, the core, the `pikko` command and the desktop's logic build and test a
 
 `agentd --fake-system` uses pretend tools and a pretend home folder, so it is safe to run anywhere. [`core/README.md`](core/README.md) has an example. `tools/full-test.sh` runs everything CI checks, on a Linux x86_64 machine with Docker and KVM.
 
+### The session and computer-control tests
+
+Pull requests don't run the session tests (`desktop/docker/session-tests`) or the computer-control tests (`desktop/docker/cc-tests`): CI runs them only on release and integration branches. If you change the session, labwc's settings or the shell, run them yourself. They need Linux on x86_64 or arm64, with Docker. The images and build caches are large: CI makes sure 60 GB is free before it builds them.
+
+```sh
+# The interface with its test page, as above
+chmod -R a+rwX desktop/ui
+desktop/docker/ui-run.sh npm ci
+desktop/docker/ui-run.sh npm run build:test
+
+# A session test, t_units.sh here. The fixed labwc the rig starts is built once.
+os/pikko-labwc/build-run.sh --stock
+desktop/docker/rig-run.sh desktop/docker/session-tests/run.sh units
+
+# A computer-control test, t_cc_look.sh here. These need labwc with its test hooks.
+os/pikko-labwc/build-run.sh --test-hooks
+desktop/docker/rig-run.sh desktop/docker/cc-tests/run.sh cc_look
+```
+
+Leave out the name to run every test; that takes a long time. On Ubuntu 24.04 and later, WebKit's sandbox can't start in the container until you allow it, as CI does: `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` (it lasts until the computer restarts).
+
 ## Before you open a pull request
 
 Run the checks for the part you changed. CI runs the same ones and fails on any warning.
