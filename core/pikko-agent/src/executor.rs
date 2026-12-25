@@ -232,9 +232,9 @@ pub struct Executor {
     /// question's id, the change it puts back, and when it was asked.
     undo_questions: Mutex<HashMap<Uuid, (Uuid, Instant)>>,
     /// Restore points that can never be used again.
-    unrecoverable: Mutex<HashSet<String>>,
+    unrecoverable: Arc<Mutex<HashSet<String>>>,
     /// Restore points being restored right now, so two undos can't pick the same one.
-    restoring: Mutex<HashSet<String>>,
+    restoring: Arc<Mutex<HashSet<String>>>,
     ttl: Duration,
     /// The time source for expiry; tests replace it.
     clock: Arc<dyn Fn() -> Instant + Send + Sync>,
@@ -244,21 +244,105 @@ pub struct Executor {
     app_undo: Option<Arc<crate::undo::AppUndoSlot>>,
 }
 
-/// The most changes kept in memory for History and Undo. agentd runs for
-/// weeks and every volume or brightness step is a change, so the oldest are
-/// dropped. Undo checks only the changes newer than the one it puts back,
-/// so dropping old ones never weakens those checks.
+/// How many changes History keeps in memory before it starts letting go of
+/// the ones that no longer matter. agentd runs for weeks and every volume or
+/// brightness step is a change.
 pub const MAX_HISTORY: usize = 500;
+/// The most changes History ever holds, even when they all can still be put
+/// back (a restore point on disk can outlive this; it is only unlisted).
+pub const HARD_MAX_HISTORY: usize = 5000;
 
-fn push_history(history: &mut Vec<HistoryEntry>, entry: HistoryEntry) {
-    history.push(entry);
-    if history.len() > MAX_HISTORY {
-        let extra = history.len() - MAX_HISTORY;
-        history.drain(..extra);
+/// The state that says which history entries still matter.
+#[derive(Clone)]
+struct Keep {
+    undone: Arc<Mutex<HashSet<String>>>,
+    unrecoverable: Arc<Mutex<HashSet<String>>>,
+    restoring: Arc<Mutex<HashSet<String>>>,
+    tasks: Arc<Mutex<HashMap<String, Snapshot>>>,
+}
+
+impl Keep {
+    /// Adds `entry` and, past [`MAX_HISTORY`], drops the oldest entries that
+    /// can be let go: ones already put back, ones that can never be put back,
+    /// ones with no restore point, and plain setting steps (volume,
+    /// brightness). Files that were set aside stay listed, and so does
+    /// anything being put back right now. Past [`HARD_MAX_HISTORY`] the
+    /// oldest go whatever they are, still never one being put back.
+    /// Undo only looks at changes newer than the one it puts back, so
+    /// dropping old ones never weakens those checks.
+    /// Call with the history lock held, and take the locks here in the same
+    /// order as everywhere else: history, undone, unrecoverable, restoring.
+    fn push(&self, history: &mut Vec<HistoryEntry>, entry: HistoryEntry) {
+        history.push(entry);
+        self.trim(history);
+    }
+
+    fn trim(&self, history: &mut Vec<HistoryEntry>) {
+        if history.len() <= MAX_HISTORY {
+            return;
+        }
+        let undone = self.undone.lock().unwrap();
+        let unusable = self.unrecoverable.lock().unwrap();
+        let restoring = self.restoring.lock().unwrap();
+        let ids = |h: &HistoryEntry| -> Vec<String> {
+            [&h.snapshot, &h.fallback]
+                .into_iter()
+                .flatten()
+                .map(|s| s.id.clone())
+                .collect()
+        };
+        let busy = |h: &HistoryEntry| ids(h).iter().any(|id| restoring.contains(id));
+        let dead = |h: &HistoryEntry| match &h.snapshot {
+            None => true,
+            Some(s) => {
+                undone.contains(&s.id)
+                    || unusable.contains(&s.id)
+                    || matches!(s.kind, SnapshotKind::Setting { .. })
+            }
+        };
+        let before = history.len();
+        let mut i = 0;
+        while history.len() > MAX_HISTORY && i < history.len() {
+            if dead(&history[i]) && !busy(&history[i]) {
+                history.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        let mut i = 0;
+        while history.len() > HARD_MAX_HISTORY && i < history.len() {
+            if busy(&history[i]) {
+                i += 1;
+            } else {
+                history.remove(i);
+            }
+        }
+        if history.len() == before {
+            return;
+        }
+        // Forget the ids of entries that are gone, so these sets don't grow
+        // for as long as agentd runs. A task's file copy keeps its id.
+        drop((undone, unusable, restoring));
+        let mut live: HashSet<String> = history.iter().flat_map(ids).collect();
+        live.extend(self.tasks.lock().unwrap().keys().cloned());
+        self.undone.lock().unwrap().retain(|id| live.contains(id));
+        self.unrecoverable
+            .lock()
+            .unwrap()
+            .retain(|id| live.contains(id));
     }
 }
 
 impl Executor {
+    fn keep(&self) -> Keep {
+        Keep {
+            undone: self.undone.clone(),
+            unrecoverable: self.unrecoverable.clone(),
+            restoring: self.restoring.clone(),
+            tasks: self.tasks.clone(),
+        }
+    }
+
     /// The tiers, as `set_tier` keeps them, for the computer service.
     pub fn policy_handle(&self) -> Arc<Mutex<Policy>> {
         self.policy.clone()
@@ -274,8 +358,8 @@ impl Executor {
             tasks: Arc::new(Mutex::new(HashMap::new())),
             undone: Arc::new(Mutex::new(HashSet::new())),
             undo_questions: Mutex::new(HashMap::new()),
-            unrecoverable: Mutex::new(HashSet::new()),
-            restoring: Mutex::new(HashSet::new()),
+            unrecoverable: Arc::new(Mutex::new(HashSet::new())),
+            restoring: Arc::new(Mutex::new(HashSet::new())),
             ttl: Duration::from_secs(10 * 60),
             clock: Arc::new(Instant::now),
             events: Arc::new(EventHub::new()),
@@ -362,11 +446,8 @@ impl Executor {
             .collect();
         loaded.append(&mut history);
         loaded.sort_by_key(|h| h.at);
-        if loaded.len() > MAX_HISTORY {
-            let extra = loaded.len() - MAX_HISTORY;
-            loaded.drain(..extra);
-        }
         *history = loaded;
+        self.keep().trim(&mut history);
     }
 
     /// After something was permanently removed, restore points whose files are
@@ -1124,6 +1205,7 @@ impl Executor {
             history: self.history.clone(),
             tasks: self.tasks.clone(),
             undone: self.undone.clone(),
+            keep: self.keep(),
             events: self.events.clone(),
         })
     }
@@ -1198,7 +1280,7 @@ impl Executor {
         };
         let undo_id = entry.undo_id();
         let summary = entry.summary.clone();
-        push_history(&mut self.history.lock().unwrap(), entry);
+        self.keep().push(&mut self.history.lock().unwrap(), entry);
         // The summary is the plan's short fixed sentence, never its details
         // (which can hold file names).
         self.events.publish(Response::Changed {
@@ -1215,6 +1297,7 @@ struct ExecutorScreen {
     history: Arc<Mutex<Vec<HistoryEntry>>>,
     tasks: Arc<Mutex<HashMap<String, Snapshot>>>,
     undone: Arc<Mutex<HashSet<String>>>,
+    keep: Keep,
     events: Arc<EventHub>,
 }
 
@@ -1342,7 +1425,7 @@ impl ScreenChanges for ExecutorScreen {
             what: Some(ChangeWhat::Screen),
         };
         let undo_id = entry.undo_id();
-        push_history(&mut self.history.lock().unwrap(), entry);
+        self.keep.push(&mut self.history.lock().unwrap(), entry);
         // Events never carry file names: the app's words alone.
         self.events.publish(Response::Changed {
             change_id: undo_id,
