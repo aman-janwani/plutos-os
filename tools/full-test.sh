@@ -46,25 +46,40 @@ UI=desktop/docker/ui-run.sh
 ui_deps_done=0
 ui_deps() { [ "$ui_deps_done" = 1 ] || { $UI npm ci && ui_deps_done=1; }; }
 
+# CI: ci.yml no-attribution
 st_attribution() {
   sh core/docker/no-attribution-test.sh && core/docker/no-attribution.sh "origin/main..HEAD"
 }
+# CI: ci.yml desktop-logic (its rustfmt step)
 st_fmt() {
   $RIG bash -c 'for w in core desktop os; do cargo fmt --manifest-path /src/$w/Cargo.toml --all --check || exit 1; done'
 }
+# CI: ci.yml test, test-hooks and core-clippy
 st_core() {
   $RIG bash -c 'cd /src/core && cargo test --workspace --locked &&
     cargo test -p pikko-input-helper --features test-hooks --locked &&
+    cargo test -p pap-tree --features test-hooks --locked --lib --test waitfor &&
+    cargo test -p pikko-agent --features pap-tree/test-hooks,pikko-agent/test-hooks --locked --lib --test computer_bench &&
+    cargo clippy -p pikko-link -p agentd --features pikko-link/test-hooks,agentd/test-hooks --all-targets --locked -- -D warnings &&
     cargo clippy --workspace --all-targets --locked -- -D warnings'
 }
+# CI: ci.yml desktop-logic (its rustfmt step is the fmt stage)
 st_desktop-logic() {
-  $RIG bash -c 'cd /src && cargo test --manifest-path desktop/Cargo.toml --locked -p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office -p pikko-ringer -p pikko-signin-core -p pikko-browser-core &&
-    cargo clippy --manifest-path desktop/Cargo.toml --locked -p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office -p pikko-ringer -p pikko-signin-core -p pikko-browser-core --all-targets -- -D warnings &&
+  # The pure crates, apps-gen, and each framework app's backend, which
+  # desktop/apps/apps.gen.sh lists (APPS_GEN_CRATES; it may be empty).
+  $RIG bash -c 'cd /src && . desktop/apps/apps.gen.sh || exit 1
+    pkgs=(-p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office -p pikko-ringer -p pikko-signin-core -p pikko-browser-core -p pikko-apps-gen)
+    for c in $APPS_GEN_CRATES; do pkgs+=(-p "$c"); done
+    cargo test --manifest-path desktop/Cargo.toml --locked "${pkgs[@]}" &&
+    cargo run --manifest-path desktop/Cargo.toml --locked -p pikko-apps-gen -- --check &&
+    cargo clippy --manifest-path desktop/Cargo.toml --locked "${pkgs[@]}" --all-targets -- -D warnings &&
     bash desktop/bridge/run-tests.sh' || return 1
-  # The rig has no git; the committed-copy check of the generated TypeScript runs here.
-  git diff --exit-code -- desktop/ui/src/gen &&
-    [ -z "$(git ls-files --others --exclude-standard -- desktop/ui/src/gen)" ]
+  # The rig has no git; the committed-copy check of the generated TypeScript
+  # (the bridge's, and each app backend's in desktop/apps/<name>/ui/gen) runs here.
+  git diff --exit-code -- desktop/ui/src/gen ':(glob)desktop/apps/*/ui/gen/**' &&
+    [ -z "$(git ls-files --others --exclude-standard -- desktop/ui/src/gen ':(glob)desktop/apps/*/ui/gen/**')" ]
 }
+# CI: ci.yml notices
 st_notices() {
   ui_deps || return 1
   $RIG python3 tools/third-party-notices.py cargo core/Cargo.toml desktop/Cargo.toml os/Cargo.toml --out "test-artifacts/full/crates.json" &&
@@ -72,19 +87,23 @@ st_notices() {
     python3 tools/third-party-notices.py write "$OUT/crates.json" "$OUT/npm.json" --out core/packaging/THIRD-PARTY-NOTICES.txt &&
     git diff --exit-code -- core/packaging/THIRD-PARTY-NOTICES.txt
 }
+# CI: ci.yml desktop-ui (and packaging-scripts' old-colours step)
 st_ui() {
   ui_deps && $UI node --test /src/tools/old-colours.test.mjs && $UI node /src/tools/old-colours.mjs && $UI npm run lint && $UI npm run typecheck && $UI npx playwright test
 }
+# CI: ci.yml desktop-session
 st_session() {
   ui_deps && $UI npm run build:test &&
     $RIG desktop/docker/rig/cargo-tests.sh &&
     RIG_OUT=/src/test-artifacts/rig $RIG desktop/docker/session-tests/run.sh &&
     RIG_OUT=/src/test-artifacts/rig-apps $RIG desktop/docker/app-tests/run.sh
 }
+# CI: ci.yml os-labwc
 st_cc() {
   os/pikko-labwc/build-run.sh --test-hooks && ui_deps && $UI npm run build:test &&
     RIG_OUT=/src/test-artifacts/rig-cc $RIG desktop/docker/cc-tests/run.sh
 }
+# CI: ci.yml core-office
 st_office() {
   # Built in the rig's target volume, which the office container can't see: copy it out.
   $RIG bash -c 'cd /src && cargo build --release --locked --manifest-path core/Cargo.toml -p pikko-export &&
@@ -94,10 +113,12 @@ st_office() {
       core/fidelity/run.sh --junit /src/test-artifacts/full/fidelity-junit.xml /src/test-artifacts/full/pikko-export \
       | tee "$OUT/fidelity.txt" && sh core/fidelity/gate.sh "$OUT/fidelity.txt" 60
 }
+# CI: ci.yml core-appsrc
 st_appsrc() {
   docker build --progress=plain -f core/docker/appsrc.Dockerfile -t pikko-appsrc . &&
     docker run --rm ${DMEM[@]+"${DMEM[@]}"} --network none pikko-appsrc | tee "$OUT/appsrc.txt" && grep -qx 'APPSRC TEST OK' "$OUT/appsrc.txt"
 }
+# CI: ci.yml pap
 st_pap() {
   # The rig has protoc-c (for the Qt plugin's C bindings) but no git: the
   # committed-copy check of the page contract's TypeScript runs here.
@@ -106,20 +127,25 @@ st_pap() {
   git diff --exit-code -- desktop/ui/src/gen &&
     [ -z "$(git ls-files --others --exclude-standard -- desktop/ui/src/gen)" ]
 }
+# CI: ci.yml core-package
 st_core-package() {
   docker build --progress=plain -f core/docker/package.Dockerfile -t pikko-pkg . && docker run --rm ${DMEM[@]+"${DMEM[@]}"} pikko-pkg
 }
+# CI: ci.yml desktop-package
 st_desktop-package() {
   docker build --progress=plain -f desktop/docker/package.Dockerfile -t pikko-desktop-pkg . &&
     docker run --rm ${DMEM[@]+"${DMEM[@]}"} pikko-desktop-pkg && docker run --rm ${DMEM[@]+"${DMEM[@]}"} pikko-desktop-pkg bash /pikko-greeter-package-test.sh
 }
+# CI: ci.yml desktop-apps-package
 st_apps-package() {
   docker build --progress=plain -f desktop/docker/apps-package.Dockerfile -t pikko-apps-pkg . && docker run --rm ${DMEM[@]+"${DMEM[@]}"} pikko-apps-pkg
 }
+# CI: ci.yml desktop-firefox
 st_firefox() {
   docker build --progress=plain -f desktop/docker/firefox.Dockerfile -t pikko-firefox . &&
     docker run --rm ${DMEM[@]+"${DMEM[@]}"} pikko-firefox
 }
+# CI: ci.yml packaging-scripts
 st_packaging-scripts() {
   docker run --rm ${DMEM[@]+"${DMEM[@]}"} -v "$PWD":/src -w /src ubuntu:26.04 bash -c '
     apt-get -qq update >/dev/null && apt-get -qq install -y shellcheck apt-utils dpkg-dev gnupg curl ca-certificates jq >/dev/null &&
@@ -130,6 +156,7 @@ st_packaging-scripts() {
       core/packaging/release/phase-fetch-test.sh core/packaging/release/workflow-test.sh; do
       sh "$t" || { echo "FAILED: $t"; exit 1; }; done'
 }
+# CI: image.yml boot and memory
 st_image() {
   os/docker/os-run.sh --privileged --both os/docker/image-tests/t_boot.sh &&
     os/docker/os-run.sh --privileged --both os/docker/image-tests/t_memory.sh

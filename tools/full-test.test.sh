@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016 # $ in single quotes is text the tests write or look for
 # Tests tools/full-test.sh without Docker. Run: bash tools/full-test.test.sh
 # It copies full-test.sh into an empty folder, with stand-ins for the scripts
 # and the docker command it calls; each stand-in writes the command it was
@@ -14,7 +15,6 @@ log="$work/calls.log"
 mkdir -p "$tree/tools" "$tree/bin" "$tree/desktop/docker" "$tree/desktop/ui" "$tree/os/docker" "$tree/os/pikko-labwc"
 cp "$here/full-test.sh" "$tree/tools/full-test.sh"
 stub() { # path: a stand-in that logs its name and arguments, then succeeds
-  # shellcheck disable=SC2016 # the $ signs belong to the stand-in, not to this script
   printf '#!/bin/sh\nprintf "%%s" "$(basename "$0")" >>"%s"\nfor a in "$@"; do printf " %%s" "$a" >>"%s"; done\necho >>"%s"\n' \
     "$log" "$log" "$log" >"$1"
   chmod +x "$1"
@@ -61,5 +61,33 @@ done
 # The header comment lists the same stages as ALL, in the same order.
 header=$(sed -n '/STAGE names/,/^set /p' "$here/full-test.sh" | sed -n 's/^#   //p' | tr -s ' ' '\n' | sed '/^$/d')
 [ "$header" = "$(stages "$here/full-test.sh")" ] || fail "the header's stages differ from ALL: $(echo "$header" | tr '\n' ' ')"
+
+# Each stage names the CI job it mirrors on the line above it.
+grep -B1 '^st_[a-z-]*() {' "$here/full-test.sh" | grep -v '^st_\|^--$' >"$work/above" || true
+n_st=$(grep -c '^st_[a-z-]*() {' "$here/full-test.sh")
+n_ci=$(grep -c '^# CI: ' "$work/above" || true)
+[ "$n_st" = "$n_ci" ] || fail "$n_ci of $n_st stages have a '# CI: <job>' line above them"
+
+expect() { # stage text: the stage ran a command with this text in it
+  grep -qF -- "$2" "$log" || fail "stage $1 does not run: $2"
+}
+# core runs what ci.yml's test, test-hooks and core-clippy jobs run.
+run core >/dev/null || fail "core failed with stand-ins"
+expect core 'cargo test --workspace --locked'
+expect core 'cargo test -p pikko-input-helper --features test-hooks --locked'
+expect core 'cargo test -p pap-tree --features test-hooks --locked --lib --test waitfor'
+expect core 'cargo test -p pikko-agent --features pap-tree/test-hooks,pikko-agent/test-hooks --locked --lib --test computer_bench'
+expect core 'cargo clippy -p pikko-link -p agentd --features pikko-link/test-hooks,agentd/test-hooks --all-targets --locked -- -D warnings'
+expect core 'cargo clippy --workspace --all-targets --locked -- -D warnings'
+# desktop-logic runs what ci.yml's desktop-logic job runs, apps-gen included.
+run desktop-logic >/dev/null || fail "desktop-logic failed with stand-ins"
+expect desktop-logic '. desktop/apps/apps.gen.sh'
+expect desktop-logic 'for c in $APPS_GEN_CRATES; do pkgs+=(-p "$c"); done'
+expect desktop-logic '-p pikko-browser-core -p pikko-apps-gen'
+expect desktop-logic 'cargo test --manifest-path desktop/Cargo.toml --locked "${pkgs[@]}"'
+expect desktop-logic 'cargo run --manifest-path desktop/Cargo.toml --locked -p pikko-apps-gen -- --check'
+expect desktop-logic 'cargo clippy --manifest-path desktop/Cargo.toml --locked "${pkgs[@]}" --all-targets -- -D warnings'
+expect desktop-logic 'bash desktop/bridge/run-tests.sh'
+grep -qF "':(glob)desktop/apps/*/ui/gen/**'" "$here/full-test.sh" || fail "desktop-logic does not check the apps' generated TypeScript is committed"
 
 echo "FULL TEST TEST OK"
