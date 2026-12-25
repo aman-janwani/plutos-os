@@ -44,7 +44,7 @@ pub use app::ClockApp;
 /// Clock, as the registry makes it for `pikko-app clock`.
 #[cfg(feature = "host")]
 pub fn new() -> ClockApp {
-    app::made()
+    app::at_home()
 }
 pub use view::*;
 
