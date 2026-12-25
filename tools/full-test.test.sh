@@ -125,4 +125,9 @@ grep -q 'sh core/packaging/run-tests-test.sh && sh core/packaging/run-tests.sh' 
 # ... and the apt phasing test in the OS rig, as that test's header says.
 grep -q '^os-run.sh core/packaging/release/apt-phasing-test.sh$' "$log" || fail "packaging-scripts does not run apt-phasing-test.sh in the OS rig"
 
+# os runs the os/ workspace's tests and clippy in the OS rig.
+run os >/dev/null || fail "os failed with stand-ins"
+grep -q '^os-run.sh bash -c cargo test --manifest-path os/Cargo.toml --workspace --locked &&' "$log" || fail "os does not test the os workspace: $(cat "$log")"
+expect os 'cargo clippy --manifest-path os/Cargo.toml --workspace --all-targets --locked -- -D warnings'
+
 echo "FULL TEST TEST OK"

@@ -9,7 +9,7 @@
 # when any stage failed, and 2 for a stage name it doesn't know.
 # STAGE names (default: all, in this order):
 #   attribution fmt core desktop-logic notices ui session cc office appsrc pap
-#   core-package desktop-package apps-package firefox packaging-scripts image
+#   os core-package desktop-package apps-package firefox packaging-scripts image
 # To rerun only some tests of a long stage, name them (space-separated):
 #   FULL_TEST_SESSION="units lock" tools/full-test.sh session
 #     session-tests/run.sh runs only those; the cargo and app tests are skipped.
@@ -39,7 +39,7 @@ export QEMU_ALLOW_KVM="${QEMU_ALLOW_KVM-1}"
 DMEM=(); [ -n "$PIKKO_DOCKER_MEMORY" ] && DMEM=(--memory "$PIKKO_DOCKER_MEMORY" --memory-swap "$PIKKO_DOCKER_MEMORY")
 
 ALL=(attribution fmt core desktop-logic notices ui session cc office appsrc pap
-  core-package desktop-package apps-package firefox packaging-scripts image)
+  os core-package desktop-package apps-package firefox packaging-scripts image)
 usage() { # the comment at the top of this file, then the stage names
   sed -n '2,/^set /p' "$SELF" | sed -e '$d' -e 's/^# \{0,1\}//'
   echo
@@ -150,6 +150,16 @@ st_pap() {
     desktop/pap-qt/regen.sh --check' || return 1
   git diff --exit-code -- desktop/ui/src/gen &&
     [ -z "$(git ls-files --others --exclude-standard -- desktop/ui/src/gen)" ]
+}
+# CI: none yet (a GitHub-hosted job could run the same two cargo commands)
+st_os() {
+  # The os/ workspace (installer, hardware check, updates, USB writer,
+  # conversion, recovery...): its unit tests use pretend disks and commands,
+  # so none needs root, a loop device or QEMU; those checks are in
+  # os/docker/*-tests. The one test that needs mkntfs images is #[ignore]d
+  # with its reason (os/install/tests/ntfs_probes.rs).
+  os/docker/os-run.sh bash -c 'cargo test --manifest-path os/Cargo.toml --workspace --locked &&
+    cargo clippy --manifest-path os/Cargo.toml --workspace --all-targets --locked -- -D warnings'
 }
 # CI: ci.yml core-package
 st_core-package() {
