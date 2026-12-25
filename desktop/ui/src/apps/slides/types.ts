@@ -54,13 +54,21 @@ export const runsText = (runs: Run[]): string => runs.map((r) => r.text).join(""
 
 /**
  * Text typed into a field becomes runs again. A paragraph whose text did not
- * change keeps its runs (and so its bold, italic and links); a changed one
- * becomes one plain run. An empty paragraph has no runs.
+ * change keeps its runs (and so its bold, italic and links), also when a line
+ * was added or taken away above it: the lines the edit left alone at the top
+ * and at the bottom are matched by their text. What is between them is new, and
+ * becomes one plain run each. An empty paragraph has no runs.
  */
 export function paragraphsFrom(text: string, before: Run[][]): Run[][] {
-  return text.split("\n").map((line, i) => {
-    const old = before[i];
-    if (old && runsText(old) === line) return old;
+  const lines = text.split("\n");
+  const old = before.map(runsText);
+  let top = 0;
+  while (top < lines.length && top < old.length && lines[top] === old[top]) top++;
+  let bottom = 0;
+  while (bottom < lines.length - top && bottom < old.length - top && lines[lines.length - 1 - bottom] === old[old.length - 1 - bottom]) bottom++;
+  return lines.map((line, i) => {
+    if (i < top) return before[i] ?? [];
+    if (i >= lines.length - bottom) return before[old.length - (lines.length - i)] ?? [];
     return line === "" ? [] : [plain(line)];
   });
 }
