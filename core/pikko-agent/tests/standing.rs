@@ -302,6 +302,46 @@ fn a_file_that_cannot_be_read_is_kept_aside_too() {
     );
 }
 
+#[test]
+fn a_second_damaged_file_does_not_replace_the_first_kept_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("jobs.json");
+    let clock = || TestClock::new(at(2026, 12, 13, 9, 0, IST), IST);
+    std::fs::write(&path, "{ first").unwrap();
+    drop(JobManager::open(path.clone(), clock()));
+    std::fs::write(&path, "{ second").unwrap();
+    drop(JobManager::open(path.clone(), clock()));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("jobs.json.bad")).unwrap(),
+        "{ first"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("jobs.json.bad.1")).unwrap(),
+        "{ second"
+    );
+}
+
+#[test]
+fn a_file_that_cannot_be_moved_is_not_written_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("jobs.json");
+    // Every name for a kept copy is taken.
+    std::fs::write(dir.path().join("jobs.json.bad"), "x").unwrap();
+    for n in 1..=100 {
+        std::fs::write(dir.path().join(format!("jobs.json.bad.{n}")), "x").unwrap();
+    }
+    for damaged in ["{ not json".as_bytes(), b"{\"v\":1,\"jobs\":[\"\xff\"]}"] {
+        std::fs::write(&path, damaged).unwrap();
+        let m = JobManager::open(
+            path.clone(),
+            TestClock::new(at(2026, 12, 13, 9, 0, IST), IST),
+        );
+        // Changing something makes it save.
+        m.create(spec("Tidy", daily("20:00")));
+        assert_eq!(std::fs::read(&path).unwrap(), damaged);
+    }
+}
+
 // ------------------------------------------------------------ when they run
 
 #[test]
