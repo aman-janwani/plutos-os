@@ -938,7 +938,7 @@ fn write_line(out: &mut String, n: &Node, refname: &str, details: bool, enabled:
 
 /// `s` in quotes: one line, at most `cap` characters (then `…`), with `"`
 /// and `\` escaped.
-fn quoted(out: &mut String, s: &str, cap: usize) {
+pub(crate) fn quoted(out: &mut String, s: &str, cap: usize) {
     out.push('"');
     for (i, c) in s.chars().enumerate() {
         if i == cap {
