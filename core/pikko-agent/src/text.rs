@@ -53,7 +53,7 @@ pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    let name = path.file_name().unwrap_or_default().to_os_string();
     // Unique per call, so two saves of the same file at once never share a
     // temporary file and mix their bytes. `create_new` also refuses to reuse
     // a leftover from a crashed run with the same name; then we try the next.
