@@ -582,3 +582,19 @@ fn completions_reject_an_unknown_shell() {
         .unwrap();
     assert!(!out.status.success());
 }
+
+#[test]
+fn declining_something_already_approved_is_not_okay() {
+    let d = start();
+    let (_, out) = pikko(&d.socket, &["ask", "free up space"]);
+    let id = approval_id(&out);
+    let (code, out) = pikko(&d.socket, &["approve", &id]);
+    assert_eq!(code, 0, "{out}");
+    // It was carried out, so "Okay, I won't do that." would be untrue.
+    let (code, out) = pikko(&d.socket, &["decline", &id]);
+    assert_eq!(code, 1, "{out}");
+    assert!(!out.contains("Okay"), "{out}");
+    // And an id nobody was asked about.
+    let (code, _) = pikko(&d.socket, &["decline", &uuid::Uuid::new_v4().to_string()]);
+    assert_eq!(code, 1);
+}

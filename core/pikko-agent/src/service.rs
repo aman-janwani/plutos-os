@@ -749,6 +749,13 @@ impl Service {
                         result: None,
                     };
                 }
+                // A request that isn't waiting (never was, or was already
+                // answered) can't be declined; saying so is not "Okay".
+                if self.executor.pending_question(id).is_none() {
+                    return Response::Error {
+                        message: ExecError::UnknownApproval.to_string(),
+                    };
+                }
                 self.executor.decline(id).await;
                 Response::Done {
                     message: "Okay, I won't do that.".into(),
