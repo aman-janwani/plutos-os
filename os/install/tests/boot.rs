@@ -315,6 +315,106 @@ fn only_additions_check_catches_edits_and_reordering() {
     assert!(efi::check_only_additions(&before, &added).is_ok());
 }
 
+// ---- #623: installing again when our entry is no longer first
+
+/// The Windows machine with our entry from an earlier install (Boot0003) that is no longer first
+/// in the boot order: Windows put itself back in front.
+fn installed_before_then_windows_first() -> Fw {
+    let mut fw = Fw::with_windows();
+    fw.entries.push((
+        3,
+        efi::PIKKO_LABEL.into(),
+        format!("HD(1,GPT,bbbb,0x800,0x32000)/File({})", efi::PIKKO_LOADER),
+    ));
+    fw.order = vec![1, 0, 3, 2];
+    fw
+}
+
+fn bootorder_calls(h: &H) -> usize {
+    h.called("efibootmgr")
+        .iter()
+        .filter(|c| c.iter().any(|a| a == "--bootorder"))
+        .count()
+}
+
+#[test]
+fn installing_again_moves_our_entry_back_to_first_and_goes_on() {
+    let h = world(installed_before_then_windows_first(), |_| None);
+    let (_, after) = efi::register(&h, "/dev/sda", 1, efi::PIKKO_LOADER).unwrap();
+    assert_eq!(
+        after.order,
+        [3, 1, 0, 2],
+        "ours first, the others as they were"
+    );
+    assert!(
+        !h.called("efibootmgr")
+            .iter()
+            .any(|c| c.iter().any(|a| a == "--create")),
+        "no second entry"
+    );
+    assert_eq!(bootorder_calls(&h), 1);
+}
+
+#[test]
+fn installing_again_with_our_entry_already_first_changes_nothing() {
+    let mut fw = installed_before_then_windows_first();
+    fw.order = vec![3, 1, 0, 2];
+    let h = world(fw, |_| None);
+    let (before, after) = efi::register(&h, "/dev/sda", 1, efi::PIKKO_LOADER).unwrap();
+    assert_eq!(after, before);
+    assert_eq!(bootorder_calls(&h), 0, "the boot order is not written");
+}
+
+#[test]
+fn only_our_own_entry_may_move_and_only_to_the_front() {
+    let before = efi::parse(&installed_before_then_windows_first().render());
+    let ours = before.pikko().map(|e| e.num);
+    assert_eq!(ours, Some(3));
+    let with_order = |order: &[u16]| {
+        let mut s = before.clone();
+        s.order = order.to_vec();
+        s
+    };
+    // ours to the front, the others in their old order
+    assert!(efi::check_only_additions(&before, &with_order(&[3, 1, 0, 2])).is_ok());
+    // ours to the front, but two others swapped
+    assert!(efi::check_only_additions(&before, &with_order(&[3, 0, 1, 2])).is_err());
+    // ours to the front, and another entry left the boot order
+    assert!(efi::check_only_additions(&before, &with_order(&[3, 1, 2])).is_err());
+    // ours moved, but not to the front
+    assert!(efi::check_only_additions(&before, &with_order(&[1, 3, 0, 2])).is_err());
+    // another entry moved to the front instead of ours
+    assert!(efi::check_only_additions(&before, &with_order(&[2, 1, 0, 3])).is_err());
+    // ours to the front, and another entry is gone from the firmware
+    let mut lost = with_order(&[3, 1, 2]);
+    lost.entries.retain(|e| e.num != 0);
+    assert!(efi::check_only_additions(&before, &lost).is_err());
+}
+
+#[test]
+fn a_look_alike_entry_is_not_ours_and_may_not_move() {
+    // Our label, but not our shim: someone else's entry. It is never treated as ours, so moving
+    // it is still a change to another entry.
+    let mut fw = Fw::with_windows();
+    fw.entries.push((
+        5,
+        efi::PIKKO_LABEL.into(),
+        "HD(1,GPT,cccc,0x800,0x32000)/File(\\EFI\\other\\grubx64.efi)".into(),
+    ));
+    fw.order = vec![1, 0, 5, 2];
+    let before = efi::parse(&fw.render());
+    assert!(before.pikko().is_none());
+    let mut moved = before.clone();
+    moved.order = vec![5, 1, 0, 2];
+    assert!(efi::check_only_additions(&before, &moved).is_err());
+    // registering adds our own entry first and leaves the look-alike where it was
+    let h = world(fw, |_| None);
+    let (_, after) = efi::register(&h, "/dev/sda", 1, efi::PIKKO_LOADER).unwrap();
+    let ours = after.pikko().unwrap().num;
+    assert_ne!(ours, 5);
+    assert_eq!(after.order, [ours, 1, 0, 5, 2]);
+}
+
 // ---- the menu
 
 fn params() -> MenuParams {

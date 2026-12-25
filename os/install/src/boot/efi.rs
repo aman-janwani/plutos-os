@@ -122,7 +122,10 @@ pub fn read_state(r: &dyn Runner) -> Result<BootState, String> {
 
 /// Every entry of `before` is in `after` with the same number, label and
 /// device path, and the old entries are still in the same relative order of the
-/// boot order. Additions are fine.
+/// boot order. Additions are fine. Our own entry from an earlier install (found
+/// by `pikko`: our label and our shim) may move, but only to the front: putting
+/// it first again is what installing again is for (#623). Any other entry that
+/// is lost from the order or moves still stops the install.
 pub fn check_only_additions(before: &BootState, after: &BootState) -> Result<(), String> {
     for e in &before.entries {
         match after.entry(e.num) {
@@ -141,13 +144,25 @@ pub fn check_only_additions(before: &BootState, after: &BootState) -> Result<(),
             _ => {}
         }
     }
-    let kept: Vec<u16> = after
-        .order
-        .iter()
-        .copied()
-        .filter(|n| before.order.contains(n))
-        .collect();
-    if kept != before.order {
+    let ours = before
+        .pikko()
+        .map(|e| e.num)
+        .filter(|n| before.order.contains(n));
+    if let Some(n) = ours {
+        let at = after.order.iter().position(|o| *o == n);
+        let was = before.order.iter().position(|o| *o == n);
+        if at.is_none() || (at != was && at != Some(0)) {
+            return Err("the firmware's boot order lost or reordered an old entry".into());
+        }
+    }
+    let others = |order: &[u16]| -> Vec<u16> {
+        order
+            .iter()
+            .copied()
+            .filter(|o| before.order.contains(o) && Some(*o) != ours)
+            .collect()
+    };
+    if others(&after.order) != others(&before.order) {
         return Err("the firmware's boot order lost or reordered an old entry".into());
     }
     Ok(())
