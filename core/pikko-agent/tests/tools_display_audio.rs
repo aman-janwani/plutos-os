@@ -82,6 +82,46 @@ async fn adjust_volume_clamps_at_zero() {
 }
 
 #[tokio::test]
+async fn volume_up_never_lowers_a_boosted_volume() {
+    let (reg, runner) = setup("Volume: 1.30");
+    let (summary, out) = run(&reg, "audio.adjust_volume", json!({"delta": 10})).await;
+    assert!(summary.contains("already as loud as it goes"), "{summary}");
+    match out {
+        Outcome::Done { message, .. } => {
+            assert!(message.contains("already as loud as it goes"), "{message}")
+        }
+        _ => panic!("expected Done"),
+    }
+    assert!(
+        runner.calls().iter().all(|c| c[1] != "set-volume"),
+        "nothing is set: {:?}",
+        runner.calls()
+    );
+    // Exactly 100% is as loud as it goes too.
+    let (reg, _) = setup("Volume: 1.00");
+    let (summary, _) = run(&reg, "audio.adjust_volume", json!({"delta": 10})).await;
+    assert!(summary.contains("already as loud as it goes"), "{summary}");
+}
+
+#[tokio::test]
+async fn volume_down_from_a_boosted_volume_steps_down() {
+    let (reg, runner) = setup("Volume: 1.30");
+    let (summary, _) = run(&reg, "audio.adjust_volume", json!({"delta": -10})).await;
+    assert_eq!(summary, "Set volume to 120%");
+    assert_eq!(
+        last(&runner),
+        vec!["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "1.20"]
+    );
+}
+
+#[tokio::test]
+async fn volume_up_below_100_still_stops_at_100() {
+    let (reg, _) = setup("Volume: 0.95");
+    let (summary, _) = run(&reg, "audio.adjust_volume", json!({"delta": 10})).await;
+    assert_eq!(summary, "Set volume to 100%");
+}
+
+#[tokio::test]
 async fn mute_and_unmute_argv() {
     let (reg, runner) = setup("");
     let (summary, _) = run(&reg, "audio.mute", json!({"on": true})).await;
