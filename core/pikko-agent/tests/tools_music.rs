@@ -1,0 +1,70 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use pikko_agent::tool::{Registry, ToolCall};
+use pikko_agent::tools::music::{self, MusicBus, MusicBusError, NOT_INSTALLED, bus_error};
+use pikko_agent::undo::FallbackUndo;
+use pikko_agent::{Executor, Policy, Submit};
+use serde_json::json;
+
+struct FakeMusic(MusicBusError);
+
+#[async_trait]
+impl MusicBus for FakeMusic {
+    async fn play_mix(&self, _mix: &str) -> Result<(), MusicBusError> {
+        Err(self.0.clone())
+    }
+}
+
+fn executor(bus: FakeMusic) -> Executor {
+    let mut reg = Registry::new();
+    music::register(&mut reg, Arc::new(bus));
+    let dir = tempfile::tempdir().unwrap();
+    Executor::new(
+        Policy::defaults(),
+        reg,
+        Box::new(FallbackUndo::new(dir.path().join("staging"))),
+    )
+}
+
+fn focus() -> ToolCall {
+    ToolCall {
+        tool: "music.play_mix".into(),
+        args: json!({"mix": "focus"}),
+    }
+}
+
+#[test]
+fn a_bus_without_the_music_app_means_not_installed() {
+    for name in [
+        "org.freedesktop.DBus.Error.ServiceUnknown",
+        "org.freedesktop.DBus.Error.NameHasNoOwner",
+    ] {
+        assert_eq!(bus_error(name), MusicBusError::NotInstalled, "{name}");
+    }
+    for name in [
+        "org.freedesktop.DBus.Error.NoReply",
+        "org.freedesktop.DBus.Error.Failed",
+        "org.pikkoos.Music1.Error.NoSuchMix",
+    ] {
+        assert_eq!(bus_error(name), MusicBusError::Failed, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn no_music_app_is_said_as_not_installed() {
+    let ex = executor(FakeMusic(MusicBusError::NotInstalled));
+    match ex.submit(focus(), false).await {
+        Submit::Refused(message) => assert_eq!(message, NOT_INSTALLED),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn another_failure_is_not_said_as_not_installed() {
+    let ex = executor(FakeMusic(MusicBusError::Failed));
+    match ex.submit(focus(), false).await {
+        Submit::Refused(message) => assert_eq!(message, "I couldn't start the Music app."),
+        other => panic!("{other:?}"),
+    }
+}
