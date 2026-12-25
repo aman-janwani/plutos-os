@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # App test: Messages, its own page and the real backend, in the rig (no
 # Matrix server here; tests/homeserver.sh has one).
-#   - the app starts and its page is up: the sign-in form and the plain
-#     "Not supported" note, with nothing loaded from outside pikko://;
+#   - the app starts and its page is up: the sign-in form, with nothing loaded
+#     from outside pikko:// (the "Not supported" note is messages.spec.ts's
+#     and the cc test's: a paragraph has no accessible name);
 #   - nobody is signed in, and nothing is written until someone signs in;
 #   - a server that isn't a name is refused before any password is asked;
 #   - Messages may not call the agent, and other apps may not use its calls;
@@ -49,7 +50,7 @@ print("\n".join(walk(json.load(sys.stdin))))'
 shows() { names | grep -q -- "$1"; }
 
 APP_PAGE="" app_start messages
-rig_wait 'shows "^button:Sign in…$" && shows "Not supported"' 60 || {
+rig_wait 'shows "^heading:Sign in to Matrix$" && shows "^button:Sign in…$"' 60 || {
   cat "$RIG_OUT/app-messages.log"
   names >&2 || true
   rig_assert_eq "no page" "the Messages page" "Messages' own page is up"
