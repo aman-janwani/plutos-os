@@ -189,6 +189,13 @@ pub trait AppBackend {
     /// about its unsaved text, so that is kept for a later run.
     fn forget(&self, _session: u32, _keep_draft: bool) {}
 
+    /// Whether the app keeps what the person has typed but not saved, so that
+    /// a later run offers it again. Only these may tell the person, on the
+    /// card shown after its page crashes, that their work is kept.
+    fn keeps_unsaved_work(&self) -> bool {
+        false
+    }
+
     /// The window is closing (`closing_last`: it is the last one) or the app
     /// is being hidden (`false`): keep what the person has typed.
     fn flush(&self, _closing_last: bool) {}

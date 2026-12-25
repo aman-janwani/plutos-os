@@ -609,7 +609,13 @@ impl AppWindow {
         card.set_halign(gtk4::Align::Center);
         let title = gtk4::Label::new(Some("This app stopped working"));
         title.add_css_class("title-2");
-        let body = gtk4::Label::new(Some("Its page crashed twice in a row. Your work is kept."));
+        // Only an app that keeps unsaved text can say so; for the rest, what
+        // was saved is all that is certain.
+        let body = gtk4::Label::new(Some(if env.backend.keeps_unsaved_work() {
+            "Its page crashed twice in a row. Your work is kept."
+        } else {
+            "Its page crashed twice in a row. Anything you saved is safe."
+        }));
         let reload = gtk4::Button::with_label("Reload");
         reload.set_halign(gtk4::Align::Center);
         card.append(&title);

@@ -186,6 +186,7 @@ pub struct DocsModule {
     state_dir: PathBuf,
     drafts: DraftStore,
     pid: u32,
+    pid_start: u64,
     export_program: PathBuf,
     handoff: Handoff,
     /// Set while one approval is waiting on the dock.
@@ -403,6 +404,7 @@ impl DocsModule {
         Arc::new(DocsModule {
             inner: Mutex::new(Inner::default()),
             drafts: DraftStore::new(&state_dir, "docs", pid, pid_start),
+            pid_start,
             state_dir,
             pid,
             handoff: Handoff::new(export_program.clone()),
@@ -410,6 +412,12 @@ impl DocsModule {
             waiting: Mutex::new(false),
             editors: Editors::new(&pikko_state, pid, pid_start, agent_mode),
         })
+    }
+
+    /// Where this process keeps unsaved work, and who it is: Slides keeps its
+    /// own drafts in the same folder, under its own name.
+    pub(crate) fn draft_home(&self) -> (PathBuf, u32, u64) {
+        (self.state_dir.clone(), self.pid, self.pid_start)
     }
 
     /// Starts window `win`'s session over for another document: it lets go of

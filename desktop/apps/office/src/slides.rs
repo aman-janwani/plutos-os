@@ -34,6 +34,7 @@ use pikko_app_bridge::roots::Roots;
 use pikko_app_bridge::{HandoffStep, SlideExportFormat};
 use pikko_apps_common::chunks::{Assembler, ChunkError, UploadId};
 use pikko_apps_common::tokens::{existing_file, save_target};
+use pikko_apps_core::drafts::{DraftStore, MAX_DRAFT_BYTES, pid_alive, scan_orphans};
 use pikko_doc::{
     AssetId, Body, Container, Deck, FORMAT_VERSION, Kind, Layout, MAX_ASSET_BYTES, MAX_BODY_BYTES,
     MAX_SLIDES, MAX_UNPACKED_BYTES, Run, Slide, Theme, load, save, validate,
@@ -45,7 +46,7 @@ use crate::onlyoffice::Handoff;
 
 use crate::docs::{
     CLOSED, DocsModule, GENERIC, MakeStart, Waiter, file_name, lock, mime_of, next_session,
-    save_words, stem, write_atomic,
+    now_unix, save_words, stem, write_atomic,
 };
 
 /// The extension of Pikko's own deck files.
@@ -68,6 +69,10 @@ const TOO_BIG_TO_SAVE: &str = "This deck is too big to save. The limit is 5 MB o
 const SAVE_FIRST: &str = "Save the deck first.";
 const CHOOSE_FIRST: &str = "Choose where to save first.";
 const NOT_UNDERSTOOD: &str = "That deck couldn't be understood, so nothing was saved.";
+/// Said when a deck is too big for the draft journal (never cut).
+pub const AUTOSAVE_OFF: &str = "Autosave is off for this large deck.";
+/// Said when an earlier run's unsaved deck is on offer.
+pub const KEPT_DECK: &str = "I kept your unsaved deck.";
 const HANDOFF: &str =
     "Slides opens its own decks. PowerPoint and other Office files can be edited in OnlyOffice.";
 const OFFICE_EXTENSIONS: &[&str] = &[
@@ -176,6 +181,10 @@ pub struct SlidesModule {
     hold: Arc<dyn PresentingHold>,
     /// Windows with a slideshow running.
     presenting: tokio::sync::Mutex<HashSet<u32>>,
+    /// Unsaved decks, in the folder Docs keeps its own in (under Slides' name).
+    drafts: DraftStore,
+    state_dir: PathBuf,
+    pid: u32,
 }
 
 /// A blank deck: one title slide.
@@ -210,8 +219,12 @@ impl SlidesModule {
         export_program: PathBuf,
         hold: Arc<dyn PresentingHold>,
     ) -> Arc<SlidesModule> {
+        let (state_dir, pid, pid_start) = maker.draft_home();
         Arc::new(SlidesModule {
             inner: Mutex::new(Inner::default()),
+            drafts: DraftStore::new(&state_dir, "slides", pid, pid_start),
+            state_dir,
+            pid,
             handoff: Handoff::new(export_program.clone()),
             export_program,
             maker,
@@ -258,14 +271,20 @@ impl SlidesModule {
         f(s)
     }
 
-    /// Window `win` is gone for good: see [`DocsModule::forget`] (a deck has no
-    /// kept text). A slideshow still on in it is ended by
-    /// [`SlidesModule::end_present`].
-    pub fn forget(&self, win: u32) {
+    /// Window `win` is gone for good: see [`DocsModule::forget`]. A slideshow
+    /// still on in it is ended by [`SlidesModule::end_present`].
+    pub fn forget(&self, win: u32, keep_draft: bool) {
         if let Ok(mut inner) = lock(&self.inner) {
             inner.gone.insert(win);
             inner.sessions.remove(&win);
         }
+        if !keep_draft {
+            let _ = self.drafts.clear(&self.draft_key(win));
+        }
+    }
+
+    fn draft_key(&self, win: u32) -> String {
+        format!("w{}-{}", self.pid, win)
     }
 
     /// [`SlidesModule::with`], for a call about the deck `doc` names (the `doc`
@@ -360,6 +379,7 @@ impl SlidesModule {
         self.with(win, |s| {
             let used = s.used;
             *s = Session::new(used);
+            let _ = self.drafts.clear(&self.draft_key(win));
             Ok(Self::hand_over(s, script, "Untitled", false))
         })
     }
@@ -377,6 +397,7 @@ impl SlidesModule {
             let used = s.used;
             *s = Session::new(used);
             s.assets = c.assets;
+            let _ = self.drafts.clear(&self.draft_key(win));
             Ok(Self::hand_over(s, script, title, false))
         })
     }
@@ -421,6 +442,7 @@ impl SlidesModule {
             *s = Session::new(used);
             s.assets = c.assets;
             s.target = Some(path);
+            let _ = self.drafts.clear(&self.draft_key(win));
             Ok(Self::hand_over(s, script, &name, true))
         })
     }
@@ -499,6 +521,8 @@ impl SlidesModule {
             }
             s.target = Some(target);
             s.pending = None;
+            // The file has it now; what was kept for it is not needed.
+            let _ = self.drafts.clear(&self.draft_key(win));
             Ok(())
         })?;
         Ok(json!({ "name": name, "saved": true }))
@@ -512,6 +536,97 @@ impl SlidesModule {
             s.pending = Some(path);
             Ok(json!({ "name": name }))
         })
+    }
+
+    // -------------------------------------------------------------- drafts
+
+    /// The upload is the autosave text; it goes to this window's draft slot,
+    /// never to the deck's file. Text over the draft journal's cap is not kept,
+    /// and says so (never cut). It is written while `doc` can't be replaced,
+    /// and the slot is emptied in the step that replaces it: a later deck never
+    /// finds this one's text there.
+    pub fn draft_end(&self, win: u32, doc: u32, upload: u32) -> Result<Value, String> {
+        self.with_doc(win, doc, |s| {
+            let text = s.uploads.finish(UploadId(upload)).map_err(chunk_words)?;
+            if text.len() > MAX_DRAFT_BYTES {
+                return Err(AUTOSAVE_OFF.to_owned());
+            }
+            self.drafts
+                .write(&self.draft_key(win), &text, now_unix())
+                .map_err(|_| "I couldn't keep your changes just now.".to_owned())?;
+            Ok(Value::Null)
+        })
+    }
+
+    /// This window's draft is not needed any more (the person chose not to
+    /// keep the changes).
+    pub fn draft_clear(&self, win: u32, doc: u32) -> Result<Value, String> {
+        self.with_doc(win, doc, |_| {
+            let _ = self.drafts.clear(&self.draft_key(win));
+            Ok(Value::Null)
+        })
+    }
+
+    /// The newest draft of ours whose owner is gone.
+    fn newest_orphan(&self) -> Option<pikko_apps_core::drafts::Draft> {
+        scan_orphans(&self.state_dir, &pid_alive)
+            .into_iter()
+            .filter(|d| d.app == "slides")
+            .max_by_key(|d| d.saved_at)
+    }
+
+    /// Whether a deck was kept from an earlier run whose owner is gone
+    /// (`{ found, message }`).
+    pub fn recover_find(&self) -> Value {
+        match self.newest_orphan() {
+            Some(_) => json!({ "found": true, "message": KEPT_DECK }),
+            None => json!({ "found": false }),
+        }
+    }
+
+    /// Opens the kept deck as a new, unsaved one. The draft goes only once it
+    /// is open; pictures were never in a draft, so a slide that had one shows
+    /// none and is counted in `pictures_lost`.
+    pub fn recover_take(&self, win: u32) -> Result<Value, String> {
+        let unreadable = || "The kept deck couldn't be read, so I left it where it is.".to_owned();
+        let Some(draft) = self.newest_orphan() else {
+            return Err("There's no kept deck to open.".to_owned());
+        };
+        let mut deck: Deck = serde_json::from_str(&draft.text).map_err(|_| unreadable())?;
+        let mut lost = 0;
+        for slide in &mut deck.slides {
+            if slide.image.take().is_some() {
+                lost += 1;
+            }
+        }
+        validate(&Container {
+            kind: Kind::Deck,
+            body: Body::Deck(deck.clone()),
+            assets: BTreeMap::new(),
+        })
+        .map_err(|_| unreadable())?;
+        let script = Self::script_of(&deck)?;
+        let reply = self.with(win, |s| {
+            let used = s.used;
+            *s = Session::new(used);
+            let _ = self.drafts.clear(&self.draft_key(win));
+            let mut r = Self::hand_over(s, script, "Recovered deck", false);
+            r["pictures_lost"] = json!(lost);
+            Ok(r)
+        })?;
+        let _ = self.drafts.clear(&draft.doc);
+        Ok(reply)
+    }
+
+    /// Throws away the kept decks (the person said so).
+    pub fn recover_drop(&self) -> Value {
+        for d in scan_orphans(&self.state_dir, &pid_alive)
+            .into_iter()
+            .filter(|d| d.app == "slides")
+        {
+            let _ = self.drafts.clear(&d.doc);
+        }
+        Value::Null
     }
 
     // ------------------------------------------------------------ pictures
@@ -799,10 +914,10 @@ mod tests {
             m.save_chunk(win, doc, u, 0, &body).unwrap();
             let _ = m.save_end_then(win, doc, u, &roots, || {
                 if late == "save" {
-                    m.forget(win);
+                    m.forget(win, false);
                 }
             });
-            m.forget(win);
+            m.forget(win, false);
             let _ = match late {
                 "open" => m.open(win, &f, &roots),
                 "new" => m.new_deck(win),
