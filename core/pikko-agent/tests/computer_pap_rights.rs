@@ -2773,11 +2773,18 @@ async fn snapshot_with_no_tree_shows_only_apps_that_may_be_seen() {
     // The tree can't be read: nobody knows where Mail's window is, so the
     // helper is told no app may be seen, and Mail's parts are black.
     let s = svc(Some(MAIL_UNSEEN));
-    s.helper.push_step(mail_and_notes(), cap());
+    // On the JPEG's 8-pixel blocks, so no edge blurs into the boxes.
+    s.helper.push_step(
+        vec![
+            el("m", "Mail button", MAIL, frame(16.0, 16.0, 32.0, 16.0)),
+            el("n", "Notes button", NOTES, frame(112.0, 16.0, 32.0, 16.0)),
+        ],
+        cap(),
+    );
     s.helper.advance();
     let img = snapshot_now(&s).await;
-    assert!(dark(&img, 13, 13, 47, 27), "Mail's button is black");
-    assert!(!dark(&img, 113, 13, 147, 27), "Notes' button is shown");
+    assert!(dark(&img, 16, 16, 48, 32), "Mail's button is black");
+    assert!(!dark(&img, 112, 16, 144, 32), "Notes' button is shown");
     assert_eq!(
         s.helper.pap_rights_sent().last(),
         Some(&std::collections::BTreeMap::new())
