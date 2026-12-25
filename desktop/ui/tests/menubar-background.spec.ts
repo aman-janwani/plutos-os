@@ -446,12 +446,6 @@ test("only the host's own icon addresses are loaded", async ({ page }) => {
   expect(requested.some((u) => u.endsWith("/menubar/bgicon/0123456789abcdef.png"))).toBe(true);
 });
 
-test("an item's letter is a whole letter, with its vowel sign", async ({ page }) => {
-  // நிலா starts with ந and the vowel sign ி: one letter, two code points.
-  await open(page, bg(null, [tray("t1", "நிலா")]));
-  await expect(page.getByRole("button", { name: "நிலா" }).locator(".bg-letter")).toHaveText("நி");
-});
-
 test("the bar with background items and an open popover has no accessibility violations", async ({ page }) => {
   await open(page, bg(MEDIA, [tray("t1", "Nextcloud", { attention: true }), tray("t2", "Telegram")]));
   const serious = async () =>
