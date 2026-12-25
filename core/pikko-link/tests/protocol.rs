@@ -238,14 +238,51 @@ fn a_keyring_that_does_not_answer_does_not_forget_the_phones() {
 }
 
 #[test]
-fn a_saved_record_that_cannot_be_read_is_left_alone() {
+fn a_saved_record_that_cannot_be_read_is_kept_aside_and_the_link_starts_afresh() {
     let secrets = Arc::new(MemoryStore::default());
     secrets.set(SECRET_NAME, "{ not json").unwrap();
-    let err = Store::open(secrets.clone()).err().expect("an error");
-    assert!(err.to_string().contains("saved"), "{err}");
-    assert_eq!(secrets.get(SECRET_NAME).unwrap(), "{ not json");
+    let store = Store::open(secrets.clone()).unwrap();
+    assert!(store.phones().is_empty(), "the phones are paired again");
+    assert_eq!(
+        secrets.get(&format!("{SECRET_NAME}.bad")).unwrap(),
+        "{ not json"
+    );
+    // The new record is good, and a second damage keeps the first copy.
+    assert!(Store::open(secrets.clone()).is_ok());
+    secrets.set(SECRET_NAME, "{ again").unwrap();
+    Store::open(secrets.clone()).unwrap();
+    assert_eq!(
+        secrets.get(&format!("{SECRET_NAME}.bad")).unwrap(),
+        "{ not json"
+    );
+    assert_eq!(
+        secrets.get(&format!("{SECRET_NAME}.bad.1")).unwrap(),
+        "{ again"
+    );
     // Nothing saved at all is a first start, as before.
     assert!(Store::open(Arc::new(MemoryStore::default())).is_ok());
+}
+
+#[test]
+fn a_damaged_record_that_cannot_be_kept_is_left_alone() {
+    struct NoRoom(MemoryStore);
+    impl SecretStore for NoRoom {
+        fn get(&self, name: &str) -> Option<String> {
+            self.0.get(name)
+        }
+        fn set(&self, name: &str, value: &str) -> Result<(), pikko_agent::secrets::SecretError> {
+            if name.contains(".bad") {
+                Err(pikko_agent::secrets::SecretError("full".into()))
+            } else {
+                self.0.set(name, value)
+            }
+        }
+    }
+    let secrets = Arc::new(NoRoom(MemoryStore::default()));
+    secrets.0.set(SECRET_NAME, "{ not json").unwrap();
+    let err = Store::open(secrets.clone()).err().expect("an error");
+    assert!(err.to_string().contains("left them as they are"), "{err}");
+    assert_eq!(secrets.get(SECRET_NAME).unwrap(), "{ not json");
 }
 
 #[test]

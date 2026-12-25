@@ -139,6 +139,30 @@ fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
+/// Keeps a damaged record under `link.state.bad` (or the first of
+/// `link.state.bad.<n>` not taken), so it is never written over.
+fn keep_damaged(secrets: &dyn SecretStore, text: &str) -> Result<(), StoreError> {
+    let cant = || {
+        StoreError(
+            "The saved phones couldn't be read, and I couldn't keep a copy, so I left them as they are."
+                .into(),
+        )
+    };
+    for n in 0..20 {
+        let name = if n == 0 {
+            format!("{SECRET_NAME}.bad")
+        } else {
+            format!("{SECRET_NAME}.bad.{n}")
+        };
+        match secrets.read(&name) {
+            Ok(None) => return secrets.set(&name, text).map_err(|_| cant()),
+            Ok(Some(_)) => continue,
+            Err(_) => return Err(cant()),
+        }
+    }
+    Err(cant())
+}
+
 impl Store {
     /// Reads the state, or makes the computer's key pair the first time.
     pub fn open(secrets: Arc<dyn SecretStore>) -> Result<Store, StoreError> {
@@ -153,9 +177,16 @@ impl Store {
         })?;
         let existing = match saved.filter(|s| !s.is_empty()) {
             None => None,
-            Some(text) => Some(serde_json::from_str::<State>(&text).map_err(|_| {
-                StoreError("The saved phones couldn't be read, so I left them as they are.".into())
-            })?),
+            Some(text) => match serde_json::from_str::<State>(&text) {
+                Ok(s) => Some(s),
+                Err(_) => {
+                    // The record is damaged and can't be used: keep it beside
+                    // under another name, then start afresh (phones are paired
+                    // again). If it can't be kept, leave everything as it is.
+                    keep_damaged(secrets.as_ref(), &text)?;
+                    None
+                }
+            },
         };
         let state = match existing {
             Some(s) => s,
