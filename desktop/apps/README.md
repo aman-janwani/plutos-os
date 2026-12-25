@@ -90,8 +90,12 @@ repository root instead:
 ```
 cargo run --manifest-path desktop/Cargo.toml --locked -p pikko-apps-gen
 cargo metadata --manifest-path desktop/Cargo.toml --format-version 1 >/dev/null
+chmod -R a+rwX desktop/ui
 desktop/docker/ui-run.sh node scripts/gen-appicons.mjs
 ```
+
+The `chmod` lets the container's own user write the icon list into
+`desktop/ui`, as in [CONTRIBUTING](../../CONTRIBUTING.md#set-up).
 
 It writes the registries from every `app.toml` (the crate the app host links,
 `apps.gen.json` for the UI build, `apps.gen.sh` for the rig's scripts, the
