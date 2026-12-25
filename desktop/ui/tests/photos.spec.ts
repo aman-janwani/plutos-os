@@ -46,3 +46,16 @@ test("golden photos", async ({ page }) => {
   await page.mouse.move(0, 0);
   await expect(page).toHaveScreenshot("photos.png");
 });
+
+test("the viewer says which photo is showing after a move, once", async ({ page }) => {
+  await page.getByRole("button", { name: "Photo 1.jpg" }).click();
+  const said = page.locator('.ph-viewer [aria-live="polite"]');
+  await expect(said).toHaveCount(1);
+  await expect(said).toHaveText("");
+  await page.keyboard.press("ArrowRight");
+  await expect(said).toHaveText("Photo 2.jpg, 2 of 60");
+  await page.keyboard.press("ArrowRight");
+  await expect(said).toHaveText("Photo 3.jpg, 3 of 60");
+  await page.keyboard.press("ArrowLeft");
+  await expect(said).toHaveText("Photo 2.jpg, 2 of 60");
+});

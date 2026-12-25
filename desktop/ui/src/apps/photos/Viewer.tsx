@@ -32,6 +32,8 @@ export function Viewer({ index, pages, onIndex, onClose, onDeleted, onSaved }: P
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const stage = useRef<HTMLDivElement>(null);
+  /** Whether the viewer has moved to another photo: only then is it said. */
+  const [moved, setMoved] = useState(false);
 
   // Walking past the first 200 photos: bring in the page this one is on.
   useEffect(() => {
@@ -55,7 +57,10 @@ export function Viewer({ index, pages, onIndex, onClose, onDeleted, onSaved }: P
 
   const go = (d: number) => {
     const next = index + d;
-    if (next >= 0 && next < total) onIndex(next);
+    if (next >= 0 && next < total) {
+      setMoved(true);
+      onIndex(next);
+    }
   };
 
   const remove = () => {
@@ -73,27 +78,31 @@ export function Viewer({ index, pages, onIndex, onClose, onDeleted, onSaved }: P
     );
   };
 
-  useEffect(() => {
+  // The keys always act on the photo drawn last: the listener stays, and calls the handler
+  // of the latest draw (one added again after each draw missed a press that came first).
+  const onKey = useRef<(e: KeyboardEvent) => void>(() => undefined);
+  onKey.current = (e: KeyboardEvent) => {
     if (editing) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA")) return;
-      if (e.key === "ArrowRight") go(1);
-      else if (e.key === "ArrowLeft") go(-1);
-      else if (e.key === "Escape") onClose();
-      else if (e.key === "+" || e.key === "=") setZoom((z) => Math.min(ZOOMS.length - 1, z + 1));
-      else if (e.key === "-") setZoom((z) => Math.max(0, z - 1));
-      else if (e.key === "0") setZoom(0);
-      else if (e.key === "i") setInfo((v) => !v);
-      else if (e.key === "e" && open) setEditing({ quarters: 0 });
-      else if (e.key === "Delete") remove();
-      else return;
-      e.preventDefault();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  });
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const t = e.target as HTMLElement | null;
+    if (t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA")) return;
+    if (e.key === "ArrowRight") go(1);
+    else if (e.key === "ArrowLeft") go(-1);
+    else if (e.key === "Escape") onClose();
+    else if (e.key === "+" || e.key === "=") setZoom((z) => Math.min(ZOOMS.length - 1, z + 1));
+    else if (e.key === "-") setZoom((z) => Math.max(0, z - 1));
+    else if (e.key === "0") setZoom(0);
+    else if (e.key === "i") setInfo((v) => !v);
+    else if (e.key === "e" && open) setEditing({ quarters: 0 });
+    else if (e.key === "Delete") remove();
+    else return;
+    e.preventDefault();
+  };
+  useEffect(() => {
+    const listen = (e: KeyboardEvent) => onKey.current(e);
+    window.addEventListener("keydown", listen);
+    return () => window.removeEventListener("keydown", listen);
+  }, []);
 
   if (editing && open) {
     return (
@@ -118,6 +127,10 @@ export function Viewer({ index, pages, onIndex, onClose, onDeleted, onSaved }: P
         </span>
         <span class="ph-count">
           {index + 1} of {total.toLocaleString()}
+        </span>
+        {/* A screen reader hears the name and place once a move has shown another photo. */}
+        <span class="ph-said" aria-live="polite" dir="auto">
+          {moved && it ? `${it.name}, ${index + 1} of ${total.toLocaleString()}` : ""}
         </span>
         <button type="button" class="ph-key" aria-label="Zoom out" disabled={zoom === 0} onClick={() => setZoom(zoom - 1)}>
           −
