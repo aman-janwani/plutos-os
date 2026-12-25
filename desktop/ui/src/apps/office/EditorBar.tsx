@@ -230,15 +230,16 @@ interface Props {
 
 export function EditorBar(p: Props) {
   const bar = useRef<HTMLDivElement>(null);
-  /** The control Tab stops at: the last one used. */
+  /** The control Tab stops at: the last one used, or the first when none was. */
   const stop = useRef<HTMLElement | null>(null);
 
   const controls = () =>
     Array.from(bar.current?.querySelectorAll<HTMLElement>("button, select:not([disabled])") ?? []).filter((el) => !el.closest('[role="menu"]'));
   const settle = () => {
     const all = controls();
-    if (!stop.current || !all.includes(stop.current)) stop.current = all[0] ?? null;
-    for (const el of all) el.tabIndex = el === stop.current ? 0 : -1;
+    // One that has gone is forgotten; tools may come after the bar does.
+    const at = stop.current && all.includes(stop.current) ? stop.current : all[0];
+    for (const el of all) el.tabIndex = el === at ? 0 : -1;
   };
   // After every drawing: a tool may have come or gone.
   useEffect(settle);

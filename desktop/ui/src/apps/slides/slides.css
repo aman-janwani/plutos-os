@@ -210,6 +210,8 @@
   width: 100%;
 }
 .slide {
+  /* Not the middle, as in a button: the list shows slides inside buttons. */
+  text-align: start;
   aspect-ratio: 16 / 9;
   box-sizing: border-box;
   padding: 6cqw 7cqw;
