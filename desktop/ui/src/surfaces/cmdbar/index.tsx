@@ -222,6 +222,11 @@ function CommandBar() {
   /** The snippet Delete is asking about. */
   const [deleting, setDeleting] = useState<{ id: number; short: string } | null>(null);
   const [notice, setNotice] = useState("");
+  /** The text of the latest list asked for, and the text whose answer is
+   * shown: "No results." is said only for an answer to what is typed now,
+   * never while the host is still searching. */
+  const askedText = useRef<string | null>(null);
+  const [answered, setAnswered] = useState<string | null>(null);
   const fieldRef = useRef<HTMLInputElement>(null);
   const shortRef = useRef<HTMLInputElement>(null);
   const lastId = useRef(0);
@@ -236,6 +241,7 @@ function CommandBar() {
 
   /** Asks the host for `m`'s list (all of it when nothing is typed). */
   const list = (m: SearchMode, value: string) => {
+    askedText.current = value;
     const seq = ++listSeq.current;
     const fresh = () => seq === listSeq.current && modeRef.current === m;
     const blank = value === "";
@@ -276,6 +282,18 @@ function CommandBar() {
         break;
     }
   };
+
+  // A list came (the host drops one a newer search overtook, and the page
+  // drops a late one): it answers the latest text asked for.
+  useEffect(() => setAnswered(askedText.current), [groups, clips, snippets, windows]);
+  // Closed: what was asked before is not the next search's answer.
+  useEffect(
+    () =>
+      on("results", (d) => {
+        if (d.query_id === 0) askedText.current = null;
+      }),
+    [],
+  );
 
   /** Asks the host for the current mode's list again (after a change). */
   const relist = () => list(modeRef.current, fieldRef.current?.value ?? "");
@@ -727,7 +745,7 @@ function CommandBar() {
           {/* Always on the page, so a screen reader hears "No results." when a
               search comes back empty; empty again once there are results. */}
           <p class="found" role="status">
-            {rows.length === 0 && text.trim() !== "" ? "No results." : ""}
+            {rows.length === 0 && text.trim() !== "" && answered === text ? "No results." : ""}
           </p>
           {deleting !== null ? (
             <DeleteAsk

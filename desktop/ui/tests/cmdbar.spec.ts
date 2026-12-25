@@ -63,7 +63,7 @@ async function serious(page: Page) {
 
 const field = (page: Page) => page.getByRole("combobox", { name: "Search" });
 /** The bar's own notice, as against the hidden "No results." region. */
-const notice = (page: Page) => page.locator(".foot .notice");
+const notice = (page: Page) => page.locator(".foot").getByRole("status");
 const selected = (page: Page) => page.locator('[role="option"][aria-selected="true"]');
 
 /** The bar as the host opens it: empty, then the results for what is typed. */
