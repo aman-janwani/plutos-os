@@ -180,10 +180,15 @@ const AN_ALARM = /\b(?:alarms?|wake (?:me|us)|get (?:me|us) up)\b/i;
 const A_REQUEST = /^(?:please|can you|could you|will you|would you)\b[\s,]*/i;
 /** Words that start a question, said with a question mark or not. */
 const A_QUESTION = /^(?:how|what|why|when|where|who|whom|whose|which)\b/i;
-/** Do, is or are start a question when someone or something follows ("Do
- * you back up my photos ...", "Are there backups ..."), not a command ("Do
- * a backup of my photos every Sunday"); with a question mark, always. */
-const ASKS_ABOUT = /^(?:do|does|did|is|are|was|were) (?:you|i|we|they|it|there|my|the|this|that)\b/i;
+/** Words that start a question with no question mark: "Do you back up my
+ * photos ...", "Did my backup run ...", "Are there backups ...". "Do" with
+ * a thing after it is a command ("Do the backup of my photos every
+ * Sunday", "Do it every day"), so only a person may follow it. */
+const ASKS_ABOUT =
+  /^(?:do (?:you|i|we|they)|(?:does|did|is|are|was|were) (?:you|i|we|they|he|she|it|there|my|the|this|that))\b/i;
+/** A command after a question: "Is my disk full? Check every morning and
+ * tell me" is a job. */
+const A_COMMAND = /^(?:check|tell|let|remind|list|tidy|clean|clear|back up|send|show|find|keep|make|sum up|look|watch|move|run|give|do|empty|delete|update)\b/i;
 /** A request to be told something: "Can you tell me how many ...". */
 const TO_BE_TOLD = /^(?:(?:tell|show) (?:me|us) |explain (?:to (?:me|us) )?)?(?:how|what|why|when|where|who|which|whether|if)\b/i;
 /** A remark about someone's things: "My cat sleeps every afternoon". Not
@@ -192,7 +197,11 @@ const TO_BE_TOLD = /^(?:(?:tell|show) (?:me|us) |explain (?:to (?:me|us) )?)?(?:
 const A_REMARK = /^(?:my|our|his|her|their)\b[^:;,]*\b(?:every|each)\b/i;
 /** A wish about how the assistant answers, not a job: "Keep my answers
  * short", "Keep the tone friendly". Not "Keep my answers folder tidy". */
-const A_STYLE = /^keep (?:my|the|your|our) (?:answers?|repl(?:y|ies)|responses?|tone|words|language|messages?) \w+(?: and \w+)?[.!]?$/i;
+const STYLE_WORD = "(?:short|shorter|brief|friendly|simple|polite|formal|informal|casual|clear|concise|kind|plain|warm|gentle|direct|professional|light|serious|positive|neutral)";
+const A_STYLE = new RegExp(
+  `^keep (?:my|the|your|our) (?:answers?|repl(?:y|ies)|responses?|tone|words|language|messages?) ${STYLE_WORD}(?: and ${STYLE_WORD})?[.!]?$`,
+  "i",
+);
 
 /** A standing job drafted from what the person typed, when it reads as one
  * ("Every Sunday evening, check my bills"; "Keep my Downloads tidy").
@@ -208,11 +217,10 @@ export function draftFrom(text: string): HomeJobSpec | null {
   for (let m = A_REQUEST.exec(rest); m && m[0]; m = A_REQUEST.exec(rest)) rest = rest.slice(m[0].length);
   const request = rest !== t;
   const asked = t.includes("?");
-  if (request) {
-    if (TO_BE_TOLD.test(rest)) return null;
-  } else if (asked || A_QUESTION.test(t) || ASKS_ABOUT.test(t)) {
-    return null;
-  }
+  // A question followed by a command: the command is the job, and the
+  // question only says what it is about.
+  const jobAfter = asked && A_COMMAND.test(t.slice(t.lastIndexOf("?") + 1).trim());
+  if (!jobAfter && (request ? TO_BE_TOLD.test(rest) : asked || A_QUESTION.test(t) || ASKS_ABOUT.test(t))) return null;
   if (A_REMARK.test(t) || A_STYLE.test(rest)) return null;
   const every = /\b(?:every|each)\s+(day|morning|evening|night|afternoon|weekday|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b(?:\s+(morning|evening|night|afternoon))?/i.exec(t);
   // "Keep my Downloads tidy", "Keep an eye on my disk": not "Keep in mind

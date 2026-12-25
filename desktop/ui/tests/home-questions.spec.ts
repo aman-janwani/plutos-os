@@ -75,3 +75,27 @@ test("stacked request words, and questions without a question mark", () => {
   }
   expect(draftFrom("Keep my answers short and simple")).toBeNull();
 });
+
+test("do with a thing is a command; did, does and is with one are questions", () => {
+  for (const said of [
+    "Do the backup of my photos every Sunday",
+    "Do my backups every Sunday evening",
+    "Do this every morning: check my bills",
+    "Do it every day, check my disk",
+    "Do that cleanup every Friday",
+    "Keep my messages archived",
+    "Is my disk full? Check every morning and tell me",
+  ]) {
+    expect(draftFrom(said), said).not.toBeNull();
+  }
+  for (const said of [
+    "Did my backup run every night",
+    "Does it rain every day in London",
+    "Do you back up my photos every Sunday",
+    "Is my disk full every morning",
+    "Is my disk full? Every morning it is",
+  ]) {
+    expect(draftFrom(said), said).toBeNull();
+  }
+  expect(draftFrom("Keep my messages short")).toBeNull();
+});
