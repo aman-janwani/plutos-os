@@ -15,8 +15,8 @@ log="$work/calls.log"
 mkdir -p "$tree/tools" "$tree/bin" "$tree/desktop/docker" "$tree/desktop/ui" "$tree/os/docker" "$tree/os/pikko-labwc"
 cp "$here/full-test.sh" "$tree/tools/full-test.sh"
 stub() { # path: a stand-in that logs its name and arguments, then succeeds
-  printf '#!/bin/sh\nprintf "%%s" "$(basename "$0")" >>"%s"\nfor a in "$@"; do printf " %%s" "$a" >>"%s"; done\necho >>"%s"\necho "${PIKKO_RIG_APPARMOR-unset}" >"%s"\n' \
-    "$log" "$log" "$log" "$work/apparmor" >"$1"
+  printf '#!/bin/sh\nprintf "%%s" "$(basename "$0")" >>"%s"\nfor a in "$@"; do printf " %%s" "$a" >>"%s"; done\necho >>"%s"\necho "${PIKKO_RIG_APPARMOR-unset}" >"%s"\necho "RIG_NETWORK=${RIG_NETWORK-} PIKKO_DOCKER_MEMORY=${PIKKO_DOCKER_MEMORY-} $(basename "$0") $*" >>"%s"\n' \
+    "$log" "$log" "$log" "$work/apparmor" "$work/env.log" >"$1"
   chmod +x "$1"
 }
 stub "$tree/desktop/docker/rig-run.sh"
@@ -29,6 +29,7 @@ git -C "$tree" -c user.email=t@example.com -c user.name=t commit -q --allow-empt
 
 run() { # args...: runs the copied full-test.sh with the stand-in docker first on PATH
   : >"$log"
+  : >"$work/env.log"
   PATH="$tree/bin:$PATH" bash "$tree/tools/full-test.sh" "$@"
 }
 stages() { # the ALL=(...) list of a full-test.sh
@@ -136,5 +137,22 @@ expect os 'python3 -B os/calamares/tests/t_unit.py'
 run tools >/dev/null || fail "tools failed with stand-ins"
 expect tools 'sh tools/shellcheck.test.sh && sh tools/shellcheck.sh'
 expect tools 'bash tools/full-test.test.sh'
+
+# session builds the fixed stock labwc first, as ci.yml's desktop-session job
+# does (without it the rig starts the image's labwc, rig.sh's rig_default_labwc).
+run session >/dev/null || fail "session failed with stand-ins"
+[ "$(sed -n 1p "$log")" = "build-run.sh --stock" ] || fail "session does not build the stock labwc first: $(cat "$log")"
+FULL_TEST_SESSION=units run session >/dev/null || fail "session with FULL_TEST_SESSION failed"
+[ "$(sed -n 1p "$log")" = "build-run.sh --stock" ] || fail "session with FULL_TEST_SESSION does not build the stock labwc first"
+# cc gives the rig 8 GB, as ci.yml's os-labwc job does, then runs pap_offline
+# with no network at all; with FULL_TEST_CC only the named tests run.
+run cc >/dev/null || fail "cc failed with stand-ins"
+grep -qx 'RIG_NETWORK= PIKKO_DOCKER_MEMORY=8g rig-run.sh desktop/docker/cc-tests/run.sh' "$work/env.log" || fail "cc does not run every test with 8 GB: $(cat "$work/env.log")"
+grep -q '^RIG_NETWORK=none .* rig-run.sh desktop/docker/cc-tests/run.sh pap_offline$' "$work/env.log" || fail "cc does not run pap_offline with no network: $(cat "$work/env.log")"
+FULL_TEST_CC=cc_look run cc >/dev/null || fail "cc with FULL_TEST_CC failed"
+! grep -q pap_offline "$log" || fail "cc with FULL_TEST_CC still runs pap_offline"
+# What CI runs that full-test leaves out is named in --help.
+out=$(run --help)
+printf '%s\n' "$out" | grep -qF 'sudo bash desktop/session/tests/shell-restart.sh' || fail "--help does not name shell-restart.sh as left out"
 
 echo "FULL TEST TEST OK"

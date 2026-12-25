@@ -16,6 +16,11 @@
 #     session-tests/run.sh runs only those; the cargo and app tests are skipped.
 #   FULL_TEST_CC="cc_look cc_stop" tools/full-test.sh cc
 #     cc-tests/run.sh runs only those.
+# Left out (CI runs them; they need what a container here doesn't have):
+#   packaging-scripts' sudo bash desktop/session/tests/shell-restart.sh
+#     (root, and systemd as PID 1);
+#   os-labwc's check that the shipped labwc .deb has no test hooks
+#     (dpkg-deb on the host).
 set -uo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 cd "$(dirname "$0")/.." || exit 2
@@ -120,6 +125,9 @@ st_ui() {
 st_session() {
   local names=()
   read -ra names <<<"${FULL_TEST_SESSION:-}"
+  # The rig starts the stock labwc built with the fixed wlroots; without it,
+  # the image's own labwc, whose wlroots corrupts its heap (rig.sh).
+  os/pikko-labwc/build-run.sh --stock || return 1
   if [ ${#names[@]} -gt 0 ]; then
     ui_deps && $UI npm run build:test &&
       RIG_OUT=/src/test-artifacts/rig $RIG desktop/docker/session-tests/run.sh "${names[@]}"
@@ -134,8 +142,15 @@ st_session() {
 st_cc() {
   local names=()
   read -ra names <<<"${FULL_TEST_CC:-}"
-  os/pikko-labwc/build-run.sh --test-hooks && ui_deps && $UI npm run build:test &&
-    RIG_OUT=/src/test-artifacts/rig-cc $RIG desktop/docker/cc-tests/run.sh ${names[@]+"${names[@]}"}
+  os/pikko-labwc/build-run.sh --test-hooks && ui_deps && $UI npm run build:test || return 1
+  if [ ${#names[@]} -gt 0 ]; then
+    PIKKO_DOCKER_MEMORY=8g RIG_OUT=/src/test-artifacts/rig-cc $RIG desktop/docker/cc-tests/run.sh "${names[@]}"
+    return
+  fi
+  # 8 GB, as in CI: browser_mem's budget test checks the container has that.
+  # Then the offline test with no network at all (it skips when there is one).
+  PIKKO_DOCKER_MEMORY=8g RIG_OUT=/src/test-artifacts/rig-cc $RIG desktop/docker/cc-tests/run.sh &&
+    RIG_NETWORK=none RIG_OUT=/src/test-artifacts/rig-cc $RIG desktop/docker/cc-tests/run.sh pap_offline
 }
 # CI: ci.yml core-office
 st_office() {
