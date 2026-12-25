@@ -27,13 +27,14 @@ earlier=${PIKKO_EARLIER_DEBS:-$here/earlier-debs.sha256}
 name=SHA256SUMS-debs.asc
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -m 700 "$work/gnupg"
+mkdir -m 700 "$work/gnupg" "$work/verify"
 
-# Prints the signed text of a clearsigned file, or fails if the keyring does not verify it.
+# Prints the signed text of a clearsigned file, or fails if no key in the keyring
+# verifies it. gpgv runs in an empty home of its own, so only the keyring counts.
 verified() { # file
     case "$keyring" in /*) kr=$keyring ;; *) kr=$(pwd)/$keyring ;; esac
     [ -s "$kr" ] || { echo "debs-list: no keyring at $kr" >&2; return 1; }
-    GNUPGHOME="$work/gnupg" gpgv --keyring "$kr" --output - "$1" 2>"$work/gpgv.err"
+    GNUPGHOME="$work/verify" gpgv --keyring "$kr" --output - "$1" 2>"$work/gpgv.err"
 }
 
 [ "$#" -ge 1 ] || usage
