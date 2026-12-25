@@ -176,9 +176,18 @@ function clock(text: string): string | null {
 const AN_ALARM = /\b(?:alarms?|wake (?:me|us)|get (?:me|us) up)\b/i;
 
 /** Words that start a request rather than a question. */
-const A_REQUEST = /^(?:please|can you|could you|will you|would you)\b/i;
-/** Words that start a question. */
-const A_QUESTION = /^(?:how|what|why|when|where|who|whom|whose|which|is|are|was|were|do|does|did)\b/i;
+const A_REQUEST = /^(?:please|can you|could you|will you|would you)\s*/i;
+/** Words that start a question, said with a question mark or not. Do, is
+ * or are start one only with a question mark: "Do a backup of my photos
+ * every Sunday" is a job. */
+const A_QUESTION = /^(?:how|what|why|when|where|who|whom|whose|which)\b/i;
+/** A request to be told something: "Can you tell me how many ...?". */
+const TO_BE_TOLD = /^(?:(?:tell|show) (?:me|us) |explain (?:to (?:me|us) )?)?(?:how|what|why|when|where|who|which|whether|if)\b/i;
+/** A remark about someone's things: "My cat sleeps every afternoon". */
+const A_REMARK = /^(?:my|our|his|her|their)\b/i;
+/** A wish about how the assistant answers, not a job: "Keep my answers
+ * short", "Keep the tone friendly". */
+const A_STYLE = /^keep (?:my|the|your|our) (?:answers?|repl(?:y|ies)|responses?|tone|words|language|messages?)\b/i;
 
 /** A standing job drafted from what the person typed, when it reads as one
  * ("Every Sunday evening, check my bills"; "Keep my Downloads tidy").
@@ -190,7 +199,14 @@ export function draftFrom(text: string): HomeJobSpec | null {
   // A question is asked: "How many people visit Paris every day?". One that
   // asks for something to be done ("Can you check my bills every day?") is
   // a job.
-  if (!A_REQUEST.test(t) && (t.includes("?") || A_QUESTION.test(t))) return null;
+  const request = A_REQUEST.exec(t);
+  const asked = t.includes("?");
+  if (request) {
+    if (asked && TO_BE_TOLD.test(t.slice(request[0].length))) return null;
+  } else if (asked || A_QUESTION.test(t)) {
+    return null;
+  }
+  if (A_REMARK.test(t) || A_STYLE.test(t)) return null;
   const every = /\b(?:every|each)\s+(day|morning|evening|night|afternoon|weekday|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b(?:\s+(morning|evening|night|afternoon))?/i.exec(t);
   // "Keep my Downloads tidy", "Keep an eye on my disk": not "Keep in mind
   // that ..." or "Keep it short".

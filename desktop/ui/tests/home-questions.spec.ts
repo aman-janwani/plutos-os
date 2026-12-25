@@ -25,3 +25,29 @@ test("an ordinary question or remark is asked, not drafted as a job", () => {
     expect(draftFrom(said), said).not.toBeNull();
   }
 });
+
+test("a do, is or are opening is a question only with a question mark", () => {
+  expect(draftFrom("Do a backup of my photos every Sunday")).not.toBeNull();
+  expect(draftFrom("Do a backup of my photos every Sunday?")).toBeNull();
+  expect(draftFrom("Does it rain every day in London?")).toBeNull();
+});
+
+test("a can or could that asks to be told something is a question", () => {
+  for (const said of [
+    "Can you tell me how many people visit Paris every day?",
+    "Could you explain why my laptop gets slow every evening?",
+    "Can you show me what changed every day?",
+  ]) {
+    expect(draftFrom(said), said).toBeNull();
+  }
+  // Asking to be told something every day is still a job.
+  expect(draftFrom("Can you tell me every morning what changed?")).not.toBeNull();
+  expect(draftFrom("Can you check my bills every day?")).not.toBeNull();
+});
+
+test("a remark about one's things and a style wish are not jobs", () => {
+  for (const said of ["My cat sleeps every afternoon", "Our neighbours drive to work every day", "Keep my answers short", "Keep the tone friendly", "Keep your replies brief"]) {
+    expect(draftFrom(said), said).toBeNull();
+  }
+  expect(draftFrom("Keep my Downloads tidy")).not.toBeNull();
+});
