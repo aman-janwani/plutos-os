@@ -1,6 +1,7 @@
 // The slideshow: one slide filling the screen. Right arrow, Space, Enter, Page
 // Down and Down go on; Left, Page Up, Backspace and Up go back; Home and End
-// jump; Esc ends it. The page never leaves this view by itself.
+// jump; Esc ends it. Enter and Space press a button that has the keyboard
+// instead. The page never leaves this view by itself.
 import { useEffect } from "preact/hooks";
 import { SlideView } from "./SlideView";
 import type { Deck } from "./types";
@@ -47,6 +48,11 @@ export function move(index: number, count: number, step: Exclude<Step, "end">): 
   }
 }
 
+/** True when the keyboard is on something Enter and Space press themselves. */
+function pressesItself(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest('button, a[href], input, select, textarea, summary, [role="button"]') !== null;
+}
+
 /** Keys for a show or presenter view: calls `go` with the new index, `end` on Esc. */
 export function useShowKeys(index: number, count: number, go: (i: number) => void, end: () => void): void {
   useEffect(() => {
@@ -54,6 +60,8 @@ export function useShowKeys(index: number, count: number, go: (i: number) => voi
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const step = stepFor(e.key);
       if (!step) return;
+      // Enter and Space press a focused button; they only turn the slide when none has the keyboard.
+      if ((e.key === "Enter" || e.key === " ") && pressesItself(e.target)) return;
       e.preventDefault();
       if (step === "end") end();
       else go(move(index, count, step));
