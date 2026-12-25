@@ -361,7 +361,8 @@ function Home() {
       // question, ever, so a second press could only be refused), and the
       // notice says why.
       const failed = didNothing(card);
-      patch(i.id, (x) => (x.kind === "approval" ? { ...x, open: false, answer: failed ? "failed" : always ? "always" : "approved" } : x));
+      const not = card?.kind === "refused" ? "refused" : "failed";
+      patch(i.id, (x) => (x.kind === "approval" ? { ...x, open: false, answer: failed ? not : always ? "always" : "approved" } : x));
       const it = card && (failed ? whyNotDone(card) : itemFromCard(card));
       if (it) add(it);
     } catch (e) {
@@ -387,7 +388,8 @@ function Home() {
       // Not put back: Undo goes (one per change, ever), the card says so,
       // and the notice says why.
       const failed = didNothing(card);
-      patch(i.id, (x) => (x.kind === "assistant" ? (failed ? { ...x, undo_failed: true } : { ...x, undone: true }) : x));
+      const not = card?.kind === "refused" ? "refused" : "failed";
+      patch(i.id, (x) => (x.kind === "assistant" ? (failed ? { ...x, undo_failed: not } : { ...x, undone: true }) : x));
       const it = card && (failed ? whyNotDone(card) : itemFromCard(card));
       if (it) add(it);
     } catch (e) {
@@ -797,7 +799,9 @@ function ThreadItem(p: ItemProps) {
               </div>
             )}
             {i.undone && <p class="quiet">Put back.</p>}
-            {i.undo_failed && <p class="quiet">That wasn't put back. Ask again when the assistant can do it.</p>}
+            {/* Asking again won't change a refusal: the notice says why. */}
+            {i.undo_failed === "refused" && <p class="quiet">That wasn't done.</p>}
+            {i.undo_failed === "failed" && <p class="quiet">That wasn't put back. Ask again when the assistant can do it.</p>}
           </div>
         </div>
       );
@@ -904,7 +908,7 @@ function Approval(p: ItemProps & { i: Extract<Item, { kind: "approval" }> }) {
   const [list, setList] = useState(false);
   const answered = !i.open;
   const words =
-    i.answer === "approved" ? "Approved." : i.answer === "always" ? "Allowed from now on." : i.answer === "declined" ? "Not now. Nothing was changed." : i.answer === "failed" ? "That didn't go through. Ask again when the assistant can do it." : "Expired when Plutos restarted. Ask again if you still want it.";
+    i.answer === "approved" ? "Approved." : i.answer === "always" ? "Allowed from now on." : i.answer === "declined" ? "Not now. Nothing was changed." : i.answer === "failed" ? "That didn't go through. Ask again when the assistant can do it." : i.answer === "refused" ? "That wasn't done." : "Expired when Plutos restarted. Ask again if you still want it.";
   return (
     <section
       class={`card approval ${answered ? "answered" : ""}`}

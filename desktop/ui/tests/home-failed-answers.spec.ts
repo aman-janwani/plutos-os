@@ -35,13 +35,19 @@ async function hostAnswersOnce(page: Page, call: string, again: string) {
   }, [call, again]);
 }
 
+/** What a closed card says: asking again won't change a refusal, so that
+ * one says only that it wasn't done (the notice below says why). */
+const said = (kind: string, what: "approval" | "undo") =>
+  kind === "refused" ? "That wasn't done." : what === "approval" ? "That didn't go through. Ask again when the assistant can do it." : "That wasn't put back. Ask again when the assistant can do it.";
+
 for (const failed of FAILED) {
   test(`an approval answered with ${failed.kind} is closed as not done`, async ({ page }) => {
     await mount(page, "home", [ASSISTANT, APPROVAL], { replies: { agent_approve: { ok: failed } } });
     await page.getByRole("button", { name: "Allow once" }).click();
     await hostAnswersOnce(page, "agent_approve", "You already answered this.");
     const card = page.getByLabel("Needs your OK: Let Sample App work with Plutos?");
-    await expect(card.getByText("That didn't go through. Ask again when the assistant can do it.")).toBeVisible();
+    await expect(card.getByText(said(failed.kind, "approval"), { exact: true })).toBeVisible();
+    if (failed.kind === "refused") await expect(page.getByText("That isn't allowed.")).toBeVisible();
     await expect(card.getByRole("button")).toHaveCount(0);
     await expect(page.getByText("Approved.", { exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
@@ -53,7 +59,8 @@ for (const failed of FAILED) {
     await emit(page, { event: "agent_card", data: { kind: "done", message: "Moved 3 files to the Bin.", place: "device", change_id: "c1" } });
     await page.getByRole("button", { name: "Undo" }).click();
     await hostAnswersOnce(page, "agent_undo", "That's already being put back.");
-    await expect(page.getByText("That wasn't put back. Ask again when the assistant can do it.")).toBeVisible();
+    await expect(page.getByText(said(failed.kind, "undo"), { exact: true })).toBeVisible();
+    if (failed.kind === "refused") await expect(page.getByText("That isn't allowed.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
     await expect(page.getByText("Put back.", { exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
