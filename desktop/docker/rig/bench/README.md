@@ -16,6 +16,7 @@ and is reused in stages 2 to 7.
 | `stage6.sh` | Stage 6's own bench (Task 37): what the damage-tile capture of a canvas costs the helper |
 | `../../cc-tests/scripts/bench-<task>-<path>.json` | The scripted model's answers, one file per task and path |
 | `../../cc-tests/t_pap_bench.sh` | The CI smoke: one scripted run of everything |
+| `../../cc-tests/t_pap_bench_stages.sh` | The CI smoke for stages 3 and 6: their quick benches, every row measured |
 
 ## The web bench (Task 44h)
 
