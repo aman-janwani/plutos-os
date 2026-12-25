@@ -32,6 +32,8 @@ async function open(page: Page) {
   await mount(page, "cmdbar", [results([], 0)]);
   await expect(field(page)).toBeFocused();
   await field(page).fill("te");
+  // Its search has gone out, so none comes later than the test expects.
+  await expect.poll(() => named(page, "search_query")).toHaveLength(1);
   await emit(page, results(GROUPS));
   await expect(page.getByRole("option")).toHaveCount(2);
 }
