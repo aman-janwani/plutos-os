@@ -884,7 +884,10 @@ function MenuBar() {
                 else layoutRef.current?.focus();
               }}
               items={layouts.labels.map((label, i) => ({
-                label: i === layouts.current ? `\u2713 ${label}` : label,
+                // A radio item: the one in use is said as chosen, and its
+                // tick is drawn by menubar.css, not read out.
+                label,
+                checked: i === layouts.current,
                 onSelect: () => void pickLayout(i),
               }))}
             />
