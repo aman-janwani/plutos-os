@@ -75,13 +75,21 @@ dump() { # NAME: what the helper reads now
 names() { jq -r '.nodes[]? | "\(.role):\(.name)"' "$TMP/$1.jsonl"; } # NAME
 has() { names "$1" | grep -qxF -- "$2"; } # NAME ROLE:NAME
 
+rings() { pap_hook "pap count" | jq '.live - .shell'; }
+# What Mail's backend answers, for a failure's message.
+backend() {
+  echo "accounts: $(app_call_as mail '{"id":90,"body":{"call":"mail_accounts"}}' 2>&1 | cut -c -300)"
+  echo "list: $(app_call_as mail '{"id":91,"body":{"call":"mail_list","args":{"account":"asha@example.org","folder":"INBOX"}}}' 2>&1 | cut -c -300)"
+}
+
 # ---- mail_tree_arrives
 APP_PAGE="" app_start mail
+rig_wait '[ "$(rings)" = 1 ]' 30 || fail "Mail has no scene: $(pap_hook "pap count"); $(backend)"
 inbox_read() {
   dump inbox
   grep -Eq "pap read: 1 window\(s\)" "$TMP/inbox.err" && names inbox | grep -qF "Saturday at the bakery"
 }
-rig_wait inbox_read 60 || fail "Mail's inbox is not in its own tree: $(names inbox | head -n 40)"
+rig_wait inbox_read 60 || fail "Mail's inbox is not in its own tree: $(grep 'pap read' "$TMP/inbox.err") $(names inbox | head -n 40); $(backend)"
 has inbox "Button:Write" || fail "no Write button: $(names inbox | head -n 40)"
 names inbox | grep -qF "Your December statement" || fail "the second mail is missing"
 names inbox | grep -qF "Café" || fail "the folders are missing"

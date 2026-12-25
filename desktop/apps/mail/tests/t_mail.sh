@@ -74,7 +74,7 @@ print("\n".join(walk(json.load(sys.stdin))))'
 shows() { names | grep -q -- "$1"; }
 
 APP_PAGE="" app_start mail
-rig_wait 'shows "^heading:Add a mail account$" && shows "^push button:Continue$"' 60 || {
+rig_wait 'shows "^heading:Add a mail account$" && shows "^button:Continue$"' 60 || {
   cat "$RIG_OUT/app-mail.log"
   names >&2 || true
   rig_assert_eq "no page" "Mail's page" "Mail's own page is up and asks for an account"
