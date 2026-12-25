@@ -85,7 +85,7 @@ npm run apps:gen
 That needs both Rust and Node on your computer. The interface's container
 (`desktop/docker/ui-run.sh`) has Node but no Rust, so `npm run apps:gen` fails
 there with `cargo: not found`. Without Node, run the same three steps from the
-repository root instead:
+repository root instead, with a `chmod` before the last one:
 
 ```
 cargo run --manifest-path desktop/Cargo.toml --locked -p pikko-apps-gen
