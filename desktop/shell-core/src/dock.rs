@@ -470,6 +470,17 @@ impl DockAgent {
         Some(self.settle(r))
     }
 
+    /// Ask `seq` ended, in a conversation (the home), where every ask's
+    /// answer is shown: its card, even when a newer ask started since, so a
+    /// later question never makes an earlier one's answer, approval or Undo
+    /// disappear. Only the newest ask's end stops its `Working` lines.
+    pub fn finish_kept(&mut self, seq: u64, r: Result<Response, AgentDown>) -> AgentCard {
+        if seq == self.seq {
+            self.settled = true;
+        }
+        self.settle(r)
+    }
+
     fn note_change(&mut self, r: &Result<Response, AgentDown>) {
         if let Ok(Response::Done {
             change_id: Some(c), ..

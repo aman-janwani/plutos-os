@@ -308,9 +308,12 @@ impl Host {
         self.emit_to_window(window, &self.jobs_count(running, waiting));
     }
 
-    /// "Thinking…", then the answer: a card, files, or alarms and timers. The
-    /// same one-answer rule as the dock's ask (a newer ask replaces an older
-    /// one), but an alarm that is set is always shown.
+    /// "Thinking…", then the answer: a card, files, or alarms and timers.
+    /// A conversation, so every ask's answer is shown, an earlier one's too
+    /// when a newer ask started since ([`DockAgent::finish_kept`]); only the
+    /// newest ask's "Thinking…" lines are.
+    ///
+    /// [`DockAgent::finish_kept`]: pikko_shell_core::dock::DockAgent::finish_kept
     pub(super) async fn home_ask(self: Rc<Self>, text: String) {
         let seq = self.dock_agent.borrow_mut().begin();
         self.show_card(AgentCard::Working { place: None });
@@ -344,7 +347,10 @@ impl Host {
             place,
         }) = &r
         {
-            let _ = self.dock_agent.borrow_mut().finish(seq, shown_here(*place));
+            let _ = self
+                .dock_agent
+                .borrow_mut()
+                .finish_kept(seq, shown_here(*place));
             self.emit_home(&Event::HomeClock {
                 message: card_text(message, MAX_CARD_MESSAGE),
                 rows: home_clock(rows),
@@ -358,28 +364,27 @@ impl Host {
             place,
         }) = &r
         {
-            if self.dock_agent.borrow().show_working(seq) {
-                let shown = {
-                    let mut tokens = self.home_tokens.borrow_mut();
-                    files
-                        .iter()
-                        .take(50)
-                        .map(|f| home_file(f, &mut tokens))
-                        .collect::<Vec<_>>()
-                };
-                let _ = self.dock_agent.borrow_mut().finish(seq, shown_here(*place));
-                self.emit_home(&Event::HomeFiles {
-                    message: clean_text(message),
-                    files: shown,
-                    place: *place,
-                });
-            }
+            let shown = {
+                let mut tokens = self.home_tokens.borrow_mut();
+                files
+                    .iter()
+                    .take(50)
+                    .map(|f| home_file(f, &mut tokens))
+                    .collect::<Vec<_>>()
+            };
+            let _ = self
+                .dock_agent
+                .borrow_mut()
+                .finish_kept(seq, shown_here(*place));
+            self.emit_home(&Event::HomeFiles {
+                message: clean_text(message),
+                files: shown,
+                place: *place,
+            });
             return;
         }
-        let card = self.dock_agent.borrow_mut().finish(seq, r);
-        if let Some(card) = card {
-            self.show_card(card);
-        }
+        let card = self.dock_agent.borrow_mut().finish_kept(seq, r);
+        self.show_card(card);
     }
 
     /// Opens a file card's file. Only a token the host issued; a folder's
