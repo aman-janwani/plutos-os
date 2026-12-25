@@ -19,7 +19,7 @@ use crate::generate::{DocGenerator, GenError, Rewrite, TEMPLATE_NOTICE, source};
 use crate::ipc::Where;
 use crate::text::strip_control;
 use crate::tool::{ActionPlan, Outcome, Tool, ToolContext, ToolError};
-use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::char::{canonical_combining_class, is_combining_mark};
 
 use crate::undo::{CommandRunner, UndoError, run_command_with};
 
@@ -162,8 +162,17 @@ fn file_stem(title: &str) -> String {
     while end > 0 && end < all.len() && is_part(all[end]) {
         end -= 1;
     }
+    // A cut that leaves a virama at the end split a joined letter (ka + sha):
+    // drop it too. A title that simply ends in one ("தமிழ்") is left alone.
+    let cut = end < all.len();
+    while cut && end > 0 && canonical_combining_class(all[end - 1]) == 9 {
+        end -= 1;
+    }
     let joined: String = all[..end].iter().collect();
-    let joined = joined.trim().to_string();
+    // A joiner at either end joins nothing.
+    let joined = joined
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{200c}' | '\u{200d}'))
+        .to_string();
     // A title with no letter or digit left (only marks, joiners or dashes)
     // would make an invisible or odd name.
     if joined.chars().any(char::is_alphanumeric) {
