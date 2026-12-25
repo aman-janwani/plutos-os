@@ -66,13 +66,15 @@ impl Clock for TestClock {
 struct LondonClock(AtomicI64);
 
 const LONDON_SPRING_FORWARD: i64 = 1_774_746_000;
+/// Summer time ends at 01:00 UTC on 25 October 2026.
+const LONDON_FALL_BACK: i64 = 1_792_890_000;
 
 impl Clock for LondonClock {
     fn now_unix(&self) -> i64 {
         self.0.load(SeqCst)
     }
     fn utc_offset(&self, unix: i64) -> i64 {
-        if unix >= LONDON_SPRING_FORWARD {
+        if (LONDON_SPRING_FORWARD..LONDON_FALL_BACK).contains(&unix) {
             3600
         } else {
             0
@@ -206,6 +208,42 @@ fn next_run_uses_the_offset_of_the_day_it_runs() {
     assert_eq!(
         weekly_job.next_run_unix,
         Some(at(2026, 3, 30, 9, 30, 3600) as u64)
+    );
+}
+
+#[test]
+fn next_run_across_the_two_changes_of_the_year() {
+    assert_eq!(at(2026, 10, 25, 1, 0, 0), LONDON_FALL_BACK);
+    let show = |now: i64, sched: JobSchedule| {
+        let m = JobManager::with_clock(Arc::new(LondonClock(AtomicI64::new(now))));
+        jobs_of(m.create(spec("J", sched)))
+            .into_iter()
+            .find(|j| j.spec.name == "J")
+            .unwrap()
+            .next_run_unix
+    };
+    // Clocks go forward: 01:30 doesn't exist that night, and the time shown
+    // is not pulled an hour early (before the change, in winter time).
+    let shown = show(at(2026, 3, 28, 20, 0, 0), daily("01:30")).unwrap() as i64;
+    assert!(shown >= LONDON_SPRING_FORWARD, "{shown}");
+    // Clocks go back: 08:00 on the day after is 08:00 winter time.
+    assert_eq!(
+        show(at(2026, 10, 24, 20, 0, 3600), daily("08:00")),
+        Some(at(2026, 10, 25, 8, 0, 0) as u64)
+    );
+    // Weekly across the fall back, viewed in summer time.
+    let weekly = JobSchedule::Weekly {
+        day: Weekday::Mon,
+        at: "09:30".into(),
+    };
+    assert_eq!(
+        show(at(2026, 10, 21, 12, 0, 3600), weekly),
+        Some(at(2026, 10, 26, 9, 30, 0) as u64)
+    );
+    // A time that exists on both sides of the clock is unchanged.
+    assert_eq!(
+        show(at(2026, 3, 28, 20, 0, 0), daily("12:00")),
+        Some(at(2026, 3, 29, 12, 0, 3600) as u64)
     );
 }
 

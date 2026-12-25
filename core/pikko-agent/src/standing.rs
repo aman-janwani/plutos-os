@@ -161,13 +161,17 @@ pub fn next_occurrence_across_changes(
     let off = offset_at(now);
     let candidate = next_occurrence(sched, now, off)?;
     let corrected = candidate + off - offset_at(candidate);
-    // A correction can pull the time back to or before now (a run that has
-    // just passed); the schedule's own answer is still the best one then.
-    Some(if corrected > now {
-        corrected
-    } else {
-        candidate
-    })
+    // Keep the first answer when the correction is not sound: it lands on
+    // the other side of the change from the offset it was made with (a time
+    // the clocks skip, such as 01:30 when they go forward at 01:00), or it
+    // is not after now.
+    Some(
+        if corrected > now && offset_at(corrected) == offset_at(candidate) {
+            corrected
+        } else {
+            candidate
+        },
+    )
 }
 
 /// What a job's scopes allow, as tool-name prefixes.
