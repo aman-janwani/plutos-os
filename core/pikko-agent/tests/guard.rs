@@ -103,8 +103,14 @@ fn masks_values_in_settings_files() {
         ("dbPassword: fakeval-b8", "fakeval-b8"),
         ("password=\"fakeval-b9", "fakeval-b9"),
         ("postgres://app:fakeval-c1@db.example/x", "fakeval-c1"),
-        ("Authorization: Basic ZmFrZXVzZXI6ZmFrZXBhc3M=", "ZmFrZXVzZXI6"),
-        ("https://example.com/cb?state=1&token=fakeval-c2", "fakeval-c2"),
+        (
+            "Authorization: Basic ZmFrZXVzZXI6ZmFrZXBhc3M=",
+            "ZmFrZXVzZXI6",
+        ),
+        (
+            "https://example.com/cb?state=1&token=fakeval-c2",
+            "fakeval-c2",
+        ),
     ];
     for (text, leak) in cases {
         let out = mask_secrets(&format!("note:\n{text}\nthanks"));
