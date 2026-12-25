@@ -779,3 +779,25 @@ async fn a_reply_without_usage_leaves_none() {
     client.chat(&msgs(), &[]).await.unwrap();
     assert_eq!(client.last_usage(), None);
 }
+
+#[test]
+fn cloud_refusals_are_explained_in_plain_words() {
+    for (code, must_say) in [
+        (401, "key"),
+        (403, "key"),
+        (402, "credit"),
+        (429, "busy"),
+        (500, "problem"),
+        (502, "problem"),
+        (503, "problem"),
+        (418, "turned my request down"),
+    ] {
+        let text = ModelError::Status(code).to_string();
+        assert!(text.contains(must_say), "{code}: {text}");
+        assert!(
+            !text.contains(&code.to_string()),
+            "{code} stays out of the words: {text}"
+        );
+        assert!(!text.contains("code"), "{code}: {text}");
+    }
+}
