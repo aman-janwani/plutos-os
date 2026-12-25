@@ -2420,6 +2420,7 @@ dependencies = [
  "pikko-bridge",
  "pikko-ipc",
  "pikko-syscore",
+ "plutos-app",
  "serde",
  "serde_json",
  "ts-rs",
