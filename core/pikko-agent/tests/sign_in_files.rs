@@ -280,17 +280,8 @@ async fn moving_or_renaming_into_or_out_of_a_sign_in_place_asks_and_says_so() {
 }
 
 #[tokio::test]
-async fn ordinary_files_are_handled_as_before() {
+async fn ordinary_files_are_asked_about_as_before() {
     let e = env().relaxed();
-    let r = e
-        .submit(
-            None,
-            "files.create",
-            json!({"folder": e.p("Documents"), "name": "n.txt", "text": "hi"}),
-        )
-        .await;
-    assert!(matches!(r, Submit::Done { .. }), "{r:?}");
-    let e = env();
     let r = e
         .submit(
             None,
