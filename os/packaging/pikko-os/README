@@ -34,11 +34,11 @@ file that makes it:
     desktop (pikko-apps and pikko-convert, /usr/share/applications), and a
     "Plutos (preview)" session appears on the login screen (pikko-desktop,
     /usr/share/wayland-sessions/pikko-preview.desktop).
-  - GNOME's default fonts become Inter and IBM Plex Mono, with the Yaru pointer
+  - Plutos sets defaults for the GNOME interface: the Inter and IBM Plex Mono
+    fonts, grey text smoothing with slight hinting, and the Yaru pointer
     (pikko-desktop, /usr/share/glib-2.0/schemas/90_pikko.gschema.override).
-    Ubuntu's own session keeps its fonts, because Ubuntu's settings for that
-    session come first; other GNOME sessions get Plutos's, unless a person
-    chose their own.
+    Ubuntu's own session may override some of them with its own settings, and
+    a person's own choice always wins.
   - Plutos's own labwc replaces Ubuntu's labwc package, if it is installed
     (pikko-labwc).
   - A system account named pikko-greeter is added for Plutos's sign-in screen

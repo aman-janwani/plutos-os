@@ -22,7 +22,7 @@ Description: Plutos OS (metapackage)
   - a watchdog restarts the computer if it stops responding for a minute;
   - Plutos's apps appear in the app grid, and a "Plutos (preview)" session
     appears on the login screen;
-  - other GNOME sessions use Plutos's fonts (Ubuntu's own session keeps its
-    fonts);
+  - Plutos sets GNOME's default interface fonts, text smoothing and pointer
+    (Ubuntu's own session may override some of them);
   - Plutos's own labwc replaces Ubuntu's labwc package, if it is installed.
  /usr/share/doc/pikko-os/README names the file behind each change.
