@@ -214,3 +214,96 @@ fn nothing_there_is_not_a_problem() {
     let (loaded, notice) = SettingsLog::new(Path::new(&e.log).to_path_buf()).load();
     assert!(loaded.is_empty() && notice.is_none());
 }
+
+fn damaged(contents: &str) -> (Env, Option<String>, Vec<(String, SystemTime, Snapshot)>) {
+    let e = env();
+    fs::create_dir_all(e.log.parent().unwrap()).unwrap();
+    fs::write(&e.log, contents).unwrap();
+    let (loaded, notice) = SettingsLog::new(e.log.clone()).load();
+    (e, notice, loaded)
+}
+
+#[test]
+fn a_time_too_big_to_add_does_not_crash_it_sets_the_file_aside() {
+    // The exact file from the review: this used to panic inside the standard library.
+    let (e, notice, loaded) = damaged(
+        r#"{"version":1,"entries":[{"id":"s1","summary":"x","at_unix":18446744073709551615,"key":"display.brightness","previous":"50"}]}"#,
+    );
+    assert!(loaded.is_empty());
+    let notice = notice.expect("it says so");
+    assert!(notice.contains("couldn't read"), "{notice}");
+    assert!(e.log.with_file_name("settings_history.json.bad").exists());
+    assert!(!e.log.exists());
+}
+
+#[tokio::test]
+async fn that_file_does_not_stop_agentd_from_starting_or_changing_settings() {
+    let e = env();
+    fs::create_dir_all(e.log.parent().unwrap()).unwrap();
+    fs::write(
+        &e.log,
+        r#"{"version":1,"entries":[{"id":"s1","summary":"x","at_unix":18446744073709551615,"key":"display.brightness","previous":"50"}]}"#,
+    )
+    .unwrap();
+    let (exec, _, notice) = start(&e, "1.0");
+    assert!(notice.is_some());
+    text_step(&exec, "bigger").await;
+    assert_eq!(exec.history().len(), 1);
+}
+
+#[test]
+fn other_damaged_entries_fail_closed_too() {
+    for entry in [
+        // An id that is not a plain id.
+        r#"{"id":"../../etc/passwd","summary":"x","at_unix":1,"key":"display.brightness","previous":"50"}"#,
+        r#"{"id":"","summary":"x","at_unix":1,"key":"display.brightness","previous":"50"}"#,
+        // A key that is not one of the three settings is not an error, it is left out (see below).
+    ] {
+        let (e, notice, loaded) = damaged(&format!(r#"{{"version":1,"entries":[{entry}]}}"#));
+        assert!(loaded.is_empty(), "{entry}");
+        assert!(notice.is_some(), "{entry}");
+        assert!(e.log.with_file_name("settings_history.json.bad").exists());
+    }
+    // Wrong types, a number out of range, and nonsense all set the file aside.
+    for text in [
+        r#"{"version":1,"entries":[{"id":"s1","summary":"x","at_unix":-5,"key":"display.brightness","previous":"50"}]}"#,
+        r#"{"version":1,"entries":[{"id":"s1","summary":"x","at_unix":"soon","key":"display.brightness","previous":"50"}]}"#,
+        r#"{"version":1,"entries":"many"}"#,
+        "null",
+        "",
+    ] {
+        let (_, notice, loaded) = damaged(text);
+        assert!(loaded.is_empty() && notice.is_some(), "{text}");
+    }
+}
+
+#[test]
+fn values_and_keys_that_are_not_plain_are_left_out_not_trusted() {
+    let (_, notice, loaded) = damaged(
+        r#"{"version":1,"entries":[
+        {"id":"a1","summary":"ok","at_unix":1700000000,"key":"display.brightness","previous":"50"},
+        {"id":"a2","summary":"bad value","at_unix":1700000001,"key":"display.brightness","previous":"999999999999"},
+        {"id":"a3","summary":"bad key","at_unix":1700000002,"key":"display.anything","previous":"50"},
+        {"id":"a4","summary":"nan","at_unix":1700000003,"key":"display.text_scale","previous":"NaN"},
+        {"id":"a5","summary":"other","at_unix":1700000004,"key":"wifi.password","previous":"hunter2"}
+        ]}"#,
+    );
+    assert!(notice.is_none());
+    let ids: Vec<_> = loaded.iter().map(|(_, _, s)| s.id.as_str()).collect();
+    assert_eq!(ids, ["a1"]);
+}
+
+#[test]
+fn a_time_in_the_future_is_held_to_now_and_the_summary_is_cleaned() {
+    let (_, notice, loaded) = damaged(
+        "{\"version\":1,\"entries\":[{\"id\":\"a1\",\"summary\":\"Set\\u001b[31m brightness\\u202e\",\"at_unix\":4000000000000,\"key\":\"display.brightness\",\"previous\":\"50\"}]}",
+    );
+    assert!(notice.is_none());
+    let (summary, at, snap) = &loaded[0];
+    assert!(*at <= SystemTime::now());
+    assert!(
+        !summary.contains('\u{1b}') && !summary.contains('\u{202e}'),
+        "{summary:?}"
+    );
+    assert_eq!(snap.label, format!("Before: {summary}"));
+}

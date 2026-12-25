@@ -51,14 +51,46 @@ fn plausible(key: &str, previous: &str) -> bool {
         "display.text_scale" => previous
             .parse::<f64>()
             .is_ok_and(|f| f.is_finite() && (0.5..=3.0).contains(&f)),
-        k if k.starts_with("display.") => previous.parse::<u32>().is_ok_and(|p| p <= 100),
-        k if k.starts_with("audio.") => previous
+        "display.brightness" => previous.parse::<u32>().is_ok_and(|p| p <= 100),
+        "audio.volume" => previous
             .strip_suffix(" muted")
             .unwrap_or(previous)
             .parse::<u32>()
             .is_ok_and(|p| p <= 150),
         _ => false,
     }
+}
+
+/// A restore point id is a short run of letters, digits and dashes.
+fn plausible_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Turns a saved entry into what the history needs. `None` means the entry
+/// itself is damaged (a bad id or time), which makes the whole file damaged;
+/// an entry whose value is only not plain is left out by the caller.
+fn restore(s: Saved) -> Option<(String, SystemTime, Snapshot)> {
+    if !plausible_id(&s.id) {
+        return None;
+    }
+    // No overflow on a time from a damaged file, and never later than now.
+    let at = UNIX_EPOCH.checked_add(Duration::from_secs(s.at_unix))?;
+    let at = at.min(SystemTime::now());
+    let summary = clean_plain(&s.summary, 120);
+    let snap = Snapshot {
+        label: format!("Before: {summary}"),
+        id: s.id,
+        created: at,
+        kind: SnapshotKind::Setting {
+            key: s.key,
+            previous: s.previous,
+        },
+    };
+    Some((summary, at, snap))
 }
 
 impl SettingsLog {
@@ -132,29 +164,23 @@ impl SettingsLog {
         });
         match parsed {
             Ok(file) => {
-                let mut out: Vec<_> = file
+                // A value that isn't plain (the placeholder, or anything else)
+                // is never put back; a damaged id or time damages the file.
+                let kept: Vec<Saved> = file
                     .entries
                     .into_iter()
-                    // A value that isn't plain is never put back.
                     .filter(|s| plausible(&s.key, &s.previous))
-                    .map(|s| {
-                        let at = UNIX_EPOCH + Duration::from_secs(s.at_unix);
-                        let snap = Snapshot {
-                            label: format!("Before: {}", s.summary),
-                            id: s.id,
-                            created: at,
-                            kind: SnapshotKind::Setting {
-                                key: s.key,
-                                previous: s.previous,
-                            },
-                        };
-                        (s.summary, at, snap)
-                    })
                     .collect();
-                if out.len() > MAX_SAVED {
-                    out.drain(..out.len() - MAX_SAVED);
+                let restored: Option<Vec<_>> = kept.into_iter().map(restore).collect();
+                match restored {
+                    Some(mut out) => {
+                        if out.len() > MAX_SAVED {
+                            out.drain(..out.len() - MAX_SAVED);
+                        }
+                        (out, None)
+                    }
+                    None => (Vec::new(), Some(self.set_aside())),
                 }
-                (out, None)
             }
             Err(_) => (Vec::new(), Some(self.set_aside())),
         }
