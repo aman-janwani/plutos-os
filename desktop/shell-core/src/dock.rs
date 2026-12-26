@@ -538,6 +538,12 @@ impl DockAgent {
         Ok(())
     }
 
+    /// How many approvals wait for an answer (the menu bar's mark when the
+    /// home is covered).
+    pub fn waiting(&self) -> usize {
+        self.unanswered.len()
+    }
+
     /// What a new dock page is given so that no question waiting for an
     /// answer is lost: the approvals not answered yet, in the order they
     /// came. The newest one of the dock's own (an answer to its ask) comes

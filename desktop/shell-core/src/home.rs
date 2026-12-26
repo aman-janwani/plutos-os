@@ -389,6 +389,22 @@ pub fn jobs_running(jobs: &[HomeJob]) -> (u32, u32) {
     (n(HomeJobState::Running), n(HomeJobState::Waiting))
 }
 
+/// How many of the home's questions the menu bar marks: the ones waiting
+/// for an answer, while windows cover the home (a window that isn't
+/// minimised, and no side panel over them). 0 is no mark.
+pub fn covered_questions(
+    waiting: usize,
+    windows: &[crate::toplevel::Toplevel],
+    panel_open: bool,
+) -> u32 {
+    let covered = !panel_open && windows.iter().any(|w| !w.minimised);
+    if covered {
+        u32::try_from(waiting).unwrap_or(u32::MAX)
+    } else {
+        0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

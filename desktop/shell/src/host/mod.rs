@@ -218,6 +218,8 @@ pub struct Host {
     home_panel: Cell<bool>,
     /// An app window has been seen since the panel went on.
     home_panel_saw_window: Cell<bool>,
+    /// The count the menu bar's question mark shows now (0: none).
+    home_questions_shown: Cell<u32>,
     /// The web process's deaths (every page is loaded again; two close
     /// together exit the shell).
     web_deaths: RefCell<WebDeaths>,
@@ -422,6 +424,7 @@ impl Host {
             home_jobs: RefCell::new(Vec::new()),
             home_panel: Cell::new(false),
             home_panel_saw_window: Cell::new(false),
+            home_questions_shown: Cell::new(0),
             web_deaths: RefCell::new(WebDeaths::default()),
             menubar_engaged: RefCell::new(None),
             clock_settings: RefCell::new(None),
@@ -2961,6 +2964,12 @@ impl Host {
                 if let Some(layouts) = &layouts {
                     view::emit(v, layouts);
                 }
+                view::emit(
+                    v,
+                    &Event::HomeQuestions {
+                        waiting: self.home_questions_shown.get(),
+                    },
+                );
             }
         }
     }
@@ -3312,6 +3321,7 @@ impl Host {
                 }
             }
         }
+        self.refresh_question_mark();
     }
 
     /// The dock's ask: "Thinking…" at once, each route agentd names, then
@@ -3346,8 +3356,11 @@ impl Host {
             .borrow_mut()
             .approve(id)
             .map_err(str::to_owned)?;
+        self.refresh_question_mark();
         let r = self.agent_request(Request::Approve { id }).await;
-        Ok(self.dock_agent.borrow_mut().settle_answer(id, r))
+        let card = self.dock_agent.borrow_mut().settle_answer(id, r);
+        self.refresh_question_mark();
+        Ok(card)
     }
 
     /// "Always" on a card that offers it (an app's first-use question), as
@@ -3358,8 +3371,11 @@ impl Host {
             .borrow_mut()
             .approve_always(id)
             .map_err(str::to_owned)?;
+        self.refresh_question_mark();
         let r = self.agent_request(Request::ApproveAlways { id }).await;
-        Ok(self.dock_agent.borrow_mut().settle_answer(id, r))
+        let card = self.dock_agent.borrow_mut().settle_answer(id, r);
+        self.refresh_question_mark();
+        Ok(card)
     }
 
     /// One decline (Not now, Esc), as for [`dock_approve`](Self::dock_approve).
@@ -3369,6 +3385,7 @@ impl Host {
             .borrow_mut()
             .decline(id)
             .map_err(str::to_owned)?;
+        self.refresh_question_mark();
         let _ = self.agent_request(Request::Decline { id }).await;
         Ok(())
     }
@@ -5909,6 +5926,12 @@ fn shell_open(
             Ok(json!(true))
         }
         // The dock's All apps: the side panel, on the screen in use.
+        // The menu bar's mark: the home's question waiting, in sight.
+        ShellTarget::Question => {
+            let host = host.ok_or(NOT_OPEN)?;
+            host.open_waiting_question();
+            Ok(json!(true))
+        }
         ShellTarget::AppsSide => {
             let host = host.ok_or(NOT_OPEN)?;
             host.toggle_apps_side();

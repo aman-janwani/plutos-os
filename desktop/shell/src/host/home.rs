@@ -30,7 +30,8 @@ use pikko_ringer::client as ringer;
 use pikko_shell_core::agent::{AgentDown, AgentSignal};
 use pikko_shell_core::dock::{MAX_CARD_MESSAGE, card_text};
 use pikko_shell_core::home::{
-    ThreadStore, clean_text, home_clock, home_file, home_job, home_review, jobs_running,
+    ThreadStore, clean_text, covered_questions, home_clock, home_file, home_job, home_review,
+    jobs_running,
 };
 use pikko_shell_core::wallpaper::DEFAULT_WALLPAPER;
 use serde_json::{Value, json};
@@ -313,6 +314,8 @@ impl Host {
     /// one), but an alarm that is set is always shown.
     pub(super) async fn home_ask(self: Rc<Self>, text: String) {
         let seq = self.dock_agent.borrow_mut().begin();
+        // A new ask takes the place of an older ask's question.
+        self.refresh_question_mark();
         self.show_card(AgentCard::Working { place: None });
         let weak = Rc::downgrade(&self);
         let job = self.assistant.borrow().as_ref().map(|a| {
@@ -462,6 +465,45 @@ impl Host {
             home::set_panel(w, on);
         }
         self.emit_home(&Event::HomeLayout { panel: on });
+        self.refresh_question_mark();
+    }
+
+    /// The menu bar's mark for the home's questions waiting while windows
+    /// cover the home: sent when the count it shows changes. Never with a
+    /// dock, which is drawn over the windows itself.
+    pub(super) fn refresh_question_mark(&self) {
+        let home = self
+            .open
+            .borrow()
+            .iter()
+            .any(|o| o.surface == Surface::Home);
+        let waiting = if home && self.dock_window().is_none() {
+            let windows = self.windows.borrow();
+            covered_questions(
+                self.dock_agent.borrow().waiting(),
+                windows.all(),
+                self.home_panel.get(),
+            )
+        } else {
+            0
+        };
+        if self.home_questions_shown.replace(waiting) != waiting {
+            self.emit_to(Surface::MenuBar, &Event::HomeQuestions { waiting });
+        }
+    }
+
+    /// The menu bar's mark was pressed: the side panel opens over the
+    /// windows, and the home shows its oldest question with the focus on
+    /// it.
+    pub(super) fn open_waiting_question(&self) {
+        if self.dock_agent.borrow().waiting() == 0 {
+            return;
+        }
+        let covered = self.windows.borrow().all().iter().any(|w| !w.minimised);
+        if covered {
+            self.set_home_panel(true);
+        }
+        self.emit_home(&Event::HomeShowQuestion);
     }
 
     /// What the home is drawn on: the main display's wallpaper.
@@ -484,6 +526,7 @@ impl Host {
     /// now goes back to full width.
     pub(super) fn home_windows_changed(&self) {
         Wallpapers::set_covered(self.windows.borrow().all().iter().any(|w| !w.minimised));
+        self.refresh_question_mark();
         if !self.home_panel.get() {
             return;
         }
