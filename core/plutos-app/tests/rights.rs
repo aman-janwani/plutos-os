@@ -203,6 +203,7 @@ fn the_real_table_holds_with_the_real_manifests() {
     let manifests = claims(&[
         ("org.pikkoos.Monitor", &["monitor"]),
         ("org.pikkoos.Podcasts", &["podcasts"]),
+        ("org.pikkoos.Recorder", &["recorder"]),
     ]);
     assert_eq!(check(&manifests, &grants), Ok(()));
     // Every other app it names is exempt; these lines need their folders.
@@ -211,7 +212,8 @@ fn the_real_table_holds_with_the_real_manifests() {
         check(&[], &grants),
         Err(vec![
             orphan("org.pikkoos.Monitor"),
-            orphan("org.pikkoos.Podcasts")
+            orphan("org.pikkoos.Podcasts"),
+            orphan("org.pikkoos.Recorder")
         ])
     );
     // A manifest can't take a namespace the table doesn't give it.
@@ -220,6 +222,7 @@ fn the_real_table_holds_with_the_real_manifests() {
             &claims(&[
                 ("org.pikkoos.Monitor", &["monitor", "notes"]),
                 ("org.pikkoos.Podcasts", &["podcasts"]),
+                ("org.pikkoos.Recorder", &["recorder"]),
             ]),
             &grants
         ),

@@ -168,6 +168,15 @@
   min-height: 0;
   display: flex;
 }
+/* The grid runs from left to right in every language, as its column letters
+   do; what a cell or a chart's title says still runs its own way. */
+.grid-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  direction: ltr;
+}
 .grid {
   position: relative;
   flex: 1;
@@ -273,6 +282,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   user-select: none;
+  unicode-bidi: plaintext;
 }
 .cell.num {
   justify-content: flex-end;
@@ -534,14 +544,31 @@
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
 }
-.chart {
+/* The charts in the side panel: a press goes to the one on the sheet. */
+.chart-list {
   margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sheets .chart {
+  width: 100%;
+  display: block;
   padding: 8px;
   border-radius: 10px;
   background: var(--page);
   border: 1px solid var(--line);
+  text-align: start;
 }
-.chart figcaption {
+.sheets .chart:hover {
+  border-color: var(--brand);
+}
+.chart-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   font-weight: var(--fw-semibold);
@@ -549,7 +576,169 @@
   letter-spacing: var(--ls-body);
   margin-bottom: 4px;
 }
-.chart svg {
+.chart .chart-picture {
   width: 100%;
   height: auto;
+}
+/* The words in a chart, on the sheet and in the panel. */
+.chart-picture {
+  display: block;
+}
+.chart-picture text {
+  fill: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-regular);
+  letter-spacing: var(--ls-caption);
+  font-variant-numeric: tabular-nums;
+}
+.chart-empty {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: var(--fs-footnote);
+  font-weight: var(--fw-regular);
+  line-height: var(--lh-footnote);
+  letter-spacing: var(--ls-footnote);
+  color: var(--quiet);
+}
+/* High contrast: the pale shapes have an edge. */
+[data-hc] .chart-shape {
+  stroke: var(--ink);
+  stroke-width: 1px;
+}
+[data-hc] .chart-line {
+  stroke: var(--ink);
+}
+
+/* ------------------------------------------------- charts on the grid */
+
+/* Over the cells, cut off at the letters and numbers (ChartLayer.tsx sets the
+   place and size). `clip`, so that the keyboard can't scroll it. */
+.chart-layer {
+  position: absolute;
+  overflow: hidden;
+  overflow: clip;
+  pointer-events: none;
+}
+/* For screen readers only. */
+.chart-words {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.onchart {
+  position: absolute;
+  box-sizing: border-box;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--page);
+  outline: 1px solid var(--hairline);
+  outline-offset: -1px;
+  box-shadow: 0 6px 16px -4px rgba(18, 21, 28, 0.2);
+  pointer-events: auto;
+  cursor: move;
+  user-select: none;
+  touch-action: none;
+}
+/* The chosen one, over the others. */
+.onchart.on {
+  z-index: 1;
+  outline: 2px solid var(--brand);
+  outline-offset: -2px;
+}
+[data-hc] .onchart {
+  outline-color: var(--ink);
+}
+[data-hc] .onchart.on {
+  outline-width: 3px;
+}
+.onchart-title {
+  height: 1.5rem;
+  /* Clear of the delete button. */
+  padding-right: 24px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-body);
+  letter-spacing: var(--ls-body);
+  color: var(--ink);
+}
+.onchart .chart-picture {
+  width: 100%;
+  height: calc(100% - 1.5rem);
+  overflow: visible;
+}
+.sheets .onchart-off {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: var(--page);
+  cursor: pointer;
+}
+.sheets .onchart-off:hover {
+  background: var(--key-hover);
+}
+[data-hc] .sheets .onchart-off {
+  border: 1px solid var(--ink);
+}
+.onchart-off svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+  margin: auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+/* A round handle on each corner, with room around it to take hold of. */
+.onchart-corner {
+  position: absolute;
+  width: 20px;
+  height: 20px;
+}
+.onchart-corner::after {
+  content: "";
+  position: absolute;
+  inset: 5px;
+  box-sizing: border-box;
+  border: 2px solid var(--brand);
+  border-radius: 50%;
+  background: var(--page);
+}
+.onchart-corner.tl,
+.onchart-corner.tr {
+  top: -9px;
+}
+.onchart-corner.bl,
+.onchart-corner.br {
+  bottom: -9px;
+}
+.onchart-corner.tl,
+.onchart-corner.bl {
+  left: -9px;
+}
+.onchart-corner.tr,
+.onchart-corner.br {
+  right: -9px;
+}
+.onchart-corner.tl,
+.onchart-corner.br {
+  cursor: nwse-resize;
+}
+.onchart-corner.tr,
+.onchart-corner.bl {
+  cursor: nesw-resize;
 }

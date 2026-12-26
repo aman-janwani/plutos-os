@@ -33,6 +33,18 @@ export interface MockNote {
   backup?: string;
 }
 
+/** Sheets: a chart the mock workbook has on sheet 0, drawn from cells of one column. */
+export interface MockChart {
+  id: number;
+  kind: "bar" | "line" | "pie";
+  title: string;
+  anchor: [number, number];
+  size: [number, number];
+  /** "B2:B5" */
+  values: string;
+  labels: string;
+}
+
 /** Sheets: one workbook the host holds, for the PAP tests. */
 export interface MockBook {
   /** The file's name, e.g. "Marks.pikkosheet". */
@@ -46,8 +58,10 @@ export interface MockBook {
   formats?: Record<string, string>;
   /** The sheets after sheet 0. */
   others?: { name: string; cells: Record<string, string>; charts?: number }[];
-  /** How many charts sheet 0 has. */
-  charts?: number;
+  /** The charts sheet 0 has, or how many (with nothing in them). */
+  charts?: number | MockChart[];
+  /** The charts taken off it, as the module keeps them: with their places in the list. */
+  off?: { at: number; chart: MockChart }[];
   /** What `sheets_look` says (default "off"). */
   look?: "off" | "same" | "ask";
   /** How long each `sheets_window` takes to answer, in ms. */
@@ -356,6 +370,18 @@ function setCell(book: MockBook, sheet: number, row: number, col: number, input:
 const bookIds = new Map<number | undefined, number>();
 let nextBook = 1;
 
+/** What the cells of a range in one column ("B2:B5") hold. */
+function column(book: MockBook, range: string): string[] {
+  const [from, to] = range.split(":").map((ref) => A1.exec(ref)!);
+  return Array.from({ length: Number(to![2]) - Number(from![2]) + 1 }, (_, i) => book.cells[`${from![1]}${Number(from![2]) + i}`] ?? "");
+}
+
+/** A chart as the module sends it. */
+function chartData(book: MockBook, { values, labels, ...c }: MockChart) {
+  const numbers = column(book, values).map((v) => (v === "" || Number.isNaN(Number(v)) ? null : Number(v)));
+  return { ...c, series: [{ name: c.title, range: values, values: numbers, labels: labels === "" ? [] : column(book, labels) }] };
+}
+
 /** The Sheets calls, answered from `mock.book` (null: not a Sheets call). */
 function answerBook(book: MockBook, body: AppCall): { ok: unknown } | null {
   const base = book.name.replace(/\.[^.]*$/, "");
@@ -399,10 +425,39 @@ function answerBook(book: MockBook, body: AppCall): { ok: unknown } | null {
       return { ok: { state: book.look ?? "off" } };
     case "sheets_recover_find":
       return { ok: { found: false } };
-    case "sheets_charts":
-    {
-      const n = body.args.sheet === 0 ? (book.charts ?? 0) : (book.others?.[body.args.sheet - 1]?.charts ?? 0);
-      return { ok: { charts: Array.from({ length: n }, () => ({ kind: "bar", title: "Marks", anchor: [0, 3], series: [] })) } };
+    case "sheets_charts": {
+      if (body.args.sheet === 0 && Array.isArray(book.charts)) return { ok: { charts: book.charts.map((c) => chartData(book, c)) } };
+      const n = body.args.sheet === 0 ? Number(book.charts ?? 0) : (book.others?.[body.args.sheet - 1]?.charts ?? 0);
+      return { ok: { charts: Array.from({ length: n }, (_, i) => ({ id: i + 1, kind: "bar", title: "Marks", anchor: [i * 10, 3], size: [9, 4], series: [] })) } };
+    }
+    case "sheets_chart_add": {
+      const a = body.args;
+      const all = (book.charts ??= []) as MockChart[];
+      const id = 100 + all.length;
+      all.push({ id, kind: a.kind, title: a.title, anchor: [30, 0], size: [9, 4], values: a.values, labels: a.labels ?? "" });
+      return { ok: { charts: all.map((c) => chartData(book, c)), added: id } };
+    }
+    case "sheets_chart_place": {
+      const a = body.args;
+      const c = (book.charts as MockChart[]).find((x) => x.id === a.chart);
+      if (!c) throw new HostErr("That chart isn't there any more.");
+      c.anchor = [a.row, a.col];
+      c.size = [a.rows, a.cols];
+      return { ok: null };
+    }
+    case "sheets_chart_remove": {
+      const all = book.charts as MockChart[];
+      const at = all.findIndex((c) => c.id === body.args.chart);
+      if (at < 0) throw new HostErr("That chart isn't there any more.");
+      (book.off ??= []).push({ at, chart: all.splice(at, 1)[0]! });
+      return { ok: null };
+    }
+    case "sheets_chart_restore": {
+      const i = (book.off ?? []).findIndex((o) => o.chart.id === body.args.chart);
+      if (i < 0) throw new HostErr("That chart isn't there any more.");
+      const { at, chart } = book.off!.splice(i, 1)[0]!;
+      (book.charts as MockChart[]).splice(at, 0, chart);
+      return { ok: null };
     }
     case "sheets_autosave":
       return { ok: null };
@@ -745,6 +800,10 @@ function answerDoc(body: AppCall): unknown {
 }
 
 function answer(body: AppCall): unknown {
+  // Office: each recent file's picture, by its token.
+  if (body.call === "office_preview") {
+    return (mock.replies.office_preview as Record<string, unknown> | undefined)?.[body.args.token] ?? { state: "none", why: "gone" };
+  }
   if (Object.prototype.hasOwnProperty.call(mock.replies, body.call)) {
     const r = mock.replies[body.call] as { err?: unknown } | null;
     if (r && typeof r === "object" && typeof r.err === "string" && Object.keys(r).length === 1) {

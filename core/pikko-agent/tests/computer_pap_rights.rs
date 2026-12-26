@@ -281,6 +281,23 @@ fn never_show_app_cannot_be_granted() {
 }
 
 #[test]
+fn an_app_on_the_never_show_list_by_name_cannot_be_granted() {
+    // Its window's app id is its name ("Bitwarden", its X11 class), not
+    // an id on the list.
+    let mut g = gate(Some(
+        "[apps.\"Bitwarden\"]\nsee = true\nsee_text = true\nact = true\n",
+    ));
+    for app in ["Bitwarden", "bitwarden", "1Password", "keepassxc"] {
+        g.grant(app, FIRST_USE_YES);
+        assert_eq!(g.decision(app), Decision::Decided(Rights::NONE), "{app}");
+    }
+    let gated = g.gate(&desk_of("Bitwarden"));
+    assert!(gated.undecided.is_empty());
+    assert!(g.take_asks().is_empty(), "never asked about");
+    assert!(gated.hidden.contains(&"Bitwarden".to_string()));
+}
+
+#[test]
 fn rig_practice_app_is_pre_granted() {
     let text = include_str!("../../../desktop/docker/rig/pap-rights.toml");
     let mut g = gate(Some(text));
