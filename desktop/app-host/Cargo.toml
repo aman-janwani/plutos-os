@@ -199,6 +199,8 @@ assets = [
   ["../apps/monitor/icon.svg", "usr/share/icons/hicolor/scalable/apps/org.pikkoos.Monitor.svg", "644"],
   ["../apps/data/org.pikkoos.Podcasts.desktop", "usr/share/applications/", "644"],
   ["../apps/podcasts/icon.svg", "usr/share/icons/hicolor/scalable/apps/org.pikkoos.Podcasts.svg", "644"],
+  ["../apps/data/org.pikkoos.Recorder.desktop", "usr/share/applications/", "644"],
+  ["../apps/recorder/icon.svg", "usr/share/icons/hicolor/scalable/apps/org.pikkoos.Recorder.svg", "644"],
   # apps-gen: end
   ["../apps/data/pikko-apps.lintian-overrides", "usr/share/lintian/overrides/pikko-apps", "644"],
   ["../apps/data/terminal/bashrc", "usr/share/pikko/terminal/", "644"],

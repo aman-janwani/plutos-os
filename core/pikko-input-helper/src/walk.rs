@@ -475,10 +475,7 @@ pub const STAGE_MANAGER: &str = "com.apple.WindowManager";
 pub fn hidden_whole_app(bundle: &str, never_show: &NeverShow) -> bool {
     is_notification_owner(bundle)
         || bundle.eq_ignore_ascii_case(STAGE_MANAGER)
-        || never_show
-            .bundle_ids
-            .iter()
-            .any(|b| b.eq_ignore_ascii_case(bundle))
+        || never_show.hides_app_id(bundle)
 }
 
 /// The window server's own drawing (menu bar backdrop, cursor) and the login
@@ -1149,6 +1146,17 @@ mod tests {
             assert!(hidden_whole_app(b, &ns), "{b}");
         }
         assert!(!hidden_whole_app("com.apple.Safari", &ns));
+        // By name too: the X11 class or desktop id an app's package uses.
+        for b in [
+            "Bitwarden",
+            "bitwarden",
+            "1Password",
+            "keepassxc",
+            "KeePass2",
+        ] {
+            assert!(hidden_whole_app(b, &ns), "{b}");
+        }
+        assert!(!hidden_whole_app("", &ns));
         let thumb = lw(5, 1, 0, r(0.0, 200.0, 120.0, 90.0));
         let hidden = hide_whole(&[&thumb], "Stage Manager");
         assert!(
