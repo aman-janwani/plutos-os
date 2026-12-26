@@ -163,10 +163,6 @@ function Home() {
         }
       }),
       on("jobs_running", (d) => setCounts(d)),
-      on("home_job_event", (d) => jobEvent(d)),
-      on("home_assistant", (d) => setAssistant({ mode: d.mode, name: d.name, provider: d.provider, person: d.person, cloud: d.cloud_configured, online: d.online })),
-      on("home_layout", (d) => setPanel(d.panel)),
-      on("home_wallpaper", (d) => setBackdrop(backdropOf(d.name))),
       // The menu bar's mark: the oldest question waiting comes into view,
       // with the focus on its answer.
       on("home_show_question", () => {
@@ -175,6 +171,10 @@ function Home() {
         answer.scrollIntoView?.({ block: "center" });
         answer.focus();
       }),
+      on("home_job_event", (d) => jobEvent(d)),
+      on("home_assistant", (d) => setAssistant({ mode: d.mode, name: d.name, provider: d.provider, person: d.person, cloud: d.cloud_configured, online: d.online })),
+      on("home_layout", (d) => setPanel(d.panel)),
+      on("home_wallpaper", (d) => setBackdrop(backdropOf(d.name))),
       on("home_install", (d) => setCanInstall(d.available)),
       on("indicator", (d) => setOff(d.state.kind === "off")),
     ];

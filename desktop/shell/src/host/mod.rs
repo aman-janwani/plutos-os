@@ -214,12 +214,12 @@ pub struct Host {
     home_tokens: RefCell<pikko_shell_core::home::FileTokens>,
     /// The standing jobs as agentd last listed them.
     home_jobs: RefCell<Vec<pikko_bridge::HomeJob>>,
+    /// The count the menu bar's question mark shows now (0: none).
+    home_questions_shown: Cell<u32>,
     /// The home is a side panel next to an app opened from a card.
     home_panel: Cell<bool>,
     /// An app window has been seen since the panel went on.
     home_panel_saw_window: Cell<bool>,
-    /// The count the menu bar's question mark shows now (0: none).
-    home_questions_shown: Cell<u32>,
     /// The web process's deaths (every page is loaded again; two close
     /// together exit the shell).
     web_deaths: RefCell<WebDeaths>,
@@ -422,9 +422,9 @@ impl Host {
             homes_on: Cell::new(false),
             home_tokens: RefCell::new(pikko_shell_core::home::FileTokens::default()),
             home_jobs: RefCell::new(Vec::new()),
+            home_questions_shown: Cell::new(0),
             home_panel: Cell::new(false),
             home_panel_saw_window: Cell::new(false),
-            home_questions_shown: Cell::new(0),
             web_deaths: RefCell::new(WebDeaths::default()),
             menubar_engaged: RefCell::new(None),
             clock_settings: RefCell::new(None),
