@@ -329,17 +329,9 @@ export function appCallTabs(page: Page) {
   return page.evaluate(() => [...window.__mockApp!.tabs]);
 }
 
-/** Presses an editor's file command (New, Open, Save as, Close): a button in
- * Sheets and Slides, an item under More in Docs (as drawn in PvOffice). */
+/** Presses one of the commands under More in an editor's bar (New, Open, Save
+ * as, Close...), the same in Docs, Sheets and Slides. */
 export async function fileCommand(frame: FrameLocator, name: string): Promise<void> {
-  const more = frame.getByRole("button", { name: "More", exact: true });
-  const button = frame.getByRole("button", { name, exact: true });
-  // Wait for the editor's bar to be drawn before asking which kind it is.
-  await more.or(button).first().waitFor();
-  if ((await more.count()) > 0) {
-    await more.click();
-    await frame.getByRole("menuitem", { name, exact: true }).click();
-  } else {
-    await button.click();
-  }
+  await frame.getByRole("button", { name: "More", exact: true }).click();
+  await frame.getByRole("menuitem", { name, exact: true }).click();
 }
