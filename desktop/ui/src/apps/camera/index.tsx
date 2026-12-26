@@ -1,7 +1,7 @@
 // Camera (board: "Camera: photo, video, scan, call"). The live picture is drawn by the window
 // itself, above this page, so no video passes through here: this page holds only the controls.
 // The camera is on only while this window is showing. Everything stays on this device.
-import { useCallback, useEffect, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { appCall, onHostEvent } from "@plutos/app/appbridge";
 import { type AppApi, startApp } from "@plutos/app";
 import { CallCheck } from "./CallCheck";
@@ -16,6 +16,11 @@ function Camera({ app }: { app: AppApi }) {
   const [on, setOn] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [card, setCard] = useState<string | null>(null);
+  // Scanned pages the host still holds when its close button was pressed: the
+  // question "Throw away N scanned pages?" is up while this is set.
+  const [closing, setClosing] = useState<number | null>(null);
+  const askRef = useRef<HTMLDivElement>(null);
+  const back = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     app.setTitle("Camera");
@@ -35,7 +40,12 @@ function Camera({ app }: { app: AppApi }) {
   useEffect(() => {
     start();
     return onHostEvent((e) => {
-      const ev = e as { event?: string; data?: CamState };
+      const ev = e as { event?: string; data?: CamState & { pages?: unknown } };
+      if (ev.event === "close_requested") {
+        const n = Number(ev.data?.pages);
+        if (Number.isInteger(n) && n > 0) setClosing(n);
+        return;
+      }
       if (ev.event !== "camera_state" || !ev.data) return;
       setState(ev.data);
       if (ev.data.kind === "lost" || ev.data.kind === "error") {
@@ -69,6 +79,28 @@ function Camera({ app }: { app: AppApi }) {
     const next = MODES[(to + MODES.length) % MODES.length]?.id ?? mode;
     pick(next);
     document.getElementById(`cam-tab-${next}`)?.focus();
+  };
+
+  // The question takes the focus once, on its safe answer; when it goes, the
+  // focus goes back where it was.
+  const asking = closing !== null;
+  useLayoutEffect(() => {
+    if (asking) {
+      back.current = document.activeElement as HTMLElement | null;
+      askRef.current?.querySelector<HTMLElement>("button")?.focus();
+    } else if (back.current) {
+      back.current.focus();
+      back.current = null;
+    }
+  }, [asking]);
+
+  const keepScanning = () => setClosing(null);
+  const throwAway = () => {
+    setClosing(null);
+    appCall({ call: "camera_scan_discard" }).then(
+      () => appCall({ call: "app_request_close" }),
+      (e: unknown) => setNotice(words(e)),
+    );
   };
 
   const fail = useCallback((text: string) => setNotice(text), []);
@@ -114,6 +146,39 @@ function Camera({ app }: { app: AppApi }) {
         )}
         <span class="cam-device">On this device only</span>
       </div>
+      {closing !== null ? (
+        <div
+          ref={askRef}
+          class="cam-ask"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="cam-ask-title"
+          aria-describedby="cam-ask-body"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              keepScanning();
+            } else if (e.key === "Tab") {
+              const keys = Array.from(e.currentTarget.querySelectorAll<HTMLElement>("button"));
+              const at = keys.indexOf(document.activeElement as HTMLElement);
+              const next = e.shiftKey ? (at <= 0 ? keys.length - 1 : at - 1) : at === keys.length - 1 ? 0 : at + 1;
+              e.preventDefault();
+              keys[next]?.focus();
+            }
+          }}
+        >
+          <h2 id="cam-ask-title">{closing === 1 ? "Throw away 1 scanned page?" : `Throw away ${closing} scanned pages?`}</h2>
+          <p id="cam-ask-body">{closing === 1 ? "It hasn't been saved yet." : "They haven't been saved yet."}</p>
+          <div class="cam-row">
+            <button type="button" class="cam-key" onClick={keepScanning}>
+              Keep scanning
+            </button>
+            <button type="button" class="cam-key" onClick={throwAway}>
+              Throw away and close
+            </button>
+          </div>
+        </div>
+      ) : null}
       {notice && !card ? (
         <p class="cam-notice" role="status">
           <span dir="auto">{notice}</span>

@@ -182,6 +182,9 @@ impl Cam {
         let weak = Rc::downgrade(&cam);
         cam.window.connect_close_request(move |_| {
             if let Some(cam) = weak.upgrade() {
+                if cam.ask_before_closing() {
+                    return glib::Propagation::Stop;
+                }
                 // A clip being recorded is finished and kept, then the camera goes.
                 cam.release();
                 cam.destroy_view(false);
@@ -270,6 +273,31 @@ impl Cam {
         } else {
             self.attach_view();
         }
+    }
+
+    /// Scanned pages not yet saved: asks the page (the `close_requested`
+    /// event, with how many) and says the window should stay open. The page
+    /// answers "Throw away and close" with `camera_scan_discard` and then
+    /// `app_request_close`, which finds no pages and closes. A page that
+    /// cannot answer (none, still loading, or its web process stuck) is not
+    /// asked, so the window still closes.
+    fn ask_before_closing(&self) -> bool {
+        let pages = self.pages.borrow().len();
+        if pages == 0 {
+            return false;
+        }
+        let held = self.view.borrow();
+        let Some(v) = held.as_ref() else {
+            return false;
+        };
+        if v.is_loading() || !v.is_web_process_responsive() {
+            return false;
+        }
+        view::emit_json(
+            v,
+            &json!({ "event": "close_requested", "data": { "pages": pages } }).to_string(),
+        );
+        true
     }
 
     fn emit(&self, value: Value) {
