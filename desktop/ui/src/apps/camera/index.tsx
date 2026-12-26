@@ -16,15 +16,16 @@ function Camera({ app }: { app: AppApi }) {
   const [on, setOn] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [card, setCard] = useState<string | null>(null);
+
+  useEffect(() => {
+    app.setTitle("Camera");
+  }, [app]);
+
   // Scanned pages the host still holds when its close button was pressed: the
   // question "Throw away N scanned pages?" is up while this is set.
   const [closing, setClosing] = useState<number | null>(null);
   const askRef = useRef<HTMLDivElement>(null);
   const back = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    app.setTitle("Camera");
-  }, [app]);
 
   const start = useCallback(() => {
     setCard(null);
