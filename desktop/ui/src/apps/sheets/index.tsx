@@ -20,11 +20,13 @@ import { useOnlyOffice } from "../office/OnlyOffice";
 import { documentsChanged, done, failed, OPENING, refused, startPap, UndoTokens, useSettle } from "@plutos/app/frame/pap";
 import { word } from "../office/words";
 import { AskPanel, type AskResult } from "./Ask";
+import { ChartLayer, type GoTo } from "./ChartLayer";
 import { Charts } from "./Charts";
 import { FormulaBar } from "./FormulaBar";
 import { Grid, type View } from "./Grid";
 import { type CellInput, hasRowRange, insertRowPlan, namesSheet, parseA1, sheetNamesIn, UNREADABLE_NAME } from "./pap";
 import "./sheets.css";
+import { sameSpot, type Spot, spotOf } from "./spot";
 import { type BookInfo, type CellData, cellRef, type ChartData, type Edit, keyOf, MAX_COLS, MAX_ROWS, type SheetInfo, words } from "./types";
 
 export const AUTOSAVE_MS = 5000;
@@ -51,13 +53,24 @@ const FORMATS: { value: SheetFormat; label: string }[] = [
   { value: "date", label: "Date" },
 ];
 
-interface Step {
+interface CellStep {
   sheet: number;
   /** What the cells held before: putting these back undoes the step. */
   back: { row: number; col: number; input: string }[];
   /** What the step put in them: putting these in again redoes it. */
   again: { row: number; col: number; input: string }[];
 }
+
+/** A chart added, moved, resized or taken off: where it was and where it went,
+ * null when it is not on the sheet. */
+interface ChartStep {
+  sheet: number;
+  chart: number;
+  back: Spot | null;
+  again: Spot | null;
+}
+
+type Step = CellStep | ChartStep;
 
 /** A change made for the agent, kept for `sheet.undo`: what it wrote, and
  * what puts it back. It is taken back only while every cell it wrote still
@@ -85,6 +98,14 @@ const ANOTHER_BOOK = "Another workbook is open in this window now, so I left it 
 const LOST_TO_RELOAD = "Something else changed this file, so its new version is open. What you typed just now wasn't kept.";
 /** A verb's answer to a call that went wrong. */
 const notDone = (e: unknown): VerbResult => ([ANOTHER_BOOK, OPENING].includes(words(e)) ? refused(words(e)) : failed(words(e)));
+
+/** What an export answers. */
+interface Made {
+  name: string;
+  /** It is a PDF, which has the cells only, and the workbook has charts. */
+  charts_left_out?: boolean;
+}
+const madeWords = (m: Made): string => `Made ${m.name} next to your workbook.${m.charts_left_out ? " The charts are not in it: a PDF has only the cells for now." : ""}`;
 
 const report = (what: string, e: unknown): void => console.log(`sheets: ${what} failed: ${words(e)}`);
 const two = (n: number): string => String(n).padStart(2, "0");
@@ -115,7 +136,9 @@ function Sheets({ app }: { app: AppApi }) {
   const [notice, setNotice] = useState<Notice>(null);
   const [panel, setPanel] = useState<"none" | "ask" | "charts">("none");
   const [ask, setAsk] = useState<AskResult>({ kind: "idle" });
-  const [charts, setCharts] = useState<ChartData[]>([]);
+  /** The charts of the sheet shown; null until the host has said. */
+  const [charts, setCharts] = useState<ChartData[] | null>(null);
+  const [goTo, setGoTo] = useState<GoTo | null>(null);
   const [recover, setRecover] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<((c: Choice) => void) | null>(null);
   const [autosaveOff, setAutosaveOff] = useState<string | null>(null);
@@ -129,6 +152,9 @@ function Sheets({ app }: { app: AppApi }) {
   /** The file changed from outside while this window holds unsaved edits (`ask`), or is gone. */
   const [outside, setOutside] = useState<"ask" | "gone" | null>(null);
 
+  /** `charts` as it is now, how many changes to them are on their way to the
+   * host, and which question about them was the last. */
+  const chartsNow = useRef({ list: null as ChartData[] | null, busy: 0, asked: 0 });
   const cells = useRef(new Map<string, CellData>());
   const fetched = useRef(new Set<string>());
   const undo = useRef<Step[]>([]);
@@ -180,8 +206,10 @@ function Sheets({ app }: { app: AppApi }) {
   };
 
   const sheetInfo = info.sheets?.[sheet];
-  const totalRows = Math.min(MAX_ROWS, Math.max(sheetInfo?.rows ?? 0, 100) + 100);
-  const totalCols = Math.min(MAX_COLS, Math.max(sheetInfo?.cols ?? 0, 26) + 10);
+  // A chart may be past the last cell in use.
+  const spots = (charts ?? []).map(spotOf);
+  const totalRows = Math.min(MAX_ROWS, Math.max(sheetInfo?.rows ?? 0, 100, ...spots.map((s) => s.row + s.rows)) + 100);
+  const totalCols = Math.min(MAX_COLS, Math.max(sheetInfo?.cols ?? 0, 26, ...spots.map((s) => s.col + s.cols)) + 10);
   const here = cells.current.get(keyOf(sel.row, sel.col));
   const inputHere = here?.input ?? "";
 
@@ -234,13 +262,30 @@ function Sheets({ app }: { app: AppApi }) {
     }
   };
 
-  const refreshCharts = async (sh = cur.current.sheet) => {
+  const showCharts = (list: ChartData[] | null) => {
+    chartsNow.current.list = list;
+    setCharts(list);
+  };
+
+  /** Asks for the charts of the sheet shown. */
+  const refreshCharts = async () => {
+    const now = chartsNow.current;
+    // The last change on its way asks again when it is done.
+    if (now.busy > 0) return;
+    const mine = ++now.asked;
+    const { sheet: sh, book } = cur.current;
     try {
-      const r = (await appCall({ call: "sheets_charts", args: { sheet: sh } })) as { charts?: ChartData[] };
-      setCharts(r.charts ?? []);
+      const r = (await appCall({ call: "sheets_charts", args: { sheet: sh } })) as { charts?: ChartData[] } | null;
+      // An older answer, or one about a sheet that isn't shown any more, is dropped.
+      if (mine === now.asked && sh === cur.current.sheet && book === cur.current.book) showCharts(r?.charts ?? []);
     } catch (e) {
       report("sheets_charts", e);
     }
+  };
+
+  /** The cells changed: so may the numbers the charts are drawn from. */
+  const cellsChanged = () => {
+    if (chartsNow.current.list?.length !== 0) void refreshCharts();
   };
 
   /** Runs `open` with the workbook shown locked: it goes once another is open,
@@ -285,7 +330,8 @@ function Sheets({ app }: { app: AppApi }) {
     setDirty(r.dirty === true);
     setHasFile(r.saved === true);
     setAsk({ kind: "idle" });
-    setCharts([]);
+    showCharts(null);
+    setGoTo(null);
     setAutosaveOff(null);
     setDraftAt(null);
     setNotice(r.notice ? { text: r.notice, bad: false } : null);
@@ -294,7 +340,7 @@ function Sheets({ app }: { app: AppApi }) {
     // Fetch what is in view in the new workbook.
     view.current = { ...view.current };
     void fetchBlocks(view.current);
-    if (panel === "charts") void refreshCharts(0);
+    void refreshCharts();
     focusWhenHere(gridRef.current);
     return true;
   };
@@ -342,7 +388,7 @@ function Sheets({ app }: { app: AppApi }) {
       setMessage(null);
       markChanged();
       void refreshInfo();
-      if (panel === "charts") void refreshCharts(sh);
+      cellsChanged();
       return true;
     } catch (e) {
       report("sheets_set_cell", e);
@@ -405,6 +451,11 @@ function Sheets({ app }: { app: AppApi }) {
     if (cur.current.draft !== null || cur.current.opening > 0) return;
     const one = from.current.pop();
     if (!one) return;
+    if ("chart" in one) {
+      to.current.push(one);
+      await sendChart(one, what);
+      return;
+    }
     const { book } = cur.current;
     try {
       await track(writing, async () => {
@@ -415,13 +466,74 @@ function Sheets({ app }: { app: AppApi }) {
         put(r.cells ?? []);
         markChanged();
         void refreshInfo();
-        if (panel === "charts") void refreshCharts(one.sheet);
+        cellsChanged();
       });
     } catch (e) {
       report("sheets_apply", e);
       setNotice({ text: words(e), bad: true });
     }
   };
+
+  // ---- charts on the grid --------------------------------------------------------------
+
+  /** Puts a chart where `one` says it was (`back`) or went (`again`). The page
+   * shows it at once; if the host can't, the step is forgotten and the charts
+   * are shown as the host has them. */
+  const sendChart = async (one: ChartStep, what: "back" | "again") => {
+    const { sheet: sh, chart } = one;
+    const { book } = cur.current;
+    const now = chartsNow.current;
+    const spot = one[what];
+    const here = one[what === "back" ? "again" : "back"] !== null;
+    // Its card goes: the keyboard goes back to the cells.
+    if (spot === null && document.activeElement?.closest(`[data-chart="${chart}"]`)) gridRef.current?.focus();
+    if (now.list && spot === null) showCharts(now.list.filter((c) => c.id !== chart));
+    else if (now.list && spot) {
+      showCharts(now.list.map((c): ChartData => (c.id === chart ? { ...c, anchor: [spot.row, spot.col], size: [spot.rows, spot.cols] } : c)));
+    }
+    now.busy++;
+    // An answer on its way was given before this change.
+    now.asked++;
+    try {
+      await track(writing, async () => {
+        const args = { book, sheet: sh, chart };
+        if (spot === null) await appCall({ call: "sheets_chart_remove", args });
+        else if (here) await appCall({ call: "sheets_chart_place", args: { ...args, ...spot } });
+        else await appCall({ call: "sheets_chart_restore", args });
+        if (cur.current.book === book) markChanged();
+      });
+    } catch (e) {
+      report("a chart", e);
+      if (cur.current.book === book) {
+        undo.current = undo.current.filter((s) => s !== one);
+        redo.current = redo.current.filter((s) => s !== one);
+        setNotice({ text: words(e), bad: true });
+      }
+    } finally {
+      now.busy--;
+      void refreshCharts();
+    }
+  };
+
+  const chartNow = (id: number) => chartsNow.current.list?.find((c) => c.id === id);
+
+  const placeChart = (id: number, spot: Spot) => {
+    const c = chartNow(id);
+    if (!c || cur.current.opening > 0 || sameSpot(spotOf(c), spot)) return;
+    const one: ChartStep = { sheet: cur.current.sheet, chart: id, back: spotOf(c), again: spot };
+    record(one);
+    void sendChart(one, "again");
+  };
+
+  const removeChart = (id: number) => {
+    const c = chartNow(id);
+    if (!c || cur.current.opening > 0) return;
+    const one: ChartStep = { sheet: cur.current.sheet, chart: id, back: spotOf(c), again: null };
+    record(one);
+    void sendChart(one, "again");
+    setNotice({ text: "Chart deleted. Press Ctrl+Z to bring it back.", bad: false });
+  };
+
   const undoStep = () => step(undo, redo, "back");
   const redoStep = () => step(redo, undo, "again");
 
@@ -468,7 +580,9 @@ function Sheets({ app }: { app: AppApi }) {
     setSel({ row: 0, col: 0 });
     bump();
     void fetchBlocks(view.current);
-    if (panel === "charts") void refreshCharts(i);
+    showCharts(null);
+    setGoTo(null);
+    void refreshCharts();
   };
 
   // ---- unsaved changes, save, open, new --------------------------------------------
@@ -576,8 +690,8 @@ function Sheets({ app }: { app: AppApi }) {
     }
     setBusy(true);
     try {
-      const r = (await appCall({ call: "sheets_export", args: { book, format } })) as { name: string };
-      setNotice({ text: `Made ${r.name} next to your workbook.`, bad: false });
+      const r = (await appCall({ call: "sheets_export", args: { book, format } })) as Made;
+      setNotice({ text: madeWords(r), bad: false });
     } catch (e) {
       report("sheets_export", e);
       setNotice({ text: words(e), bad: true });
@@ -664,7 +778,7 @@ function Sheets({ app }: { app: AppApi }) {
       else redo.current = [];
       markChanged();
       void refreshInfo();
-      if (panel === "charts") void refreshCharts(sh);
+      cellsChanged();
       return cells;
     });
     // One that opens over it meanwhile (a reload, "Use the other version") decides whether it is done.
@@ -692,9 +806,8 @@ function Sheets({ app }: { app: AppApi }) {
       // What a row insert made of cell edits can't move: refused, never half done.
       if (cells.some((c) => hasRowRange(c.input))) return refused("A formula in this sheet uses whole rows (like 5:7), so I can't insert rows safely yet.");
       if (cells.some((c) => sheetNamesIn(c.input) === null)) return refused(UNREADABLE_NAME);
-      // A chart's ranges stay where they are. The module sends a chart's
-      // numbers, not its ranges, so a chart on any sheet (which may plot
-      // this one) is refused.
+      // A chart's ranges stay where they are, so a chart on any sheet (which
+      // may plot this one) is refused.
       for (let i = 0; i < sheets.length; i++) {
         const charts = ((await appCall({ call: "sheets_charts", args: { sheet: i } })) as { charts?: unknown[] }).charts ?? [];
         if (charts.length === 0) continue;
@@ -771,8 +884,8 @@ function Sheets({ app }: { app: AppApi }) {
     if (cur.current.dirty && !(await save(false))) return failed("The workbook couldn't be saved, so it wasn't exported.");
     setBusy(true);
     try {
-      const r = (await appCall({ call: "sheets_export", args: { book, format: "pdf" } })) as { name: string };
-      setNotice({ text: `Made ${r.name} next to your workbook.`, bad: false });
+      const r = (await appCall({ call: "sheets_export", args: { book, format: "pdf" } })) as Made;
+      setNotice({ text: madeWords(r), bad: false });
       return done();
     } catch (e) {
       report("sheets_export", e);
@@ -985,7 +1098,7 @@ function Sheets({ app }: { app: AppApi }) {
         });
         markChanged();
         void refreshInfo();
-        if (panel === "charts") void refreshCharts(sh);
+        cellsChanged();
         setAsk({ kind: "idle" });
         setNotice({ text: "Applied. Press Ctrl+Z to undo it in one step.", bad: false });
       });
@@ -1003,11 +1116,18 @@ function Sheets({ app }: { app: AppApi }) {
         const r = (await appCall({
           call: "sheets_chart_add",
           args: { book, sheet: sh, kind, title, values, labels: labels === "" ? null : labels },
-        })) as { charts?: ChartData[] };
+        })) as { charts?: ChartData[]; added?: number };
         // Another workbook is shown by now: the chart isn't its.
         if (cur.current.book !== book) return;
-        if (cur.current.sheet === sh) setCharts(r.charts ?? []);
         markChanged();
+        if (cur.current.sheet !== sh) return;
+        chartsNow.current.asked++;
+        showCharts(r.charts ?? []);
+        const made = r.charts?.find((c) => c.id === r.added);
+        if (!made) return;
+        record({ sheet: sh, chart: made.id, back: null, again: spotOf(made) });
+        // It may be out of sight, under the cells.
+        setGoTo({ id: made.id, choose: false });
       });
       return null;
     } catch (e) {
@@ -1156,9 +1276,7 @@ function Sheets({ app }: { app: AppApi }) {
           label="Charts"
           on={panel === "charts"}
           onPress={() => {
-            const next = panel === "charts" ? "none" : "charts";
-            setPanel(next);
-            if (next === "charts") void refreshCharts();
+            setPanel(panel === "charts" ? "none" : "charts");
           }}
         >
           <BarIcon name="chart" />
@@ -1246,6 +1364,23 @@ function Sheets({ app }: { app: AppApi }) {
           onView={onView}
           onUndo={() => void undoStep()}
           onRedo={() => void redoStep()}
+          over={(view) => (
+            <ChartLayer
+              charts={charts ?? []}
+              view={view}
+              locked={opening}
+              goTo={goTo}
+              totalRows={totalRows}
+              totalCols={totalCols}
+              gridRef={gridRef}
+              onPlace={placeChart}
+              onRemove={removeChart}
+              onChoose={() => void commit()}
+              onUndo={() => void undoStep()}
+              onRedo={() => void redoStep()}
+              onLeave={() => gridRef.current?.focus()}
+            />
+          )}
         />
         {panel === "ask" && (
           <AskPanel
@@ -1261,8 +1396,9 @@ function Sheets({ app }: { app: AppApi }) {
         )}
         {panel === "charts" && (
           <Charts
-            charts={charts}
+            charts={charts ?? []}
             onAdd={addChart}
+            onShow={(id) => setGoTo({ id, choose: true })}
             onClose={() => {
               setPanel("none");
               gridRef.current?.focus();
