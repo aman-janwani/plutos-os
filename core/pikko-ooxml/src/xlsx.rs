@@ -153,6 +153,8 @@ fn kind_of_code(code: &str) -> NumFmt {
     let mut plain = String::new();
     let mut chars = code.chars().peekable();
     let mut rupee = code.contains('\u{20B9}');
+    // [h], [mm] and [ss] count hours, minutes or seconds past their usual end.
+    let mut elapsed = false;
     while let Some(c) = chars.next() {
         match c {
             '"' => {
@@ -172,6 +174,10 @@ fn kind_of_code(code: &str) -> NumFmt {
                 }
                 if inner.contains('$') && inner.contains('\u{20B9}') {
                     rupee = true;
+                }
+                let low = inner.to_ascii_lowercase();
+                if !low.is_empty() && low.chars().all(|d| matches!(d, 'h' | 'm' | 's')) {
+                    elapsed = true;
                 }
             }
             '\\' | '_' | '*' => {
@@ -193,6 +199,17 @@ fn kind_of_code(code: &str) -> NumFmt {
     }
     if low.contains('%') {
         return NumFmt::Percent;
+    }
+    // A time of day (h:mm, h:mm:ss, [h]:mm, h:mm AM/PM, mm:ss) is not a date. There is no format for
+    // it yet, so it reads as a plain number: 0.4375, never a day in 1899. A date with a time stays a date.
+    let day_or_year = low.contains('y') || low.contains('d');
+    let time_of_day = low.contains('h')
+        || elapsed
+        || low.contains("am/pm")
+        || low.contains("a/p")
+        || (low.contains('s') && low.contains('m'));
+    if time_of_day && !day_or_year {
+        return NumFmt::General;
     }
     if low.contains('y')
         || low.contains('d')
