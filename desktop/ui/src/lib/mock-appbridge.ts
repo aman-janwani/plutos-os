@@ -270,8 +270,11 @@ function group(int: string, g: "western" | "indian"): string {
 
 function format(v: number, g: "western" | "indian"): string {
   if (v === 0) return "0";
+  // As the host does: 12 digits, and an exponent from 1e+12 up and below 1e-6.
+  const [mant, power] = Math.abs(v).toExponential(11).split("e") as [string, string];
+  const exp = Number(power);
+  if (exp < -6 || exp >= 12) return `${v < 0 ? "-" : ""}${mant.replace(/\.?0+$/, "")}e${exp < 0 ? "-" : "+"}${Math.abs(exp)}`;
   const s = String(Number.parseFloat(Math.abs(v).toPrecision(12)));
-  if (s.includes("e")) return (v < 0 ? "-" : "") + s;
   const [int, frac] = s.split(".");
   return (v < 0 ? "-" : "") + group(int!, g) + (frac ? `.${frac}` : "");
 }
