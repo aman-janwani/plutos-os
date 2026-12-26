@@ -1,31 +1,36 @@
 // Charts draw a negative number below the zero line, and a chart with only
-// positive numbers looks as it did.
-import { expect, test, type FrameLocator, type Page } from "@playwright/test";
-import { appCalls, mountApp } from "./harness";
+// positive numbers looks as it did. The workbook is the mock host's
+// (src/lib/mock-appbridge.ts), as in sheets-charts.spec.ts.
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import type { MockBook, MockChart } from "../src/lib/mock-appbridge";
+import { appCalls, emitApp, mountApp } from "./harness";
 
-const BOOK = { name: "Untitled", saved: false, dirty: false, sheets: [{ name: "Sheet1", rows: 100, cols: 26 }] };
-const series = (values: number[]) => [{ name: "Sales", values, labels: values.map((_, i) => `L${i + 1}`) }];
+const TOKEN = "c".repeat(32);
+const chart = (kind: "bar" | "line", title: string): MockChart => ({ id: 1, kind, title, anchor: [1, 3], size: [9, 4], values: "B2:B4", labels: "A2:A4" });
+const book = (numbers: string[], c: MockChart): MockBook => ({
+  name: "Swing.pikkosheet",
+  cells: { A1: "Month", B1: "Sales", A2: "May", B2: numbers[0]!, A3: "June", B3: numbers[1]!, A4: "July", B4: numbers[2]! },
+  charts: [c],
+});
 
-async function chartsOf(page: Page, charts: unknown[]): Promise<FrameLocator> {
-  await mountApp(page, "office", {
-    replies: { office_recent: { files: [] }, sheets_current: { open: false }, sheets_new: BOOK, sheets_charts: { charts } },
-  });
-  await expect.poll(async () => (await appCalls(page)).some((c) => c.call === "office_dirty")).toBe(true);
-  await page.getByRole("button", { name: "New spreadsheet", exact: true }).click();
-  const frame = page.frameLocator('iframe[title^="Spreadsheet"]');
-  await expect(frame.getByText("Opening…")).toHaveCount(0);
-  await frame.getByRole("button", { name: "Charts", exact: true }).click();
-  return frame;
+const sheet = (page: Page) => page.frameLocator('iframe[title^="Spreadsheet"]');
+const picture = (page: Page) => sheet(page).locator('[data-chart="1"]').getByRole("img");
+
+async function open(page: Page, b: MockBook) {
+  await mountApp(page, "office", { book: b, replies: { office_recent: { files: [] }, sheets_current: { open: false } } });
+  await expect.poll(async () => (await appCalls(page)).filter((c) => c.call === "office_dirty").length).toBeGreaterThan(0);
+  await emitApp(page, { event: "office_open", data: { open: [{ token: TOKEN, name: "Swing", kind: "sheet" }], new: null } });
+  await expect(sheet(page).locator('[data-cell="B2"]')).toHaveText(b.cells.B2!);
 }
 
-const box = async (rect: ReturnType<FrameLocator["locator"]>) => ({
+const box = async (rect: Locator) => ({
   y: Number(await rect.getAttribute("y")),
   h: Number(await rect.getAttribute("height")),
 });
 
 test("Bar chart: a negative number is drawn below the zero line", async ({ page }) => {
-  const frame = await chartsOf(page, [{ kind: "bar", title: "Swing", anchor: [0, 3], series: series([50, -50, 25]) }]);
-  const svg = frame.getByRole("img", { name: "bar chart: Swing" });
+  await open(page, book(["50", "-50", "25"], chart("bar", "Swing")));
+  const svg = picture(page);
   const zero = svg.locator('[data-part="zero"]');
   await expect(zero).toHaveCount(1);
   const zy = Number(await zero.getAttribute("y1"));
@@ -33,24 +38,29 @@ test("Bar chart: a negative number is drawn below the zero line", async ({ page 
   expect(up.y + up.h).toBeCloseTo(zy, 1); // 50 stands on the line
   expect(down.y).toBeCloseTo(zy, 1); // -50 hangs from it
   expect(down.h).toBeCloseTo(up.h, 1); // as long as 50
+  // Its number is under the bar, not over the line.
+  expect(Number(await svg.getByText("-50", { exact: true }).getAttribute("y"))).toBeGreaterThan(down.y + down.h);
 });
 
 test("Line chart: a negative number is below the zero line", async ({ page }) => {
-  const frame = await chartsOf(page, [{ kind: "line", title: "Trend", anchor: [0, 3], series: series([50, -50]) }]);
-  const svg = frame.getByRole("img", { name: "line chart: Trend" });
+  await open(page, book(["50", "-50", "0"], chart("line", "Trend")));
+  const svg = picture(page);
   const zy = Number(await svg.locator('[data-part="zero"]').getAttribute("y1"));
   const pts = ((await svg.locator("polyline").getAttribute("points")) ?? "").split(" ").map((p) => Number(p.split(",")[1]));
   expect(pts[0]).toBeLessThan(zy);
   expect(pts[1]).toBeGreaterThan(zy);
+  expect(pts[2]).toBeCloseTo(zy, 1);
 });
 
 test("Bar chart: only positive numbers look as before, with no zero line", async ({ page }) => {
-  const frame = await chartsOf(page, [{ kind: "bar", title: "Plain", anchor: [0, 3], series: series([10, 20]) }]);
-  const svg = frame.getByRole("img", { name: "bar chart: Plain" });
+  await open(page, book(["10", "20", "40"], chart("bar", "Plain")));
+  const svg = picture(page);
+  await expect(svg.locator("rect")).toHaveCount(3);
   await expect(svg.locator('[data-part="zero"]')).toHaveCount(0);
-  const [a, b] = [await box(svg.locator("rect").nth(0)), await box(svg.locator("rect").nth(1))];
-  expect(a.y + a.h).toBeCloseTo(156, 1);
-  expect(b.y + b.h).toBeCloseTo(156, 1);
-  expect(a.h).toBeCloseTo(66, 1);
-  expect(b.h).toBeCloseTo(132, 1);
+  const bars = [await box(svg.locator("rect").nth(0)), await box(svg.locator("rect").nth(1)), await box(svg.locator("rect").nth(2))];
+  // All stand on one floor, and 20 is twice as tall as 10.
+  expect(bars[1]!.y + bars[1]!.h).toBeCloseTo(bars[0]!.y + bars[0]!.h, 1);
+  expect(bars[2]!.y + bars[2]!.h).toBeCloseTo(bars[0]!.y + bars[0]!.h, 1);
+  expect(bars[1]!.h).toBeCloseTo(bars[0]!.h * 2, 1);
+  expect(bars[2]!.h).toBeCloseTo(bars[0]!.h * 4, 1);
 });

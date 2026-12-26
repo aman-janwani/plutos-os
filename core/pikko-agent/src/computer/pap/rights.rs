@@ -333,13 +333,7 @@ impl PapRights {
         if self.open {
             return Decision::Decided(Rights::ALL);
         }
-        if app_id.is_empty()
-            || self
-                .never_show
-                .bundle_ids
-                .iter()
-                .any(|b| b.eq_ignore_ascii_case(app_id))
-        {
+        if app_id.is_empty() || self.never_show.hides_app_id(app_id) {
             return Decision::Decided(Rights::NONE);
         }
         if let Some(r) = self.session.get(app_id) {

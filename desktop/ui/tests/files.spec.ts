@@ -31,6 +31,25 @@ test("the page is white, and the chosen place and row are on the chosen fill", a
   expect(look).toEqual({ frame: "rgb(255, 255, 255)", place: "rgb(231, 238, 252)", row: "rgb(231, 238, 252)", side: "170px", heading: "17px" });
 });
 
+// The grid's class is `list grid` and the list's `list rows`: a rule for the
+// list mustn't reach the grid.
+test("the grid lays its items out side by side, and the list one row under another", async ({ page }) => {
+  await showDocuments(page);
+  const look = () =>
+    page.evaluate(() => {
+      const list = document.querySelector<HTMLElement>('[data-pap-key="files.list"]')!;
+      const items = [...list.querySelectorAll<HTMLElement>(".item")].slice(0, 2).map((i) => i.getBoundingClientRect());
+      return {
+        display: getComputedStyle(list).display,
+        sideBySide: items[0].top === items[1].top,
+        narrow: items[0].width < list.clientWidth / 2,
+      };
+    });
+  expect(await look()).toEqual({ display: "flex", sideBySide: false, narrow: false });
+  await page.getByRole("button", { name: "Grid", exact: true }).click();
+  expect(await look()).toEqual({ display: "grid", sideBySide: true, narrow: true });
+});
+
 test("how many things a folder holds, and dates in a word", async ({ page }) => {
   await showDocuments(page);
   const row = async (name: string) => page.getByRole("option", { name: `${name},` }).locator(".col").allTextContents();
@@ -128,6 +147,13 @@ test("golden files-list", async ({ page }) => {
   await showDocuments(page);
   await page.mouse.move(0, 0);
   await expect(page).toHaveScreenshot("files-list.png");
+});
+
+test("golden files-grid", async ({ page }) => {
+  await showDocuments(page);
+  await page.getByRole("button", { name: "Grid", exact: true }).click();
+  await page.mouse.move(0, 0);
+  await expect(page).toHaveScreenshot("files-grid.png");
 });
 
 test("golden files-zip-lines", async ({ page }) => {
