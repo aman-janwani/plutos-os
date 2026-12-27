@@ -230,6 +230,11 @@ function CommandBar() {
   const modeRef = useRef<SearchMode>("all");
   modeRef.current = mode;
   const listSeq = useRef(0);
+  /** What is typed isn't answered yet: the list shown is an older search's. */
+  const stale = useRef(false);
+  /** Enter was pressed while it was: open the top result once it is answered. */
+  const enterWaits = useRef(false);
+  const [openNow, setOpenNow] = useState(0);
 
   const focusField = () => fieldRef.current?.focus();
   const close = () => void call({ call: "surface_close" }).catch(() => undefined);
@@ -239,15 +244,29 @@ function CommandBar() {
     const seq = ++listSeq.current;
     const fresh = () => seq === listSeq.current && modeRef.current === m;
     const blank = value === "";
+    stale.current = true;
+    /** This list is the one shown now: an Enter that waited for it opens. */
+    const settled = () => {
+      stale.current = false;
+      if (enterWaits.current) {
+        enterWaits.current = false;
+        setOpenNow((n) => n + 1);
+      }
+    };
     const fail = (e: unknown) => {
-      if (fresh()) setNotice(message(e));
+      if (!fresh()) return;
+      stale.current = false;
+      enterWaits.current = false;
+      setNotice(message(e));
     };
     switch (m) {
       case "clipboard":
         (blank ? call({ call: "clip_list" }) : call({ call: "search_query", args: { text: value, mode: m } }))
           .then((ok) => {
             const items = (ok as { items?: ClipView[] } | null)?.items;
-            if (fresh() && Array.isArray(items)) setClips(items);
+            if (!fresh()) return;
+            if (Array.isArray(items)) setClips(items);
+            settled();
           })
           .catch(fail);
         break;
@@ -255,7 +274,9 @@ function CommandBar() {
         (blank ? call({ call: "snippet_list" }) : call({ call: "search_query", args: { text: value, mode: m } }))
           .then((ok) => {
             const items = (ok as { items?: SnippetView[] } | null)?.items;
-            if (fresh() && Array.isArray(items)) setSnippets(items);
+            if (!fresh()) return;
+            if (Array.isArray(items)) setSnippets(items);
+            settled();
           })
           .catch(fail);
         break;
@@ -264,15 +285,27 @@ function CommandBar() {
           .then((ok) => {
             const reply = ok as { windows?: WindowView[]; place?: boolean } | null;
             const items = reply?.windows;
-            if (fresh() && Array.isArray(items)) {
+            if (!fresh()) return;
+            if (Array.isArray(items)) {
               setWindows(items);
               setCanPlace(reply?.place === true);
             }
+            settled();
           })
           .catch(fail);
         break;
       case "all":
-        call({ call: "search_query", args: { text: value, mode: "all" } }).catch(() => undefined);
+        // The host sends the results as an event before this call returns;
+        // one a newer search overtook fails.
+        call({ call: "search_query", args: { text: value, mode: "all" } })
+          .then(() => {
+            if (fresh()) settled();
+          })
+          .catch(() => {
+            if (!fresh()) return;
+            stale.current = false;
+            enterWaits.current = false;
+          });
         break;
     }
   };
@@ -286,6 +319,9 @@ function CommandBar() {
         if (d.query_id === 0) {
           // Closed: start empty, in All mode, next time.
           window.clearTimeout(timer.current);
+          timer.current = undefined;
+          stale.current = false;
+          enterWaits.current = false;
           setText("");
           setNotice("");
           setMenuOpen(false);
@@ -568,6 +604,8 @@ function CommandBar() {
 
   const switchMode = (m: SearchMode) => {
     window.clearTimeout(timer.current);
+    timer.current = undefined;
+    enterWaits.current = false;
     setMode(m);
     modeRef.current = m;
     setText("");
@@ -584,8 +622,14 @@ function CommandBar() {
     setText(value);
     setNotice("");
     window.clearTimeout(timer.current);
+    // Typing on after Enter means the person isn't done: nothing opens.
+    enterWaits.current = false;
+    stale.current = true;
     const m = mode;
-    timer.current = window.setTimeout(() => list(m, value), QUERY_MS);
+    timer.current = window.setTimeout(() => {
+      timer.current = undefined;
+      list(m, value);
+    }, QUERY_MS);
     if (m !== "all") setSel(0);
   };
 
@@ -599,13 +643,29 @@ function CommandBar() {
         if (n > 0) setSel((s) => (Math.min(s, n - 1) - 1 + n) % n);
         break;
       case "Enter":
-        current?.open();
+        if (stale.current) {
+          // The list is an older search's: search for what is typed now,
+          // and open its top result when it comes.
+          enterWaits.current = true;
+          if (timer.current !== undefined) {
+            window.clearTimeout(timer.current);
+            timer.current = undefined;
+            list(modeRef.current, fieldRef.current?.value ?? text);
+          }
+        } else {
+          current?.open();
+        }
         break;
       default:
         return;
     }
     e.preventDefault();
   };
+
+  // An Enter that waited: the new list is drawn now, so open its top row.
+  useEffect(() => {
+    if (openNow > 0) current?.open();
+  }, [openNow]);
 
   const saveSnippet = (e: Editor) => {
     setNotice("");

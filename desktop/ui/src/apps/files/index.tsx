@@ -773,7 +773,9 @@ function Files({ app }: { app: AppApi }) {
   };
 
   const trash = async () => {
-    const tokens = latest.current.selected;
+    // Only what is on screen: what the filter hides stays where it is, though it is still chosen.
+    const { selected: s, rows: r } = latest.current;
+    const tokens = s.filter((t) => r.some((x) => x.token === t));
     if (tokens.length === 0) return;
     if (latest.current.view.kind === "bin") {
       setCard({ kind: "forever", tokens, message: forever(tokens.length) });
@@ -806,14 +808,22 @@ function Files({ app }: { app: AppApi }) {
     const rs = chosen();
     if (rs.length === 0) return;
     let last: FilesDone | null = null;
+    let put = 0;
+    let refused = 0;
+    let why = "";
     for (const r of rs) {
       try {
         last = (await appCall({ call: "files_bin_restore", args: { token: r.token } })) as FilesDone;
+        put += 1;
       } catch (e) {
+        if (refused === 0) why = words(e);
+        refused += 1;
         fail(e);
       }
     }
-    if (last) say(last.message);
+    // Some put back and some not: the message says what is still in the Bin, and why.
+    if (last && refused > 0) say(`Put back ${countWords(put)}. ${countWords(refused)} ${refused === 1 ? "is" : "are"} still in the Bin: ${why}`);
+    else if (last) say(last.message);
     void loadBin(true);
   };
 
@@ -926,20 +936,36 @@ function Files({ app }: { app: AppApi }) {
 
   // ---- selection and keys -----------------------------------------------------------------
 
+  /** Where a choice made with Shift starts: the last thing chosen without it. */
+  const anchor = useRef<string | null>(null);
+  /** The anchor's place in `list`, or the cursor's when the anchor is no longer chosen. */
+  const rangeStart = (list: Row[]): number => {
+    const { selected: s, cursor: c } = latest.current;
+    const a = anchor.current;
+    const at = a !== null && s.includes(a) ? list.findIndex((x) => x.token === a) : -1;
+    if (at >= 0) return at;
+    anchor.current = c;
+    return list.findIndex((x) => x.token === c);
+  };
+
   const choose = (r: Row, how: "one" | "toggle" | "range") => {
     const list = latest.current.rows;
     if (how === "toggle") {
       setSelected((s) => (s.includes(r.token) ? s.filter((t) => t !== r.token) : [...s, r.token]));
+      anchor.current = r.token;
     } else if (how === "range" && latest.current.cursor !== null) {
-      const a = list.findIndex((x) => x.token === latest.current.cursor);
+      const a = rangeStart(list);
       const b = list.findIndex((x) => x.token === r.token);
       if (a >= 0 && b >= 0) {
         setSelected(list.slice(Math.min(a, b), Math.max(a, b) + 1).map((x) => x.token));
+        setCursor(r.token);
         return;
       }
       setSelected([r.token]);
+      anchor.current = r.token;
     } else {
       setSelected([r.token]);
+      anchor.current = r.token;
     }
     setCursor(r.token);
   };
@@ -963,12 +989,15 @@ function Files({ app }: { app: AppApi }) {
     const at = list.findIndex((r) => r.token === latest.current.cursor);
     const to = at < 0 ? (delta > 0 ? 0 : list.length - 1) : Math.min(list.length - 1, Math.max(0, at + delta));
     const r = list[to]!;
-    if (extend && at >= 0) {
-      setSelected(list.slice(Math.min(at, to), Math.max(at, to) + 1).map((x) => x.token));
+    // With Shift, the choice runs from the anchor to the new place, so it grows and shrinks.
+    const from = extend && at >= 0 ? rangeStart(list) : -1;
+    if (from >= 0) {
+      setSelected(list.slice(Math.min(from, to), Math.max(from, to) + 1).map((x) => x.token));
       setCursor(r.token);
     } else {
       setSelected([r.token]);
       setCursor(r.token);
+      anchor.current = r.token;
     }
     document.getElementById(`row-${r.token}`)?.scrollIntoView({ block: "nearest" });
   };

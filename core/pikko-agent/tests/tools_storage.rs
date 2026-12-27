@@ -686,3 +686,33 @@ async fn a_name_that_is_not_valid_text_is_skipped_and_the_rest_is_cleared() {
     assert!(!bin.join("good.iso").exists());
     assert!(odd.exists(), "the odd file is left where it was");
 }
+
+#[cfg(unix)]
+async fn run_empty(e: &Env) -> Result<Outcome, pikko_agent::ToolError> {
+    let tool = StorageEmptyStaging::new(e.staging.clone());
+    let plan = tool.plan(&json!({})).await.unwrap();
+    tool.apply(&plan, &json!({})).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn empty_now_gets_past_a_read_only_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    write(&e.staging.join("cleanup/batch/0/mod/file"), b"m");
+    write(&e.staging.join("cleanup/other/0"), b"o");
+    fs::set_permissions(
+        e.staging.join("cleanup/batch/0/mod"),
+        fs::Permissions::from_mode(0o555),
+    )
+    .unwrap();
+    let out = run_empty(&e).await;
+    // Whatever happened, leave nothing locked for the temporary folder's cleanup.
+    let _ = fs::set_permissions(
+        e.staging.join("cleanup/batch/0/mod"),
+        fs::Permissions::from_mode(0o755),
+    );
+    assert!(matches!(out, Ok(Outcome::Done { .. })), "{out:?}");
+    assert!(!e.staging.join("cleanup/batch").exists());
+    assert!(!e.staging.join("cleanup/other").exists());
+}

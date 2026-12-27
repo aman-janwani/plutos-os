@@ -55,7 +55,13 @@ export type Item = Base &
         open: boolean;
         answer?: "make" | "not_now" | "never";
       }
-    | { kind: "notice"; text: string; action?: "start_assistant" | "retry" }
+    | {
+        kind: "notice";
+        text: string;
+        action?: "start_assistant" | "retry";
+        /** For Try again: the question that failed, kept with the thread. */
+        ask?: string;
+      }
   );
 
 export type Thread = { v: number; items: Item[] };
