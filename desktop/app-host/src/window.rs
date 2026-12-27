@@ -16,7 +16,7 @@ use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use pikko_app_bridge::roots::Roots;
 use pikko_app_bridge::token::TokenTable;
-use pikko_app_bridge::{AppCall, AppEnvelope, AppId, AppNs, MAX_OFFICE_TABS, Reply};
+use pikko_app_bridge::{AppCall, AppEnvelope, AppId, AppNs, CalendarNews, MAX_OFFICE_TABS, Reply};
 use pikko_shell_core::agent::AgentClient;
 use pikko_web_host::pap::{PapSurface, WaylandCarrier};
 use pikko_web_host::scheme;
@@ -267,6 +267,12 @@ impl AppEnv {
             };
             Top::new(&window, icon, self.app.title(), tabs, page)
         });
+        let stage = self.backend.stage(&window).map(|under| {
+            let stage = gtk4::Overlay::new();
+            stage.set_child(Some(&under));
+            window.set_child(Some(&stage));
+            stage
+        });
         let contrast = contrast::follow(
             &window,
             WindowHandle {
@@ -295,12 +301,14 @@ impl AppEnv {
             page,
             window,
             top,
+            stage,
             contrast,
             view,
             state: RefCell::new(None),
             last_death: Cell::new(None),
             tokens: Rc::new(RefCell::new(tokens)),
             app_launch: RefCell::new(launch.app.clone()),
+            opened: RefCell::new(launch.targets.clone()),
             launch,
             events: self.events.clone(),
             shown: Cell::new(false),
@@ -452,6 +460,8 @@ pub struct AppWindow {
     pub window: gtk4::ApplicationWindow,
     /// The top the window draws itself, for an app that asks for one.
     pub top: Option<Top>,
+    /// Holds what the app draws under its page, for one that does.
+    stage: Option<gtk4::Overlay>,
     /// Kept for its signal: it tells the page when high contrast changes.
     contrast: Option<gio::Settings>,
     view: Rc<RefCell<Option<webkit6::WebView>>>,
@@ -469,6 +479,8 @@ pub struct AppWindow {
     /// A framework app's launch (what its backend made of its flags), until
     /// the page hears of it: with its `app_ready`, or as a second launch.
     pub app_launch: RefCell<Option<Value>>,
+    /// Calendar: files it was opened with that aren't imported yet.
+    opened: RefCell<Vec<TokenTarget>>,
     /// Office: files asked for (a second launch) while the page could not hear
     /// them; its first `office_dirty` (it is listening) gets them.
     pending_open: RefCell<Vec<Value>>,
@@ -559,6 +571,15 @@ impl AppWindow {
         }
     }
 
+    /// Calendar: a second launch brought these files. A page that starts asks for them itself.
+    pub fn open_files(&self, files: Vec<TokenTarget>) {
+        if !files.is_empty() {
+            self.opened.borrow_mut().extend(files);
+            self.handle()
+                .emit(&json!(CalendarNews::CalendarOpened).to_string());
+        }
+    }
+
     /// What a framework app's backend is handed with a call from this window.
     pub fn app_ctx(&self) -> plutos_app::AppCtx {
         crate::framework::page_ctx(self)
@@ -568,6 +589,18 @@ impl AppWindow {
     fn set_content(&self, what: Option<&gtk4::Widget>) {
         if let Some(page) = what {
             keep_out_of_tab_order(page);
+        }
+        if let Some(stage) = &self.stage {
+            if let Some(old) = stage
+                .last_child()
+                .filter(|w| Some(w) != stage.child().as_ref())
+            {
+                stage.remove_overlay(&old);
+            }
+            if let Some(new) = what {
+                stage.add_overlay(new);
+            }
+            return;
         }
         match &self.top {
             Some(top) => top.set_page(what),
@@ -870,6 +903,10 @@ pub async fn handle_message(
                 };
                 handle = handle.for_tab(tab);
             }
+            let launch = match other {
+                AppCall::CalendarOpened => win.opened.take(),
+                _ => win.launch.targets.clone(),
+            };
             let ctx = AppCtx {
                 window: handle,
                 win_id: session,
@@ -878,7 +915,7 @@ pub async fn handle_message(
                 // Home, plus the drives and network folders that are open now.
                 roots: env.roots.with_drives(env.shared.drives.borrow().clone()),
                 agent: env.agent.clone(),
-                launch: win.launch.targets.clone(),
+                launch,
             };
             match env.backend.handle(other, &ctx).await {
                 Ok(value) => Reply::ok(id, value),
