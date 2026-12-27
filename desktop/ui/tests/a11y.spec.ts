@@ -19,11 +19,12 @@ import type { HomeReview } from "../src/gen/HomeReview";
 import type { NotificationView } from "../src/gen/NotificationView";
 import type { PowerView } from "../src/gen/PowerView";
 import type { ResultGroup } from "../src/gen/ResultGroup";
+import { REPLIES as CALENDAR } from "./calendar-view";
 import { clockWith } from "./clock-view";
 import { filesView, showDocuments, showZipLines } from "./files-view";
 import { openMusic } from "./music-view";
 import { openPhotos } from "./photos-view";
-import { calls, clearCalls, emit, emitApp, mount, mountApp, type MountOptions } from "./harness";
+import { calls, clearCalls, emit, emitApp, mount, mountApp, type MountOptions, setReply } from "./harness";
 
 // ---------------------------------------------------------------- fixtures
 
@@ -940,6 +941,54 @@ for (const [name, show] of Object.entries(NOTES_APP)) {
   });
 }
 
+const CALENDAR_APP = {
+  "a month and a day's events": () => Promise.resolve(),
+  "a week": async (page: Page) => {
+    await page.getByRole("radio", { name: "Week" }).click();
+    await expect(page.locator(".now")).toBeVisible();
+  },
+  "an event that repeats, and which to change": async (page: Page) => {
+    await page.getByRole("listitem").last().getByRole("button").click();
+    await page.getByRole("button", { name: "Change" }).click();
+    await expect(page.getByRole("button", { name: "Only this one" })).toBeVisible();
+  },
+  "the form, choosing a day": async (page: Page) => {
+    await page.getByRole("button", { name: "New event" }).click();
+    await page.getByRole("textbox", { name: "Ends at" }).fill("teatime");
+    await page.getByRole("button", { name: /^Starts on/ }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "That isn't a time." })).toBeVisible();
+  },
+  "a file shown, with Add": async (page: Page) => {
+    await page.getByRole("button", { name: "Import…" }).click();
+    await expect(page.getByRole("button", { name: "Add", exact: true })).toBeVisible();
+  },
+  "an import, with Undo": async (page: Page) => {
+    await page.getByRole("button", { name: "Import…" }).click();
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+  },
+} as const;
+
+for (const [name, show] of Object.entries(CALENDAR_APP)) {
+  test(`Calendar, ${name}: axe, high contrast, no motion`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await mountApp(page, "calendar", { replies: CALENDAR });
+    await page.setViewportSize({ width: 960, height: 640 });
+    await expect(page.getByRole("grid")).toBeVisible();
+    await show(page);
+    await page.mouse.move(0, 0);
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 4.5)).toEqual([]);
+    expect(await moving(page)).toEqual([]);
+    await page.emulateMedia({ contrast: "more" });
+    await expect(page.locator("html")).toHaveAttribute("data-hc", "");
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 7)).toEqual([]);
+    await page.emulateMedia({ contrast: "no-preference" });
+    await expect(page.locator("html")).not.toHaveAttribute("data-hc");
+  });
+}
+
 // Contacts, a white window: nobody yet, a person, the form with its notice, and the duplicates.
 const A11Y_PERSON = {
   id: "ana",
@@ -1067,3 +1116,53 @@ test("Viewer, a page of text with find and Show more: axe, high contrast, no mot
   await page.emulateMedia({ contrast: "no-preference" });
   await expect(page.locator("html")).not.toHaveAttribute("data-hc");
 });
+
+const FILM = {
+  status: "paused",
+  name: "Goa trip.mkv",
+  at: 750_000,
+  length: 3_600_000,
+  can_seek: true,
+  volume: 60,
+  muted: false,
+  speed: 100,
+  full_screen: false,
+  subtitles: ["English", "German"],
+  track: 0,
+  resumed: 720_000,
+  words: { title: "There is no sound", detail: "It is in AAC, and Plutos doesn't come with that." },
+};
+const NO_FILM = { ...FILM, name: "", at: 0, length: null, can_seek: false, subtitles: [], track: null, resumed: null };
+
+const VIDEO_APP = {
+  "a film with everything it can say": FILM,
+  "nothing to play": { ...NO_FILM, status: "empty", words: null },
+  "a film it can't play": {
+    ...NO_FILM,
+    status: "failed",
+    name: "Goa trip.mp4",
+    words: { title: "This video can't play here", detail: "Its picture is in H.264. Plutos doesn't come with it." },
+  },
+} as const;
+
+for (const [name, view] of Object.entries(VIDEO_APP)) {
+  test(`Video player, ${name}: axe, high contrast, no motion`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await mountApp(page, "video", { replies: { video_state: view } });
+    await expect(page.getByRole("main")).toBeVisible();
+    if (view.status === "paused") {
+      await setReply(page, "video_subtitles", { err: "I can't read those subtitles. Choose others, or play without them." });
+      await page.getByRole("combobox", { name: "Subtitles" }).selectOption("German");
+      await expect(page.getByRole("alert")).toBeVisible();
+    }
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 4.5)).toEqual([]);
+    expect(await moving(page)).toEqual([]);
+    await page.emulateMedia({ contrast: "more" });
+    await expect(page.locator("html")).toHaveAttribute("data-hc", "");
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 7)).toEqual([]);
+    await page.emulateMedia({ contrast: "no-preference" });
+    await expect(page.locator("html")).not.toHaveAttribute("data-hc");
+  });
+}

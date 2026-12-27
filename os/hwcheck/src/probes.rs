@@ -180,7 +180,11 @@ fn storage(s: &dyn Sys) -> PartResult {
         return no(Part::Storage, "No disk found inside this computer.");
     };
     let name = d["name"].as_str().unwrap_or("");
-    let size = d["size"].as_str().unwrap_or("unknown size");
+    // "The 512 GB disk" / "512 GB disk" when the size is known.
+    let (the, lead) = match disk_bytes(&d["size"]).map(sold_size) {
+        Some(size) => (format!("The {size} disk"), format!("{size} disk")),
+        None => ("The disk".to_string(), "A disk".to_string()),
+    };
     let health = tools::smartctl(name)
         .and_then(|a| s.run(&a.iter().map(String::as_str).collect::<Vec<_>>()))
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -188,19 +192,38 @@ fn storage(s: &dyn Sys) -> PartResult {
     match health {
         Some(false) => no(
             Part::Storage,
-            format!(
-                "The {size} disk says it is failing. Back up your files before you do anything else."
-            ),
+            format!("{the} says it is failing. Back up your files before you do anything else."),
         ),
         Some(true) => ok(
             Part::Storage,
-            format!("{size} disk, and it reports being healthy."),
+            format!("{lead}, and it reports being healthy."),
         ),
         None => ok(
             Part::Storage,
-            format!("{size} disk. Its health couldn't be read."),
+            format!("{lead}. Its health couldn't be read."),
         ),
     }
+}
+
+/// The disk size from `lsblk -b`: a number, or on older `lsblk` a string of
+/// digits. Anything else (or zero) is not a size.
+fn disk_bytes(v: &Value) -> Option<u64> {
+    v.as_u64()
+        .or_else(|| v.as_str().and_then(|t| t.parse().ok()))
+        .filter(|&b| b > 0)
+}
+
+/// A disk size as its maker sells it: decimal gigabytes, whole, under a
+/// terabyte ("512 GB"); decimal terabytes with up to two decimals above
+/// ("1 TB", "1.92 TB").
+fn sold_size(bytes: u64) -> String {
+    let gb = (bytes as f64 / 1e9).round() as u64;
+    if gb < 1000 {
+        return format!("{gb} GB");
+    }
+    let tb = format!("{:.2}", bytes as f64 / 1e12);
+    let tb = tb.trim_end_matches('0').trim_end_matches('.');
+    format!("{tb} TB")
 }
 
 fn pci_lines<'a>(t: &'a str, class: &str) -> Vec<&'a str> {
