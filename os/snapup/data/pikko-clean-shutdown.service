@@ -20,7 +20,9 @@ ExecStart=/usr/bin/pikko-snapup boot-report
 # Shutdown (and only an orderly one reaches here): write the marker.
 ExecStop=/usr/bin/pikko-snapup mark-clean-shutdown
 # A prepared update the root has outgrown (packages or /etc changed since the snapshot) is dropped
-# now, so the next start cannot boot it and lose those changes. A failure here never blocks a shutdown.
+# now, so the next start cannot boot it and lose those changes. What was saved since in /var/lib,
+# /opt, /usr/local, /root or /srv is carried into it instead, or, when the update changed the
+# same place, the update is dropped. A failure here never blocks a shutdown.
 ExecStop=-/usr/bin/pikko-snapup drop-stale
 
 [Install]

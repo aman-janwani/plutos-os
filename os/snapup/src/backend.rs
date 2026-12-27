@@ -8,6 +8,7 @@
 //! written, marker removed, and only then `next_root` set (last, as in Spike C).
 use crate::chroot;
 use crate::entries::{self, BASE_ROOT, RootEntry};
+use crate::kept;
 use crate::retention::{self, HistoryRow};
 use crate::state::{Snap, SnapKind};
 use crate::status::{ENABLED_MARKER, Outcome, Safety, UpdateStatus};
@@ -116,6 +117,16 @@ impl Ctx {
     /// Where the history used to be (per root); read once when the shared file does not exist.
     fn legacy_snaps_file(&self) -> PathBuf {
         self.snapup_dir().join("snaps.json")
+    }
+    /// What the folders outside `/etc` held when update `id` was prepared (`kept::list`). It
+    /// lives with the running root, which is the one that compares against it at shutdown.
+    pub fn kept_file(&self, id: &str) -> PathBuf {
+        self.snapup_dir().join(format!("kept-{id}.json"))
+    }
+    /// The words for after a rollback's restart, on the shared `/boot` so the root started
+    /// next can read them (`bootreport::take_left_behind`).
+    pub fn left_behind_file(&self) -> PathBuf {
+        self.boot().join("pikko-snapup/left-behind.json")
     }
     pub fn dpkg_status(&self, root: &Path) -> PathBuf {
         root.join("var/lib/dpkg/status")
@@ -286,6 +297,7 @@ fn delete_snapshot_files(ctx: &Ctx, r: &dyn Runner, id: &str) -> Result<()> {
             std::fs::remove_dir_all(d)?;
         }
     }
+    let _ = std::fs::remove_file(ctx.kept_file(id));
     Ok(())
 }
 
@@ -450,11 +462,20 @@ pub enum Waiting {
     Fresh,
     /// A prepared update was out of date; it is dropped (`next_root` unset, snapshot deleted).
     Dropped(String),
+    /// What the person saved outside `/etc` since the update was prepared (`count` paths
+    /// added, changed or deleted) was carried into it; it stays waiting.
+    Carried { id: String, count: usize },
 }
 
-/// Drops a prepared update that the running root has outgrown, so a restart cannot boot it.
-/// Only an update that has not started (no tries) and is the kind `prepare` makes is touched;
-/// a rollback target is never dropped. The caller re-prepares when it wants a new one.
+/// Drops a prepared update that the running root has outgrown, so a restart cannot boot it,
+/// or brings it up to date. Only an update that has not started (no tries) and is the kind
+/// `prepare` makes is touched; a rollback target is never dropped. The caller re-prepares when
+/// it wants a new one.
+///
+/// Packages or `/etc` changed: dropped. Otherwise what the person saved in the folders `kept`
+/// covers (`/var/lib`, `/opt`, `/usr/local`, `/root`, `/srv`) is carried into the update, so
+/// the next start has it. When the update changed one of those same paths too, neither copy
+/// can be kept whole, so the update is dropped instead and made again later; nothing is lost.
 pub fn drop_if_stale(ctx: &Ctx, r: &dyn Runner) -> Result<Waiting> {
     let _lock = lock(ctx)?;
     let env = env_list(ctx, r)?;
@@ -464,7 +485,7 @@ pub fn drop_if_stale(ctx: &Ctx, r: &dyn Runner) -> Result<Waiting> {
     if env.get("tries").is_some_and(|t| !t.is_empty()) {
         return Ok(Waiting::Fresh); // it is already being tried
     }
-    let mut snaps = load_snaps(ctx);
+    let snaps = load_snaps(ctx);
     if !is_prepared_update(ctx, &snaps, &next) {
         return Ok(Waiting::Nothing);
     }
@@ -472,9 +493,45 @@ pub fn drop_if_stale(ctx: &Ctx, r: &dyn Runner) -> Result<Waiting> {
     let Some(snap) = snaps.iter().find(|s| s.id == next) else {
         return Ok(Waiting::Nothing);
     };
-    if !is_stale_now(ctx, snap, &sha) {
+    if is_stale_now(ctx, snap, &sha) {
+        return drop_prepared(ctx, r, snaps, next);
+    }
+    // Recorded before this check existed: it cannot be compared, so it is dropped.
+    let Some(then) = kept::load(&ctx.kept_file(&next)) else {
+        return drop_prepared(ctx, r, snaps, next);
+    };
+    let now = kept::list(&ctx.root);
+    let mine = kept::diff(&then, &now);
+    if mine.is_empty() {
         return Ok(Waiting::Fresh);
     }
+    let copy = ctx.snapshot(&next);
+    let theirs = kept::diff(&then, &kept::list(&copy));
+    if kept::has_unreadable_names(&now) || !kept::conflicts(&mine, &theirs).is_empty() {
+        return drop_prepared(ctx, r, snaps, next);
+    }
+    // While the copy is being brought up to date it is not the next start: a power cut here
+    // starts the running root, and the half-done copy is cleaned up like any unfinished one.
+    std::fs::write(ctx.marker(&next), format!("{}\n", ctx.now))?;
+    env_unset(ctx, r, &["next_root", "tries"])?;
+    let count = match kept::carry(r, &ctx.root, &copy, &now, &mine) {
+        Ok(n) => n,
+        Err(_) => {
+            let _ = std::fs::remove_file(ctx.marker(&next));
+            return drop_prepared(ctx, r, snaps, next);
+        }
+    };
+    run_ok(r, &["sync"])?;
+    // From now on the copy holds what the running root holds at these paths: compare from here.
+    kept::save(&ctx.kept_file(&next), &now)?;
+    std::fs::remove_file(ctx.marker(&next))?;
+    std::fs::File::open(ctx.roots_dir()).and_then(|d| d.sync_all())?;
+    env_set(ctx, r, &[("next_root", &next)])?;
+    Ok(Waiting::Carried { id: next, count })
+}
+
+/// Forgets a prepared update that never started: `next_root` unset, its files deleted.
+fn drop_prepared(ctx: &Ctx, r: &dyn Runner, mut snaps: Vec<Snap>, next: String) -> Result<Waiting> {
     env_unset(ctx, r, &["next_root", "tries"])?;
     delete_snapshot_files(ctx, r, &next)?;
     snaps.retain(|s| s.id != next);
@@ -754,6 +811,8 @@ fn build(
     // Just before the snapshot: a change made between the two then counts as one made after,
     // which drops the update (never the other way round, which would lose the change).
     let etc_names = etc_names_sha(&ctx.root.join("etc"));
+    // The same for what the person may save elsewhere (`kept`): compared at shutdown.
+    let kept_then = kept::list(&ctx.root);
     run_ok(
         r,
         &[
@@ -767,6 +826,7 @@ fn build(
     if !snap.join(APT_DROPIN).exists() {
         return Err(SnapError(WORDS_OFF.into()));
     }
+    kept::save(&ctx.kept_file(id), &kept_then)?;
     let stage = ctx.stage(id);
     run_ok(
         r,
@@ -950,6 +1010,7 @@ pub fn discard(ctx: &Ctx, r: &dyn Runner) -> Result<Option<String>> {
     let mut snaps = load_snaps(ctx);
     let delete = is_prepared_update(ctx, &snaps, &next);
     env_unset(ctx, r, &["next_root", "tries"])?;
+    let _ = std::fs::remove_file(ctx.left_behind_file()); // a rollback taken back
     if delete {
         delete_snapshot_files(ctx, r, &next)?;
         snaps.retain(|s| s.id != next);
@@ -961,7 +1022,12 @@ pub fn discard(ctx: &Ctx, r: &dyn Runner) -> Result<Option<String>> {
 }
 
 /// Goes back: `id` is tried on the next start (once, with the same fall-back as an update).
-pub fn rollback(ctx: &Ctx, r: &dyn Runner, id: &str) -> Result<()> {
+///
+/// Returns what the person saved outside `/etc` and `/home` that `id` does not hold
+/// (`kept::saved_since`), so they can be told it stays in the version they leave; `None` for
+/// the install's own root, which is not reachable from a saved version to compare. The same
+/// is written for the notification after the restart (`left_behind_file`).
+pub fn rollback(ctx: &Ctx, r: &dyn Runner, id: &str) -> Result<Option<Vec<String>>> {
     if !valid_id(id) {
         return Err(SnapError(format!("{id:?} is not a version name")));
     }
@@ -979,9 +1045,22 @@ pub fn rollback(ctx: &Ctx, r: &dyn Runner, id: &str) -> Result<()> {
     if id == running_root(ctx) {
         return Err(SnapError("That version is the one running now.".into()));
     }
+    let names = (id != BASE_ROOT).then(|| kept::saved_since(&ctx.root, &ctx.snapshot(id)));
+    let note = crate::bootreport::LeftBehind {
+        to: id.to_string(),
+        names: names.clone(),
+    };
+    if names.as_ref().is_some_and(Vec::is_empty) {
+        let _ = std::fs::remove_file(ctx.left_behind_file());
+    } else {
+        write_atomic(
+            &ctx.left_behind_file(),
+            &serde_json::to_vec(&note).map_err(io::Error::other)?,
+        )?;
+    }
     env_unset(ctx, r, &["tries"])?;
     env_set(ctx, r, &[("next_root", id)])?;
     let prepared = snaps.iter().find(|s| s.id == id).cloned();
     save_status(ctx, prepared, last_outcome(ctx))?;
-    Ok(())
+    Ok(names)
 }
