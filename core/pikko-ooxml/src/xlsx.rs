@@ -206,6 +206,43 @@ fn kind_of_code(code: &str) -> NumFmt {
     NumFmt::General
 }
 
+/// The input for a cell the file holds as text. Text the engine would take for something else
+/// (00123, =1+1, 3E5, TRUE, 5%) gets a leading apostrophe, which is how a person types "this is text".
+fn as_typed_text(t: String, probe: &mut Option<pikko_calc::Engine>) -> String {
+    if t.is_empty() {
+        return t;
+    }
+    let marked = format!("'{t}");
+    if t.starts_with('=') || t.starts_with('\'') {
+        return marked;
+    }
+    // Only text with a digit, or yes and no, can be taken for another kind of value.
+    let maybe = t.chars().any(|c| c.is_ascii_digit())
+        || t.eq_ignore_ascii_case("true")
+        || t.eq_ignore_ascii_case("false");
+    if !maybe {
+        return t;
+    }
+    let engine = probe.get_or_insert_with(|| {
+        let wb = Workbook {
+            format_version: FORMAT_VERSION,
+            title: String::new(),
+            sheets: vec![Sheet {
+                name: "Sheet1".into(),
+                col_widths: Vec::new(),
+                cells: Vec::new(),
+                charts: Vec::new(),
+            }],
+        };
+        pikko_calc::Engine::new(&wb, 0)
+    });
+    match engine.set(0, 0, 0, &t) {
+        Ok(_) if engine.value(0, 0, 0) == Value::Text(t.clone()) => t,
+        // A value, or text the engine would not take as typed: marked, so it stays text.
+        _ => marked,
+    }
+}
+
 fn builtin_fmt(id: u32) -> NumFmt {
     match id {
         2 | 4 => NumFmt::Number2,
@@ -236,6 +273,40 @@ fn fmt_builtin_id(f: NumFmt) -> Option<u32> {
 }
 
 // ------------------------------------------------------------------ the file
+
+thread_local! {
+    /// One engine kept for asking what a typed input is worth (see [`typed_number`]).
+    static PROBE: std::cell::RefCell<Option<pikko_calc::Engine>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The number the calculation engine reads in a typed input (5%, 1,000, +5, 2026-12-25), if it
+/// reads one. The file holds that number, as the cell shows it, not the text that was typed.
+pub(crate) fn typed_number(input: &str) -> Option<f64> {
+    if !input.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    PROBE.with(|p| {
+        let mut p = p.borrow_mut();
+        let engine = p.get_or_insert_with(|| {
+            let wb = Workbook {
+                format_version: FORMAT_VERSION,
+                title: String::new(),
+                sheets: vec![Sheet {
+                    name: "Sheet1".into(),
+                    col_widths: Vec::new(),
+                    cells: Vec::new(),
+                    charts: Vec::new(),
+                }],
+            };
+            pikko_calc::Engine::new(&wb, 0)
+        });
+        engine.set(0, 0, 0, input).ok()?;
+        match engine.value(0, 0, 0) {
+            Value::Number(n) if n.is_finite() => Some(n),
+            _ => None,
+        }
+    })
+}
 
 fn num_text(v: f64) -> String {
     if v.is_finite() && v.fract() == 0.0 && v.abs() < 1e15 {
@@ -535,6 +606,7 @@ impl XlsxFile {
     /// The workbook as a Plutos `Workbook`.
     pub fn view(&mut self) -> Result<Workbook, OoxmlError> {
         let info = style_info(&self.st.styles);
+        let mut probe: Option<pikko_calc::Engine> = None;
         let mut sheets = Vec::new();
         for sp in &self.st.sheets {
             let root = sp
@@ -558,7 +630,7 @@ impl XlsxFile {
                         next_col = cc + 1;
                         let s: usize = c.attr("s").and_then(|v| v.parse().ok()).unwrap_or(0);
                         let (fmt, bold) = fmt_for(&info, s);
-                        let input = self.cell_input(c, cr, cc, &mut masters);
+                        let input = self.cell_input(c, cr, cc, &mut masters, &mut probe);
                         if input.is_empty() && fmt == NumFmt::General && !bold {
                             continue;
                         }
@@ -631,7 +703,9 @@ impl XlsxFile {
         row: u32,
         col: u32,
         masters: &mut HashMap<String, (u32, u32, String)>,
+        probe: &mut Option<pikko_calc::Engine>,
     ) -> String {
+        let mut text = |t: String| as_typed_text(t, probe);
         if let Some(f) = c.child("f") {
             let text = strip_xlfn(&f.deep_text());
             if f.attr("t").as_deref() == Some("shared") {
@@ -653,32 +727,35 @@ impl XlsxFile {
         }
         let v = c.child("v").map(|v| v.deep_text()).unwrap_or_default();
         match c.attr("t").as_deref() {
-            Some("s") => v
-                .trim()
-                .parse::<usize>()
-                .ok()
-                .and_then(|i| self.sst.get(i).cloned())
-                .unwrap_or_default(),
-            Some("inlineStr") => c
-                .child("is")
-                .map(|is| {
-                    let mut s = String::new();
-                    for e in is.elems() {
-                        match e.local() {
-                            "t" => s.push_str(&e.deep_text()),
-                            "r" => {
-                                for t in e.elems().filter(|t| t.is("t")) {
-                                    s.push_str(&t.deep_text());
+            Some("s") => text(
+                v.trim()
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|i| self.sst.get(i).cloned())
+                    .unwrap_or_default(),
+            ),
+            Some("inlineStr") => text(
+                c.child("is")
+                    .map(|is| {
+                        let mut s = String::new();
+                        for e in is.elems() {
+                            match e.local() {
+                                "t" => s.push_str(&e.deep_text()),
+                                "r" => {
+                                    for t in e.elems().filter(|t| t.is("t")) {
+                                        s.push_str(&t.deep_text());
+                                    }
                                 }
+                                _ => {}
                             }
-                            _ => {}
                         }
-                    }
-                    s
-                })
-                .unwrap_or_default(),
+                        s
+                    })
+                    .unwrap_or_default(),
+            ),
             Some("b") => if v.trim() == "1" { "TRUE" } else { "FALSE" }.to_string(),
-            Some("str") | Some("e") => v,
+            Some("str") => text(v),
+            Some("e") => v,
             _ => v.trim().to_string(),
         }
     }
@@ -1439,7 +1516,7 @@ impl XlsxFile {
         let result = (|| {
             let changes = self.apply_inner(&ops, today_days)?;
             let got = self.view()?;
-            if !crate::sync::same_workbook(&got, new) {
+            if !crate::sync::same_after_save(&got, new) {
                 return Err(OoxmlError::Unsupported(
                     "Some of these changes can't be saved into an Excel file yet. Use Save as Plutos format to keep them."
                         .into(),
@@ -1606,6 +1683,13 @@ fn build_cell(
             .push(Node::Elem(Elem::new(&w("v")).with_text(input)));
         return Some(c);
     }
+    if !input.starts_with('\'')
+        && let Some(n) = typed_number(input)
+    {
+        c.children
+            .push(Node::Elem(Elem::new(&w("v")).with_text(&num_text(n))));
+        return Some(c);
+    }
     if input.eq_ignore_ascii_case("TRUE") || input.eq_ignore_ascii_case("FALSE") {
         c.attrs.push(("t".into(), "b".into()));
         let v = if input.eq_ignore_ascii_case("TRUE") {
@@ -1619,7 +1703,10 @@ fn build_cell(
     c.attrs.push(("t".into(), "inlineStr".into()));
     let mut te = Elem::new(&w("t"));
     te.attrs.push(("xml:space".into(), "preserve".into()));
-    te.children.push(Node::Text(escape_text(input)));
+    // A leading apostrophe is how text is marked as text; the file holds the text without it.
+    te.children.push(Node::Text(escape_text(
+        input.strip_prefix('\'').unwrap_or(input),
+    )));
     te.self_closed = false;
     let mut is = Elem::new(&w("is"));
     is.self_closed = false;

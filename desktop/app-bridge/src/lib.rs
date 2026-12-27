@@ -20,11 +20,13 @@ mod ai;
 mod apps;
 mod bluetooth;
 mod browser;
+mod calendar;
 mod call;
-mod clock;
+mod contacts;
 mod decode;
 mod displays;
 mod files;
+pub mod framework;
 mod input;
 mod language;
 mod net;
@@ -38,13 +40,15 @@ mod storage;
 mod system;
 pub mod token;
 mod updates;
+mod video;
 
 pub use access::AccessReply;
 pub use accounts::{AccountView, AccountsListReply, PasswordChangeReply};
 pub use ai::{
-    AiAppChoice, AiCloudLogItem, AiEvent, AiFormality, AiKeyReply, AiNeverShowReply, AiNotesCloud,
-    AiOverviewReply, AiPapApp, AiPapReply, AiPapSite, AiPapSwitches, AiPrefChoice, AiPrefsView,
-    AiPrivacyReply, AiSpendView, AiStatusView, AiTier, AiTierChoice, AiTierView, AiTone,
+    AiAppChoice, AiCloudLogItem, AiEvent, AiFeed, AiFormality, AiKeyReply, AiNeverShowReply,
+    AiNotesCloud, AiNoticed, AiOverviewReply, AiPapApp, AiPapReply, AiPapSite, AiPapSwitches,
+    AiPrefChoice, AiPrefsView, AiPrivacyReply, AiRepeatsReply, AiSpendView, AiStatusView, AiTier,
+    AiTierChoice, AiTierView, AiTone,
 };
 pub use apps::{
     AppChoice, AppsDefaultsReply, AppsPermissionsReply, AppsStartupReply, DefaultKind, DefaultRow,
@@ -58,6 +62,12 @@ pub use browser::{
     PermissionAsk, Popover, Security, StartRead, StartSite, Suggestion, TabOp, TabView, WebAppView,
     browser_state_event,
 };
+pub use calendar::{
+    CalendarDetails, CalendarDraft, CalendarForm, CalendarImported, CalendarItem, CalendarKept,
+    CalendarNews, CalendarPreview, CalendarPreviewItem, CalendarRepeat, CalendarSaved,
+    CalendarView, MAX_CALENDAR_DAYS, MAX_CALENDAR_ID, MAX_CALENDAR_NOTES, MAX_CALENDAR_PLACE,
+    MAX_CALENDAR_REMINDERS, MAX_CALENDAR_TITLE,
+};
 pub use call::{
     Angle, AppAgentReply, AppCall, AppEnvelope, AppId, AppNs, CalcEvalReply, CalcGroupingReply,
     CalcLoadReply, CalcState, CalcTab, CamMode, ConvCategory, ConvertCall, ConvertState, EvalMode,
@@ -68,10 +78,9 @@ pub use call::{
     SheetEdit, SheetExportFormat, SheetFormat, SlideExportFormat, UnitGroup, UnitView, ViewerChunk,
     ViewerInfoReply, ViewerPdfInfoReply, allowed,
 };
-pub use clock::{
-    ClockAlarm, ClockCity, ClockEvent, ClockFound, ClockFoundReply, ClockHalf, ClockMadeReply,
-    ClockPress, ClockRinger, ClockSaidReply, ClockTimer, ClockView, ClockWatch, ClockWhich,
-    MAX_CLOCK_DAYS, MAX_CLOCK_NAME, MAX_CLOCK_TEXT, MAX_CLOCK_TIMER_S,
+pub use contacts::{
+    ContactAddress, ContactBirthday, ContactEntry, ContactForm, ContactKind, ContactRow,
+    ContactView, ContactsDone, ContactsEvent, ContactsSame, ContactsView, MAX_CONTACTS_QUERY,
 };
 pub use decode::{
     AppError, MAX_CALC_EXPR_CHARS, MAX_CALC_HISTORY, MAX_COMPRESS_ITEMS, MAX_MADE_MESSAGE_BYTES,
@@ -116,4 +125,7 @@ pub use system::{AboutInfoReply, DevInfoReply, SshState, TimeInfoReply};
 pub use updates::{
     MajorUpgradeView, UpdateChannel, UpdateChannelReply, UpdateItemView, UpdateMode,
     UpdateRecordView, UpdatesReply,
+};
+pub use video::{
+    MAX_VIDEO_SPEED, MIN_VIDEO_SPEED, VideoEvent, VideoStatus, VideoView, VideoWords, speed_of_rate,
 };

@@ -26,7 +26,6 @@ import type { NoteRow } from "../../gen/apps/NoteRow";
 import type { NotesSummary } from "../../gen/apps/NotesSummary";
 import type { NoteView } from "../../gen/apps/NoteView";
 import type { Recovered } from "../../gen/apps/Recovered";
-import { followContrast } from "../../lib/a11y";
 import { appCall, onAppMenu, onHostEvent } from "@plutos/app/appbridge";
 import { WHERE_TAG } from "@plutos/app/components/Card";
 import { registerUndoVerb, registerVerb, type VerbResult } from "@plutos/app/pap/verbs";
@@ -971,12 +970,4 @@ function Start({ app }: { app: AppApi }) {
   return boot ? <Notes boot={boot} app={app} /> : null;
 }
 
-// High contrast (hc.css) when the system asks for it, or when the host says
-// {"event":"contrast","data":{"high":true}}, as Clock does: the white
-// page's lines turn ink and its quiet words deepen.
-const contrast = followContrast();
-onHostEvent((e) => {
-  const event = e as { event?: unknown; data?: { high?: unknown } } | null;
-  if (event?.event === "contrast") contrast(event.data?.high === true);
-});
 startApp((app) => <Start app={app} />, { look: "light" });

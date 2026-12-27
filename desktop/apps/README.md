@@ -9,6 +9,25 @@ it.
 Most of the other folders here (browser, camera, office and so on) are older
 apps and their data. They don't follow this layout yet.
 
+## Starting one
+
+`create-plutos-app` writes a new app's folder: a short list (a field, an Add
+button, the list), with its manifest, icon, backend, page and tests. From the
+repository's root:
+
+```
+cargo run --manifest-path desktop/Cargo.toml -p create-plutos-app -- voice-memo
+```
+
+- `--page-only` leaves out the backend; `--title "Voice memo"` and `--id`
+  set the name and the id (`org.pikkoos.VoiceMemo` by default).
+- It refuses a name an app here already has, an old app's command word
+  (`LEGACY_COMMANDS`), and an id or namespace already given.
+- It prints the app's two rights lines (below) for you to add by hand, and
+  what to run next. It never edits the rights files.
+- `--outside <folder> --id <your id>` writes an app that isn't built in:
+  page-only, with no namespace of its own. The host can't run one yet.
+
 ## The folder
 
 ```
@@ -54,6 +73,19 @@ owns = ["monitor"]
 - `owns`: the call namespaces its backend answers. Left out, it is the
   command's name when there is a backend, and none when there isn't.
 - `pap`: whether its page publishes its tree over PAP (yes when left out).
+- `flags`: the launch flags it takes, each `"--word <value>"` with one value
+  (Clock: `["--alarm <id>"]`). The host's command line takes each once and
+  hands them to the backend's `pub fn parse_launch(flags: &[(String, String)])
+  -> Result<serde_json::Value, String>`; an error is said on the command line,
+  which fails. The page hears what it made as `launch` in its `app_ready`
+  answer, once. A second launch with flags reaches `App::launched_again`
+  while the page listens (it has made a call to its own namespaces since its
+  `app_ready`); otherwise the page gets it with its next `app_ready`, or with
+  that first call. `--place`, `--page` and `--detail` are the host's.
+- `top_tabs`: the window draws its own top, with the app's `icon.svg`, its
+  name and the tabs `App::top_tabs` names; the page hears the chosen one as
+  the event `tab`, and marks one with `app_set_tab`. The page is 40 px less
+  tall than `window`. apps-gen writes labwc's window rule for it.
 
 `core/plutos-app/src/manifest.rs` holds the rules for each field (lengths,
 characters, the words a command can't be). Unknown keys are refused. A
@@ -96,7 +128,9 @@ fails.
 ## Tests
 
 - The backend's own: `cargo test -p <its crate>`, through
-  `plutos_app::testing::Harness`, with no host and no GLib.
+  `plutos_app::testing::Harness`, with no host and no GLib. What needs GLib
+  goes behind the `host` feature; the rig's `cargo-tests.sh` tests every
+  backend with it.
 - The page's: `desktop/apps/<dir>/tests/*.spec.ts`, which import the
   harness from `../../../ui/tests/harness`. `npx playwright test` in
   `desktop/ui` runs them as the "apps" project. (`desktop/apps/package.json`
@@ -109,7 +143,7 @@ fails.
 
 ## Not supported yet
 
-The build refuses these in a manifest for now: `flags` (launch flags),
-`framed_pages`, `top_tabs`, any `csp` other than `"default"` (named
-exceptions), and `targets = true` (the host can't hand the files to the app
-yet). An app that needs one of them stays where it is for now.
+The build refuses these in a manifest for now: `framed_pages`, any `csp`
+other than `"default"` (named exceptions), and `targets = true` (the host
+can't hand the files to the app yet). An app that needs one of them stays
+where it is for now.

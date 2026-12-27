@@ -15,6 +15,7 @@ pub mod shellport;
 use std::rc::Rc;
 
 use pikko_app_bridge::{AppCall, PrefValue};
+use pikko_ipc::Request;
 use serde_json::Value;
 
 pub use backend::EventSink;
@@ -217,6 +218,11 @@ impl SettingsBackend {
             AppCall::AiNeverShowList => self.ai.never_show_list(),
             AppCall::AiNeverShowSet { apps } => self.ai.never_show_set(&apps),
             AppCall::AiPrivacyDashboard => self.ai.privacy(agent).await,
+            AppCall::AiRepeats => self.ai.repeats(agent, Request::Repeats).await,
+            AppCall::AiRepeatsSet { on } => {
+                self.ai.repeats(agent, Request::RepeatsSet { on }).await
+            }
+            AppCall::AiRepeatsClear => self.ai.repeats(agent, Request::RepeatsClear).await,
             AppCall::DevInfo => {
                 let show = self.ai.show_me_how(agent).await?;
                 self.developers.info(show).await

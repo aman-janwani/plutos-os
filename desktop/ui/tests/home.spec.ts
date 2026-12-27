@@ -723,3 +723,35 @@ test("the menu bar says how many jobs run", async ({ page }) => {
   await emit(page, { event: "jobs_running", data: { running: 0, waiting: 0 } });
   await expect(page.getByText("2 jobs running")).toHaveCount(0);
 });
+
+test("a suggestion for a repeated job comes under its result and is answered once", async ({ page }) => {
+  const OFFER = "55555555-5555-4555-8555-555555555555";
+  await mount(page, "home", [
+    ASSISTANT,
+    { event: "home_jobs", data: { jobs: JOBS } },
+    { event: "home_job_event", data: { id: J1, run: RUN, kind: "result", text: "Three bills, 412 in all.", lines: [], step: 3, of: 3, approval: null } },
+    {
+      event: "home_offer",
+      data: {
+        id: OFFER,
+        job: J1,
+        kind: "schedule",
+        text: "You've run \u201cAssignment watch\u201d on 3 days in the last 4 weeks. Want me to run it every day at 09:00 for you?",
+        make_label: "Run it for me",
+      },
+    },
+  ]);
+  const card = page.getByRole("region", { name: "A suggestion" });
+  await expect(card).toBeVisible();
+  await expect(card.getByRole("button", { name: "Don't suggest this again" })).toBeVisible();
+  await card.getByRole("button", { name: "Run it for me" }).click();
+  await expect(card.getByRole("button")).toHaveCount(0);
+  expect((await calls(page)).filter((c) => c.call === "home_offer_answer")).toEqual([
+    { call: "home_offer_answer", args: { id: OFFER, answer: "make" } },
+  ]);
+  // The card is kept with the thread, after the job's result.
+  const t = await saved(page);
+  const kinds = (t?.items ?? []).map((i) => i.kind);
+  expect(kinds.indexOf("offer")).toBeGreaterThan(-1);
+  expect(kinds.at(-1)).toBe("offer");
+});

@@ -25,6 +25,11 @@ pub struct Snap {
     pub kernel: String,
     pub dpkg_status_sha: String,
     pub summary: String,
+    /// sha256 of what was under `/etc` when the update was prepared: every name, its kind and,
+    /// for a link, where it points (`backend::etc_names_sha`). Empty in records made before it
+    /// existed; such an update counts as out of date.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub etc_names_sha: String,
 }
 
 /// Most starts a pending root gets before GRUB falls back (Spike C: max 2 tries).

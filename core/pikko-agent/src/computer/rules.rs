@@ -268,6 +268,14 @@ impl Default for NeverShow {
                 // fill window: one process, so their own app ids (Tasks 45e and 45i).
                 "org.pikkoos.Browser.Private",
                 "org.pikkoos.Browser.Fill",
+                // The ids these apps' Linux packages use (their desktop
+                // files and app ids), beside the names below.
+                "com.onepassword.OnePassword",
+                "org.gnome.Seahorse",
+                "org.kde.kwalletmanager",
+                "org.kde.kwalletmanager5",
+                "keepass",
+                "KeePass2",
             ]
             .map(String::from)
             .to_vec(),
@@ -279,6 +287,8 @@ impl Default for NeverShow {
                 "Passwords",
                 "Passwords and Keys",
                 "Secrets",
+                "KeePass Password Safe",
+                "KWalletManager",
             ]
             .map(String::from)
             .to_vec(),
@@ -347,11 +357,18 @@ impl NeverShow {
         by_name || self.bundle_ids.iter().any(|b| b.eq_ignore_ascii_case(id))
     }
 
+    /// Whether the app with id `app_id` (a window's app id, its unit's
+    /// app or a `.desktop` id) is on the list: by id, or by name, as
+    /// [`NeverShow::hides_app_name`] matches ("bitwarden", "1Password").
+    pub fn hides_app_id(&self, app_id: &str) -> bool {
+        let id = app_id.trim();
+        let id = id.strip_suffix(".desktop").unwrap_or(id);
+        !id.is_empty() && self.hides_app_name(id)
+    }
+
     pub fn hides(&self, e: &Element) -> bool {
         let title = e.window_title.to_lowercase();
-        self.bundle_ids
-            .iter()
-            .any(|b| b.eq_ignore_ascii_case(&e.app_bundle))
+        self.hides_app_id(&e.app_bundle)
             || self
                 .title_words
                 .iter()

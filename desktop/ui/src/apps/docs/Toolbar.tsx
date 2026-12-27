@@ -31,6 +31,7 @@ import {
 } from "./commands";
 import { ALIGNS, type Align, FONT_LABEL, FONTS, type Font, schema } from "./schema";
 import { BarIcon, type BarItem, BarKey, BarLine, BarMenu, BarPick, focusOnce, type IconName } from "../office/EditorBar";
+import { Pick } from "../office/Pick";
 import { word } from "../office/words";
 
 const COLOURS: { label: string; rgb: { r: number; g: number; b: number } | null }[] = [
@@ -252,13 +253,12 @@ export function DocStrip(p: {
         value={String(image.node.attrs.alt)}
         onChange={(e) => run(setImage({ alt: e.currentTarget.value }))}
       />
-      <select aria-label="Picture width" value={String(width)} onChange={(e) => run(setImage({ widthPct: Number(e.currentTarget.value) }))}>
-        {[...WIDTHS, ...(WIDTHS.includes(width) ? [] : [width])].map((w) => (
-          <option key={w} value={String(w)}>
-            {w}%
-          </option>
-        ))}
-      </select>
+      <Pick
+        label="Picture width"
+        value={String(width)}
+        options={[...WIDTHS, ...(WIDTHS.includes(width) ? [] : [width])].map((w) => ({ value: String(w), label: `${w}%` }))}
+        onPick={(w) => run(setImage({ widthPct: Number(w) }))}
+      />
     </div>
   );
 }
