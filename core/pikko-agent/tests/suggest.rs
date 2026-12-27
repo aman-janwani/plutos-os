@@ -554,3 +554,62 @@ fn plain_file_searches_match_fixed_patterns_and_nothing_else() {
         assert!(parse_request(no).is_none(), "{no}");
     }
 }
+
+#[test]
+fn the_name_limit_counts_letters_not_bytes() {
+    use pikko_agent::tools::files::FindArgs;
+    let tamil = "த".repeat(60);
+    let ok = FindArgs::from_json(&json!({"name": tamil})).unwrap();
+    assert_eq!(ok.name.as_deref(), Some(tamil.as_str()));
+    assert!(FindArgs::from_json(&json!({"name": "த".repeat(100)})).is_ok());
+    assert!(FindArgs::from_json(&json!({"name": "த".repeat(101)})).is_err());
+    assert!(FindArgs::from_json(&json!({"name": "a".repeat(101)})).is_err());
+}
+
+#[test]
+fn find_matches_accented_names_however_they_were_saved() {
+    use pikko_agent::tools::files::{FindArgs, find};
+    let composed = "r\u{e9}sum\u{e9}.txt";
+    let decomposed = "re\u{301}sume\u{301}.txt";
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    // Two different folders, so a file system that treats the two spellings
+    // as one name still keeps both files.
+    std::fs::create_dir_all(home.join("a")).unwrap();
+    std::fs::create_dir_all(home.join("b")).unwrap();
+    std::fs::write(home.join("a").join(decomposed), b"x").unwrap();
+    std::fs::write(home.join("b").join(composed), b"x").unwrap();
+
+    for search in [composed, decomposed] {
+        let args = FindArgs::from_json(&json!({"name": &search[..search.len() - 4]})).unwrap();
+        let hits = find(&home, &args);
+        assert_eq!(hits.len(), 2, "searching {search:?}: {hits:?}");
+        // The path in the answer is exactly what is on the disk.
+        let paths: Vec<_> = hits.iter().map(|h| h.path.as_str()).collect();
+        assert!(paths.iter().any(|p| p.ends_with(decomposed)), "{paths:?}");
+        assert!(paths.iter().any(|p| p.ends_with(composed)), "{paths:?}");
+    }
+}
+
+#[test]
+fn file_search_refusals_are_plain_sentences_without_field_names() {
+    use pikko_agent::tools::files::FindArgs;
+    let bad = [
+        json!({"ext": "pdf"}),
+        json!({"ext": [5]}),
+        json!({"ext": ["pdf!"]}),
+        json!({"name": 7}),
+        json!({"name": "a/b"}),
+        json!({"min_size": "big"}),
+        json!({"max_size": -1}),
+        json!({"modified_within_days": "soon"}),
+        json!({"modified_before_days": 1.5}),
+    ];
+    for args in bad {
+        let err = FindArgs::from_json(&args).unwrap_err().to_string();
+        for word in ["ext", "min_size", "max_size", "modified_", "must be"] {
+            assert!(!err.contains(word), "{args}: {err}");
+        }
+        assert!(err.ends_with('.'), "{args}: {err}");
+    }
+}

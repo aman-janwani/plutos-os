@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use regex::Regex;
 use serde_json::{Value, json};
+use unicode_normalization::UnicodeNormalization;
 
 use super::storage::human_size;
 use crate::ipc::FileHit;
@@ -18,6 +19,9 @@ use crate::tool::{ActionPlan, Outcome, Tool, ToolCall, ToolError};
 pub const MAX_HITS: usize = 200;
 /// The most folder entries one search looks at, so a huge home can't hang it.
 const MAX_VISITED: usize = 200_000;
+/// The longest file name to search for, counted in characters (a Tamil or
+/// Hindi letter is three bytes).
+const MAX_NAME_CHARS: usize = 100;
 const ACTION: &str = "files.find";
 
 /// What to look for. Every filter that is set must match.
@@ -38,10 +42,13 @@ impl FindArgs {
         let bad = |m: &str| ToolError::BadArgs(m.into());
         let mut a = FindArgs::default();
         if let Some(list) = v.get("ext") {
-            for e in list.as_array().ok_or_else(|| bad("ext must be a list"))? {
+            for e in list
+                .as_array()
+                .ok_or_else(|| bad("I couldn't tell which kinds of file to look for."))?
+            {
                 let e = e
                     .as_str()
-                    .ok_or_else(|| bad("ext must be text"))?
+                    .ok_or_else(|| bad("I couldn't tell which kinds of file to look for."))?
                     .trim_start_matches('.')
                     .to_lowercase();
                 if e.is_empty() || e.len() > 12 || !e.chars().all(|c| c.is_ascii_alphanumeric()) {
@@ -53,10 +60,12 @@ impl FindArgs {
         if let Some(n) = v.get("name") {
             let n = n
                 .as_str()
-                .ok_or_else(|| bad("name must be text"))?
+                .ok_or_else(|| bad("I couldn't tell which file name to look for."))?
                 .trim()
-                .to_lowercase();
-            if n.len() > 100 || n.chars().any(|c| c.is_control() || c == '/') {
+                .to_lowercase()
+                .nfc()
+                .collect::<String>();
+            if n.chars().count() > MAX_NAME_CHARS || n.chars().any(|c| c.is_control() || c == '/') {
                 return Err(bad("That isn't a file name I can look for."));
             }
             if !n.is_empty() {
@@ -66,10 +75,17 @@ impl FindArgs {
         let num = |key: &str| -> Result<Option<u64>, ToolError> {
             match v.get(key) {
                 None | Some(Value::Null) => Ok(None),
-                Some(x) => x
-                    .as_u64()
-                    .map(Some)
-                    .ok_or_else(|| ToolError::BadArgs(format!("{key} must be a whole number"))),
+                Some(x) => x.as_u64().map(Some).ok_or_else(|| {
+                    ToolError::BadArgs(
+                        match key {
+                            "min_size" | "max_size" => {
+                                "I couldn't tell how big the files should be."
+                            }
+                            _ => "I couldn't tell how recent the files should be.",
+                        }
+                        .into(),
+                    )
+                }),
             }
         };
         a.min_size = num("min_size")?;
@@ -118,7 +134,8 @@ pub fn find(home: &Path, args: &FindArgs) -> Vec<FileHit> {
             if !ft.is_file() || !path.starts_with(home) {
                 continue;
             }
-            let lower = name.to_lowercase();
+            // Same Unicode form as the search text, however the name was saved.
+            let lower: String = name.to_lowercase().nfc().collect();
             if !args.ext.is_empty() {
                 let ext = Path::new(&lower)
                     .extension()

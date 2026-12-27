@@ -23,7 +23,7 @@ use std::rc::Rc;
 use gtk4::glib;
 use pikko_bridge::{
     AgentCard, Call, Event, HomeAssistantMode, HomeClockAct, HomeJob, HomeJobAct, HomeJobEventKind,
-    HomeJobSpec, HomeOpenWith, RingKind, Surface,
+    HomeJobSpec, HomeOfferAnswer, HomeOfferKind, HomeOpenWith, RingKind, Surface,
 };
 use pikko_ipc::{Request, Response};
 use pikko_ringer::client as ringer;
@@ -179,6 +179,19 @@ impl Host {
                     approval: *approval,
                 });
                 self.home_refresh_jobs();
+            }
+            AgentSignal::Event(Response::Offer(o)) => {
+                let kind = match o.kind {
+                    pikko_ipc::OfferKind::Schedule => HomeOfferKind::Schedule,
+                    pikko_ipc::OfferKind::App => HomeOfferKind::App,
+                };
+                self.emit_home(&Event::HomeOffer {
+                    id: o.id,
+                    job: o.job,
+                    kind,
+                    text: clean_text(&o.text),
+                    make_label: clean_text(&o.make_label),
+                });
             }
             AgentSignal::Event(Response::ApprovalSettled { .. }) => self.home_refresh_jobs(),
             AgentSignal::Event(_) => {}
@@ -510,6 +523,38 @@ impl Host {
         }
     }
 
+    /// The answer to a suggestion card. What agentd says back goes into the
+    /// thread as the answer to an ask would: words, or the approval card of
+    /// `apps.make`.
+    async fn home_offer_answer(
+        self: Rc<Self>,
+        id: uuid::Uuid,
+        answer: HomeOfferAnswer,
+    ) -> Result<Value, String> {
+        let answer = match answer {
+            HomeOfferAnswer::Make => pikko_ipc::OfferChoice::Make,
+            HomeOfferAnswer::NotNow => pikko_ipc::OfferChoice::NotNow,
+            HomeOfferAnswer::Never => pikko_ipc::OfferChoice::Never,
+        };
+        let r = match self
+            .agent_request(Request::OfferAnswer { id, answer })
+            .await
+        {
+            Ok(r) => r,
+            Err(AgentDown) => return Err(NO_ASSISTANT.to_owned()),
+        };
+        if let Response::Refused { message, .. } | Response::Error { message } = &r {
+            return Err(clean_text(message));
+        }
+        let seq = self.dock_agent.borrow_mut().begin();
+        let card = self.dock_agent.borrow_mut().finish(seq, Ok(r));
+        if let Some(card) = card {
+            self.show_card(card);
+        }
+        self.home_refresh_jobs();
+        Ok(json!(true))
+    }
+
     /// One of the home's own calls.
     pub(super) async fn home_call(self: Rc<Self>, call: Call) -> Result<Value, String> {
         match call {
@@ -581,6 +626,7 @@ impl Host {
                     Err(AgentDown) => Err(NO_ASSISTANT.to_owned()),
                 }
             }
+            Call::HomeOfferAnswer { id, answer } => self.home_offer_answer(id, answer).await,
             Call::ReviewOpen { run } => self.review_request(Request::ReviewOpen { run }).await,
             Call::ReviewUndo {
                 run,

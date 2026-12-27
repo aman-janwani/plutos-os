@@ -19,11 +19,12 @@ import type { HomeReview } from "../src/gen/HomeReview";
 import type { NotificationView } from "../src/gen/NotificationView";
 import type { PowerView } from "../src/gen/PowerView";
 import type { ResultGroup } from "../src/gen/ResultGroup";
+import { REPLIES as CALENDAR } from "./calendar-view";
 import { clockWith } from "./clock-view";
 import { filesView, showDocuments, showZipLines } from "./files-view";
 import { openMusic } from "./music-view";
 import { openPhotos } from "./photos-view";
-import { calls, clearCalls, emit, emitApp, mount, mountApp, type MountOptions } from "./harness";
+import { calls, clearCalls, emit, emitApp, mount, mountApp, type MountOptions, setReply } from "./harness";
 
 // ---------------------------------------------------------------- fixtures
 
@@ -382,6 +383,41 @@ const FIXTURES: Fixture[] = [
   },
 ];
 
+/** The lock screen: pikko-lock tells it high contrast and less motion as the shell tells its
+ * surfaces. Its text scale is WebKit's, not the page's, so only those two are checked here. */
+const LOCK_VIEW: Event = {
+  event: "lock_view",
+  data: {
+    time: "10:42",
+    date: "Friday 27 November",
+    cards: [{ kind: "updates", text: "3 updates installed. Nothing needs a restart." }],
+    held: "2 notifications are waiting.",
+  },
+};
+const LOCK_FIXTURES: Fixture[] = [
+  { name: "lock screen, with cards", surface: "lock", events: [LOCK_VIEW] },
+  {
+    name: "lock screen, wrong password",
+    surface: "lock",
+    events: [LOCK_VIEW, { event: "lock_auth", data: { state: { kind: "wrong", attempts: 1 } } }, { event: "lock_caps", data: { on: true } }],
+  },
+  {
+    name: "lock screen, an alarm rings",
+    surface: "lock",
+    events: [
+      LOCK_VIEW,
+      { event: "ringing", data: { rings: [{ id: 3, kind: "alarm", time: "7:00", label: "Alarm", name: null }], missed: [] } },
+    ],
+    settle: (page) => expect(page.locator('[data-part="ring"] button[aria-disabled]')).toHaveCount(0),
+  },
+  {
+    name: "lock screen, a missed alarm",
+    surface: "lock",
+    events: [LOCK_VIEW, { event: "ringing", data: { rings: [], missed: [{ id: 9, text: "You missed the 8:30 alarm." }] } }],
+    settle: (page) => expect(page.locator('[data-part="missed"] button[aria-disabled]')).toHaveCount(0),
+  },
+];
+
 async function open(page: Page, f: Fixture) {
   await mount(page, f.surface, f.events, f.opts);
   await f.settle?.(page);
@@ -562,6 +598,23 @@ for (const f of FIXTURES) {
       .filter((b) => Math.abs(b.now - b.px * 1.5) > 0.05)
       .map((b) => `${b.what}: ${b.px}px -> ${b.now}px`);
     expect(wrong).toEqual([]);
+  });
+}
+
+for (const f of LOCK_FIXTURES) {
+  test(`axe, plain and high contrast: ${f.name}`, async ({ page }) => {
+    await open(page, f);
+    expect(await serious(page)).toEqual([]);
+    await emit(page, a11y(true, false, 1));
+    await expect(page.locator("html")).toHaveAttribute("data-hc", "");
+    expect(await serious(page)).toEqual([]);
+  });
+
+  test(`high contrast is at least 7:1: ${f.name}`, async ({ page }) => {
+    await open(page, f);
+    await emit(page, a11y(true, false, 1));
+    await expect(page.locator("html")).toHaveAttribute("data-hc", "");
+    expect(await faintText(page, 7)).toEqual([]);
   });
 }
 
@@ -888,6 +941,125 @@ for (const [name, show] of Object.entries(NOTES_APP)) {
   });
 }
 
+const CALENDAR_APP = {
+  "a month and a day's events": () => Promise.resolve(),
+  "a week": async (page: Page) => {
+    await page.getByRole("radio", { name: "Week" }).click();
+    await expect(page.locator(".now")).toBeVisible();
+  },
+  "an event that repeats, and which to change": async (page: Page) => {
+    await page.getByRole("listitem").last().getByRole("button").click();
+    await page.getByRole("button", { name: "Change" }).click();
+    await expect(page.getByRole("button", { name: "Only this one" })).toBeVisible();
+  },
+  "the form, choosing a day": async (page: Page) => {
+    await page.getByRole("button", { name: "New event" }).click();
+    await page.getByRole("textbox", { name: "Ends at" }).fill("teatime");
+    await page.getByRole("button", { name: /^Starts on/ }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "That isn't a time." })).toBeVisible();
+  },
+  "a file shown, with Add": async (page: Page) => {
+    await page.getByRole("button", { name: "Import…" }).click();
+    await expect(page.getByRole("button", { name: "Add", exact: true })).toBeVisible();
+  },
+  "an import, with Undo": async (page: Page) => {
+    await page.getByRole("button", { name: "Import…" }).click();
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+  },
+} as const;
+
+for (const [name, show] of Object.entries(CALENDAR_APP)) {
+  test(`Calendar, ${name}: axe, high contrast, no motion`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await mountApp(page, "calendar", { replies: CALENDAR });
+    await page.setViewportSize({ width: 960, height: 640 });
+    await expect(page.getByRole("grid")).toBeVisible();
+    await show(page);
+    await page.mouse.move(0, 0);
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 4.5)).toEqual([]);
+    expect(await moving(page)).toEqual([]);
+    await page.emulateMedia({ contrast: "more" });
+    await expect(page.locator("html")).toHaveAttribute("data-hc", "");
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 7)).toEqual([]);
+    await page.emulateMedia({ contrast: "no-preference" });
+    await expect(page.locator("html")).not.toHaveAttribute("data-hc");
+  });
+}
+
+// Contacts, a white window: nobody yet, a person, the form with its notice, and the duplicates.
+const A11Y_PERSON = {
+  id: "ana",
+  first: "Ana",
+  last: "Pires",
+  shown: "",
+  company: "Rua Bakery",
+  title: "Baker",
+  phones: [{ at: 0, kind: "mobile", label: "", value: "555 0101" }],
+  emails: [{ at: 0, kind: "work", label: "", value: "ana@example.com" }],
+  links: [],
+  addresses: [{ at: 0, kind: "home", label: "", street: "1 Rua Nova", city: "Porto", region: "", postcode: "4000", country: "" }],
+  birthday: { day: 2, month: 4, year: "1990" },
+  note: "Likes rye",
+};
+const A11Y_PEOPLE = [
+  { id: "ana", name: "Ana Pires", line: "555 0101" },
+  { id: "a2", name: "A. Pires", line: "555 0101" },
+];
+
+const CONTACTS_APP = {
+  "nobody yet": async (page: Page) => {
+    await page.getByRole("button", { name: "Import…" }).click();
+    await expect(page.getByRole("alert")).toBeVisible();
+  },
+  "a person": async (page: Page) => {
+    await page.getByRole("button", { name: /^Ana Pires/ }).click();
+    await page.getByRole("button", { name: "Export all…" }).click();
+    await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+  },
+  "the form": async (page: Page) => {
+    await page.getByRole("button", { name: /^Ana Pires/ }).click();
+    await page.getByRole("button", { name: "Edit" }).click();
+    await page.getByRole("textbox", { name: "Company" }).fill("");
+    await page.getByRole("button", { name: /^A. Pires/ }).click();
+    await expect(page.getByRole("alert")).toBeVisible();
+  },
+  "the duplicates": async (page: Page) => {
+    await page.getByRole("button", { name: "Find duplicates (1)" }).click();
+    await expect(page.getByRole("group", { name: "The same phone number" })).toBeVisible();
+  },
+} as const;
+
+for (const [name, show] of Object.entries(CONTACTS_APP)) {
+  test(`Contacts, ${name}: axe, high contrast, no motion`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const people = name === "nobody yet" ? [] : A11Y_PEOPLE;
+    await mountApp(page, "contacts", {
+      replies: {
+        contacts_list: { people, total: people.length, same: people.length / 2, draft: null },
+        contacts_get: { id: "ana", name: "Ana Pires", person: A11Y_PERSON },
+        contacts_import: { err: "There are no people in that file." },
+        contacts_export: { message: "2 people were exported to Contacts.vcf.", undo: true, show: null },
+        contacts_duplicates: [{ because: "The same phone number", people }],
+      },
+    });
+    await page.setViewportSize({ width: 960, height: 640 });
+    await show(page);
+    await page.mouse.move(0, 0);
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 4.5)).toEqual([]);
+    expect(await moving(page)).toEqual([]);
+    await page.emulateMedia({ contrast: "more" });
+    await expect(page.locator("html")).toHaveAttribute("data-hc", "");
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 7)).toEqual([]);
+    await page.emulateMedia({ contrast: "no-preference" });
+    await expect(page.locator("html")).not.toHaveAttribute("data-hc");
+  });
+}
+
 // Photos and Music, white windows (boards PvPhotos and PvMusic).
 const LOOKED_AT = {
   "Photos, the library": async (page: Page) => {
@@ -944,3 +1116,53 @@ test("Viewer, a page of text with find and Show more: axe, high contrast, no mot
   await page.emulateMedia({ contrast: "no-preference" });
   await expect(page.locator("html")).not.toHaveAttribute("data-hc");
 });
+
+const FILM = {
+  status: "paused",
+  name: "Goa trip.mkv",
+  at: 750_000,
+  length: 3_600_000,
+  can_seek: true,
+  volume: 60,
+  muted: false,
+  speed: 100,
+  full_screen: false,
+  subtitles: ["English", "German"],
+  track: 0,
+  resumed: 720_000,
+  words: { title: "There is no sound", detail: "It is in AAC, and Plutos doesn't come with that." },
+};
+const NO_FILM = { ...FILM, name: "", at: 0, length: null, can_seek: false, subtitles: [], track: null, resumed: null };
+
+const VIDEO_APP = {
+  "a film with everything it can say": FILM,
+  "nothing to play": { ...NO_FILM, status: "empty", words: null },
+  "a film it can't play": {
+    ...NO_FILM,
+    status: "failed",
+    name: "Goa trip.mp4",
+    words: { title: "This video can't play here", detail: "Its picture is in H.264. Plutos doesn't come with it." },
+  },
+} as const;
+
+for (const [name, view] of Object.entries(VIDEO_APP)) {
+  test(`Video player, ${name}: axe, high contrast, no motion`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await mountApp(page, "video", { replies: { video_state: view } });
+    await expect(page.getByRole("main")).toBeVisible();
+    if (view.status === "paused") {
+      await setReply(page, "video_subtitles", { err: "I can't read those subtitles. Choose others, or play without them." });
+      await page.getByRole("combobox", { name: "Subtitles" }).selectOption("German");
+      await expect(page.getByRole("alert")).toBeVisible();
+    }
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 4.5)).toEqual([]);
+    expect(await moving(page)).toEqual([]);
+    await page.emulateMedia({ contrast: "more" });
+    await expect(page.locator("html")).toHaveAttribute("data-hc", "");
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 7)).toEqual([]);
+    await page.emulateMedia({ contrast: "no-preference" });
+    await expect(page.locator("html")).not.toHaveAttribute("data-hc");
+  });
+}

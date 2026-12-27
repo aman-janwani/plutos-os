@@ -43,8 +43,7 @@ import type { PlaceKind } from "../../gen/apps/PlaceKind";
 import type { Preview } from "../../gen/apps/Preview";
 import type { SmartFolder } from "../../gen/apps/SmartFolder";
 import type { Where } from "../../gen/Where";
-import { followContrast } from "../../lib/a11y";
-import { appCall, onAppMenu, onHostEvent } from "@plutos/app/appbridge";
+import { appCall, onAppMenu } from "@plutos/app/appbridge";
 import { registerVerb, type VerbResult } from "@plutos/app/pap/verbs";
 import { Button } from "@plutos/app/components/Button";
 import { LogoMark } from "@plutos/app/components/Logo";
@@ -288,6 +287,10 @@ function Files({ app }: { app: AppApi }) {
   const askRef = useRef<HTMLInputElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const renameRef = useRef<HTMLInputElement>(null);
+  const connectRef = useRef<HTMLInputElement>(null);
+  const connectButtonRef = useRef<HTMLButtonElement>(null);
+  /** The server address box was closed with Esc: its button gets the keyboard back. */
+  const connectBack = useRef(false);
   const loadSeq = useRef(0);
   const previewSeq = useRef(0);
   const statusTimer = useRef<number | undefined>(undefined);
@@ -1275,6 +1278,14 @@ function Files({ app }: { app: AppApi }) {
     }
   };
 
+  // The server address box takes the keyboard when it opens, not each time the page redraws.
+  const connectOpen = connecting !== null;
+  useLayoutEffect(() => {
+    if (connectOpen) connectRef.current?.focus();
+    else if (connectBack.current) connectButtonRef.current?.focus();
+    connectBack.current = false;
+  }, [connectOpen]);
+
   const connect = async () => {
     const address = connecting?.trim() ?? "";
     if (address === "") return;
@@ -1762,7 +1773,14 @@ function Files({ app }: { app: AppApi }) {
           {drives.length === 0 && <li class="none">No drives</li>}
         </ul>
         {connecting === null ? (
-          <button type="button" class="place quiet-place" data-pap-key="files.connect" data-pap-see-only="" onClick={() => setConnecting("")}>
+          <button
+            ref={connectButtonRef}
+            type="button"
+            class="place quiet-place"
+            data-pap-key="files.connect"
+            data-pap-see-only=""
+            onClick={() => setConnecting("")}
+          >
             Connect to a server…
           </button>
         ) : (
@@ -1783,10 +1801,11 @@ function Files({ app }: { app: AppApi }) {
               onKeyDown={(e) => {
                 if (e.key === "Escape") {
                   e.stopPropagation();
+                  connectBack.current = true;
                   setConnecting(null);
                 }
               }}
-              ref={(el) => el?.focus()}
+              ref={connectRef}
             />
             <button type="submit" class="btn">
               Connect
@@ -1891,7 +1910,7 @@ function Files({ app }: { app: AppApi }) {
           <div class="listwrap">
             <div
               ref={listRef}
-              class={`list ${layout}${kinds ? " kinds" : ""}`}
+              class={`list ${layout === "grid" ? "grid" : "rows"}${kinds ? " kinds" : ""}`}
               data-pap-key="files.list"
               role="listbox"
               aria-label={inBin ? "Bin" : "Files"}
@@ -2020,12 +2039,4 @@ function Files({ app }: { app: AppApi }) {
   );
 }
 
-// High contrast (hc.css) when the system asks for it, or when the host says
-// {"event":"contrast","data":{"high":true}}, as Clock does: the white page's
-// lines turn ink and its quiet words deepen.
-const contrast = followContrast();
-onHostEvent((e) => {
-  const event = e as { event?: unknown; data?: { high?: unknown } } | null;
-  if (event?.event === "contrast") contrast(event.data?.high === true);
-});
 startApp((app) => <Files app={app} />, { look: "light" });

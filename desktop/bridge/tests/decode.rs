@@ -256,9 +256,21 @@ fn the_menu_bar_can_ask_to_stop_reading_one_app() {
                 name: "Mail".into(),
                 site: None,
             }],
+            more: None,
+            job: None,
         })
         .unwrap(),
         serde_json::json!({"event":"pap_reading","data":{"apps":[{"app_id":"org.example.Mail","name":"Mail"}]}})
+    );
+    // More apps read than named, during a job.
+    assert_eq!(
+        serde_json::to_value(Event::PapReading {
+            apps: vec![],
+            more: Some(true),
+            job: Some(true),
+        })
+        .unwrap(),
+        serde_json::json!({"event":"pap_reading","data":{"apps":[],"more":true,"job":true}})
     );
     // A browser's entry names the page's site (Task 44a).
     assert_eq!(
@@ -268,6 +280,8 @@ fn the_menu_bar_can_ask_to_stop_reading_one_app() {
                 name: "Firefox".into(),
                 site: Some("mail.example.com".into()),
             }],
+            more: None,
+            job: None,
         })
         .unwrap(),
         serde_json::json!({"event":"pap_reading","data":{"apps":[{"app_id":"firefox","name":"Firefox","site":"mail.example.com"}]}})
@@ -2367,7 +2381,7 @@ fn no_call_takes_a_path_or_command() {
     // tag (a field may be a union too: `id: number | null`).
     let call_inline = &types[0].1;
     let variants = call_inline.matches("{ \"call\": ").count();
-    assert_eq!(variants, 119, "{call_inline}");
+    assert_eq!(variants, 120, "{call_inline}");
 
     let mut seen_fields = Vec::new();
     for (ty, inline) in &types {
@@ -3290,6 +3304,7 @@ mod home {
             serde_json::json!({"call":"home_clock_act","args":{"id":3,"kind":"alarm","title":"7:00","act":"turn_off"}}),
             serde_json::json!({"call":"home_jobs"}),
             serde_json::json!({"call":"home_job_act","args":{"id":Uuid::nil(),"act":"run_now"}}),
+            serde_json::json!({"call":"home_offer_answer","args":{"id":Uuid::nil(),"answer":"not_now"}}),
             serde_json::json!({"call":"home_side_panel","args":{"on":true}}),
             serde_json::json!({"call":"review_open","args":{"run":Uuid::nil()}}),
             serde_json::json!({"call":"review_undo","args":{"run":Uuid::nil(),"line":null,"confirm":false}}),

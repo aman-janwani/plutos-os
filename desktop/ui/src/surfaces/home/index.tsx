@@ -19,6 +19,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import "@plutos/app/base.css";
 import "./home.css";
 import { call, on, startShellProvider } from "../../lib/bridge";
+import { cannedText } from "../dock/canned";
 import { PROTECTED_ATTR } from "../../lib/protect";
 import { usePresence } from "../../lib/presence";
 import type { AgentCard } from "../../gen/AgentCard";
@@ -168,8 +169,34 @@ function Home() {
       }),
       on("jobs_running", (d) => setCounts(d)),
       on("home_job_event", (d) => jobEvent(d)),
+      // A suggestion for a job the person repeats comes right after that
+      // job's result, so it lands under it.
+      on("home_offer", (d) =>
+        add({
+          id: `offer-${d.id}`,
+          at: nowSecs(),
+          kind: "offer",
+          offer: d.id,
+          job: d.job,
+          offer_kind: d.kind,
+          text: d.text,
+          make_label: d.make_label,
+          open: true,
+        }),
+      ),
       on("home_assistant", (d) => setAssistant({ mode: d.mode, name: d.name, provider: d.provider, person: d.person, cloud: d.cloud_configured, online: d.online })),
       on("home_layout", (d) => setPanel(d.panel)),
+      // A one-click ask (Settings' Free up space, the low-disk notice's):
+      // the shell sends it to the page that has the ask box, the home in
+      // this session. Its fixed words go in as if typed.
+      on("dock_canned_ask", (d) => {
+        // Asked as the person's own words, leaving what they are typing in
+        // the box (send() would clear it).
+        const words = cannedText(d.kind);
+        if (words === null) return;
+        add({ id: newId("m"), at: nowSecs(), kind: "me", text: words });
+        void ask(words);
+      }),
       on("home_wallpaper", (d) => setBackdrop(backdropOf(d.name))),
       on("home_install", (d) => setCanInstall(d.available)),
       on("indicator", (d) => setOff(d.state.kind === "off")),
@@ -431,6 +458,20 @@ function Home() {
     setBusyFor(i.id, null);
   }
 
+  async function answerOffer(i: Extract<Item, { kind: "offer" }>, answer: "make" | "not_now" | "never") {
+    if (busy[i.id]) return;
+    setBusyFor(i.id, answer);
+    try {
+      await call({ call: "home_offer_answer", args: { id: i.offer, answer } });
+      patch(i.id, (x) => (x.kind === "offer" ? { ...x, open: false, answer } : x));
+    } catch (e) {
+      // Answered elsewhere, or gone after a restart: the card closes.
+      patch(i.id, (x) => (x.kind === "offer" ? { ...x, open: false } : x));
+      notice(message(e));
+    }
+    setBusyFor(i.id, null);
+  }
+
   function changeJob(i: Extract<Item, { kind: "job_draft" }>) {
     patch(i.id, (x) => (x.kind === "job_draft" ? { ...x, state: "dropped", open: false } : x));
     setText(i.spec.what.replace(/\.$/, ""));
@@ -659,6 +700,7 @@ function Home() {
               onClock={actOnClock}
               onStart={startJob}
               onChange={changeJob}
+              onOffer={answerOffer}
               onRetry={(asked) => void ask(asked)}
               onStartAssistant={() => void startAssistant()}
             />
@@ -751,6 +793,7 @@ type ItemProps = {
   onClock(i: Extract<Item, { kind: "clock" }>, row: ClockRow, act: "change" | "turn_off"): void;
   onStart(i: Extract<Item, { kind: "job_draft" }>, once: boolean): void;
   onChange(i: Extract<Item, { kind: "job_draft" }>): void;
+  onOffer(i: Extract<Item, { kind: "offer" }>, answer: "make" | "not_now" | "never"): void;
   /** Asks `asked` again: the question a notice says failed. */
   onRetry(asked: string): void;
   onStartAssistant(): void;
@@ -863,6 +906,24 @@ function ThreadItem(p: ItemProps) {
           )}
         </section>
       );
+    case "offer":
+      return (
+        <section class={`card offer ${i.open ? "" : "answered"}`} aria-label="A suggestion">
+          <p class="top">
+            <span class="need">A suggestion</span>
+          </p>
+          <p class="said" dir="auto">{i.text}</p>
+          {i.open ? (
+            <div class="actions">
+              <Button primary busy={p.busy === "make"} onClick={() => p.onOffer(i, "make")}>{i.make_label}</Button>
+              <Button busy={p.busy === "not_now"} onClick={() => p.onOffer(i, "not_now")}>Not now</Button>
+              <Button busy={p.busy === "never"} onClick={() => p.onOffer(i, "never")}>Don't suggest this again</Button>
+            </div>
+          ) : (
+            <p class="quiet">{offerWords(i)}</p>
+          )}
+        </section>
+      );
     case "notice":
       return (
         <section class="card notice" aria-label="Notice">
@@ -879,6 +940,19 @@ function ThreadItem(p: ItemProps) {
           ) : null}
         </section>
       );
+  }
+}
+
+function offerWords(i: Extract<Item, { kind: "offer" }>): string {
+  switch (i.answer) {
+    case "make":
+      return i.offer_kind === "app" ? "Asked to make it." : "Done.";
+    case "not_now":
+      return "Not now.";
+    case "never":
+      return "I won't suggest this again.";
+    default:
+      return "This suggestion is closed.";
   }
 }
 

@@ -9,6 +9,12 @@ use serde_json::Value;
 pub trait Host {
     /// Sends `{"event": event, "data": data}` to the window's page.
     fn emit(&self, event: &str, data: Value);
+
+    /// Whether the window still has its page: one that was closed, crashed
+    /// or put away with a hidden app hears nothing.
+    fn is_open(&self) -> bool {
+        true
+    }
 }
 
 /// One call's context.
@@ -32,5 +38,12 @@ impl AppCtx {
     /// Tells this window's page `event`, with `data`.
     pub fn emit(&self, event: &str, data: Value) {
         self.host.emit(event, data);
+    }
+
+    /// Whether this window's page is still there to hear an event. An app
+    /// that keeps a window's context to tell it things later drops it once
+    /// this is false.
+    pub fn is_open(&self) -> bool {
+        self.host.is_open()
     }
 }
