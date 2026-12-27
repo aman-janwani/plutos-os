@@ -18,6 +18,84 @@ pub const SUPPORTED: &[&str] = pikko_doc::ALLOWED_FUNCTIONS;
 /// Days between 1899-12-30 (spreadsheet day 0) and 1970-01-01.
 const SERIAL_OFFSET: i32 = 25_569;
 
+/// Which comes first in a typed date such as 5/1/2026.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DateOrder {
+    /// 5/1/2026 is 1 May. The C locale's order, and the engine's own.
+    #[default]
+    MonthFirst,
+    /// 5/1/2026 is 5 January.
+    DayFirst,
+}
+
+/// The countries (by the code in a locale name) that write the month first: the United States
+/// and the places that follow it. Everywhere else in a locale with a country, the day comes first.
+const MONTH_FIRST: &[&str] = &[
+    "US", "PH", "FM", "MH", "PW", "AS", "GU", "MP", "PR", "UM", "VI",
+];
+
+/// The date order of a locale name such as `en_IN.UTF-8`. One with no country in it (`C`,
+/// `POSIX`, nothing) reads month first, as Sheets always did.
+pub fn date_order_for_locale(locale: &str) -> DateOrder {
+    let base = locale.split(['.', '@']).next().unwrap_or("");
+    match base.split(['_', '-']).nth(1) {
+        Some(country) if !MONTH_FIRST.contains(&country) => DateOrder::DayFirst,
+        _ => DateOrder::MonthFirst,
+    }
+}
+
+/// `p` is all ASCII digits, and as many as one of `lens`.
+fn digits(p: &str, lens: &[usize]) -> bool {
+    lens.contains(&p.len()) && p.bytes().all(|c| c.is_ascii_digit())
+}
+
+fn is_leap(y: i32) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+}
+
+fn is_real_date(y: i32, m: u32, d: u32) -> bool {
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap(y) => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&d)
+}
+
+/// A typed date with the day and the month in some order (5/1/2026, 5-1-26, 5.1.2026) as
+/// yyyy-mm-dd, which the engine reads the same whatever the region. The order is `order`'s
+/// when both readings are real dates, and the only real one when just one is (25/1/2026).
+/// `None` for anything else, which is then read as it always was: a year-first date
+/// (2026-12-25), a number, text, a formula. Day and month have one or two digits; the
+/// year has four, or two (00-29 is 2000-2029 and 30-99 is 1930-1999, as the engine reads them).
+/// Nothing is trimmed: the engine does not read " 5/1/2026" as a date either.
+pub fn typed_date_as_iso(input: &str, order: DateOrder) -> Option<String> {
+    // The engine splits on the first of these that is in the text, in this order.
+    let sep = ['/', '-', '.'].into_iter().find(|s| input.contains(*s))?;
+    let parts: Vec<&str> = input.split(sep).collect();
+    let [a, b, y] = parts[..] else {
+        return None;
+    };
+    if !digits(a, &[1, 2]) || !digits(b, &[1, 2]) || !digits(y, &[2, 4]) {
+        return None;
+    }
+    let (a, b): (u32, u32) = (a.parse().ok()?, b.parse().ok()?);
+    let mut year: i32 = y.parse().ok()?;
+    if y.len() == 2 {
+        year += if year < 30 { 2000 } else { 1900 };
+    }
+    let (first, second) = match order {
+        DateOrder::DayFirst => ((b, a), (a, b)),
+        DateOrder::MonthFirst => ((a, b), (b, a)),
+    };
+    let (month, day) = [first, second]
+        .into_iter()
+        .find(|&(m, d)| is_real_date(year, m, d))?;
+    Some(format!("{year:04}-{month:02}-{day:02}"))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     Empty,
