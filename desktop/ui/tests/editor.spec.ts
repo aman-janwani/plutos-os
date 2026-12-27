@@ -548,6 +548,21 @@ test("a close asked before the text is there is asked about once it is", async (
   await expect(page.getByRole("alertdialog", { name: "Save your changes?" })).toBeVisible();
 });
 
+test("a close asked the moment the page is there is not lost", async ({ page }) => {
+  await open(page, { text: "kept text", unsaved: true, kept: true });
+  await page.addInitScript(() => {
+    window.__mockApp!.delays["editor_open"] = 400;
+    const seen = new MutationObserver(() => {
+      if (!document.querySelector("main.editor[aria-busy]")) return;
+      seen.disconnect();
+      window.__pikko!.onEvent(JSON.stringify({ event: "close_requested", data: { unsaved: 0 } }));
+    });
+    seen.observe(document, { childList: true, subtree: true });
+  });
+  await page.reload();
+  await expect(page.getByRole("alertdialog", { name: "Save your changes?" })).toBeVisible();
+});
+
 test("a file that is gone says so and its text counts as unsaved", async ({ page }) => {
   await open(page, { text: "old" });
   await setReply(page, "editor_check", "gone");

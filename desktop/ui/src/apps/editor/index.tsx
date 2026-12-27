@@ -720,12 +720,15 @@ function App({ app }: { app: AppApi }) {
     );
   };
   const closing = useRef(false);
-  useEffect(() => {
-    load();
-    return onHostEvent((e) => {
-      if ((e as { event?: unknown } | null)?.event === "close_requested") closing.current = true;
-    });
-  }, []);
+  // Before the first draw: a close asked right after it is heard too.
+  useLayoutEffect(
+    () =>
+      onHostEvent((e) => {
+        if ((e as { event?: unknown } | null)?.event === "close_requested") closing.current = true;
+      }),
+    [],
+  );
+  useEffect(load, []);
   const pick = (): void => {
     appCall({ call: "editor_pick" }).then(
       (r) => r && show(r as EditorView),
