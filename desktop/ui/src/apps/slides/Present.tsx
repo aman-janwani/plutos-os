@@ -70,7 +70,7 @@ export function Present({ deck, index, go, end }: { deck: Deck; index: number; g
   return (
     <div class="show" data-testid="slideshow">
       <div class="show-slide">
-        <SlideView slide={slide} theme={deck.theme} label={`Slide ${index + 1} of ${deck.slides.length}`} />
+        <SlideView readable slide={slide} theme={deck.theme} label={`Slide ${index + 1} of ${deck.slides.length}`} />
       </div>
       <div class="show-count" aria-live="polite">
         {index + 1} / {deck.slides.length}
