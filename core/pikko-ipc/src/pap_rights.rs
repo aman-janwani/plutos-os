@@ -115,6 +115,7 @@ pub const BUILTIN_APPS: &[&str] = &[
     "org.pikkoos.Editor",
     "org.pikkoos.Files",
     "org.pikkoos.Mail",
+    "org.pikkoos.Messages",
     "org.pikkoos.Monitor",
     "org.pikkoos.Music",
     "org.pikkoos.Notes",

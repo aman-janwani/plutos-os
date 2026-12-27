@@ -74,7 +74,7 @@ pub fn usage() -> String {
     for e in pikko_apps_registry::APPS {
         let files = if e.targets { " [FILE_OR_URI…]" } else { "" };
         let flags: String = e.flags.iter().map(|f| format!(" [{f}]")).collect();
-        s += &format!("\n       pikko-app {}{flags}{files}", e.command);
+        s.push_str(&format!("\n       pikko-app {}{flags}{files}", e.command));
     }
     s
 }

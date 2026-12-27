@@ -65,6 +65,7 @@ case "\$1" in
   viewer) id=Viewer ;;
   office) id=Office ;;
   mail) id=Mail ;;
+  messages) id=Messages ;;
   *) echo "as-app: no app \$1" >&2; exit 2 ;;
 esac
 printf '0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-org.pikkoos.%s@%s.service\n' "\$id" "\$\$" >"$PAP_DIR/cgroups/\$\$"
