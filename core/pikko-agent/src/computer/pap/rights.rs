@@ -944,3 +944,13 @@ fn plain(s: &str) -> Option<String> {
     let s = s.trim().to_string();
     (!s.is_empty()).then_some(s)
 }
+
+impl crate::computer::rules::SiteRights for PapRights {
+    /// A site's `see`, as this session stands (Task 45m's `judge_open`).
+    fn may_see(&self, site: &str) -> Option<bool> {
+        match self.site_decision(site) {
+            Decision::Undecided => None,
+            Decision::Decided(r) => Some(r.contains(Rights::SEE)),
+        }
+    }
+}
