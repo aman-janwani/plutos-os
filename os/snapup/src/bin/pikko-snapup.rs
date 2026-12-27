@@ -4,7 +4,8 @@
 //!   pikko-snapup run | restart-tonight  timer units: prepare in the window; restart tonight when idle and on power
 //!   pikko-snapup tonight [--can]        record "restart tonight" (polkit org.pikkoos.snapup.tonight); --can: exit 0 if offered
 //!   pikko-snapup firmware-apply         root only; refuses on battery
-//!   pikko-snapup drop-stale            shutdown hook: forget a prepared update the root has outgrown
+//!   pikko-snapup drop-stale            shutdown hook: forget a prepared update the root has outgrown,
+//!                                      or carry what was saved into it and make it the next start
 //!   pikko-snapup emergency             emergency.service/rescue.service drop-in: fail a pending try, restart
 //!   pikko-snapup guard                 timer: restart a pending root that never confirmed
 //!   pikko-snapup list [--json] | status [--json]
@@ -429,11 +430,14 @@ fn sched_verb(verb: &str, rest: &[&str]) -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             // The restart must not boot an update the root has outgrown: drop it and prepare
-            // again, and restart only into a root that is current.
+            // again, and restart only into a root that is current. This check names no next
+            // start: the restart's own shutdown step (drop-stale) carries what was saved and
+            // makes the update the next start, last, so a power cut before then starts this
+            // root (plutos-os#743).
             if var.join("snapup/enabled").exists() {
                 let ctx = Ctx::from_env();
                 let r = SystemRunner;
-                match backend::drop_if_stale(&ctx, &r) {
+                match backend::drop_if_outdated(&ctx, &r) {
                     Ok(backend::Waiting::Dropped(id)) => {
                         println!("The prepared update {id} was out of date; preparing it again.");
                         match backend::prepare(&ctx, &r) {

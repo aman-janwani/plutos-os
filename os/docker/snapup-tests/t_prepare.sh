@@ -99,7 +99,10 @@ uu_started() { compgen -G "$M/.pikko-roots/*/var/log/uu-started" >/dev/null; }
 rhash() {
   (
     cd "$M" || exit 1
-    find . -xdev \( -path ./.pikko-roots -o -path ./var/lib/pikko -o -path ./boot \) -prune -o -printf '%p %y %m %s %l\n' | LC_ALL=C sort
+    # A folder's own size is left out: it grows when a name is added inside, such as the
+    # /var/lib/pikko the first prepare makes (pruned here).
+    find . -xdev \( -path ./.pikko-roots -o -path ./var/lib/pikko -o -path ./boot \) -prune \
+      -o -type d -printf '%p %y %m\n' -o -printf '%p %y %m %s %l\n' | LC_ALL=C sort
     find . -xdev \( -path ./.pikko-roots -o -path ./var/lib/pikko -o -path ./boot \) -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
     find boot/roots/@ -printf '%p %y %l\n' | LC_ALL=C sort
     find boot/roots/@ -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
@@ -141,7 +144,7 @@ else
   H0="$(rhash)"
   sleep 1
   out="$("$BIN" prepare 2>&1)"; rc=$?
-  NEW="$(envv | sed -n 's/^next_root=//p')"
+  NEW="$(envv | sed -n 's/^ready_root=//p')"
   if [ "$rc" = 0 ] && [ -n "$NEW" ] && [ ! -e "$M/.pikko-roots/$DEAD" ] && [ ! -e "$M/.pikko-roots/$DEAD.incomplete" ] \
      && ! subvols | grep -q "$DEAD" && [ "$DEAD" != "$NEW" ] \
      && [ ! -e "$M/boot/roots/.stage-$DEAD" ] && [ ! -e "$M/boot/roots/$DEAD" ]; then
@@ -153,7 +156,9 @@ else
 fi
 
 # ---- prepare_leaves_running_root_untouched (the good run above), entries, origin, blocked grub ------
-NEW="$(envv | sed -n 's/^next_root=//p')"
+# The update waits in ready_root; only an orderly shutdown names it in next_root (#743).
+NEW="$(envv | sed -n 's/^ready_root=//p')"
+envv | grep -q '^next_root=.' && bad prepare_names_no_next_start "$(envv | tr '\n' ' ')" || ok "prepare leaves the next start to the shutdown"
 SNAP="$M/.pikko-roots/$NEW"
 [ -n "$NEW" ] && [ -d "$SNAP" ] || bad prepare "no prepared root after the good run"
 if [ "$(rhash)" = "$H0" ] && grep -q 'Version: 1' "$M/var/lib/dpkg/status" && grep -q 'Version: 2' "$SNAP/var/lib/dpkg/status"; then
@@ -182,6 +187,37 @@ bad_lines="$(grep -E '^\s*(linux|initrd) ' "$CFG" | awk '{print $2}' | grep -vE 
 "$BIN" list --json | grep -q "\"id\":\"$NEW\"" && ok "list names the new root" || bad list "$("$BIN" list --json)"
 "$BIN" status --json | grep -q "\"id\":\"$NEW\"" && ok "status names the prepared root" || bad status "$("$BIN" status --json)"
 out="$("$BIN" discard 2>&1)"
-[ ! -e "$SNAP" ] && ! envv | grep -q '^next_root=' && [ ! -e "$M/boot/roots/$NEW" ] && ok "discard removes the prepared root" || bad discard "$out"
+[ ! -e "$SNAP" ] && ! envv | grep -q '^next_root=\|^ready_root=.' && [ ! -e "$M/boot/roots/$NEW" ] && ok "discard removes the prepared root" || bad discard "$out"
+
+# ---- #743: a power cut before an orderly shutdown starts the running root; the shutdown step -----
+# carries what was saved and names the update, last.
+mode upgrade
+mkdir -p "$M/opt/bulk"
+sleep 1
+out="$("$BIN" prepare 2>&1)"; rc=$?
+R="$(envv | sed -n 's/^ready_root=//p')"
+mkdir -p "$M/opt/mine"; echo saved >"$M/opt/mine/file"
+# 50,000 files saved into a folder that was already there: carried in batches, well inside the
+# shutdown step's time limit.
+(cd "$M/opt/bulk" && seq -f 'f%.0f' 1 50000 | xargs touch)
+if [ "$rc" = 0 ] && [ -n "$R" ] && [ -d "$M/.pikko-roots/$R" ] && ! envv | grep -q '^next_root=.'; then
+  ok "after prepare a power cut still starts the running root"
+else
+  bad power_cut_starts_running_root "rc=$rc out=$out env=$(envv | tr '\n' ' ')"
+fi
+mkdir -p "$M/var/lib/pikko/snapup"; : >"$M/var/lib/pikko/snapup/enabled"
+t0=$(date +%s)
+out="$("$BIN" drop-stale 2>&1)"; rc=$?
+secs=$(( $(date +%s) - t0 ))
+N="$(envv | sed -n 's/^next_root=//p')"
+echo "drop-stale with 50,000 new files in an existing folder: ${secs}s"
+nbulk=$(find "$M/.pikko-roots/$R/opt/bulk" -type f 2>/dev/null | wc -l)
+[ "$nbulk" = 50000 ] && [ "$secs" -lt 60 ] && ok "50,000 files are carried in ${secs}s" || bad bulk_carry "files=$nbulk secs=$secs"
+if [ "$rc" = 0 ] && [ -n "$R" ] && [ "$N" = "$R" ] && ! envv | grep -q '^ready_root=.' \
+   && [ "$(cat "$M/.pikko-roots/$R/opt/mine/file" 2>/dev/null)" = saved ] && [ ! -e "$M/.pikko-roots/$R.incomplete" ]; then
+  ok "the orderly shutdown carries the saved file and names the update"
+else
+  bad shutdown_names_update "rc=$rc out=$out next=$N ready=$R env=$(envv | tr '\n' ' ')"
+fi
 
 [ "$FAILS" = 0 ] && echo "T_PREPARE OK" || { echo "T_PREPARE RED: $FAILS failed"; exit 1; }

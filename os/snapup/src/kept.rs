@@ -189,9 +189,16 @@ pub fn conflicts(mine: &BTreeSet<String>, update: &BTreeSet<String>) -> Vec<Stri
     out.into_iter().collect()
 }
 
+/// How many names one `cp` is given at most (well under the kernel's argument limit).
+const CP_BATCH: usize = 1000;
+
 /// Makes `to` hold what `from` holds at each of `paths` (relative to both): copies (a reflink
 /// copy on btrfs, so a big file costs no time or room), folders, links and deletions. A path
 /// inside one already copied whole, or deleted whole, is skipped. Any failure stops it.
+///
+/// Deletions, links and owner or mode changes are done first, one by one. The copies follow,
+/// grouped by the folder they go into: one `cp -t` per folder and per `CP_BATCH` names, so
+/// 50,000 new files in one folder take a few dozen programs, not 50,000 (plutos-os#743).
 pub fn carry(
     r: &dyn Runner,
     from: &Path,
@@ -200,12 +207,14 @@ pub fn carry(
     paths: &BTreeSet<String>,
 ) -> Result<usize, String> {
     let mut done: BTreeSet<&str> = BTreeSet::new();
+    // The folder (relative) each copy goes into, and the names copied into it.
+    let mut copies: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut n = 0;
     for p in paths {
         if ancestors(p).any(|a| done.contains(a)) {
             continue;
         }
-        let (src, dst) = (from.join(p), to.join(p));
+        let dst = to.join(p);
         let old = std::fs::symlink_metadata(&dst).ok();
         let Some(e) = now.get(p) else {
             // deleted
@@ -238,21 +247,31 @@ pub fn carry(
         if e.kind == 'l' {
             std::os::unix::fs::symlink(&e.link, &dst).map_err(|err| format!("{p}: {err}"))?;
         } else {
-            let (s, d) = (src.to_string_lossy(), dst.to_string_lossy());
-            let out = r
-                .run(&["cp", "-a", "-x", "--reflink=auto", "-T", &s, &d])
-                .map_err(|err| format!("{p}: {err}"))?;
-            if !out.status.success() {
-                return Err(format!(
-                    "{p}: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ));
-            }
+            let parent = p.rsplit_once('/').map_or("", |(d, _)| d);
+            copies.entry(parent).or_default().push(p);
             if e.kind == 'd' {
                 done.insert(p); // copied whole, with everything inside
             }
         }
         n += 1;
+    }
+    for (parent, names) in copies {
+        let into = to.join(parent).to_string_lossy().into_owned();
+        for chunk in names.chunks(CP_BATCH) {
+            let srcs: Vec<String> = chunk
+                .iter()
+                .map(|p| from.join(p).to_string_lossy().into_owned())
+                .collect();
+            let mut argv = vec!["cp", "-a", "-x", "--reflink=auto", "-t", into.as_str()];
+            argv.extend(srcs.iter().map(String::as_str));
+            let out = r.run(&argv).map_err(|err| format!("{parent}: {err}"))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "{parent}: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+        }
     }
     Ok(n)
 }

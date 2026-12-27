@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 /// Where a root snapshot is in its life. Matches Spike C's grubenv flow: `next_root` is
-/// written last (Prepared), each start without a confirm adds a try, two tries use it up.
+/// written last (Prepared; since plutos-os#743 by the orderly shutdown, not by `prepare`),
+/// each start without a confirm adds a try, two tries use it up.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Slot {
     Running,
