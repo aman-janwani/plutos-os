@@ -585,15 +585,15 @@ fn no_call_takes_a_path_or_command() {
     let call_inline = &types[0].1;
     assert_eq!(
         call_inline.matches("{ \"call\": ").count(),
-        // main's 305, Plutos Browser's: 45b 8, 45c 5, 45d 6, 45i 2, the
-        // new tab page 1. (The System monitor's 2 and Clock's 16 went with
+        // main's 305, Plutos Browser's: 45b 8, 45c 5, 45d 6, 45i 2, 45m 3,
+        // the new tab page 1. (The System monitor's 2 and Clock's 16 went with
         // them to their own folders.) The App store's front page, categories
         // and app pages: 4; its picks, updates, Open and Save: 5; charts and
         // ratings: 2; events: 1. Office's `office_preview`. Suggestions for
         // repeated jobs: 3.
         // Contacts: 12. The Video player's 10. Calendar's 11. The text
         // editor's 12 (one is Viewer's). Connectors' 5.
-        380,
+        383,
         "{call_inline}"
     );
 
