@@ -332,6 +332,48 @@ impl Session {
         }
     }
 
+    /// Keeps `input` for a cell (the engine has it already) and gives the cell its format:
+    /// `fmt` when there is one (as Undo puts a cell back), else the Date format when a date
+    /// goes into a cell with no format of its own. Typed or put in with other cells, it is
+    /// the same.
+    fn store_with_format(
+        &mut self,
+        sheet: u32,
+        row: u32,
+        col: u32,
+        input: &str,
+        fmt: Option<NumFmt>,
+    ) {
+        self.store(sheet, row, col, input);
+        let fmt = fmt.or_else(|| {
+            let value = self.engine.value(sheet as usize, row, col);
+            (self.fmt_at(sheet, row, col) == NumFmt::General && typed_a_date(input, &value))
+                .then_some(NumFmt::Date)
+        });
+        let (Some(fmt), Some(data)) = (fmt, self.sheets.get_mut(sheet as usize)) else {
+            return;
+        };
+        let cell = data.cells.entry((row, col)).or_insert(Cell {
+            input: String::new(),
+            fmt: NumFmt::General,
+            bold: false,
+        });
+        cell.fmt = fmt;
+        if cell.is_default() {
+            data.cells.remove(&(row, col));
+        }
+    }
+
+    /// What a cell holds now, as an edit that puts it back so: the page's Undo step.
+    fn was_json(&self, sheet: u32, row: u32, col: u32) -> Value {
+        json!({
+            "row": row,
+            "col": col,
+            "input": self.input_at(sheet, row, col),
+            "fmt": fmt_word(self.fmt_at(sheet, row, col)),
+        })
+    }
+
     /// One cell as the page draws it.
     fn cell_json(&self, sheet: u32, row: u32, col: u32) -> Value {
         let fmt = self.fmt_at(sheet, row, col);
@@ -839,8 +881,9 @@ impl SheetsModule {
 
     // ------------------------------------------------------------- editing
 
-    /// Sets one cell of the workbook `book` names. The reply is `{ cells: [...] }` (the cell first, then
-    /// every cell whose value changed because of it), `{ unsupported, message }`
+    /// Sets one cell of the workbook `book` names. The reply is `{ cells: [...], was: [...] }`
+    /// (the cell first, then every cell whose value changed because of it; `was` is the cell
+    /// as it was, an edit for [`apply`](Self::apply) that puts it back), `{ unsupported, message }`
     /// for a function Sheets doesn't know, or an error in plain words. A
     /// refused input changes nothing.
     pub fn set_cell(
@@ -859,22 +902,12 @@ impl SheetsModule {
         let input = kept.as_deref().unwrap_or(input);
         self.with_book(win, book, |s| {
             s.sheet(sheet)?;
+            let was = s.was_json(sheet, row, col);
             match s.engine.set(sheet as usize, row, col, input) {
                 Ok(changed) => {
-                    s.store(sheet, row, col, input);
-                    // A date typed into a cell with no format of its own shows as a date.
-                    let value = s.engine.value(sheet as usize, row, col);
-                    if s.fmt_at(sheet, row, col) == NumFmt::General && typed_a_date(input, &value) {
-                        if let Some(cell) = s
-                            .sheets
-                            .get_mut(sheet as usize)
-                            .and_then(|d| d.cells.get_mut(&(row, col)))
-                        {
-                            cell.fmt = NumFmt::Date;
-                        }
-                    }
+                    s.store_with_format(sheet, row, col, input, None);
                     s.changed();
-                    Ok(json!({ "cells": s.changed_json(&changed) }))
+                    Ok(json!({ "cells": s.changed_json(&changed), "was": [was] }))
                 }
                 Err(e) => match calc_words(e) {
                     Value::String(words) => Err(words),
@@ -947,7 +980,11 @@ impl SheetsModule {
 
     /// Applies a checked list of edits as one step: all of them or none.
     /// `old` values are put back when one of them is refused. They are for the
-    /// workbook `book` names (`info`'s), and never land in another one.
+    /// workbook `book` names (`info`'s), and never land in another one. An edit with a `fmt`
+    /// gives the cell that format; one without keeps the cell's own, and a date put into a
+    /// cell with none shows as a date, as when it is typed. The reply is
+    /// `{ cells: [...], was: [...] }`: `was` is what the cells held before, one edit for each
+    /// of `edits` (in the same order), which put back undo this step.
     pub fn apply(
         &self,
         win: u32,
@@ -972,20 +1009,26 @@ impl SheetsModule {
                 }
                 validate_cell_input(input, &name_refs).map_err(|e| e.to_string())?;
             }
-            let mut undo: Vec<(u32, u32, String)> = Vec::new();
+            // Before any of them: a cell edited twice is put back as it was before both.
+            let was: Vec<Value> = edits
+                .iter()
+                .map(|e| s.was_json(sheet, e.row, e.col))
+                .collect();
+            let mut undo: Vec<(u32, u32, String, NumFmt)> = Vec::new();
             let mut touched: Vec<Changed> = Vec::new();
             for (e, input) in edits.iter().zip(&inputs) {
                 let old = s.input_at(sheet, e.row, e.col);
+                let old_fmt = s.fmt_at(sheet, e.row, e.col);
                 match s.engine.set(sheet as usize, e.row, e.col, input) {
                     Ok(changed) => {
-                        s.store(sheet, e.row, e.col, input);
-                        undo.push((e.row, e.col, old));
+                        s.store_with_format(sheet, e.row, e.col, input, e.fmt.map(fmt_of));
+                        undo.push((e.row, e.col, old, old_fmt));
                         touched.extend(changed);
                     }
                     Err(err) => {
-                        for (row, col, old) in undo.into_iter().rev() {
+                        for (row, col, old, fmt) in undo.into_iter().rev() {
                             if s.engine.set(sheet as usize, row, col, &old).is_ok() {
-                                s.store(sheet, row, col, &old);
+                                s.store_with_format(sheet, row, col, &old, Some(fmt));
                             }
                         }
                         return Err(match calc_words(err) {
@@ -1001,7 +1044,7 @@ impl SheetsModule {
                 }
             }
             s.changed();
-            Ok(json!({ "cells": s.changed_json(&touched) }))
+            Ok(json!({ "cells": s.changed_json(&touched), "was": was }))
         })
     }
 
@@ -1905,6 +1948,7 @@ mod tests {
             row: 0,
             col: 0,
             input: input.into(),
+            fmt: None,
         };
         let first = book(m.current(1).unwrap());
         m.apply(1, first, 0, &[edit("2")]).unwrap();

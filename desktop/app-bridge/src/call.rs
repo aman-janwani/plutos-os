@@ -2042,6 +2042,11 @@ pub struct SheetEdit {
     pub row: u32,
     pub col: u32,
     pub input: String,
+    /// The number format the cell gets with it, as Undo puts a cell back. Left out, the cell
+    /// keeps its own (and one with none that is given a date shows it as a date).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fmt: Option<SheetFormat>,
 }
 
 /// A setting's value on the wire. Numbers with a fraction travel as whole

@@ -3,7 +3,8 @@
 //! Rules the wrapper adds on top of the engine:
 //! - only functions in [`SUPPORTED`] ever reach the engine (checked with `pikko-doc`'s validator);
 //! - `TODAY()` reads the date injected at construction, never the clock;
-//! - a formula that would make a cycle is refused and the cell keeps its old input.
+//! - a formula that would make a cycle is refused and the cell keeps its old input;
+//! - text such as 1.2.10 is never read as a date by the engine (see [`typed_date_as_iso`]).
 //!
 //! Rows and columns are 0-based, like `pikko_doc::CellEntry`.
 
@@ -64,12 +65,15 @@ fn is_real_date(y: i32, m: u32, d: u32) -> bool {
     (1..=days).contains(&d)
 }
 
-/// A typed date with the day and the month in some order (5/1/2026, 5-1-26, 5.1.2026) as
+/// A typed date with the day and the month in some order (5/1/2026, 5-1-26, 25.12.2026) as
 /// yyyy-mm-dd, which the engine reads the same whatever the region. The order is `order`'s
 /// when both readings are real dates, and the only real one when just one is (25/1/2026).
 /// `None` for anything else, which is then read as it always was: a year-first date
 /// (2026-12-25), a number, text, a formula. Day and month have one or two digits; the
 /// year has four, or two (00-29 is 2000-2029 and 30-99 is 1930-1999, as the engine reads them).
+/// With full stops it is a date only with a four-digit year, and only where the day comes
+/// first (Germany writes 25.12.2026; the United States never writes 12.25.2026): 1.2.10 is as
+/// often a version or a section as a date, so it stays text (the engine keeps it so too).
 /// Nothing is trimmed: the engine does not read " 5/1/2026" as a date either.
 pub fn typed_date_as_iso(input: &str, order: DateOrder) -> Option<String> {
     // The engine splits on the first of these that is in the text, in this order.
@@ -78,7 +82,12 @@ pub fn typed_date_as_iso(input: &str, order: DateOrder) -> Option<String> {
     let [a, b, y] = parts[..] else {
         return None;
     };
-    if !digits(a, &[1, 2]) || !digits(b, &[1, 2]) || !digits(y, &[2, 4]) {
+    let year_lens: &[usize] = match (sep, order) {
+        ('.', DateOrder::DayFirst) => &[4],
+        ('.', DateOrder::MonthFirst) => return None,
+        _ => &[2, 4],
+    };
+    if !digits(a, &[1, 2]) || !digits(b, &[1, 2]) || !digits(y, year_lens) {
         return None;
     }
     let (a, b): (u32, u32) = (a.parse().ok()?, b.parse().ok()?);
@@ -94,6 +103,13 @@ pub fn typed_date_as_iso(input: &str, order: DateOrder) -> Option<String> {
         .into_iter()
         .find(|&(m, d)| is_real_date(year, m, d))?;
     Some(format!("{year:04}-{month:02}-{day:02}"))
+}
+
+/// Three parts with full stops between them and no `/` or `-` (1.2.10, 25.12.2026): what the
+/// engine would read as a date by itself, in its own month-first order. Which of these are
+/// dates is [`typed_date_as_iso`]'s to say, and it gives those as yyyy-mm-dd.
+fn dotted_like_a_date(input: &str) -> bool {
+    !input.starts_with('\'') && !input.contains(['/', '-']) && input.split('.').count() == 3
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -276,6 +292,10 @@ impl Engine {
         }
         let text = if input.starts_with('=') {
             inject_today(&normalize_formula(input), self.today_days + SERIAL_OFFSET)
+        } else if dotted_like_a_date(input) {
+            // Text to the engine, which would read it as a month-first date by itself. The
+            // input kept (and saved) is still what was typed, without the '.
+            format!("'{input}")
         } else {
             input.to_string()
         };

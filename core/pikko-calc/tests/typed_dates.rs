@@ -48,7 +48,32 @@ fn an_ambiguous_date_follows_the_region() {
     assert_eq!(iso("05/01/2026", DayFirst).as_deref(), Some("2026-01-05"));
     assert_eq!(iso("5-1-2026", DayFirst).as_deref(), Some("2026-01-05"));
     assert_eq!(iso("5.1.2026", DayFirst).as_deref(), Some("2026-01-05"));
-    assert_eq!(iso("5.1.2026", MonthFirst).as_deref(), Some("2026-05-01"));
+}
+
+#[test]
+fn a_version_or_section_number_is_not_a_date() {
+    // 1.2.10 is as often a version or a section as a date. With full stops, only a date
+    // with a four-digit year, in a region that writes the day first, is read as a date.
+    for order in [DayFirst, MonthFirst] {
+        for input in [
+            "1.2.10", "1.2.26", "10.0.99", "1.2.3", "2.0.1", "12.25.26", "25.12.26",
+        ] {
+            assert_eq!(iso(input, order), None, "{input:?} {order:?}");
+        }
+    }
+    // A region that writes the month first does not write dates with full stops.
+    assert_eq!(iso("5.1.2026", MonthFirst), None);
+    assert_eq!(iso("12.25.2026", MonthFirst), None);
+    assert_eq!(iso("25.12.2026", MonthFirst), None);
+}
+
+#[test]
+fn a_dotted_date_with_a_four_digit_year_is_a_date_where_the_day_comes_first() {
+    assert_eq!(iso("25.12.2026", DayFirst).as_deref(), Some("2026-12-25"));
+    assert_eq!(iso("5.1.2026", DayFirst).as_deref(), Some("2026-01-05"));
+    assert_eq!(iso("05.01.2026", DayFirst).as_deref(), Some("2026-01-05"));
+    // The one real reading, as with slashes.
+    assert_eq!(iso("1.25.2026", DayFirst).as_deref(), Some("2026-01-25"));
 }
 
 #[test]
@@ -130,4 +155,42 @@ fn the_kept_date_is_the_day_the_person_meant() {
     let shown = e.shown(0, 0, 0, pikko_doc::NumFmt::Date);
     e.set(0, 1, 0, &shown).unwrap();
     assert_eq!(e.value(0, 1, 0), Value::Number(46027.0));
+}
+
+#[test]
+fn the_engine_keeps_text_with_full_stops_as_typed() {
+    // The engine would read 1.2.10 as 2 January 2010 by itself. Which of these are dates is
+    // decided before (typed_date_as_iso, which keeps a date as yyyy-mm-dd), never by it.
+    let mut e = Engine::new(&one_sheet(), 0);
+    for (col, input) in ["1.2.10", "1.2.26", "1.2.2026", "25.12.2026", "10.0.99"]
+        .into_iter()
+        .enumerate()
+    {
+        e.set(0, 0, col as u32, input).unwrap();
+        assert_eq!(
+            e.value(0, 0, col as u32),
+            Value::Text(input.into()),
+            "{input}"
+        );
+        assert_eq!(e.shown(0, 0, col as u32, pikko_doc::NumFmt::General), input);
+    }
+    // A number with one full stop is still a number, and a person's own ' still makes text.
+    e.set(0, 1, 0, "1.25").unwrap();
+    assert_eq!(e.value(0, 1, 0), Value::Number(1.25));
+    e.set(0, 1, 1, "'42").unwrap();
+    assert_eq!(e.value(0, 1, 1), Value::Text("42".into()));
+    // Typed over with a number, the cell is a number again.
+    e.set(0, 0, 0, "7").unwrap();
+    assert_eq!(e.value(0, 0, 0), Value::Number(7.0));
+    // A saved workbook that holds one opens with it as text too.
+    let mut wb = one_sheet();
+    wb.sheets[0].cells.push(pikko_doc::CellEntry {
+        row: 0,
+        col: 0,
+        input: "1.2.10".into(),
+        fmt: pikko_doc::NumFmt::General,
+        bold: false,
+    });
+    let e = Engine::new(&wb, 0);
+    assert_eq!(e.value(0, 0, 0), Value::Text("1.2.10".into()));
 }
