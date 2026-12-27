@@ -122,6 +122,7 @@ pub const BUILTIN_APPS: &[&str] = &[
     "org.pikkoos.Sheets",
     "org.pikkoos.Slides",
     "org.pikkoos.Terminal",
+    "org.pikkoos.Video",
     "org.pikkoos.Viewer",
 ];
 
