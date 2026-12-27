@@ -148,6 +148,9 @@ struct Inner {
     /// Windows that are gone for good (see `forget`). Their numbers never come
     /// again, so a call that names one was under way when it closed.
     gone: HashSet<u32>,
+    /// The kept text each window was offered last (see `recover_find`):
+    /// "Throw it away" there throws away that one only.
+    offered: HashMap<u32, Offered>,
 }
 
 /// Releases the "one question at a time" flag when dropped.
@@ -199,6 +202,29 @@ pub(crate) fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// A kept text as it was offered: its name, and when it was kept. The same
+/// name kept again later holds another text, one that was never offered.
+pub(crate) type Offered = (String, i64);
+
+/// Throws away the kept text of `app` that was `offered`, if it is still there
+/// as it was then and its run is gone. Nothing else goes.
+pub(crate) fn drop_offered(
+    state_dir: &Path,
+    app: &str,
+    drafts: &DraftStore,
+    offered: Option<Offered>,
+) {
+    let Some((doc, saved_at)) = offered else {
+        return;
+    };
+    let still = scan_orphans(state_dir, &pid_alive)
+        .iter()
+        .any(|d| d.app == app && d.doc == doc && d.saved_at == saved_at);
+    if still {
+        let _ = drafts.clear(&doc);
+    }
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, String> {
@@ -476,6 +502,7 @@ impl DocsModule {
             return;
         };
         inner.gone.insert(win);
+        inner.offered.remove(&win);
         if let Some(w) = inner.sessions.remove(&win).and_then(|s| s.watching) {
             self.editors.close(win, &w);
         }
@@ -1003,7 +1030,12 @@ impl DocsModule {
             return json!({ "found": false, "own": true });
         }
         match self.newest_orphan() {
-            Some(_) => json!({ "found": true, "message": KEPT_TEXT }),
+            Some(d) => {
+                if let Ok(mut inner) = lock(&self.inner) {
+                    inner.offered.insert(win, (d.doc, d.saved_at));
+                }
+                json!({ "found": true, "message": KEPT_TEXT })
+            }
             None => json!({ "found": false }),
         }
     }
@@ -1072,14 +1104,13 @@ impl DocsModule {
         })
     }
 
-    /// Throws away the kept text (the person said so).
-    pub fn recover_drop(&self) -> Value {
-        for d in scan_orphans(&self.state_dir, &pid_alive)
-            .into_iter()
-            .filter(|d| d.app == "docs")
-        {
-            let _ = self.drafts.clear(&d.doc);
-        }
+    /// Throws away the kept text window `win` was offered (the person said
+    /// so). Any other kept text stays, and is offered next.
+    pub fn recover_drop(&self, win: u32) -> Value {
+        let offered = lock(&self.inner)
+            .ok()
+            .and_then(|mut inner| inner.offered.remove(&win));
+        drop_offered(&self.state_dir, "docs", &self.drafts, offered);
         Value::Null
     }
 

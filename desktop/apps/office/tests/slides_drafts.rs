@@ -257,7 +257,7 @@ fn kept_decks_can_be_thrown_away_and_a_missing_one_is_said_plainly() {
     h.orphaned(1);
     let after_crash = h.slides();
     assert_eq!(after_crash.recover_find(1)["found"], true);
-    after_crash.recover_drop();
+    after_crash.recover_drop(1);
     assert_eq!(after_crash.recover_find(1), json!({ "found": false }));
     assert_eq!(
         after_crash.recover_take(1).unwrap_err(),

@@ -45,8 +45,8 @@ use uuid::Uuid;
 use crate::onlyoffice::Handoff;
 
 use crate::docs::{
-    CLOSED, DocsModule, GENERIC, MakeStart, Waiter, file_name, lock, mime_of, next_session,
-    now_unix, save_words, stem, write_atomic,
+    CLOSED, DocsModule, GENERIC, MakeStart, Offered, Waiter, drop_offered, file_name, lock,
+    mime_of, next_session, now_unix, save_words, stem, write_atomic,
 };
 
 /// The extension of Pikko's own deck files.
@@ -174,6 +174,9 @@ struct Inner {
     /// Windows that are gone for good (see `forget`). Their numbers never come
     /// again, so a call that names one was under way when it closed.
     gone: HashSet<u32>,
+    /// The kept text each window was offered last (see `recover_find`):
+    /// "Throw it away" there throws away that one only.
+    offered: HashMap<u32, Offered>,
 }
 
 pub struct SlidesModule {
@@ -281,6 +284,7 @@ impl SlidesModule {
         if let Ok(mut inner) = lock(&self.inner) {
             inner.gone.insert(win);
             inner.sessions.remove(&win);
+            inner.offered.remove(&win);
         }
         if !keep_draft {
             let _ = self.drafts.clear(&self.draft_key(win));
@@ -612,7 +616,12 @@ impl SlidesModule {
             return json!({ "found": false, "own": true });
         }
         match self.newest_orphan() {
-            Some(_) => json!({ "found": true, "message": KEPT_DECK }),
+            Some(d) => {
+                if let Ok(mut inner) = lock(&self.inner) {
+                    inner.offered.insert(win, (d.doc, d.saved_at));
+                }
+                json!({ "found": true, "message": KEPT_DECK })
+            }
             None => json!({ "found": false }),
         }
     }
@@ -686,14 +695,13 @@ impl SlidesModule {
         })
     }
 
-    /// Throws away the kept decks (the person said so).
-    pub fn recover_drop(&self) -> Value {
-        for d in scan_orphans(&self.state_dir, &pid_alive)
-            .into_iter()
-            .filter(|d| d.app == "slides")
-        {
-            let _ = self.drafts.clear(&d.doc);
-        }
+    /// Throws away the kept deck window `win` was offered (the person said
+    /// so). Any other kept deck stays, and is offered next.
+    pub fn recover_drop(&self, win: u32) -> Value {
+        let offered = lock(&self.inner)
+            .ok()
+            .and_then(|mut inner| inner.offered.remove(&win));
+        drop_offered(&self.state_dir, "slides", &self.drafts, offered);
         Value::Null
     }
 

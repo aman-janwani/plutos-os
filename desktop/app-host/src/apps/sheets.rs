@@ -249,9 +249,9 @@ impl AppBackend for SheetsApp {
             AppCall::SheetsKeepMine { book } => self.module.keep_mine(win, book),
             AppCall::SheetsTakeTheirs => self.blocking(move |m| m.take_theirs(win, &roots)).await,
             AppCall::SheetsAutosave { book } => self.blocking(move |m| m.autosave(win, book)).await,
-            AppCall::SheetsRecoverFind => self.blocking(|m| Ok(m.recover_find())).await,
+            AppCall::SheetsRecoverFind => self.blocking(move |m| Ok(m.recover_find(win))).await,
             AppCall::SheetsRecoverTake => self.blocking(move |m| m.recover_take(win)).await,
-            AppCall::SheetsRecoverDrop => self.blocking(|m| Ok(m.recover_drop())).await,
+            AppCall::SheetsRecoverDrop => self.blocking(move |m| Ok(m.recover_drop(win))).await,
             AppCall::SheetsEditInOnlyOffice { step } => {
                 let module = self.module.clone();
                 self.rt()?

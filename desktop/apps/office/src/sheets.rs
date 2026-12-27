@@ -45,8 +45,8 @@ use pikko_shell_core::agent::AgentClient;
 use serde_json::{Value, json};
 
 use crate::docs::{
-    CHOOSE_FIRST, CLOSED, GENERIC, SAVE_FIRST, file_name, lock, next_session, now_unix, plain_or,
-    save_words, stem, text_of, where_of, write_atomic,
+    CHOOSE_FIRST, CLOSED, GENERIC, Offered, SAVE_FIRST, drop_offered, file_name, lock,
+    next_session, now_unix, plain_or, save_words, stem, text_of, where_of, write_atomic,
 };
 use crate::onlyoffice::Handoff;
 use crate::watch::{self, Editors, Watching};
@@ -441,6 +441,9 @@ struct Inner {
     /// Windows that are gone for good (see `forget`). Their numbers never come
     /// again, so a call that names one was under way when it closed.
     gone: HashSet<u32>,
+    /// The kept text each window was offered last (see `recover_find`):
+    /// "Throw it away" there throws away that one only.
+    offered: HashMap<u32, Offered>,
 }
 
 pub struct SheetsModule {
@@ -635,6 +638,7 @@ impl SheetsModule {
             return;
         };
         inner.gone.insert(win);
+        inner.offered.remove(&win);
         if let Some(w) = inner.sessions.remove(&win).and_then(|s| s.watching) {
             self.editors.close(win, &w);
         }
@@ -1520,9 +1524,14 @@ impl SheetsModule {
     }
 
     /// Whether a workbook was kept from an earlier run whose owner is gone.
-    pub fn recover_find(&self) -> Value {
+    pub fn recover_find(&self, win: u32) -> Value {
         match self.newest_orphan() {
-            Some(_) => json!({ "found": true, "message": KEPT_TEXT }),
+            Some(d) => {
+                if let Ok(mut inner) = lock(&self.inner) {
+                    inner.offered.insert(win, (d.doc, d.saved_at));
+                }
+                json!({ "found": true, "message": KEPT_TEXT })
+            }
             None => json!({ "found": false }),
         }
     }
@@ -1551,14 +1560,13 @@ impl SheetsModule {
         Ok(info)
     }
 
-    /// Throws away the kept workbooks (the person said so).
-    pub fn recover_drop(&self) -> Value {
-        for d in scan_orphans(&self.state_dir, &pid_alive)
-            .into_iter()
-            .filter(|d| d.app == "sheets")
-        {
-            let _ = self.drafts.clear(&d.doc);
-        }
+    /// Throws away the kept workbook window `win` was offered (the person said
+    /// so). Any other kept workbook stays, and is offered next.
+    pub fn recover_drop(&self, win: u32) -> Value {
+        let offered = lock(&self.inner)
+            .ok()
+            .and_then(|mut inner| inner.offered.remove(&win));
+        drop_offered(&self.state_dir, "sheets", &self.drafts, offered);
         Value::Null
     }
 
