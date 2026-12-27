@@ -11,6 +11,7 @@ use pikko_shell_core::pap_rights::{
 
 const MAIL: &str = "org.example.Mail";
 const CONTACTS: &str = "org.pikkoos.Contacts";
+const EDITOR: &str = "org.pikkoos.Editor";
 const KEEPASS: &str = "org.keepassxc.KeePassXC";
 
 /// A fresh folder of this test's own.
@@ -42,9 +43,10 @@ fn set(app: &str, rights: u8, flags: u32) -> AdminOp {
 #[test]
 fn builtin_defaults_match_spec_table() {
     // see on, see text on, act on (asks first by tier), pixels off, teach on.
-    // Contacts waits for the person's answer, as an app from outside does.
+    // Contacts and the Text editor wait for the person's answer, as an app
+    // from outside does.
     let want = |id: &str| match id {
-        CONTACTS => Rights::TEACH,
+        CONTACTS | EDITOR => Rights::TEACH,
         _ => Rights::SEE | Rights::SEE_TEXT | Rights::ACT | Rights::TEACH,
     };
     for id in BUILTIN_APPS {
@@ -168,27 +170,30 @@ fn never_show_app_cannot_be_granted() {
 
 #[test]
 fn never_show_reaches_an_app_that_asks_first() {
-    // Contacts is built in but asks first: a never-show choice about it
-    // must reach the compositor, and a saved yes must not outlive it.
-    let mut saved = RightsFile::default();
-    saved.apps.insert(CONTACTS.into(), FIRST_USE_YES);
-    let list = NeverShow::from_read(Ok("bundle_ids = [\"org.pikkoos.Contacts\"]\n".into()));
-    let mut t = RightsTable::new(saved.clone(), list);
-    assert_eq!(t.wanted().get(CONTACTS), Some(&(0, NEVER_READABLE)));
-    assert_eq!(t.grant(CONTACTS, FIRST_USE_YES, GrantUntil::Session), None);
-    assert_eq!(t.set_rights(CONTACTS, FIRST_USE_YES), Err(NEVER_SHOWN));
-    let ops = t.sync();
-    assert!(ops.contains(&set(CONTACTS, 0, NEVER_READABLE)), "{ops:?}");
-    // A never-show list that can't be read: its saved yes goes too.
-    let t = RightsTable::new(saved, NeverShow::everything());
-    assert_eq!(t.wanted().get(CONTACTS), Some(&(0, NEVER_READABLE)));
-    // The built-in apps that don't ask first keep their defaults.
-    let notes = "org.pikkoos.Notes";
-    assert!(BUILTIN_APPS.contains(&notes));
-    assert_eq!(
-        t.wanted().get(notes),
-        Some(&(defaults_for(notes, true).bits(), 0))
-    );
+    // Contacts and the Text editor are built in but ask first: a never-show
+    // choice about one must reach the compositor, and a saved yes must not
+    // outlive it.
+    for app in [CONTACTS, EDITOR] {
+        let mut saved = RightsFile::default();
+        saved.apps.insert(app.into(), FIRST_USE_YES);
+        let list = NeverShow::from_read(Ok(format!("bundle_ids = [\"{app}\"]\n")));
+        let mut t = RightsTable::new(saved.clone(), list);
+        assert_eq!(t.wanted().get(app), Some(&(0, NEVER_READABLE)), "{app}");
+        assert_eq!(t.grant(app, FIRST_USE_YES, GrantUntil::Session), None);
+        assert_eq!(t.set_rights(app, FIRST_USE_YES), Err(NEVER_SHOWN));
+        let ops = t.sync();
+        assert!(ops.contains(&set(app, 0, NEVER_READABLE)), "{ops:?}");
+        // A never-show list that can't be read: its saved yes goes too.
+        let t = RightsTable::new(saved, NeverShow::everything());
+        assert_eq!(t.wanted().get(app), Some(&(0, NEVER_READABLE)), "{app}");
+        // The built-in apps that don't ask first keep their defaults.
+        let notes = "org.pikkoos.Notes";
+        assert!(BUILTIN_APPS.contains(&notes));
+        assert_eq!(
+            t.wanted().get(notes),
+            Some(&(defaults_for(notes, true).bits(), 0))
+        );
+    }
 }
 
 #[test]

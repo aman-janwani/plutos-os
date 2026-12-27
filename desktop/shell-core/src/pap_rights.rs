@@ -279,7 +279,7 @@ impl RightsTable {
     }
 
     /// A built-in app that doesn't ask first: the never-show list can't
-    /// take its defaults. One of `ASKED_FIRST` (Contacts) is built in but
+    /// take its defaults. One of `ASKED_FIRST` (Contacts, Text editor) is built in but
     /// counts as an app from outside here, so never-show reaches it.
     fn trusted(&self, app_id: &str) -> bool {
         self.builtin.contains(app_id) && !asks_first(app_id)

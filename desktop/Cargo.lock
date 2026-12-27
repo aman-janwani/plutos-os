@@ -2533,6 +2533,7 @@ dependencies = [
  "flate2",
  "iana-time-zone",
  "roxmltree",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

@@ -589,8 +589,9 @@ fn no_call_takes_a_path_or_command() {
         // and app pages: 4; its picks, updates, Open and Save: 5; charts and
         // ratings: 2; events: 1. Office's `office_preview`. Suggestions for
         // repeated jobs: 3.
-        // Contacts: 11. The Video player's 10. Calendar's 11.
-        362,
+        // Contacts: 11. The Video player's 10. Calendar's 11. The text
+        // editor's 12 (one is Viewer's).
+        374,
         "{call_inline}"
     );
 
@@ -1284,6 +1285,92 @@ fn the_calendar_calls_are_bounded() {
         typed(&[("first", "".into())]),
     ] {
         assert!(decode(AppId::Calendar, &raw).is_err(), "{raw}");
+    }
+}
+
+#[test]
+fn the_editors_calls_belong_to_the_editor_alone() {
+    assert_eq!(AppId::Editor.app_id(), "org.pikkoos.Editor");
+    let find = r#""needle":"tea","match_case":false,"whole_word":true"#;
+    let every_answer = r#"["keep_encoding","utf8","lose_bytes","replace"]"#;
+    for (name, args) in [
+        ("editor_open", String::new()),
+        ("editor_change", r#"{"at":3,"del":1,"text":"א\n"}"#.into()),
+        (
+            "editor_save",
+            format!(r#"{{"copy":false,"answers":{every_answer}}}"#),
+        ),
+        ("editor_find", format!("{{{find}}}")),
+        ("editor_replace_all", format!(r#"{{{find},"with":""}}"#)),
+        ("editor_pick", String::new()),
+        ("editor_new", String::new()),
+        ("editor_check", String::new()),
+        ("editor_settle", r#"{"mine":true}"#.into()),
+        ("editor_take", String::new()),
+        ("editor_discard", String::new()),
+    ] {
+        let raw = call(name, &args).replace(r#","args":}"#, "}");
+        let env = decode(AppId::Editor, &raw).unwrap_or_else(|e| panic!("{raw}: {e:?}"));
+        assert_eq!(env.body.namespace(), AppNs::Editor, "{raw}");
+        for other in [AppId::Viewer, AppId::Notes, AppId::Files, AppId::Docs] {
+            assert!(decode(other, &raw).is_err(), "{other:?} {raw}");
+        }
+    }
+    let edit = r#"{"id":7,"body":{"call":"viewer_edit"}}"#;
+    assert!(decode(AppId::Viewer, edit).is_ok());
+    for other in [AppId::Editor, AppId::Notes, AppId::Files] {
+        assert!(decode(other, edit).is_err(), "{other:?}");
+    }
+    for ns in ALL_NS {
+        assert_eq!(allowed(AppId::Editor, ns), ns == AppNs::App, "{ns:?}");
+    }
+}
+
+#[test]
+fn the_editors_calls_are_bounded_and_name_no_file() {
+    let change = |n: usize| {
+        let text = "ழ".repeat(n);
+        call(
+            "editor_change",
+            &format!(r#"{{"at":0,"del":0,"text":"{text}"}}"#),
+        )
+    };
+    let find = |call_name: &str, n: usize, with: &str| {
+        let needle = "ழ".repeat(n);
+        call(
+            call_name,
+            &format!(r#"{{"needle":"{needle}","match_case":true,"whole_word":true{with}}}"#),
+        )
+    };
+    let with = |n: usize| format!(r#","with":"{}""#, "ழ".repeat(n));
+    for raw in [
+        change(16 * 1024),
+        find("editor_find", 1_000, ""),
+        find("editor_replace_all", 1_000, &with(1_000)),
+    ] {
+        assert!(decode(AppId::Editor, &raw).is_ok(), "{raw}");
+    }
+    for raw in [
+        change(16 * 1024 + 1),
+        find("editor_find", 1_001, ""),
+        find("editor_replace_all", 1_001, &with(1)),
+        find("editor_replace_all", 1, &with(1_001)),
+        call("editor_change", r#"{"at":-1,"del":0,"text":"x"}"#),
+        call("editor_open", r#"{"path":"/etc/passwd"}"#),
+        call(
+            "editor_save",
+            r#"{"copy":true,"answers":[],"path":"/etc/passwd"}"#,
+        ),
+        call("editor_save", r#"{"copy":true,"answers":["yes"]}"#),
+        call(
+            "editor_save",
+            r#"{"copy":true,"answers":["utf8","utf8","utf8","utf8","utf8"]}"#,
+        ),
+    ] {
+        assert!(
+            matches!(decode(AppId::Editor, &raw), Err(AppError::Malformed(_))),
+            "{raw}"
+        );
     }
 }
 

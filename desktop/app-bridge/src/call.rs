@@ -41,6 +41,7 @@ pub enum AppId {
     Notes,
     Files,
     Viewer,
+    Editor,
     /// "Make Pikko your desktop" (`pikko-app convert`, started by
     /// `pikko-convert`). Its only permission is the `convert` namespace.
     Convert,
@@ -82,6 +83,7 @@ impl AppId {
             AppId::Notes => "org.pikkoos.Notes",
             AppId::Files => "org.pikkoos.Files",
             AppId::Viewer => "org.pikkoos.Viewer",
+            AppId::Editor => "org.pikkoos.Editor",
             AppId::Convert => "org.pikkoos.Convert",
             AppId::HwCheck => "org.pikkoos.HwCheck",
             AppId::Store => "org.pikkoos.AppStore",
@@ -131,12 +133,13 @@ pub const SETTINGS_PAGES: [&str; 20] = [
 /// aliases (`docs`, `sheets`, `slides`) included. The host's command line
 /// knows no other old words, and apps-gen refuses an app in its own folder
 /// whose command or alias is one of these.
-pub const LEGACY_COMMANDS: [&str; 18] = [
+pub const LEGACY_COMMANDS: [&str; 19] = [
     "calculator",
     "contacts",
     "notes",
     "files",
     "viewer",
+    "editor",
     "convert",
     "hwcheck",
     "store",
@@ -1760,6 +1763,48 @@ pub enum AppCall {
     /// Like `ViewerInfo` it has no argument; the reply carries the token the
     /// page reads the bytes from, at `pikko://app/viewer/doc/<token>`.
     ViewerPdfInfo,
+    /// Viewer: opens this window's file in the text editor.
+    ViewerEdit,
+    /// Text editor: this window's text (an [`EditorView`]). No call names a file.
+    EditorOpen,
+    /// Text editor: puts `text` in place of `del` UTF-16 units at `at`.
+    EditorChange {
+        at: u32,
+        del: u32,
+        text: String,
+    },
+    /// Text editor: saves. `copy`: where the person chooses; `answers`: to what earlier tries asked.
+    EditorSave {
+        copy: bool,
+        answers: Vec<EditorAnswer>,
+    },
+    /// Text editor: where `needle` is.
+    EditorFind {
+        needle: String,
+        match_case: bool,
+        whole_word: bool,
+    },
+    /// Text editor: replaces every match.
+    EditorReplaceAll {
+        needle: String,
+        with: String,
+        match_case: bool,
+        whole_word: bool,
+    },
+    /// Text editor: opens a file the person chooses: here if the window is empty, else in another.
+    EditorPick,
+    /// Text editor: a new window with an empty text.
+    EditorNew,
+    /// Text editor: whether the file is still as it was read.
+    EditorCheck,
+    /// Text editor: the file changed. Goes on with the text here (`mine`), or gets the file's.
+    EditorSettle {
+        mine: bool,
+    },
+    /// Text editor: the page shows the file's text that `EditorSettle` gave, so goes on with it.
+    EditorTake,
+    /// Text editor: closes the window and lets its unsaved text go.
+    EditorDiscard,
 }
 
 /// The Office-style copies an app can write beside a document.
@@ -2177,6 +2222,130 @@ pub struct ViewerChunk {
     pub lossy: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub enum EditorLines {
+    Unix,
+    Windows,
+    OldMac,
+}
+
+/// What a window's file is, or will be.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct EditorFile {
+    /// Cleaned for showing.
+    pub name: String,
+    /// It has a file: false until a new text is saved.
+    pub saved: bool,
+    pub encoding: String,
+    pub lines: EditorLines,
+    /// More than one kind of line ending: a save makes them all alike.
+    pub mixed: bool,
+    /// Some bytes couldn't be read and show as U+FFFD.
+    pub lossy: bool,
+}
+
+/// The reply to `EditorOpen`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct EditorView {
+    pub file: EditorFile,
+    /// The whole text, exactly as it is; never markup.
+    pub text: String,
+    pub unsaved: bool,
+    /// The text was kept when the editor last stopped without saving it.
+    pub kept: bool,
+    /// Why the file this window was opened for isn't shown.
+    pub problem: Option<String>,
+}
+
+/// The reply to `EditorChange`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct EditorChanged {
+    /// How long the host's text is, in UTF-16 units.
+    pub len: u32,
+    pub unsaved: bool,
+}
+
+/// The reply to `EditorSave`. Those after `Cancelled` are questions: nothing was written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub enum EditorSaved {
+    Saved {
+        file: EditorFile,
+        unsaved: bool,
+    },
+    Cancelled,
+    /// The file isn't UTF-8: keep its encoding?
+    Encoding {
+        encoding: String,
+    },
+    /// `ch`, on `line` (from 1), can't be stored in the file's encoding.
+    Character {
+        ch: String,
+        line: u32,
+        encoding: String,
+    },
+    /// Bytes that couldn't be read would be lost.
+    Lossy,
+    /// Another program changed the file.
+    Changed,
+    /// The file was moved or deleted.
+    Gone,
+    /// The person may not write to the file.
+    ReadOnly,
+}
+
+/// What the person answered to an [`EditorSaved`] question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub enum EditorAnswer {
+    KeepEncoding,
+    Utf8,
+    LoseBytes,
+    Replace,
+}
+
+/// The reply to `EditorFind`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct EditorFound {
+    pub count: u32,
+    /// Where each of the first 100,000 starts and ends, by turns, in UTF-16 units.
+    pub at: Vec<u32>,
+}
+
+/// The reply to `EditorReplaceAll`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct EditorReplaced {
+    pub count: u32,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub enum EditorDisk {
+    Same,
+    Changed,
+    Gone,
+}
+
+/// What the host tells a text editor page on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "event", content = "data", rename_all = "snake_case")]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub enum EditorEvent {
+    /// Whether the copy of the unsaved text could be written; said when it changes.
+    EditorDraft { ok: bool },
+}
+
 /// The Calculator's tabs. There is no currency tab (ruling 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -2313,6 +2482,7 @@ pub enum AppNs {
     Notes,
     Files,
     Viewer,
+    Editor,
     Agent,
     /// Only the Convert app's.
     Convert,
@@ -2746,9 +2916,21 @@ impl AppCall {
             | AppCall::VideoFullScreen { .. }
             | AppCall::VideoSubtitles { .. }
             | AppCall::VideoControls { .. } => AppNs::Video,
-            AppCall::ViewerInfo | AppCall::ViewerText { .. } | AppCall::ViewerPdfInfo => {
-                AppNs::Viewer
-            }
+            AppCall::ViewerInfo
+            | AppCall::ViewerText { .. }
+            | AppCall::ViewerPdfInfo
+            | AppCall::ViewerEdit => AppNs::Viewer,
+            AppCall::EditorOpen
+            | AppCall::EditorChange { .. }
+            | AppCall::EditorSave { .. }
+            | AppCall::EditorFind { .. }
+            | AppCall::EditorReplaceAll { .. }
+            | AppCall::EditorPick
+            | AppCall::EditorNew
+            | AppCall::EditorCheck
+            | AppCall::EditorSettle { .. }
+            | AppCall::EditorTake
+            | AppCall::EditorDiscard => AppNs::Editor,
         }
     }
 }
@@ -2767,6 +2949,7 @@ pub fn allowed(a: AppId, ns: AppNs) -> bool {
         AppId::Notes => matches!(ns, AppNs::App | AppNs::Notes),
         AppId::Files => matches!(ns, AppNs::App | AppNs::Files | AppNs::Agent),
         AppId::Viewer => matches!(ns, AppNs::App | AppNs::Viewer),
+        AppId::Editor => matches!(ns, AppNs::App | AppNs::Editor),
         // The convert bundle may make a ConvertCall and the host's own calls,
         // nothing else: no Files, Agent, Notes, Calc or Viewer call.
         AppId::Convert => matches!(ns, AppNs::App | AppNs::Convert),
