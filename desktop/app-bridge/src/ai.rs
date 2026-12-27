@@ -273,3 +273,56 @@ pub enum AiEvent {
     DeviceOnly { on: bool },
     Changed,
 }
+
+/// What a connector's tool does, as Plutos reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub enum AiConnectorKind {
+    Read,
+    Change,
+    Send,
+    Delete,
+    Pay,
+}
+
+/// One tool of a connector.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct AiConnectorTool {
+    /// The server's own name for it.
+    pub name: String,
+    pub title: Option<String>,
+    pub kind: AiConnectorKind,
+    /// The assistant may use it now (it still asks each time).
+    pub usable: bool,
+    /// Why not, in plain words.
+    pub note: Option<String>,
+}
+
+/// One connector: a remote MCP server the person added.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct AiConnector {
+    pub id: String,
+    pub name: String,
+    /// Shown to the person; never sent back by the page.
+    pub address: String,
+    pub has_token: bool,
+    pub changes_allowed: bool,
+    /// A tool changed what it says it does: every tool is held until the
+    /// person accepts it (`AiConnectorRefresh`).
+    pub changed: bool,
+    pub tools: Vec<AiConnectorTool>,
+}
+
+/// The reply to the `AiConnector*` calls.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct AiConnectorsReply {
+    pub connectors: Vec<AiConnector>,
+    /// "This device only" is on: no connector is used.
+    pub device_only: bool,
+    /// What just happened, in plain words.
+    pub message: Option<String>,
+}

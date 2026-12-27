@@ -45,10 +45,11 @@ mod video;
 pub use access::AccessReply;
 pub use accounts::{AccountView, AccountsListReply, PasswordChangeReply};
 pub use ai::{
-    AiAppChoice, AiCloudLogItem, AiEvent, AiFeed, AiFormality, AiKeyReply, AiNeverShowReply,
-    AiNotesCloud, AiNoticed, AiOverviewReply, AiPapApp, AiPapReply, AiPapSite, AiPapSwitches,
-    AiPrefChoice, AiPrefsView, AiPrivacyReply, AiRepeatsReply, AiSpendView, AiStatusView, AiTier,
-    AiTierChoice, AiTierView, AiTone,
+    AiAppChoice, AiCloudLogItem, AiConnector, AiConnectorKind, AiConnectorTool, AiConnectorsReply,
+    AiEvent, AiFeed, AiFormality, AiKeyReply, AiNeverShowReply, AiNotesCloud, AiNoticed,
+    AiOverviewReply, AiPapApp, AiPapReply, AiPapSite, AiPapSwitches, AiPrefChoice, AiPrefsView,
+    AiPrivacyReply, AiRepeatsReply, AiSpendView, AiStatusView, AiTier, AiTierChoice, AiTierView,
+    AiTone,
 };
 pub use apps::{
     AppChoice, AppsDefaultsReply, AppsPermissionsReply, AppsStartupReply, DefaultKind, DefaultRow,
