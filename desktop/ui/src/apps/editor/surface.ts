@@ -458,7 +458,8 @@ export class Surface {
       this.read();
       this.reveal(this.sel.focus);
       requestAnimationFrame(() => {
-        this.read();
+        // This may be the first to see the move: the event for it then finds nothing new.
+        this.selected();
         this.reveal(this.sel.focus);
       });
     }

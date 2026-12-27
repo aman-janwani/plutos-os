@@ -158,6 +158,23 @@ test("changes across lines, words and blocks", async ({ page }) => {
   await both(page, before);
 });
 
+test("the footer follows an arrow key when the page draws before it hears of the move", async ({ page }) => {
+  await open(page, { text: lines(5) });
+  await page.keyboard.press("Control+Home");
+  await expect(where(page)).toHaveText("Line 1, column 1");
+  // The browser's word that the caret moved comes after two frames, as it can on a busy computer.
+  await page.evaluate(() => {
+    const later = (e: Event) => {
+      if (!e.isTrusted) return;
+      e.stopImmediatePropagation();
+      requestAnimationFrame(() => requestAnimationFrame(() => document.dispatchEvent(new Event("selectionchange"))));
+    };
+    window.addEventListener("selectionchange", later, true);
+  });
+  await page.keyboard.press("ArrowDown");
+  await expect(where(page)).toHaveText("Line 2, column 1");
+});
+
 test("undo and redo go by words", async ({ page }) => {
   await open(page);
   await page.keyboard.type("one two");
