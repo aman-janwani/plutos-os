@@ -327,6 +327,10 @@ impl AppBackend for DocsApp {
         self.module.forget(session, keep_draft);
     }
 
+    fn keeps_unsaved_work(&self) -> bool {
+        true
+    }
+
     fn window_title(&self) -> Option<String> {
         Some("Docs".to_owned())
     }

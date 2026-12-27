@@ -210,6 +210,13 @@ pub trait AppBackend {
     /// about its unsaved text, so that is kept for a later run.
     fn forget(&self, _session: u32, _keep_draft: bool) {}
 
+    /// Whether the app keeps what the person has typed but not saved, so that
+    /// a later run offers it again. Only these may tell the person, on the
+    /// card shown after its page crashes, that their work is kept.
+    fn keeps_unsaved_work(&self) -> bool {
+        false
+    }
+
     /// The app was started again, with these files, while `window` is open: whether
     /// that one takes them. Files without a taker open a window of their own.
     fn takes(&self, _targets: &[TokenTarget], _window: &WindowHandle) -> bool {

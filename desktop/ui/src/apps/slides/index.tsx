@@ -11,7 +11,7 @@ import { appCall, onHostEvent } from "@plutos/app/appbridge";
 import { registerUndoVerb, registerVerb, type VerbResult } from "@plutos/app/pap/verbs";
 import type { OfficeTemplate } from "../../gen/apps/OfficeTemplate";
 import { type AppApi, startApp } from "@plutos/app";
-import { byteLength, CHOOSE_FIRST, MAX_BODY_BYTES, splitChunks } from "../docs/upload";
+import { byteLength, CHOOSE_FIRST, MAX_BODY_BYTES, MAX_DRAFT_BYTES, splitChunks } from "../docs/upload";
 import { BarIcon, type BarItem, BarKey, BarLine, BarPick, EditorBar } from "../office/EditorBar";
 import { useOnlyOffice } from "../office/OnlyOffice";
 import { documentsChanged, done, failed, Loads, refused, startPap, UndoTokens, useSettle } from "@plutos/app/frame/pap";
@@ -23,6 +23,9 @@ import "./slides.css";
 import { blankSlide, type Deck, type Layout, LAYOUT_LABEL, LAYOUTS, MAX_SLIDES, type Slide, THEME_LABEL, THEMES, type Theme, words } from "./types";
 
 const MAX_UNDO = 100;
+/** How often a changed deck is kept in the draft slot. */
+export const AUTOSAVE_MS = 5000;
+export const AUTOSAVE_OFF = "Autosave is off for this large deck.";
 /** A pause this long in the typing starts another step of undo. */
 const TYPING_MS = 700;
 const TOO_BIG = "This deck is too big to save. The limit is 5 MB of text, so remove some slides or split it into two decks.";
@@ -76,9 +79,11 @@ function loadBody(url: string): Promise<Deck> {
   });
 }
 
-/** Sends the deck `doc` names up in chunks and makes the closing call. */
-async function upload(doc: number, deck: Deck): Promise<{ name?: string }> {
-  const text = JSON.stringify(deck);
+const two = (n: number): string => String(n).padStart(2, "0");
+const clock = (d: Date): string => `${two(d.getHours())}:${two(d.getMinutes())}`;
+
+/** Sends `text`, the deck `doc` names, up in chunks and makes the closing call `finish` with the upload's number. */
+async function uploadText(doc: number, text: string, finish: (upload: number) => Promise<unknown>): Promise<unknown> {
   const total = byteLength(text);
   if (total > MAX_BODY_BYTES) throw new Error(TOO_BIG);
   const begun = (await appCall({ call: "slides_save_begin", args: { doc, total } })) as { upload: number };
@@ -86,7 +91,12 @@ async function upload(doc: number, deck: Deck): Promise<{ name?: string }> {
   for (let seq = 0; seq < chunks.length; seq++) {
     await appCall({ call: "slides_save_chunk", args: { doc, upload: begun.upload, seq, text: chunks[seq] ?? "" } });
   }
-  return (await appCall({ call: "slides_save_end", args: { doc, upload: begun.upload } })) as { name?: string };
+  return finish(begun.upload);
+}
+
+/** Sends the deck `doc` names up in chunks and saves it. */
+async function upload(doc: number, deck: Deck): Promise<{ name?: string }> {
+  return (await uploadText(doc, JSON.stringify(deck), (up) => appCall({ call: "slides_save_end", args: { doc, upload: up } }))) as { name?: string };
 }
 
 function Slides({ app }: { app: AppApi }) {
@@ -104,6 +114,10 @@ function Slides({ app }: { app: AppApi }) {
   const [showing, setShowing] = useState<Showing>(null);
   const [confirm, setConfirm] = useState<((c: Choice) => void) | null>(null);
   const [make, setMake] = useState<string | null>(null);
+  /** The words offering a deck an earlier run kept; null when nothing is on offer. */
+  const [recover, setRecover] = useState<string | null>(null);
+  const [autosaveOff, setAutosaveOff] = useState(false);
+  const [draftAt, setDraftAt] = useState<string | null>(null);
   const undo = useRef<Deck[]>([]);
   const redo = useRef<Deck[]>([]);
   /** The text the last change typed in, and when: more of it is the same step. */
@@ -121,7 +135,7 @@ function Slides({ app }: { app: AppApi }) {
   // `doc` names the deck shown, `held` the last one the host said it holds,
   // `opening` counts the decks being opened, and `leaving` is the deck the
   // person said not to save.
-  const cur = useRef({ doc: 0, held: 0, opening: 0, leaving: null as Deck | null, deck: null as Deck | null, index: 0, dirty: false, hasFile: false, showing: null as Showing, saving: false, shown: 0 });
+  const cur = useRef({ doc: 0, held: 0, opening: 0, leaving: null as Deck | null, deck: null as Deck | null, index: 0, dirty: false, hasFile: false, showing: null as Showing, saving: false, shown: 0, changed: false, drafting: false });
   cur.current.deck = deck;
   cur.current.index = index;
   cur.current.dirty = dirty;
@@ -133,8 +147,17 @@ function Slides({ app }: { app: AppApi }) {
   const put = (d: Deck | null, unsaved: boolean) => {
     cur.current.deck = d;
     cur.current.dirty = unsaved;
+    // What is unsaved is kept in the draft slot at the next beat.
+    cur.current.changed = unsaved;
+    if (unsaved) setDraftAt(null);
     setDeck(d);
     setDirty(unsaved);
+  };
+
+  /** The deck isn't left after all: its unsaved changes are kept again. */
+  const stay = () => {
+    cur.current.leaving = null;
+    if (cur.current.dirty) cur.current.changed = true;
   };
 
   useEffect(() => {
@@ -187,7 +210,7 @@ function Slides({ app }: { app: AppApi }) {
       return await open();
     } finally {
       setOpening(--cur.current.opening > 0);
-      cur.current.leaving = null;
+      stay();
     }
   };
 
@@ -228,6 +251,8 @@ function Slides({ app }: { app: AppApi }) {
     setIndex(0);
     setName(r.name ?? "Untitled");
     setHasFile(!!r.saved);
+    setAutosaveOff(false);
+    setDraftAt(null);
     setNotice(null);
     return true;
   };
@@ -257,6 +282,7 @@ function Slides({ app }: { app: AppApi }) {
       // Changed while the save ran: still unsaved.
       if (cur.current.deck === sent) {
         cur.current.dirty = false;
+        cur.current.changed = false;
         setDirty(false);
       }
       setNotice({ text: "Saved.", bad: false });
@@ -286,6 +312,13 @@ function Slides({ app }: { app: AppApi }) {
         if (c === "cancel") resolve(false);
         else if (c === "discard") {
           cur.current.leaving = cur.current.deck;
+          // Not kept: the person said these changes can go.
+          cur.current.changed = false;
+          try {
+            await appCall({ call: "slides_draft_clear", args: { doc: cur.current.doc } });
+          } catch (e) {
+            report("slides_draft_clear", e);
+          }
           resolve(true);
         }
         // Changed again while it was saved: asked again.
@@ -321,7 +354,7 @@ function Slides({ app }: { app: AppApi }) {
     } catch (e) {
       setNotice({ text: words(e), bad: true });
     } finally {
-      cur.current.leaving = null;
+      stay();
     }
   };
 
@@ -534,16 +567,109 @@ function Slides({ app }: { app: AppApi }) {
   useEffect(() => {
     void (async () => {
       try {
-        const launch = app.launch as { open?: string[]; template?: OfficeTemplate | null } | null;
-        const token = launch?.open?.[0];
-        if (token) await openToken(token);
-        else if (launch?.template) await load({ call: "slides_new_from_template", args: { template: launch.template } });
+        // A page that started again after its web process died or the app was
+        // hidden: this window's own unsaved deck is still kept, so put it back
+        // instead of starting over (which would throw it away).
+        let back = false;
+        let said: string | null = null;
+        try {
+          const own = ((await appCall({ call: "slides_recover_find" })) as { own?: boolean } | null)?.own === true;
+          if (own) back = await openKept();
+        } catch (e) {
+          report("slides_resume", e);
+          said = words(e);
+        }
+        if (!back) {
+          const launch = app.launch as { open?: string[]; template?: OfficeTemplate | null } | null;
+          const token = launch?.open?.[0];
+          if (token) await openToken(token);
+          else if (launch?.template) await load({ call: "slides_new_from_template", args: { template: launch.template } });
           else await load({ call: "slides_new" });
+          // The deck that couldn't be put back is kept aside by the host; the person is told.
+          if (said) setNotice({ text: said, bad: true });
+        }
       } catch (e) {
         setNotice({ text: words(e), bad: true });
       }
+      try {
+        const r = (await appCall({ call: "slides_recover_find" })) as { found?: boolean; message?: string } | null;
+        if (r?.found) setRecover(r.message ?? "I kept your unsaved deck.");
+      } catch (e) {
+        report("slides_recover_find", e);
+      }
     })();
   }, []);
+
+  // ---- autosave: a changed deck goes to the draft slot, never to its file ------------
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const c = cur.current;
+      if (!c.deck || !c.changed || c.drafting || c.saving || c.opening > 0) return;
+      const text = JSON.stringify(c.deck);
+      if (byteLength(text) > MAX_DRAFT_BYTES) {
+        setAutosaveOff(true);
+        return;
+      }
+      setAutosaveOff(false);
+      c.changed = false;
+      c.drafting = true;
+      const { doc } = c;
+      uploadText(doc, text, (up) => appCall({ call: "slides_draft_end", args: { doc, upload: up } }))
+        .then(() => {
+          if (c.doc === doc) setDraftAt(clock(new Date()));
+        })
+        .catch((e: unknown) => {
+          report("slides_draft_end", e);
+          // Another deck is shown by now: nothing in it was changed.
+          if (c.doc !== doc) return;
+          c.changed = true;
+          if (words(e) === AUTOSAVE_OFF) setAutosaveOff(true);
+        })
+        .finally(() => {
+          c.drafting = false;
+        });
+    }, AUTOSAVE_MS);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  /** Opens the kept deck: this window's own (a page that started again), or the one an earlier run
+   * kept. It is a deck that still has to be saved, and is kept again from now on. */
+  const openKept = async (): Promise<boolean> => {
+    let lost = 0;
+    const shown = await loads.run(() =>
+      locked(async () => {
+        const r = (await appCall({ call: "slides_recover_take" })) as OpenReply & { pictures_lost?: number };
+        lost = r.pictures_lost ?? 0;
+        return show(r);
+      }),
+    );
+    if (shown) {
+      setFileToken(null);
+      put(cur.current.deck, true);
+      if (lost) setNotice({ text: "Some pictures couldn't be kept; a slide that had one shows none.", bad: false });
+    }
+    return shown;
+  };
+
+  /** Opens the deck an earlier run kept, as a new deck that is still unsaved. */
+  const takeRecovered = async () => {
+    if (!(await guard())) return;
+    try {
+      if (await openKept()) setRecover(null);
+    } catch (e) {
+      setNotice({ text: words(e), bad: true });
+    }
+  };
+
+  const dropRecovered = async () => {
+    try {
+      await appCall({ call: "slides_recover_drop" });
+    } catch (e) {
+      report("slides_recover_drop", e);
+    }
+    setRecover(null);
+  };
 
   // Ctrl+S, Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y in the editor (not while a show is
   // up, nor in the middle of a word an input method is making). They are the
@@ -659,6 +785,17 @@ function Slides({ app }: { app: AppApi }) {
         </BarKey>
       </EditorBar>
       {onlyOffice.question}
+      {recover && (
+        <div class="notice" role="status">
+          {recover}
+          <button type="button" class="slides-go" onClick={() => void takeRecovered()}>
+            Open it
+          </button>
+          <button type="button" class="slides-key" onClick={() => void dropRecovered()}>
+            Throw it away
+          </button>
+        </div>
+      )}
       {make && (
         <div class="notice" role="status">
           {make}
@@ -692,6 +829,8 @@ function Slides({ app }: { app: AppApi }) {
       <div class="edfoot">
         <div class="edfoot-status" role="status" aria-live="polite">
           <span class="state">{status}</span>
+          {draftAt && dirty && <span>Autosaved at {draftAt}</span>}
+          {autosaveOff && <span class="autosave-off">{AUTOSAVE_OFF}</span>}
           {notice && !notice.bad && <span>{notice.text}</span>}
         </div>
       </div>

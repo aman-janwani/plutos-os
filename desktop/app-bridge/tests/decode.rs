@@ -593,7 +593,8 @@ fn no_call_takes_a_path_or_command() {
         // repeated jobs: 3.
         // Contacts: 12. The Video player's 10. Calendar's 11. The text
         // editor's 12 (one is Viewer's). Connectors' 5.
-        383,
+        // Slides' drafts: 5 (draft end and clear, recover find, take, drop).
+        388,
         "{call_inline}"
     );
 
