@@ -34,7 +34,8 @@ interface Props {
   onDelete(): void;
 }
 
-export function Person({ view, error, onEdit, onExport, onDelete }: Props) {
+/** Everything known about somebody, each with a Copy button when `copies`. */
+export function Facts({ view, copies }: { view: ContactView; copies?: boolean }) {
   const p = view.person;
   const [copied, setCopied] = useState<string | null>(null);
   const facts = [
@@ -50,6 +51,60 @@ export function Person({ view, error, onEdit, onExport, onDelete }: Props) {
   const work = [p.title, p.company].filter((s) => s !== "" && s !== view.name).join(", ");
   const nick = p.shown === "" ? "" : `${p.first} ${p.last}`.trim();
 
+  return (
+    <>
+      {nick !== "" && (
+        <p class="sub" dir="auto">
+          {nick}
+        </p>
+      )}
+      {work !== "" && (
+        <p class="sub" dir="auto">
+          {work}
+        </p>
+      )}
+      <dl class="facts">
+        {facts.map((f, i) => {
+          const key = `${i} ${f.text}`;
+          return (
+            <div key={key}>
+              <dt dir="auto">{f.what}</dt>
+              <dd>
+                <span dir="auto">{f.text}</span>
+                {copies && (
+                  <Button
+                    aria-label={copied === key ? `Copied ${f.text}` : `Copy ${f.text}`}
+                    onClick={(e) => setCopied(copy(f.text, e.currentTarget) ? key : null)}
+                  >
+                    {copied === key ? "Copied" : "Copy"}
+                  </Button>
+                )}
+              </dd>
+            </div>
+          );
+        })}
+        {day > 0 && (
+          <div>
+            <dt>Birthday</dt>
+            <dd>
+              <span>{[day, MONTHS[month - 1], year].filter(Boolean).join(" ")}</span>
+            </dd>
+          </div>
+        )}
+        {p.note !== null && p.note !== "" && (
+          <div>
+            <dt>Note</dt>
+            <dd>
+              <span dir="auto">{p.note}</span>
+            </dd>
+          </div>
+        )}
+      </dl>
+    </>
+  );
+}
+
+export function Person({ view, error, onEdit, onExport, onDelete }: Props) {
   return (
     <section class="pane" aria-labelledby="person-name">
       <header class="bar">
@@ -68,51 +123,7 @@ export function Person({ view, error, onEdit, onExport, onDelete }: Props) {
         <h2 id="person-name" tabIndex={-1} dir="auto">
           {view.name}
         </h2>
-        {nick !== "" && (
-          <p class="sub" dir="auto">
-            {nick}
-          </p>
-        )}
-        {work !== "" && (
-          <p class="sub" dir="auto">
-            {work}
-          </p>
-        )}
-        <dl class="facts">
-          {facts.map((f, i) => {
-            const key = `${i} ${f.text}`;
-            return (
-              <div key={key}>
-                <dt dir="auto">{f.what}</dt>
-                <dd>
-                  <span dir="auto">{f.text}</span>
-                  <Button
-                    aria-label={copied === key ? `Copied ${f.text}` : `Copy ${f.text}`}
-                    onClick={(e) => setCopied(copy(f.text, e.currentTarget) ? key : null)}
-                  >
-                    {copied === key ? "Copied" : "Copy"}
-                  </Button>
-                </dd>
-              </div>
-            );
-          })}
-          {day > 0 && (
-            <div>
-              <dt>Birthday</dt>
-              <dd>
-                <span>{[day, MONTHS[month - 1], year].filter(Boolean).join(" ")}</span>
-              </dd>
-            </div>
-          )}
-          {p.note !== null && p.note !== "" && (
-            <div>
-              <dt>Note</dt>
-              <dd>
-                <span dir="auto">{p.note}</span>
-              </dd>
-            </div>
-          )}
-        </dl>
+        <Facts view={view} copies />
       </div>
     </section>
   );

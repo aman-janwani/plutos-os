@@ -1026,6 +1026,10 @@ const CONTACTS_APP = {
     await page.getByRole("button", { name: /^A. Pires/ }).click();
     await expect(page.getByRole("alert")).toBeVisible();
   },
+  "a file's people": async (page: Page) => {
+    await page.getByRole("button", { name: "Import…" }).click();
+    await expect(page.getByRole("heading", { name: "Add 2 people?" })).toBeVisible();
+  },
   "the duplicates": async (page: Page) => {
     await page.getByRole("button", { name: "Find duplicates (1)" }).click();
     await expect(page.getByRole("group", { name: "The same phone number" })).toBeVisible();
@@ -1040,7 +1044,21 @@ for (const [name, show] of Object.entries(CONTACTS_APP)) {
       replies: {
         contacts_list: { people, total: people.length, same: people.length / 2, draft: null },
         contacts_get: { id: "ana", name: "Ana Pires", person: A11Y_PERSON },
-        contacts_import: { err: "There are no people in that file." },
+        contacts_import:
+          name === "a file's people"
+            ? {
+                id: "file-1",
+                from: "team.vcf",
+                message: "1 person is here already.",
+                adds: 2,
+                people: [
+                  { name: "Ana Pires", line: "555 0199", known: true },
+                  { name: "Dee", line: "555 0104", known: false },
+                ],
+                more: 0,
+                one: null,
+              }
+            : { err: "There are no people in that file." },
         contacts_export: { message: "2 people were exported to Contacts.vcf.", undo: true, show: null },
         contacts_duplicates: [{ because: "The same phone number", people }],
       },

@@ -1,7 +1,7 @@
 //! Contacts' host: one file per person in `~/.local/share/pikko/contacts`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, Permissions};
 use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::PermissionsExt;
@@ -13,7 +13,8 @@ use gtk4::prelude::ApplicationExtManual;
 use gtk4::{gio, glib};
 use pikko_app_bridge::{
     AppCall, ContactAddress, ContactBirthday, ContactEntry, ContactForm, ContactKind, ContactRow,
-    ContactView, ContactsDone, ContactsEvent, ContactsSame, ContactsView,
+    ContactView, ContactsDone, ContactsEvent, ContactsFound, ContactsPreview, ContactsSame,
+    ContactsView,
 };
 use pikko_apps_core::contacts::{
     Address, Contact, ContactsError, ContactsStore, Day, Duplicates, Extra, Imported, Kind,
@@ -32,6 +33,10 @@ use crate::pick::{self, PickKind};
 use crate::window::WindowHandle;
 
 const MAX_VCF: u64 = vcard::MAX_FILE_BYTES;
+/// What one preview may read, all its files together.
+const MAX_HELD: u64 = 2 * MAX_VCF;
+/// How many people a preview lists.
+const SHOWN: usize = 50;
 const MAX_DRAFT: u64 = 1_000_000;
 /// How many changes can be taken back.
 const MAX_ACTS: usize = 10;
@@ -92,6 +97,14 @@ fn row(c: &Contact) -> ContactRow {
     }
 }
 
+fn view(c: &Contact) -> ContactView {
+    ContactView {
+        id: c.id,
+        name: name_of(c),
+        person: form_of(c),
+    }
+}
+
 /// `row` with everything that tells two people with one name apart.
 fn full_row(c: &Contact) -> ContactRow {
     let reached = c.phones.iter().chain(&c.emails).map(|l| &l.value);
@@ -105,6 +118,20 @@ fn full_row(c: &Contact) -> ContactRow {
     ContactRow {
         line: all.join(" · "),
         ..row(c)
+    }
+}
+
+fn found_row(c: &Contact, known: bool) -> ContactsFound {
+    let reached = c.phones.iter().chain(&c.emails).map(|l| &l.value);
+    let name = name_of(c);
+    let all: Vec<String> = reached
+        .map(|s| plain_text(s, MAX_NAME))
+        .filter(|s| !s.is_empty() && *s != name)
+        .collect();
+    ContactsFound {
+        name,
+        line: all.join(" · "),
+        known,
     }
 }
 
@@ -377,8 +404,12 @@ fn import_words(done: &Imported) -> String {
     said.join(" ")
 }
 
+fn file_name(file: &Path) -> String {
+    plain_text(&file.file_name().unwrap_or_default().to_string_lossy(), 80)
+}
+
 fn read_vcf(file: &Path) -> Result<Vec<u8>, String> {
-    let name = plain_text(&file.file_name().unwrap_or_default().to_string_lossy(), 80);
+    let name = file_name(file);
     let wrong = |e: &io::Error| match e.kind() {
         ErrorKind::NotFound => format!("{name} isn't there any more."),
         ErrorKind::PermissionDenied => format!("You don't have permission to open {name}."),
@@ -418,6 +449,14 @@ enum Act {
     Merged(Uuid),
 }
 
+/// Who was shown and not added yet.
+struct Held {
+    id: Uuid,
+    people: Vec<Contact>,
+    already: usize,
+    skipped: usize,
+}
+
 /// Everyone, without their photos and notes.
 struct Known {
     people: Vec<Contact>,
@@ -432,6 +471,7 @@ pub struct ContactsCore {
     /// Read again after every change.
     known: Option<Known>,
     acts: Vec<Act>,
+    held: Option<Held>,
 }
 
 impl ContactsCore {
@@ -451,6 +491,7 @@ impl ContactsCore {
             clock,
             known: None,
             acts: Vec::new(),
+            held: None,
         })
     }
 
@@ -509,12 +550,7 @@ impl ContactsCore {
     }
 
     pub fn get(&self, id: Uuid) -> Result<ContactView, String> {
-        let c = self.read(id)?;
-        Ok(ContactView {
-            id,
-            name: name_of(&c),
-            person: form_of(&c),
-        })
+        Ok(view(&self.read(id)?))
     }
 
     pub fn save(&mut self, form: &ContactForm) -> Result<ContactsDone, String> {
@@ -646,50 +682,119 @@ impl ContactsCore {
         }
     }
 
-    pub fn import(&mut self, files: &[PathBuf]) -> Result<ContactsDone, String> {
+    /// Reads `files` and shows who Add would add. Nobody is added; who was found is held for
+    /// [`add`](Self::add), so it adds who was shown even if a file changes meanwhile.
+    pub fn preview(&mut self, files: &[PathBuf]) -> Result<ContactsPreview, String> {
         let now = (self.clock)();
-        let mut all = Imported::default();
+        let unread = |e| failed("Your contacts couldn't be read.", &e);
+        let mut found = self.store.find_new().map_err(unread)?;
+        let mut room = MAX_HELD;
+        let mut read = Vec::new();
         let mut wrong = Vec::new();
         for file in files {
-            let read = read_vcf(file).and_then(|bytes| {
-                self.store
-                    .import_vcf(&bytes, now)
-                    .map_err(|e| failed("Your contacts couldn't be read.", &e))
-            });
-            match read {
-                Ok(one) => {
-                    all.added.extend(one.added);
-                    all.already += one.already;
-                    all.skipped += one.skipped;
-                    all.stopped = one.stopped;
+            match read_vcf(file) {
+                Ok(bytes) if bytes.len() as u64 > room => wrong.push(format!(
+                    "{} is too big to open with the others. Open it on its own.",
+                    file_name(file)
+                )),
+                Ok(bytes) => {
+                    room -= bytes.len() as u64;
+                    found.read(&bytes, now);
+                    read.push(file_name(file));
                 }
                 Err(e) => wrong.push(e),
             }
-            if all.stopped.is_some() {
-                break;
-            }
         }
-        if all == Imported::default() {
-            return Err(if wrong.is_empty() {
-                NOBODY.to_owned()
-            } else {
-                wrong.join(" ")
+        if read.is_empty() {
+            return Err(wrong.join(" "));
+        }
+        let from = match &read[..] {
+            [name] => name.clone(),
+            _ => format!("{} files", read.len()),
+        };
+        let (already, skipped, adds) = (found.already, found.skipped, found.people.len());
+        let mut said = Vec::new();
+        if adds == 0 {
+            if already == 0 && skipped == 0 {
+                wrong.insert(0, NOBODY.to_owned());
+                return Err(wrong.join(" "));
+            }
+            let none = if already > 0 { "new" } else { "to add" };
+            said.push(format!("Nobody {none} in {from}."));
+        }
+        if already > 0 {
+            said.push(count(already, "is here already", "are here already"));
+        }
+        if skipped > 0 {
+            said.push(count(skipped, "couldn't be read", "couldn't be read"));
+        }
+        said.append(&mut wrong);
+        let message = said.join(" ");
+        if adds == 0 && already == 0 {
+            return Err(message);
+        }
+
+        let here = &self.known()?.people;
+        let here: HashSet<String> = here.iter().filter_map(Contact::name_key).collect();
+        let known = |c: &Contact| c.name_key().is_some_and(|name| here.contains(&name));
+        let (mut people, others): (Vec<Contact>, Vec<Contact>) =
+            found.people.into_iter().partition(known);
+        let warned = people.len();
+        people.extend(others);
+        let listed = people.iter().take(SHOWN).enumerate();
+        let shown = ContactsPreview {
+            id: Uuid::new_v4(),
+            from,
+            message,
+            adds: adds as u32,
+            people: listed.map(|(at, c)| found_row(c, at < warned)).collect(),
+            more: adds.saturating_sub(SHOWN) as u32,
+            one: match &people[..] {
+                [one] => Some(Box::new(view(one))),
+                _ => None,
+            },
+        };
+        // With nobody to add, what is on the page already can still be added.
+        if adds > 0 {
+            self.held = Some(Held {
+                id: shown.id,
+                people,
+                already,
+                skipped,
             });
         }
-        wrong.insert(0, import_words(&all));
-        let message = wrong.join(" ");
+        Ok(shown)
+    }
+
+    /// Adds who the preview `id` showed. Nothing when that isn't the last one, or was added.
+    pub fn add(&mut self, id: Uuid) -> Result<Option<ContactsDone>, String> {
+        let Some(held) = self.held.take_if(|held| held.id == id) else {
+            return Ok(None);
+        };
+        let mut all = match self.store.add_new(&held.people) {
+            Ok(all) => all,
+            Err(e) => {
+                self.held = Some(held);
+                return Err(failed("Your contacts couldn't be read.", &e));
+            }
+        };
+        if all.added.is_empty() && all.stopped.is_some() {
+            // It can be tried again.
+            self.held = Some(held);
+            return Err(import_words(&all));
+        }
+        all.already += held.already;
+        all.skipped += held.skipped;
+        let message = import_words(&all);
         if all.added.is_empty() {
-            return match all.already {
-                0 => Err(message),
-                _ => Ok(ContactsDone {
-                    message,
-                    undo: false,
-                    show: None,
-                }),
-            };
+            return Ok(Some(ContactsDone {
+                message,
+                undo: false,
+                show: None,
+            }));
         }
         let show = Some(all.added[0]).filter(|_| all.added.len() == 1);
-        Ok(self.did(Act::Added(all.added), message, show))
+        Ok(Some(self.did(Act::Added(all.added), message, show)))
     }
 
     /// What to call the file for one person, or for everyone.
@@ -833,7 +938,7 @@ impl ContactsApp {
         files
     }
 
-    async fn import(&self, files: Vec<TokenTarget>) -> Result<Value, String> {
+    async fn preview(&self, files: Vec<TokenTarget>) -> Result<Value, String> {
         if files.is_empty() {
             return Ok(Value::Null);
         }
@@ -845,7 +950,7 @@ impl ContactsApp {
             })
             .collect();
         let paths = paths.ok_or(NOT_HERE)?;
-        reply(self.run(move |c| c.import(&paths)).await)
+        reply(self.run(move |c| c.preview(&paths)).await)
     }
 
     async fn export(&self, id: Option<Uuid>) -> Result<Value, String> {
@@ -884,10 +989,11 @@ impl AppBackend for ContactsApp {
             AppCall::ContactsDelete { id } => reply(self.run(move |c| c.delete(id)).await),
             AppCall::ContactsImport => {
                 let file = pick::pick_file(PickKind::People).await;
-                self.import(file.map(TokenTarget::Path).into_iter().collect())
+                self.preview(file.map(TokenTarget::Path).into_iter().collect())
                     .await
             }
-            AppCall::ContactsOpened => self.import(self.opened(ctx)).await,
+            AppCall::ContactsOpened => self.preview(self.opened(ctx)).await,
+            AppCall::ContactsAdd { id } => reply(self.run(move |c| c.add(id)).await),
             AppCall::ContactsExport { id } => self.export(id).await,
             AppCall::ContactsDuplicates => reply(self.run(|c| c.duplicates()).await),
             AppCall::ContactsMerge { ids } => reply(self.run(move |c| c.merge(&ids)).await),
@@ -1257,51 +1363,159 @@ mod tests {
         assert!(names(&mut core).is_empty());
     }
 
+    /// Shows `files` and presses Add.
+    fn bring(core: &mut ContactsCore, files: &[PathBuf]) -> ContactsDone {
+        let shown = core.preview(files).unwrap();
+        core.add(shown.id).unwrap().unwrap()
+    }
+
+    fn found(shown: &ContactsPreview) -> Vec<(&str, &str, bool)> {
+        let people = shown.people.iter();
+        people
+            .map(|p| (p.name.as_str(), p.line.as_str(), p.known))
+            .collect()
+    }
+
+    fn cards(dir: &Path, name: &str, people: &[(&str, &str)]) -> PathBuf {
+        let card = |(name, tel): &(&str, &str)| {
+            format!("BEGIN:VCARD\nVERSION:3.0\nFN:{name}\nTEL:{tel}\nEND:VCARD\n")
+        };
+        let file = dir.join(name);
+        fs::write(&file, people.iter().map(card).collect::<String>()).unwrap();
+        file
+    }
+
     #[test]
-    fn an_import_says_who_came_in() {
-        let (dir, mut core) = core();
+    fn a_file_is_shown_first_and_added_only_with_add() {
+        let (_d, mut core) = core();
         let broken = [sample("broken.vcf")];
-        let done = core.import(&broken).unwrap();
+        let shown = core.preview(&broken).unwrap();
+        assert_eq!(shown.from, "broken.vcf");
+        assert_eq!(shown.message, "3 people couldn't be read.");
+        assert_eq!((shown.adds, shown.more), (2, 0));
+        assert_eq!(
+            found(&shown),
+            [("Good One", "", false), ("Good Two", "", false)]
+        );
+        assert_eq!(shown.one, None);
+        assert!(names(&mut core).is_empty(), "nobody is there before Add");
+
+        let done = core.add(shown.id).unwrap().unwrap();
         assert_eq!(
             done.message,
             "2 people were added. 3 people couldn't be read."
         );
         assert_eq!((done.undo, done.show), (true, None));
-        let again = core.import(&broken).unwrap();
+        assert_eq!(core.add(shown.id), Ok(None), "Add adds once");
+
+        let again = core.preview(&broken).unwrap();
+        assert_eq!(again.adds, 0);
         assert_eq!(
             again.message,
-            "Nobody was added. 2 people were here already. 3 people couldn't be read."
+            "Nobody new in broken.vcf. 2 people are here already. 3 people couldn't be read."
         );
-        assert!(!again.undo);
+        assert_eq!(core.add(again.id), Ok(None));
         core.undo().unwrap();
         assert!(names(&mut core).is_empty());
+    }
 
-        // One person is shown at once.
-        let one = core.import(&[sample("outlook-1252.vcf")]).unwrap();
-        assert_eq!(one.message, "1 person was added.");
-        assert_eq!(one.show, Some(core.list("").unwrap().people[0].id));
+    #[test]
+    fn one_person_in_a_file_is_shown_whole_and_opened_after_add() {
+        let (_d, mut core) = core();
+        let shown = core.preview(&[sample("iphone-3.0.vcf")]).unwrap();
+        let one = shown.one.expect("the one person");
+        assert_eq!(one.name, "Dr. Astrid Maria Lindqvist");
+        assert_eq!(one.person.title, "Head of research");
+        assert_eq!(one.person.phones.len(), 1);
+        let done = core.add(shown.id).unwrap().unwrap();
+        assert_eq!(done.message, "1 person was added.");
+        assert_eq!(done.show, Some(core.list("").unwrap().people[0].id));
+    }
 
+    #[test]
+    fn somebody_with_a_name_that_is_here_comes_first_with_a_warning() {
+        let (dir, mut core) = core();
+        core.save(&form("Mei", "555-0177")).unwrap();
+        let file = cards(
+            dir.path(),
+            "team.vcf",
+            &[("Chidi", "555-0103"), ("MEI", "555-0105")],
+        );
+        let shown = core.preview(&[file]).unwrap();
+        assert_eq!(
+            found(&shown),
+            [("MEI", "555-0105", true), ("Chidi", "555-0103", false)]
+        );
+        assert_eq!(names(&mut core), ["Mei"]);
+    }
+
+    #[test]
+    fn a_long_file_lists_its_first_people_and_counts_the_rest() {
+        let (dir, mut core) = core();
+        core.save(&form("Last", "555-0177")).unwrap();
+        let many: Vec<String> = (0..SHOWN + 9).map(|i| format!("Person {i}")).collect();
+        let mut people: Vec<(&str, &str)> = many.iter().map(|n| (n.as_str(), "555")).collect();
+        people.push(("Last", "555-0100"));
+        let shown = core
+            .preview(&[cards(dir.path(), "many.vcf", &people)])
+            .unwrap();
+        assert_eq!(shown.people.len(), SHOWN);
+        assert_eq!((shown.adds, shown.more), (SHOWN as u32 + 10, 10));
+        // The warning isn't hidden among the rest.
+        assert_eq!(found(&shown)[0], ("Last", "555-0100", true));
+    }
+
+    #[test]
+    fn add_adds_what_was_shown_and_nothing_else() {
+        let (dir, mut core) = core();
+        let file = cards(dir.path(), "a.vcf", &[("Ana", "555-0101")]);
+        let first = core.preview(std::slice::from_ref(&file)).unwrap();
+        // The file changes after it was shown.
+        cards(dir.path(), "a.vcf", &[("Mallory", "555-0666")]);
+        core.add(first.id).unwrap().unwrap();
+        assert_eq!(names(&mut core), ["Ana"]);
+
+        // Another file is read before Add is pressed on this one.
+        let second = core.preview(&[file]).unwrap();
+        let third = core
+            .preview(&[cards(dir.path(), "b.vcf", &[("Bo", "555-0102")])])
+            .unwrap();
+        assert_eq!(core.add(second.id), Ok(None));
+        assert_eq!(names(&mut core), ["Ana"]);
+
+        // One that can't be read leaves what is shown as it is.
+        assert!(core.preview(&[dir.path().join("gone.vcf")]).is_err());
+        core.add(third.id).unwrap().unwrap();
+        assert_eq!(names(&mut core), ["Ana", "Bo"]);
+    }
+
+    #[test]
+    fn a_file_with_nobody_in_it_says_why() {
+        let (dir, mut core) = core();
         let text = [dir.path().join("list.vcf")];
         fs::write(&text[0], "milk, eggs").unwrap();
-        assert_eq!(core.import(&text), Err(NOBODY.to_owned()));
+        assert_eq!(core.preview(&text), Err(NOBODY.to_owned()));
         fs::write(&text[0], "BEGIN:VCARD\nFN:Cut Off").unwrap();
         assert_eq!(
-            core.import(&text),
-            Err("Nobody was added. 1 person couldn't be read.".to_owned())
+            core.preview(&text),
+            Err("Nobody to add in list.vcf. 1 person couldn't be read.".to_owned())
         );
-        let gone = [dir.path().join("gone.vcf")];
+        let gone = dir.path().join("gone.vcf");
         assert_eq!(
-            core.import(&gone),
+            core.preview(std::slice::from_ref(&gone)),
             Err("gone.vcf isn't there any more.".to_owned())
         );
         assert_eq!(
-            core.import(&[dir.path().join("contacts")]),
+            core.preview(&[dir.path().join("contacts")]),
             Err("contacts isn't a file with people in it.".to_owned())
         );
-        let [gone] = gone;
-        let both = core.import(&[gone, sample("broken.vcf")]).unwrap();
-        assert!(both.message.starts_with("2 people were added."), "{both:?}");
-        assert!(both.message.ends_with("gone.vcf isn't there any more."));
+        let both = [gone, sample("broken.vcf"), sample("outlook-1252.vcf")];
+        let both = core.preview(&both).unwrap();
+        assert_eq!((both.from.as_str(), both.adds), ("2 files", 3));
+        assert_eq!(
+            both.message,
+            "3 people couldn't be read. gone.vcf isn't there any more."
+        );
     }
 
     #[test]
@@ -1321,8 +1535,10 @@ mod tests {
     fn everyone_can_be_exported_and_read_again() {
         let (dir, mut core) = core();
         assert!(core.export_name(None).is_err(), "nobody yet");
-        core.import(&[sample("iphone-3.0.vcf"), sample("android-2.1.vcf")])
-            .unwrap();
+        bring(
+            &mut core,
+            &[sample("iphone-3.0.vcf"), sample("android-2.1.vcf")],
+        );
         core.save(&form("Ana", "555-0101")).unwrap();
         let all = names(&mut core);
         assert_eq!(core.export_name(None).unwrap(), "Contacts.vcf");
@@ -1333,15 +1549,15 @@ mod tests {
             format!("{count} people were exported to Everyone.vcf.")
         );
         let file = [dir.path().join("Everyone.vcf")];
-        let again = core.import(&file).unwrap();
+        let again = core.preview(&file).unwrap();
         assert_eq!(
             again.message,
-            format!("Nobody was added. {count} people were here already.")
+            format!("Nobody new in Everyone.vcf. {count} people are here already.")
         );
 
         let other = tempfile::tempdir().unwrap();
         let mut theirs = core_in(other.path());
-        theirs.import(&file).unwrap();
+        bring(&mut theirs, &file);
         assert_eq!(names(&mut theirs), all);
 
         // One person, over a file that was there.
@@ -1435,7 +1651,12 @@ mod tests {
         ctx.launch = vec![TokenTarget::Path(sample("outlook-1252.vcf"))];
         let main = glib::MainContext::new();
         let opened = || main.block_on(app.handle(AppCall::ContactsOpened, &ctx));
-        assert_eq!(opened().unwrap()["message"], "1 person was added.");
+        let shown = opened().unwrap();
+        assert_eq!(shown["from"], "outlook-1252.vcf");
+        assert_eq!(shown["adds"], 1);
+        let id = serde_json::from_value(shown["id"].clone()).unwrap();
+        let added = main.block_on(app.handle(AppCall::ContactsAdd { id }, &ctx));
+        assert_eq!(added.unwrap()["message"], "1 person was added.");
         assert_eq!(opened(), Ok(Value::Null));
 
         // The app is started again with another one.
@@ -1443,8 +1664,7 @@ mod tests {
         assert_eq!(opened(), Ok(Value::Null));
         let more = TokenTarget::Path(sample("broken.vcf"));
         assert!(app.takes(&[more], &ctx.window));
-        let said = opened().unwrap();
-        assert!(said["message"].as_str().unwrap().starts_with("2 people"));
+        assert_eq!(opened().unwrap()["adds"], 2);
 
         let far = TokenTarget::Uri("sftp://nas/people.vcf".into());
         assert!(app.takes(&[far], &ctx.window));

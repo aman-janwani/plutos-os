@@ -83,7 +83,8 @@ pub use call::{
 };
 pub use contacts::{
     ContactAddress, ContactBirthday, ContactEntry, ContactForm, ContactKind, ContactRow,
-    ContactView, ContactsDone, ContactsEvent, ContactsSame, ContactsView, MAX_CONTACTS_QUERY,
+    ContactView, ContactsDone, ContactsEvent, ContactsFound, ContactsPreview, ContactsSame,
+    ContactsView, MAX_CONTACTS_QUERY,
 };
 pub use decode::{
     AppError, MAX_CALC_EXPR_CHARS, MAX_CALC_HISTORY, MAX_COMPRESS_ITEMS, MAX_MADE_MESSAGE_BYTES,

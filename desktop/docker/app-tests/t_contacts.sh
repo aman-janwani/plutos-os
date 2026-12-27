@@ -53,6 +53,14 @@ wait_shows() { # WORDS WHAT
     rig_assert_eq "not shown" "$1" "$2"
   }
 }
+# Presses Add from the question, which has the keyboard: Cancel is first, then Add.
+press_add() {
+  rig_wait 'has_keyboard' 20 || rig_assert_eq "no keyboard" "the keyboard" "Contacts has the keyboard"
+  sleep 0.3
+  rig_key Tab
+  rig_key Tab
+  rig_key Return
+}
 call() { app_call_as contacts '{"id":2,"body":{"call":"'"$1"'"'"${2:+,\"args\":$2}"'}}'; }
 everyone() { json_get "$(call contacts_list '{"query":""}')" '[p["name"] for p in j["ok"]["people"]]'; }
 has_keyboard() {
@@ -68,7 +76,10 @@ new_person() {
 
 # ---- opened with a file, and again with another one
 APP_PAGE="" app_start contacts "$SAMPLES/broken.vcf"
-wait_shows "2 people were added. 3 people couldn't be read." "the file it was opened with is read"
+wait_shows "^heading:Add 2 people?" "the file it was opened with is shown"
+rig_assert_eq "$(everyone)" "[]" "nobody is added before Add"
+press_add
+wait_shows "2 people were added. 3 people couldn't be read." "Add adds them"
 wait_shows "^button:Good One" "who was in it is in the list"
 rig_assert_eq "$(app_json 's["refused_loads"]')" "[]" "nothing was loaded from outside pikko://"
 rig_assert_eq "$(app_title)" "Contacts" "the window's title"
@@ -76,7 +87,9 @@ rig_assert_eq "$(app_title)" "Contacts" "the window's title"
 rc=0
 "$APP_BIN" contacts "$SAMPLES/v4.vcf" >/dev/null 2>&1 || rc=$?
 rig_assert_eq "$rc" 0 "a second launch succeeds"
-wait_shows "1 person was added." "its file is read too"
+wait_shows "^heading:Add Mei Chen?" "its file is shown too"
+press_add
+wait_shows "1 person was added." "and added"
 wait_shows "^heading:Mei Chen" "and the one person in it is shown"
 rig_assert_eq "$(app_json 'len(s["windows"])')" 1 "in the same window"
 rig_assert_eq "$(app_procs contacts)" 1 "of the same process"
@@ -111,7 +124,9 @@ rig_assert_eq "$(json_get "$reply" 'j["err"], j["ok"]["message"]')" "(None, '5 p
 rig_assert_eq "$(grep -c '^BEGIN:VCARD' "$PIKKO_TEST_PICK")" 5 "to one file"
 id="$(json_get "$(call contacts_list '{"query":"mei"}')" 'j["ok"]["people"][0]["id"]')"
 rig_assert_eq "$(json_get "$(call contacts_delete '{"id":"'"$id"'"}')" 'j["err"], j["ok"]["message"]')" "(None, 'Mei Chen was deleted.')" "somebody goes"
-rig_assert_eq "$(json_get "$(call contacts_import)" 'j["ok"]["message"]')" "1 person was added. 4 people were here already." "and comes back from the file, once"
+reply="$(call contacts_import)"
+rig_assert_eq "$(json_get "$reply" 'j["ok"]["adds"], j["ok"]["message"]')" "(1, '4 people are here already.')" "the file has them, and nobody else who is new"
+rig_assert_eq "$(json_get "$(call contacts_add '{"id":"'"$(json_get "$reply" 'j["ok"]["id"]')"'"}')" 'j["ok"]["message"]')" "1 person was added. 4 people were here already." "and they come back from it, once"
 rig_assert_eq "$(everyone)" "['Dana', 'Eli', 'Good One', 'Good Two', 'Mei Chen']" "nobody is there twice"
 rig_assert_eq "$(json_get "$(call contacts_undo)" 'j["err"], j["ok"]["message"]')" "(None, 'Undone.')" "an import can be undone"
 rig_assert_eq "$(everyone)" "['Dana', 'Eli', 'Good One', 'Good Two']" "whole"
@@ -132,6 +147,9 @@ python3 -c 'for i in range(5000): print(f"BEGIN:VCARD\nVERSION:3.0\nFN:Person {i
 people() { find "$PEOPLE" -maxdepth 1 -name '*.json' | wc -l; }
 before="$(people)"
 "$APP_BIN" contacts "$RIG_RUNTIME/many.vcf" >/dev/null 2>&1
+wait_shows "^heading:Add 5000 people?" "a long file is shown"
+rig_assert_eq "$(people)" "$before" "and nobody in it is added yet"
+press_add
 for _ in $(seq 1000); do
   [ "$(people)" -gt "$before" ] && break
   sleep 0.01

@@ -121,6 +121,38 @@ pub struct ContactsSame {
     pub people: Vec<ContactRow>,
 }
 
+/// The reply to `ContactsImport` and `ContactsOpened`: who Add would add. Nobody is added
+/// until the page sends `ContactsAdd`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct ContactsPreview {
+    /// What `ContactsAdd` is sent, so that it adds who was shown and nobody else.
+    pub id: Uuid,
+    /// "team.vcf", or "2 files".
+    pub from: String,
+    /// "1 person is here already. 2 people couldn't be read.", or nothing.
+    pub message: String,
+    /// How many people Add would add: none, and there is no Add.
+    pub adds: u32,
+    /// The first of them. Those with a name that is here already come before the others.
+    pub people: Vec<ContactsFound>,
+    /// How many more Add would add than are listed.
+    pub more: u32,
+    /// Everything about them, when there is only one.
+    pub one: Option<Box<ContactView>>,
+}
+
+/// Somebody in a file who isn't here yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct ContactsFound {
+    pub name: String,
+    /// All their numbers and addresses.
+    pub line: String,
+    /// Somebody here has the same name and other details.
+    pub known: bool,
+}
+
 /// The reply to every call that changes something or saves a file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../ui/src/gen/apps/")]
@@ -138,6 +170,6 @@ pub struct ContactsDone {
 #[serde(tag = "event", content = "data", rename_all = "snake_case")]
 #[ts(export, export_to = "../../ui/src/gen/apps/")]
 pub enum ContactsEvent {
-    /// A `.vcf` file was opened with Contacts: `ContactsOpened` reads it.
+    /// A `.vcf` file was opened with Contacts: `ContactsOpened` shows who is in it.
     Opened,
 }

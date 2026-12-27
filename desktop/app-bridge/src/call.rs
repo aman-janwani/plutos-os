@@ -289,10 +289,17 @@ pub enum AppCall {
     ContactsDelete {
         id: Uuid,
     },
-    /// Contacts: asks for a `.vcf` file and adds who is in it. Null when nothing was chosen.
+    /// Contacts: asks for a `.vcf` file and shows who is in it (a
+    /// [`crate::ContactsPreview`]). Nobody is added before `ContactsAdd`. Null when nothing
+    /// was chosen.
     ContactsImport,
-    /// Contacts: adds who is in the files Contacts was opened with. Null when there are none.
+    /// Contacts: the same for the files it was opened with, once. Null when there are none.
     ContactsOpened,
+    /// Contacts: adds who the preview `id` showed. Null when it was added already, or
+    /// another one was shown since.
+    ContactsAdd {
+        id: Uuid,
+    },
     /// Contacts: asks where to save everyone, or one person, as a `.vcf` file. Null when
     /// nothing was chosen.
     ContactsExport {
@@ -2612,6 +2619,7 @@ impl AppCall {
             | AppCall::ContactsDelete { .. }
             | AppCall::ContactsImport
             | AppCall::ContactsOpened
+            | AppCall::ContactsAdd { .. }
             | AppCall::ContactsExport { .. }
             | AppCall::ContactsDuplicates
             | AppCall::ContactsMerge { .. }

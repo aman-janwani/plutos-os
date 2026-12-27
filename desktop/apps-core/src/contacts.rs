@@ -211,6 +211,17 @@ impl Contact {
         h.finish()
     }
 
+    /// Their name, for finding others called the same. Only a name the person was given,
+    /// never one made from an email or a number.
+    pub fn name_key(&self) -> Option<String> {
+        let name = if self.display.trim().is_empty() {
+            self.name.joined()
+        } else {
+            self.display.clone()
+        };
+        Some(fold(&name)).filter(|name| !name.is_empty())
+    }
+
     /// Drops the labels whose number or address is gone.
     pub fn drop_loose_labels(&mut self) {
         let label =
@@ -445,16 +456,7 @@ pub fn duplicates(people: &[Contact]) -> Vec<Duplicates> {
                 .filter_map(|p| phone_key(&p.value))
                 .map(|k| (SameBecause::Phone, k)),
         );
-        // Only a name the person was given, never one made from an email or a number.
-        let name = if c.display.trim().is_empty() {
-            c.name.joined()
-        } else {
-            c.display.clone()
-        };
-        let name = fold(&name);
-        if !name.is_empty() {
-            keys.insert((SameBecause::Name, name));
-        }
+        keys.extend(c.name_key().map(|k| (SameBecause::Name, k)));
         for key in keys {
             let why = key.0;
             match first_with.get(&key) {
@@ -692,32 +694,45 @@ impl ContactsStore {
     }
 
     fn save_unsynced(&self, c: &Contact) -> Result<(), ContactsError> {
-        let bytes = serde_json::to_vec(c).map_err(io::Error::other)?;
-        if bytes.len() > MAX_CONTACT_BYTES {
-            return Err(ContactsError::TooBig);
-        }
-        Ok(write_unsynced(&self.path(c.id), &bytes)?)
+        Ok(write_unsynced(&self.path(c.id), &to_keep(c)?)?)
     }
 
     /// Reads a `.vcf` file and saves everyone in it as new people, but nobody who is here
     /// already, the same in every detail: a file that is read twice adds nothing.
     pub fn import_vcf(&self, bytes: &[u8], now: i64) -> io::Result<Imported> {
-        let read = crate::vcard::read(bytes, now);
-        let mut here: HashSet<u64> = self.list()?.iter().map(Contact::details).collect();
-        let mut done = Imported {
-            skipped: read.skipped,
-            ..Imported::default()
-        };
-        for c in read.people {
-            if here.contains(&c.details()) {
+        let mut found = self.find_new()?;
+        found.read(bytes, now);
+        let mut done = self.add_new(&found.people)?;
+        done.already += found.already;
+        done.skipped += found.skipped;
+        Ok(done)
+    }
+
+    /// For reading files and seeing who in them isn't here yet. Nothing is saved.
+    pub fn find_new(&self) -> io::Result<Found> {
+        Ok(Found {
+            here: self.all_details()?,
+            people: Vec::new(),
+            already: 0,
+            skipped: 0,
+        })
+    }
+
+    fn all_details(&self) -> io::Result<HashSet<u64>> {
+        Ok(self.list()?.iter().map(Contact::details).collect())
+    }
+
+    /// Saves `people`, but nobody who came in since they were found.
+    pub fn add_new(&self, people: &[Contact]) -> io::Result<Imported> {
+        let mut here = self.all_details()?;
+        let mut done = Imported::default();
+        for c in people {
+            if !here.insert(c.details()) {
                 done.already += 1;
                 continue;
             }
-            match self.save_unsynced(&c) {
-                Ok(()) => {
-                    here.insert(c.details());
-                    done.added.push(c.id);
-                }
+            match self.save_unsynced(c) {
+                Ok(()) => done.added.push(c.id),
                 Err(ContactsError::TooBig) => done.skipped += 1,
                 Err(ContactsError::Io(e)) => {
                     done.stopped = Some(e.kind());
@@ -895,7 +910,47 @@ impl ContactsStore {
     }
 }
 
-/// What [`ContactsStore::import_vcf`] did.
+/// A person as they are kept on the disk.
+fn to_keep(c: &Contact) -> Result<Vec<u8>, ContactsError> {
+    let bytes = serde_json::to_vec(c).map_err(io::Error::other)?;
+    if bytes.len() > MAX_CONTACT_BYTES {
+        return Err(ContactsError::TooBig);
+    }
+    Ok(bytes)
+}
+
+/// Who [`ContactsStore::find_new`] found in the files read so far.
+#[derive(Debug)]
+pub struct Found {
+    /// Everyone who is here or was found, by their details.
+    here: HashSet<u64>,
+    /// Who isn't here yet, in the files' order.
+    pub people: Vec<Contact>,
+    /// Who is here already, or was in an earlier file too.
+    pub already: usize,
+    /// Cards that couldn't be read, or are too big to keep.
+    pub skipped: usize,
+}
+
+impl Found {
+    /// Reads one more `.vcf` file.
+    pub fn read(&mut self, bytes: &[u8], now: i64) {
+        let read = crate::vcard::read(bytes, now);
+        self.skipped += read.skipped;
+        for c in read.people {
+            if self.here.contains(&c.details()) {
+                self.already += 1;
+            } else if to_keep(&c).is_err() {
+                self.skipped += 1;
+            } else {
+                self.here.insert(c.details());
+                self.people.push(c);
+            }
+        }
+    }
+}
+
+/// What [`ContactsStore::import_vcf`] or [`ContactsStore::add_new`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Imported {
     pub added: Vec<Uuid>,

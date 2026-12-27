@@ -1,6 +1,7 @@
 // Contacts. The host's answers are canned; the real host is app-host/src/apps/contacts.rs.
 import { expect, type Page, test } from "@playwright/test";
 import type { ContactForm } from "../src/gen/apps/ContactForm";
+import type { ContactsPreview } from "../src/gen/apps/ContactsPreview";
 import type { ContactsView } from "../src/gen/apps/ContactsView";
 import { appCalls, emitApp, mountApp, setReply, stopClock } from "./harness";
 
@@ -29,6 +30,21 @@ const PEOPLE = [
 
 const view = (people = PEOPLE, more: Partial<ContactsView> = {}): ContactsView => ({ people, total: people.length, same: 0, draft: null, ...more });
 const NOBODY = view([]);
+/** What the host found in a file. */
+const file = (more: Partial<ContactsPreview> = {}): ContactsPreview => ({
+  id: "file-1",
+  from: "team.vcf",
+  message: "1 person is here already.",
+  adds: 3,
+  people: [
+    { name: "Bo Lindqvist", line: "555 0199", known: true },
+    { name: "<i>Dee</i>", line: "555 0104 · dee@example.com", known: false },
+    { name: "Eli", line: "", known: false },
+  ],
+  more: 0,
+  one: null,
+  ...more,
+});
 const said = (message: string, undo = true, show: string | null = null) => ({ message, undo, show });
 
 async function open(page: Page, replies: Record<string, unknown> = {}) {
@@ -301,11 +317,11 @@ test("Delete has an Undo, which waits for whoever is on it", async ({ page }) =>
 });
 
 test("one change is taken back at a time, and none while people come in", async ({ page }) => {
-  await open(page, { contacts_delete: said("Ana Pires was deleted."), contacts_undo: said("Undone.", false, "ana"), contacts_import: said("3 people were added.") });
+  await open(page, { contacts_delete: said("Ana Pires was deleted."), contacts_undo: said("Undone.", false, "ana"), contacts_import: file(), contacts_add: said("3 people were added.") });
   await button(page, /^Ana Pires/).click();
   await button(page, "Delete").click();
   await expect(button(page, "Undo")).toBeFocused();
-  await late(page, "contacts_undo", "contacts_import");
+  await late(page, "contacts_undo", "contacts_add");
   await button(page, "Undo").click();
   await button(page, "Undo").click();
   await page.keyboard.press("Control+z");
@@ -314,6 +330,7 @@ test("one change is taken back at a time, and none while people come in", async 
   expect(await sent(page, "contacts_undo")).toHaveLength(1);
 
   await button(page, "Import…").click();
+  await button(page, "Add").click();
   await page.keyboard.press("Control+z");
   await page.clock.runFor(1000);
   await expect(toast(page)).toContainText("3 people were added.");
@@ -346,31 +363,155 @@ for (const [what, call] of [
   });
 }
 
-test("an import that brings nobody says what to do; one that does says how many", async ({ page }) => {
+const asks = (page: Page, name = "Add 3 people?") => page.getByRole("heading", { level: 2, name, exact: true });
+
+test("a file shows who is in it, and nobody is added before Add", async ({ page }) => {
+  await open(page, { contacts_import: file(), contacts_add: said("3 people were added. 1 person was here already.") });
+  await button(page, "Import…").click();
+  // The keyboard is at the question, so that Enter doesn't add by accident.
+  await expect(asks(page)).toBeFocused();
+  await expect(page.locator(".pane .hint")).toHaveText("From team.vcf. Nothing is added until you press Add. 1 person is here already.");
+  await expect(page.locator(".found .row-title")).toHaveText(["Bo Lindqvist", "<i>Dee</i>", "Eli"]);
+  await expect(page.locator(".known")).toHaveText(["You already have somebody called Bo Lindqvist, with other details. Add makes a second one."]);
+  expect(await sent(page, "contacts_add")).toHaveLength(0);
+  await button(page, "Add").click();
+  await expect(toast(page)).toContainText("3 people were added. 1 person was here already.");
+  await expect(button(page, "Undo")).toBeFocused();
+  await expect(asks(page)).toHaveCount(0);
+  expect(await sent(page, "contacts_add")).toEqual([{ id: "file-1" }]);
+});
+
+for (const how of ["Cancel", "Escape"]) {
+  test(`${how} adds nobody`, async ({ page }) => {
+    await open(page, { contacts_import: file() });
+    await button(page, "Import…").click();
+    await expect(asks(page)).toBeFocused();
+    if (how === "Cancel") await button(page, "Cancel").click();
+    else await page.keyboard.press("Escape");
+    await expect(asks(page)).toHaveCount(0);
+    await expect(button(page, "New person")).toBeFocused();
+    expect(await sent(page, "contacts_add")).toHaveLength(0);
+  });
+}
+
+test("one person in a file is shown whole, and opened after Add", async ({ page }) => {
+  const one = { id: "ana", name: "Ana Pires", person: ANA };
+  const alone = file({ from: "ana.vcf", message: "", adds: 1, people: [{ name: "Ana Pires", line: "555 0101", known: false }], one });
+  await open(page, { contacts_list: NOBODY, contacts_import: alone, contacts_add: said("1 person was added.", true, "ana") });
+  await button(page, "Import…").click();
+  await expect(asks(page, "Add Ana Pires?")).toBeFocused();
+  await expect(page.locator(".pane .hint")).toHaveText("From ana.vcf. Nothing is added until you press Add.");
+  await expect(page.locator("dt")).toHaveText(["Mobile", "Shop", "Work email", "Home address", "Birthday", "Note"]);
+  await expect(button(page, /^Copy/)).toHaveCount(0);
+  await setReply(page, "contacts_list", view());
+  await button(page, "Add").click();
+  await expect(person(page)).toBeFocused();
+});
+
+test("a long file says how many more there are", async ({ page }) => {
+  await open(page, { contacts_import: file({ adds: 240, more: 237 }) });
+  await button(page, "Import…").click();
+  await expect(asks(page, "Add 240 people?")).toBeVisible();
+  await expect(page.locator(".found li").last()).toHaveText("And 237 more");
+});
+
+test("a file with nobody new, or nobody at all, has no Add", async ({ page }) => {
   const none = "There are no people in that file. Choose a .vcf file: phones and mail programs can make one.";
   await open(page, { contacts_list: NOBODY, contacts_import: { err: none } });
   await button(page, "Import…").click();
   await expect(page.getByRole("alert")).toHaveText(none);
-  await setReply(page, "contacts_import", said("3 people were added. 1 person couldn't be read."));
-  await setReply(page, "contacts_list", view());
+  await setReply(page, "contacts_import", file({ adds: 0, people: [], message: "Nobody new in team.vcf. 3 people are here already." }));
   await button(page, "Import…").click();
-  await expect(toast(page)).toContainText("3 people were added. 1 person couldn't be read.");
-  await expect(page.getByRole("searchbox")).toBeFocused();
+  await expect(toast(page)).toContainText("Nobody new in team.vcf. 3 people are here already.");
   await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(button(page, "Add")).toHaveCount(0);
   await toast(page).getByRole("button", { name: "Close" }).click();
   await expect(toast(page)).toHaveCount(0);
 });
 
-test("a file opened from Files is read at once, and leaves a form alone", async ({ page }) => {
+test("an Add that fails says so and can be tried again", async ({ page }) => {
+  await open(page, { contacts_import: file(), contacts_add: { err: "Nobody was added. There isn't enough room on the disk." } });
+  await button(page, "Import…").click();
+  await button(page, "Add").click();
+  await expect(page.getByRole("alert")).toHaveText("Nobody was added. There isn't enough room on the disk.");
+  await setReply(page, "contacts_add", said("3 people were added."));
+  await button(page, "Add").click();
+  await expect(toast(page)).toContainText("3 people were added.");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+for (const how of ["Save", "Cancel"]) {
+  test(`a file opened while somebody is written waits for ${how}`, async ({ page }) => {
+    await open(page, { contacts_save: said("Ana Pires was saved.", true, "ana") });
+    await expect.poll(async () => (await sent(page, "contacts_opened")).length).toBe(1);
+    await edit(page);
+    await field(page, "Company").fill("Rua Nova Bakery");
+    await setReply(page, "contacts_opened", file());
+    await emitApp(page, { event: "opened" });
+    await expect(toast(page)).toContainText("team.vcf is shown once you save or cancel this person.");
+    await expect(field(page, "Company")).toBeFocused();
+    await expect(field(page, "Company")).toHaveValue("Rua Nova Bakery");
+    await expect(asks(page)).toHaveCount(0);
+    await button(page, how).click();
+    await expect(asks(page)).toBeFocused();
+    expect(await sent(page, "contacts_add")).toHaveLength(0);
+  });
+}
+
+test("a file opened while people are added stays when they are", async ({ page }) => {
+  await open(page, { contacts_import: file(), contacts_add: said("1 person was added.", true, "ana") });
+  await expect.poll(async () => (await sent(page, "contacts_opened")).length).toBe(1);
+  await button(page, "Import…").click();
+  await expect(asks(page)).toBeFocused();
+  await late(page, "contacts_add");
+  await button(page, "Add").click();
+  await setReply(page, "contacts_opened", file({ id: "file-2", from: "more.vcf", adds: 5 }));
+  await emitApp(page, { event: "opened" });
+  await expect(asks(page, "Add 5 people?")).toBeVisible();
+  await page.clock.runFor(1000);
+  await expect(toast(page)).toContainText("1 person was added.");
+  await expect.poll(async () => (await sent(page, "contacts_list")).length).toBeGreaterThan(1);
+  await page.clock.runFor(1000);
+  await expect(asks(page, "Add 5 people?")).toBeVisible();
+  await expect(person(page)).toHaveCount(0);
+});
+
+test("a file opened while a person is still being read stays", async ({ page }) => {
+  await open(page);
+  await expect.poll(async () => (await sent(page, "contacts_opened")).length).toBe(1);
+  await late(page, "contacts_get");
+  await button(page, /^Ana Pires/).click();
+  await setReply(page, "contacts_opened", file());
+  await emitApp(page, { event: "opened" });
+  await expect(asks(page)).toBeVisible();
+  await page.clock.runFor(2000);
+  await expect(asks(page)).toBeVisible();
+  await expect(person(page)).toHaveCount(0);
+});
+
+test("a file that waits is shown however the form is left, and says no more that it waits", async ({ page }) => {
   await open(page);
   await expect.poll(async () => (await sent(page, "contacts_opened")).length).toBe(1);
   await edit(page);
   await field(page, "Company").fill("Rua Nova Bakery");
-  await setReply(page, "contacts_opened", said("1 person was added.", true, "cy"));
+  await setReply(page, "contacts_opened", file());
   await emitApp(page, { event: "opened" });
-  await expect(toast(page)).toContainText("1 person was added.");
-  await expect(field(page, "Company")).toBeFocused();
-  await expect(field(page, "Company")).toHaveValue("Rua Nova Bakery");
+  await expect(toast(page)).toContainText("team.vcf is shown once");
+  // Typed back by hand: there is nothing to save, and the list may be used.
+  await field(page, "Company").fill("Rua Bakery");
+  await button(page, /^Cy Adeyemi/).click();
+  await expect(asks(page)).toBeFocused();
+  await expect(toast(page)).toHaveCount(0);
+});
+
+test("Cancel goes back to who was shown", async ({ page }) => {
+  await open(page, { contacts_import: file() });
+  await button(page, /^Ana Pires/).click();
+  await expect(person(page)).toBeVisible();
+  await button(page, "Import…").click();
+  await button(page, "Cancel").click();
+  await expect(person(page)).toBeVisible();
+  await expect(button(page, "Edit")).toBeFocused();
 });
 
 test("one person or everyone goes to a file", async ({ page }) => {
