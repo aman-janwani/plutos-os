@@ -2,7 +2,7 @@
 import { expect, type Page, test } from "@playwright/test";
 import type { ContactForm } from "../src/gen/apps/ContactForm";
 import type { ContactsView } from "../src/gen/apps/ContactsView";
-import { appCalls, emitApp, mountApp, setReply } from "./harness";
+import { appCalls, emitApp, mountApp, setReply, stopClock } from "./harness";
 
 const ANA: ContactForm = {
   id: "ana",
@@ -51,7 +51,7 @@ const toast = (page: Page) => page.locator(".toast");
 
 /** From here on time stands still, and the answers to these calls come a second late. */
 async function late(page: Page, ...calls: string[]) {
-  await page.clock.install();
+  await stopClock(page);
   await page.evaluate((calls) => calls.forEach((call) => (window.__mockApp!.delays[call] = 1000)), calls);
 }
 
