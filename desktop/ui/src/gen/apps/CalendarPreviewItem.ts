@@ -7,4 +7,9 @@ export type CalendarPreviewItem = { title: string,
 /**
  * "Thursday 24 December, 17:30 to 19:30"
  */
-when: string, };
+when: string, 
+/**
+ * The same on a 12-hour clock: "Thursday 24 December, 5:30 PM to 7:30 PM". The page shows
+ * the one for the clock it has now, so a preview that stays open follows a switch.
+ */
+when_h12: string, };

@@ -486,7 +486,7 @@ function Calendar({ app }: { app: AppApi }) {
               <ul class="shown" aria-label="Events in the file">
                 {note.preview.events.map((e, i) => (
                   <li key={i}>
-                    <b>{e.title}</b> {e.when}
+                    <b>{e.title}</b> {h12 ? e.when_h12 : e.when}
                   </li>
                 ))}
                 {note.preview.more > 0 && <li>And {note.preview.more} more</li>}

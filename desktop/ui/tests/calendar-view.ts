@@ -59,8 +59,8 @@ export const REPLIES = {
   calendar_import: {
     message: "Add 12 events to your calendar? 2 events couldn't be read.",
     events: [
-      { title: "New Year's Day", when: "Friday 1 January 2027, all day" },
-      { title: "Team lunch", when: "Tuesday 5 January 2027, 12:30 to 13:30" },
+      { title: "New Year's Day", when: "Friday 1 January 2027, all day", when_h12: "Friday 1 January 2027, all day" },
+      { title: "Team lunch", when: "Tuesday 5 January 2027, 12:30 to 13:30", when_h12: "Tuesday 5 January 2027, 12:30 PM to 1:30 PM" },
     ],
     more: 10,
     adds: 12,

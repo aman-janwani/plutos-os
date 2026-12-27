@@ -475,6 +475,17 @@ test("a file is shown first, and only Add adds it; then it can be undone", async
   await expect(alert(page)).toHaveText("notes.txt isn't a calendar file. Choose one whose name ends in .ics.");
 });
 
+test("a file that is shown follows a switch of the clock", async ({ page }) => {
+  await open(page);
+  await button(page, "Import…").click();
+  const lunch = page.getByRole("list", { name: "Events in the file" }).getByRole("listitem").nth(1);
+  await expect(lunch).toHaveText("Team lunch Tuesday 5 January 2027, 12:30 to 13:30");
+  await setReply(page, "calendar_view", { ...VIEW, h12: true });
+  await emitApp(page, { event: "calendar_changed" });
+  await expect(lunch).toHaveText("Team lunch Tuesday 5 January 2027, 12:30 PM to 1:30 PM");
+  await expect(button(page, "Add")).toBeVisible();
+});
+
 test("a file with nothing to add has no Add", async ({ page }) => {
   await open(page, { calendar_import: { message: "Nothing new: those 3 events are here already.", events: [], more: 0, adds: 0 } });
   await button(page, "Import…").click();
