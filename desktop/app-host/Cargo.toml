@@ -215,6 +215,8 @@ assets = [
   # apps-gen: begin (generated from desktop/apps/*/app.toml; don't edit)
   ["../apps/data/org.pikkoos.Clock.desktop", "usr/share/applications/", "644"],
   ["../apps/clock/icon.svg", "usr/share/icons/hicolor/scalable/apps/org.pikkoos.Clock.svg", "644"],
+  ["../apps/data/org.pikkoos.Mail.desktop", "usr/share/applications/", "644"],
+  ["../apps/mail/icon.svg", "usr/share/icons/hicolor/scalable/apps/org.pikkoos.Mail.svg", "644"],
   ["../apps/data/org.pikkoos.Monitor.desktop", "usr/share/applications/", "644"],
   ["../apps/monitor/icon.svg", "usr/share/icons/hicolor/scalable/apps/org.pikkoos.Monitor.svg", "644"],
   ["../apps/data/org.pikkoos.Podcasts.desktop", "usr/share/applications/", "644"],
