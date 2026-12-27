@@ -330,12 +330,6 @@
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
-  transition: transform var(--dur-fast) var(--ease-standard);
-}
-@media (prefers-reduced-motion: reduce) {
-  .ph-view {
-    transition: none;
-  }
 }
 .ph-arrow {
   width: 3rem;
@@ -404,4 +398,14 @@
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
   letter-spacing: var(--ls-footnote);
+}
+
+/* Said to a screen reader, not shown. */
+.ph-said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
 }
