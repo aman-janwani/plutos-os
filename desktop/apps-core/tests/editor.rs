@@ -351,6 +351,8 @@ fn a_saved_file_keeps_its_group_attributes_and_access_list() {
     let mut groups = groups.split_whitespace().map(|g| g.parse().unwrap());
     let group = groups.find(|g| *g != was.gid()).unwrap_or(was.gid());
     chown(&p, None, Some(group)).unwrap();
+    // As the access list below makes it on Linux; a Mac keeps that list as a plain attribute.
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o640)).unwrap();
     // u::rw-, u:12345:r--, g::---, m::r--, o::---
     let mut access = 2u32.to_le_bytes().to_vec();
     for (tag, rights, id) in [
