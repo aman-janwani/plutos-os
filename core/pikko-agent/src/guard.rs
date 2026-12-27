@@ -134,10 +134,16 @@ const SECRET_ENDINGS: &[&str] = &[
     "sessionkey",
     "signingkey",
     "sshkey",
+    "pwd",
 ];
 
+/// Right before `key`, these make it a secret whatever else is in the name
+/// (`api_key`, `access_key`).
+const STRONG_KEY_WORDS: &[&str] = &["api", "access", "private", "account", "auth"];
+
 /// With one of these, `key` in a name is not a secret (`primary_key`,
-/// `public_key`, `sort_key`).
+/// `public_key`, `sort_key`), unless a word from `STRONG_KEY_WORDS` comes
+/// right before it.
 const PLAIN_KEY_WORDS: &[&str] = &[
     "primary",
     "foreign",
@@ -165,11 +171,16 @@ const PLAIN_KEY_WORDS: &[&str] = &[
     "idempotency",
 ];
 
-/// With one of these, the name is about a secret, not the secret itself
-/// (`PASSWORD_MIN_LENGTH`, `token_url`, `password_hint`).
+/// With one of these anywhere in it, the name is a measure of a secret, not
+/// the secret itself (`PASSWORD_MIN_LENGTH`, `max_token`).
+const MEASURE_WORDS: &[&str] = &[
+    "count", "limit", "length", "len", "max", "min", "size", "ttl", "expiry", "expires",
+];
+
+/// After the last secret word, these make the name about a secret, not the
+/// secret itself (`token_url`, `password_hint`).
 const ABOUT_WORDS: &[&str] = &[
-    "count", "limit", "length", "len", "max", "min", "size", "ttl", "expiry", "expires", "type",
-    "url", "uri", "endpoint", "hint", "policy", "file", "path",
+    "type", "url", "uri", "endpoint", "hint", "policy", "file", "path",
 ];
 
 /// The parts of a name, lower case, digits at the end dropped: `dbPassword2`
@@ -210,19 +221,27 @@ fn name_parts(name: &str) -> Vec<String> {
 
 /// True when a name such as `DB_PASS`, `PASSWORD1`, `secretValue` or
 /// `encryption_key` holds a password or key. `compass`, `max_tokens`,
-/// `keyboard` and `primary_key` do not.
+/// `keyboard`, `primary_key` and `token_url` do not.
 fn is_secret_name(name: &str) -> bool {
     let parts = name_parts(name);
-    if parts.iter().any(|p| ABOUT_WORDS.contains(&p.as_str())) {
+    if parts.iter().any(|p| MEASURE_WORDS.contains(&p.as_str())) {
         return false;
     }
-    let worded = parts.iter().any(|p| {
-        SECRET_WORDS.contains(&p.as_str()) || SECRET_ENDINGS.iter().any(|e| p.ends_with(e))
-    });
-    let keyed = parts.len() > 1
-        && parts.iter().any(|p| p == "key")
-        && !parts.iter().any(|p| PLAIN_KEY_WORDS.contains(&p.as_str()));
-    worded || keyed
+    let plain_key = parts.iter().any(|p| PLAIN_KEY_WORDS.contains(&p.as_str()));
+    let is_secret_part = |i: usize| {
+        let p = parts[i].as_str();
+        if SECRET_WORDS.contains(&p) || SECRET_ENDINGS.iter().any(|e| p.ends_with(e)) {
+            return true;
+        }
+        let strong = i > 0 && STRONG_KEY_WORDS.contains(&parts[i - 1].as_str());
+        p == "key" && parts.len() > 1 && (strong || !plain_key)
+    };
+    let Some(last) = (0..parts.len()).rev().find(|&i| is_secret_part(i)) else {
+        return false;
+    };
+    !parts[last + 1..]
+        .iter()
+        .any(|p| ABOUT_WORDS.contains(&p.as_str()))
 }
 
 /// Where a value that starts at `start` ends: a quoted value at its closing
@@ -261,13 +280,13 @@ fn value_end(text: &str, start: usize) -> Option<usize> {
     Some(line_end)
 }
 
-/// `NAME=value`, `NAME: value`, `"NAME": "value"` and the like, in `.env`,
-/// JSON, YAML and code: the value goes when the name holds a secret, and the
-/// name stays so the text still reads.
+/// `NAME=value`, `NAME: value`, `"NAME": "value"`, `map["NAME"] = value` and
+/// the like, in `.env`, JSON, YAML and code: the value goes when the name
+/// holds a secret, and the name stays so the text still reads.
 fn mask_named_values(text: &str) -> String {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
-        Regex::new(r#"([A-Za-z$@][A-Za-z0-9_.$@-]*)(\\?["'])?[ \t]*(:=|=>|=|:)[ \t]*"#).unwrap()
+        Regex::new(r#"([A-Za-z$@][A-Za-z0-9_.$@-]*)(\\?["']\]?)?[ \t]*(:=|=>|=|:)[ \t]*"#).unwrap()
     });
     let mut out = String::with_capacity(text.len());
     let mut done = 0;

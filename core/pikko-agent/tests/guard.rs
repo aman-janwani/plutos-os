@@ -243,3 +243,46 @@ fn leaves_more_ordinary_text_alone() {
         assert_eq!(mask_secrets(plain), plain);
     }
 }
+
+#[test]
+fn masks_names_with_words_before_the_secret() {
+    // Fake values only. Each case: the text, and the value that must go.
+    let cases = [
+        ("CONFIG_FILE_PASSPHRASE=fakeval-g1", "fakeval-g1"),
+        ("hook_endpoint_token: fakeval-g2", "fakeval-g2"),
+        ("uri_password=fakeval-g3", "fakeval-g3"),
+        ("PathSecret: fakeval-g4", "fakeval-g4"),
+        ("policy_type_secret=fakeval-g5", "fakeval-g5"),
+        ("GROUP_API_KEY=fakeval-g6", "fakeval-g6"),
+        ("cacheAccessKey: fakeval-g7", "fakeval-g7"),
+        ("shard_private_key=fakeval-g8", "fakeval-g8"),
+        ("HASH_AUTH_KEY=fakeval-g9", "fakeval-g9"),
+        ("routing_account_key: fakeval-h1", "fakeval-h1"),
+        ("rootpwd=fakeval-h2", "fakeval-h2"),
+        ("ftppwd: fakeval-h3", "fakeval-h3"),
+        ("settings['passphrase'] = 'fakeval-h4'", "fakeval-h4"),
+        ("env[\"SMTP_TOKEN\"] = \"fakeval-h5\"", "fakeval-h5"),
+    ];
+    for (text, leak) in cases {
+        let out = mask_secrets(&format!("note:\n{text}\nthanks"));
+        assert!(out.contains("[hidden]"), "not masked: {text} -> {out}");
+        assert!(!out.contains(leak), "still there: {leak}: {out}");
+        assert!(out.ends_with("thanks"), "the next line stays: {out}");
+    }
+}
+
+#[test]
+fn leaves_names_about_a_secret_alone() {
+    for plain in [
+        "max_token: 512",
+        "password_file: /etc/app/pass.txt",
+        "api_key_path: ~/.config/app",
+        "secret_url: https://example.com/vault",
+        "partition_key: id",
+        "lookupKey: name",
+        "settings['theme'] = 'dark'",
+        "row[\"title\"] = \"Notes\"",
+    ] {
+        assert_eq!(mask_secrets(plain), plain);
+    }
+}
