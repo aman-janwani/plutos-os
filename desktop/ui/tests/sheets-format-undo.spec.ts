@@ -25,7 +25,8 @@ test("Sheets: Undo after a format change takes the format back, not the typed te
   await page.keyboard.type("42");
   await page.keyboard.press("Enter");
   await frame.locator('[data-cell="A1"]').click();
-  await frame.getByLabel("Number format").selectOption("percent");
+  await frame.getByRole("combobox", { name: "Number format", exact: true }).click();
+  await frame.getByRole("option", { name: "Percent", exact: true }).click();
   await expect.poll(async () => (await appCalls(page)).filter((c) => c.call === "sheets_set_format").length).toBe(1);
   await page.keyboard.press("Control+z");
   await expect.poll(async () => (await appCalls(page)).filter((c) => c.call === "sheets_set_format").length).toBe(2);
