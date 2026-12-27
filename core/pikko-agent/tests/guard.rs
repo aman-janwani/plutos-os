@@ -170,3 +170,76 @@ fn leaves_ordinary_text_alone() {
         assert_eq!(mask_secrets(plain), plain);
     }
 }
+
+#[test]
+fn masks_more_name_forms() {
+    // Fake values only. Each case: the text, and the value that must go.
+    let cases = [
+        ("DB_PASS=fakeval-d1", "fakeval-d1"),
+        ("SMTP_PASS=\"fakeval-d2\"", "fakeval-d2"),
+        ("PASSWORD1=fakeval-d3", "fakeval-d3"),
+        ("PASSWORD2: fakeval-d4", "fakeval-d4"),
+        ("secretValue: fakeval-d5", "fakeval-d5"),
+        ("credential=fakeval-d6", "fakeval-d6"),
+        ("encryption_key=fakeval-d7", "fakeval-d7"),
+        (r#"{\"token\": \"fakeval-d8\"}"#, "fakeval-d8"),
+        (r#"password="a\"fakeval-d9""#, "fakeval-d9"),
+        ("<password>fakeval-e1</password>", "fakeval-e1"),
+        (
+            "machine example.org login me password fakeval-e2",
+            "fakeval-e2",
+        ),
+        (
+            "machine example.org\n  login me\n  password fakeval-e3\n",
+            "fakeval-e3",
+        ),
+        ("password = two fakeval-e4 words", "fakeval-e4"),
+        ("db_pass=fakeval-e5", "fakeval-e5"),
+        ("Db_Pass=fakeval-e6", "fakeval-e6"),
+        ("dbPass=fakeval-e7", "fakeval-e7"),
+        ("smtpPassword=fakeval-e8", "fakeval-e8"),
+        ("client_secret2=fakeval-e9", "fakeval-e9"),
+        ("{\"pass\": \"fakeval-f1\"}", "fakeval-f1"),
+        ("PASS=fakeval-f2", "fakeval-f2"),
+        ("<ApiKey>fakeval-f3</ApiKey>", "fakeval-f3"),
+        ("sshKey: fakeval-f4", "fakeval-f4"),
+        ("Api-Token: fakeval-f5", "fakeval-f5"),
+        ("dbpassword=fakeval-f6", "fakeval-f6"),
+    ];
+    for (text, leak) in cases {
+        let out = mask_secrets(&format!("note:\n{text}\nthanks"));
+        assert!(out.contains("[hidden]"), "not masked: {text} -> {out}");
+        assert!(!out.contains(leak), "still there: {leak}: {out}");
+        assert!(out.ends_with("thanks"), "the next line stays: {out}");
+    }
+    assert!(!mask_secrets("password = two fakeval words").contains("words"));
+    assert_eq!(
+        mask_secrets("<password>fakeval</password>"),
+        "<password>[hidden]</password>"
+    );
+}
+
+#[test]
+fn leaves_more_ordinary_text_alone() {
+    for plain in [
+        "compass=north",
+        "bypass: on",
+        "passenger: 3",
+        "Boarding pass: 12B",
+        "Day pass: valid all week",
+        "keyboard: us",
+        "primary_key: id",
+        "public_key: ssh-ed25519 AAAAexample",
+        "sort_key: name",
+        "hotkey: ctrl+k",
+        "max_token_length: 512",
+        "PASSWORD_MIN_LENGTH=12",
+        "token_type: bearer",
+        "After login, the password reset link arrives by mail",
+        "The password field: required",
+        "<title>The secret garden</title>",
+        "<b>Password</b> is required",
+    ] {
+        assert_eq!(mask_secrets(plain), plain);
+    }
+}
