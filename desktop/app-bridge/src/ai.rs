@@ -156,6 +156,35 @@ pub struct AiPrivacyReply {
     pub mic_in_use: Vec<String>,
 }
 
+/// A job Plutos noticed the person repeats: its name and on how many days in
+/// the last 4 weeks it ran.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct AiNoticed {
+    pub name: String,
+    pub days: u32,
+}
+
+/// A job that puts its results into a made app, with the person's yes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct AiFeed {
+    pub name: String,
+    pub app: String,
+}
+
+/// The reply to `AiRepeats`, `AiRepeatsSet` and `AiRepeatsClear`:
+/// "Suggest small apps for jobs I repeat".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct AiRepeatsReply {
+    pub on: bool,
+    /// Why some suggestions can't come now; empty when all can.
+    pub note: String,
+    pub noticed: Vec<AiNoticed>,
+    pub feeds: Vec<AiFeed>,
+}
+
 /// An installed app the person may add to the never-show list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../ui/src/gen/apps/")]

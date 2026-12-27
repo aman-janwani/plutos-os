@@ -599,6 +599,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "create-plutos-app"
+version = "0.1.0"
+dependencies = [
+ "pikko-app-bridge",
+ "pikko-apps-gen",
+ "pikko-ipc",
+ "plutos-app",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "crossbeam-utils"
 version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2365,6 +2377,7 @@ dependencies = [
  "prost",
  "serde",
  "unicode-normalization",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -2420,6 +2433,7 @@ dependencies = [
  "pikko-bridge",
  "pikko-ipc",
  "pikko-syscore",
+ "plutos-app",
  "serde",
  "serde_json",
  "ts-rs",
@@ -2433,11 +2447,14 @@ dependencies = [
  "async-channel",
  "async-trait",
  "chrono",
+ "chrono-tz",
  "crc32fast",
  "flate2",
  "futures-util",
  "gio",
+ "gstreamer",
  "gtk4",
+ "mpris-server",
  "pam-client",
  "pikko-app-bridge",
  "pikko-appmenu",
@@ -2450,6 +2467,7 @@ dependencies = [
  "pikko-genapp",
  "pikko-hwcheck",
  "pikko-ipc",
+ "pikko-login",
  "pikko-madeapp",
  "pikko-music",
  "pikko-music-core",
@@ -2513,6 +2531,7 @@ dependencies = [
  "deflate64",
  "encoding_rs",
  "flate2",
+ "iana-time-zone",
  "roxmltree",
  "serde",
  "serde_json",
@@ -2538,8 +2557,10 @@ dependencies = [
 name = "pikko-apps-registry"
 version = "0.1.0"
 dependencies = [
+ "pikko-clock",
  "pikko-monitor",
  "pikko-podcasts",
+ "pikko-recorder",
  "plutos-app",
 ]
 
@@ -2660,6 +2681,24 @@ dependencies = [
  "imageproc",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "pikko-clock"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "chrono",
+ "gio",
+ "pikko-apps-core",
+ "pikko-ringer",
+ "pikko-shell-core",
+ "plutos-app",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ts-rs",
+ "uuid",
 ]
 
 [[package]]
@@ -2929,6 +2968,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pikko-recorder"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "gstreamer",
+ "lofty",
+ "plutos-app",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ts-rs",
+]
+
+[[package]]
 name = "pikko-ringer"
 version = "0.1.0"
 dependencies = [
@@ -3068,6 +3121,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "uuid",
+ "zbus",
 ]
 
 [[package]]

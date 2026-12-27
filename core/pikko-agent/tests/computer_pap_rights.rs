@@ -31,6 +31,7 @@ use uuid::Uuid;
 
 const MAIL: &str = "org.example.Mail";
 const NOTES: &str = "org.pikkoos.Notes";
+const CONTACTS: &str = "org.pikkoos.Contacts";
 const PRACTICE: &str = "org.pikkoos.CcPractice";
 const KEEPASS: &str = "org.keepassxc.KeePassXC";
 const ACT: &str = "computer__node__act";
@@ -281,6 +282,23 @@ fn never_show_app_cannot_be_granted() {
 }
 
 #[test]
+fn an_app_on_the_never_show_list_by_name_cannot_be_granted() {
+    // Its window's app id is its name ("Bitwarden", its X11 class), not
+    // an id on the list.
+    let mut g = gate(Some(
+        "[apps.\"Bitwarden\"]\nsee = true\nsee_text = true\nact = true\n",
+    ));
+    for app in ["Bitwarden", "bitwarden", "1Password", "keepassxc"] {
+        g.grant(app, FIRST_USE_YES);
+        assert_eq!(g.decision(app), Decision::Decided(Rights::NONE), "{app}");
+    }
+    let gated = g.gate(&desk_of("Bitwarden"));
+    assert!(gated.undecided.is_empty());
+    assert!(g.take_asks().is_empty(), "never asked about");
+    assert!(gated.hidden.contains(&"Bitwarden".to_string()));
+}
+
+#[test]
 fn rig_practice_app_is_pre_granted() {
     let text = include_str!("../../../desktop/docker/rig/pap-rights.toml");
     let mut g = gate(Some(text));
@@ -350,6 +368,25 @@ async fn undecided_app_uses_screenshot_step_in_text_loop() {
     let outline = outline_of(&calls[2]);
     assert!(outline.contains("friend@example.org"), "{outline}");
     assert!(outline.contains("Apply"), "{outline}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn contacts_is_asked_about_though_it_is_built_in() {
+    let r = rig(true, gate(None));
+    r.helper.push_pap(snap(&desk_of(CONTACTS), 10));
+    let mut s = session();
+    let scroll = json!({ "direction": "down", "amount": 1 });
+    step(&r, &mut s, SCROLL, scroll).await;
+    let calls = r.model.calls();
+    assert!(!calls[0].by_turns);
+    assert!(black(&calls[0].png, 0, 0, 200, 150), "blacked out");
+    assert_eq!(asks(&r), vec![CONTACTS.to_string()], "asked about");
+    // A yes shows it.
+    r.deps.rights.lock().unwrap().grant(CONTACTS, FIRST_USE_YES);
+    step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
+    let outline = outline_of(&r.model.calls()[1]);
+    assert!(outline.contains("friend@example.org"), "{outline}");
+    assert!(asks(&r).is_empty(), "asked once");
 }
 
 #[tokio::test(start_paused = true)]

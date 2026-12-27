@@ -43,8 +43,9 @@ const TITLES = {
   // The apps' (dist/apps/<name>).
   browser: "Plutos Browser",
   calculator: "Calculator",
+  contacts: "Contacts",
   camera: "Camera",
-  clock: "Clock",
+  calendar: "Calendar",
   docs: "Docs",
   files: "Files",
   music: "Music",
@@ -56,6 +57,7 @@ const TITLES = {
   store: "App store",
   made: "App",
   settings: "Settings",
+  video: "Video player",
   testapp: "Plutos test app",
   viewer: "Viewer",
   convert: "Make Plutos your desktop",

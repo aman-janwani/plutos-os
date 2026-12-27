@@ -15,6 +15,7 @@ import type { HomeClockRow } from "./HomeClockRow";
 import type { HomeFile } from "./HomeFile";
 import type { HomeJob } from "./HomeJob";
 import type { HomeJobEventKind } from "./HomeJobEventKind";
+import type { HomeOfferKind } from "./HomeOfferKind";
 import type { IndicatorView } from "./IndicatorView";
 import type { KeyboardLayoutView } from "./KeyboardLayoutView";
 import type { LockAuthState } from "./LockAuthState";
@@ -40,7 +41,7 @@ import type { WifiNet } from "./WifiNet";
 import type { WifiView } from "./WifiView";
 import type { WindowView } from "./WindowView";
 
-export type Event = { "event": "indicator", "data": { state: IndicatorView, } } | { "event": "agent_card", "data": AgentCard } | { "event": "home_jobs", "data": { jobs: Array<HomeJob>, } } | { "event": "home_job_event", "data": { id: string, run: string, kind: HomeJobEventKind, text: string, lines: Array<string>, step: number | null, of: number | null, approval: string | null, } } | { "event": "home_files", "data": { message: string, files: Array<HomeFile>, place: Where | null, } } | { "event": "home_clock", "data": { message: string, rows: Array<HomeClockRow>, place: Where | null, } } | { "event": "home_assistant", "data": { mode: HomeAssistantMode, 
+export type Event = { "event": "indicator", "data": { state: IndicatorView, } } | { "event": "agent_card", "data": AgentCard } | { "event": "home_jobs", "data": { jobs: Array<HomeJob>, } } | { "event": "home_job_event", "data": { id: string, run: string, kind: HomeJobEventKind, text: string, lines: Array<string>, step: number | null, of: number | null, approval: string | null, } } | { "event": "home_offer", "data": { id: string, job: string, kind: HomeOfferKind, text: string, make_label: string, } } | { "event": "home_files", "data": { message: string, files: Array<HomeFile>, place: Where | null, } } | { "event": "home_clock", "data": { message: string, rows: Array<HomeClockRow>, place: Where | null, } } | { "event": "home_assistant", "data": { mode: HomeAssistantMode, 
 /**
  * The name the person gave the assistant.
  */

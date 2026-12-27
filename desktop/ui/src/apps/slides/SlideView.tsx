@@ -35,6 +35,17 @@ function Bullets({ items }: { items: Run[][] }) {
   );
 }
 
+/** Each line of a subtitle on a line of its own, an empty one too. */
+function Lines({ items }: { items: Run[][] }) {
+  return (
+    <>
+      {items.map((p, i) => (
+        <p key={i}>{runsText(p) === "" ? <br /> : <Runs runs={p} />}</p>
+      ))}
+    </>
+  );
+}
+
 export function SlideView({ slide, theme, label }: { slide: Slide; theme: Theme; label?: string }) {
   const c = PALETTE[theme];
   const style = { background: c.bg, color: c.ink, "--accent": c.accent } as Record<string, string>;
@@ -45,7 +56,9 @@ export function SlideView({ slide, theme, label }: { slide: Slide; theme: Theme;
         {slide.layout === "Title" && (
           <>
             <h1 class="slide-title">{title}</h1>
-            <div class="slide-sub">{slide.body.length > 0 ? <Runs runs={slide.body[0] ?? []} /> : null}</div>
+            <div class="slide-sub">
+              <Lines items={slide.body} />
+            </div>
           </>
         )}
         {slide.layout === "Section" && <h1 class="slide-title">{title}</h1>}

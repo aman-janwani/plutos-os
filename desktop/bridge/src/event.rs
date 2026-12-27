@@ -5,7 +5,9 @@ use pikko_ipc::Where;
 use pikko_syscore::canned::CannedAsk;
 
 use crate::call::{AiPlaces, PowerAction, Side};
-use crate::home::{HomeAssistantMode, HomeClockRow, HomeFile, HomeJob, HomeJobEventKind};
+use crate::home::{
+    HomeAssistantMode, HomeClockRow, HomeFile, HomeJob, HomeJobEventKind, HomeOfferKind,
+};
 use crate::teach::{TeachMark, TeachRect};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -656,6 +658,17 @@ pub enum Event {
         step: Option<u32>,
         of: Option<u32>,
         approval: Option<Uuid>,
+    },
+    /// A suggestion for a job the person repeats, right after the run that
+    /// made the repeat. `text` and `make_label` are agentd's fixed words with
+    /// the job's name; the page shows them as text only. Answered with
+    /// `home_offer_answer`.
+    HomeOffer {
+        id: Uuid,
+        job: Uuid,
+        kind: HomeOfferKind,
+        text: String,
+        make_label: String,
     },
     /// Files found by an ask (the answer to `home_ask`).
     HomeFiles {

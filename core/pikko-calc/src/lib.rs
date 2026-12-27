@@ -176,6 +176,14 @@ impl Engine {
                             _ => "#ERROR!",
                         };
                         e.rejected.insert(key, tag);
+                        // The model holds an error there, so a cell that uses this one is an
+                        // error too, not a number worked out as if this cell were empty.
+                        let _ = e.model.set_user_input(
+                            si as u32,
+                            c.row as i32 + 1,
+                            c.col as i32 + 1,
+                            "=NA()".to_string(),
+                        );
                     }
                 }
             }
@@ -237,11 +245,23 @@ impl Engine {
         self.model.evaluate();
         if input.starts_with('=') && matches!(self.value(sheet, row, col), Value::Error("#CIRC!")) {
             // Refuse the edit and put everything back.
-            let _ = self.put(key, old_input.as_deref().unwrap_or(""));
-            self.model.evaluate();
-            if let Some(t) = old_rejected {
-                self.rejected.insert(key, t);
+            match old_rejected {
+                // The cell held a formula Plutos cannot calculate: the model holds an
+                // error there again (see `new`), not an empty cell.
+                Some(t) => {
+                    let _ = self.model.set_user_input(
+                        sheet as u32,
+                        row as i32 + 1,
+                        col as i32 + 1,
+                        "=NA()".to_string(),
+                    );
+                    self.rejected.insert(key, t);
+                }
+                None => {
+                    let _ = self.put(key, old_input.as_deref().unwrap_or(""));
+                }
             }
+            self.model.evaluate();
             return Err(CalcError::Cycle);
         }
         if input.is_empty() {
@@ -323,7 +343,12 @@ fn general(n: f64) -> String {
 }
 
 fn fixed2(abs: f64) -> String {
-    format!("{:.2}", (abs * 100.0).round() / 100.0)
+    // 1.005 * 100 is 100.49999999999999 in binary, so rounding it directly gives
+    // 1.00. Cut the float noise at 12 decimals first, so halves round up as ROUND does.
+    let cents: f64 = format!("{:.12}", abs * 100.0)
+        .parse()
+        .unwrap_or(abs * 100.0);
+    format!("{:.2}", cents.round() / 100.0)
 }
 
 fn group(int_part: &str, lakh: bool) -> String {
@@ -361,7 +386,14 @@ fn format_number(n: f64, fmt: NumFmt) -> String {
     if !n.is_finite() {
         return "#NUM!".into();
     }
-    let sign = if n < 0.0 && (n.abs() * 100.0).round() > 0.0 {
+    // The sign is kept when the shown digits are not all zero. Percent shows
+    // the number times 100, so the test has to use that value.
+    let shown = if fmt == NumFmt::Percent {
+        n.abs() * 100.0
+    } else {
+        n.abs()
+    };
+    let sign = if n < 0.0 && (shown * 100.0).round() > 0.0 {
         "-"
     } else {
         ""
@@ -369,7 +401,7 @@ fn format_number(n: f64, fmt: NumFmt) -> String {
     match fmt {
         NumFmt::General => general(n),
         NumFmt::Number2 => format!("{sign}{}", fixed2(n.abs())),
-        NumFmt::Percent => format!("{sign}{}%", fixed2(n.abs() * 100.0)),
+        NumFmt::Percent => format!("{sign}{}%", fixed2(shown)),
         NumFmt::Rupee | NumFmt::RupeeLakh => {
             let s = fixed2(n.abs());
             let (int_part, frac) = s.split_once('.').unwrap_or((&s, "00"));
