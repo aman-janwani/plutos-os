@@ -156,6 +156,9 @@ pub struct CalendarPreviewItem {
     pub title: String,
     /// "Thursday 24 December, 17:30 to 19:30"
     pub when: String,
+    /// The same on a 12-hour clock: "Thursday 24 December, 5:30 PM to 7:30 PM". The page shows
+    /// the one for the clock it has now, so a preview that stays open follows a switch.
+    pub when_h12: String,
 }
 
 /// The reply to `CalendarAdd`.

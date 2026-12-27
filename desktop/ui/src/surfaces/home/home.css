@@ -127,7 +127,11 @@ button {
   margin: 12px -8px 0;
   padding: 0 0 20px;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  /* Three columns at the usual text size. A column is at least as wide as
+     the longest name ("Calculator", about 3.6rem) and grows with the text
+     size, so with large text the grid has fewer columns and the names keep
+     whole words. */
+  grid-template-columns: repeat(auto-fill, minmax(4.25rem, 1fr));
   gap: 8px 0;
 }
 
@@ -176,7 +180,8 @@ button {
   max-width: 100%;
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
-  overflow-wrap: anywhere;
+  /* A word is split only if it can't fit on a line of its own. */
+  overflow-wrap: break-word;
 }
 
 .jobs {

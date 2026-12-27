@@ -174,6 +174,7 @@ fn decode_as(
     check_files(&env.body)?;
     check_store(&env.body)?;
     check_docs(&env.body)?;
+    check_editor(&env.body)?;
     check_sheets(&env.body)?;
     check_photos(&env.body)?;
     check_music(&env.body)?;
@@ -272,6 +273,31 @@ fn check_docs(call: &AppCall) -> Result<(), AppError> {
     }
 }
 
+/// The most text one `editor_change` carries, in bytes.
+const MAX_EDITOR_TEXT_BYTES: usize = 48 * 1024;
+/// The longest text the editor looks for, or puts in its place, in characters.
+const MAX_EDITOR_FIND_CHARS: usize = 1_000;
+/// One of each.
+const MAX_EDITOR_ANSWERS: usize = 4;
+
+fn check_editor(call: &AppCall) -> Result<(), AppError> {
+    let long = |s: &String| s.chars().count() > MAX_EDITOR_FIND_CHARS;
+    let why = match call {
+        AppCall::EditorChange { text, .. } if text.len() > MAX_EDITOR_TEXT_BYTES => {
+            "text too large"
+        }
+        AppCall::EditorSave { answers, .. } if answers.len() > MAX_EDITOR_ANSWERS => {
+            "too many answers"
+        }
+        AppCall::EditorFind { needle, .. } if long(needle) => "search too long",
+        AppCall::EditorReplaceAll { needle, with, .. } if long(needle) || long(with) => {
+            "search too long"
+        }
+        _ => return Ok(()),
+    };
+    Err(AppError::Malformed(why.into()))
+}
+
 /// A `PrefsSet` whose value is the wrong kind, or out of the key's range or
 /// choices, is refused here, before any backend sees it.
 fn check_prefs(call: &AppCall) -> Result<(), AppError> {
@@ -309,6 +335,13 @@ fn check_ai(call: &AppCall) -> Result<(), AppError> {
         }
         AppCall::AiPapSet { app_id, .. } if app_id.is_empty() || app_id.len() > 255 => {
             bad("app id")
+        }
+        AppCall::AiConnectorRemove { id }
+        | AppCall::AiConnectorAllowChanges { id, .. }
+        | AppCall::AiConnectorRefresh { id }
+            if !connector_id_ok(id) =>
+        {
+            bad("connector id")
         }
         _ => Ok(()),
     }
@@ -753,4 +786,12 @@ fn check_music(call: &AppCall) -> Result<(), AppError> {
         }
         _ => Ok(()),
     }
+}
+
+/// A connector's id as agentd makes them: 1 to 12 lowercase letters and digits.
+fn connector_id_ok(id: &str) -> bool {
+    (1..=12).contains(&id.len())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }

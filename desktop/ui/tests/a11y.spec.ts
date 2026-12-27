@@ -1026,6 +1026,10 @@ const CONTACTS_APP = {
     await page.getByRole("button", { name: /^A. Pires/ }).click();
     await expect(page.getByRole("alert")).toBeVisible();
   },
+  "a file's people": async (page: Page) => {
+    await page.getByRole("button", { name: "Import…" }).click();
+    await expect(page.getByRole("heading", { name: "Add 2 people?" })).toBeVisible();
+  },
   "the duplicates": async (page: Page) => {
     await page.getByRole("button", { name: "Find duplicates (1)" }).click();
     await expect(page.getByRole("group", { name: "The same phone number" })).toBeVisible();
@@ -1040,7 +1044,21 @@ for (const [name, show] of Object.entries(CONTACTS_APP)) {
       replies: {
         contacts_list: { people, total: people.length, same: people.length / 2, draft: null },
         contacts_get: { id: "ana", name: "Ana Pires", person: A11Y_PERSON },
-        contacts_import: { err: "There are no people in that file." },
+        contacts_import:
+          name === "a file's people"
+            ? {
+                id: "file-1",
+                from: "team.vcf",
+                message: "1 person is here already.",
+                adds: 2,
+                people: [
+                  { name: "Ana Pires", line: "555 0199", known: true },
+                  { name: "Dee", line: "555 0104", known: false },
+                ],
+                more: 0,
+                one: null,
+              }
+            : { err: "There are no people in that file." },
         contacts_export: { message: "2 people were exported to Contacts.vcf.", undo: true, show: null },
         contacts_duplicates: [{ because: "The same phone number", people }],
       },
@@ -1115,6 +1133,44 @@ test("Viewer, a page of text with find and Show more: axe, high contrast, no mot
   expect(await faintText(page, 7)).toEqual([]);
   await page.emulateMedia({ contrast: "no-preference" });
   await expect(page.locator("html")).not.toHaveAttribute("data-hc");
+});
+
+test("Text editor, a text with find, a notice and a question: axe, high contrast, larger text, no motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const file = { name: "Oven guide.txt", saved: true, encoding: "windows-1252", lines: "windows", mixed: true, lossy: false };
+  await mountApp(page, "editor", {
+    replies: {
+      editor_open: { file, text: "Oven guide\n\nHeat the oven for 40 minutes.", unsaved: true, kept: true, problem: null },
+      editor_find: { count: 2, at: [0, 4, 21, 25] },
+      editor_save: { kind: "encoding", encoding: "windows-1252" },
+    },
+  });
+  await page.setViewportSize({ width: 960, height: 640 });
+  await expect(page.getByRole("textbox", { name: "Text", exact: true })).toBeFocused();
+  await page.keyboard.press("Control+h");
+  await page.getByRole("textbox", { name: "Find" }).fill("oven");
+  await expect(page.getByRole("status").filter({ hasText: /^1 of 2$/ })).toBeVisible();
+  const check = async (least: number) => {
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, least)).toEqual([]);
+    expect(await moving(page)).toEqual([]);
+  };
+  const ask = page.getByRole("alertdialog");
+  await check(4.5);
+  await page.keyboard.press("Control+s");
+  await expect(ask).toBeVisible();
+  await check(4.5);
+  await page.emulateMedia({ contrast: "more" });
+  await expect(page.locator("html")).toHaveAttribute("data-hc", "");
+  await check(7);
+  await page.keyboard.press("Escape");
+  await expect(ask).toHaveCount(0);
+  await check(7);
+  await page.evaluate(() => document.documentElement.style.setProperty("--text-scale", "1.5"));
+  await check(7);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeInViewport();
+  await expect(page.getByRole("textbox", { name: "Text", exact: true })).toBeInViewport();
 });
 
 const FILM = {

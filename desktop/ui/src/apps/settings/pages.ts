@@ -12,6 +12,7 @@ export type PageId =
   | "appearance"
   | "notifications"
   | "ai"
+  | "connectors"
   | "accounts"
   | "language"
   | "accessibility"
@@ -50,6 +51,7 @@ export const LOCK_OPTIONS = false;
 
 export const PAGES: PageInfo[] = [
   { id: "ai", group: "assistant", label: "AI & privacy", keywords: "assistant, artificial intelligence, chatbot, cloud, on device, model, gemini, chatgpt, grok, phone, remote, permissions", ready: true },
+  { id: "connectors", group: "assistant", label: "Connectors", keywords: "services, calendar, drive, notes, mcp, server, connect, apps, integrations, tools", ready: true },
   { id: "accounts", group: "assistant", label: "Accounts & family", keywords: "users, people, password, sign in, login, profile, picture, child, parent, administrator", ready: true },
   { id: "wifi", group: "connections", label: "Wi-Fi & network", keywords: "internet, network, hotspot, wireless, ethernet, wired, vpn, proxy, connection, online", ready: true },
   { id: "bluetooth", group: "connections", label: "Bluetooth", keywords: "pair, wireless, headphones, devices, speaker, earbuds", ready: true },

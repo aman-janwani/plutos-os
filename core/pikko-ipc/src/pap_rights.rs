@@ -10,7 +10,8 @@
 //! | pixels | off | off |
 //! | teach | on | on |
 //!
-//! Contacts ([`ASKED_FIRST`]) is built in and starts like the other apps.
+//! Contacts and the Text editor ([`ASKED_FIRST`]) are built in and start like
+//! the other apps.
 //!
 //! - The bits are `plutos_agent_v1`'s rights enum.
 //! - The person's saved choices live in `~/.config/pikko/pap-rights.toml`,
@@ -111,7 +112,10 @@ pub const BUILTIN_APPS: &[&str] = &[
     "org.pikkoos.Clock",
     "org.pikkoos.Contacts",
     "org.pikkoos.Docs",
+    "org.pikkoos.Editor",
     "org.pikkoos.Files",
+    "org.pikkoos.Mail",
+    "org.pikkoos.Messages",
     "org.pikkoos.Monitor",
     "org.pikkoos.Music",
     "org.pikkoos.Notes",
@@ -132,8 +136,9 @@ pub fn is_builtin(app_id: &str) -> bool {
     BUILTIN_APPS.contains(&app_id)
 }
 
-/// Built-in apps that ask first all the same: what they show is about other people.
-pub const ASKED_FIRST: &[&str] = &["org.pikkoos.Contacts"];
+/// Built-in apps that ask first all the same: what they show is about other
+/// people (Contacts), or is whatever file was opened (Text editor).
+pub const ASKED_FIRST: &[&str] = &["org.pikkoos.Contacts", "org.pikkoos.Editor"];
 
 /// True when the person is asked before the assistant may see or use this app.
 pub fn asks_first(app_id: &str) -> bool {
@@ -356,11 +361,14 @@ mod tests {
     }
 
     #[test]
-    fn contacts_is_built_in_and_asked_about_first() {
-        const CONTACTS: &str = "org.pikkoos.Contacts";
-        assert!(is_builtin(CONTACTS) && asks_first(CONTACTS));
-        assert_eq!(defaults_for(CONTACTS, true), Rights::TEACH);
-        for id in BUILTIN_APPS.iter().filter(|id| **id != CONTACTS) {
+    fn contacts_and_the_editor_are_built_in_and_asked_about_first() {
+        const FIRST: [&str; 2] = ["org.pikkoos.Contacts", "org.pikkoos.Editor"];
+        assert_eq!(ASKED_FIRST, FIRST);
+        for id in FIRST {
+            assert!(is_builtin(id) && asks_first(id), "{id}");
+            assert_eq!(defaults_for(id, true), Rights::TEACH, "{id}");
+        }
+        for id in BUILTIN_APPS.iter().filter(|id| !FIRST.contains(id)) {
             assert!(!asks_first(id), "{id}");
         }
         assert!(asks_first("org.example.Mail"));

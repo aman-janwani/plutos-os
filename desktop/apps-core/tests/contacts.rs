@@ -244,6 +244,28 @@ fn a_file_read_twice_adds_nobody_again() {
 }
 
 #[test]
+fn finding_who_is_new_in_files_saves_nobody() {
+    let (_d, s) = store();
+    let mut found = s.find_new().unwrap();
+    found.read(&sample("broken.vcf"), 1);
+    found.read(&sample("iphone-3.0.vcf"), 1);
+    // Somebody in two of the files is one person.
+    found.read(&sample("broken.vcf"), 1);
+    assert_eq!(
+        names(&found.people),
+        ["Good One", "Good Two", "Dr. Astrid Maria Lindqvist"]
+    );
+    assert_eq!((found.already, found.skipped), (2, 6));
+    assert!(s.list().unwrap().is_empty());
+
+    // Somebody who came in meanwhile isn't added again.
+    s.import_vcf(&sample("iphone-3.0.vcf"), 2).unwrap();
+    let done = s.add_new(&found.people).unwrap();
+    assert_eq!((done.added.len(), done.already), (2, 1));
+    assert_eq!(s.list().unwrap().len(), 3);
+}
+
+#[test]
 fn people_who_were_exported_are_here_already() {
     let (_d, s) = store();
     let mut ana = with_phone(Contact::new(1), "555-0101");

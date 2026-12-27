@@ -28,6 +28,8 @@ export interface View {
 interface Props {
   totalRows: number;
   totalCols: number;
+  /** The sheet's own last column (the spare columns after it aren't it). */
+  lastCol: number;
   cells: Map<string, CellData>;
   /** Bumped whenever `cells` changed (the map is mutated in place). */
   version: number;
@@ -140,6 +142,8 @@ export function Grid(p: Props) {
         return stop(e, () => go(p.row - page, p.col));
       case "Home":
         return stop(e, () => go(p.row, 0));
+      case "End":
+        return stop(e, () => go(p.row, p.lastCol));
       case "F2":
         return stop(e, p.onEdit);
       case "Delete":

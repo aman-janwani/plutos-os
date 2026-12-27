@@ -347,7 +347,8 @@ impl CalendarCore {
             let wall = wall(&span_at(e, e.when.start_local(), &zone), &zone);
             CalendarPreviewItem {
                 title: if title.is_empty() { "No title" } else { title }.to_owned(),
-                when: words::when(&wall, self.h12(), today),
+                when: words::when(&wall, false, today),
+                when_h12: words::when(&wall, true, today),
             }
         });
         let events: Vec<CalendarPreviewItem> = events.collect();
@@ -774,6 +775,18 @@ END:VCALENDAR";
         assert_eq!(f.core.add().unwrap(), None);
         f.core.take_back().unwrap();
         assert!(f.week().is_empty());
+    }
+
+    #[test]
+    fn a_file_shown_has_its_times_for_either_clock() {
+        // The page picks one, so a preview that stays open follows a switch of the clock.
+        let mut f = fixture();
+        f.core.h12.store(true, Ordering::Relaxed);
+        let file = f.file("holidays.ics", HOLIDAYS);
+        let shown = f.core.preview(&[file]).unwrap();
+        let party = &shown.events[0];
+        assert_eq!(party.when, "Thursday 24 December, 17:30 to 19:30");
+        assert_eq!(party.when_h12, "Thursday 24 December, 5:30 PM to 7:30 PM");
     }
 
     #[test]

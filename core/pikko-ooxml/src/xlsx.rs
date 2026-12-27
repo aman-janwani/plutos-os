@@ -5,7 +5,9 @@
 use crate::a1::{self, cell_name, parse_cell};
 use crate::dom::{Elem, Node, Xml, escape_text, unescape};
 use crate::ops::{Edit, SheetChanges, SheetOp, SheetRunner, op_err};
-use crate::package::{Package, kind_is, main_part, parse_rels, rels_name, resolve};
+use crate::package::{
+    Package, add_override, kind_is, main_part, next_rel_id, parse_rels, rels_name, resolve,
+};
 use crate::{OoxmlError, ReadOnlyReason};
 use pikko_calc::Value;
 use pikko_doc::{CellEntry, FORMAT_VERSION, MAX_CELLS, NumFmt, Sheet, Workbook};
@@ -75,6 +77,26 @@ const SHEET_ORDER: &[&str] = &[
     "tableParts",
     "extLst",
 ];
+const REL_STYLES: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles";
+const CT_STYLES: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml";
+/// The smallest styles part Excel takes: one font, the two fills it expects, one border, and
+/// the Normal style. A file with no styles part gets this one when a cell is given a format.
+const MINIMAL_STYLES: &str = concat!(
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n",
+    "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
+    "<fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/><family val=\"2\"/>",
+    "</font></fonts>",
+    "<fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill>",
+    "<fill><patternFill patternType=\"gray125\"/></fill></fills>",
+    "<borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>",
+    "<cellStyleXfs count=\"1\">",
+    "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>",
+    "<cellXfs count=\"1\">",
+    "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/></cellXfs>",
+    "<cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>",
+    "</styleSheet>"
+);
 const STYLES_ORDER: &[&str] = &[
     "numFmts",
     "fonts",
@@ -153,6 +175,8 @@ fn kind_of_code(code: &str) -> NumFmt {
     let mut plain = String::new();
     let mut chars = code.chars().peekable();
     let mut rupee = code.contains('\u{20B9}');
+    // [h], [mm] and [ss] count hours, minutes or seconds past their usual end.
+    let mut elapsed = false;
     while let Some(c) = chars.next() {
         match c {
             '"' => {
@@ -172,6 +196,10 @@ fn kind_of_code(code: &str) -> NumFmt {
                 }
                 if inner.contains('$') && inner.contains('\u{20B9}') {
                     rupee = true;
+                }
+                let low = inner.to_ascii_lowercase();
+                if !low.is_empty() && low.chars().all(|d| matches!(d, 'h' | 'm' | 's')) {
+                    elapsed = true;
                 }
             }
             '\\' | '_' | '*' => {
@@ -193,6 +221,17 @@ fn kind_of_code(code: &str) -> NumFmt {
     }
     if low.contains('%') {
         return NumFmt::Percent;
+    }
+    // A time of day (h:mm, h:mm:ss, [h]:mm, h:mm AM/PM, mm:ss) is not a date. There is no format for
+    // it yet, so it reads as a plain number: 0.4375, never a day in 1899. A date with a time stays a date.
+    let day_or_year = low.contains('y') || low.contains('d');
+    let time_of_day = low.contains('h')
+        || elapsed
+        || low.contains("am/pm")
+        || low.contains("a/p")
+        || (low.contains('s') && low.contains('m'));
+    if time_of_day && !day_or_year {
+        return NumFmt::General;
     }
     if low.contains('y')
         || low.contains('d')
@@ -1282,6 +1321,10 @@ impl XlsxFile {
         if fmt.is_none() && bold.is_none() {
             return Ok(cur);
         }
+        // The format allows a workbook with no styles part: it gets one (named at save).
+        if self.st.styles.is_none() {
+            self.st.styles = Some(Xml::parse(MINIMAL_STYLES.as_bytes())?);
+        }
         let styles = self
             .st
             .styles
@@ -1541,8 +1584,12 @@ impl XlsxFile {
                 self.pkg.set_xml(&s.part, &s.xml);
             }
         }
-        if self.st.styles_dirty {
-            if let (Some(part), Some(x)) = (self.style_part(), &self.st.styles) {
+        if self.st.styles_dirty && self.st.styles.is_some() {
+            let part = match self.style_part() {
+                Some(p) => p,
+                None => self.add_styles_part()?,
+            };
+            if let Some(x) = &self.st.styles {
                 self.pkg.set_xml(&part, x);
             }
         }
@@ -1553,6 +1600,50 @@ impl XlsxFile {
             self.remove_calc_chain()?;
         }
         self.pkg.to_bytes()
+    }
+
+    /// A new styles part beside the workbook part, for a file that had none: its relationship
+    /// from the workbook and its content type. Returns the part's name.
+    fn add_styles_part(&mut self) -> Result<String, OoxmlError> {
+        let dir = self
+            .main
+            .rsplit_once('/')
+            .map_or("", |(d, _)| d)
+            .to_string();
+        let full = |t: &str| {
+            if dir.is_empty() {
+                t.to_string()
+            } else {
+                format!("{dir}/{t}")
+            }
+        };
+        let mut target = "styles.xml".to_string();
+        let mut n = 1;
+        while self.pkg.has(&full(&target)) {
+            target = format!("styles{n}.xml");
+            n += 1;
+        }
+        let part = full(&target);
+        let id = next_rel_id(&self.wb_rels);
+        let root = self
+            .wb_rels
+            .root_mut()
+            .ok_or_else(|| OoxmlError::Malformed("the workbook has no relationships".into()))?;
+        let p = crate::dom::prefix(&root.name).to_string();
+        let name = if p.is_empty() {
+            "Relationship".to_string()
+        } else {
+            format!("{p}:Relationship")
+        };
+        root.children.push(Node::Elem(
+            Elem::new(&name)
+                .with_attr("Id", &id)
+                .with_attr("Type", REL_STYLES)
+                .with_attr("Target", &target),
+        ));
+        self.pkg.set_xml(&rels_name(&self.main), &self.wb_rels);
+        add_override(&mut self.pkg, &part, CT_STYLES)?;
+        Ok(part)
     }
 
     fn remove_calc_chain(&mut self) -> Result<(), OoxmlError> {

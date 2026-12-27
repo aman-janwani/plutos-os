@@ -65,7 +65,7 @@ pub struct Args {
     pub flagged: bool,
 }
 
-const USAGE: &str = "usage: pikko-app <calculator|notes|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]\n       pikko-app store [--detail <apt|snap|flatpak>:<id>]\n       pikko-app <office|docs|sheets|slides|photos|music|contacts|video> [FILE_OR_URI…]\n       pikko-app made <id>\n       pikko-app settings [--page <id>]\n       pikko-app calendar [FILE_OR_URI…]";
+const USAGE: &str = "usage: pikko-app <calculator|notes|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]\n       pikko-app store [--detail <apt|snap|flatpak>:<id>]\n       pikko-app <editor|office|docs|sheets|slides|photos|music|contacts|video> [FILE_OR_URI…]\n       pikko-app made <id>\n       pikko-app settings [--page <id>]\n       pikko-app calendar [FILE_OR_URI…]";
 
 /// What `pikko-app` takes: the old apps' words, then one line for each app
 /// in the registry.
@@ -74,7 +74,7 @@ pub fn usage() -> String {
     for e in pikko_apps_registry::APPS {
         let files = if e.targets { " [FILE_OR_URI…]" } else { "" };
         let flags: String = e.flags.iter().map(|f| format!(" [{f}]")).collect();
-        s += &format!("\n       pikko-app {}{flags}{files}", e.command);
+        s.push_str(&format!("\n       pikko-app {}{flags}{files}", e.command));
     }
     s
 }
@@ -87,6 +87,7 @@ pub fn app_name(app: AppId) -> &'static str {
         AppId::Notes => "notes",
         AppId::Files => "files",
         AppId::Viewer => "viewer",
+        AppId::Editor => "editor",
         AppId::Convert => "convert",
         AppId::HwCheck => "hwcheck",
         AppId::Store => "store",
@@ -132,6 +133,7 @@ pub fn legacy_app_of(name: &str) -> Option<AppId> {
         AppId::Notes,
         AppId::Files,
         AppId::Viewer,
+        AppId::Editor,
         AppId::Convert,
         AppId::HwCheck,
         AppId::Store,
@@ -457,6 +459,8 @@ mod tests {
         assert_eq!(a.place, Some(Place::Bin));
         assert_eq!(a.targets, ["/tmp/a.txt", "file:///tmp/b", "https://x/y"]);
         assert_eq!(p(&["viewer", "x.pdf"]).unwrap().targets, ["x.pdf"]);
+        let a = p(&["editor", "a.txt", "b.txt"]).unwrap();
+        assert_eq!((a.app, a.targets.len()), (AppId::Editor.into(), 2));
         let a = p(&["video", "/home/ann/film.webm"]).unwrap();
         assert_eq!(a.app, AppId::Video);
         assert_eq!(a.targets, ["/home/ann/film.webm"]);

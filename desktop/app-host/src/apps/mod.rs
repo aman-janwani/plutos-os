@@ -5,6 +5,7 @@ pub mod calendar;
 pub mod contacts;
 pub mod convert;
 pub mod docs;
+pub mod editor;
 pub mod files;
 pub mod hwcheck;
 pub mod madeapp;

@@ -32,6 +32,7 @@ use uuid::Uuid;
 const MAIL: &str = "org.example.Mail";
 const NOTES: &str = "org.pikkoos.Notes";
 const CONTACTS: &str = "org.pikkoos.Contacts";
+const EDITOR: &str = "org.pikkoos.Editor";
 const PRACTICE: &str = "org.pikkoos.CcPractice";
 const KEEPASS: &str = "org.keepassxc.KeePassXC";
 const ACT: &str = "computer__node__act";
@@ -372,17 +373,26 @@ async fn undecided_app_uses_screenshot_step_in_text_loop() {
 
 #[tokio::test(start_paused = true)]
 async fn contacts_is_asked_about_though_it_is_built_in() {
+    asked_about_though_built_in(CONTACTS).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_editor_is_asked_about_though_it_is_built_in() {
+    asked_about_though_built_in(EDITOR).await;
+}
+
+async fn asked_about_though_built_in(app: &str) {
     let r = rig(true, gate(None));
-    r.helper.push_pap(snap(&desk_of(CONTACTS), 10));
+    r.helper.push_pap(snap(&desk_of(app), 10));
     let mut s = session();
     let scroll = json!({ "direction": "down", "amount": 1 });
     step(&r, &mut s, SCROLL, scroll).await;
     let calls = r.model.calls();
     assert!(!calls[0].by_turns);
     assert!(black(&calls[0].png, 0, 0, 200, 150), "blacked out");
-    assert_eq!(asks(&r), vec![CONTACTS.to_string()], "asked about");
+    assert_eq!(asks(&r), vec![app.to_string()], "asked about");
     // A yes shows it.
-    r.deps.rights.lock().unwrap().grant(CONTACTS, FIRST_USE_YES);
+    r.deps.rights.lock().unwrap().grant(app, FIRST_USE_YES);
     step(&r, &mut s, DONE, json!({ "summary": "ok" })).await;
     let outline = outline_of(&r.model.calls()[1]);
     assert!(outline.contains("friend@example.org"), "{outline}");
@@ -2674,6 +2684,66 @@ async fn a_phone_can_not_say_yes_to_a_web_send() {
             .refuses_remote_yes(uuid::Uuid::new_v4())
             .is_none()
     );
+}
+
+// ---- Task 45m (D6): a spend is said yes to on the computer, in any app ------
+
+/// Mail (2) alone, with "Pay invoice" (7): no web page anywhere.
+fn svc_spend_desk() -> Mirror {
+    let nodes = vec![
+        Node {
+            key: Some("desktop".into()),
+            children: vec![2],
+            bounds: rect(0, 0, 200, 150),
+            ..Node::new(1, Role::Desktop)
+        },
+        Node {
+            key: Some(format!("window.{MAIL}")),
+            name: "Invoices".into(),
+            bounds: rect(0, 0, 100, 75),
+            children: vec![7],
+            ..Node::new(2, Role::Window)
+        },
+        Node {
+            bounds: rect(60, 20, 30, 10),
+            actions: vec![1],
+            ..node(7, Role::Button, "Pay invoice")
+        },
+    ];
+    Mirror::from_tree(0, 1, nodes, Some(7))
+}
+
+#[tokio::test]
+async fn a_phone_can_never_say_yes_to_a_spend() {
+    let s = svc(Some(MAIL_SAVED));
+    s.helper.push_pap(snap(&svc_spend_desk(), 10));
+    s.model
+        .push(ACT, json!({ "node": "#7", "action": "press" }));
+    s.model.push(DONE, json!({ "summary": "Paid." }));
+    let ask = s.computer.start("Pay the invoice".into(), false).await;
+    s.computer.approve(approval_id(&ask)).await.expect("ours");
+    until("the press question", || !s.computer.pending().is_empty()).await;
+    let q = s.computer.pending()[0].clone();
+    assert!(q.summary.contains("Pay invoice"), "{q:?}");
+    // Every card says where to say yes, a phone's too.
+    assert_eq!(
+        q.details.last().map(String::as_str),
+        Some(pikko_agent::ipc::APPROVE_ON_COMPUTER)
+    );
+    // A phone's yes is refused, whatever its signature says, and the
+    // question stays for the computer.
+    match s.computer.refuses_remote_yes(q.id) {
+        Some(Response::Refused { message, .. }) => {
+            assert_eq!(message, pikko_agent::ipc::APPROVE_ON_COMPUTER)
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(s.computer.pending_one(q.id).is_some());
+    assert!(s.helper.invokes().is_empty(), "nothing paid");
+    // The computer's yes goes.
+    s.computer.approve(q.id).await.expect("ours");
+    until("the session to end", || !s.computer.session_active()).await;
+    assert_eq!(s.helper.invokes().len(), 1);
 }
 
 // ---- A look and the phone's snapshot go by the same rights --------------------

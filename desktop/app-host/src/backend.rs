@@ -19,6 +19,7 @@ use crate::apps::calendar::CalendarApp;
 use crate::apps::contacts::ContactsApp;
 use crate::apps::convert::Convert;
 use crate::apps::docs::DocsApp;
+use crate::apps::editor::TextEditor;
 use crate::apps::files::Files;
 use crate::apps::hwcheck::HwCheck;
 use crate::apps::madeapp::MadeApp;
@@ -32,7 +33,7 @@ use crate::apps::slides::SlidesApp;
 use crate::apps::store::StoreApp;
 use crate::apps::video::VideoApp;
 use crate::apps::viewer::Viewer;
-use crate::window::{Launch, WindowHandle};
+use crate::window::{AppEnv, Launch, WindowHandle};
 
 /// Every app's policy unless its backend says otherwise: everything from
 /// `pikko:` only, and no fetch, XHR, WebSocket or EventSource at all.
@@ -177,6 +178,24 @@ pub trait AppBackend {
         None
     }
 
+    /// The application runs now, for a backend that opens windows itself.
+    fn started(&self, _app: &gtk4::Application, _env: &Rc<AppEnv>) {}
+
+    /// Opens or shows the windows for a launch; `false`: the host opens the usual one.
+    fn launched(&self, _targets: &[TokenTarget]) -> bool {
+        false
+    }
+
+    /// Window `win` has unsaved text, so its page is asked before it closes.
+    fn unsaved(&self, _win: u32) -> bool {
+        false
+    }
+
+    /// The pages hold something that would be lost with them, so they stay when the app is hidden.
+    fn keeps_pages(&self) -> bool {
+        false
+    }
+
     /// What the app draws itself, under its page (the Video player's picture).
     fn stage(&self, _window: &gtk4::ApplicationWindow) -> Option<gtk4::Widget> {
         None
@@ -281,6 +300,7 @@ pub fn backend_for(app: AppId, made: Option<&str>) -> Rc<dyn AppBackend> {
         AppId::Settings => Rc::new(Settings::new()),
         AppId::Video => Rc::new(VideoApp::new()),
         AppId::Viewer => Rc::new(Viewer::new()),
+        AppId::Editor => Rc::new(TextEditor::new()),
         _ => Rc::new(NoCalls(None)),
     }
 }

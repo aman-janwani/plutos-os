@@ -122,7 +122,8 @@ function Home() {
       return next;
     });
   const patch = (id: string, f: (i: Item) => Item) => setItems((cur) => cur.map((i) => (i.id === id ? f(i) : i)));
-  const notice = (t: string, action?: "start_assistant" | "retry") => add({ id: newId("n"), at: nowSecs(), kind: "notice", text: t, action });
+  const notice = (t: string, action?: "start_assistant" | "retry", asked?: string) =>
+    add({ id: newId("n"), at: nowSecs(), kind: "notice", text: t, action, ask: asked });
   const jobName = (id: string) => jobsRef.current.find((j) => j.id === id)?.name ?? "A job";
 
   // Host events, then the saved thread, then ready: the host replays the
@@ -136,6 +137,9 @@ function Home() {
         }
         setWorking(null);
         const it = itemFromCard(c);
+        // An answer that went wrong is the newest question's: the host
+        // shows only the newest ask's answer. Try again asks that one.
+        if (it?.kind === "notice" && it.action === "retry") it.ask = lastAsk.current ?? undefined;
         if (it) {
           if (it.kind === "approval") seen.current.add(it.approval);
           add(it);
@@ -344,7 +348,7 @@ function Home() {
     try {
       await call({ call: "home_ask", args: { text: t } });
     } catch (e) {
-      notice(message(e), "retry");
+      notice(message(e), "retry", t);
     }
     // An older ask that ends later leaves the newest one's "Thinking…" alone.
     if (mine === latest.current) setWorking(null);
@@ -490,7 +494,9 @@ function Home() {
     }
     setClearArmed(false);
     await call({ call: "home_thread_clear" }).catch(() => undefined);
-    setItems([]);
+    // A question still waiting stays, so it can be answered: whatever asked
+    // it waits for that answer. The list is saved again without the rest.
+    setItems((cur) => cur.filter((i) => i.kind === "approval" && i.open));
   }
 
   // The live session only: the same installer the boot menu's entry opens.
@@ -697,7 +703,7 @@ function Home() {
               onStart={startJob}
               onChange={changeJob}
               onOffer={answerOffer}
-              onRetry={() => lastAsk.current && void ask(lastAsk.current)}
+              onRetry={(asked) => void ask(asked)}
               onStartAssistant={() => void startAssistant()}
             />
           ))}
@@ -790,7 +796,8 @@ type ItemProps = {
   onStart(i: Extract<Item, { kind: "job_draft" }>, once: boolean): void;
   onChange(i: Extract<Item, { kind: "job_draft" }>): void;
   onOffer(i: Extract<Item, { kind: "offer" }>, answer: "make" | "not_now" | "never"): void;
-  onRetry(): void;
+  /** Asks `asked` again: the question a notice says failed. */
+  onRetry(asked: string): void;
   onStartAssistant(): void;
 };
 
@@ -923,13 +930,16 @@ function ThreadItem(p: ItemProps) {
       return (
         <section class="card notice" aria-label="Notice">
           <p dir="auto">{i.text}</p>
-          {i.action && (
+          {/* A notice saved before questions were kept with it has no Try again. */}
+          {i.action === "retry" && i.ask !== undefined ? (
             <div class="actions">
-              <Button onClick={i.action === "retry" ? p.onRetry : p.onStartAssistant}>
-                {i.action === "retry" ? "Try again" : "Start it"}
-              </Button>
+              <Button onClick={() => i.ask !== undefined && p.onRetry(i.ask)}>Try again</Button>
             </div>
-          )}
+          ) : i.action === "start_assistant" ? (
+            <div class="actions">
+              <Button onClick={p.onStartAssistant}>Start it</Button>
+            </div>
+          ) : null}
         </section>
       );
   }

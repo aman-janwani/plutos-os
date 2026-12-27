@@ -96,22 +96,49 @@ impl FindArgs {
     }
 }
 
+/// What a search found, and whether it is the whole story.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FindResult {
+    pub hits: Vec<FileHit>,
+    /// The search gave up after looking at too many entries.
+    pub stopped_early: bool,
+    /// More files matched than are listed here.
+    pub cut: bool,
+}
+
 /// Searches `home` and returns up to [`MAX_HITS`] files, newest first. Links
 /// (to files or folders) and hidden folders are skipped, so nothing outside
 /// `home` can be listed. Nothing is changed.
 pub fn find(home: &Path, args: &FindArgs) -> Vec<FileHit> {
+    search(home, args).hits
+}
+
+/// Like [`find`], and also says when the answer is not complete.
+pub fn search(home: &Path, args: &FindArgs) -> FindResult {
+    search_limited(home, args, MAX_VISITED, MAX_HITS)
+}
+
+/// [`search`] with its two limits given, so tests can use small ones.
+pub fn search_limited(
+    home: &Path,
+    args: &FindArgs,
+    max_visited: usize,
+    max_hits: usize,
+) -> FindResult {
     let now = SystemTime::now();
     let days = |d: u64| std::time::Duration::from_secs(86_400u64.saturating_mul(d));
     let mut hits: Vec<FileHit> = Vec::new();
     let mut stack = vec![home.to_path_buf()];
     let mut visited = 0usize;
+    let mut stopped_early = false;
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
             visited += 1;
-            if visited > MAX_VISITED {
+            if visited > max_visited {
+                stopped_early = true;
                 stack.clear();
                 break;
             }
@@ -192,8 +219,52 @@ pub fn find(home: &Path, args: &FindArgs) -> Vec<FileHit> {
             .cmp(&a.modified)
             .then_with(|| a.path.cmp(&b.path))
     });
-    hits.truncate(MAX_HITS);
-    hits
+    let cut = hits.len() > max_hits;
+    hits.truncate(max_hits);
+    FindResult {
+        hits,
+        stopped_early,
+        cut,
+    }
+}
+
+/// A plain sentence about an answer that isn't complete, or nothing.
+fn incomplete_note(r: &FindResult) -> String {
+    let mut note = String::new();
+    if r.stopped_early {
+        note.push_str(" I looked through a lot of files and stopped early, so there may be more.");
+    }
+    if r.cut {
+        note.push_str(&format!(
+            " More files matched than I can list, so these are the {} newest.",
+            r.hits.len()
+        ));
+    }
+    note
+}
+
+/// [`hits_text`], with a note when the search stopped early or the list was cut.
+pub fn result_text(r: &FindResult) -> String {
+    let mut out = hits_text(&r.hits);
+    let note = incomplete_note(r);
+    if !note.is_empty() {
+        // After a list the note starts a new line; after the one-sentence
+        // "didn't find" answer it follows with a space (the note has one).
+        if !r.hits.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(if r.hits.is_empty() {
+            &note
+        } else {
+            note.trim_start()
+        });
+    }
+    out
+}
+
+/// [`hits_message`], with a note when the search stopped early or the list was cut.
+pub fn result_message(r: &FindResult) -> String {
+    format!("{}{}", hits_message(&r.hits), incomplete_note(r))
 }
 
 /// The plain-words list of what was found, one file per line.
@@ -247,27 +318,36 @@ struct Patterns {
     named: Regex,
     larger: Regex,
     recent: Regex,
+    last_period: Regex,
 }
 
 fn patterns() -> &'static Patterns {
     static P: OnceLock<Patterns> = OnceLock::new();
     P.get_or_init(|| Patterns {
         lead: Regex::new(r"(?i)^(?:please\s+)?(?:find|search\s+for|look\s+for|list)\s+(?:me\s+)?(?:all\s+)?(?:of\s+)?(?:the\s+|my\s+)?(.+)$").unwrap(),
-        named: Regex::new(r"(?i)\b(?:named|called)\s+([\w.\- ]{1,60}?)(?:\s+(?:larger|bigger|from|modified|changed)\b.*)?$").unwrap(),
+        named: Regex::new(r"(?i)\b(?:named|called)\s+([\w.\- ]{1,60}?)(?:\s+(?:larger|bigger|from|in|modified|changed)\b.*)?$").unwrap(),
         larger: Regex::new(r"(?i)\b(?:larger|bigger)\s+than\s+(\d{1,6})\s*(kb|mb|gb)\b").unwrap(),
         recent: Regex::new(r"(?i)\b(?:from|in|modified\s+in|changed\s+in)\s+the\s+(?:last|past)\s+(\d{1,4})\s+days?\b").unwrap(),
+        last_period: Regex::new(r"(?i)\b(?:from|in|modified\s+in|changed\s+in)\s+(?:the\s+)?(?:last|past)\s+(week|month)\b").unwrap(),
     })
 }
 
 /// A fixed pattern for a plain file search, such as "find my pdfs" or "find
-/// files named budget larger than 5 MB". Anything else goes to the model.
+/// files named budget larger than 5 MB". Anything else goes to the model,
+/// including a request with words no pattern understood ("in Downloads").
 pub fn parse_request(text: &str) -> Option<ToolCall> {
     let p = patterns();
     let t = text.trim().trim_end_matches(['.', '!', '?']).trim();
     let rest = p.lead.captures(t)?.get(1)?.as_str().to_string();
     let lower = rest.to_lowercase();
+    if lower.len() != rest.len() {
+        return None; // offsets would not line up; let the model read it
+    }
     let mut args = json!({});
     let mut matched = false;
+    // The parts of the request a pattern understood; what is left over must
+    // be nothing, or the one word for a kind of file.
+    let mut understood: Vec<(usize, usize)> = Vec::new();
     if let Some(c) = p.larger.captures(&lower) {
         let n: u64 = c[1].parse().ok()?;
         let mult = match &c[2] {
@@ -276,38 +356,43 @@ pub fn parse_request(text: &str) -> Option<ToolCall> {
             _ => 1024 * 1024 * 1024,
         };
         args["min_size"] = json!(n * mult);
+        understood.push((c.get(0)?.start(), c.get(0)?.end()));
         matched = true;
     }
     if let Some(c) = p.recent.captures(&lower) {
         args["modified_within_days"] = json!(c[1].parse::<u64>().ok()?);
+        understood.push((c.get(0)?.start(), c.get(0)?.end()));
+        matched = true;
+    } else if let Some(c) = p.last_period.captures(&lower) {
+        args["modified_within_days"] = json!(if &c[1] == "week" { 7 } else { 30 });
+        understood.push((c.get(0)?.start(), c.get(0)?.end()));
         matched = true;
     }
     if let Some(c) = p.named.captures(&rest) {
         args["name"] = json!(c[1].trim());
+        understood.push((c.get(0)?.start(), c.get(1)?.end()));
         matched = true;
     }
-    let subject = lower
+    let mut left = lower.clone().into_bytes();
+    for (start, end) in understood {
+        left[start..end].fill(b' ');
+    }
+    let left = String::from_utf8(left).ok()?;
+    let subject: Vec<&str> = left
         .split_whitespace()
-        .take_while(|w| {
-            !matches!(
-                *w,
-                "named" | "called" | "larger" | "bigger" | "from" | "in" | "modified" | "changed"
-            )
-        })
-        .collect::<Vec<_>>();
-    let subject: Vec<&str> = subject
-        .into_iter()
         .filter(|w| !matches!(*w, "files" | "file" | "all"))
         .collect();
-    if let [word] = subject.as_slice() {
-        let word = word.trim_end_matches('s');
-        if let Some((_, exts)) = kind_words().iter().find(|(k, _)| *k == word) {
+    match subject.as_slice() {
+        [] => {}
+        [word] => {
+            let word = word.trim_end_matches('s');
+            let (_, exts) = kind_words().iter().find(|(k, _)| *k == word)?;
             args["ext"] = json!(exts);
             matched = true;
         }
+        _ => return None,
     }
-    // Anything the patterns don't fully understand goes to the model; so does
-    // "find files" with nothing to narrow it.
+    // "find files" with nothing to narrow it goes to the model too.
     matched.then(|| ToolCall {
         tool: ACTION.into(),
         args,
@@ -368,11 +453,11 @@ impl Tool for FilesFind {
     async fn apply(&self, _plan: &ActionPlan, args: &Value) -> Result<Outcome, ToolError> {
         let a = FindArgs::from_json(args)?;
         let home = self.home.clone();
-        let hits = tokio::task::spawn_blocking(move || find(&home, &a))
+        let result = tokio::task::spawn_blocking(move || search(&home, &a))
             .await
             .map_err(|_| ToolError::Failed("I couldn't search your files.".into()))?;
         Ok(Outcome::Done {
-            message: hits_text(&hits),
+            message: result_text(&result),
             result: None,
         })
     }

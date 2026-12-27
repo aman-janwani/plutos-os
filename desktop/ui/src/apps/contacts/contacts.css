@@ -242,7 +242,8 @@ textarea.field {
 .error {
   font-weight: var(--fw-medium);
 }
-.error::before {
+.error::before,
+.known::before {
   content: "";
   display: inline-block;
   width: 7px;
@@ -302,6 +303,31 @@ textarea.field {
 }
 .facts .btn {
   flex: none;
+}
+
+/* ---- who is in a file ---- */
+
+.contacts .found {
+  padding: 0;
+  list-style: none;
+}
+.found li {
+  padding: 10px 0;
+  overflow-wrap: anywhere;
+}
+.found li + li {
+  border-top: 1px solid var(--hairline);
+}
+.found .row-line {
+  font-size: var(--fs-footnote);
+  line-height: var(--lh-footnote);
+  letter-spacing: var(--ls-footnote);
+}
+.known {
+  font-weight: var(--fw-medium);
+}
+.found .known {
+  margin-top: 4px;
 }
 
 /* ---- the form ---- */

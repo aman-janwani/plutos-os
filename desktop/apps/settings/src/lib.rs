@@ -205,9 +205,10 @@ impl SettingsBackend {
         &self.ai
     }
 
-    /// The AI & privacy page's calls, answered through agentd. The two that
-    /// need one of the host's own windows (`AiSetKey`, `AiAddCloudFolder`) are
-    /// answered by the host with [`Ai::set_key`] and [`Ai::add_folder`].
+    /// The AI & privacy page's calls, answered through agentd. The three that
+    /// need one of the host's own windows (`AiSetKey`, `AiAddCloudFolder`,
+    /// `AiConnectorAdd`) are answered by the host with [`Ai::set_key`],
+    /// [`Ai::add_folder`] and [`backend::connectors::add`].
     pub async fn handle_ai(&self, call: AppCall, agent: &dyn AgentPort) -> Result<Value, String> {
         match call {
             AppCall::AiOverview => self.ai.overview(agent).await,
@@ -227,6 +228,12 @@ impl SettingsBackend {
                 let show = self.ai.show_me_how(agent).await?;
                 self.developers.info(show).await
             }
+            AppCall::AiConnectorList => backend::connectors::list(agent).await,
+            AppCall::AiConnectorRemove { id } => backend::connectors::remove(agent, id).await,
+            AppCall::AiConnectorAllowChanges { id, on } => {
+                backend::connectors::allow_changes(agent, id, on).await
+            }
+            AppCall::AiConnectorRefresh { id } => backend::connectors::refresh(agent, id).await,
             AppCall::DevSetSsh { on } => {
                 let show = self.ai.show_me_how(agent).await?;
                 self.developers.set_ssh(on, show).await
