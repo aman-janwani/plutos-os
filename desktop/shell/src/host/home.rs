@@ -41,6 +41,7 @@ use super::{Host, release_keyboard, view};
 use crate::native::wallpaper::Wallpapers;
 use crate::services::apps;
 use crate::surfaces::home;
+use crate::wl::WlCommand;
 
 const NO_ASSISTANT: &str = "Plutos's assistant isn't running.";
 const NO_JOBS: &str = "This version of the assistant doesn't keep jobs yet.";
@@ -473,10 +474,12 @@ impl Host {
     /// home replaced it (a Super tap, the menu bar's Ask Plutos: `ev` is
     /// `AskBarFocus`; Super+D and Super+Shift+D: `KeyboardFocus`). The home
     /// holds the keyboard (Exclusive) and, so that what has it is always in
-    /// sight, is the whole home on the Top layer, over the windows, until
-    /// it is given back: Esc (seen by the host first), a second press, a
-    /// window that opens, or the page. False when there is no home.
-    pub(super) fn focus_home(&self, ev: &Event) -> bool {
+    /// sight, is the whole home on the Top layer, over the windows (the
+    /// Overlay layer over a full-screen one), until it is given back: Esc
+    /// (seen by the host first), a second press, a window that opens, an
+    /// app chosen on it that is already open, a click on another screen,
+    /// or the page. False when there is no home.
+    pub(super) fn focus_home(self: &Rc<Self>, ev: &Event) -> bool {
         let Some((window, view)) = self.home_window() else {
             return false;
         };
@@ -497,13 +500,111 @@ impl Host {
             held: !open.is_empty(),
             open,
         });
-        home::hold(&window, true, self.home_panel.get());
+        let over_full_screen = self.full_screen_on(&window);
+        home::hold(&window, true, self.home_panel.get(), over_full_screen);
         window.set_keyboard_mode(KeyboardMode::Exclusive);
+        self.home_catchers_up(&window);
         if let Some(v) = &view {
             v.grab_focus();
             view::emit(v, ev);
         }
         true
+    }
+
+    /// The window in front on `window`'s screen is full screen.
+    fn full_screen_on(&self, window: &gtk4::Window) -> bool {
+        let Some(output) = pikko_web_host::layer::layer_monitor(window).and_then(|m| m.connector())
+        else {
+            return false;
+        };
+        let windows = self.windows.borrow();
+        self.home_front
+            .borrow()
+            .full_screen_on(windows.all(), output.as_str())
+    }
+
+    /// A clear surface on every screen but the home's (`home::catcher`).
+    fn home_catchers_up(self: &Rc<Self>, home_window: &gtk4::Window) {
+        self.home_catchers_down();
+        let home_monitor = pikko_web_host::layer::layer_monitor(home_window);
+        let mut catchers = Vec::new();
+        for monitor in super::current_monitors() {
+            if Some(&monitor) == home_monitor.as_ref() {
+                continue;
+            }
+            let Some(output) = monitor.connector() else {
+                continue;
+            };
+            let output = output.to_string();
+            let over_full_screen = {
+                let windows = self.windows.borrow();
+                self.home_front
+                    .borrow()
+                    .full_screen_on(windows.all(), &output)
+            };
+            let host = Rc::downgrade(self);
+            let w = home::catcher(&self.app, &monitor, over_full_screen, move || {
+                if let Some(host) = host.upgrade() {
+                    host.home_clicked_on(&output);
+                }
+            });
+            w.present();
+            catchers.push(w);
+        }
+        *self.home_catchers.borrow_mut() = catchers;
+    }
+
+    /// The catchers go at once; each is destroyed once the click it may be
+    /// handling is done.
+    pub(super) fn home_catchers_down(&self) {
+        for w in self.home_catchers.take() {
+            w.set_visible(false);
+            glib::idle_add_local_once(move || w.destroy());
+        }
+    }
+
+    /// A click on another screen while the home holds the keyboard: the
+    /// window in front there gets the keyboard, and the home goes back.
+    /// The window is activated first: labwc raises it then (the home
+    /// still holds the keyboard), and gives the keyboard to the window on
+    /// top when the home lets go, so it ends with the keyboard whichever
+    /// of the two reaches labwc first.
+    fn home_clicked_on(&self, output: &str) {
+        let front = {
+            let windows = self.windows.borrow();
+            self.home_front.borrow().front_on(windows.all(), output)
+        };
+        if let Some(id) = front {
+            self.window_command(WlCommand::Activate(id));
+        }
+        self.release_home_keyboard();
+    }
+
+    /// The page started `desktop_id` (`apps_launch`). While the home holds
+    /// the keyboard and the app is open already, its window comes in front
+    /// with the keyboard and the home goes back: an app with one window
+    /// shows the one it has, so no new window would put the home back.
+    pub(super) fn home_launched(&self, desktop_id: &str) {
+        if !self.home_holds_keyboard() {
+            return;
+        }
+        let apps = self.menubar.borrow_mut().apps();
+        let id = {
+            let windows = self.windows.borrow();
+            self.home_front
+                .borrow()
+                .front_of_app(windows.all(), &apps, desktop_id)
+        };
+        let Some(id) = id else {
+            // Not open: its new window puts the home back.
+            return;
+        };
+        let minimised = self.windows.borrow().get(id).is_some_and(|w| w.minimised);
+        if minimised {
+            self.window_command(WlCommand::Unminimise(id));
+        }
+        self.window_command(WlCommand::Activate(id));
+        self.release_home_keyboard();
     }
 
     /// Takes back the keyboard the host gave the home: it goes under the
@@ -516,9 +617,10 @@ impl Host {
         let Some((window, view)) = self.home_window() else {
             return;
         };
+        self.home_catchers_down();
         release_keyboard(&window);
         let panel = self.home_panel.get();
-        home::hold(&window, false, panel);
+        home::hold(&window, false, panel, false);
         self.emit_home(&Event::HomeHeld {
             held: false,
             open: Vec::new(),
@@ -528,6 +630,22 @@ impl Host {
         }
         if let Some(v) = &view {
             view::emit(v, &Event::KeyboardReleased);
+        }
+    }
+
+    /// The home held over the windows, and the catchers on the other
+    /// screens, on the layer their screens need now (`home::cover`).
+    fn home_covers_again(&self) {
+        if let Some((window, _)) = self.home_window() {
+            home::cover(&window, self.full_screen_on(&window));
+        }
+        let windows = self.windows.borrow();
+        let front = self.home_front.borrow();
+        for w in self.home_catchers.borrow().iter() {
+            let full = pikko_web_host::layer::layer_monitor(w)
+                .and_then(|m| m.connector())
+                .is_some_and(|o| front.full_screen_on(windows.all(), o.as_str()));
+            home::cover(w, full);
         }
     }
 
@@ -578,12 +696,19 @@ impl Host {
     /// now goes back to full width.
     pub(super) fn home_windows_changed(&self) {
         Wallpapers::set_covered(self.windows.borrow().all().iter().any(|w| !w.minimised));
+        self.home_front
+            .borrow_mut()
+            .seen(self.windows.borrow().all());
         // A window that opened while the home held the keyboard gets it
         // (it would open under the home otherwise).
         if let Some(newest) = self.home_engaged.get()
             && self.windows.borrow().all().iter().any(|t| t.id > newest)
         {
             self.release_home_keyboard();
+        }
+        // Still held: a window that went full screen, or left it, meanwhile.
+        if self.home_holds_keyboard() {
+            self.home_covers_again();
         }
         if !self.home_panel.get() {
             return;

@@ -63,11 +63,96 @@ pub fn set_panel(window: &gtk4::Window, panel: bool) {
 /// Top layer, over the windows, so what has the keyboard is in sight and
 /// a click lands on the home, never on a window that can't take the
 /// keyboard; given back, it is its own shape again (`panel`).
-pub fn hold(window: &gtk4::Window, held: bool, panel: bool) {
+/// Over a full-screen window (`over_full_screen`) it goes on the Overlay
+/// layer and over the whole screen instead: labwc hides the Top layer of a
+/// screen with a full-screen window in front, and the bars' room isn't
+/// kept for them there (plutos-os issue 754).
+pub fn hold(window: &gtk4::Window, held: bool, panel: bool, over_full_screen: bool) {
     if held {
         set_panel(window, false);
-        window.set_layer(Layer::Top);
+        cover(window, over_full_screen);
     } else {
         set_panel(window, panel);
     }
+}
+
+/// The layer and room of a surface held over the windows of a screen.
+pub fn cover(window: &gtk4::Window, over_full_screen: bool) {
+    if over_full_screen {
+        window.set_layer(Layer::Overlay);
+        window.set_exclusive_zone(-1);
+    } else {
+        window.set_layer(Layer::Top);
+        window.set_exclusive_zone(0);
+    }
+}
+
+/// The layer-shell namespace of the clear surfaces on the other screens.
+pub const CATCHER_NAMESPACE: &str = "pikko-home-catcher";
+
+const CATCHER_CLASS: &str = "pikko-home-catcher";
+
+thread_local! {
+    static CATCHER_CSS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The catchers' style, added once for the display.
+fn catcher_css(window: &gtk4::Window) {
+    if CATCHER_CSS.get() {
+        return;
+    }
+    let css = gtk4::CssProvider::new();
+    css.load_from_string(".pikko-home-catcher { background: rgba(0, 0, 0, 0.01); }");
+    gtk4::style_context_add_provider_for_display(
+        &WidgetExt::display(window),
+        &css,
+        gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+    CATCHER_CSS.set(true);
+}
+
+/// While the home holds the keyboard it covers its own screen only. On
+/// each other screen a clear surface over the windows takes the click
+/// meant for one of them, so that the click puts the home back and gives
+/// that screen's window in front the keyboard (`clicked`), instead of the
+/// keyboard staying in a home on another screen (plutos-os issue 755). It
+/// takes no keyboard and draws next to nothing. Not shown yet.
+pub fn catcher(
+    app: &gtk4::Application,
+    monitor: &gdk::Monitor,
+    over_full_screen: bool,
+    clicked: impl Fn() + 'static,
+) -> gtk4::Window {
+    let spec = LayerSpec {
+        layer: Layer::Top,
+        anchors: Edges {
+            top: true,
+            bottom: true,
+            left: true,
+            right: true,
+        },
+        exclusive: 0,
+        keyboard: KeyboardMode::None,
+        monitor: Some(monitor.clone()),
+        namespace: CATCHER_NAMESPACE,
+    };
+    let window = pikko_web_host::layer::layer_window(app, &spec);
+    cover(&window, over_full_screen);
+    // A child to take the click. A surface with nothing drawn on it gets no
+    // clicks from labwc, so the child is black at 1% opacity: next to
+    // nothing on screen.
+    let area = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    area.set_hexpand(true);
+    area.set_vexpand(true);
+    area.add_css_class(CATCHER_CLASS);
+    catcher_css(&window);
+    window.set_child(Some(&area));
+    let click = gtk4::GestureClick::new();
+    click.set_button(0);
+    click.connect_pressed(move |g, _, _, _| {
+        g.set_state(gtk4::EventSequenceState::Claimed);
+        clicked();
+    });
+    window.add_controller(click);
+    window
 }

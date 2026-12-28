@@ -222,6 +222,12 @@ pub struct Host {
     /// Super+D: the home replaced the dock) and hasn't had it back yet:
     /// the highest window id then, so a window that opens since takes it.
     home_engaged: Cell<Option<u32>>,
+    /// While the home holds the keyboard: a clear surface on each other
+    /// screen, whose click puts the home back (`home_clicked_on`).
+    home_catchers: RefCell<Vec<gtk4::Window>>,
+    /// The order the windows were last in front, for the home held over
+    /// them.
+    home_front: RefCell<pikko_shell_core::home::FrontOrder>,
     /// The web process's deaths (every page is loaded again; two close
     /// together exit the shell).
     web_deaths: RefCell<WebDeaths>,
@@ -427,6 +433,8 @@ impl Host {
             home_panel: Cell::new(false),
             home_panel_saw_window: Cell::new(false),
             home_engaged: Cell::new(None),
+            home_catchers: RefCell::new(Vec::new()),
+            home_front: RefCell::new(Default::default()),
             web_deaths: RefCell::new(WebDeaths::default()),
             menubar_engaged: RefCell::new(None),
             clock_settings: RefCell::new(None),
@@ -1807,6 +1815,7 @@ impl Host {
         window.connect_close_request(move |w| {
             if let Some(host) = host.upgrade() {
                 host.home_engaged.set(None);
+                host.home_catchers_down();
                 if host.dock_page.borrow().as_ref() == Some(w) {
                     host.dock_page.take();
                 }
@@ -3432,7 +3441,7 @@ impl Host {
     /// A Super tap: the keyboard goes to the dock's ask bar (the home's
     /// Ask Plutos line where the home replaced the dock), or, while the
     /// dock or the home holds it, comes back.
-    pub fn toggle_ask_bar(&self) {
+    pub fn toggle_ask_bar(self: &Rc<Self>) {
         if self.dock_engaged.get() || self.home_holds_keyboard() {
             self.release_dock_keyboard();
         } else {
@@ -3478,7 +3487,7 @@ impl Host {
     /// change"), with `placeholder` (the default one when `None`), or in
     /// the home's Ask Plutos line where the home replaced the dock. False
     /// when there is neither.
-    pub fn focus_ask_bar(&self, placeholder: Option<String>) -> bool {
+    pub fn focus_ask_bar(self: &Rc<Self>, placeholder: Option<String>) -> bool {
         let placeholder = placeholder.unwrap_or_else(|| ask_placeholder(None));
         *self.ask_placeholder.borrow_mut() = placeholder.clone();
         let Some((window, view)) = self.dock_window() else {
@@ -3530,7 +3539,7 @@ impl Host {
     /// dock, or, while the dock or the home holds it, comes back.
     /// Held like the ask bar's: Esc, a click elsewhere or a second Super+D
     /// gives it back.
-    pub fn focus_dock(&self) {
+    pub fn focus_dock(self: &Rc<Self>) {
         if self.dock_engaged.get() || self.home_holds_keyboard() {
             self.release_dock_keyboard();
             return;
@@ -3555,7 +3564,7 @@ impl Host {
     /// the menu bar give it up first.
     /// Where the home replaced the desktop icons, Super+Shift+D is
     /// Super+D.
-    pub fn focus_desktop(&self) {
+    pub fn focus_desktop(self: &Rc<Self>) {
         if self.icons().is_none() && self.has_open(Surface::Home) {
             self.focus_dock();
             return;
@@ -4860,6 +4869,21 @@ impl Host {
             visible: w.is_mapped(),
             has_view: false,
         });
+        // The clear surfaces over the other screens while the home is held.
+        let catchers: Vec<SurfaceInfo> = self
+            .home_catchers
+            .borrow()
+            .iter()
+            .map(|w| SurfaceInfo {
+                kind: "home_catcher".to_owned(),
+                output: layer::layer_monitor(w)
+                    .and_then(|m| m.connector())
+                    .map(|c| c.to_string())
+                    .unwrap_or_default(),
+                visible: w.is_mapped() && w.width() > 0,
+                has_view: false,
+            })
+            .collect();
         let toast = self.toast_window.borrow().clone();
         let (power_dialog, restart_toast) = self.power_windows();
         self.open
@@ -4892,6 +4916,7 @@ impl Host {
             .chain(confirm)
             .chain(prompt)
             .chain(self.first_run_cover_infos())
+            .chain(catchers)
             .collect()
     }
 }
@@ -5371,6 +5396,13 @@ async fn handle(
                     && let Some(host) = &host
                 {
                     host.close_appsgrid();
+                }
+                // Chosen on the home held over the windows: an app already
+                // open comes in front, and the home goes back.
+                if surface == Surface::Home
+                    && let Some(host) = &host
+                {
+                    host.home_launched(&desktop_id);
                 }
                 json!(true)
             })

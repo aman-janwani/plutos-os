@@ -407,10 +407,212 @@ pub fn open_apps(
     names
 }
 
+/// The order the windows were last in front (activated), the one in front
+/// last, for the home held over them (ADR-0066): which window gets the
+/// keyboard when the home is put back from a click on another screen
+/// (plutos-os issue 755) or from an app chosen on it (753), and whether a
+/// full-screen window is in front on its screen (754). The compositor says
+/// which window is activated, not how they are stacked; the one activated
+/// last on a screen is the one in front there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FrontOrder {
+    ids: Vec<crate::toplevel::ToplevelId>,
+}
+
+impl FrontOrder {
+    /// The windows now: closed ones are forgotten, new ones go behind the
+    /// others, the activated one goes in front.
+    pub fn seen(&mut self, windows: &[crate::toplevel::Toplevel]) {
+        self.ids.retain(|id| windows.iter().any(|w| w.id == *id));
+        for w in windows {
+            if !self.ids.contains(&w.id) {
+                self.ids.insert(0, w.id);
+            }
+        }
+        if let Some(w) = windows.iter().find(|w| w.activated) {
+            self.ids.retain(|id| *id != w.id);
+            self.ids.push(w.id);
+        }
+    }
+
+    /// The window in front among those `pick` takes that aren't minimised.
+    fn front<'a>(
+        &self,
+        windows: &'a [crate::toplevel::Toplevel],
+        pick: impl Fn(&crate::toplevel::Toplevel) -> bool,
+    ) -> Option<&'a crate::toplevel::Toplevel> {
+        self.ids
+            .iter()
+            .rev()
+            .filter_map(|id| windows.iter().find(|w| w.id == *id))
+            .find(|w| !w.minimised && pick(w))
+    }
+
+    /// The window in front on the screen `output` (a connector name).
+    pub fn front_on(
+        &self,
+        windows: &[crate::toplevel::Toplevel],
+        output: &str,
+    ) -> Option<crate::toplevel::ToplevelId> {
+        self.front(windows, |w| w.outputs.iter().any(|o| o == output))
+            .map(|w| w.id)
+    }
+
+    /// The window in front on `output` is full screen: the home held over
+    /// it goes above it (labwc hides the Top layer there) and covers the
+    /// whole screen.
+    pub fn full_screen_on(&self, windows: &[crate::toplevel::Toplevel], output: &str) -> bool {
+        self.front(windows, |w| w.outputs.iter().any(|o| o == output))
+            .is_some_and(|w| w.fullscreen)
+    }
+
+    /// The window in front of the installed app `desktop_id`, by the app
+    /// each window belongs to (`appmatch`); a minimised one when it has no
+    /// other.
+    pub fn front_of_app(
+        &self,
+        windows: &[crate::toplevel::Toplevel],
+        apps: &[crate::appmatch::AppEntry],
+        desktop_id: &str,
+    ) -> Option<crate::toplevel::ToplevelId> {
+        let of_app = |w: &crate::toplevel::Toplevel| {
+            crate::appmatch::match_app(&w.app_id, apps).as_deref() == Some(desktop_id)
+        };
+        self.front(windows, of_app)
+            .or_else(|| {
+                self.ids
+                    .iter()
+                    .rev()
+                    .filter_map(|id| windows.iter().find(|w| w.id == *id))
+                    .find(|w| of_app(w))
+            })
+            .map(|w| w.id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn shown(id: u32, app_id: &str, output: &str) -> crate::toplevel::Toplevel {
+        crate::toplevel::Toplevel {
+            id,
+            app_id: app_id.into(),
+            title: "Bakery plan".into(),
+            outputs: vec![output.into()],
+            ..crate::toplevel::Toplevel::default()
+        }
+    }
+
+    #[test]
+    fn the_window_activated_last_on_a_screen_is_in_front_there() {
+        let mut order = FrontOrder::default();
+        let mut windows = vec![
+            shown(1, "org.pikkoos.Office", "HEADLESS-1"),
+            shown(2, "org.pikkoos.Files", "HEADLESS-2"),
+            shown(3, "org.pikkoos.Notes", "HEADLESS-2"),
+        ];
+        windows[2].activated = true;
+        order.seen(&windows);
+        assert_eq!(order.front_on(&windows, "HEADLESS-2"), Some(3));
+        assert_eq!(order.front_on(&windows, "HEADLESS-1"), Some(1));
+        // Files is activated: Notes stays activated-before, behind it.
+        windows[2].activated = false;
+        windows[1].activated = true;
+        order.seen(&windows);
+        assert_eq!(order.front_on(&windows, "HEADLESS-2"), Some(2));
+        // The window on the home's screen is activated: on the other screen
+        // Files is still the one in front.
+        windows[1].activated = false;
+        windows[0].activated = true;
+        order.seen(&windows);
+        assert_eq!(order.front_on(&windows, "HEADLESS-2"), Some(2));
+        // Minimised, it isn't in front any more; closed, it is forgotten.
+        windows[1].minimised = true;
+        assert_eq!(order.front_on(&windows, "HEADLESS-2"), Some(3));
+        windows.remove(2);
+        order.seen(&windows);
+        assert_eq!(order.front_on(&windows, "HEADLESS-2"), None);
+        assert_eq!(order.front_on(&windows, "HEADLESS-3"), None);
+    }
+
+    #[test]
+    fn a_window_that_opens_unactivated_goes_behind_the_others() {
+        let mut order = FrontOrder::default();
+        let mut windows = vec![shown(1, "org.pikkoos.Office", "HEADLESS-1")];
+        windows[0].activated = true;
+        order.seen(&windows);
+        windows.push(shown(2, "org.pikkoos.Files", "HEADLESS-1"));
+        order.seen(&windows);
+        assert_eq!(order.front_on(&windows, "HEADLESS-1"), Some(1));
+    }
+
+    #[test]
+    fn full_screen_counts_only_for_the_window_in_front_on_that_screen() {
+        let mut order = FrontOrder::default();
+        let mut windows = vec![
+            shown(1, "org.pikkoos.Video", "HEADLESS-1"),
+            shown(2, "org.pikkoos.Files", "HEADLESS-1"),
+        ];
+        windows[0].fullscreen = true;
+        windows[0].activated = true;
+        order.seen(&windows);
+        assert!(order.full_screen_on(&windows, "HEADLESS-1"));
+        assert!(!order.full_screen_on(&windows, "HEADLESS-2"));
+        // Files in front of the full-screen video.
+        windows[0].activated = false;
+        windows[1].activated = true;
+        order.seen(&windows);
+        assert!(!order.full_screen_on(&windows, "HEADLESS-1"));
+        // Files minimised: the video is in front again.
+        windows[1].activated = false;
+        windows[1].minimised = true;
+        order.seen(&windows);
+        assert!(order.full_screen_on(&windows, "HEADLESS-1"));
+    }
+
+    #[test]
+    fn an_app_chosen_on_the_home_is_found_by_its_window_in_front() {
+        use crate::appmatch::AppEntry;
+        let apps = [
+            AppEntry {
+                id: "org.pikkoos.Files.desktop".into(),
+                name: "Files".into(),
+                wm_class: None,
+            },
+            AppEntry {
+                id: "org.pikkoos.Office.desktop".into(),
+                name: "Office".into(),
+                wm_class: None,
+            },
+        ];
+        let mut order = FrontOrder::default();
+        let mut windows = vec![
+            shown(1, "org.pikkoos.Files", "HEADLESS-1"),
+            shown(2, "org.pikkoos.Files", "HEADLESS-1"),
+            shown(3, "org.pikkoos.Office", "HEADLESS-1"),
+        ];
+        windows[0].activated = true;
+        order.seen(&windows);
+        windows[0].activated = false;
+        windows[2].activated = true;
+        order.seen(&windows);
+        let files = "org.pikkoos.Files.desktop";
+        assert_eq!(order.front_of_app(&windows, &apps, files), Some(1));
+        assert_eq!(
+            order.front_of_app(&windows, &apps, "org.pikkoos.Office.desktop"),
+            Some(3)
+        );
+        assert_eq!(
+            order.front_of_app(&windows, &apps, "org.pikkoos.Notes.desktop"),
+            None
+        );
+        // Only minimised windows: the one in front of those.
+        windows[0].minimised = true;
+        windows[1].minimised = true;
+        assert_eq!(order.front_of_app(&windows, &apps, files), Some(1));
+    }
 
     #[test]
     fn open_apps_names_each_app_with_a_window_up_once() {
