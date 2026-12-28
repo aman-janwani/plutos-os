@@ -28,7 +28,7 @@ pub fn left_behind_words(names: Option<&[String]>, after_restart: bool) -> Optio
     };
     let Some(names) = names else {
         return Some(format!(
-            "Things saved in /var/lib, /opt, /usr/local, /root or /srv after you last used this version are not in it. They stay in {leaving}. Your home folder is not affected."
+            "Things saved in /var/lib, /var/mail, /var/spool, /var/www, /opt, /usr/local, /root or /srv after you last used this version are not in it. They stay in {leaving}. Your home folder is not affected."
         ));
     };
     if names.is_empty() {

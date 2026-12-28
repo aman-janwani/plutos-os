@@ -19,6 +19,7 @@ use crate::retention::{self, HistoryRow};
 use crate::state::{Snap, SnapKind};
 use crate::status::{ENABLED_MARKER, Outcome, Safety, UpdateStatus};
 use pikko_os_core::Runner;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -133,6 +134,11 @@ impl Ctx {
     /// next can read them (`bootreport::take_left_behind`).
     pub fn left_behind_file(&self) -> PathBuf {
         self.boot().join("pikko-snapup/left-behind.json")
+    }
+    /// Since when an update has waited for an orderly shutdown (`WaitingSince`), on the shared
+    /// `/boot` so every root reads the same clock and a person's session can read it.
+    pub fn waiting_file(&self) -> PathBuf {
+        self.boot().join("pikko-snapup/waiting.json")
     }
     pub fn dpkg_status(&self, root: &Path) -> PathBuf {
         root.join("var/lib/dpkg/status")
@@ -523,15 +529,51 @@ fn read_next(ctx: &Ctx, r: &dyn Runner, snaps: &[Snap]) -> Result<Next> {
     Ok(Next::Ready(ready))
 }
 
+/// Since when the update named in `ready_root` has waited for an orderly shutdown. `prepare`
+/// writes it; when it replaces an out-of-date waiting update the clock goes on, because the
+/// person has still not restarted. It is only believed for the update it names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct WaitingSince {
+    id: String,
+    since: u64,
+}
+
+fn load_waiting(ctx: &Ctx) -> Option<WaitingSince> {
+    serde_json::from_slice(&std::fs::read(ctx.waiting_file()).ok()?).ok()
+}
+
+/// Since when an update has waited for an orderly shutdown to be installed, or `None` when
+/// none waits: nothing prepared, already named for the next start, or used. Only reads, so a
+/// person's session can call it (`pikko-snapup boot-note`).
+pub fn waiting_since(ctx: &Ctx, r: &dyn Runner) -> Option<u64> {
+    let env = env_list(ctx, r).ok()?;
+    if non_empty(&env, "next_root").is_some() {
+        return None; // it, or a version the person chose, starts next
+    }
+    let ready = non_empty(&env, READY_ROOT)?;
+    let snaps = load_snaps(ctx);
+    let snap = snaps
+        .iter()
+        .find(|s| &s.id == ready && s.kind == SnapKind::Update)?;
+    if *ready == running_root(ctx) {
+        return None; // it is the running root: used
+    }
+    Some(match load_waiting(ctx) {
+        Some(w) if &w.id == ready => w.since,
+        _ => snap.created_unix,
+    })
+}
+
 /// The shutdown step (`ExecStop` of pikko-clean-shutdown.service). Drops a prepared update that
 /// the running root has outgrown, or brings it up to date, and only then makes it the next
 /// start. Only an update that has not started and is the kind `prepare` makes is touched; a
 /// rollback target is never dropped. The caller re-prepares when it wants a new one.
 ///
 /// Packages or `/etc` changed: dropped. Otherwise what the person saved in the folders `kept`
-/// covers (`/var/lib`, `/opt`, `/usr/local`, `/root`, `/srv`) is carried into the update, so
-/// the next start has it. When the update changed one of those same paths too, neither copy
-/// can be kept whole, so the update is dropped instead and made again later; nothing is lost.
+/// covers (`/var/lib`, `/var/mail`, `/var/spool`, `/var/www`, `/opt`, `/usr/local`, `/root`,
+/// `/srv`) is carried into the update, so the next start has it. When the update changed one of
+/// those same paths too, neither copy can be kept whole, so the update is dropped instead and
+/// made again later; nothing is lost.
 ///
 /// `next_root` is set as the very last step, in one write that also clears `ready_root`. If
 /// anything fails or the step is cut off before then, the running root starts next and the
@@ -794,6 +836,7 @@ pub fn prepare(ctx: &Ctx, r: &dyn Runner) -> Result<Prepared> {
 
     let current_sha = sha256_file(&ctx.dpkg_status(&ctx.root))?;
     let mut snaps = load_snaps(ctx);
+    let mut waited_since = None;
     match read_next(ctx, r, &snaps)? {
         Next::Nothing => {}
         Next::Trying => {
@@ -811,7 +854,15 @@ pub fn prepare(ctx: &Ctx, r: &dyn Runner) -> Result<Prepared> {
             if fresh {
                 return Ok(Prepared::AlreadyPrepared(next));
             }
-            // stale: it would drop packages installed since; replace it
+            // stale: it would drop packages installed since; replace it. The person has still
+            // not restarted, so the new one has waited as long as this one.
+            waited_since = Some(
+                load_waiting(ctx)
+                    .filter(|w| w.id == next)
+                    .map(|w| w.since)
+                    .or_else(|| snaps.iter().find(|s| s.id == next).map(|s| s.created_unix))
+                    .unwrap_or(ctx.now),
+            );
             env_unset(ctx, r, &[READY_ROOT])?;
             delete_snapshot_files(ctx, r, &next)?;
             snaps.retain(|s| s.id != next);
@@ -845,6 +896,14 @@ pub fn prepare(ctx: &Ctx, r: &dyn Runner) -> Result<Prepared> {
             write_entries(ctx, r, &keep)?;
             std::fs::remove_file(ctx.marker(&id))?;
             env_set(ctx, r, &[(READY_ROOT, &id)])?;
+            // Only for the notice after 3 days of waiting: a failure here changes nothing else.
+            let clock = WaitingSince {
+                id: id.clone(),
+                since: waited_since.unwrap_or(ctx.now),
+            };
+            if let Ok(b) = serde_json::to_vec(&clock) {
+                let _ = write_atomic(&ctx.waiting_file(), &b);
+            }
             save_status(ctx, Some(snap.clone()), last_outcome(ctx))?;
             Ok(Prepared::Ready(snap))
         }

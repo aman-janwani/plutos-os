@@ -11,7 +11,8 @@
 //!   pikko-snapup list [--json] | status [--json]
 //!   pikko-snapup mark-clean-shutdown   system unit ExecStop: write the clean-shutdown marker
 //!   pikko-snapup boot-report           system unit ExecStart: read and remove the marker, write the report
-//!   pikko-snapup boot-note             user unit: send at most one notification from the report
+//!   pikko-snapup boot-note             user unit: send at most one notification from the report,
+//!                                      and (hourly timer) once a day that an update waits 3+ days
 //! Test overrides: PIKKO_VAR (default /var/lib/pikko) and PIKKO_BOOT_REPORT (default /run/pikko/boot-report.json).
 use pikko_os_core::SystemRunner;
 use pikko_snapup::backend::{self, Ctx, Prepared};
@@ -81,18 +82,34 @@ fn main() -> ExitCode {
 }
 
 /// Once per boot: the "sent" marker lives in the user's runtime dir, which is cleared at boot.
+/// Also, at most once a day, that an update has waited more than 3 days for a restart
+/// (`bootreport::waiting_note_due`); the session's timer runs this every hour for that.
 fn boot_note(report_path: &std::path::Path) -> std::io::Result<()> {
-    let Some(report) = bootreport::load_report(report_path) else {
-        return Ok(());
-    };
-    let Some(note) = bootreport::note_for(&report) else {
-        return Ok(());
-    };
     let sent =
         std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("pikko-boot-note-sent"));
-    if sent.as_ref().is_some_and(|s| s.exists()) {
+    let boot = if sent.as_ref().is_some_and(|s| s.exists()) {
+        None
+    } else {
+        bootreport::load_report(report_path).and_then(|r| bootreport::note_for(&r))
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let waiting_sent = waiting_note_file();
+    let last_sent = waiting_sent
+        .as_ref()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|t| t.trim().parse::<u64>().ok());
+    let waiting = bootreport::waiting_note_due(
+        backend::waiting_since(&Ctx::from_env(), &SystemRunner),
+        last_sent,
+        now,
+    );
+    let told_boot = boot.is_some();
+    let Some(note) = bootreport::note_with_waiting(boot, waiting) else {
         return Ok(());
-    }
+    };
     let status = Command::new("busctl")
         .args([
             "--user",
@@ -120,10 +137,26 @@ fn boot_note(report_path: &std::path::Path) -> std::io::Result<()> {
             "the notification service did not take the note",
         ));
     }
-    if let Some(s) = sent {
+    if let (true, Some(s)) = (told_boot, sent) {
         std::fs::write(s, b"1\n")?;
     }
+    if let (true, Some(f)) = (waiting, waiting_sent) {
+        if let Some(dir) = f.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(f, format!("{now}\n"))?;
+    }
     Ok(())
+}
+
+/// When the waiting notice was last shown, in the person's own state folder (it outlives a
+/// restart, so a power cut does not show it twice in a day).
+fn waiting_note_file() -> Option<PathBuf> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
+    Some(state.join("pikko/update-waiting-note"))
 }
 
 fn is_root() -> bool {

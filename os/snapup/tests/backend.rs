@@ -1285,7 +1285,8 @@ fn going_back_names_what_was_saved_since_that_version() {
 fn going_back_to_the_install_names_the_folders() {
     let words = pikko_snapup::status::left_behind_words(None, false).unwrap();
     assert!(
-        words.contains("/var/lib, /opt, /usr/local, /root or /srv"),
+        words
+            .contains("/var/lib, /var/mail, /var/spool, /var/www, /opt, /usr/local, /root or /srv"),
         "{words}"
     );
     assert_eq!(
@@ -1592,4 +1593,226 @@ fn a_large_carry_runs_few_copies_and_names_the_next_start_last() {
         "one\n"
     );
     assert_eq!(grub_start(&w), snap.id);
+}
+
+// ---- mail, spool and web folders are carried too ----------------------------------------------
+
+/// Mail kept on the computer, a crontab, and a web site: saved after the update is prepared.
+const SAVED_IN_MAIL_SPOOL_WWW: [(&str, &str); 3] = [
+    ("var/mail/a", "From: b\n\nhello\n"),
+    (
+        "var/spool/cron/crontabs/a",
+        "0 * * * * /usr/local/bin/mytool\n",
+    ),
+    ("var/www/html/index.html", "<p>my site</p>\n"),
+];
+
+#[test]
+fn files_saved_in_mail_spool_and_www_after_prepare_are_carried() {
+    use backend::Waiting;
+    let w = world_with_saved_files();
+    write(&w.ctx.root.join("var/www/html/old.html"), "old\n");
+    let snap = prepared(&w);
+    for (rel, text) in SAVED_IN_MAIL_SPOOL_WWW {
+        write(&w.ctx.root.join(rel), text);
+    }
+    std::fs::remove_file(w.ctx.root.join("var/www/html/old.html")).unwrap();
+    let Waiting::Carried { id, .. } = backend::drop_if_stale(&w.ctx, &w.fake).unwrap() else {
+        panic!("expected the files to be carried")
+    };
+    assert_eq!(id, snap.id);
+    let next = next_start_root(&w).unwrap();
+    for (rel, text) in SAVED_IN_MAIL_SPOOL_WWW {
+        assert_eq!(
+            std::fs::read_to_string(next.join(rel)).ok().as_deref(),
+            Some(text),
+            "{rel} is missing from the root the next start uses"
+        );
+    }
+    assert!(
+        !next.join("var/www/html/old.html").exists(),
+        "a deletion in /var/www is carried too"
+    );
+}
+
+#[test]
+fn a_clash_in_var_www_drops_the_update_and_nothing_is_lost() {
+    use backend::Waiting;
+    let w = world_with_saved_files();
+    write(
+        &w.ctx.root.join("var/www/html/index.html"),
+        "the default page\n",
+    );
+    let snap = prepared(&w);
+    let copy = w.ctx.snapshot(&snap.id);
+    write(&copy.join("var/www/html/index.html"), "from the update\n");
+    write(
+        &w.ctx.root.join("var/www/html/index.html"),
+        "the person's\n",
+    );
+    assert_eq!(
+        backend::drop_if_stale(&w.ctx, &w.fake).unwrap(),
+        Waiting::Dropped(snap.id.clone())
+    );
+    assert!(!grubenv(&w).contains_key("next_root"));
+    assert!(!copy.exists());
+    assert_eq!(
+        std::fs::read_to_string(w.ctx.root.join("var/www/html/index.html")).unwrap(),
+        "the person's\n",
+        "the running root keeps it"
+    );
+}
+
+#[test]
+fn going_back_names_places_in_mail_spool_and_www() {
+    let w = world_with_saved_files();
+    let snap = prepared(&w);
+    for (rel, text) in SAVED_IN_MAIL_SPOOL_WWW {
+        write(&w.ctx.root.join(rel), text);
+    }
+    write(
+        &w.ctx.root.join("var/spool/anacron/cron.daily"),
+        "20261228\n",
+    );
+    let names = pikko_snapup::kept::saved_since(&w.ctx.root, &w.ctx.snapshot(&snap.id));
+    for want in ["/var/mail/a", "/var/spool/cron", "/var/www/html"] {
+        assert!(names.iter().any(|n| n == want), "{want} not in {names:?}");
+    }
+    assert!(
+        !names.iter().any(|n| n.starts_with("/var/spool/anacron")),
+        "anacron's own stamps are not named: {names:?}"
+    );
+}
+
+// ---- a notice when an update keeps waiting ---------------------------------------------------
+
+const DAY: u64 = 86_400;
+
+fn at(w: &World, now: u64) -> Ctx {
+    let mut c = w.ctx.clone();
+    c.now = now;
+    c
+}
+
+#[test]
+fn the_waiting_notice_comes_after_three_days_at_most_once_a_day() {
+    use pikko_snapup::bootreport::waiting_note_due;
+    let t0 = 1_000_000;
+    // nothing waits: never
+    assert!(!waiting_note_due(None, None, t0 + 10 * DAY));
+    // not before three days have passed
+    assert!(!waiting_note_due(Some(t0), None, t0 + DAY));
+    assert!(!waiting_note_due(Some(t0), None, t0 + 3 * DAY));
+    assert!(waiting_note_due(Some(t0), None, t0 + 3 * DAY + 1));
+    // at most once a day
+    let sent = t0 + 3 * DAY + 1;
+    assert!(!waiting_note_due(Some(t0), Some(sent), sent + 60));
+    assert!(!waiting_note_due(Some(t0), Some(sent), sent + DAY - 1));
+    assert!(waiting_note_due(Some(t0), Some(sent), sent + DAY));
+}
+
+#[test]
+fn the_waiting_notice_words_are_short_and_join_the_boot_note() {
+    use pikko_snapup::bootreport::{Note, WORDS_UPDATE_WAITING, note_with_waiting};
+    assert_eq!(
+        WORDS_UPDATE_WAITING,
+        "An update is waiting. Restart your computer to install it."
+    );
+    assert_eq!(note_with_waiting(None, false), None);
+    assert_eq!(
+        note_with_waiting(None, true),
+        Some(Note {
+            summary: WORDS_UPDATE_WAITING.into(),
+            body: String::new()
+        })
+    );
+    let power = Note {
+        summary: "Your computer lost power. Everything is fine.".into(),
+        body: String::new(),
+    };
+    assert_eq!(
+        note_with_waiting(Some(power.clone()), false),
+        Some(power.clone())
+    );
+    assert_eq!(
+        note_with_waiting(Some(power.clone()), true),
+        Some(Note {
+            summary: power.summary.clone(),
+            body: WORDS_UPDATE_WAITING.into()
+        })
+    );
+}
+
+#[test]
+fn an_update_waits_from_when_it_was_prepared_until_it_is_used() {
+    use pikko_snapup::bootreport::waiting_note_due;
+    let w = world_with_saved_files();
+    let t0 = w.ctx.now;
+    assert_eq!(backend::waiting_since(&w.ctx, &w.fake), None);
+    let snap = prepared(&w);
+    assert_eq!(backend::waiting_since(&w.ctx, &w.fake), Some(t0));
+    // power cuts: the old system starts each time and the update still waits
+    started(&w, "@");
+    assert_eq!(backend::waiting_since(&w.ctx, &w.fake), Some(t0));
+    // a package installed by hand makes it out of date: the next night prepares it again,
+    // and it has still been waiting since the first night
+    add_package(&w);
+    let c1 = at(&w, t0 + DAY);
+    let Prepared::Ready(again) = backend::prepare(&c1, &w.fake).unwrap() else {
+        panic!("expected a new update")
+    };
+    assert_ne!(again.id, snap.id);
+    assert_eq!(backend::waiting_since(&c1, &w.fake), Some(t0));
+    let c4 = at(&w, t0 + 4 * DAY);
+    assert!(waiting_note_due(
+        backend::waiting_since(&c4, &w.fake),
+        None,
+        c4.now
+    ));
+    // an orderly shutdown makes it the next start: no notice any more
+    backend::drop_if_stale(&c4, &w.fake).unwrap();
+    assert_eq!(backend::waiting_since(&c4, &w.fake), None);
+    started(&w, &again.id);
+    assert_eq!(backend::waiting_since(&c4, &w.fake), None);
+    assert!(!waiting_note_due(
+        backend::waiting_since(&c4, &w.fake),
+        None,
+        c4.now
+    ));
+}
+
+#[test]
+fn a_dropped_update_stops_the_notice_and_the_next_one_waits_afresh() {
+    use backend::Waiting;
+    let w = world_with_saved_files();
+    let t0 = w.ctx.now;
+    let snap = prepared(&w);
+    // discarded: nothing waits
+    backend::discard(&w.ctx, &w.fake).unwrap();
+    assert_eq!(backend::waiting_since(&w.ctx, &w.fake), None);
+    // prepared again later, then dropped at an orderly shutdown (a clash)
+    let c1 = at(&w, t0 + DAY);
+    let Prepared::Ready(second) = backend::prepare(&c1, &w.fake).unwrap() else {
+        panic!("expected a new update")
+    };
+    assert_ne!(second.id, snap.id);
+    assert_eq!(backend::waiting_since(&c1, &w.fake), Some(t0 + DAY));
+    let copy = w.ctx.snapshot(&second.id);
+    write(&copy.join("var/www/html/index.html"), "from the update\n");
+    write(
+        &w.ctx.root.join("var/www/html/index.html"),
+        "the person's\n",
+    );
+    assert_eq!(
+        backend::drop_if_stale(&c1, &w.fake).unwrap(),
+        Waiting::Dropped(second.id.clone())
+    );
+    assert_eq!(backend::waiting_since(&c1, &w.fake), None);
+    // the next night's update waits from that night, not from the first one
+    let c2 = at(&w, t0 + 2 * DAY);
+    let Prepared::Ready(third) = backend::prepare(&c2, &w.fake).unwrap() else {
+        panic!("expected a new update")
+    };
+    assert_ne!(third.id, second.id);
+    assert_eq!(backend::waiting_since(&c2, &w.fake), Some(t0 + 2 * DAY));
 }

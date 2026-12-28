@@ -1,8 +1,8 @@
 //! What a person saves outside `/etc` and `/home` while an update waits for a restart.
 //!
 //! The update is prepared in a copy of the whole root, so anything written afterwards to
-//! `/var/lib`, `/opt`, `/usr/local`, `/root` or `/srv` would be missing from the root the next
-//! start uses. `prepare` records what those folders hold (`list`), just before the copy is
+//! `/var/lib`, `/var/mail`, `/var/spool`, `/var/www`, `/opt`, `/usr/local`, `/root` or `/srv`
+//! would be missing from the root the next start uses. `prepare` records what those folders hold (`list`), just before the copy is
 //! made. At shutdown, `changes` compares the running root and the copy with that record: what
 //! the person added, changed or deleted is carried into the copy (`carry`), unless the update
 //! changed the same path too, in which case the update is dropped and made again later.
@@ -18,14 +18,23 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 /// The folders of the root copy that people and programs write to.
-pub const KEPT: [&str; 5] = ["var/lib", "opt", "usr/local", "root", "srv"];
+pub const KEPT: [&str; 8] = [
+    "var/lib",
+    "var/mail",
+    "var/spool",
+    "var/www",
+    "opt",
+    "usr/local",
+    "root",
+    "srv",
+];
 
 /// Inside `KEPT`, never carried and never compared.
 pub const NOT_KEPT: [&str; 3] = ["var/lib/dpkg", "var/lib/apt", "var/lib/pikko"];
 
-/// Under `/var/lib`, folders that change on their own all day. Carried like everything else;
-/// only left out of the words after a rollback, so they name what a person saved.
-const QUIET: [&str; 10] = [
+/// Under `/var/lib` and `/var/spool`, folders that change on their own all day. Carried like
+/// everything else; only left out of the words after a rollback, so they name what a person saved.
+const QUIET: [&str; 12] = [
     "var/lib/systemd",
     "var/lib/dhcp",
     "var/lib/NetworkManager",
@@ -36,6 +45,8 @@ const QUIET: [&str; 10] = [
     "var/lib/fwupd",
     "var/lib/ucf",
     "var/lib/private",
+    "var/spool/anacron",
+    "var/spool/cups",
 ];
 
 /// One name: its kind (`f` file, `d` folder, `l` link, `o` other), owner and mode, and for a
@@ -278,8 +289,8 @@ pub fn carry(
 
 /// The names to give a person going back to the root `target`: what they saved in the running
 /// root `running` that `target` does not hold. A file is named by its place, e.g.
-/// `/var/lib/bluetooth`, `/opt/myapp`, `/usr/local/bin/mytool`. Folders that change on their
-/// own all day are left out of the names.
+/// `/var/lib/bluetooth`, `/var/www/html`, `/opt/myapp`, `/usr/local/bin/mytool`. Folders that
+/// change on their own all day are left out of the names.
 pub fn saved_since(running: &Path, target: &Path) -> Vec<String> {
     let (now, then) = (list(running), list(target));
     let mut out = BTreeSet::new();
@@ -301,7 +312,7 @@ pub fn saved_since(running: &Path, target: &Path) -> Vec<String> {
 fn place(p: &str) -> String {
     let depth = if p.starts_with("usr/local/") {
         4
-    } else if p.starts_with("var/lib/") {
+    } else if p.starts_with("var/") {
         3
     } else {
         2

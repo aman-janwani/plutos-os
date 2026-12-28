@@ -163,3 +163,42 @@ pub fn save_report(r: &BootReport, path: &Path) -> io::Result<()> {
 pub fn load_report(path: &Path) -> Option<BootReport> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
+
+/// After an update has waited this long for an orderly shutdown, the person is told to restart.
+pub const WAITING_NOTE_AFTER_SECS: u64 = 3 * 86_400;
+/// The notice comes at most this often.
+pub const WAITING_NOTE_EVERY_SECS: u64 = 86_400;
+
+pub const WORDS_UPDATE_WAITING: &str = "An update is waiting. Restart your computer to install it.";
+
+/// Whether to tell the person now that an update waits: it has waited more than 3 days
+/// (`waiting_since`, from `backend::waiting_since`), and the notice was not shown in the last
+/// day (`last_sent`). Nothing waits: never.
+pub fn waiting_note_due(waiting_since: Option<u64>, last_sent: Option<u64>, now: u64) -> bool {
+    let Some(since) = waiting_since else {
+        return false;
+    };
+    now.saturating_sub(since) > WAITING_NOTE_AFTER_SECS
+        && last_sent.is_none_or(|t| now.saturating_sub(t) >= WAITING_NOTE_EVERY_SECS)
+}
+
+/// The boot note with the waiting notice added as its last line, so one notification says both.
+pub fn note_with_waiting(note: Option<Note>, waiting: bool) -> Option<Note> {
+    if !waiting {
+        return note;
+    }
+    Some(match note {
+        None => Note {
+            summary: WORDS_UPDATE_WAITING.to_string(),
+            body: String::new(),
+        },
+        Some(n) if n.body.is_empty() => Note {
+            summary: n.summary,
+            body: WORDS_UPDATE_WAITING.to_string(),
+        },
+        Some(n) => Note {
+            summary: n.summary,
+            body: format!("{}\n{WORDS_UPDATE_WAITING}", n.body),
+        },
+    })
+}

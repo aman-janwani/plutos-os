@@ -197,6 +197,9 @@ sleep 1
 out="$("$BIN" prepare 2>&1)"; rc=$?
 R="$(envv | sed -n 's/^ready_root=//p')"
 mkdir -p "$M/opt/mine"; echo saved >"$M/opt/mine/file"
+# mail, a crontab and a web site saved after prepare are carried too (plutos-os#749)
+mkdir -p "$M/var/mail" "$M/var/spool/cron/crontabs" "$M/var/www/html"
+echo mail >"$M/var/mail/u"; echo cron >"$M/var/spool/cron/crontabs/u"; echo site >"$M/var/www/html/index.html"
 # 50,000 files saved into a folder that was already there: carried in batches, well inside the
 # shutdown step's time limit.
 (cd "$M/opt/bulk" && seq -f 'f%.0f' 1 50000 | xargs touch)
@@ -218,6 +221,13 @@ if [ "$rc" = 0 ] && [ -n "$R" ] && [ "$N" = "$R" ] && ! envv | grep -q '^ready_r
   ok "the orderly shutdown carries the saved file and names the update"
 else
   bad shutdown_names_update "rc=$rc out=$out next=$N ready=$R env=$(envv | tr '\n' ' ')"
+fi
+if [ "$(cat "$M/.pikko-roots/$R/var/mail/u" 2>/dev/null)" = mail ] \
+   && [ "$(cat "$M/.pikko-roots/$R/var/spool/cron/crontabs/u" 2>/dev/null)" = cron ] \
+   && [ "$(cat "$M/.pikko-roots/$R/var/www/html/index.html" 2>/dev/null)" = site ]; then
+  ok "mail, spool and web files saved after prepare are carried"
+else
+  bad mail_spool_www_carried "$(ls -R "$M/.pikko-roots/$R/var" 2>&1 | head -20 | tr '\n' ' ')"
 fi
 
 [ "$FAILS" = 0 ] && echo "T_PREPARE OK" || { echo "T_PREPARE RED: $FAILS failed"; exit 1; }
