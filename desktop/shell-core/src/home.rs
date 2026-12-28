@@ -389,10 +389,58 @@ pub fn jobs_running(jobs: &[HomeJob]) -> (u32, u32) {
     (n(HomeJobState::Running), n(HomeJobState::Waiting))
 }
 
+/// The apps open under the home, for the line under its greeting while it
+/// is up over them (a Super tap): each app with a window that isn't
+/// minimised, once, in the order their windows opened, by the name the
+/// shut-down dialog lists it under.
+pub fn open_apps(
+    windows: &[crate::toplevel::Toplevel],
+    apps: &[crate::appmatch::AppEntry],
+) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for w in windows.iter().filter(|w| !w.minimised) {
+        let name = crate::power::app_name(w, apps);
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn open_apps_names_each_app_with_a_window_up_once() {
+        use crate::appmatch::AppEntry;
+        use crate::toplevel::Toplevel;
+        let apps = [AppEntry {
+            id: "org.pikkoos.Office.desktop".into(),
+            name: "Office".into(),
+            wm_class: None,
+        }];
+        let win = |id: u32, app_id: &str, minimised: bool| Toplevel {
+            id,
+            app_id: app_id.into(),
+            title: "Bakery plan".into(),
+            minimised,
+            ..Toplevel::default()
+        };
+        let windows = [
+            win(1, "org.pikkoos.Office", false),
+            win(2, "org.pikkoos.Files", false),
+            win(3, "org.pikkoos.Office", false),
+            win(4, "org.pikkoos.Notes", true),
+        ];
+        assert_eq!(open_apps(&windows, &apps), ["Office", "Files"]);
+        assert!(
+            open_apps(&windows[3..], &apps).is_empty(),
+            "a minimised window isn't open over the home"
+        );
+        assert!(open_apps(&[], &apps).is_empty());
+    }
 
     #[test]
     fn a_review_reaches_the_page_plain_and_without_paths() {

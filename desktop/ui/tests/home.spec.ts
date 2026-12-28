@@ -6,7 +6,7 @@ import { expect, test, type Page } from "@playwright/test";
 import type { Event } from "../src/gen/Event";
 import type { HomeClockRow } from "../src/gen/HomeClockRow";
 import type { HomeJob } from "../src/gen/HomeJob";
-import { draftFrom, statusLine } from "../src/surfaces/home/model";
+import { draftFrom, helloLine, openLine, statusLine } from "../src/surfaces/home/model";
 import { calls, clearCalls, emit, mount } from "./harness";
 
 const AP = "6f1c2b9e-3d4a-4f5b-8c7d-9e0f1a2b3c4d";
@@ -754,4 +754,62 @@ test("a suggestion for a repeated job comes under its result and is answered onc
   const kinds = (t?.items ?? []).map((i) => i.kind);
   expect(kinds.indexOf("offer")).toBeGreaterThan(-1);
   expect(kinds.at(-1)).toBe("offer");
+});
+
+// Issue #406: the home replaced the dock, so the keys that lead to the ask
+// box (a Super tap, the menu bar's Ask Plutos, Super+D) come here.
+test("Super puts the keyboard in the Ask Plutos line, Super+D on the first app, and Esc gives it back", async ({ page }) => {
+  await mount(page, "home", [ASSISTANT, { event: "home_jobs", data: { jobs: [] } }]);
+  const line = page.getByPlaceholder(/Ask Plutos/);
+  await expect(line).toBeVisible();
+  await emit(page, { event: "ask_bar_focus", data: { placeholder: "Ask your computer anything" } });
+  await expect(line).toBeFocused();
+  // The host took it back (a second tap): nothing in the page keeps it.
+  await emit(page, { event: "keyboard_released" });
+  await expect(line).not.toBeFocused();
+  // Super+D: the home's first app, as the dock's was.
+  await emit(page, { event: "keyboard_focus" });
+  await expect(page.getByRole("button", { name: "Files", exact: true })).toBeFocused();
+  // Esc while the home holds the keyboard gives it back, once.
+  await clearCalls(page);
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await calls(page)).filter((c) => c.call === "surface_release_keyboard")).toEqual([
+    { call: "surface_release_keyboard" },
+  ]);
+  await expect(page.getByRole("button", { name: "Files", exact: true })).not.toBeFocused();
+  // Not held: Esc asks the host for nothing.
+  await clearCalls(page);
+  await line.focus();
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(200);
+  expect((await calls(page)).filter((c) => c.call === "surface_release_keyboard")).toEqual([]);
+});
+
+test("over open apps the line under the greeting says what is open", () => {
+  expect(openLine([])).toBe("");
+  expect(openLine(["Office"])).toBe("Office is open.");
+  expect(openLine(["Office", "Files"])).toBe("Office and Files are open.");
+  expect(openLine(["Office", "Files", "Notes"])).toBe("Office, Files and Notes are open.");
+  expect(helloLine([], 0, 0)).toBe("Nothing is running.");
+  expect(helloLine(["Office"], 0, 0)).toBe("Office is open.");
+  expect(helloLine(["Office"], 1, 0)).toBe("Office is open. One job is running.");
+});
+
+// ADR-0066: up over the windows, the home is plain white and says what is
+// open; back under them, it lets the wallpaper through again.
+test("up over open apps the home is white and says what is open", async ({ page }) => {
+  await mount(page, "home", [ASSISTANT, { event: "home_jobs", data: { jobs: [] } }]);
+  const home = page.locator(".home");
+  await expect(home).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await emit(page, { event: "home_held", data: { held: true, open: ["Office"] } });
+  await emit(page, { event: "ask_bar_focus", data: { placeholder: "Ask your computer anything" } });
+  await expect(home).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await expect(page.locator(".hello p")).toHaveText("Office is open.");
+  await expect(page.locator(".hello")).toHaveCSS("color", "rgb(18, 21, 28)");
+  await expect(page.locator(".rail")).toHaveCSS("box-shadow", "none");
+  await expect(page.getByPlaceholder(/Ask Plutos/)).toBeFocused();
+  await expect(page).toHaveScreenshot("home-held.png");
+  await emit(page, { event: "home_held", data: { held: false, open: [] } }, { event: "keyboard_released" });
+  await expect(home).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(page.locator(".hello p")).toHaveText("Nothing is running.");
 });

@@ -705,6 +705,14 @@ pub enum Event {
     HomeLayout {
         panel: bool,
     },
+    /// The host gave the home the keyboard (a Super tap, Ask Plutos,
+    /// Super+D) and brought it up over open windows (`held`): the page is
+    /// plain white and says what is open (`open`: the apps' names, each
+    /// once). `held: false` when it goes back under them.
+    HomeHeld {
+        held: bool,
+        open: Vec<String>,
+    },
     /// The bundled wallpaper behind the home (`None`: a picture of the
     /// person's own), so the words on it can be read.
     HomeWallpaper {

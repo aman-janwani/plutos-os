@@ -21,6 +21,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gtk4::glib;
+use gtk4::prelude::*;
+use gtk4_layer_shell::{KeyboardMode, LayerShell};
 use pikko_bridge::{
     AgentCard, Call, Event, HomeAssistantMode, HomeClockAct, HomeJob, HomeJobAct, HomeJobEventKind,
     HomeJobSpec, HomeOfferAnswer, HomeOfferKind, HomeOpenWith, RingKind, Surface,
@@ -30,12 +32,12 @@ use pikko_ringer::client as ringer;
 use pikko_shell_core::agent::{AgentDown, AgentSignal};
 use pikko_shell_core::dock::{MAX_CARD_MESSAGE, card_text};
 use pikko_shell_core::home::{
-    ThreadStore, clean_text, home_clock, home_file, home_job, home_review, jobs_running,
+    ThreadStore, clean_text, home_clock, home_file, home_job, home_review, jobs_running, open_apps,
 };
 use pikko_shell_core::wallpaper::DEFAULT_WALLPAPER;
 use serde_json::{Value, json};
 
-use super::Host;
+use super::{Host, release_keyboard, view};
 use crate::native::wallpaper::Wallpapers;
 use crate::services::apps;
 use crate::surfaces::home;
@@ -458,11 +460,90 @@ impl Host {
         }
     }
 
+    /// The home's window and page, when there is one.
+    fn home_window(&self) -> Option<(gtk4::Window, Option<webkit6::WebView>)> {
+        self.open
+            .borrow()
+            .iter()
+            .find(|o| o.surface == Surface::Home)
+            .map(|o| (o.window.clone(), o.view.clone()))
+    }
+
+    /// The keys that lead to the dock lead here in the session where the
+    /// home replaced it (a Super tap, the menu bar's Ask Plutos: `ev` is
+    /// `AskBarFocus`; Super+D and Super+Shift+D: `KeyboardFocus`). The home
+    /// holds the keyboard (Exclusive) and, so that what has it is always in
+    /// sight, is the whole home on the Top layer, over the windows, until
+    /// it is given back: Esc (seen by the host first), a second press, a
+    /// window that opens, or the page. False when there is no home.
+    pub(super) fn focus_home(&self, ev: &Event) -> bool {
+        let Some((window, view)) = self.home_window() else {
+            return false;
+        };
+        self.release_menubar_keyboard();
+        self.release_desktop_keyboard();
+        self.release_ring_keyboard();
+        let newest = self.windows.borrow().all().iter().map(|t| t.id).max();
+        self.home_engaged.set(Some(newest.unwrap_or(0)));
+        if self.home_panel.get() {
+            self.emit_home(&Event::HomeLayout { panel: false });
+        }
+        // Over open windows the page is plain white and says what is open.
+        let open = {
+            let apps = self.menubar.borrow_mut().apps();
+            open_apps(self.windows.borrow().all(), &apps)
+        };
+        self.emit_home(&Event::HomeHeld {
+            held: !open.is_empty(),
+            open,
+        });
+        home::hold(&window, true, self.home_panel.get());
+        window.set_keyboard_mode(KeyboardMode::Exclusive);
+        if let Some(v) = &view {
+            v.grab_focus();
+            view::emit(v, ev);
+        }
+        true
+    }
+
+    /// Takes back the keyboard the host gave the home: it goes under the
+    /// windows again, in its own shape, and the window in front has the
+    /// keyboard again.
+    pub(super) fn release_home_keyboard(&self) {
+        if self.home_engaged.take().is_none() {
+            return;
+        }
+        let Some((window, view)) = self.home_window() else {
+            return;
+        };
+        release_keyboard(&window);
+        let panel = self.home_panel.get();
+        home::hold(&window, false, panel);
+        self.emit_home(&Event::HomeHeld {
+            held: false,
+            open: Vec::new(),
+        });
+        if panel {
+            self.emit_home(&Event::HomeLayout { panel: true });
+        }
+        if let Some(v) = &view {
+            view::emit(v, &Event::KeyboardReleased);
+        }
+    }
+
+    /// The home holds the keyboard (`focus_home`).
+    pub(super) fn home_holds_keyboard(&self) -> bool {
+        self.home_engaged.get().is_some()
+    }
+
     /// Full width or a side panel.
     pub(super) fn set_home_panel(&self, on: bool) {
         if self.home_panel.replace(on) == on {
             return;
         }
+        // An app opened from a card, or the last window closed: the home
+        // gives back the keyboard first, and goes where it belongs.
+        self.release_home_keyboard();
         self.home_panel_saw_window.set(false);
         let windows: Vec<gtk4::Window> = self
             .open
@@ -497,6 +578,13 @@ impl Host {
     /// now goes back to full width.
     pub(super) fn home_windows_changed(&self) {
         Wallpapers::set_covered(self.windows.borrow().all().iter().any(|w| !w.minimised));
+        // A window that opened while the home held the keyboard gets it
+        // (it would open under the home otherwise).
+        if let Some(newest) = self.home_engaged.get()
+            && self.windows.borrow().all().iter().any(|t| t.id > newest)
+        {
+            self.release_home_keyboard();
+        }
         if !self.home_panel.get() {
             return;
         }

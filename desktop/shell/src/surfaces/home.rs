@@ -58,3 +58,16 @@ pub fn set_panel(window: &gtk4::Window, panel: bool) {
         window.set_default_size(-1, -1);
     }
 }
+
+/// While the home holds the keyboard (`held`) it is the full home on the
+/// Top layer, over the windows, so what has the keyboard is in sight and
+/// a click lands on the home, never on a window that can't take the
+/// keyboard; given back, it is its own shape again (`panel`).
+pub fn hold(window: &gtk4::Window, held: bool, panel: bool) {
+    if held {
+        set_panel(window, false);
+        window.set_layer(Layer::Top);
+    } else {
+        set_panel(window, panel);
+    }
+}

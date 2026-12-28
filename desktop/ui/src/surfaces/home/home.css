@@ -4,7 +4,8 @@
    conversation, and the message box. Only the greeting and the line under it
    sit on the picture, so only they change with it (data-backdrop). Inside a
    panel there are hairlines, never a card in a card. As a side panel next to
-   an app the page is plain white. Only opacity, scale, translate and rotate
+   an app, and while it is up over the windows holding the keyboard (a Super
+   tap: .held), the page is plain white. Only opacity, scale, translate and rotate
    move, over the motion tokens. */
 
 :root {
@@ -44,6 +45,18 @@ body {
   grid-template-columns: minmax(0, 1fr);
   background: var(--page);
   --panel-shadow: none;
+}
+
+/* Up over the windows: white, with hairlines where the shadows were. */
+.home.held {
+  background: var(--page);
+  --panel-shadow: none;
+}
+
+.home.held .rail,
+.home.held .card,
+.home.held .composer {
+  border: 1px solid var(--hairline);
 }
 
 h1,
@@ -409,13 +422,14 @@ kbd {
 }
 
 .home[data-backdrop="light"] .hello,
-.home.panel .hello {
+.home.panel .hello,
+.home.held .hello {
   color: var(--ink);
 }
 
 /* A person's own picture can be any colour, so the words bring their own
    shade: white on it is 4.5:1 even over a white photo. */
-.home[data-backdrop="photo"]:not(.panel) .hello {
+.home[data-backdrop="photo"]:not(.panel, .held) .hello {
   align-self: flex-start;
   width: fit-content;
   max-width: min(640px, 100%);

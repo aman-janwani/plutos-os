@@ -315,6 +315,23 @@ export function statusLine(running: number, waiting: number): string {
   return `${first} ${count(waiting)} ${waiting === 1 ? "needs" : "need"} your OK.`;
 }
 
+/** What is open under the home while it is up over the windows (a Super
+ * tap): "Office is open.", "Office and Files are open.", "Office, Files and
+ * Notes are open." Nothing when no app is. */
+export function openLine(open: string[]): string {
+  if (open.length === 0) return "";
+  if (open.length === 1) return `${open[0]} is open.`;
+  return `${open.slice(0, -1).join(", ")} and ${open[open.length - 1]} are open.`;
+}
+
+/** The line under the greeting: what is open in place of "Nothing is
+ * running.", else before what the jobs are doing. */
+export function helloLine(open: string[], running: number, waiting: number): string {
+  const apps = openLine(open);
+  if (!apps) return statusLine(running, waiting);
+  return running + waiting === 0 ? apps : `${apps} ${statusLine(running, waiting)}`;
+}
+
 /** The side panel's apps: the name, and the desktop ids to try, in order
  * (the browser is one of two packages). */
 export const APPS: { name: string; ids: string[] }[] = [
