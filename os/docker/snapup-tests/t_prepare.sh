@@ -208,6 +208,15 @@ if [ "$rc" = 0 ] && [ -n "$R" ] && [ -d "$M/.pikko-roots/$R" ] && ! envv | grep 
 else
   bad power_cut_starts_running_root "rc=$rc out=$out env=$(envv | tr '\n' ' ')"
 fi
+# The running root starts after the power cut and confirms itself: status.json, which
+# `pikko updates status` reads, still names the waiting update (plutos-os#751).
+out="$("$BIN" confirm 2>&1)"; rc=$?
+if [ "$rc" = 0 ] && [ -n "$R" ] && [ "$(envv | sed -n 's/^ready_root=//p')" = "$R" ] \
+   && grep -q "\"id\": \"$R\"" "$M/var/lib/pikko/snapup/status.json"; then
+  ok "after a power cut the start's confirm keeps the waiting update in status.json"
+else
+  bad confirm_keeps_waiting_update "rc=$rc out=$out status=$(tr -d '\n' <"$M/var/lib/pikko/snapup/status.json" 2>&1)"
+fi
 mkdir -p "$M/var/lib/pikko/snapup"; : >"$M/var/lib/pikko/snapup/enabled"
 t0=$(date +%s)
 out="$("$BIN" drop-stale 2>&1)"; rc=$?

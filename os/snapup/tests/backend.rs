@@ -1407,6 +1407,41 @@ fn a_power_cut_after_an_update_is_prepared_starts_the_running_system_with_what_w
 }
 
 #[test]
+fn after_a_power_cut_the_status_file_still_names_the_waiting_update() {
+    // plutos-os#751: the start's confirm rewrote status.json without the update that waits
+    // in `ready_root`, so `pikko updates status` (which reads that file) said none waited.
+    let w = world_with_saved_files();
+    let snap = prepared(&w);
+    save_files(&w);
+    // The power goes: no shutdown step runs. The running system starts and confirms itself.
+    let first = grub_start(&w);
+    assert_eq!(first, "@");
+    started(&w, &first);
+    assert_eq!(
+        grubenv(&w).get(backend::READY_ROOT),
+        Some(&snap.id),
+        "the update still waits"
+    );
+    let st = pikko_snapup::UpdateStatus::load(&w.ctx.status_file()).unwrap();
+    assert_eq!(
+        st.prepared.map(|p| p.id),
+        Some(snap.id.clone()),
+        "status.json after the start's confirm says no update is waiting"
+    );
+    // A second start without an orderly shutdown keeps it too.
+    started(&w, &grub_start(&w));
+    let st = pikko_snapup::UpdateStatus::load(&w.ctx.status_file()).unwrap();
+    assert_eq!(st.prepared.map(|p| p.id), Some(snap.id.clone()));
+    // Once the update is the running root, nothing waits any more.
+    backend::drop_if_stale(&w.ctx, &w.fake).unwrap();
+    let next = grub_start(&w);
+    assert_eq!(next, snap.id);
+    started(&w, &next);
+    let st = pikko_snapup::UpdateStatus::load(&w.ctx.status_file()).unwrap();
+    assert_eq!(st.prepared, None, "the update in use is not waiting");
+}
+
+#[test]
 fn a_shutdown_check_cut_off_before_it_finishes_starts_the_running_system() {
     use backend::Waiting;
     for k in 0..200 {

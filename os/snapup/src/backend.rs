@@ -1122,7 +1122,12 @@ pub fn confirm(ctx: &Ctx, r: &dyn Runner) -> Result<()> {
         Outcome::FellBack { .. } if !fell_back_now => Outcome::None,
         o => o,
     };
-    save_status(ctx, None, outcome)?;
+    // The waiting update stays in the status file too, which `pikko updates status` reads
+    // (plutos-os#751).
+    let waiting = non_empty(&env, READY_ROOT)
+        .filter(|n| **n != running)
+        .and_then(|n| load_snaps(ctx).into_iter().find(|s| &s.id == n));
+    save_status(ctx, waiting, outcome)?;
     Ok(())
 }
 
