@@ -10,7 +10,12 @@ name: CI
 # creating release/X.Y from main) or an integration-* branch is a full run:
 # every job, the desktop, session and package tests (desktop-ui,
 # desktop-session, os-labwc, the package builds and desktop-firefox) on the
-# dedicated integration runner, macOS and arm64 on GitHub's. A failing full
+# dedicated integration runner, and arm64 on GitHub's (macOS is paused while
+# Mac work is, ADR-0069: test-macos and desktop-logic's macos-15 leg are
+# off; to turn them back on, delete the "false && " in their two guards and
+# follow the note above test-macos). os-snapup and desktop-backends
+# (ADR-0069) are unit jobs as well, run on every pull request and push, but
+# are not required checks. A failing full
 # run opens or updates the issue "Full tests failing on <branch>", and the
 # next green one closes it (full-report, tools/ci-full-run.py). Only a commit
 # with a green full run is published (testing-channel; release.yml's gate).
@@ -207,9 +212,13 @@ jobs:
           docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db chown -R "$(id -u):$(id -g)" /w
           tools/box-ci-cache.sh stamp
 
+  # Paused while Mac work is (ADR-0069): GitHub never gave this job a Mac. To
+  # turn it back on, delete the "false && " below, put test-macos back in
+  # testing-channel's needs and in workflow-test.sh's list of full-run jobs,
+  # and take it out of that test's exceptions.
   test-macos:
     needs: changes
-    if: needs.changes.outputs.full == 'true'
+    if: false && needs.changes.outputs.full == 'true'
     runs-on: macos-15
     defaults:
       run:
@@ -378,8 +387,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS in a full run only.
-        os: ${{ fromJSON(needs.changes.outputs.full == 'true' && '["ubuntu-24.04", "macos-15"]' || '["ubuntu-24.04"]') }}
+        # macOS in a full run only, and paused while Mac work is (ADR-0069:
+        # pikko-apps-core's tests/editor_big.rs reads /proc). Delete the
+        # "false && " to turn it back on.
+        os: ${{ fromJSON(false && needs.changes.outputs.full == 'true' && '["ubuntu-24.04", "macos-15"]' || '["ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os == 'ubuntu-24.04' && needs.changes.outputs.code == 'true' && (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))) && fromJSON('["self-hosted", "hetzner"]') || matrix.os }}
     timeout-minutes: 45
     steps:
@@ -477,6 +488,113 @@ jobs:
           tools/box-ci-cache.sh env >> "$GITHUB_ENV"
           chmod -R a+rwX .
       - run: desktop/apps/messages/tests/homeserver.sh
+      - name: Give back the checkout, mark the caches used (self-hosted)
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db chown -R "$(id -u):$(id -g)" /w
+          tools/box-ci-cache.sh stamp
+
+  # The snapshot updates' unit tests (os/snapup, pikko-snapup). A fake runner
+  # stands in for btrfs, grub-editenv, dpkg-query and the chroot, so none
+  # needs root or a real disk; the scripts in os/docker/snapup-tests that do
+  # (t_prepare: a real btrfs and --privileged) are not part of any CI job.
+  # Not a required check (ADR-0069).
+  os-snapup:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))) && fromJSON('["self-hosted", "hetzner"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      # Our runners keep their workspace: start from an empty one (nothing a
+      # job before left, its .git hooks and config included, survives).
+      - name: Start from an empty workspace (self-hosted)
+        if: runner.environment == 'self-hosted'
+        working-directory: ${{ runner.temp }}
+        run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # This runner's rig image and cache volumes (tools/ci-run.sh runs the
+      # commands in the rig). The rig's user writes os/target into the
+      # checkout, so it may.
+      - name: This computer's caches (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          tools/box-ci-cache.sh room 60
+          tools/box-ci-cache.sh env >> "$GITHUB_ENV"
+          chmod -R a+rwX .
+      - if: runner.environment == 'github-hosted'
+        uses: dtolnay/rust-toolchain@b957b0ce2af4e5d12bd1b5f9c4201ec3b8b9da96 # 1.93.1
+      - if: runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: os
+      - run: tools/ci-run.sh cargo test --manifest-path os/Cargo.toml --locked -p pikko-snapup
+      - name: Give back the checkout, mark the caches used (self-hosted)
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db chown -R "$(id -u):$(id -g)" /w
+          tools/box-ci-cache.sh stamp
+
+  # The desktop's backends that desktop-logic leaves out: Settings' system
+  # core (desktop/syscore, pikko-syscore), the Settings backend
+  # (pikko-settings) and Music (pikko-music-core with its GStreamer engine,
+  # and pikko-music). No display or D-Bus session; Music's engine tests play
+  # through GStreamer's own test elements. They run in the rig (Ubuntu 26.04)
+  # on GitHub's runner too, as desktop-lint does: Settings' Reduce motion
+  # tests need GNOME 50's desktop schemas, which ubuntu-24.04 doesn't have.
+  # Not a required check (ADR-0069).
+  desktop-backends:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))) && fromJSON('["self-hosted", "hetzner"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    steps:
+      # Our runners keep their workspace: start from an empty one (nothing a
+      # job before left, its .git hooks and config included, survives).
+      - name: Start from an empty workspace (self-hosted)
+        if: runner.environment == 'self-hosted'
+        working-directory: ${{ runner.temp }}
+        run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: This computer's caches (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          tools/box-ci-cache.sh room 60
+          tools/box-ci-cache.sh env >> "$GITHUB_ENV"
+      # The cache folder for actions/cache (runner.temp isn't available in a
+      # job's env); our runners keep Docker volumes instead.
+      - if: runner.environment == 'github-hosted'
+        run: echo "RIG_CACHE_DIR=$RUNNER_TEMP/rig-cache" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/image
+        with:
+          dockerfile: desktop/docker/rig.Dockerfile
+          tag: pikko-rig
+          label: org.pikkoos.rig.dockerfile
+      - if: runner.environment == 'github-hosted'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/rig-cache
+          key: rig-backends-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock', 'core/Cargo.lock', 'desktop/docker/rig.Dockerfile') }}-${{ github.sha }}
+          restore-keys: |
+            rig-backends-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock', 'core/Cargo.lock', 'desktop/docker/rig.Dockerfile') }}-
+            rig-backends-${{ runner.arch }}-
+      # The rig's user writes into the checkout (the generated TypeScript), so it may.
+      - run: chmod -R a+rwX .
+      - run: desktop/docker/rig-run.sh cargo test --manifest-path desktop/Cargo.toml --locked -p pikko-syscore -p pikko-settings -p pikko-music-core -p pikko-music --features pikko-music-core/engine
+      # What is kept for the next run: downloaded crates and compiled
+      # dependencies, not the incremental state or this repository's own crates.
+      - name: Trim the build cache
+        if: always() && runner.environment == 'github-hosted'
+        run: |
+          c="$RUNNER_TEMP/rig-cache"
+          [ -d "$c" ] || exit 0
+          sudo find "$c" -type d -name incremental -prune -exec rm -rf {} +
+          sudo find "$c"/*-target -maxdepth 3 \( -name 'pikko*' -o -name 'libpikko*' -o -name 'agentd*' \) -prune -exec rm -rf {} + 2>/dev/null || true
+          sudo chmod -R a+rX "$c"
+          du -sh "$c"/* || true
       - name: Give back the checkout, mark the caches used (self-hosted)
         if: always() && runner.environment == 'self-hosted'
         run: |
@@ -1236,7 +1354,6 @@ jobs:
       - test
       - test-hooks
       - core-clippy
-      - test-macos
       - core-package
       - packaging-scripts
       - notices
@@ -1252,6 +1369,8 @@ jobs:
       - pap
       - desktop-firefox
       - messages-homeserver
+      - os-snapup
+      - desktop-backends
     if: ${{ !cancelled() && needs.changes.outputs.full == 'true' && github.event_name == 'push' && (contains(fromJSON('["refs/heads/integration-0.4.0"]'), github.ref) || startsWith(github.ref, 'refs/heads/release/')) && vars.PIKKO_TESTING_PUBLISH == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'skipped') }}
     permissions:
       contents: write
@@ -1285,6 +1404,8 @@ jobs:
       - core-appsrc
       - pap
       - desktop-firefox
+      - os-snapup
+      - desktop-backends
     if: ${{ !cancelled() && (needs.changes.outputs.full == 'true' || (needs.changes.result == 'failure' && github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))) }}
     runs-on: ubuntu-24.04
     permissions:

@@ -176,7 +176,7 @@ st_pap() {
   git diff --exit-code -- desktop/ui/src/gen &&
     [ -z "$(git ls-files --others --exclude-standard -- desktop/ui/src/gen)" ]
 }
-# CI: none yet (a GitHub-hosted job could run the same two cargo commands)
+# CI: only pikko-snapup's tests (ci.yml os-snapup); the rest of the os workspace has none yet
 st_os() {
   # The os/ workspace (installer, hardware check, updates, USB writer,
   # conversion, recovery...): its unit tests use pretend disks and commands,
