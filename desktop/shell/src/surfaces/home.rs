@@ -87,6 +87,21 @@ pub fn cover(window: &gtk4::Window, over_full_screen: bool) {
     }
 }
 
+/// Sends what `hold` or `cover` changed for a surface that is going over a
+/// full-screen window: it is mapped again, and a new map sends every
+/// setting at once. With two screens the change otherwise never reached
+/// labwc while the surface was hidden behind the full-screen window: no new
+/// size, no keyboard, so the home stayed under the app though the shell
+/// had it held (plutos-os issue 754). Most likely the hidden surface gets
+/// no frames, and GTK sends its changes with the next one. The page and
+/// its state stay.
+pub fn send_over_full_screen(window: &gtk4::Window) {
+    if window.is_mapped() {
+        window.set_visible(false);
+        window.set_visible(true);
+    }
+}
+
 /// The layer-shell namespace of the clear surfaces on the other screens.
 pub const CATCHER_NAMESPACE: &str = "pikko-home-catcher";
 

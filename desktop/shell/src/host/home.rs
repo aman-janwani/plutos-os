@@ -517,6 +517,9 @@ impl Host {
         let over_full_screen = self.full_screen_on(&window);
         home::hold(&window, true, self.home_panel.get(), over_full_screen);
         window.set_keyboard_mode(KeyboardMode::Exclusive);
+        if over_full_screen {
+            home::send_over_full_screen(&window);
+        }
         self.home_catchers_up(&window);
         if let Some(v) = &view {
             v.grab_focus();
@@ -652,7 +655,7 @@ impl Host {
     /// screens, on the layer their screens need now (`home::cover`).
     fn home_covers_again(&self) {
         if let Some((window, _)) = self.home_window() {
-            home::cover(&window, self.full_screen_on(&window));
+            cover_again(&window, self.full_screen_on(&window));
         }
         let windows = self.windows.borrow();
         let front = self.home_front.borrow();
@@ -660,7 +663,7 @@ impl Host {
             let full = pikko_web_host::layer::layer_monitor(w)
                 .and_then(|m| m.connector())
                 .is_some_and(|o| front.full_screen_on(windows.all(), o.as_str()));
-            home::cover(w, full);
+            cover_again(w, full);
         }
     }
 
@@ -880,5 +883,15 @@ impl Host {
             }
             _ => Err(NOT_FROM_HOME.to_owned()),
         }
+    }
+}
+
+/// `home::cover` for a surface already held, sent at once when it goes
+/// over a full-screen window (`home::send_over_full_screen`).
+fn cover_again(window: &gtk4::Window, over_full_screen: bool) {
+    let was_over = window.layer() == gtk4_layer_shell::Layer::Overlay;
+    home::cover(window, over_full_screen);
+    if over_full_screen && !was_over {
+        home::send_over_full_screen(window);
     }
 }
