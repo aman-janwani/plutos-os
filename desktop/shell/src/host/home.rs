@@ -400,6 +400,8 @@ impl Host {
 
     /// Opens a file card's file. Only a token the host issued; a folder's
     /// parent for Files; Terminal starts a terminal (it can't be told where).
+    /// Opened in an app that is already open, while the home holds the
+    /// keyboard, that app comes in front with it (`home_launched`).
     async fn home_open_file(
         self: Rc<Self>,
         token: String,
@@ -411,10 +413,13 @@ impl Host {
             .path(&token)
             .map(std::path::Path::to_path_buf)
             .ok_or_else(|| NOT_A_FILE.to_owned())?;
-        let r = match with {
-            HomeOpenWith::Default => apps::open_file(&path)
-                .await
-                .map_err(|e| e.words().to_owned()),
+        let opened_in = match with {
+            HomeOpenWith::Default => {
+                apps::open_file(&path)
+                    .await
+                    .map_err(|e| e.words().to_owned())?;
+                apps::opener_of(&path)
+            }
             HomeOpenWith::Files => {
                 let dir = path
                     .parent()
@@ -422,25 +427,32 @@ impl Host {
                     .unwrap_or(path);
                 apps::open_file(&dir)
                     .await
-                    .map_err(|e| e.words().to_owned())
+                    .map_err(|e| e.words().to_owned())?;
+                apps::opener_of(&dir)
             }
-            HomeOpenWith::Terminal => crate::terminal::open_terminal(false)
-                .await
-                .map(|_| ())
-                .map_err(|e| {
+            // A new window each time, which puts the home back.
+            HomeOpenWith::Terminal => {
+                crate::terminal::open_terminal(false).await.map_err(|e| {
                     eprintln!("pikko-shell: terminal from the home didn't start: {e}");
                     COULDNT_OPEN.to_owned()
-                }),
+                })?;
+                None
+            }
         };
-        r.map(|()| json!(true))
+        if let Some(id) = opened_in {
+            self.home_launched(&id);
+        }
+        Ok(json!(true))
     }
 
     /// The buttons of a row, which may be old: the ringer is asked first.
     /// "Change" opens Clock at the alarm of that row, or at its list when the
-    /// number is another one's now. "Turn off" does what the assistant does.
-    /// The reply is "opened", "off", "stopped", or "gone" when there is no
-    /// such one any more; the error is in words.
+    /// number is another one's now (in front with the keyboard if it is open
+    /// already and the home holds the keyboard: `home_launched`). "Turn off"
+    /// does what the assistant does. The reply is "opened", "off", "stopped",
+    /// or "gone" when there is no such one any more; the error is in words.
     async fn home_clock_act(
+        &self,
         id: u32,
         kind: RingKind,
         title: &str,
@@ -455,6 +467,7 @@ impl Host {
                 };
                 let opened = apps::open_clock(at).await;
                 opened.map_err(|e| e.words().to_owned())?;
+                self.home_launched(apps::CLOCK_APP);
                 Ok(json!("opened"))
             }
             HomeClockAct::TurnOff => Ok(json!(ringer::turn_off(kind, id, title).await?)),
@@ -477,8 +490,9 @@ impl Host {
     /// sight, is the whole home on the Top layer, over the windows (the
     /// Overlay layer over a full-screen one), until it is given back: Esc
     /// (seen by the host first), a second press, a window that opens, an
-    /// app chosen on it that is already open, a click on another screen,
-    /// or the page. False when there is no home.
+    /// app chosen on it, or a file or Clock opened from it, that is already
+    /// open, a click on another screen, or the page. False when there is no
+    /// home.
     pub(super) fn focus_home(self: &Rc<Self>, ev: &Event) -> bool {
         let Some((window, view)) = self.home_window() else {
             return false;
@@ -580,10 +594,11 @@ impl Host {
         self.release_home_keyboard();
     }
 
-    /// The page started `desktop_id` (`apps_launch`). While the home holds
-    /// the keyboard and the app is open already, its window comes in front
-    /// with the keyboard and the home goes back: an app with one window
-    /// shows the one it has, so no new window would put the home back.
+    /// The page started `desktop_id` (`apps_launch`), or opened a file or
+    /// Clock in it. While the home holds the keyboard and the app is open
+    /// already, its window comes in front with the keyboard and the home
+    /// goes back: an app with one window shows the one it has, so no new
+    /// window would put the home back.
     pub(super) fn home_launched(&self, desktop_id: &str) {
         if !self.home_holds_keyboard() {
             return;
@@ -798,7 +813,7 @@ impl Host {
                 kind,
                 title,
                 act,
-            } => Self::home_clock_act(id, kind, &title, act).await,
+            } => self.home_clock_act(id, kind, &title, act).await,
             Call::HomeJobs => {
                 self.home_refresh_jobs();
                 Ok(json!(true))
