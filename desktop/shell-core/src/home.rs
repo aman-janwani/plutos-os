@@ -409,9 +409,9 @@ pub fn open_apps(
 
 /// The order the windows were last in front (activated), the one in front
 /// last, for the home held over them (ADR-0066): which window gets the
-/// keyboard when the home is put back from a click on another screen
-/// (plutos-os issue 755) or from an app chosen on it (753), and whether a
-/// full-screen window is in front on its screen (754). The compositor says
+/// keyboard when the home is put back from an app chosen on it (plutos-os
+/// issue 753), and whether a full-screen window is in front on its screen
+/// (754). The compositor says
 /// which window is activated, not how they are stacked; the one activated
 /// last on a screen is the one in front there.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

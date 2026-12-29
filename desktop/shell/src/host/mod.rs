@@ -222,9 +222,9 @@ pub struct Host {
     /// Super+D: the home replaced the dock) and hasn't had it back yet:
     /// the highest window id then, so a window that opens since takes it.
     home_engaged: Cell<Option<u32>>,
-    /// While the home holds the keyboard: a clear surface on each other
-    /// screen, whose click puts the home back (`home_clicked_on`).
-    home_catchers: RefCell<Vec<gtk4::Window>>,
+    /// Where the pointer was on the home lately, for whether it left for
+    /// another screen (`home_pointer_left`).
+    home_trail: RefCell<pikko_shell_core::home_pointer::PointerTrail>,
     /// The order the windows were last in front, for the home held over
     /// them.
     home_front: RefCell<pikko_shell_core::home::FrontOrder>,
@@ -433,7 +433,7 @@ impl Host {
             home_panel: Cell::new(false),
             home_panel_saw_window: Cell::new(false),
             home_engaged: Cell::new(None),
-            home_catchers: RefCell::new(Vec::new()),
+            home_trail: RefCell::new(Default::default()),
             home_front: RefCell::new(Default::default()),
             web_deaths: RefCell::new(WebDeaths::default()),
             menubar_engaged: RefCell::new(None),
@@ -1797,6 +1797,30 @@ impl Host {
         if self.home_panel.get() {
             home_surface::set_panel(&window, true);
         }
+        // Where the pointer goes on the home, and whether it leaves for
+        // another screen while the home is held over the windows.
+        let motion = gtk4::EventControllerMotion::new();
+        motion.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let host = Rc::downgrade(self);
+        motion.connect_enter(move |_, x, y| {
+            if let Some(host) = host.upgrade() {
+                host.home_trail.borrow_mut().clear();
+                host.home_pointer_moved(x, y);
+            }
+        });
+        let host = Rc::downgrade(self);
+        motion.connect_motion(move |_, x, y| {
+            if let Some(host) = host.upgrade() {
+                host.home_pointer_moved(x, y);
+            }
+        });
+        let host = Rc::downgrade(self);
+        motion.connect_leave(move |_| {
+            if let Some(host) = host.upgrade() {
+                host.home_pointer_left();
+            }
+        });
+        window.add_controller(motion);
         // Esc always gives back a keyboard the host gave, even if the page
         // is stuck: seen here first, before the page.
         let keys = gtk4::EventControllerKey::new();
@@ -1815,7 +1839,6 @@ impl Host {
         window.connect_close_request(move |w| {
             if let Some(host) = host.upgrade() {
                 host.home_engaged.set(None);
-                host.home_catchers_down();
                 if host.dock_page.borrow().as_ref() == Some(w) {
                     host.dock_page.take();
                 }
@@ -4869,21 +4892,6 @@ impl Host {
             visible: w.is_mapped(),
             has_view: false,
         });
-        // The clear surfaces over the other screens while the home is held.
-        let catchers: Vec<SurfaceInfo> = self
-            .home_catchers
-            .borrow()
-            .iter()
-            .map(|w| SurfaceInfo {
-                kind: "home_catcher".to_owned(),
-                output: layer::layer_monitor(w)
-                    .and_then(|m| m.connector())
-                    .map(|c| c.to_string())
-                    .unwrap_or_default(),
-                visible: w.is_mapped() && w.width() > 0,
-                has_view: false,
-            })
-            .collect();
         let toast = self.toast_window.borrow().clone();
         let (power_dialog, restart_toast) = self.power_windows();
         self.open
@@ -4916,7 +4924,6 @@ impl Host {
             .chain(confirm)
             .chain(prompt)
             .chain(self.first_run_cover_infos())
-            .chain(catchers)
             .collect()
     }
 }

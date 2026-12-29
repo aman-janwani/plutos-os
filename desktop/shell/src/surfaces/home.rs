@@ -87,7 +87,7 @@ pub fn cover(window: &gtk4::Window, over_full_screen: bool) {
     }
 }
 
-/// Sends what `hold` or `cover` changed for a surface that is going over a
+/// Sends what `hold` or `cover` changed for the home going over a
 /// full-screen window: it is mapped again, and a new map sends every
 /// setting at once. With two screens the change otherwise never reached
 /// labwc while the surface was hidden behind the full-screen window: no new
@@ -100,74 +100,4 @@ pub fn send_over_full_screen(window: &gtk4::Window) {
         window.set_visible(false);
         window.set_visible(true);
     }
-}
-
-/// The layer-shell namespace of the clear surfaces on the other screens.
-pub const CATCHER_NAMESPACE: &str = "pikko-home-catcher";
-
-const CATCHER_CLASS: &str = "pikko-home-catcher";
-
-thread_local! {
-    static CATCHER_CSS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// The catchers' style, added once for the display.
-fn catcher_css(window: &gtk4::Window) {
-    if CATCHER_CSS.get() {
-        return;
-    }
-    let css = gtk4::CssProvider::new();
-    css.load_from_string(".pikko-home-catcher { background: rgba(0, 0, 0, 0.01); }");
-    gtk4::style_context_add_provider_for_display(
-        &WidgetExt::display(window),
-        &css,
-        gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-    );
-    CATCHER_CSS.set(true);
-}
-
-/// While the home holds the keyboard it covers its own screen only. On
-/// each other screen a clear surface over the windows takes the click
-/// meant for one of them, so that the click puts the home back and gives
-/// that screen's window in front the keyboard (`clicked`), instead of the
-/// keyboard staying in a home on another screen (plutos-os issue 755). It
-/// takes no keyboard and draws next to nothing. Not shown yet.
-pub fn catcher(
-    app: &gtk4::Application,
-    monitor: &gdk::Monitor,
-    over_full_screen: bool,
-    clicked: impl Fn() + 'static,
-) -> gtk4::Window {
-    let spec = LayerSpec {
-        layer: Layer::Top,
-        anchors: Edges {
-            top: true,
-            bottom: true,
-            left: true,
-            right: true,
-        },
-        exclusive: 0,
-        keyboard: KeyboardMode::None,
-        monitor: Some(monitor.clone()),
-        namespace: CATCHER_NAMESPACE,
-    };
-    let window = pikko_web_host::layer::layer_window(app, &spec);
-    cover(&window, over_full_screen);
-    // A child to take the click. A surface with nothing drawn on it gets no
-    // clicks from labwc, so the child is black at 1% opacity: next to
-    // nothing on screen.
-    let area = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    area.set_hexpand(true);
-    area.set_vexpand(true);
-    area.add_css_class(CATCHER_CLASS);
-    catcher_css(&window);
-    window.set_child(Some(&area));
-    let click = gtk4::GestureClick::new();
-    click.set_button(0);
-    click.connect_pressed(move |g, _, _, _| {
-        g.set_state(gtk4::EventSequenceState::Claimed);
-        clicked();
-    });
-    window.add_controller(click);
-    window
 }

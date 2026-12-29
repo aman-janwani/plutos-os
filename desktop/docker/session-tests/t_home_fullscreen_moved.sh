@@ -4,7 +4,9 @@
 # in the "Ask Plutos" line and nothing typed into the app, and Esc puts it
 # back: for an app that opened full screen on the home's screen, and for one
 # that opened full screen on the other screen and was moved to the home's
-# screen (Super+Ctrl+F<n>). From QA's cases.
+# screen (Super+Ctrl+F<n>). From QA's cases. Then an app on the home's
+# screen that goes full screen while the home is up: the home stays up over
+# it, with the keyboard.
 # rig_wait takes its command in single quotes on purpose; it is eval'd later.
 # shellcheck disable=SC2016
 # shellcheck source-path=SCRIPTDIR
@@ -68,5 +70,31 @@ case_on() { # NAME, then how the app gets to the home's screen: moved | opened
 
 case_on Opened opened
 case_on Moved moved
+
+# ---------------- going full screen while the home is up
+TEXT="$RIG_RUNTIME/goes.txt"
+rig_spawn python3 "$TESTAPP" --fullscreen-on-usr1 --record "$TEXT" "Goes" >"$RIG_OUT/testapp-goes.log" 2>&1
+pid="$RIG_LAST_PID"
+expect_front "Goes" "the app is in front"
+if ! on_screen Goes "$HOME_OUTPUT"; then
+  rig_window_to "$HOME_OUTPUT"
+fi
+rig_wait 'on_screen Goes "$HOME_OUTPUT"' 10 || fail "$(windows)" "on $HOME_OUTPUT" "the app is on the home's screen"
+rig_key super
+expect_line "Super over the app"
+kill -USR1 "$pid"
+rig_wait '[ "$(shell_json "[t[\"fullscreen\"] for t in s[\"toplevels\"]]")" = "[True]" ]' 10 ||
+  fail "$(windows)" "full screen" "the app goes full screen"
+sleep 1
+rig_wait '[ "$(home_pixel)" != "$APP_COLOUR" ]' 10 || fail "$(home_pixel)" "not $APP_COLOUR" "the home stays up over the app gone full screen"
+rig_type "q"
+rig_wait '[ "$(composer)" = "focused|q" ]' 10 || fail "$(composer) app: $(typed "$TEXT")" "focused|q" "typing goes in the line (app gone full screen)"
+rig_assert_eq "$(typed "$TEXT")" "" "and not in the app"
+rig_key ctrl+a
+rig_key BackSpace
+rig_key Escape
+expect_line_let_go "Esc puts the home back (app gone full screen)"
+rig_wait '[ "$(home_pixel)" = "$APP_COLOUR" ]' 10 || fail "$(home_pixel)" "$APP_COLOUR" "the app is seen again"
+kill "$pid"
 
 rig_log "t_home_fullscreen_moved: ok"
