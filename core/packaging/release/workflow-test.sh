@@ -281,6 +281,11 @@ for job in desktop-ui desktop-session os-labwc core-package desktop-package desk
     t=$(job_text "$job")
     echo "$t" | grep -qx "    if: needs.changes.outputs.full == 'true'" || fail "ci.yml: $job is not a full-run job"
 done
+# The update tests on a real btrfs (ADR-0069) need root: a full-run job,
+# never on a pull request, on the hetzner runners.
+job_text snapup-btrfs | grep -qx "    if: needs.changes.outputs.full == 'true'" || fail "ci.yml: snapup-btrfs is not a full-run job"
+[ "$(own_runs_on "$(job_text snapup-btrfs | sed -n 's/^    runs-on: /runs-on: /p')")" = box ] || fail "ci.yml: snapup-btrfs does not run on the hetzner runners"
+job_text snapup-btrfs | grep -q 'os/docker/os-run.sh --privileged os/docker/snapup-tests/run.sh' || fail "ci.yml: snapup-btrfs does not run os/docker/snapup-tests"
 # macOS is paused while Mac work is (ADR-0069): test-macos and desktop-logic's
 # macos-15 leg keep their full-run guard behind "false && ".
 job_text test-macos | grep -qx "    if: false && needs.changes.outputs.full == 'true'" || fail "ci.yml: test-macos is not the paused full-run job (ADR-0069)"
