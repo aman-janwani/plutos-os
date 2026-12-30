@@ -43,6 +43,8 @@
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod bench;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod cli;
 // Off Linux, and without the test hooks, only the unit tests use them.
 #[cfg_attr(
     not(all(target_os = "linux", feature = "test-hooks")),
@@ -96,89 +98,9 @@ mod linux {
         Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop, event_created_child,
     };
 
+    use crate::cli::{Args, Parsed, USAGE, parse};
     use crate::scenarios::{self, Driver, FEATURES, Outcome, SCENARIOS};
     use crate::stream::Stream;
-
-    struct Args {
-        provider: String,
-        json: bool,
-        app_id: Option<String>,
-        wait: u64,
-        dump: Option<u64>,
-        raw: Option<String>,
-        observe_after: u64,
-        web: Option<String>,
-        report: bool,
-        browser: Option<String>,
-        bench: Option<crate::bench::Spec>,
-    }
-
-    const USAGE: &str = "usage: pap-conformance --provider CMD [--json] [--app-id ID] [--wait SECONDS] \
-                         [--dump SECONDS [--raw FILE] [--observe-after SECONDS]]\n       \
-                         pap-conformance --web URL [--report] [--json] [--browser CMD] \
-                         [--wait SECONDS] [--raw FILE]\n       \
-                         pap-conformance --provider CMD --bench SPEC [--app-id ID] [--wait SECONDS]";
-
-    fn args() -> Result<Args, String> {
-        let mut out = Args {
-            provider: String::new(),
-            json: false,
-            app_id: None,
-            wait: 60,
-            dump: None,
-            raw: None,
-            observe_after: 0,
-            web: None,
-            report: false,
-            browser: None,
-            bench: None,
-        };
-        let mut it = std::env::args().skip(1);
-        while let Some(a) = it.next() {
-            match a.as_str() {
-                "--provider" => out.provider = it.next().ok_or(USAGE)?,
-                "--json" => out.json = true,
-                "--app-id" => out.app_id = Some(it.next().ok_or(USAGE)?),
-                "--wait" => {
-                    out.wait = it.next().and_then(|s| s.parse().ok()).ok_or(USAGE)?;
-                }
-                "--dump" => {
-                    out.dump = Some(it.next().and_then(|s| s.parse().ok()).ok_or(USAGE)?);
-                }
-                "--raw" => out.raw = Some(it.next().ok_or(USAGE)?),
-                "--observe-after" => {
-                    out.observe_after = it.next().and_then(|s| s.parse().ok()).ok_or(USAGE)?;
-                }
-                "--web" => out.web = Some(it.next().ok_or(USAGE)?),
-                "--report" => out.report = true,
-                "--browser" => out.browser = Some(it.next().ok_or(USAGE)?),
-                "--bench" => {
-                    out.bench = Some(crate::bench::Spec::parse(&it.next().ok_or(USAGE)?)?);
-                }
-                _ => return Err(USAGE.to_string()),
-            }
-        }
-        if out.web.is_some() {
-            if out.bench.is_some()
-                || !out.provider.is_empty()
-                || out.dump.is_some()
-                || out.app_id.is_some()
-                || out.observe_after > 0
-            {
-                return Err(USAGE.to_string());
-            }
-            return Ok(out);
-        }
-        if out.provider.is_empty()
-            || out.report
-            || out.browser.is_some()
-            || ((out.raw.is_some() || out.observe_after > 0) && out.dump.is_none())
-            || (out.bench.is_some() && (out.dump.is_some() || out.json))
-        {
-            return Err(USAGE.to_string());
-        }
-        Ok(out)
-    }
 
     /// A scene the compositor announced.
     struct Announced {
@@ -834,8 +756,12 @@ mod linux {
     }
 
     pub fn main() -> i32 {
-        let a = match args() {
-            Ok(a) => a,
+        let a = match parse(std::env::args().skip(1)) {
+            Ok(Parsed::Run(a)) => a,
+            Ok(Parsed::Help) => {
+                println!("{USAGE}");
+                return 0;
+            }
             Err(e) => {
                 eprintln!("{e}");
                 return 2;
