@@ -7,7 +7,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { BrowserState } from "../src/gen/apps/BrowserState";
 import type { TabView } from "../src/gen/apps/TabView";
-import type { PapPageFrame, PapPageNode } from "@plutos/app/pap/types";
+import type { ActionDescriptorJson, PapPageFrame, PapPageNode, PapPageResult } from "@plutos/app/pap/types";
+import { FIRST_APP_VERB } from "@plutos/app/pap/types";
 import { appCalls, emitApp, mountApp } from "./harness";
 
 const tab = (t: Partial<TabView> = {}): TabView => ({
@@ -115,4 +116,93 @@ test("a private window's chrome publishes no tree", async ({ page }) => {
   await page.waitForFunction(() => window.__mockApp!.calls.some((c) => c.call === "browser_ready"));
   await page.waitForTimeout(500);
   expect((await appCalls(page)).filter((c) => c.call.startsWith("pap_"))).toEqual([]);
+});
+
+// ---- The assistant's verbs (Task 45m) ---------------------------------------
+
+async function descriptors(page: Page): Promise<Map<string, ActionDescriptorJson>> {
+  const out = new Map<string, ActionDescriptorJson>();
+  for (const f of await frames(page)) {
+    const acts = f.kind === "snapshot" || f.kind === "diff" ? (f.actions ?? []) : [];
+    for (const a of acts) out.set(a.id, a);
+  }
+  return out;
+}
+
+async function mountVerbs(page: Page, replies: Record<string, unknown> = {}) {
+  await mountApp(page, "browser", { replies: { browser_ready: state(), pap_open: { on: true }, ...replies } });
+  await page.waitForFunction(() => window.__mockApp!.calls.some((c) => c.call === "pap_open"));
+  await emitApp(page, { event: "pap_observed", data: { on: true } });
+  await expect.poll(async () => (await descriptors(page)).get("browser.open")?.index ?? 0).toBeGreaterThanOrEqual(FIRST_APP_VERB);
+}
+
+let nextRequest = 1;
+
+async function call(page: Page, id: string, params: Record<string, string | number | boolean> = {}): Promise<PapPageResult> {
+  const action = (await descriptors(page)).get(id)!.index;
+  const requestId = nextRequest++;
+  await emitApp(page, { event: "pap_invoke", data: { requestId, action, params, deadlineUnixMs: String(Date.now() + 20_000) } });
+  let result: PapPageResult | undefined;
+  await expect
+    .poll(async () => {
+      const r = (await appCalls(page)).find((c) => c.call === "pap_result" && c.args.result.requestId === requestId);
+      result = r?.call === "pap_result" ? r.args.result : undefined;
+      return result !== undefined;
+    })
+    .toBe(true);
+  return result!;
+}
+
+test("the chrome's verbs say their risk and undo, and none reaches a password or a private window", async ({ page }) => {
+  await mountVerbs(page);
+  const d = await descriptors(page);
+  const shape = (id: string) => {
+    const x = d.get(id)!;
+    return { risk: x.risk, undo: x.undo, params: x.params };
+  };
+  expect(shape("browser.open")).toEqual({
+    risk: "change",
+    undo: "app",
+    params: [
+      { name: "url", kind: "string" },
+      { name: "new_tab", kind: "boolean" },
+    ],
+  });
+  expect(shape("browser.download")).toEqual({ risk: "change", undo: "none", params: [{ name: "link", kind: "string" }] });
+  expect(shape("browser.print")).toEqual({ risk: "send", undo: "none", params: [] });
+  expect(shape("browser.open_in_firefox")).toEqual({ risk: "change", undo: "none", params: [] });
+  expect(shape("browser.undo")).toEqual({ risk: "change", undo: "none", params: [{ name: "token", kind: "string" }] });
+  const ids = [...d.keys()].filter((id) => id.startsWith("browser."));
+  expect(ids.sort()).toEqual(["browser.download", "browser.open", "browser.open_in_firefox", "browser.print", "browser.undo"]);
+});
+
+test("browser.open asks the browser to open the address, and its token takes it back", async ({ page }) => {
+  await mountVerbs(page, { browser_open: { token: '{"tab":3,"new":true}' }, browser_undo: null });
+  const r = await call(page, "browser.open", { url: "https://news.example/today", new_tab: true });
+  expect(r).toMatchObject({ status: "done", undoToken: '{"tab":3,"new":true}' });
+  const sent = (await appCalls(page)).filter((c) => c.call === "browser_open");
+  expect(sent).toEqual([{ call: "browser_open", args: { address: "https://news.example/today", new_tab: true } }]);
+  expect(await call(page, "browser.undo", { token: '{"tab":3,"new":true}' })).toMatchObject({ status: "done" });
+  expect((await appCalls(page)).filter((c) => c.call === "browser_undo")).toEqual([
+    { call: "browser_undo", args: { token: '{"tab":3,"new":true}' } },
+  ]);
+});
+
+test("the browser's refusal is the verb's", async ({ page }) => {
+  const words = "I can open only a website's address: https, or a page on this computer.";
+  await mountVerbs(page, { browser_open: { err: words } });
+  expect(await call(page, "browser.open", { url: "file:///etc/hostname", new_tab: false })).toMatchObject({
+    status: "refused",
+    message: words,
+  });
+});
+
+test("print and open in Firefox go through the menu's own items", async ({ page }) => {
+  await mountVerbs(page, { browser_menu: null });
+  expect(await call(page, "browser.print")).toMatchObject({ status: "done" });
+  expect(await call(page, "browser.open_in_firefox")).toMatchObject({ status: "done" });
+  expect((await appCalls(page)).filter((c) => c.call === "browser_menu")).toEqual([
+    { call: "browser_menu", args: { item: "print" } },
+    { call: "browser_menu", args: { item: "open_in_firefox" } },
+  ]);
 });

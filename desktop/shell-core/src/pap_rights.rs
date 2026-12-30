@@ -7,11 +7,13 @@
 //!   first-use question, and Settings' changes (`SetRights`). agentd reads
 //!   it. The write is atomic (a temporary file, then a rename).
 //! - Built-in apps get their defaults (see, see text, act, teach) unless the
-//!   file says otherwise; any other app gets nothing until the person
-//!   answers (F20). A session's grants go when it ends.
+//!   file says otherwise; Contacts and any other app get nothing more than
+//!   teach until the person answers (F20). A session's grants go when it ends.
 //! - Never-show apps (the built-in list and `never-show.toml`) are sent with
-//!   the `never_readable` flag and can't be granted anything. A never-show
-//!   list that can't be read lets no app but a built-in one have rights.
+//!   the `never_readable` flag and can't be granted anything, Contacts too:
+//!   an app that asks first gets no built-in pass. A never-show list that
+//!   can't be read lets no app but a built-in one that doesn't ask first
+//!   have rights.
 //! - A damaged file counts for nothing: built-in apps keep their defaults,
 //!   no other app has rights, and the shell never writes over it (fail
 //!   closed). The person mends it, or deletes it.
@@ -47,7 +49,7 @@ use std::path::{Path, PathBuf};
 pub use pap_tree::{SITE_READERS, Site};
 pub use pikko_ipc::pap_rights::{
     AppEntry, BUILTIN_APPS, FIRST_USE_YES, GrantUntil, MAX_APPS, MAX_SITES, Rights, RightsDoc,
-    SavedSite, defaults_for, is_builtin, valid_app_id,
+    SavedSite, asks_first, defaults_for, is_builtin, valid_app_id,
 };
 
 use crate::menubar::plain_text;
@@ -276,13 +278,21 @@ impl RightsTable {
         self.never_show.hides_id(app_id)
     }
 
+    /// A built-in app that doesn't ask first: the never-show list can't
+    /// take its defaults. One of `ASKED_FIRST` (Contacts, Text editor) is built in but
+    /// counts as an app from outside here, so never-show reaches it.
+    fn trusted(&self, app_id: &str) -> bool {
+        self.builtin.contains(app_id) && !asks_first(app_id)
+    }
+
     /// What the compositor should hold, by app.
     pub fn wanted(&self) -> BTreeMap<String, (u8, u32)> {
         let mut out: BTreeMap<String, (u8, u32)> = BTreeMap::new();
         for id in &self.builtin {
             out.insert(id.clone(), (defaults_for(id, true).bits(), 0));
         }
-        // A never-show list that can't be read: only the built-in apps.
+        // A never-show list that can't be read: only the built-in apps that
+        // don't ask first.
         let others = !self.never_show.hides_everything();
         if others {
             for (id, r) in self.saved.apps.iter().chain(self.session.iter()) {
@@ -292,19 +302,19 @@ impl RightsTable {
             }
         } else {
             for (id, r) in self.saved.apps.iter().chain(self.session.iter()) {
-                if self.builtin.contains(id) {
+                if self.trusted(id) {
                     out.insert(id.clone(), (r.bits(), 0));
                 }
             }
         }
         for id in self.never_show.ids() {
-            if valid_app_id(id) && !self.builtin.contains(id) {
+            if valid_app_id(id) && !self.trusted(id) {
                 out.insert(id.clone(), (0, NEVER_READABLE));
             }
         }
         // Whatever else says so, a never-show app has nothing.
         for (id, v) in out.iter_mut() {
-            if !self.builtin.contains(id) && self.hidden(id) {
+            if !self.trusted(id) && self.hidden(id) {
                 *v = (0, NEVER_READABLE);
             }
         }
@@ -739,12 +749,23 @@ pub fn reading_list_from(
 /// The Settings app's id: only its process may call `SetRights`.
 pub const SETTINGS_APP: &str = "org.pikkoos.Settings";
 
-/// True when `cgroup` (a process's `/proc/<pid>/cgroup`) puts it in the
-/// Settings app's own unit, as the dock starts it:
-/// `app-pikko-org.pikkoos.Settings@<random>.service` (or with another
-/// launcher word, or none). Any other app that `pikko-app` hosts is not
-/// Settings.
+/// The App store's id: only its process may call `LaunchApp`.
+pub const STORE_APP: &str = "org.pikkoos.AppStore";
+
+/// What another caller of `LaunchApp` is told.
+pub const STORE_ONLY: &str = "Only the App store may open an app this way.";
+
+/// [`app_scope`] for Settings.
 pub fn settings_scope(cgroup: &str) -> bool {
+    app_scope(cgroup, SETTINGS_APP)
+}
+
+/// True when `cgroup` (a process's `/proc/<pid>/cgroup`) puts it in the
+/// built-in app `app`'s own unit, as the dock starts it:
+/// `app-pikko-org.pikkoos.Settings@<random>.service` (or with another
+/// launcher word, or none). Any other app that `pikko-app` hosts, a made app
+/// or an outside one included, is not it.
+pub fn app_scope(cgroup: &str, app: &str) -> bool {
     cgroup
         .lines()
         .filter_map(|l| l.rsplit(':').next())
@@ -763,8 +784,8 @@ pub fn settings_scope(cgroup: &str) -> bool {
                 return false;
             }
             let name = name.replace("\\x2d", "-");
-            name == SETTINGS_APP
-                || name.strip_suffix(SETTINGS_APP).is_some_and(|launcher| {
+            name == app
+                || name.strip_suffix(app).is_some_and(|launcher| {
                     launcher
                         .strip_suffix('-')
                         .is_some_and(|w| !w.is_empty() && !w.contains('.') && !w.contains('-'))
