@@ -15,7 +15,10 @@ use pikko_agent::text::strip_control;
 use uuid::Uuid;
 
 mod models_cli;
+mod out;
 mod updates_cmd;
+
+use out::{esay, say};
 
 /// Printed at the end of `pikko --help` and in the man page.
 /// Added to the help of `pikko look` and `pikko do`.
@@ -329,17 +332,17 @@ const DETAIL_LINES: usize = 8;
 /// person never approves something part of which is hidden.
 fn print_details(details: &[String]) {
     for d in details.iter().take(DETAIL_LINES) {
-        println!("  {}", strip_control(d, false));
+        say!("  {}", strip_control(d, false));
     }
     if details.len() > DETAIL_LINES {
-        println!("  ...and {} more", details.len() - DETAIL_LINES);
+        say!("  ...and {} more", details.len() - DETAIL_LINES);
     }
 }
 
 /// Prints what has not been run yet, if anything.
 fn print_not_run(not_run: &[String]) {
     if !not_run.is_empty() {
-        println!("Not run yet: {}", strip_control(&not_run.join(", "), false));
+        say!("Not run yet: {}", strip_control(&not_run.join(", "), false));
     }
 }
 
@@ -349,7 +352,7 @@ fn show(resp: Response) -> u8 {
     let block = |s: &str| strip_control(s, true);
     match resp {
         Response::Done { message, .. } => {
-            println!("{}", block(&message));
+            say!("{}", block(&message));
             0
         }
         Response::NeedsApproval {
@@ -359,69 +362,69 @@ fn show(resp: Response) -> u8 {
             not_run,
             ..
         } => {
-            println!("{}", line(&summary));
+            say!("{}", line(&summary));
             print_details(&details);
             print_not_run(&not_run);
-            println!("Approval id: {id}");
-            println!("To go ahead, run: pikko approve {id}");
+            say!("Approval id: {id}");
+            say!("To go ahead, run: pikko approve {id}");
             0
         }
         Response::Refused { message, .. } => {
-            println!("{}", block(&message));
+            say!("{}", block(&message));
             2
         }
         Response::History(items) => {
             if items.is_empty() {
-                println!("Nothing has been done yet.");
+                say!("Nothing has been done yet.");
             }
             for i in items {
                 let undo = if i.undoable { " (can be put back)" } else { "" };
-                println!("{}: {}{undo}", ago(i.at_unix), line(&i.summary));
+                say!("{}: {}{undo}", ago(i.at_unix), line(&i.summary));
             }
             0
         }
         Response::Tiers(items) => {
             for i in items {
-                println!("{:<24} {}", line(&i.action), tier_words(i.tier));
+                say!("{:<24} {}", line(&i.action), tier_words(i.tier));
             }
             0
         }
         Response::Error { message } => {
-            eprintln!("{}", block(&message));
+            esay!("{}", block(&message));
             1
         }
         Response::Looked { description, .. } => {
-            println!("{}", block(&description));
+            say!("{}", block(&description));
             0
         }
         Response::Pending(items) => {
             if items.is_empty() {
-                println!("Nothing is waiting for an answer.");
+                say!("Nothing is waiting for an answer.");
             }
             for q in items {
-                println!("{}", line(&q.summary));
+                say!("{}", line(&q.summary));
                 print_details(&q.details);
-                println!("To go ahead, run: pikko approve {}", q.id);
+                say!("To go ahead, run: pikko approve {}", q.id);
             }
             0
         }
         Response::Session(v) => {
-            println!("{}", block(&v.text));
+            say!("{}", block(&v.text));
             0
         }
         Response::PapDump { json } => {
-            println!("{json}");
+            say!("{json}");
             0
         }
         Response::Connectors(v) => {
             if let Some(m) = &v.message {
-                println!("{}", block(m));
+                say!("{}", block(m));
             }
             if v.device_only {
-                println!("\"This device only\" is on, so no connector is used.");
+                say!("\"This device only\" is on, so no connector is used.");
             }
             if v.connectors.is_empty() {
-                println!("No connectors yet.");
+                say!("No connectors yet.");
             }
             for c in &v.connectors {
                 let may = if c.changes_allowed {
@@ -429,10 +432,10 @@ fn show(resp: Response) -> u8 {
                 } else {
                     "may only read, asking each time"
                 };
-                println!("{}  {}  {}", line(&c.id), line(&c.name), line(&c.address));
-                println!("  {may}");
+                say!("{}  {}  {}", line(&c.id), line(&c.name), line(&c.address));
+                say!("  {may}");
                 if c.changed {
-                    println!(
+                    say!(
                         "  A tool changed what it does. Run: pikko connectors refresh {}",
                         line(&c.id)
                     );
@@ -451,7 +454,7 @@ fn show(resp: Response) -> u8 {
                         .as_deref()
                         .map(|n| format!(": {}", line(n)))
                         .unwrap_or_default();
-                    println!("    {}  {kind}  {state}{note}", line(&t.name));
+                    say!("    {}  {kind}  {state}{note}", line(&t.name));
                 }
             }
             0
@@ -484,7 +487,7 @@ fn show(resp: Response) -> u8 {
         | Response::Prefs(_)
         | Response::Spend(_)
         | Response::WindowGroups(_) => {
-            eprintln!("I got an answer I wasn't expecting.");
+            esay!("I got an answer I wasn't expecting.");
             1
         }
     }
@@ -494,10 +497,10 @@ fn show(resp: Response) -> u8 {
 fn show_look(resp: Response) -> u8 {
     match resp {
         Response::Looked { description, place } => {
-            println!("{}", strip_control(&description, true));
+            say!("{}", strip_control(&description, true));
             match place {
-                Some(Where::Cloud) => println!("(looked using the cloud)"),
-                Some(Where::Device) => println!("(looked on this device)"),
+                Some(Where::Cloud) => say!("(looked using the cloud)"),
+                Some(Where::Device) => say!("(looked on this device)"),
                 None => {}
             }
             0
@@ -509,10 +512,10 @@ fn show_look(resp: Response) -> u8 {
             not_run,
             ..
         } => {
-            println!("{}", strip_control(&summary, false));
+            say!("{}", strip_control(&summary, false));
             print_details(&details);
             print_not_run(&not_run);
-            println!("Run: pikko approve {id}");
+            say!("Run: pikko approve {id}");
             3
         }
         other => show(other),
@@ -525,16 +528,16 @@ fn show_pending(resp: Response, ids_only: bool) -> u8 {
         Response::Pending(items) => {
             if items.is_empty() {
                 if !ids_only {
-                    println!("Nothing is waiting for you.");
+                    say!("Nothing is waiting for you.");
                 }
                 return 0;
             }
             for q in items {
                 if ids_only {
-                    println!("{}", q.id);
+                    say!("{}", q.id);
                     continue;
                 }
-                println!("{}  {}", q.id, strip_control(&q.summary, false));
+                say!("{}  {}", q.id, strip_control(&q.summary, false));
                 print_details(&q.details);
             }
             0
@@ -576,12 +579,12 @@ fn screen_access(state: Option<ScreenState>) -> u8 {
         ScreenState::Status => {}
         s => {
             if access.set(matches!(s, ScreenState::On)).is_err() {
-                eprintln!("I couldn't change that setting.");
+                esay!("I couldn't change that setting.");
                 return 1;
             }
         }
     }
-    println!(
+    say!(
         "Screen access is {}.",
         if access.allowed() { "on" } else { "off" }
     );
@@ -592,12 +595,14 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     // Completions come from the command line's own shape; the daemon isn't needed.
     if let Cmd::Completions { shell } = cli.command {
+        let mut script = Vec::new();
         clap_complete::generate(
             clap_complete::Shell::from(shell),
             &mut Cli::command(),
             "pikko",
-            &mut std::io::stdout(),
+            &mut script,
         );
+        out::bytes(&script);
         return ExitCode::SUCCESS;
     }
     if let Cmd::ScreenAccess { state } = cli.command {
@@ -629,11 +634,11 @@ fn main() -> ExitCode {
     let socket = match cli.socket.map(Ok).unwrap_or_else(default_socket) {
         Ok(s) => s,
         Err(SocketPathError::NotFound) => {
-            eprintln!("I couldn't find where the assistant listens. Use --socket to tell me.");
+            esay!("I couldn't find where the assistant listens. Use --socket to tell me.");
             return ExitCode::from(1);
         }
         Err(e) => {
-            eprintln!("{e}");
+            esay!("{e}");
             return ExitCode::from(1);
         }
     };
@@ -653,7 +658,7 @@ fn main() -> ExitCode {
             // An assistant from before show-me would read it as an
             // ordinary `do`, and act: it is asked first.
             if show_me && let Err(words) = can_show_me(&socket) {
-                eprintln!("{words}");
+                esay!("{words}");
                 return ExitCode::from(1);
             }
             // The approval is shown the same way as for `look`: exit 3.
@@ -692,7 +697,7 @@ fn main() -> ExitCode {
                 let token = if token {
                     let mut t = String::new();
                     if std::io::stdin().read_line(&mut t).is_err() || t.trim().is_empty() {
-                        eprintln!("I didn't get a token on standard input.");
+                        esay!("I didn't get a token on standard input.");
                         return ExitCode::from(1);
                     }
                     Some(pikko_agent::ipc::SecretString::new(t.trim()))
@@ -719,7 +724,7 @@ fn main() -> ExitCode {
             action: Some(TierCmd::Set { action, tier }),
         } => {
             let Some(tier) = parse_tier(&tier.join(" ")) else {
-                eprintln!("Pick one of: just_does_it, asks_first, off.");
+                esay!("Pick one of: just_does_it, asks_first, off.");
                 return ExitCode::from(1);
             };
             Request::SetTier { action, tier }
@@ -735,7 +740,7 @@ fn main() -> ExitCode {
         }
         Ok(resp) => ExitCode::from(show(resp)),
         Err(msg) => {
-            eprintln!("{}", strip_control(&msg, true));
+            esay!("{}", strip_control(&msg, true));
             ExitCode::from(1)
         }
     }

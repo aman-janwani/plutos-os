@@ -906,3 +906,139 @@ fn pending_says_so_when_the_approvals_cannot_be_listed() {
         assert!(!said.is_empty());
     }
 }
+
+// ---- output that can't be written ----
+
+/// A fake daemon that waits for `go` before it answers, so the test can
+/// close the reader first.
+fn slow_daemon(reply: Response) -> (PathBuf, tempfile::TempDir, std::sync::mpsc::Sender<()>) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("slow.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let line = serde_json::to_string(&reply).unwrap();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut r = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut req = String::new();
+            let _ = r.read_line(&mut req);
+            let _ = wait.recv();
+            let mut w = stream;
+            let _ = writeln!(w, "{line}");
+        }
+    });
+    (path, dir, go)
+}
+
+fn history_item(summary: String) -> pikko_ipc::HistoryItem {
+    pikko_ipc::HistoryItem {
+        at_unix: 0,
+        summary,
+        undoable: false,
+        change_id: None,
+        kind: None,
+        by: None,
+    }
+}
+
+fn many_history_lines() -> Response {
+    Response::History(
+        (0..2000)
+            .map(|i| history_item(format!("Change {i}")))
+            .collect(),
+    )
+}
+
+/// Runs `pikko args` with `reply` from a fake daemon and its output pipe
+/// already closed; returns the exit code and what it said on stderr.
+fn run_into_a_closed_pipe(reply: Response, args: &[&str]) -> (Option<i32>, String) {
+    let (sock, _d, go) = slow_daemon(reply);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pikko"))
+        .arg("--socket")
+        .arg(&sock)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Like `pikko ... | head -0`: the reader is gone before the answer.
+    drop(child.stdout.take());
+    go.send(()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn a_closed_pipe_stops_quietly() {
+    let (code, err) = run_into_a_closed_pipe(many_history_lines(), &["history"]);
+    assert!(!err.contains("panicked"), "{err}");
+    assert_eq!(code, Some(0), "{err}");
+    assert!(err.is_empty(), "{err}");
+}
+
+#[test]
+fn a_closed_pipe_keeps_the_exit_code_the_command_would_give() {
+    // Waiting for an OK is 3, and a refusal is 2, with or without a reader.
+    let approval = Response::NeedsApproval {
+        id: uuid::Uuid::new_v4(),
+        summary: "Let me do this on your screen?".into(),
+        details: (1..=10).map(|i| format!("Detail {i}")).collect(),
+        not_run: vec![],
+        approve_label: None,
+        place: None,
+    };
+    let (code, err) = run_into_a_closed_pipe(approval, &["do", "open", "mail"]);
+    assert_eq!(code, Some(3), "{err}");
+    assert!(err.is_empty(), "{err}");
+    let refused = Response::Refused {
+        message: "No.".into(),
+        place: None,
+    };
+    let (code, err) = run_into_a_closed_pipe(refused, &["ask", "something"]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.is_empty(), "{err}");
+}
+
+#[test]
+fn a_closed_standard_error_does_not_panic_either() {
+    // Nothing is listening, so pikko has an error to print on stderr.
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pikko"))
+        .arg("--socket")
+        .arg(dir.path().join("none.sock"))
+        .arg("history")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stderr.take());
+    // Give it time to hit the closed pipe, as `2>&1 | head -1` would.
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{:?}", out.status);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_disk_gets_a_plain_message() {
+    let (sock, _d) = canned(Response::History(vec![history_item("One".into())]));
+    let out = Command::new(env!("CARGO_BIN_EXE_pikko"))
+        .arg("--socket")
+        .arg(&sock)
+        .arg("history")
+        .stdout(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap(),
+        )
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("panicked"), "{err}");
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("no space left"), "{err}");
+}
