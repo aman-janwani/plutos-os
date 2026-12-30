@@ -27,5 +27,5 @@ test("Slides: the unsaved changes question has the keyboard, and Escape cancels 
   await expect(question).toHaveCount(0);
   // Cancel: no new deck was made.
   expect((await appCalls(page)).filter((c) => c.call === "slides_new")).toHaveLength(1);
-  await expect(frame.getByLabel("Title", { exact: true })).toHaveValue("Changed");
+  await expect(frame.getByLabel("Title", { exact: true })).toHaveText("Changed");
 });
