@@ -411,21 +411,28 @@ fn a_damaged_record_holds_this_month_and_the_cap_comes_back_next_month() {
     assert_eq!(again.remaining_at(later), 5.0);
     // The file is never left half-written.
     again.record_at(1.0, later);
-    assert!(!dir.path().join("spend.json.tmp").exists());
+    let left_over = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter(|e| e.as_ref().unwrap().path().extension() == Some("tmp".as_ref()))
+        .count();
+    assert_eq!(left_over, 0);
     assert_eq!(again.remaining_at(later), 4.0);
 }
 
 #[test]
 fn a_damaged_record_stays_where_it_is_when_the_pause_cannot_be_saved() {
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("spend.json");
+    // The name leaves room for the kept copy's ".bad" but not for the longer
+    // name of the temporary file, so the copy is made and the save then fails
+    // (as on a full disk).
+    let file = dir.path().join("s".repeat(250));
     std::fs::write(&file, "{ broken").unwrap();
-    // The temporary file can't be made (as on a full disk), so nothing can be saved.
-    std::fs::create_dir(dir.path().join("spend.json.tmp")).unwrap();
     let first = SpendTracker::with_file(5.0, file.clone());
     assert_eq!(first.remaining(), 0.0);
     // The damaged file is still there, so a restart is paused too, not counting from zero.
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ broken");
+    // Its copy is not left to pile up.
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     let second = SpendTracker::with_file(5.0, file.clone());
     assert_eq!(second.remaining(), 0.0);
     assert!(second.is_corrupt());
