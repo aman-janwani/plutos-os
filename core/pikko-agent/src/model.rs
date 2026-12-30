@@ -119,17 +119,39 @@ pub enum Reply {
     ToolCalls(Vec<ToolCall>),
 }
 
+/// What a refusal code means for the person, in plain words. The code itself
+/// stays in the error's debug form, for logs.
+fn status_words(code: u16) -> &'static str {
+    match code {
+        401 | 403 => "The cloud didn't accept your cloud AI key. You can check it in Settings.",
+        402 => {
+            "Your cloud AI account has run out of credit. Add some with your provider, then try again."
+        }
+        429 => "The cloud AI is busy, or has had too many requests. Wait a minute, then try again.",
+        500..=599 => "The cloud AI service has a problem on its side. Try again in a little while.",
+        _ => "The cloud AI turned my request down. Try again, or check your key in Settings.",
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ModelError {
     #[error("I couldn't reach the model.")]
     Unreachable,
-    #[error("The model turned me away (code {0}).")]
+    #[error("{}", status_words(*.0))]
     Status(u16),
     #[error("You've reached your monthly limit for cloud AI.")]
     CapReached,
     #[error("The model's answer didn't make sense to me.")]
     BadReply,
-    #[error("I couldn't reach the assistant on this device. Is it running?")]
+    #[error(
+        "I couldn't get your OpenRouter key because the keyring is locked or not answering. Unlock it, or add your OpenRouter key in Settings again."
+    )]
+    KeyringLocked,
+    #[error("I couldn't read your cloud spending record, so I've paused cloud AI to be safe.")]
+    SpendRecordUnreadable,
+    #[error(
+        "I need an AI model for that, and none is set up. Install Ollama and a model that can use tools to run one on this device, or add a cloud key in Settings. If you already did, check that Ollama is running."
+    )]
     LocalUnavailable,
 }
 
@@ -709,6 +731,19 @@ fn cloud_fallback_notice(e: &ModelError) -> &'static str {
         ModelError::CapReached => {
             "You've reached your monthly limit for cloud AI, so I used this device instead."
         }
+        ModelError::Status(402) => {
+            "Your cloud AI account has run out of credit, so I used this device instead."
+        }
+        ModelError::Status(429) => "The cloud AI is busy right now, so I used this device instead.",
+        ModelError::Status(500..=599) => {
+            "The cloud AI service has a problem, so I used this device instead."
+        }
+        ModelError::KeyringLocked => {
+            "I couldn't get your OpenRouter key because the keyring is locked or not answering. Unlock it, or add your OpenRouter key in Settings again. I used this device instead."
+        }
+        ModelError::SpendRecordUnreadable => {
+            "I couldn't read your cloud spending record, so I've paused cloud AI to be safe and used this device instead."
+        }
         _ => "I couldn't reach the cloud, so I used this device instead.",
     }
 }
@@ -1127,6 +1162,16 @@ impl ModelChooser {
                 .await
                 .map(|r| (r, Used::Local, notice))
         };
+        // The cloud failed with `e`: this device answers, or, when it can't
+        // either, the person hears about the cloud's problem (a busy service,
+        // no credit), not that no model is set up.
+        let after_cloud = |e: ModelError| async move {
+            let notice = cloud_fallback_notice(&e).to_string();
+            match local(Some(notice)).await {
+                Err(ModelError::LocalUnavailable) => Err(e),
+                other => other,
+            }
+        };
         if route != Route::Cloud || self.device_only.load(Ordering::SeqCst) {
             return local(None).await;
         }
@@ -1135,18 +1180,13 @@ impl ModelChooser {
             on_route(Used::Cloud);
             return match client.chat(msgs, tools).await {
                 Ok(r) => Ok((r, Used::Cloud, None)),
-                Err(e) => local(Some(cloud_fallback_notice(&e).into())).await,
+                Err(e) => after_cloud(e).await,
             };
         }
 
         let key = match self.lookup_key().await {
             Ok(key) => key,
-            Err(()) => {
-                return local(Some(
-                    "I couldn't get your OpenRouter key because the keyring is locked or not answering. Unlock it, or add your OpenRouter key in Settings again. I used this device instead.".into(),
-                ))
-                .await;
-            }
+            Err(()) => return after_cloud(ModelError::KeyringLocked).await,
         };
         let Some(key) = key else {
             return local(Some(
@@ -1155,18 +1195,10 @@ impl ModelChooser {
             .await;
         };
         if self.spend.is_corrupt() {
-            return local(Some(
-                "I couldn't read your cloud spending record, so I've paused cloud AI to be safe and used this device instead."
-                    .into(),
-            ))
-            .await;
+            return after_cloud(ModelError::SpendRecordUnreadable).await;
         }
         if self.spend.remaining() <= 0.0 {
-            return local(Some(
-                "You've reached your monthly limit for cloud AI, so I used this device instead."
-                    .into(),
-            ))
-            .await;
+            return after_cloud(ModelError::CapReached).await;
         }
         let client = OpenAiCompatClient::cloud(
             self.cloud_base_url.clone(),
@@ -1181,7 +1213,7 @@ impl ModelChooser {
             .await
         {
             Ok(r) => Ok((r, Used::Cloud, None)),
-            Err(e) => local(Some(cloud_fallback_notice(&e).into())).await,
+            Err(e) => after_cloud(e).await,
         }
     }
 }
