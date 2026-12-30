@@ -32,4 +32,9 @@ needs_firefox: string | null,
  * the page it committed is one the person allowed. Otherwise the tab
  * strip leaves its title out of what the assistant reads.
  */
-readable: boolean, };
+readable: boolean, 
+/**
+ * Nothing was opened in the tab yet: the chrome's new tab page shows
+ * where the page would be.
+ */
+blank: boolean, };
