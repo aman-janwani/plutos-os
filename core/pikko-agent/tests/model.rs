@@ -127,7 +127,47 @@ async fn cloud_down_falls_back_to_local() {
     let (reply, used, notice) = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap();
     assert!(matches!(reply, Reply::Text(t) if t == "local"));
     assert_eq!(used, Used::Local);
-    assert!(notice.unwrap().contains("couldn't reach"));
+    // A 503 is the service's own problem, and the notice says so.
+    assert!(notice.unwrap().contains("service has a problem"));
+}
+
+#[tokio::test]
+async fn an_unreachable_cloud_says_it_couldnt_be_reached() {
+    let local = server_with(ResponseTemplate::new(200).set_body_json(text_reply("local"))).await;
+    // A cloud that was there and is gone: the connection is refused.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let gone = format!("http://127.0.0.1:{port}/v1");
+    let store = MemoryStore::default();
+    store.set(OPENROUTER_KEY, "k").unwrap();
+    let c = ModelChooser::new(
+        Arc::new(OpenAiCompatClient::local(url(&local), "local-model")),
+        gone,
+        "cloud-model".into(),
+        Arc::new(store),
+        Arc::new(SpendTracker::new(5.0)),
+    );
+    let (_, used, notice) = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap();
+    assert_eq!(used, Used::Local);
+    assert!(notice.unwrap().contains("couldn't reach the cloud"));
+}
+
+#[tokio::test]
+async fn a_busy_or_unpaid_cloud_says_so_when_this_device_answers() {
+    for (code, said) in [(429, "busy"), (402, "run out of credit")] {
+        let local =
+            server_with(ResponseTemplate::new(200).set_body_json(text_reply("local"))).await;
+        let cloud = server_with(ResponseTemplate::new(code)).await;
+        let c = chooser(&local, &cloud, Some("k"), 5.0);
+        let (_, used, notice) = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap();
+        assert_eq!(used, Used::Local);
+        let notice = notice.unwrap();
+        assert!(notice.contains(said), "{code}: {notice}");
+        assert!(!notice.contains(&code.to_string()), "{notice}");
+    }
 }
 
 #[tokio::test]
@@ -148,6 +188,83 @@ async fn cap_reached_falls_back_to_local() {
     let (_, used, notice) = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap();
     assert_eq!(used, Used::Local);
     assert!(notice.unwrap().contains("monthly limit"));
+}
+
+#[tokio::test]
+async fn a_cloud_problem_with_no_device_model_is_reported_as_the_cloud_problem() {
+    // Nothing runs on this device, and the cloud says it is busy.
+    let down = server_with(ResponseTemplate::new(500)).await;
+    let cloud = server_with(ResponseTemplate::new(429)).await;
+    let c = chooser(&down, &cloud, Some("k"), 5.0);
+    let err = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap_err();
+    assert!(matches!(err, ModelError::Status(429)), "{err}");
+    // Out of credit the same way, and the monthly limit.
+    let cloud = server_with(ResponseTemplate::new(402)).await;
+    let c = chooser(&down, &cloud, Some("k"), 5.0);
+    let err = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap_err();
+    assert!(matches!(err, ModelError::Status(402)), "{err}");
+    let c = chooser(&down, &cloud, Some("k"), 0.0);
+    let err = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap_err();
+    assert!(matches!(err, ModelError::CapReached), "{err}");
+    // With no key and nothing on this device, a model really is missing.
+    let c = chooser(&down, &cloud, None, 5.0);
+    let err = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap_err();
+    assert!(matches!(err, ModelError::LocalUnavailable), "{err}");
+    // And a device that answers still wins over the cloud's problem.
+    let local = server_with(ResponseTemplate::new(200).set_body_json(text_reply("local"))).await;
+    let c = chooser(&local, &cloud, Some("k"), 5.0);
+    let (_, used, notice) = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap();
+    assert_eq!(used, Used::Local);
+    assert!(notice.is_some());
+}
+
+/// A keyring that never answers (its unlock prompt is still up).
+struct StuckKeyring;
+
+impl SecretStore for StuckKeyring {
+    fn get(&self, _: &str) -> Option<String> {
+        std::thread::sleep(Duration::from_millis(400));
+        None
+    }
+    fn set(&self, _: &str, _: &str) -> Result<(), pikko_agent::secrets::SecretError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_locked_keyring_or_a_damaged_spend_record_with_no_device_model_says_so() {
+    let down = server_with(ResponseTemplate::new(500)).await;
+    let cloud = server_with(ResponseTemplate::new(200).set_body_json(text_reply("cloud"))).await;
+    // The keyring doesn't answer.
+    let c = ModelChooser::new(
+        Arc::new(OpenAiCompatClient::local(url(&down), "local-model")),
+        url(&cloud),
+        "cloud-model".into(),
+        Arc::new(StuckKeyring),
+        Arc::new(SpendTracker::new(5.0)),
+    )
+    .with_secret_timeout(Duration::from_millis(50));
+    let err = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap_err();
+    assert!(matches!(err, ModelError::KeyringLocked), "{err}");
+    assert!(err.to_string().contains("keyring"), "{err}");
+    // The spending record can't be read.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("spend.json");
+    std::fs::write(&file, "{ not json").unwrap();
+    let store = MemoryStore::default();
+    store.set(OPENROUTER_KEY, "k").unwrap();
+    let c = ModelChooser::new(
+        Arc::new(OpenAiCompatClient::local(url(&down), "local-model")),
+        url(&cloud),
+        "cloud-model".into(),
+        Arc::new(store),
+        Arc::new(SpendTracker::with_file(5.0, file)),
+    );
+    let err = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap_err();
+    assert!(matches!(err, ModelError::SpendRecordUnreadable), "{err}");
+    assert!(err.to_string().contains("spending record"), "{err}");
+    // Neither reads as "no model is set up".
+    assert!(!err.to_string().contains("none is set up"));
 }
 
 #[tokio::test]
@@ -778,4 +895,35 @@ async fn a_reply_without_usage_leaves_none() {
     let client = OpenAiCompatClient::local(url(&s), "m");
     client.chat(&msgs(), &[]).await.unwrap();
     assert_eq!(client.last_usage(), None);
+}
+
+#[test]
+fn cloud_refusals_are_explained_in_plain_words() {
+    for (code, must_say) in [
+        (401, "key"),
+        (403, "key"),
+        (402, "credit"),
+        (429, "busy"),
+        (500, "problem"),
+        (502, "problem"),
+        (503, "problem"),
+        (418, "turned my request down"),
+    ] {
+        let text = ModelError::Status(code).to_string();
+        assert!(text.contains(must_say), "{code}: {text}");
+        assert!(
+            !text.contains(&code.to_string()),
+            "{code} stays out of the words: {text}"
+        );
+        assert!(!text.contains("code"), "{code}: {text}");
+    }
+}
+
+#[test]
+fn no_model_set_up_says_a_model_is_needed_and_how_to_add_one() {
+    let text = ModelError::LocalUnavailable.to_string();
+    assert!(text.contains("AI model"), "{text}");
+    assert!(text.contains("Ollama"), "{text}");
+    assert!(text.contains("cloud key"), "{text}");
+    assert!(!text.contains("Is it running?"), "{text}");
 }

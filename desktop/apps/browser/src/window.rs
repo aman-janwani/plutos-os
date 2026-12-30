@@ -70,7 +70,7 @@ use crate::tabs::{Keep, PageHost, PageTabs};
 use crate::views::PageViews;
 use crate::{
     Opening, PageGate, assets, doctor, downloads, filters, find, pap, permissions, popover,
-    private, reader, sites, webapp,
+    private, reader, sites, verbs, webapp,
 };
 
 const TITLE: &str = "Plutos Browser";
@@ -363,6 +363,7 @@ impl PageHost for Host {
             b.emit_raw(r#"{"event":"browser_key","data":{"offered":false}}"#);
         }
         b.area.show(view);
+        b.area.set_blank(b.is_blank());
         if let Some(p) = b.pap.get() {
             p.set_front(Some(view));
         }
@@ -399,6 +400,8 @@ impl Browser {
             .build();
         if private {
             private::mark(&window);
+        } else {
+            private::light(&window);
         }
         let prefix = scheme::app_prefix("browser");
         let chrome = views.create_in(prefix.clone());
@@ -730,6 +733,11 @@ impl Browser {
     pub fn page(&self) -> Option<WebView> {
         let tabs = self.tabs.get()?;
         tabs.view(tabs.front())
+    }
+
+    /// The front tab shows the chrome's new tab page.
+    pub fn is_blank(&self) -> bool {
+        self.tabs.get().is_some_and(|t| t.is_blank(t.front()))
     }
 
     /// Whether `view` is the front tab's.
@@ -1067,8 +1075,62 @@ impl Browser {
                 fill.open_chooser();
                 Ok(Value::Null)
             }
+            // The assistant's verbs (Task 45m): never in a private window.
+            AppCall::BrowserOpen { .. }
+            | AppCall::BrowserDownload { .. }
+            | AppCall::BrowserUndo { .. }
+                if self.private =>
+            {
+                Err(verbs::NOT_HERE.to_owned())
+            }
+            AppCall::BrowserOpen { address, new_tab } => {
+                let url = verbs::target(&address).map_err(str::to_owned)?;
+                let tabs = self.tabs.get().ok_or_else(|| CHECKING.to_owned())?;
+                popover::close(self);
+                let front = tabs.front();
+                let token = if new_tab {
+                    let id = tabs.open_tab(&url, Some(front), true);
+                    verbs::OpenToken {
+                        tab: id.0,
+                        new: true,
+                    }
+                } else {
+                    tabs.open_in_front(&url)?;
+                    verbs::OpenToken {
+                        tab: front.0,
+                        new: false,
+                    }
+                };
+                Ok(json!({ "token": token.to_token() }))
+            }
+            AppCall::BrowserDownload { address } => {
+                let url = verbs::target(&address).map_err(str::to_owned)?;
+                let view = self.front_view()?;
+                // As a click on a download link: Downloads takes it from the
+                // session's `download-started`, and asks where only as it
+                // would for the person.
+                view.download_uri(&url)
+                    .ok_or_else(|| "The download didn't start.".to_owned())?;
+                Ok(Value::Null)
+            }
+            AppCall::BrowserUndo { token } => {
+                let t =
+                    verbs::OpenToken::parse(&token).ok_or_else(|| verbs::CANT_UNDO.to_owned())?;
+                let tabs = self.tabs.get().ok_or_else(|| CHECKING.to_owned())?;
+                let id = TabId(t.tab);
+                let view = tabs.view(id).ok_or_else(|| verbs::CANT_UNDO.to_owned())?;
+                if t.new {
+                    tabs.close(id);
+                } else if view.can_go_back() {
+                    view.go_back();
+                } else {
+                    return Err(verbs::CANT_UNDO.to_owned());
+                }
+                Ok(Value::Null)
+            }
             call @ (AppCall::BrowserTab { .. }
             | AppCall::BrowserSuggest { .. }
+            | AppCall::BrowserStart
             | AppCall::BrowserFirstRun { .. }
             | AppCall::BrowserRestart
             | AppCall::BrowserResend { .. }) => {
@@ -1260,6 +1322,7 @@ impl Browser {
 
     fn emit(&self) {
         let state = self.state();
+        self.area.set_blank(self.is_blank());
         // The window's title names the site from the browser's own record of
         // the page on screen, never the page's words, so no page can dress
         // its window up as something else. A private window's title never
@@ -1332,7 +1395,12 @@ fn web_app_takes(call: &AppCall) -> bool {
         AppCall::BrowserTab { op } => !matches!(op, TabOp::New | TabOp::Reopen),
         AppCall::BrowserBookmark { .. }
         | AppCall::BrowserSuggest { .. }
-        | AppCall::BrowserFirstRun { .. } => false,
+        | AppCall::BrowserStart
+        | AppCall::BrowserFirstRun { .. }
+        // The assistant's verbs (Task 45m): a web app's chrome has none.
+        | AppCall::BrowserOpen { .. }
+        | AppCall::BrowserDownload { .. }
+        | AppCall::BrowserUndo { .. } => false,
         _ => true,
     }
 }
@@ -1399,6 +1467,8 @@ fn plain_refusal(
         .build();
     if private {
         private::mark(&window);
+    } else {
+        private::light(&window);
     }
     let column = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     column.set_halign(gtk4::Align::Center);
