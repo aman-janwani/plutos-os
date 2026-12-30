@@ -19,7 +19,6 @@
 }
 
 .docs button,
-.docs select,
 .docs input,
 .docs textarea {
   font-family: var(--font-ui);
@@ -33,7 +32,6 @@
   cursor: pointer;
 }
 .docs button:focus-visible,
-.docs select:focus-visible,
 .docs input:focus-visible,
 .docs textarea:focus-visible {
   outline: var(--focus-ring);
