@@ -2,7 +2,7 @@
 //! sheet name with an apostrophe still opens again, with the unsaved changes.
 use std::path::{Path, PathBuf};
 
-use pikko_apps_core::drafts::DraftStore;
+use pikko_apps_core::drafts::{DraftStore, current_pid_start};
 use pikko_office::SheetsModule;
 use serde_json::Value;
 
@@ -19,17 +19,19 @@ fn home(tag: &str) -> PathBuf {
 fn kept_by_a_gone_program(h: &Path, edit: impl FnOnce(&mut Value)) -> std::sync::Arc<SheetsModule> {
     let drafts = h.join("state/drafts");
     let pid = std::process::id();
+    // The real start time, so this running program's own draft is not taken for a gone one's.
+    let start = current_pid_start();
     let m = SheetsModule::new_with_agent_mode(
         drafts.clone(),
         pid,
-        0,
+        start,
         PathBuf::from("/nonexistent"),
         false,
     );
     let book = m.new_book(2).unwrap()["book"].as_u64().unwrap() as u32;
     m.set_cell(2, book, 0, 0, 0, "kept").unwrap();
     m.autosave(2, book).unwrap();
-    let kept = DraftStore::new(&drafts, "sheets", pid, 0)
+    let kept = DraftStore::new(&drafts, "sheets", pid, start)
         .read(&format!("w{pid}-2"))
         .unwrap();
     let mut body: Value = serde_json::from_str(&kept.text).unwrap();
