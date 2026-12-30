@@ -77,6 +77,11 @@ grep -q "only available in test builds" /tmp/pf.log || fail "no plain refusal of
 apt-get install -y -qq --reinstall "$DEB" >/dev/null 2>&1 || fail "reinstall"
 kill -0 "$PID" 2>/dev/null || fail "reinstall killed the running agentd"
 [ ! -e "$DROPIN" ] || fail "reinstall turned automatic updates back on"
+# An administrator who turned the assistant off for everyone keeps it off.
+systemctl --global disable pikko-agentd.service >/dev/null 2>&1 || fail "disable the service"
+apt-get install -y -qq --reinstall "$DEB" >/dev/null 2>&1 || fail "second reinstall"
+[ "$(systemctl --global is-enabled pikko-agentd.service 2>/dev/null || true)" != "enabled" ] || fail "an upgrade turned the assistant back on"
+systemctl --global enable pikko-agentd.service >/dev/null 2>&1 || fail "re-enable the service"
 
 # ...but once idle, it exits cleanly so systemd starts the new version.
 # (PID 1 here is this script, which never reaps, so a zombie counts as exited.)
