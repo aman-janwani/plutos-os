@@ -9,7 +9,7 @@ if [ "$1" = "configure" ]; then
     # `apt remove` keeps config files, so a reinstall after it also has $2; the
     # marker prerm leaves tells that case (the package's own disable) apart
     # from an administrator's.
-    marker="${PIKKO_PKG_STATE_DIR:-/var/lib/pikko}/disabled-by-package"
+    marker="/var/lib/pikko/disabled-by-package"
     # (A package an older version removed has no marker; preinst leaves one.)
     if [ -z "${2:-}" ] || [ -e "$marker" ]; then
         rm -f "$marker"

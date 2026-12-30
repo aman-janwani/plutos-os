@@ -29,13 +29,20 @@ esac
 STUB
 chmod +x "$work/bin/systemctl"
 
-PIKKO_PKG_STATE_DIR="$work/state"
-export PIKKO_PKG_STATE_DIR
+# The scripts run as root, so they take no path from the environment. The test
+# runs copies of them with /var/lib/pikko changed to a folder of its own.
+state="$work/state"
+mkdir "$work/debian"
+for s in preinst postinst prerm postrm; do
+    sed "s|\"/var/lib/pikko|\"$state|g" "$here/debian/$s" > "$work/debian/$s"
+    grep -q "\"$state" "$work/debian/$s" || fail "$s does not use the state folder"
+    ! grep -q '/var/lib/pikko' "$work/debian/$s" || fail "$s still names the real state folder"
+done
 run() {
     script=$1
     shift
     : > "$work/calls"
-    PATH="$work/bin:$PATH" sh "$here/debian/$script" "$@" >/dev/null
+    PATH="$work/bin:$PATH" sh "$work/debian/$script" "$@" >/dev/null
 }
 enabled() { grep -q -- "--global enable pikko-agentd.service" "$work/calls"; }
 
@@ -62,7 +69,7 @@ run prerm remove
 grep -q -- "--global disable pikko-agentd.service" "$work/calls" || fail "remove did not disable the service"
 run postinst configure 0.4.2
 enabled || fail "installing again after a remove left the assistant off"
-[ ! -e "$PIKKO_PKG_STATE_DIR/disabled-by-package" ] || fail "the marker was not cleared"
+[ ! -e "$state/disabled-by-package" ] || fail "the marker was not cleared"
 # ...and the next upgrade is left alone again.
 run postinst configure 0.4.3
 [ ! -s "$work/calls" ] || fail "the upgrade after a reinstall touched the service"
@@ -70,7 +77,7 @@ run postinst configure 0.4.3
 # 6. An administrator who turned it off keeps it off through remove and install.
 rm -f "$work/enabled"
 run prerm remove
-[ ! -e "$PIKKO_PKG_STATE_DIR/disabled-by-package" ] || fail "remove marked a service the administrator had turned off"
+[ ! -e "$state/disabled-by-package" ] || fail "remove marked a service the administrator had turned off"
 run postinst configure 0.4.2
 [ ! -s "$work/calls" ] || fail "an install turned back on what the administrator turned off"
 
@@ -78,24 +85,24 @@ run postinst configure 0.4.2
 # chose: nothing is marked, so postinst leaves the service alone.
 rm -f "$work/enabled"
 run preinst upgrade 0.4.1
-[ ! -e "$PIKKO_PKG_STATE_DIR/disabled-by-package" ] || fail "an upgrade was marked"
+[ ! -e "$state/disabled-by-package" ] || fail "an upgrade was marked"
 run postinst configure 0.4.1
 [ ! -s "$work/calls" ] || fail "an upgrade from 0.4.1 turned back on what the administrator turned off"
 
 # 8. Removed by an older version (no marker), then installed: preinst sees
 # "install <old>" and marks it, so the assistant comes back on.
 run preinst install 0.4.1
-[ -e "$PIKKO_PKG_STATE_DIR/disabled-by-package" ] || fail "an older version's remove was not marked"
+[ -e "$state/disabled-by-package" ] || fail "an older version's remove was not marked"
 run postinst configure 0.4.1
 enabled || fail "installing over a package an older version removed left the assistant off"
 # A first install, and a reinstall after a remove by this version, are not marked here.
 run preinst install
-[ ! -e "$PIKKO_PKG_STATE_DIR/disabled-by-package" ] || fail "a first install was marked"
+[ ! -e "$state/disabled-by-package" ] || fail "a first install was marked"
 run preinst install 0.4.2
-[ ! -e "$PIKKO_PKG_STATE_DIR/disabled-by-package" ] || fail "a reinstall after this version's remove was marked"
+[ ! -e "$state/disabled-by-package" ] || fail "a reinstall after this version's remove was marked"
 
 # 9. Purge clears the marker.
-mkdir -p "$PIKKO_PKG_STATE_DIR" && : > "$PIKKO_PKG_STATE_DIR/disabled-by-package"
+mkdir -p "$state" && : > "$state/disabled-by-package"
 run postrm purge
-[ ! -e "$PIKKO_PKG_STATE_DIR/disabled-by-package" ] || fail "purge left the marker"
+[ ! -e "$state/disabled-by-package" ] || fail "purge left the marker"
 echo "ok"

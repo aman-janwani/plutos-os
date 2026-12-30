@@ -8,7 +8,9 @@ FIRST_WITH_MARKER="0.4.2~"
 # older version removed left no marker, so leave it here: postinst then
 # turns the assistant back on, as it did for a first install.
 if [ "$1" = "install" ] && [ -n "${2:-}" ] && dpkg --compare-versions "$2" lt "$FIRST_WITH_MARKER"; then
-    dir="${PIKKO_PKG_STATE_DIR:-/var/lib/pikko}"
-    mkdir -p "$dir" 2>/dev/null && : > "$dir/disabled-by-package" || true
+    dir="/var/lib/pikko"
+    if mkdir -p "$dir" 2>/dev/null; then
+        : > "$dir/disabled-by-package" || true
+    fi
 fi
 exit 0
