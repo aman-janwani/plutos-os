@@ -4,6 +4,7 @@
 // panel lists them, finds one on the sheet, and makes new ones from A1 ranges
 // the person types (the module checks them).
 import { useMemo, useState } from "preact/hooks";
+import { Pick } from "../office/Pick";
 import { spotName, spotOf } from "./spot";
 import type { ChartData } from "./types";
 
@@ -15,6 +16,12 @@ const LINE = 18;
 const MANY = 200;
 /** About how wide a character is, at the usual text size. */
 const CHAR = 7;
+
+const KINDS = [
+  { value: "bar", label: "Bar" },
+  { value: "line", label: "Line" },
+  { value: "pie", label: "Pie" },
+];
 
 const nums = (v: (number | null)[]): number[] => v.map((n) => (typeof n === "number" && Number.isFinite(n) ? n : 0));
 const number = (n: number): string => n.toLocaleString("en", { maximumFractionDigits: 2 });
@@ -29,6 +36,22 @@ export function inWords(c: ChartData): string {
   if (!s || !hasNumbers(c)) return "no numbers";
   const said = s.values.slice(0, 12).map((v, i) => `${s.labels[i] || i + 1}: ${v === null ? "empty" : number(v)}`);
   return said.join(", ") + (s.values.length > 12 ? `, and ${s.values.length - 12} more` : "");
+}
+
+/** Where a number goes, from `bottom` up to `top`: from the lowest number (never above zero)
+ * to the highest (never below zero). With nothing below zero the highest is at least 1, as it
+ * always was, and zero is at the bottom. */
+function scaleOf(values: number[], top: number, bottom: number) {
+  const lo = values.reduce((a, b) => Math.min(a, b), 0);
+  const hi = lo === 0 ? values.reduce((a, b) => Math.max(a, b), 1) : values.reduce((a, b) => Math.max(a, b), 0);
+  const room = Math.max(1, bottom - top);
+  const y = (v: number) => bottom - ((v - lo) / (hi - lo)) * room;
+  return { y, zero: y(0), negative: lo < 0 };
+}
+
+/** The line at zero, drawn when a number is below it. */
+function ZeroLine({ y, w }: { y: number; w: number }) {
+  return <line data-part="zero" x1={SIDE} x2={w - SIDE} y1={y} y2={y} stroke="currentColor" stroke-opacity="0.5" stroke-width="1" />;
 }
 
 interface Box {
@@ -62,14 +85,20 @@ function Bars({ c, w, h }: Box) {
   const scale = textScale();
   const char = CHAR * scale;
   const line = LINE * scale;
-  const top = Math.max(1, ...values.map(Math.abs));
   const step = (w - SIDE * 2) / Math.max(1, values.length);
   const floor = h - line;
-  const tall = (v: number) => (Math.abs(v) / top) * Math.max(1, floor - line);
+  // A number below zero has a line of room under its bar for its words.
+  const below = values.some((v) => v < 0);
+  const { y, zero, negative } = scaleOf(values, line, below ? floor - line : floor);
   const wide = Math.max(1, step * 0.62);
   const x = (i: number) => SIDE + i * step + (step - wide) / 2;
   if (values.length > MANY) {
-    return <path fill={PALETTE[0]} d={values.map((v, i) => `M${x(i)},${floor}v${-tall(v)}h${wide}V${floor}z`).join("")} />;
+    return (
+      <g>
+        <path fill={PALETTE[0]} d={values.map((v, i) => `M${x(i)},${zero}V${y(v)}h${wide}V${zero}z`).join("")} />
+        {negative && <ZeroLine y={zero} w={w} />}
+      </g>
+    );
   }
   const said = values.map(number);
   const fits = said.every((s) => s.length * char <= step);
@@ -77,16 +106,17 @@ function Bars({ c, w, h }: Box) {
     <g>
       {values.map((v, i) => (
         <g key={i}>
-          <rect class="chart-shape" x={x(i)} y={floor - tall(v)} width={wide} height={tall(v)} rx={Math.min(3, wide / 4)} fill={PALETTE[0]}>
+          <rect class="chart-shape" x={x(i)} y={Math.min(y(v), zero)} width={wide} height={Math.abs(zero - y(v))} rx={Math.min(3, wide / 4)} fill={PALETTE[0]}>
             <title>{`${c.series[0]?.labels[i] || i + 1}: ${v}`}</title>
           </rect>
           {fits && c.series[0]?.values[i] !== null && (
-            <text x={x(i) + wide / 2} y={floor - tall(v) - 5} text-anchor="middle">
+            <text x={x(i) + wide / 2} y={v < 0 ? y(v) + line - 5 : y(v) - 5} text-anchor="middle">
               {said[i]}
             </text>
           )}
         </g>
       ))}
+      {negative && <ZeroLine y={zero} w={w} />}
       <Labels c={c} at={(i) => x(i) + wide / 2} step={step} y={h - 4} char={char} />
     </g>
   );
@@ -96,14 +126,14 @@ function Line({ c, w, h }: Box) {
   const values = nums(c.series[0]?.values ?? []);
   const scale = textScale();
   const line = LINE * scale;
-  const top = Math.max(1, ...values.map(Math.abs));
   // The first and last words need half their width at the sides.
   const side = SIDE + 16 * scale;
   const step = (w - side * 2) / Math.max(1, values.length - 1);
   const x = (i: number) => side + i * step;
-  const y = (v: number) => h - line - (Math.abs(v) / top) * Math.max(1, h - line - SIDE);
+  const { y, zero, negative } = scaleOf(values, SIDE, h - line);
   return (
     <g>
+      {negative && <ZeroLine y={zero} w={w} />}
       <polyline class="chart-line" points={values.map((v, i) => `${x(i)},${y(v)}`).join(" ")} fill="none" stroke={PALETTE[0]} stroke-width="2" />
       {values.length === 1 && <circle cx={x(0)} cy={y(values[0]!)} r="3" fill={PALETTE[0]} />}
       <Labels c={c} at={x} step={step} y={h - 4} char={CHAR * scale} />
@@ -226,14 +256,10 @@ export function Charts(p: Props) {
         }}
       >
         <h3>Add a chart</h3>
-        <label class="field-label" for="chart-kind">
+        <span class="field-label" aria-hidden="true">
           Kind
-        </label>
-        <select id="chart-kind" value={kind} onChange={(e) => setKind((e.target as HTMLSelectElement).value as typeof kind)}>
-          <option value="bar">Bar</option>
-          <option value="line">Line</option>
-          <option value="pie">Pie</option>
-        </select>
+        </span>
+        <Pick label="Kind" value={kind} options={KINDS} onPick={(k) => setKind(k as typeof kind)} />
         <label class="field-label" for="chart-title">
           Title
         </label>

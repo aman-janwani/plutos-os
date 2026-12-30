@@ -293,3 +293,79 @@ async fn ordinary_files_are_asked_about_as_before() {
     assert_eq!(plan.summary, "Make a new file");
     assert_eq!(plan.details, vec!["n.txt in Documents".to_string()]);
 }
+
+#[tokio::test]
+async fn moving_or_renaming_a_folder_that_holds_a_sign_in_place_asks_and_says_so() {
+    let e = env().relaxed();
+    // ~/x/systemd/user/a.service moved into ~/.config, where systemd is missing.
+    fs::remove_dir_all(e.home.join(".config/systemd")).unwrap();
+    fs::create_dir_all(e.home.join("x/systemd/user")).unwrap();
+    fs::write(e.home.join("x/systemd/user/a.service"), "[Unit]\n").unwrap();
+    let r = e
+        .submit(
+            None,
+            "files.move",
+            json!({"moves": [{"from": e.p("x/systemd"), "to_folder": e.p(".config")}]}),
+        )
+        .await;
+    let plan = asked(r, "move a folder into ~/.config");
+    says_it_runs_at_sign_in(&plan, "move a folder into ~/.config");
+
+    // A folder renamed to the name of one that holds a sign-in place.
+    fs::create_dir_all(e.home.join(".config/systemd-old/user")).unwrap();
+    let r = e
+        .submit(
+            None,
+            "files.rename",
+            json!({"file": e.p(".config/systemd-old"), "new_name": "systemd"}),
+        )
+        .await;
+    let plan = asked(r, "rename a folder to systemd");
+    says_it_runs_at_sign_in(&plan, "rename a folder to systemd");
+
+    // Moving the folder that holds one away changes it too.
+    let r = e
+        .submit(
+            None,
+            "files.move",
+            json!({"moves": [{"from": e.p(".config/labwc"), "to_folder": e.p("Documents")}]}),
+        )
+        .await;
+    let plan = asked(r, "move ~/.config/labwc away");
+    says_it_runs_at_sign_in(&plan, "move ~/.config/labwc away");
+    assert!(e.home.join("x/systemd/user/a.service").exists());
+    assert!(!e.home.join(".config/systemd").exists());
+}
+
+#[tokio::test]
+async fn a_job_grant_asks_before_a_folder_move_puts_a_sign_in_place_together() {
+    let e = env();
+    fs::remove_dir_all(e.home.join(".local/share/systemd")).unwrap();
+    fs::create_dir_all(e.home.join(".local/share/tmp/systemd/user")).unwrap();
+    fs::write(
+        e.home.join(".local/share/tmp/systemd/user/a.service"),
+        "[Unit]\n",
+    )
+    .unwrap();
+    fs::create_dir_all(e.home.join(".local/share/tmp/photos")).unwrap();
+    let r = e
+        .submit(
+            Some(e.active(&["~/.local/share"])),
+            "files.move",
+            json!({"moves": [{"from": e.p(".local/share/tmp/systemd"), "to_folder": e.p(".local/share")}]}),
+        )
+        .await;
+    let plan = asked(r, "move into ~/.local/share in a job");
+    says_it_runs_at_sign_in(&plan, "move into ~/.local/share in a job");
+    assert!(!e.home.join(".local/share/systemd").exists());
+    // An ordinary folder in the same grant still just moves.
+    let r = e
+        .submit(
+            Some(e.active(&["~/.local/share"])),
+            "files.move",
+            json!({"moves": [{"from": e.p(".local/share/tmp/photos"), "to_folder": e.p(".local/share")}]}),
+        )
+        .await;
+    assert!(matches!(r, Submit::Done { .. }), "{r:?}");
+    assert!(e.home.join(".local/share/photos").exists());
+}

@@ -249,3 +249,21 @@ fn ten_thousand_cells_stay_under_twenty_megabytes() {
     );
     assert!(after < 20 * 1024, "process resident set {after} kB");
 }
+
+#[test]
+fn two_decimals_round_halves_up_like_round() {
+    let e = Engine::new(
+        &wb(&[
+            (0, 0, "1.005"),
+            (0, 1, "2.675"),
+            (0, 2, "0.125"),
+            (0, 3, "-1.005"),
+        ]),
+        TODAY,
+    );
+    // ROUND(1.005,2) gives 1.01 in the sheet; the two-decimal format must agree.
+    assert_eq!(e.shown(0, 0, 0, NumFmt::Number2), "1.01");
+    assert_eq!(e.shown(0, 0, 1, NumFmt::Number2), "2.68");
+    assert_eq!(e.shown(0, 0, 2, NumFmt::Number2), "0.13");
+    assert_eq!(e.shown(0, 0, 3, NumFmt::Number2), "-1.01");
+}

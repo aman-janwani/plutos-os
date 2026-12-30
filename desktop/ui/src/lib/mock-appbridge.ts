@@ -8,10 +8,11 @@
 import type { AppCall } from "../gen/apps/AppCall";
 import type { AppEnvelope } from "../gen/apps/AppEnvelope";
 import type { CalcState } from "../gen/apps/CalcState";
-import type { ClockAlarm } from "../gen/apps/ClockAlarm";
-import type { ClockFound } from "../gen/apps/ClockFound";
-import type { ClockTimer } from "../gen/apps/ClockTimer";
-import type { ClockView } from "../gen/apps/ClockView";
+import type { ClockAlarm } from "../../../apps/clock/ui/gen/ClockAlarm";
+import type { ClockCall } from "../../../apps/clock/ui/gen/ClockCall";
+import type { ClockFound } from "../../../apps/clock/ui/gen/ClockFound";
+import type { ClockTimer } from "../../../apps/clock/ui/gen/ClockTimer";
+import type { ClockView } from "../../../apps/clock/ui/gen/ClockView";
 import type { ConvCategory } from "../gen/apps/ConvCategory";
 import type { HistoryRow } from "../gen/apps/HistoryRow";
 import type { JobEnd } from "../gen/apps/JobEnd";
@@ -20,7 +21,7 @@ import type { NotesSummary } from "../gen/apps/NotesSummary";
 import type { Recovered } from "../gen/apps/Recovered";
 import type { UnitGroup } from "../gen/apps/UnitGroup";
 import type { ZipView } from "../gen/apps/ZipView";
-import { DAYS, readTime, timeText } from "../apps/clock/entry";
+import { DAYS, readTime, timeText } from "../../../apps/clock/ui/entry";
 import { cellRef } from "../apps/sheets/types";
 
 export interface MockNote {
@@ -143,8 +144,9 @@ export interface MockApp {
   grouping: "western" | "indian";
   history: HistoryRow[];
   /** Canned answers by call name (Settings' pages): a value, or a host
-   * refusal as `{ err: "words" }`. A call with none falls through to the
-   * Calculator and Notes answers, else null. */
+   * refusal as `{ err: "words" }`. "prefs_get:<key>" and "prefs_set:<key>"
+   * answer one setting, ahead of the plain call name. A call with none falls
+   * through to the Calculator and Notes answers, else null. */
   replies: Record<string, unknown>;
   /** How long the answer to a call takes to reach the page, by call name
    * (ms): the host did it at once. */
@@ -640,8 +642,9 @@ function daysText(days: number): string {
   return DAYS.filter((_, i) => days & (1 << i)).join(" and ");
 }
 
-function answerClock({ view, places, back }: MockClock, body: AppCall): { ok: unknown } | null {
-  if (!body.call.startsWith("clock_")) return null;
+function answerClock({ view, places, back }: MockClock, sent: { call: string }): { ok: unknown } | null {
+  if (!sent.call.startsWith("clock_")) return null;
+  const body = sent as ClockCall;
   if (view.ringer !== "here" && RINGER.test(body.call)) throw new HostErr(NO_RINGER);
   const now = Date.now();
   const passed = Math.max(0, now - (clockAt ?? now));
@@ -799,13 +802,25 @@ function answerDoc(body: AppCall): unknown {
   return r;
 }
 
+/** The `replies` name a call is answered by: "prefs_get:<key>" (or
+ * "prefs_set:<key>") when the test gave that setting its own answer, else the
+ * call's name. */
+function replyName(body: AppCall): string {
+  if (body.call === "prefs_get" || body.call === "prefs_set") {
+    const keyed = `${body.call}:${body.args.pref}`;
+    if (Object.prototype.hasOwnProperty.call(mock.replies, keyed)) return keyed;
+  }
+  return body.call;
+}
+
 function answer(body: AppCall): unknown {
   // Office: each recent file's picture, by its token.
   if (body.call === "office_preview") {
     return (mock.replies.office_preview as Record<string, unknown> | undefined)?.[body.args.token] ?? { state: "none", why: "gone" };
   }
-  if (Object.prototype.hasOwnProperty.call(mock.replies, body.call)) {
-    const r = mock.replies[body.call] as { err?: unknown } | null;
+  const name = replyName(body);
+  if (Object.prototype.hasOwnProperty.call(mock.replies, name)) {
+    const r = mock.replies[name] as { err?: unknown } | null;
     if (r && typeof r === "object" && typeof r.err === "string" && Object.keys(r).length === 1) {
       throw new HostErr(r.err);
     }

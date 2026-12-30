@@ -115,6 +115,9 @@ function Office({ app }: { app: AppApi }) {
         if (typeof ev.tab === "number") {
           // An editor's own event (a document made, a menu item): to its frame.
           frames.current.get(ev.tab)?.contentWindow?.postMessage({ pikko: "event", text: JSON.stringify(ev) }, "*");
+        } else if (ev.event === "contrast") {
+          // High contrast changed: every editor's page follows it too.
+          for (const f of frames.current.values()) f?.contentWindow?.postMessage({ pikko: "event", text: JSON.stringify(ev) }, "*");
         } else if (ev.event === "office_open") {
           openLaunch(ev.data as Launch);
           app.setTitle("Office");

@@ -582,6 +582,27 @@ input::placeholder {
 .card.big .card-words {
   --fade: 140px;
 }
+/* The day a version came out, dark on white in the picture's corner. */
+.card-day {
+  position: absolute;
+  /* Over the shade, which can reach this far up a small card. */
+  z-index: 1;
+  inset-block-start: 12px;
+  inset-inline-start: 12px;
+  max-width: calc(100% - 24px);
+  padding: 3px 10px;
+  border-radius: 8px;
+  background: var(--page);
+  color: var(--ink);
+  font-size: var(--fs-footnote);
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-footnote);
+  letter-spacing: var(--ls-footnote);
+}
+.event-top h1 {
+  margin: 0;
+  color: inherit;
+}
 .card-label {
   font-size: var(--fs-footnote);
   line-height: var(--lh-footnote);
@@ -630,6 +651,14 @@ input::placeholder {
 }
 .pick {
   min-width: 0;
+}
+ul.picks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.pick > .card {
+  width: 100%;
 }
 .pick .row {
   border-bottom: 0;

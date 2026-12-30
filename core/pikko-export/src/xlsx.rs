@@ -145,6 +145,20 @@ fn plain_number(s: &str) -> Option<f64> {
     s.parse().ok()
 }
 
+/// The number the engine reads in a typed input that is not a plain number (5%, 1,000, +5, a date).
+/// Digits with a leading zero stay text (see [`plain_number`]), so only inputs with another
+/// character in them are asked.
+fn typed_number(engine: &Engine, sheet: usize, row: u32, col: u32, input: &str) -> Option<f64> {
+    let digits = input.strip_prefix('-').unwrap_or(input);
+    if input.starts_with('\'') || digits.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return None;
+    }
+    match engine.value(sheet, row, col) {
+        Value::Number(n) if n.is_finite() => Some(n),
+        _ => None,
+    }
+}
+
 fn num(n: f64) -> String {
     format!("{n}")
 }
@@ -328,8 +342,11 @@ fn sheet_xml(
             out.push_str(&formula_cell(&r, s, &file_formula(&c.input), &v));
         } else if let Some(n) = plain_number(&c.input) {
             out.push_str(&format!("<c r=\"{r}\"{st}><v>{}</v></c>", num(n)));
+        } else if let Some(n) = typed_number(engine, si, *row, *col, &c.input) {
+            out.push_str(&format!("<c r=\"{r}\"{st}><v>{}</v></c>", num(n)));
         } else {
-            let id = strings.id(&c.input);
+            // A leading apostrophe only says "this is text"; the file holds the text without it.
+            let id = strings.id(c.input.strip_prefix('\'').unwrap_or(&c.input));
             out.push_str(&format!("<c r=\"{r}\"{st} t=\"s\"><v>{id}</v></c>"));
         }
     }

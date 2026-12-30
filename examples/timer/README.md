@@ -22,6 +22,17 @@ When time is up the window rings, asks to come forward and, on GTK 4.14 or later
 | [`timer.py`](timer.py) | The whole app. The comments marked 1 to 5 are what it adds to the shopping list |
 | [`org.example.Timer.desktop`](org.example.Timer.desktop) | Its launcher |
 | [`org.example.Timer.svg`](org.example.Timer.svg) | Its icon |
+| [`test_timer.py`](test_timer.py) | Tests for the time and status words. They need no display |
+
+The timer takes up to 180 minutes. An hour or more is written `2:00:00`, shorter times `59:59`, which is easier to read and to hear.
+
+## Test it
+
+`time_left` and `status` sit above the GTK import, so they run without a display or GTK installed:
+
+```sh
+python3 -m unittest -v
+```
 
 ## Put it in the launcher
 

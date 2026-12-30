@@ -6,7 +6,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import type { MockBook, MockChart } from "../src/lib/mock-appbridge";
 import { COL_W, HEAD_H, HEAD_W, ROW_H } from "../src/apps/sheets/types";
-import { appCalls, emitApp, mountApp } from "./harness";
+import { appCalls, emitApp, mountApp, pickFrom } from "./harness";
 
 const TOKEN = "b".repeat(32);
 const CELLS: Record<string, string> = {
@@ -184,7 +184,8 @@ test("the panel still adds a chart, shows it, and undo takes it off", async ({ p
   await open(page, book([]));
   await sheet(page).getByRole("button", { name: "Charts", exact: true }).click();
   await expect(sheet(page).getByText("No charts on this sheet yet.")).toBeVisible();
-  await sheet(page).getByLabel("Kind").selectOption("line");
+  await expect(sheet(page).locator("select")).toHaveCount(0);
+  await pickFrom(sheet(page), "Kind", "Line");
   await sheet(page).getByLabel("Title").fill("Loaves");
   await sheet(page).getByLabel(/^Numbers/).fill("B2:B4");
   await sheet(page).getByLabel(/^Labels/).fill("A2:A4");

@@ -2,7 +2,7 @@
 // here (chosen on this computer), and the Snap Store's own picks. A part with
 // nothing in it isn't shown, and no app is picked twice.
 import { useStore } from "./state";
-import { Card, Failed, Icon, Notes, Quiet, Row, Rows, Section } from "./parts";
+import { Card, Failed, Icon, News, Notes, Quiet, Row, Rows, Section } from "./parts";
 import { type CardView, sourceKey } from "./types";
 
 /** "Picked for you" is a few apps not shown above it, or nothing. */
@@ -33,7 +33,8 @@ export function Today() {
   // Beside the app of the day there is room for two.
   const beside = first ? (t?.picks ?? []).slice(0, 2) : [];
   const rest = (t?.picks ?? []).slice(beside.length);
-  const shown = new Set([...(first ? [first] : []), ...(t?.picks ?? [])].map((a) => sourceKey(a.source, a.id)));
+  const news = t?.news ?? [];
+  const shown = new Set([...(first ? [first] : []), ...(t?.picks ?? []), ...news].map((a) => sourceKey(a.source, a.id)));
   // Not before the rest of the page is known: rows would come and go.
   const mine = today === null ? [] : picked.filter((a) => !shown.has(sourceKey(a.source, a.id))).slice(0, PICKED_SHOWN);
   return (
@@ -59,6 +60,7 @@ export function Today() {
           </div>
         </Section>
       ) : null}
+      <News events={news} also={new Set([...rest, ...(t?.featured ?? [])].map((a) => sourceKey(a.source, a.id)))} />
       {mine.length >= PICKED_MIN ? (
         <Section title="Picked for you">
           <Rows label="Picked for you" apps={mine} />
@@ -70,7 +72,7 @@ export function Today() {
           <Rows label="From the Snap Store" apps={t.featured} />
         </Section>
       ) : null}
-      {t && !first && rest.length === 0 && t.featured.length === 0 ? <p class="empty">Nothing to show today.</p> : null}
+      {t && !first && rest.length === 0 && news.length === 0 && t.featured.length === 0 ? <p class="empty">Nothing to show today.</p> : null}
     </>
   );
 }

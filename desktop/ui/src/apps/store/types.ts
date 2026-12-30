@@ -119,6 +119,8 @@ export interface TodayReply extends Reach {
   old_line: string | null;
   app_of_the_day: CardView | null;
   picks: CardView[];
+  /** New versions of popular apps, the newest three. */
+  news: EventView[];
   /** The Snap Store's own picks. */
   featured: EntryView[];
 }
@@ -128,7 +130,35 @@ export interface CategoryReply {
   old_line: string | null;
   /** The first few with a picture; they are in `apps` too. */
   cards: CardView[];
+  /** Their newest versions, three at most. */
+  news: EventView[];
   apps: EntryView[];
+}
+
+/** A new version of an app, in its maker's own words. */
+export interface EventView extends CardView {
+  version: string;
+  /** Its day, at midnight UTC. */
+  date_unix: number;
+  /** In the last 7 days. */
+  week: boolean;
+  /** The first point of the notes. */
+  line: string;
+  notes: BlockView[];
+}
+
+/** Apps we put together ourselves; none ship until there is a real one. */
+export interface CollectionView {
+  title: string;
+  line: string;
+  apps: EntryView[];
+}
+
+export interface EventsReply {
+  old_line: string | null;
+  /** Newest first. */
+  events: EventView[];
+  collections: CollectionView[];
 }
 
 /** How people rate an app: the average, 1 to 5, and how many did. */
@@ -222,11 +252,12 @@ export interface Settled {
   made?: { apps: MadeAppView[] };
 }
 
-export type Tab = "today" | "games" | "apps" | "charts" | "library";
+export type Tab = "today" | "games" | "apps" | "events" | "charts" | "library";
 
 /** What is open over a tab. */
 export type View =
   | { kind: "app"; entry: EntryView; row: RowView | null }
+  | { kind: "event"; event: EventView }
   | { kind: "search"; query: string }
   | { kind: "list"; word: string; label: string }
   | { kind: "made" }
@@ -260,5 +291,12 @@ export const GENERIC_ICON = "pikko://app/store/generic.svg";
 
 export const words = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
+/** A version's day. It is written as midnight UTC, so it is read as UTC too:
+    in the computer's own time it would be a day early west of Greenwich. */
 export const dateText = (unix: number): string =>
-  new Date(unix * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+  new Date(unix * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+export const dayText = (unix: number): string =>
+  new Date(unix * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long", timeZone: "UTC" });
+
+/** Some makers write "v2.0"; beside a name or the word "Version" that is 2.0. */
+export const plainVersion = (version: string): string => version.replace(/^v(?=\d)/i, "");

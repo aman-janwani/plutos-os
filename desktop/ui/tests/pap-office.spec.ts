@@ -484,7 +484,22 @@ test("the texts on a slide are read as they are on it, and set a line a point", 
   const text = async (name: string) => treeOf(await framesOf(page, 0)).find((n) => n.name === name && n.value !== undefined);
   const says = async (name: string) => JSON.stringify((await text(name))?.value ?? null);
   await expect.poll(() => says("Title")).toContain('"Hello"');
-  await frame.getByRole("combobox", { name: "Layout" }).selectOption("TitleBody");
+  // The layout is set by its value or its words, and nothing else is taken.
+  const layout = async () => treeOf(await framesOf(page, 0)).find((n) => n.name === "Layout" && n.role === "ComboBox");
+  await expect.poll(async () => (await layout())?.value).toEqual({ text: "Title" });
+  const choose = async (value: string) => (await invoke(page, 0, pap.STANDARD_VERBS.set_value, { value }, (await layout())!.id)).status;
+  expect(await choose("Poster")).toBe("refused");
+  expect(await choose("Two columns")).toBe("done");
+  await expect.poll(async () => (await layout())?.value).toEqual({ text: "Two columns" });
+  expect(await choose("TitleBody")).toBe("done");
+  await expect.poll(async () => (await layout())?.value).toEqual({ text: "Title and text" });
+  // Opened, its choices are there to select.
+  await invoke(page, 0, pap.STANDARD_VERBS.expand, {}, (await layout())!.id);
+  const section = async () => treeOf(await framesOf(page, 0)).find((n) => n.role === "ListBoxOption" && n.name === "Section");
+  await expect.poll(async () => (await section()) !== undefined).toBe(true);
+  expect((await invoke(page, 0, pap.STANDARD_VERBS.select, {}, (await section())!.id)).status).toBe("done");
+  await expect.poll(async () => (await layout())?.value).toEqual({ text: "Section" });
+  expect(await choose("TitleBody")).toBe("done");
   await expect.poll(async () => (await text("Text")) !== undefined).toBe(true);
   expect((await text("Text"))!.value).toMatchObject({ text: "" });
   const set = async (name: string, value: string) => invoke(page, 0, pap.STANDARD_VERBS.set_value, { value }, (await text(name))!.id);

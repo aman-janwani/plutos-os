@@ -46,6 +46,12 @@ requests() { grep -c '"GET ' "$TMP/site.log" || true; }
 rm -f "$XDG_RUNTIME_DIR/pikko/agentd.sock"
 PIKKO_TEST_SITE_ORIGIN="http://127.0.0.1:$PORT" rig_spawn "$AGENTD_BIN" --fake-system --fake-cloud >>"$TMP/agentd.log" 2>&1
 rig_wait '[ -S "$XDG_RUNTIME_DIR/pikko/agentd.sock" ]' 15 || { echo "agentd did not start" >&2; exit 1; }
+# The socket comes first; agentd makes the practice home (fake-home, with its
+# files) after it, and answers requests only once that is done. So wait for an
+# answer before reading Documents (#765). Each try has its own time limit, in
+# case a request is taken but not answered.
+rig_wait 'timeout 5 "$PIKKO" history' 30 ||
+  { echo "agentd opened its socket but did not answer within 30 s" >&2; exit 1; }
 DOCS="$XDG_RUNTIME_DIR/pikko/fake-home/Documents"
 list_docs() { find "$DOCS" -maxdepth 1 -type f -printf '%f\n' | sort; }
 BEFORE="$(list_docs)"

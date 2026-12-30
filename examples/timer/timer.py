@@ -16,7 +16,10 @@ APP_ID = "org.example.Timer"
 
 def time_left(seconds: float) -> str:
     seconds = max(0, round(seconds))
-    return f"{seconds // 60}:{seconds % 60:02}"
+    hours, rest = divmod(seconds, 3600)
+    if hours:
+        return f"{hours}:{rest // 60:02}:{rest % 60:02}"
+    return f"{rest // 60}:{rest % 60:02}"
 
 
 def status(name: str, left: float | None, total: float) -> str:

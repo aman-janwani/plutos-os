@@ -7,6 +7,7 @@ import type {
   ChartKind,
   ChartsReply,
   EntryView,
+  EventsReply,
   InstalledApp,
   InstalledReply,
   Loaded,
@@ -15,6 +16,7 @@ import type {
   RowView,
   Settled,
   Source,
+  Tab,
   TodayReply,
   UpdatesReply,
   UpdateView,
@@ -35,6 +37,7 @@ export interface StoreState {
   picked: EntryView[];
   lists: Record<string, Loaded<CategoryReply>>;
   charts: Partial<Record<ChartKind, Loaded<ChartsReply>>>;
+  events: Loaded<EventsReply>;
   /** The chart that is shown. */
   chart: ChartKind;
   made: MadeAppView[] | null;
@@ -49,6 +52,9 @@ export interface StoreState {
   /** Fetches a list once; `again` asks even if there is an answer. */
   loadList(word: string, again?: boolean): void;
   loadCharts(kind: ChartKind, again?: boolean): void;
+  loadEvents(again?: boolean): void;
+  /** Goes to a tab from a link on the page. */
+  show(tab: Tab): void;
   setChart(kind: ChartKind): void;
   launch(source: Source, id: string): void;
   save(entry: EntryView, on: boolean): void;

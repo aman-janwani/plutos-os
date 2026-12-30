@@ -1,4 +1,7 @@
 //! What the store shows first, against saved answers: no test goes online.
+#[path = "../src/events.rs"]
+#[allow(dead_code)]
+mod events;
 #[path = "../src/ratings.rs"]
 #[allow(dead_code)]
 mod ratings;
@@ -12,9 +15,10 @@ mod snap;
 #[allow(dead_code)]
 mod web;
 
+use events::Collection;
 use pikko_appsrc::{
-    AppEntry, AppRef, Details, InstallPlan, InstalledApp, Picture, PictureFile, Progress, Source,
-    SourceBackend, SourceError,
+    AppEntry, AppRef, Block, BlockKind, Details, InstallPlan, InstalledApp, Picture, PictureFile,
+    Progress, Release, Source, SourceBackend, SourceError,
 };
 use serde_json::{Value, json};
 use shelf::{Shelf, utc_day};
@@ -167,6 +171,7 @@ impl Rig {
             SNAP_URL,
             Ok(include_bytes!("fixtures/snap-featured.json").to_vec()),
         );
+        net.json(POPULAR_URL, json!({"hits": []}));
         net.on("https://dl.flathub.org/", Ok(png(1248, 702)));
         net.on("https://dashboard.snapcraft.io/", Ok(png(256, 256)));
         Rig {
@@ -244,6 +249,7 @@ fn a_request_names_the_day_and_nothing_about_the_person() {
             format!("{DAY_URL}2026-12-25"),
             format!("{WEEK_URL}2026-12-25"),
             format!("{SNAP_URL}{fields}"),
+            POPULAR_URL.to_string(),
             format!("{PICTURES}day.png"),
             format!("{PICTURES}one.png"),
             "https://dashboard.snapcraft.io/site_media/appmedia/2026/01/icon.png".to_string(),
@@ -407,6 +413,264 @@ fn pictures_that_cannot_be_had_stop_after_a_few_and_leave_the_list() {
     assert_eq!(v["apps"].as_array().unwrap().len(), 8);
     let asked = r.net.asked();
     assert_eq!(asked.len(), 1 + 6, "{asked:?}");
+}
+
+const A_DAY: i64 = 86_400;
+/// Today at midnight, as release dates are written.
+const TODAY: i64 = NOW - NOW % A_DAY;
+
+fn block(kind: BlockKind, text: &str) -> Block {
+    let text = text.to_string();
+    Block { kind, text }
+}
+
+/// An app whose newest version came out this many days ago (none: no date).
+fn released(name: &str, days: Option<i64>, notes: Vec<Block>) -> Details {
+    let picture = format!("{PICTURES}{name}.png");
+    let mut d = app(&format!("org.example.{name}"), &[&picture]);
+    d.releases = vec![
+        Release {
+            version: "2.0".into(),
+            date_unix: days.map(|n| TODAY - n * A_DAY),
+            notes,
+        },
+        Release {
+            version: "1.0".into(),
+            date_unix: Some(TODAY - A_DAY),
+            notes: vec![block(BlockKind::Text, "The version before")],
+        },
+    ];
+    d
+}
+
+fn said() -> Vec<Block> {
+    vec![block(BlockKind::Item, "Faster")]
+}
+
+fn listed(r: &Rig, url: &'static str, names: &[&str]) {
+    let hits = names.iter();
+    let hits = hits.map(|n| json!({"app_id": format!("org.example.{n}")}));
+    r.net.json(url, json!({"hits": hits.collect::<Vec<_>>()}));
+}
+
+#[test]
+fn an_event_is_a_new_version_with_a_day_and_notes() {
+    let mut r = Rig::new();
+    listed(
+        &r,
+        POPULAR_URL,
+        &[
+            "Month",
+            "Week",
+            "Today",
+            "Older",
+            "Undated",
+            "ToCome",
+            "Silent",
+            "OnlyStart",
+            "Never",
+        ],
+    );
+    // One is in both lists; the games' own come after on the same day.
+    listed(&r, GAMES_URL, &["Game", "Today"]);
+    let mut never = app("org.example.Never", &[]);
+    never.releases = Vec::new();
+    let start = vec![
+        block(BlockKind::Heading, "News"),
+        block(BlockKind::Text, "Changes:"),
+    ];
+    r.backends = vec![Box::new(Local(vec![
+        released("Month", Some(30), said()),
+        released("Week", Some(7), said()),
+        released("Today", Some(0), said()),
+        released("Older", Some(31), said()),
+        released("Undated", None, said()),
+        released("ToCome", Some(-1), said()),
+        released("Silent", Some(1), Vec::new()),
+        released("OnlyStart", Some(1), start),
+        released("Game", Some(0), said()),
+        never,
+    ]))];
+    let v = r.at(NOW).events(&r.backends, &[]).unwrap();
+    // No older version stands in for one that is left out.
+    assert_eq!(
+        names(&v["events"]),
+        [
+            "org.example.Today",
+            "org.example.Game",
+            "org.example.Week",
+            "org.example.Month"
+        ]
+    );
+    let week: Vec<bool> = v["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["week"] == true)
+        .collect();
+    assert_eq!(week, [true, true, true, false]);
+    let e = &v["events"][0];
+    assert_eq!(
+        (&e["version"], &e["date_unix"]),
+        (&json!("2.0"), &json!(TODAY))
+    );
+    assert_eq!(v["collections"], json!([]));
+    assert!(!v.to_string().contains("https:"), "{v}");
+    // Two lists everyone gets, and a picture for each event.
+    assert_eq!(
+        r.net.asked(),
+        [
+            POPULAR_URL.to_string(),
+            GAMES_URL.to_string(),
+            format!("{PICTURES}Today.png"),
+            format!("{PICTURES}Game.png"),
+            format!("{PICTURES}Week.png"),
+            format!("{PICTURES}Month.png"),
+        ]
+    );
+    // The same from the copies, and at the end of the day.
+    let late = r.at(TODAY + A_DAY - 1).events(&r.backends, &[]).unwrap();
+    assert_eq!(late, v);
+    assert!(r.net.asked().is_empty());
+}
+
+#[test]
+fn an_event_says_the_first_real_point_of_the_notes() {
+    use BlockKind::{Heading, Item, Text};
+    let of = |notes: Vec<Block>| {
+        let apps = [released("One", Some(0), notes)];
+        let all = events::events(apps.iter(), NOW);
+        all.first().map(|e| e.line.to_string())
+    };
+    let changes = block(Text, "Changes:");
+    let point = block(Item, "Opens <b>big</b> files");
+    let head = block(Heading, "Version 2");
+    let text = block(Text, "This release fixes two bugs.");
+    let line = of(vec![head.clone(), changes.clone(), point]);
+    assert_eq!(line.as_deref(), Some("Opens <b>big</b> files"));
+    let line = of(vec![head.clone(), changes.clone(), text]);
+    assert_eq!(line.as_deref(), Some("This release fixes two bugs."));
+    assert_eq!(of(vec![head, changes]), None);
+}
+
+#[test]
+fn events_are_few_and_their_pictures_fewer() {
+    let mut r = Rig::new();
+    let names_: Vec<String> = (10..50).map(|n| format!("E{n}")).collect();
+    let refs: Vec<&str> = names_.iter().map(String::as_str).collect();
+    listed(&r, POPULAR_URL, &refs);
+    listed(&r, GAMES_URL, &[]);
+    let apps = names_.iter().map(|n| released(n, Some(2), said()));
+    r.backends = vec![Box::new(Local(apps.collect()))];
+    let v = r.at(NOW).events(&r.backends, &[]).unwrap();
+    let shown = v["events"].as_array().unwrap();
+    assert_eq!(shown.len(), 24);
+    assert_eq!(shown.iter().filter(|e| e["picture"].is_object()).count(), 6);
+    assert_eq!(r.net.asked().len(), 2 + 6);
+
+    // Pictures that can't be had: a few tries, and the events are all there.
+    let mut r2 = Rig::new();
+    listed(&r2, POPULAR_URL, &refs);
+    listed(&r2, GAMES_URL, &[]);
+    r2.net
+        .on("https://dl.flathub.org/", Ok(b"<html>busy</html>".to_vec()));
+    std::mem::swap(&mut r2.backends, &mut r.backends);
+    let v = r2.at(NOW).events(&r2.backends, &[]).unwrap();
+    assert_eq!(v["events"].as_array().unwrap().len(), 24);
+    assert_eq!(r2.net.asked().len(), 2 + 8);
+}
+
+#[test]
+fn events_offline_come_from_the_copy_and_one_list_is_enough() {
+    let mut r = Rig::new();
+    r.backends = vec![Box::new(Local(vec![released("One", Some(3), said())]))];
+    r.net.offline();
+    let e = r.at(NOW).events(&r.backends, &[]).err();
+    assert_eq!(e, Some(SourceError::Offline));
+    // Only the games' list answers.
+    listed(&r, GAMES_URL, &["One"]);
+    r.net.on(POPULAR_URL, Err(FetchError::Other));
+    let v = r.at(NOW).events(&r.backends, &[]).unwrap();
+    assert_eq!(names(&v["events"]), ["org.example.One"]);
+    assert_eq!(v["old"], false);
+    // Two days later, offline: the last copy, and it says so.
+    r.net.offline();
+    let copy = r.dir.0.join("lists/category-game.json");
+    let f = std::fs::File::options().append(true).open(copy).unwrap();
+    f.set_modified(SystemTime::now() - Duration::from_secs(2 * 86_400))
+        .unwrap();
+    let v = r.at(NOW).events(&r.backends, &[]).unwrap();
+    assert_eq!(names(&v["events"]), ["org.example.One"]);
+    assert_eq!(v["old"], true);
+}
+
+#[test]
+fn today_games_and_apps_have_the_three_newest_versions() {
+    let mut r = Rig::new();
+    let all = ["Old", "Chess", "New", "Mid", "Quiet"];
+    listed(&r, POPULAR_URL, &all);
+    listed(&r, GAMES_URL, &["Chess"]);
+    let mut chess = released("Chess", Some(1), said());
+    chess.entry.categories = vec!["Game".into()];
+    r.backends = vec![Box::new(Local(vec![
+        released("Old", Some(9), said()),
+        chess,
+        released("New", Some(0), said()),
+        released("Mid", Some(5), said()),
+        released("Quiet", Some(0), Vec::new()),
+    ]))];
+    let v = r.today(NOW);
+    assert_eq!(
+        names(&v["news"]),
+        ["org.example.New", "org.example.Chess", "org.example.Mid"]
+    );
+    assert_eq!(v["news"][0]["picture"], Value::Null);
+    let v = r.at(NOW).category(&r.backends, "popular").unwrap();
+    assert_eq!(
+        names(&v["news"]),
+        ["org.example.New", "org.example.Mid", "org.example.Old"],
+        "games have their own page"
+    );
+    r.net.asked();
+    let v = r.at(NOW).category(&r.backends, "game").unwrap();
+    assert_eq!(names(&v["news"]), ["org.example.Chess"]);
+    // Nothing is asked for them beyond the page's own list and pictures.
+    assert_eq!(
+        r.net.asked(),
+        [GAMES_URL.to_string()],
+        "its picture is here already"
+    );
+}
+
+#[test]
+fn our_collections_ship_empty_and_name_only_apps_the_catalogue_has() {
+    assert!(
+        events::collections().is_empty(),
+        "add a real one with its own test"
+    );
+    let mut r = Rig::new();
+    listed(&r, POPULAR_URL, &["One"]);
+    listed(&r, GAMES_URL, &[]);
+    r.backends = vec![Box::new(Local(vec![
+        released("One", Some(3), said()),
+        released("Two", Some(3), said()),
+    ]))];
+    let ours = [Collection {
+        title: "Quiet games".into(),
+        line: "Nothing rushes you".into(),
+        apps: ["org.example.Two", "org.example.Gone"]
+            .map(String::from)
+            .to_vec(),
+    }];
+    let v = r.at(NOW).events(&r.backends, &ours).unwrap();
+    let c = &v["collections"][0];
+    assert_eq!(
+        (&c["title"], &c["line"]),
+        (&json!("Quiet games"), &json!("Nothing rushes you"))
+    );
+    assert_eq!(names(&c["apps"]), ["org.example.Two"]);
+    // Being in a collection makes no event of it.
+    assert_eq!(names(&v["events"]), ["org.example.One"]);
 }
 
 /// `n` ratings of this many stars, and one of one star.

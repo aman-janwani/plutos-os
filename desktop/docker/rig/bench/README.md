@@ -229,6 +229,47 @@ RIG_MODEL_KEY_FILE=/path/to/openrouter.key PIKKO_DOCKER_MEMORY=8g RIG_CPUS=4 \
 
 The built-in app task (Notes) runs here too, as in the scripted run.
 
+### With a small model on this computer (issue 99)
+
+`--model local` lets a small open-weight model drive the text loop, with
+"This device only" on: the on-device route of Task 38. It needs no key and
+spends nothing. It runs in the rig only, on the PAP path only (the
+on-device model is never shown a picture), and agentd runs with its fake
+cloud, so no call can leave the computer.
+
+The models are pinned in `models/models.json`: one file each, at a fixed
+commit of its maker's own repository, with its SHA-256 and licence. The
+server is llama.cpp's `llama-server`, as pinned in `../offline/model.lock`.
+Fetch them first, with the network; they are about 2 GB each, and git
+ignores `models/cache/`:
+
+```sh
+desktop/docker/rig/bench/models/fetch.sh desktop/docker/rig/bench/models/cache all
+PIKKO_DOCKER_MEMORY=8g RIG_CPUS=4 desktop/docker/rig-run.sh \
+  desktop/docker/rig/bench/run_bench.sh --model local --local-model qwen3-4b-q4_k_m --stage 4 --runs 3
+python3 desktop/docker/rig/bench/models/summary.py desktop/docker/rig/bench/out/<time>-local
+```
+
+- `fetch.sh --cache DIR` keeps the downloads in a folder outside the
+  repository and links them in, so a computer that runs the bench again
+  downloads nothing. It stops before a download that would leave under
+  `--min-free-gb` gigabytes free (default 60).
+- The server listens on the loopback only, with thinking off, a 12,288-token
+  context (`PAP_BENCH_LOCAL_CTX`) and one thread per core the rig may use
+  (at most 8). `offline/record_proxy.py` sits in front of it at agentd's
+  on-device address and writes each call down: `OUT/calls/<task>-<run>.jsonl`
+  holds what the model was shown and what it answered (practice-app text
+  only).
+- A run may take up to 900 s by default (`PAP_BENCH_RUN_TIMEOUT`); the
+  December 2026 measurement set 600 s.
+- `models/smoke.py DIR OUT` asks each fetched model three short PAP-shaped
+  questions on its own, before a bench: whether it answers with a tool
+  call, how fast it reads and writes, and the server's memory.
+- `models/summary.py OUT...` prints one table for one or more such runs:
+  finished runs, how runs ended, steps a run, seconds a step and its model
+  call, prompt tokens a step, and what the answers were (a tool call, words
+  only, or a server error).
+
 ### Options
 
 | Option | Default | What it does |

@@ -1,4 +1,4 @@
-// The App store, a white window. Tabs: Today, Games, Apps, Charts, Library; a search
+// The App store, a white window. Tabs: Today, Games, Apps, Events, Charts, Library; a search
 // field beside them; and over a tab, an app's page, a list, the results,
 // Made for you or Websites, each with Back.
 //
@@ -16,6 +16,7 @@ import { type AppApi, startApp } from "@plutos/app";
 import { AppPage } from "./AppPage";
 import { Apps, Games, List } from "./Apps";
 import { Charts } from "./Charts";
+import { EventPage, Events } from "./Events";
 import { Library, MadeApps } from "./Library";
 import { Search } from "./Search";
 import { StoreContext, type StoreState } from "./state";
@@ -26,6 +27,7 @@ import {
   type ChartKind,
   type ChartsReply,
   type EntryView,
+  type EventsReply,
   GENERIC_ICON,
   type InstalledReply,
   isSource,
@@ -48,6 +50,7 @@ const TABS: { value: Tab; label: string }[] = [
   { value: "today", label: "Today" },
   { value: "games", label: "Games" },
   { value: "apps", label: "Apps" },
+  { value: "events", label: "Events" },
   { value: "charts", label: "Charts" },
   { value: "library", label: "Library" },
 ];
@@ -143,6 +146,7 @@ function Store({ app }: { app: AppApi }) {
   const [picked, setPicked] = useState<EntryView[]>([]);
   const [lists, setLists] = useState<Record<string, Loaded<CategoryReply>>>({});
   const [charts, setCharts] = useState<StoreState["charts"]>({});
+  const [events, setEvents] = useState<Loaded<EventsReply>>(null);
   const [chart, setChart] = useState<ChartKind>("games");
   const [installed, setInstalled] = useState<InstalledReply | null>(null);
   const [updates, setUpdates] = useState<Loaded<UpdatesReply>>(null);
@@ -207,6 +211,19 @@ function Store({ app }: { app: AppApi }) {
       (e: unknown) => {
         asked.current.delete(key);
         setCharts((c) => ({ ...c, [kind]: { error: words(e) } }));
+      },
+    );
+  };
+
+  const loadEvents = (again?: boolean) => {
+    if (asked.current.has("events") && !again) return;
+    asked.current.add("events");
+    setEvents(null);
+    appCall({ call: "store_events" }).then(
+      (r) => setEvents({ ok: r as EventsReply }),
+      (e: unknown) => {
+        asked.current.delete("events");
+        setEvents({ error: words(e) });
       },
     );
   };
@@ -389,6 +406,7 @@ function Store({ app }: { app: AppApi }) {
     picked: picked.filter((a) => !here.has(sourceKey(a.source, a.id))),
     lists,
     charts,
+    events,
     chart,
     made,
     saved: new Set((installed?.saved ?? []).map((a) => sourceKey(a.source, a.id))),
@@ -398,6 +416,13 @@ function Store({ app }: { app: AppApi }) {
     loadToday,
     loadList,
     loadCharts,
+    loadEvents,
+    show: (t) => {
+      // The link is gone with its page: the focus goes to the new one's heading.
+      moved.current = true;
+      comeBack.current = null;
+      pickTab(t);
+    },
     setChart,
     launch: (source, id) => {
       setNotice(null);
@@ -432,6 +457,8 @@ function Store({ app }: { app: AppApi }) {
             onSource={(entry) => setSteps((s) => [...s.slice(0, -1), { ...s[s.length - 1]!, view: { ...view, entry } }])}
           />
         );
+      case "event":
+        return <EventPage event={view.event} />;
       case "search":
         return <Search query={view.query} found={found} again={() => search(view.query)} />;
       case "list":
@@ -446,7 +473,7 @@ function Store({ app }: { app: AppApi }) {
       case "websites":
         return <WebApps apps={installed?.web_apps ?? null} ready={installed?.ready_apps ?? []} onChange={state.setWeb} />;
       default:
-        return tab === "today" ? <Today /> : tab === "games" ? <Games /> : tab === "apps" ? <Apps /> : tab === "charts" ? <Charts /> : <Library />;
+        return tab === "today" ? <Today /> : tab === "games" ? <Games /> : tab === "apps" ? <Apps /> : tab === "events" ? <Events /> : tab === "charts" ? <Charts /> : <Library />;
     }
   };
 

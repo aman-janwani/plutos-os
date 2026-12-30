@@ -224,3 +224,21 @@ pub fn cloud_may_read(p: &Prefs, path: &Path) -> bool {
             .is_ok_and(|root| real.starts_with(root))
     })
 }
+
+/// A monthly limit typed as text (an environment variable): a finite number
+/// from 0 to 1000 dollars, as `apply` takes, or nothing.
+pub fn parse_cap(text: &str) -> Option<f64> {
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|c| c.is_finite() && (0.0..=1000.0).contains(c))
+}
+
+/// A price in dollars for one token, typed as text: a finite number of 0 or
+/// more, or nothing.
+pub fn parse_fallback_price(text: &str) -> Option<f64> {
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|p| p.is_finite() && *p >= 0.0)
+}
