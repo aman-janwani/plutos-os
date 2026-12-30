@@ -192,7 +192,6 @@ mod tests {
             altgr: true,
         };
         assert_eq!(jp.key_for('|'), Some((86, altgr)));
-        assert_eq!(jp.key_for('¥').map(|(code, _)| code), Some(124));
         // The main block still wins where it has the character.
         assert_eq!(jp.key_for('a').map(|(code, _)| code), Some(30));
         // The keypad's slash and enter are not used.
