@@ -50,7 +50,7 @@ fn a_kept_workbook_with_a_formula_plutos_cannot_calculate_opens() {
     });
     let r = m.recover_take(1).expect("opens");
     assert_eq!(r["name"], "Recovered workbook");
-    assert_eq!(m.recover_find(), serde_json::json!({ "found": false }));
+    assert_eq!(m.recover_find(1), serde_json::json!({ "found": false }));
 }
 
 #[test]
@@ -70,7 +70,7 @@ fn a_kept_workbook_that_is_too_big_in_shape_is_still_refused() {
         b["sheets"][0]["cells"][0]["row"] = serde_json::json!(u32::MAX);
     });
     assert!(m.recover_take(1).is_err());
-    assert_eq!(m.recover_find()["found"], true);
+    assert_eq!(m.recover_find(1)["found"], true);
 }
 
 #[test]
@@ -80,5 +80,5 @@ fn a_kept_file_that_is_not_a_workbook_is_still_left_where_it_is() {
         *b = serde_json::json!({ "nonsense": true });
     });
     assert!(m.recover_take(1).is_err());
-    assert_eq!(m.recover_find()["found"], true);
+    assert_eq!(m.recover_find(1)["found"], true);
 }
