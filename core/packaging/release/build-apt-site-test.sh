@@ -127,6 +127,8 @@ resigned() { # percent: $work/c with pikko 0.3.0-1 amd64's percentage changed to
         "$site/dists/stable/main/binary-amd64/Packages" > "$pk"
     grep -q "^Phased-Update-Percentage: $1\$" "$pk" || fail "could not set the percentage to $1"
     gzip -9nf -k "$pk"
+    # The old Release files must go first, or the new Release lists them too.
+    rm -f "$work/c/dists/stable/Release" "$work/c/dists/stable/InRelease" "$work/c/dists/stable/Release.gpg"
     (cd "$work/c" && apt-ftparchive \
         -o APT::FTPArchive::Release::Origin=Pikko -o APT::FTPArchive::Release::Label=Pikko \
         -o APT::FTPArchive::Release::Suite=stable -o APT::FTPArchive::Release::Codename=stable \
