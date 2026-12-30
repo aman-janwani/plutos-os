@@ -14,12 +14,14 @@ pub struct Args {
     pub web: Option<String>,
     pub report: bool,
     pub browser: Option<String>,
+    pub bench: Option<crate::bench::Spec>,
 }
 
 pub const USAGE: &str = "usage: pap-conformance --provider CMD [--json] [--app-id ID] [--wait SECONDS] \
                      [--dump SECONDS [--raw FILE] [--observe-after SECONDS]]\n       \
                      pap-conformance --web URL [--report] [--json] [--browser CMD] \
-                     [--wait SECONDS] [--raw FILE]";
+                     [--wait SECONDS] [--raw FILE]\n       \
+                     pap-conformance --provider CMD --bench SPEC [--app-id ID] [--wait SECONDS]";
 
 /// What the command line came to: a help request, or a run to make.
 #[derive(Debug, PartialEq)]
@@ -42,6 +44,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
         web: None,
         report: false,
         browser: None,
+        bench: None,
     };
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
@@ -63,11 +66,15 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
             "--web" => out.web = Some(it.next().ok_or(USAGE)?),
             "--report" => out.report = true,
             "--browser" => out.browser = Some(it.next().ok_or(USAGE)?),
+            "--bench" => {
+                out.bench = Some(crate::bench::Spec::parse(&it.next().ok_or(USAGE)?)?);
+            }
             _ => return Err(USAGE.to_string()),
         }
     }
     if out.web.is_some() {
-        if !out.provider.is_empty()
+        if out.bench.is_some()
+            || !out.provider.is_empty()
             || out.dump.is_some()
             || out.app_id.is_some()
             || out.observe_after > 0
@@ -80,6 +87,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
         || out.report
         || out.browser.is_some()
         || ((out.raw.is_some() || out.observe_after > 0) && out.dump.is_none())
+        || (out.bench.is_some() && (out.dump.is_some() || out.json))
     {
         return Err(USAGE.to_string());
     }
@@ -201,6 +209,25 @@ mod tests {
             run(&["--provider", "x", "--report"]),
             Err(USAGE.to_string())
         );
+    }
+
+    #[test]
+    fn a_bench_line_is_read_and_its_rules_hold() {
+        let a = ok(&["--provider", "x", "--bench", "snapshot=5,flood=100"]);
+        let spec = a.bench.unwrap();
+        assert_eq!((spec.snapshots, spec.flood_bytes), (5, Some(100)));
+        for bad in [
+            &["--provider", "x", "--bench"][..],
+            &["--bench", "invoke=1"],
+            &["--provider", "x", "--bench", "invoke=1", "--json"],
+            &["--provider", "x", "--bench", "invoke=1", "--dump", "3"],
+            &["--web", "http://localhost/", "--bench", "invoke=1"],
+        ] {
+            assert_eq!(run(bad), Err(USAGE.to_string()), "{bad:?}");
+        }
+        // A bad SPEC says what is wrong with it.
+        let err = run(&["--provider", "x", "--bench", "nope=1"]).unwrap_err();
+        assert!(err.contains("nope"), "{err}");
     }
 
     #[test]

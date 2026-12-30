@@ -23,6 +23,7 @@
 //!
 //!   pap-conformance --web URL [--report] [--json] [--browser CMD] [--wait SECONDS]
 //!                   [--raw FILE]
+//!   pap-conformance --provider CMD --bench SPEC [--app-id ID] [--wait SECONDS]
 //!
 //! The web route (Task 44g, web.rs), in a test build only (`--features
 //! test-hooks`): it opens the browser's socket in the helper's place, starts
@@ -35,9 +36,15 @@
 //! left out. --raw writes every message from the browser to FILE, a line
 //! each.
 
+//!
+//! With --bench it checks nothing: it times the provider for the PAP
+//! benchmark (stage 3, bench.rs says what SPEC takes) and prints one JSON
+//! line per measurement. Exit code 0, or 1 when it could not start.
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod bench;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod cli;
-
 // Off Linux, and without the test hooks, only the unit tests use them.
 #[cfg_attr(
     not(all(target_os = "linux", feature = "test-hooks")),
@@ -762,6 +769,34 @@ mod linux {
         };
         if a.web.is_some() {
             return web_main(&a);
+        }
+        if let Some(spec) = &a.bench {
+            return match start(&a) {
+                Ok(mut s) => {
+                    let done = crate::bench::run(&mut s, spec, &mut |line| {
+                        println!("{line}");
+                        let _ = std::io::stdout().flush();
+                    });
+                    s.consumer.destroy();
+                    let _ = s.conn.flush();
+                    stop(&mut s.child);
+                    match done {
+                        Ok(()) => 0,
+                        Err(why) => {
+                            eprintln!("pap-conformance: {why}");
+                            1
+                        }
+                    }
+                }
+                Err(CannotRun(why)) => {
+                    eprintln!("pap-conformance: {why}");
+                    2
+                }
+                Err(Provider(why)) => {
+                    eprintln!("pap-conformance: {why}");
+                    1
+                }
+            };
         }
         if let Some(secs) = a.dump {
             return match start(&a) {

@@ -6,7 +6,7 @@ import { appCall, onHostEvent } from "@plutos/app/appbridge";
 import { type AppApi, startApp } from "@plutos/app";
 import { CallCheck } from "./CallCheck";
 import { Controls } from "./Controls";
-import { Scan } from "./Scan";
+import { NO_SCAN, Scan, type ScanCount } from "./Scan";
 import "./camera.css";
 import { type CamMode, type CamState, MODES, words } from "./types";
 
@@ -16,6 +16,8 @@ function Camera({ app }: { app: AppApi }) {
   const [on, setOn] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [card, setCard] = useState<string | null>(null);
+  // The host holds the scanned pages until Finish or Throw away, whichever mode is shown.
+  const [scan, setScan] = useState<ScanCount>(NO_SCAN);
 
   useEffect(() => {
     app.setTitle("Camera");
@@ -108,7 +110,7 @@ function Camera({ app }: { app: AppApi }) {
             {mode === "photo" || mode === "video" ? (
               <Controls mode={mode} state={state} ready={on} onSaved={saved} onError={fail} />
             ) : null}
-            {mode === "scan" ? <Scan ready={on} onSaved={saved} onError={fail} /> : null}
+            {mode === "scan" ? <Scan ready={on} count={scan} onCount={setScan} onSaved={saved} onError={fail} /> : null}
             {mode === "call" ? <CallCheck ready={on} /> : null}
           </div>
         )}

@@ -6,6 +6,7 @@ import type { HomeClockRow } from "../../gen/HomeClockRow";
 import type { HomeFile } from "../../gen/HomeFile";
 import type { HomeJob } from "../../gen/HomeJob";
 import type { HomeJobSpec } from "../../gen/HomeJobSpec";
+import type { HomeOfferKind } from "../../gen/HomeOfferKind";
 import type { HomeReviewLine } from "../../gen/HomeReviewLine";
 import type { HomeReviewState } from "../../gen/HomeReviewState";
 import type { HomeSchedule } from "../../gen/HomeSchedule";
@@ -43,7 +44,24 @@ export type Item = Base &
     | { kind: "progress"; job: string; run: string; name: string; step: number; of: number; lines: string[]; open: boolean }
     | { kind: "review"; run: string; job: string; name: string; rev: number }
     | { kind: "job_draft"; spec: HomeJobSpec; state: "draft" | "started" | "dropped"; open: boolean }
-    | { kind: "notice"; text: string; action?: "start_assistant" | "retry" }
+    | {
+        kind: "offer";
+        offer: string;
+        job: string;
+        offer_kind: HomeOfferKind;
+        text: string;
+        make_label: string;
+        /** Not answered yet. */
+        open: boolean;
+        answer?: "make" | "not_now" | "never";
+      }
+    | {
+        kind: "notice";
+        text: string;
+        action?: "start_assistant" | "retry";
+        /** For Try again: the question that failed, kept with the thread. */
+        ask?: string;
+      }
   );
 
 export type Thread = { v: number; items: Item[] };
@@ -159,14 +177,32 @@ export function railLine(j: HomeJob): string {
 
 const PERIOD_AT: Record<string, string> = { morning: "08:00", evening: "18:00", night: "21:00", afternoon: "15:00" };
 
-function clock(text: string): string | null {
-  const m = /\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i.exec(text);
+/** A clock time: "at 8", "at 8:30 pm", "at 20:00". The first one is the
+ * job's. */
+const AT_CLOCK = /\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i;
+/** The part of the day said right after the clock time: "at 6 in the
+ * evening", "at 6 o'clock in the evening", "at 6, in the evening". */
+const PERIOD_AFTER = /^\s*(?:o['’]?clock\b)?\s*,?\s*(?:in the (morning|afternoon|evening)|at (night))\b/i;
+
+/** "at 8", "at 8:30 pm", "at 20:00" as "HH:MM". A plain hour said with
+ * `period` is read by it: afternoon or evening at 8 is 20:00, night at 11 is
+ * 23:00, evening or night at 12 is midnight, and night at 1 to 5 stays the
+ * small hours.
+ * An am or pm, or a 24-hour time, is taken as it is. */
+function clock(text: string, period = ""): string | null {
+  const m = AT_CLOCK.exec(text);
   if (!m) return null;
   let h = Number(m[1]);
   const min = Number(m[2] ?? "0");
   const ap = m[3]?.toLowerCase();
   if (ap === "pm" && h < 12) h += 12;
   if (ap === "am" && h === 12) h = 0;
+  if (!ap && h >= 1 && h <= 12) {
+    if ((period === "afternoon" || period === "evening") && h < 12) h += 12;
+    // An evening runs to midnight.
+    if (period === "evening" && h === 12) h = 0;
+    if (period === "night" && h >= 6) h = h === 12 ? 0 : h + 12;
+  }
   if (h > 23 || min > 59) return null;
   return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
 }
@@ -175,6 +211,38 @@ function clock(text: string): string | null {
  * assistant sets or hands on. "An alarming report" is not one. */
 const AN_ALARM = /\b(?:alarms?|wake (?:me|us)|get (?:me|us) up)\b/i;
 
+/** Words that start a request rather than a question, one or more of them:
+ * "Please, could you ...". */
+const A_REQUEST = /^(?:please|can you|could you|will you|would you)\b[\s,]*/i;
+/** Words that start a question, said with a question mark or not. */
+const A_QUESTION = /^(?:how|what|why|when|where|who|whom|whose|which)\b/i;
+/** Words that start a question with no question mark: "Do you back up my
+ * photos ...", "Did my backup run ...", "Are there backups ...". "Do" with
+ * a thing after it is a command ("Do the backup of my photos every
+ * Sunday", "Do it every day"), so only a person may follow it. */
+const ASKS_ABOUT =
+  /^(?:do (?:you|i|we|they)|(?:does|did|is|are|was|were) (?:you|i|we|they|he|she|it|there|my|the|this|that))\b/i;
+/** A command after a question: "Is my disk full? Check every morning and
+ * tell me" is a job, when the command says when or the whole starts with
+ * when ("Every morning, is my disk full? Tell me"). A bare "Tell me" after
+ * a question is still the question. */
+const A_COMMAND = /^(?:check|tell|let|remind|list|tidy|clean|clear|back up|send|show|find|keep|make|sum up|watch|move|run|give|empty|delete|update)\b/i;
+const SAYS_WHEN = /\b(?:every|each)\b/i;
+const STARTS_WITH_WHEN = /^(?:every|each)\b/i;
+/** A request to be told something: "Can you tell me how many ...". */
+const TO_BE_TOLD = /^(?:(?:tell|show) (?:me|us) |explain (?:to (?:me|us) )?)?(?:how|what|why|when|where|who|which|whether|if)\b/i;
+/** A remark about someone's things: "My cat sleeps every afternoon". Not
+ * "My bills: check them every Sunday", where the job comes after a colon or
+ * a comma. */
+const A_REMARK = /^(?:my|our|his|her|their)\b[^:;,]*\b(?:every|each)\b/i;
+/** A wish about how the assistant answers, not a job: "Keep my answers
+ * short", "Keep the tone friendly". Not "Keep my answers folder tidy". */
+const STYLE_WORD = "(?:short|shorter|brief|friendly|simple|polite|formal|informal|casual|clear|concise|kind|plain|warm|gentle|direct|professional|light|serious|positive|neutral)";
+const A_STYLE = new RegExp(
+  `^keep (?:my|the|your|our) (?:answers?|repl(?:y|ies)|responses?|tone|words|language|messages?) ${STYLE_WORD}(?: and ${STYLE_WORD})?[.!]?$`,
+  "i",
+);
+
 /** A standing job drafted from what the person typed, when it reads as one
  * ("Every Sunday evening, check my bills"; "Keep my Downloads tidy").
  * A local rule, not the model: the person reads and changes the card before
@@ -182,14 +250,36 @@ const AN_ALARM = /\b(?:alarms?|wake (?:me|us)|get (?:me|us) up)\b/i;
 export function draftFrom(text: string): HomeJobSpec | null {
   const t = text.trim().replace(/\s+/g, " ");
   if (t.length < 8 || t.length > 400 || AN_ALARM.test(t)) return null;
+  // A question is asked: "How many people visit Paris every day?". One that
+  // asks for something to be done ("Can you check my bills every day?") is
+  // a job.
+  let rest = t;
+  for (let m = A_REQUEST.exec(rest); m && m[0]; m = A_REQUEST.exec(rest)) rest = rest.slice(m[0].length);
+  const request = rest !== t;
+  const asked = t.includes("?");
+  // A question followed by a command: the command is the job, and the
+  // question only says what it is about.
+  const after = asked ? t.slice(t.lastIndexOf("?") + 1).trim() : "";
+  const jobAfter = A_COMMAND.test(after) && (SAYS_WHEN.test(after) || STARTS_WITH_WHEN.test(t));
+  if (!jobAfter && (request ? TO_BE_TOLD.test(rest) : asked || A_QUESTION.test(t) || ASKS_ABOUT.test(t))) return null;
+  if (A_REMARK.test(t) || A_STYLE.test(rest)) return null;
   const every = /\b(?:every|each)\s+(day|morning|evening|night|afternoon|weekday|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b(?:\s+(morning|evening|night|afternoon))?/i.exec(t);
-  const keep = /^(?:please\s+|can you\s+|could you\s+)?keep\b/i.test(t);
+  // "Keep my Downloads tidy", "Keep an eye on my disk": not "Keep in mind
+  // that ..." or "Keep it short".
+  const keep = /^keep\s+(?:my|the|our|all|an eye on|track of|watch)\b/i.test(rest);
   if (!every && !keep) return null;
   let schedule: HomeSchedule = { kind: "daily", at: "08:00" };
   if (every) {
     const word = every[1]!.toLowerCase();
-    const period = (every[2] ?? (PERIOD_AT[word] ? word : "")).toLowerCase();
-    const at = clock(t) ?? PERIOD_AT[period] ?? (DAYS.some((d) => word.startsWith(d)) ? "18:00" : "08:00");
+    // The part of the day: "every evening", "every Sunday evening", or one
+    // said right after the job's clock time ("every day at 6 in the
+    // evening"), never one that is part of the job ("tell me what happened
+    // at night", "remind me what I planned at 6 in the evening").
+    const time = AT_CLOCK.exec(t);
+    const said = time ? PERIOD_AFTER.exec(t.slice(time.index + time[0].length)) : null;
+    const later = said?.[1] ?? said?.[2];
+    const period = (every[2] ?? (PERIOD_AT[word] ? word : later ?? "")).toLowerCase();
+    const at = clock(t, period) ?? PERIOD_AT[period] ?? (DAYS.some((d) => word.startsWith(d)) ? "18:00" : "08:00");
     const day = DAYS.find((d) => word.startsWith(d));
     schedule = day ? { kind: "weekly", day, at } : { kind: "daily", at };
   }
@@ -223,6 +313,23 @@ export function statusLine(running: number, waiting: number): string {
   const first = all === 1 ? "One job is running." : `${count(all)} jobs are running.`;
   if (waiting === 0) return first;
   return `${first} ${count(waiting)} ${waiting === 1 ? "needs" : "need"} your OK.`;
+}
+
+/** What is open under the home while it is up over the windows (a Super
+ * tap): "Office is open.", "Office and Files are open.", "Office, Files and
+ * Notes are open." Nothing when no app is. */
+export function openLine(open: string[]): string {
+  if (open.length === 0) return "";
+  if (open.length === 1) return `${open[0]} is open.`;
+  return `${open.slice(0, -1).join(", ")} and ${open[open.length - 1]} are open.`;
+}
+
+/** The line under the greeting: what is open in place of "Nothing is
+ * running.", else before what the jobs are doing. */
+export function helloLine(open: string[], running: number, waiting: number): string {
+  const apps = openLine(open);
+  if (!apps) return statusLine(running, waiting);
+  return running + waiting === 0 ? apps : `${apps} ${statusLine(running, waiting)}`;
 }
 
 /** The side panel's apps: the name, and the desktop ids to try, in order
