@@ -25,6 +25,9 @@ _pikko() {
             pikko,completions)
                 cmd="pikko__subcmd__completions"
                 ;;
+            pikko,connectors)
+                cmd="pikko__subcmd__connectors"
+                ;;
             pikko,decline)
                 cmd="pikko__subcmd__decline"
                 ;;
@@ -70,6 +73,42 @@ _pikko() {
             pikko,updates)
                 cmd="pikko__subcmd__updates"
                 ;;
+            pikko__subcmd__connectors,add)
+                cmd="pikko__subcmd__connectors__subcmd__add"
+                ;;
+            pikko__subcmd__connectors,allow-changes)
+                cmd="pikko__subcmd__connectors__subcmd__allow__subcmd__changes"
+                ;;
+            pikko__subcmd__connectors,help)
+                cmd="pikko__subcmd__connectors__subcmd__help"
+                ;;
+            pikko__subcmd__connectors,list)
+                cmd="pikko__subcmd__connectors__subcmd__list"
+                ;;
+            pikko__subcmd__connectors,refresh)
+                cmd="pikko__subcmd__connectors__subcmd__refresh"
+                ;;
+            pikko__subcmd__connectors,remove)
+                cmd="pikko__subcmd__connectors__subcmd__remove"
+                ;;
+            pikko__subcmd__connectors__subcmd__help,add)
+                cmd="pikko__subcmd__connectors__subcmd__help__subcmd__add"
+                ;;
+            pikko__subcmd__connectors__subcmd__help,allow-changes)
+                cmd="pikko__subcmd__connectors__subcmd__help__subcmd__allow__subcmd__changes"
+                ;;
+            pikko__subcmd__connectors__subcmd__help,help)
+                cmd="pikko__subcmd__connectors__subcmd__help__subcmd__help"
+                ;;
+            pikko__subcmd__connectors__subcmd__help,list)
+                cmd="pikko__subcmd__connectors__subcmd__help__subcmd__list"
+                ;;
+            pikko__subcmd__connectors__subcmd__help,refresh)
+                cmd="pikko__subcmd__connectors__subcmd__help__subcmd__refresh"
+                ;;
+            pikko__subcmd__connectors__subcmd__help,remove)
+                cmd="pikko__subcmd__connectors__subcmd__help__subcmd__remove"
+                ;;
             pikko__subcmd__help,approve)
                 cmd="pikko__subcmd__help__subcmd__approve"
                 ;;
@@ -78,6 +117,9 @@ _pikko() {
                 ;;
             pikko__subcmd__help,completions)
                 cmd="pikko__subcmd__help__subcmd__completions"
+                ;;
+            pikko__subcmd__help,connectors)
+                cmd="pikko__subcmd__help__subcmd__connectors"
                 ;;
             pikko__subcmd__help,decline)
                 cmd="pikko__subcmd__help__subcmd__decline"
@@ -123,6 +165,21 @@ _pikko() {
                 ;;
             pikko__subcmd__help,updates)
                 cmd="pikko__subcmd__help__subcmd__updates"
+                ;;
+            pikko__subcmd__help__subcmd__connectors,add)
+                cmd="pikko__subcmd__help__subcmd__connectors__subcmd__add"
+                ;;
+            pikko__subcmd__help__subcmd__connectors,allow-changes)
+                cmd="pikko__subcmd__help__subcmd__connectors__subcmd__allow__subcmd__changes"
+                ;;
+            pikko__subcmd__help__subcmd__connectors,list)
+                cmd="pikko__subcmd__help__subcmd__connectors__subcmd__list"
+                ;;
+            pikko__subcmd__help__subcmd__connectors,refresh)
+                cmd="pikko__subcmd__help__subcmd__connectors__subcmd__refresh"
+                ;;
+            pikko__subcmd__help__subcmd__connectors,remove)
+                cmd="pikko__subcmd__help__subcmd__connectors__subcmd__remove"
                 ;;
             pikko__subcmd__help__subcmd__models,set)
                 cmd="pikko__subcmd__help__subcmd__models__subcmd__set"
@@ -236,7 +293,7 @@ _pikko() {
 
     case "${cmd}" in
         pikko)
-            opts="-h -V --socket --help --version ask approve decline undo history empty-staging device-only tiers updates look do stop pending screen-access pap models completions help"
+            opts="-h -V --socket --help --version ask approve decline undo history empty-staging device-only tiers updates look do stop pending screen-access pap models connectors completions help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -292,6 +349,212 @@ _pikko() {
         pikko__subcmd__completions)
             opts="-h --socket --help bash zsh fish"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --socket)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pikko__subcmd__connectors)
+            opts="-h --socket --help list add remove allow-changes refresh help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --socket)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pikko__subcmd__connectors__subcmd__add)
+            opts="-h --token --socket --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --socket)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pikko__subcmd__connectors__subcmd__allow__subcmd__changes)
+            opts="-h --socket --help on off"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --socket)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pikko__subcmd__connectors__subcmd__help)
+            opts="list add remove allow-changes refresh help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pikko__subcmd__connectors__subcmd__help__subcmd__add)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pikko__subcmd__connectors__subcmd__help__subcmd__allow__subcmd__changes)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pikko__subcmd__connectors__subcmd__help__subcmd__help)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pikko__subcmd__connectors__subcmd__help__subcmd__list)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pikko__subcmd__connectors__subcmd__help__subcmd__refresh)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pikko__subcmd__connectors__subcmd__help__subcmd__remove)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pikko__subcmd__connectors__subcmd__list)
+            opts="-h --socket --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --socket)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pikko__subcmd__connectors__subcmd__refresh)
+            opts="-h --socket --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --socket)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pikko__subcmd__connectors__subcmd__remove)
+            opts="-h --socket --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
@@ -380,7 +643,7 @@ _pikko() {
             return 0
             ;;
         pikko__subcmd__help)
-            opts="ask approve decline undo history empty-staging device-only tiers updates look do stop pending screen-access pap models completions help"
+            opts="ask approve decline undo history empty-staging device-only tiers updates look do stop pending screen-access pap models connectors completions help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -424,6 +687,90 @@ _pikko() {
         pikko__subcmd__help__subcmd__completions)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pikko__subcmd__help__subcmd__connectors)
+            opts="list add remove allow-changes refresh"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pikko__subcmd__help__subcmd__connectors__subcmd__add)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pikko__subcmd__help__subcmd__connectors__subcmd__allow__subcmd__changes)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pikko__subcmd__help__subcmd__connectors__subcmd__list)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pikko__subcmd__help__subcmd__connectors__subcmd__refresh)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pikko__subcmd__help__subcmd__connectors__subcmd__remove)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi

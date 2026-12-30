@@ -33,7 +33,7 @@ use pikko_apps_common::invoker::{
 };
 use pikko_apps_common::tokens::{existing_file, save_target};
 use pikko_apps_core::drafts::{DraftStore, MAX_DRAFT_BYTES, pid_alive, scan_orphans};
-use pikko_calc::{CalcError, Changed, Engine, Value as CalcValue};
+use pikko_calc::{CalcError, Changed, DateOrder, Engine, Value as CalcValue};
 use pikko_doc::{
     Body, CellEntry, Chart, ChartKind, Container, FORMAT_VERSION, Kind, MAX_BODY_BYTES,
     MAX_UNPACKED_BYTES, NumFmt, Series, Sheet, Workbook, free_chart_spot, load, save,
@@ -45,8 +45,8 @@ use pikko_shell_core::agent::AgentClient;
 use serde_json::{Value, json};
 
 use crate::docs::{
-    CHOOSE_FIRST, CLOSED, GENERIC, SAVE_FIRST, file_name, lock, next_session, now_unix, plain_or,
-    save_words, stem, text_of, where_of, write_atomic,
+    CHOOSE_FIRST, CLOSED, GENERIC, Offered, SAVE_FIRST, drop_offered, file_name, lock,
+    next_session, now_unix, plain_or, save_words, stem, text_of, where_of, write_atomic,
 };
 use crate::onlyoffice::Handoff;
 use crate::watch::{self, Editors, Watching};
@@ -184,8 +184,16 @@ struct Origin {
     baseline: Workbook,
 }
 
+/// The day number of `unix` seconds on a clock `offset` seconds ahead of UTC.
+fn today_days_at(unix: i64, offset: i32) -> i32 {
+    ((unix + i64::from(offset)).div_euclid(86_400)) as i32
+}
+
+/// Today by the computer's own clock (its time zone), not UTC's.
 pub(crate) fn today_days() -> i32 {
-    (now_unix().div_euclid(86_400)) as i32
+    use chrono::Offset;
+    let offset = chrono::Local::now().offset().fix().local_minus_utc();
+    today_days_at(now_unix(), offset)
 }
 
 impl Session {
@@ -324,6 +332,48 @@ impl Session {
         }
     }
 
+    /// Keeps `input` for a cell (the engine has it already) and gives the cell its format:
+    /// `fmt` when there is one (as Undo puts a cell back), else the Date format when a date
+    /// goes into a cell with no format of its own. Typed or put in with other cells, it is
+    /// the same.
+    fn store_with_format(
+        &mut self,
+        sheet: u32,
+        row: u32,
+        col: u32,
+        input: &str,
+        fmt: Option<NumFmt>,
+    ) {
+        self.store(sheet, row, col, input);
+        let fmt = fmt.or_else(|| {
+            let value = self.engine.value(sheet as usize, row, col);
+            (self.fmt_at(sheet, row, col) == NumFmt::General && typed_a_date(input, &value))
+                .then_some(NumFmt::Date)
+        });
+        let (Some(fmt), Some(data)) = (fmt, self.sheets.get_mut(sheet as usize)) else {
+            return;
+        };
+        let cell = data.cells.entry((row, col)).or_insert(Cell {
+            input: String::new(),
+            fmt: NumFmt::General,
+            bold: false,
+        });
+        cell.fmt = fmt;
+        if cell.is_default() {
+            data.cells.remove(&(row, col));
+        }
+    }
+
+    /// What a cell holds now, as an edit that puts it back so: the page's Undo step.
+    fn was_json(&self, sheet: u32, row: u32, col: u32) -> Value {
+        json!({
+            "row": row,
+            "col": col,
+            "input": self.input_at(sheet, row, col),
+            "fmt": fmt_word(self.fmt_at(sheet, row, col)),
+        })
+    }
+
     /// One cell as the page draws it.
     fn cell_json(&self, sheet: u32, row: u32, col: u32) -> Value {
         let fmt = self.fmt_at(sheet, row, col);
@@ -391,6 +441,9 @@ struct Inner {
     /// Windows that are gone for good (see `forget`). Their numbers never come
     /// again, so a call that names one was under way when it closed.
     gone: HashSet<u32>,
+    /// The kept text each window was offered last (see `recover_find`):
+    /// "Throw it away" there throws away that one only.
+    offered: HashMap<u32, Offered>,
 }
 
 pub struct SheetsModule {
@@ -406,6 +459,8 @@ pub struct SheetsModule {
     handoff: Handoff,
     /// The editor lock and the outside-change checks (agent mode design 3.3).
     editors: Editors,
+    /// The order typed dates such as 5/1/2026 are read in (see [`SheetsModule::set_region`]).
+    date_order: Mutex<DateOrder>,
 }
 
 fn blank_workbook() -> Workbook {
@@ -552,7 +607,25 @@ impl SheetsModule {
             handoff: Handoff::new(export_program.clone()),
             export_program,
             editors: Editors::new(&pikko_state, pid, pid_start, agent_mode),
+            date_order: Mutex::new(DateOrder::default()),
         })
+    }
+
+    /// Typed dates are read in the date order of `locale` (a locale name such as `en_IN.UTF-8`,
+    /// see [`region_locale`]). Until this is called they are read month first.
+    pub fn set_region(&self, locale: &str) {
+        if let Ok(mut order) = self.date_order.lock() {
+            *order = pikko_calc::date_order_for_locale(locale);
+        }
+    }
+
+    /// `input` as a cell keeps it, when that is not what was typed: a date typed with the day
+    /// and the month (5/1/2026) becomes yyyy-mm-dd, read in the region's order. Kept that way,
+    /// it is the same day in a file opened in another region, and in the formula bar it reads
+    /// back as the same day.
+    fn kept_input(&self, input: &str) -> Option<String> {
+        let order = self.date_order.lock().map(|o| *o).unwrap_or_default();
+        pikko_calc::typed_date_as_iso(input, order)
     }
 
     /// Window `win` is gone for good: see [`DocsModule::forget`](crate::DocsModule::forget).
@@ -565,6 +638,7 @@ impl SheetsModule {
             return;
         };
         inner.gone.insert(win);
+        inner.offered.remove(&win);
         if let Some(w) = inner.sessions.remove(&win).and_then(|s| s.watching) {
             self.editors.close(win, &w);
         }
@@ -811,8 +885,9 @@ impl SheetsModule {
 
     // ------------------------------------------------------------- editing
 
-    /// Sets one cell of the workbook `book` names. The reply is `{ cells: [...] }` (the cell first, then
-    /// every cell whose value changed because of it), `{ unsupported, message }`
+    /// Sets one cell of the workbook `book` names. The reply is `{ cells: [...], was: [...] }`
+    /// (the cell first, then every cell whose value changed because of it; `was` is the cell
+    /// as it was, an edit for [`apply`](Self::apply) that puts it back), `{ unsupported, message }`
     /// for a function Sheets doesn't know, or an error in plain words. A
     /// refused input changes nothing.
     pub fn set_cell(
@@ -827,13 +902,16 @@ impl SheetsModule {
         if row >= MAX_ROWS || col >= MAX_COLS {
             return Err(NO_SUCH_CELL.to_owned());
         }
+        let kept = self.kept_input(input);
+        let input = kept.as_deref().unwrap_or(input);
         self.with_book(win, book, |s| {
             s.sheet(sheet)?;
+            let was = s.was_json(sheet, row, col);
             match s.engine.set(sheet as usize, row, col, input) {
                 Ok(changed) => {
-                    s.store(sheet, row, col, input);
+                    s.store_with_format(sheet, row, col, input, None);
                     s.changed();
-                    Ok(json!({ "cells": s.changed_json(&changed) }))
+                    Ok(json!({ "cells": s.changed_json(&changed), "was": [was] }))
                 }
                 Err(e) => match calc_words(e) {
                     Value::String(words) => Err(words),
@@ -906,7 +984,11 @@ impl SheetsModule {
 
     /// Applies a checked list of edits as one step: all of them or none.
     /// `old` values are put back when one of them is refused. They are for the
-    /// workbook `book` names (`info`'s), and never land in another one.
+    /// workbook `book` names (`info`'s), and never land in another one. An edit with a `fmt`
+    /// gives the cell that format; one without keeps the cell's own, and a date put into a
+    /// cell with none shows as a date, as when it is typed. The reply is
+    /// `{ cells: [...], was: [...] }`: `was` is what the cells held before, one edit for each
+    /// of `edits` (in the same order), which put back undo this step.
     pub fn apply(
         &self,
         win: u32,
@@ -917,30 +999,40 @@ impl SheetsModule {
         if edits.len() > MAX_EDITS {
             return Err("That is too many changes at once.".to_owned());
         }
+        let inputs: Vec<String> = edits
+            .iter()
+            .map(|e| self.kept_input(&e.input).unwrap_or_else(|| e.input.clone()))
+            .collect();
         self.with_book(win, book, |s| {
             s.sheet(sheet)?;
             let names: Vec<String> = s.sheets.iter().map(|d| d.name.clone()).collect();
             let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
-            for e in edits {
+            for (e, input) in edits.iter().zip(&inputs) {
                 if e.row >= MAX_ROWS || e.col >= MAX_COLS {
                     return Err(NO_SUCH_CELL.to_owned());
                 }
-                validate_cell_input(&e.input, &name_refs).map_err(|e| e.to_string())?;
+                validate_cell_input(input, &name_refs).map_err(|e| e.to_string())?;
             }
-            let mut undo: Vec<(u32, u32, String)> = Vec::new();
+            // Before any of them: a cell edited twice is put back as it was before both.
+            let was: Vec<Value> = edits
+                .iter()
+                .map(|e| s.was_json(sheet, e.row, e.col))
+                .collect();
+            let mut undo: Vec<(u32, u32, String, NumFmt)> = Vec::new();
             let mut touched: Vec<Changed> = Vec::new();
-            for e in edits {
+            for (e, input) in edits.iter().zip(&inputs) {
                 let old = s.input_at(sheet, e.row, e.col);
-                match s.engine.set(sheet as usize, e.row, e.col, &e.input) {
+                let old_fmt = s.fmt_at(sheet, e.row, e.col);
+                match s.engine.set(sheet as usize, e.row, e.col, input) {
                     Ok(changed) => {
-                        s.store(sheet, e.row, e.col, &e.input);
-                        undo.push((e.row, e.col, old));
+                        s.store_with_format(sheet, e.row, e.col, input, e.fmt.map(fmt_of));
+                        undo.push((e.row, e.col, old, old_fmt));
                         touched.extend(changed);
                     }
                     Err(err) => {
-                        for (row, col, old) in undo.into_iter().rev() {
+                        for (row, col, old, fmt) in undo.into_iter().rev() {
                             if s.engine.set(sheet as usize, row, col, &old).is_ok() {
-                                s.store(sheet, row, col, &old);
+                                s.store_with_format(sheet, row, col, &old, Some(fmt));
                             }
                         }
                         return Err(match calc_words(err) {
@@ -956,7 +1048,7 @@ impl SheetsModule {
                 }
             }
             s.changed();
-            Ok(json!({ "cells": s.changed_json(&touched) }))
+            Ok(json!({ "cells": s.changed_json(&touched), "was": was }))
         })
     }
 
@@ -1432,9 +1524,14 @@ impl SheetsModule {
     }
 
     /// Whether a workbook was kept from an earlier run whose owner is gone.
-    pub fn recover_find(&self) -> Value {
+    pub fn recover_find(&self, win: u32) -> Value {
         match self.newest_orphan() {
-            Some(_) => json!({ "found": true, "message": KEPT_TEXT }),
+            Some(d) => {
+                if let Ok(mut inner) = lock(&self.inner) {
+                    inner.offered.insert(win, (d.doc, d.saved_at));
+                }
+                json!({ "found": true, "message": KEPT_TEXT })
+            }
             None => json!({ "found": false }),
         }
     }
@@ -1463,14 +1560,13 @@ impl SheetsModule {
         Ok(info)
     }
 
-    /// Throws away the kept workbooks (the person said so).
-    pub fn recover_drop(&self) -> Value {
-        for d in scan_orphans(&self.state_dir, &pid_alive)
-            .into_iter()
-            .filter(|d| d.app == "sheets")
-        {
-            let _ = self.drafts.clear(&d.doc);
-        }
+    /// Throws away the kept workbook window `win` was offered (the person said
+    /// so). Any other kept workbook stays, and is offered next.
+    pub fn recover_drop(&self, win: u32) -> Value {
+        let offered = lock(&self.inner)
+            .ok()
+            .and_then(|mut inner| inner.offered.remove(&win));
+        drop_offered(&self.state_dir, "sheets", &self.drafts, offered);
         Value::Null
     }
 
@@ -1711,9 +1807,58 @@ impl SheetsModule {
     }
 }
 
+/// The locale Sheets reads typed dates by: the region chosen in Settings (`region`; empty
+/// or `None` when there is none), else the first of `LC_ALL`, `LC_TIME` and `LANG` that `env`
+/// has, else nothing (read month first).
+pub fn region_locale(region: Option<&str>, env: impl Fn(&str) -> Option<String>) -> String {
+    region
+        .filter(|r| !r.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            ["LC_ALL", "LC_TIME", "LANG"]
+                .iter()
+                .find_map(|k| env(k).filter(|v| !v.is_empty()))
+        })
+        .unwrap_or_default()
+}
+
+/// Is `input` a date a person typed (2026-12-25, 12/25/2026) or `=TODAY()`, which the engine reads
+/// as a day number (`value`)? Only then does the cell get the Date format.
+fn typed_a_date(input: &str, value: &CalcValue) -> bool {
+    if !matches!(value, CalcValue::Number(_)) {
+        return false;
+    }
+    let t = input.trim();
+    if t.eq_ignore_ascii_case("=TODAY()") {
+        return true;
+    }
+    ['-', '/'].iter().any(|sep| {
+        let parts: Vec<&str> = t.split(*sep).collect();
+        parts.len() == 3
+            && parts
+                .iter()
+                .all(|p| !p.is_empty() && p.len() <= 4 && p.bytes().all(|b| b.is_ascii_digit()))
+            && parts.iter().any(|p| p.len() == 4)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn today_is_the_day_on_the_computers_clock() {
+        // 2026-12-25 20:30 UTC.
+        let at = 1798230600_i64;
+        let utc_day = (at / 86_400) as i32;
+        // India, 5.5 hours ahead: it is already 02:00 the next day.
+        assert_eq!(today_days_at(at, 5 * 3600 + 1800), utc_day + 1);
+        // New York, 5 hours behind: still the same day at 15:30,
+        assert_eq!(today_days_at(at, -5 * 3600), utc_day);
+        // and at 02:00 UTC the next morning it is still the evening before.
+        assert_eq!(today_days_at(at + 5 * 3600 + 1800, -5 * 3600), utc_day);
+        assert_eq!(today_days_at(at, 0), utc_day);
+    }
 
     /// A home with one saved workbook (A1 "1"), open in window 1.
     fn saved(dir: &Path) -> (Arc<SheetsModule>, Roots, PathBuf) {
@@ -1811,6 +1956,7 @@ mod tests {
             row: 0,
             col: 0,
             input: input.into(),
+            fmt: None,
         };
         let first = book(m.current(1).unwrap());
         m.apply(1, first, 0, &[edit("2")]).unwrap();

@@ -550,6 +550,10 @@ impl AppBackend for OfficeApp {
         &["docs", "sheets", "slides"]
     }
 
+    fn keeps_unsaved_work(&self) -> bool {
+        true
+    }
+
     fn window_title(&self) -> Option<String> {
         Some("Office".to_owned())
     }

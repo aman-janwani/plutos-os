@@ -17,11 +17,26 @@ use uuid::Uuid;
 mod models_cli;
 mod updates_cmd;
 
+/// Printed at the end of `pikko --help` and in the man page.
+/// Added to the help of `pikko look` and `pikko do`.
+const EXIT_THREE: &str = "\
+Exit status 3 means it is waiting for your OK. Run the `pikko approve` line it
+prints to go ahead.";
+
+const EXIT_STATUS: &str = "\
+Exit status:
+  0  It worked.
+  1  Something went wrong, such as the assistant not running.
+  2  The assistant said no to the request, or the command was typed wrong.
+  3  `pikko look` or `pikko do` is waiting for your OK. Run the
+     `pikko approve` line it prints to go ahead.";
+
 #[derive(Parser)]
 #[command(
     name = "pikko",
     version,
-    about = "Ask your computer to do things in plain words"
+    about = "Ask your computer to do things in plain words",
+    after_long_help = EXIT_STATUS
 )]
 struct Cli {
     /// Where the assistant is listening (normally found automatically).
@@ -40,13 +55,17 @@ enum Cmd {
     },
     /// Say yes to something that is waiting for your OK.
     Approve {
+        #[arg(value_parser = approval_id)]
         id: Uuid,
         /// Keep the yes (an app's first-use question: "Always").
         #[arg(long)]
         always: bool,
     },
     /// Say no to something that is waiting for your OK.
-    Decline { id: Uuid },
+    Decline {
+        #[arg(value_parser = approval_id)]
+        id: Uuid,
+    },
     /// Put back the last change.
     Undo,
     /// Show what has been done.
@@ -66,12 +85,14 @@ enum Cmd {
         action: Option<UpdatesCmd>,
     },
     /// Look at the screen and say what is there.
+    #[command(after_long_help = EXIT_THREE)]
     Look {
         /// Only this window.
         #[arg(long)]
         window: Option<String>,
     },
     /// Ask Pikko to do something on the screen, for example: pikko do "open the calculator"
+    #[command(after_long_help = EXIT_THREE)]
     Do {
         /// Allow this even while the screen is shared or a call is on.
         #[arg(long)]
@@ -103,6 +124,11 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<ModelsCmd>,
     },
+    /// Show the services the assistant may use (connectors), or add or remove one.
+    Connectors {
+        #[command(subcommand)]
+        action: Option<ConnectorCmd>,
+    },
     /// Print tab completion for your shell, for example:
     /// pikko completions bash > ~/.local/share/bash-completion/completions/pikko
     Completions { shell: CompletionShell },
@@ -123,6 +149,28 @@ impl From<CompletionShell> for clap_complete::Shell {
             CompletionShell::Fish => clap_complete::Shell::Fish,
         }
     }
+}
+
+#[derive(Subcommand)]
+enum ConnectorCmd {
+    /// Show each connector and its tools.
+    List,
+    /// Add a remote MCP server by its address, for example:
+    /// pikko connectors add https://example.com/mcp
+    Add {
+        address: String,
+        /// Read the token the service gave you from standard input (it goes
+        /// straight to the keyring).
+        #[arg(long)]
+        token: bool,
+    },
+    /// Remove a connector, its tools and its saved token.
+    Remove { id: String },
+    /// Let a connector's tools change things (each change still asks), or
+    /// take that back. A new connector may only read.
+    AllowChanges { id: String, state: OnOff },
+    /// List a connector's tools again and accept what they say now.
+    Refresh { id: String },
 }
 
 #[derive(Subcommand)]
@@ -189,6 +237,12 @@ enum TierCmd {
         #[arg(required = true, num_args = 1..)]
         tier: Vec<String>,
     },
+}
+
+/// An approval id typed by hand, with a plain message when it is wrong.
+fn approval_id(s: &str) -> Result<Uuid, String> {
+    Uuid::parse_str(s.trim())
+        .map_err(|_| "That isn't an approval id. Run pikko pending to see them.".to_string())
 }
 
 fn parse_tier(s: &str) -> Option<Tier> {
@@ -359,6 +413,49 @@ fn show(resp: Response) -> u8 {
             println!("{json}");
             0
         }
+        Response::Connectors(v) => {
+            if let Some(m) = &v.message {
+                println!("{}", block(m));
+            }
+            if v.device_only {
+                println!("\"This device only\" is on, so no connector is used.");
+            }
+            if v.connectors.is_empty() {
+                println!("No connectors yet.");
+            }
+            for c in &v.connectors {
+                let may = if c.changes_allowed {
+                    "may read and change things, asking each time"
+                } else {
+                    "may only read, asking each time"
+                };
+                println!("{}  {}  {}", line(&c.id), line(&c.name), line(&c.address));
+                println!("  {may}");
+                if c.changed {
+                    println!(
+                        "  A tool changed what it does. Run: pikko connectors refresh {}",
+                        line(&c.id)
+                    );
+                }
+                for t in &c.tools {
+                    let kind = match t.kind {
+                        pikko_agent::ipc::ConnectorKind::Read => "reads",
+                        pikko_agent::ipc::ConnectorKind::Change => "changes",
+                        pikko_agent::ipc::ConnectorKind::Send => "sends",
+                        pikko_agent::ipc::ConnectorKind::Delete => "deletes",
+                        pikko_agent::ipc::ConnectorKind::Pay => "pays",
+                    };
+                    let state = if t.usable { "usable" } else { "not usable" };
+                    let note = t
+                        .note
+                        .as_deref()
+                        .map(|n| format!(": {}", line(n)))
+                        .unwrap_or_default();
+                    println!("    {}  {kind}  {state}{note}", line(&t.name));
+                }
+            }
+            0
+        }
         // Replies this command never asks for.
         Response::Working { .. }
         | Response::Status(_)
@@ -378,6 +475,8 @@ fn show(resp: Response) -> u8 {
         | Response::PapGrant { .. }
         | Response::PapAsk { .. }
         | Response::PapReading { .. }
+        | Response::Offer(_)
+        | Response::Repeats(_)
         | Response::Snapshot { .. }
         | Response::Suggestion { .. }
         | Response::FileResults { .. }
@@ -442,6 +541,32 @@ fn show_pending(resp: Response, ids_only: bool) -> u8 {
         }
         other => show(other),
     }
+}
+
+/// `pikko pending` lists the screen questions and also the approvals the
+/// assistant holds (a cleanup, an install), which are a separate request. An
+/// older assistant doesn't know it, and then only the first list is shown;
+/// any other failure is reported as it is.
+fn with_held_approvals(socket: &PathBuf, screen: Response) -> Response {
+    let Response::Pending(screen_questions) = screen else {
+        return screen;
+    };
+    let held = match send(socket, &Request::PendingApprovals) {
+        Ok(Response::Pending(held)) => held,
+        // Only an assistant that doesn't know the request has nothing to add.
+        Ok(Response::Error { message }) if message == OLD_AGENTD_WORDS => Vec::new(),
+        // Anything else (a refusal, a bad answer, no answer) is said, never
+        // turned into "Nothing is waiting" while an approval may be.
+        Ok(other) => return other,
+        Err(message) => return Response::Error { message },
+    };
+    let mut all = held;
+    for q in screen_questions {
+        if !all.iter().any(|h| h.id == q.id) {
+            all.push(q);
+        }
+    }
+    Response::Pending(all)
 }
 
 /// The screen-access switch is a setting on this computer, not the daemon's.
@@ -561,6 +686,28 @@ fn main() -> ExitCode {
             on: matches!(state, OnOff::On),
         },
         Cmd::History => Request::History,
+        Cmd::Connectors { action } => match action {
+            None | Some(ConnectorCmd::List) => Request::ConnectorList,
+            Some(ConnectorCmd::Add { address, token }) => {
+                let token = if token {
+                    let mut t = String::new();
+                    if std::io::stdin().read_line(&mut t).is_err() || t.trim().is_empty() {
+                        eprintln!("I didn't get a token on standard input.");
+                        return ExitCode::from(1);
+                    }
+                    Some(pikko_agent::ipc::SecretString::new(t.trim()))
+                } else {
+                    None
+                };
+                Request::ConnectorAdd { address, token }
+            }
+            Some(ConnectorCmd::Remove { id }) => Request::ConnectorRemove { id },
+            Some(ConnectorCmd::AllowChanges { id, state }) => Request::ConnectorAllowChanges {
+                id,
+                on: matches!(state, OnOff::On),
+            },
+            Some(ConnectorCmd::Refresh { id }) => Request::ConnectorRefresh { id },
+        },
         Cmd::Tiers { action: None } => Request::Tiers,
         Cmd::Tiers {
             action: Some(TierCmd::Ok),
@@ -583,7 +730,9 @@ fn main() -> ExitCode {
         Ok(resp) if matches!(req, Request::PapDump { .. }) => {
             ExitCode::from(show(dump_reply(resp)))
         }
-        Ok(resp) if matches!(req, Request::Pending) => ExitCode::from(show_pending(resp, ids_only)),
+        Ok(resp) if matches!(req, Request::Pending) => {
+            ExitCode::from(show_pending(with_held_approvals(&socket, resp), ids_only))
+        }
         Ok(resp) => ExitCode::from(show(resp)),
         Err(msg) => {
             eprintln!("{}", strip_control(&msg, true));
@@ -635,6 +784,22 @@ mod tests {
     fn user_only_and_unknown_tiers_are_not_choices() {
         for input in ["user_only", "user-only", tier_words(Tier::UserOnly), "ask"] {
             assert_eq!(parse_tier(input), None, "{input}");
+        }
+    }
+
+    #[test]
+    fn long_help_lists_the_exit_codes() {
+        use clap::CommandFactory;
+        let help = super::Cli::command().render_long_help().to_string();
+        let tail = help
+            .split("Exit status:")
+            .nth(1)
+            .expect("an Exit status list");
+        for code in ["0", "1", "2", "3"] {
+            assert!(
+                tail.lines().any(|l| l.trim_start().starts_with(code)),
+                "no line for exit code {code}: {tail}"
+            );
         }
     }
 

@@ -9,7 +9,7 @@ import { Button } from "@plutos/app/components/Button";
 import { RemoveButton } from "./Library";
 import { AppButton, averageText, Blocks, Icon, Quiet, RATED_BY, ratingsText, Rows, Section, Waiting } from "./parts";
 import { useStore } from "./state";
-import { dateText, type DetailView, type EntryView, type Loaded, type PageView, type PictureView, type Rating, type RowView, type Source, sourceKey, words } from "./types";
+import { dateText, type DetailView, type EntryView, type Loaded, type PageView, type PictureView, plainVersion, type Rating, type RowView, type Source, sourceKey, words } from "./types";
 
 /** This many blocks of an app's own words, then "Show more". */
 const SHORT = 3;
@@ -138,7 +138,7 @@ function WhatsNew({ page }: { page: PageView }) {
       {(all ? page.releases : page.releases.slice(0, 1)).map((r, i) => (
         <div key={i} class="release">
           <p class="release-head">
-            Version {r.version}
+            Version {plainVersion(r.version)}
             {r.date_unix !== null ? `, ${dateText(r.date_unix)}` : ""}
           </p>
           <Blocks blocks={r.notes} />
@@ -214,7 +214,7 @@ export function AppPage({ entry, row, onSource }: { entry: EntryView; row: RowVi
   const internet = detail?.answers?.find((a) => a.what === "Use the internet")?.answer;
   const facts: [string, string][] = [];
   if (rating) facts.push([averageText(rating), `out of 5, ${ratingsText(rating)}`]);
-  if (page && page.version !== "") facts.push([page.version, "version"]);
+  if (page && page.version !== "") facts.push([plainVersion(page.version), "version"]);
   if (page?.updated_unix) facts.push([dateText(page.updated_unix), "last update"]);
   const size = detail?.download_text || shown.size_text;
   if (size) facts.push([size, "download"]);

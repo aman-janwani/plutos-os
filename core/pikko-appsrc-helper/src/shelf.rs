@@ -7,11 +7,12 @@
 //! (and has checked the signature of), so looking at a Flathub app asks nobody
 //! anything except for its pictures.
 
+use crate::events::{Collection, Event, events};
 use crate::ratings::{Rating, Ratings};
 use crate::snap::{STORE_FIELDS, STORE_FIND_URL, installable_from_store};
 use crate::web::{Answer, Ask, FetchError, LIST, Web};
 use pikko_appsrc::details::{POPULAR, is_list, main_category};
-use pikko_appsrc::{AppRef, Details, Source, SourceBackend, SourceError};
+use pikko_appsrc::{AppEntry, AppRef, Details, Source, SourceBackend, SourceError};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -30,6 +31,12 @@ const CARD_TRIES: usize = 6;
 /// The rows of a chart.
 const CHART_MAX: usize = 10;
 const GAME: &str = "game";
+/// The events, and how many open with a picture: at most that many requests.
+const EVENTS_MAX: usize = 24;
+const EVENT_CARDS: usize = 6;
+const EVENT_TRIES: usize = 8;
+/// The new versions on Today, Games and Apps.
+const NEWS_MAX: usize = 3;
 /// How wide the pictures at the top of the page are drawn, on a sharp screen.
 const WIDE: u32 = 1248;
 /// And the ones on an app's page.
@@ -74,6 +81,22 @@ fn ids_in(list: &Value, max: usize) -> Vec<String> {
         }
     }
     out
+}
+
+fn event_json(e: &Event, picture: Option<Value>) -> Value {
+    json!({
+        "entry": e.app.entry,
+        "version": e.release.version,
+        "date_unix": e.date_unix,
+        "week": e.week,
+        "line": e.line,
+        "notes": e.release.notes,
+        "picture": picture,
+    })
+}
+
+fn is_game(d: &Details) -> bool {
+    main_category(&d.entry.categories) == Some(GAME)
 }
 
 /// What the three lists on the front page gave, and which sources failed.
@@ -196,16 +219,22 @@ impl Shelf {
             let picks = picks.into_iter().filter(|i| Some(i) != day_id.as_ref());
             ids.extend(picks.take(PICKS_MAX));
         }
-        let mut apps = Vec::new();
-        if !ids.is_empty() {
-            match lookup(backends, Source::Flatpak, &ids) {
-                Ok(v) => apps = v,
+        // The new versions are of the popular apps, a list everyone asks for.
+        let popular = self.hits(POPULAR).map(|a| a.value).unwrap_or_default();
+        let popular = ids_in(&popular["hits"], CATEGORY_PAGE);
+        let mut wanted = ids.clone();
+        wanted.extend(popular.iter().filter(|i| !ids.contains(i)).cloned());
+        let mut found = Vec::new();
+        if !wanted.is_empty() {
+            match lookup(backends, Source::Flatpak, &wanted) {
+                Ok(v) => found = v,
                 Err(e) => lists.fail(Source::Flatpak, e),
             }
         }
-        let (first, picks): (Vec<&Details>, Vec<&Details>) = apps
-            .iter()
-            .partition(|d| Some(&d.entry.app.id) == day_id.as_ref());
+        let news = self.news(found.iter().filter(|d| popular.contains(&d.entry.app.id)));
+        let apps = found.iter().filter(|d| ids.contains(&d.entry.app.id));
+        let (first, picks): (Vec<&Details>, Vec<&Details>) =
+            apps.partition(|d| Some(&d.entry.app.id) == day_id.as_ref());
         let first = first.first().map(|d| self.card(d));
         let picks: Vec<Value> = picks.iter().map(|d| self.card(d)).collect();
         let featured: Vec<Value> = snaps
@@ -220,6 +249,7 @@ impl Shelf {
         if first.is_none()
             && picks.is_empty()
             && featured.is_empty()
+            && news.is_empty()
             && let Some((_, e)) = lists.failed.first()
         {
             return Err(e.clone());
@@ -230,6 +260,7 @@ impl Shelf {
                 "old": lists.old,
                 "app_of_the_day": first,
                 "picks": picks,
+                "news": news,
                 "featured": featured,
             }),
             failed: lists.failed,
@@ -245,17 +276,93 @@ impl Shelf {
         word: &str,
     ) -> Result<Value, SourceError> {
         let (old, apps) = self.list(backends, word)?;
-        let cards = if WITH_CARDS.contains(&word) {
-            self.cards(&apps)
+        let (cards, news) = if WITH_CARDS.contains(&word) {
+            let of_kind = apps.iter().filter(|d| word == GAME || !is_game(d));
+            (self.cards(&apps), self.news(of_kind))
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         Ok(json!({
             "category": word,
             "old": old,
             "cards": cards,
+            "news": news,
             "apps": apps.iter().map(|d| json!(d.entry)).collect::<Vec<_>>(),
         }))
+    }
+
+    /// The newest versions among these apps, without pictures.
+    fn news<'a>(&self, apps: impl Iterator<Item = &'a Details>) -> Vec<Value> {
+        let all = events(apps, self.now);
+        let first = all.iter().take(NEWS_MAX);
+        first.map(|e| event_json(e, None)).collect()
+    }
+
+    /// The new versions of the popular apps and games, the first few with a
+    /// picture, and our own collections. Which apps is what everyone gets, so
+    /// the pictures asked for are the same for everyone too.
+    pub fn events(
+        &self,
+        backends: &[Box<dyn SourceBackend>],
+        collections: &[Collection],
+    ) -> Result<Value, SourceError> {
+        let mut old = false;
+        let mut failed = None;
+        let mut ids: Vec<String> = Vec::new();
+        for word in [POPULAR, GAME] {
+            match self.hits(word) {
+                Ok(a) => {
+                    old |= a.old;
+                    let more = ids_in(&a.value["hits"], CATEGORY_PAGE);
+                    ids.extend(
+                        more.into_iter()
+                            .filter(|i| !ids.contains(i))
+                            .collect::<Vec<_>>(),
+                    );
+                }
+                Err(e) => failed = Some(e),
+            }
+        }
+        if ids.is_empty()
+            && let Some(e) = failed
+        {
+            return Err(e);
+        }
+        let mut wanted = ids.clone();
+        for id in collections.iter().flat_map(|c| &c.apps) {
+            if !wanted.contains(id) {
+                wanted.push(id.clone());
+            }
+        }
+        let apps = lookup(backends, Source::Flatpak, &wanted)?;
+        let mut all = events(
+            apps.iter().filter(|d| ids.contains(&d.entry.app.id)),
+            self.now,
+        );
+        all.truncate(EVENTS_MAX);
+        let (mut cards, mut tries) = (0, 0);
+        let shown: Vec<Value> = all
+            .iter()
+            .map(|e| {
+                let mut picture = None;
+                if cards < EVENT_CARDS && tries < EVENT_TRIES && !e.app.pictures.is_empty() {
+                    tries += 1;
+                    picture = self.picture_of(e.app, 1);
+                    cards += usize::from(picture.is_some());
+                }
+                event_json(e, picture)
+            })
+            .collect();
+        self.web.trim();
+        let collections: Vec<Value> = collections
+            .iter()
+            .map(|c| {
+                let of = |id: &String| apps.iter().find(|d| d.entry.app.id == *id);
+                let apps: Vec<&AppEntry> = c.apps.iter().filter_map(of).map(|d| &d.entry).collect();
+                json!({"title": c.title, "line": c.line, "apps": apps})
+            })
+            .collect();
+        Ok(json!({"old": old, "events": shown, "collections": collections}))
     }
 
     /// The same request for everyone, whatever is installed.

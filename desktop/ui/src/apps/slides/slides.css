@@ -16,7 +16,6 @@
   --line: var(--hairline);
 }
 .slides button,
-.slides select,
 .slides input,
 .slides textarea {
   font-family: var(--font-ui);
@@ -30,7 +29,6 @@
   cursor: pointer;
 }
 .slides button:focus-visible,
-.slides select:focus-visible,
 .slides input:focus-visible,
 .slides textarea:focus-visible {
   outline: var(--focus-ring);
@@ -268,6 +266,7 @@
 .slide-text .ProseMirror :is(p, li) {
   unicode-bidi: normal;
 }
+.slide-sub p,
 .slide-text p {
   margin: 0;
   font: inherit;

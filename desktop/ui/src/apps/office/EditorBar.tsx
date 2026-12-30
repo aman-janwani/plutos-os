@@ -10,8 +10,9 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Menu, type MenuItem } from "@plutos/app/components/Menu";
-import { word } from "./words";
 import "./editorbar.css";
+import { Pick } from "./Pick";
+import { word } from "./words";
 
 const ICONS = {
   undo: "M9 7L5 11l4 4M5 11h9a5 5 0 0 1 0 9h-2",
@@ -91,28 +92,7 @@ export function BarKey(p: {
 }
 
 /** A choice in the bar that shows what is chosen ("Heading 1 ▾"). */
-export function BarPick(p: {
-  label: string;
-  value: string;
-  options: readonly { value: string; label: string }[];
-  disabled?: boolean;
-  onPick(value: string): void;
-}) {
-  return (
-    <span class="edbar-pick">
-      <select aria-label={p.label} value={p.value} disabled={p.disabled} onChange={(e) => p.onPick(e.currentTarget.value)}>
-        {p.options.map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.label}
-          </option>
-        ))}
-      </select>
-      <svg viewBox="0 0 10 6" aria-hidden="true">
-        <path d="M1 1l4 4 4-4" />
-      </svg>
-    </span>
-  );
-}
+export const BarPick = Pick;
 
 /** The thin line between two groups of tools. */
 export const BarLine = () => <span class="edbar-line" aria-hidden="true" />;
@@ -237,7 +217,7 @@ export function EditorBar(p: Props) {
   const stop = useRef<HTMLElement | null>(null);
 
   const controls = () =>
-    Array.from(bar.current?.querySelectorAll<HTMLElement>("button, select:not([disabled])") ?? []).filter((el) => !el.closest('[role="menu"]'));
+    Array.from(bar.current?.querySelectorAll<HTMLElement>("button:not([disabled])") ?? []).filter((el) => !el.closest('[role="menu"]'));
   const settle = () => {
     const all = controls();
     // One that has gone is forgotten; tools may come after the bar does.

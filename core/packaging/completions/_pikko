@@ -16,8 +16,8 @@ _pikko() {
     local context curcontext="$curcontext" state line
     _arguments "${_arguments_options[@]}" : \
 '--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
-'-h[Print help]' \
-'--help[Print help]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 '-V[Print version]' \
 '--version[Print version]' \
 ":: :_pikko_commands" \
@@ -245,8 +245,8 @@ esac
 _arguments "${_arguments_options[@]}" : \
 '--window=[Only this window]:WINDOW:_default' \
 '--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
-'-h[Print help]' \
-'--help[Print help]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (do)
@@ -254,8 +254,8 @@ _arguments "${_arguments_options[@]}" : \
 '--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
 '--even-while-sharing[Allow this even while the screen is shared or a call is on]' \
 '--show-me[Do it yourself\: Pikko points at each step and waits for you to do it. It never clicks or types]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 '*::goal:_default' \
 && ret=0
 ;;
@@ -370,6 +370,106 @@ _arguments "${_arguments_options[@]}" : \
         curcontext="${curcontext%:*:*}:pikko-models-help-command-$line[1]:"
         case $line[1] in
             (set)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(connectors)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_pikko__subcmd__connectors_commands" \
+"*::: :->connectors" \
+&& ret=0
+
+    case $state in
+    (connectors)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:pikko-connectors-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(add)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'--token[Read the token the service gave you from standard input (it goes straight to the keyring)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':address:_default' \
+&& ret=0
+;;
+(remove)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':id:_default' \
+&& ret=0
+;;
+(allow-changes)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':id:_default' \
+':state:(on off)' \
+&& ret=0
+;;
+(refresh)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':id:_default' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_pikko__subcmd__connectors__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:pikko-connectors-help-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(add)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(remove)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(allow-changes)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(refresh)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -553,6 +653,42 @@ _arguments "${_arguments_options[@]}" : \
     ;;
 esac
 ;;
+(connectors)
+_arguments "${_arguments_options[@]}" : \
+":: :_pikko__subcmd__help__subcmd__connectors_commands" \
+"*::: :->connectors" \
+&& ret=0
+
+    case $state in
+    (connectors)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:pikko-help-connectors-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(add)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(remove)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(allow-changes)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(refresh)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
 (completions)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -589,6 +725,7 @@ _pikko_commands() {
 'screen-access:Let Pikko see and use the screen, or stop it. Without a word\: show which' \
 'pap:See what the assistant sees on the screen' \
 'models:Show or choose the model that reads your screen' \
+'connectors:Show the services the assistant may use (connectors), or add or remove one' \
 'completions:Print tab completion for your shell, for example\: pikko completions bash > ~/.local/share/bash-completion/completions/pikko' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
@@ -608,6 +745,85 @@ _pikko__subcmd__ask_commands() {
 _pikko__subcmd__completions_commands() {
     local commands; commands=()
     _describe -t commands 'pikko completions commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__connectors_commands] )) ||
+_pikko__subcmd__connectors_commands() {
+    local commands; commands=(
+'list:Show each connector and its tools' \
+'add:Add a remote MCP server by its address, for example\: pikko connectors add https\://example.com/mcp' \
+'remove:Remove a connector, its tools and its saved token' \
+'allow-changes:Let a connector'\''s tools change things (each change still asks), or take that back. A new connector may only read' \
+'refresh:List a connector'\''s tools again and accept what they say now' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'pikko connectors commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__connectors__subcmd__add_commands] )) ||
+_pikko__subcmd__connectors__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko connectors add commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__connectors__subcmd__allow-changes_commands] )) ||
+_pikko__subcmd__connectors__subcmd__allow-changes_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko connectors allow-changes commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__connectors__subcmd__help_commands] )) ||
+_pikko__subcmd__connectors__subcmd__help_commands() {
+    local commands; commands=(
+'list:Show each connector and its tools' \
+'add:Add a remote MCP server by its address, for example\: pikko connectors add https\://example.com/mcp' \
+'remove:Remove a connector, its tools and its saved token' \
+'allow-changes:Let a connector'\''s tools change things (each change still asks), or take that back. A new connector may only read' \
+'refresh:List a connector'\''s tools again and accept what they say now' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'pikko connectors help commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__connectors__subcmd__help__subcmd__add_commands] )) ||
+_pikko__subcmd__connectors__subcmd__help__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko connectors help add commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__connectors__subcmd__help__subcmd__allow-changes_commands] )) ||
+_pikko__subcmd__connectors__subcmd__help__subcmd__allow-changes_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko connectors help allow-changes commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__connectors__subcmd__help__subcmd__help_commands] )) ||
+_pikko__subcmd__connectors__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko connectors help help commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__connectors__subcmd__help__subcmd__list_commands] )) ||
+_pikko__subcmd__connectors__subcmd__help__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko connectors help list commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__connectors__subcmd__help__subcmd__refresh_commands] )) ||
+_pikko__subcmd__connectors__subcmd__help__subcmd__refresh_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko connectors help refresh commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__connectors__subcmd__help__subcmd__remove_commands] )) ||
+_pikko__subcmd__connectors__subcmd__help__subcmd__remove_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko connectors help remove commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__connectors__subcmd__list_commands] )) ||
+_pikko__subcmd__connectors__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko connectors list commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__connectors__subcmd__refresh_commands] )) ||
+_pikko__subcmd__connectors__subcmd__refresh_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko connectors refresh commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__connectors__subcmd__remove_commands] )) ||
+_pikko__subcmd__connectors__subcmd__remove_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko connectors remove commands' commands "$@"
 }
 (( $+functions[_pikko__subcmd__decline_commands] )) ||
 _pikko__subcmd__decline_commands() {
@@ -648,6 +864,7 @@ _pikko__subcmd__help_commands() {
 'screen-access:Let Pikko see and use the screen, or stop it. Without a word\: show which' \
 'pap:See what the assistant sees on the screen' \
 'models:Show or choose the model that reads your screen' \
+'connectors:Show the services the assistant may use (connectors), or add or remove one' \
 'completions:Print tab completion for your shell, for example\: pikko completions bash > ~/.local/share/bash-completion/completions/pikko' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
@@ -667,6 +884,42 @@ _pikko__subcmd__help__subcmd__ask_commands() {
 _pikko__subcmd__help__subcmd__completions_commands() {
     local commands; commands=()
     _describe -t commands 'pikko help completions commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__connectors_commands] )) ||
+_pikko__subcmd__help__subcmd__connectors_commands() {
+    local commands; commands=(
+'list:Show each connector and its tools' \
+'add:Add a remote MCP server by its address, for example\: pikko connectors add https\://example.com/mcp' \
+'remove:Remove a connector, its tools and its saved token' \
+'allow-changes:Let a connector'\''s tools change things (each change still asks), or take that back. A new connector may only read' \
+'refresh:List a connector'\''s tools again and accept what they say now' \
+    )
+    _describe -t commands 'pikko help connectors commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__connectors__subcmd__add_commands] )) ||
+_pikko__subcmd__help__subcmd__connectors__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help connectors add commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__connectors__subcmd__allow-changes_commands] )) ||
+_pikko__subcmd__help__subcmd__connectors__subcmd__allow-changes_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help connectors allow-changes commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__connectors__subcmd__list_commands] )) ||
+_pikko__subcmd__help__subcmd__connectors__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help connectors list commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__connectors__subcmd__refresh_commands] )) ||
+_pikko__subcmd__help__subcmd__connectors__subcmd__refresh_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help connectors refresh commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__connectors__subcmd__remove_commands] )) ||
+_pikko__subcmd__help__subcmd__connectors__subcmd__remove_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help connectors remove commands' commands "$@"
 }
 (( $+functions[_pikko__subcmd__help__subcmd__decline_commands] )) ||
 _pikko__subcmd__help__subcmd__decline_commands() {

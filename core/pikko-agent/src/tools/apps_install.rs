@@ -108,7 +108,7 @@ fn size_words(bytes: u64) -> String {
     const MB: u64 = 1_000_000;
     if bytes < MB {
         "less than 1 MB".into()
-    } else if bytes < 1000 * MB {
+    } else if (bytes + MB / 2) / MB < 1000 {
         format!("{} MB", (bytes + MB / 2) / MB)
     } else {
         format!("{:.1} GB", bytes as f64 / 1e9)
@@ -425,5 +425,19 @@ impl Tool for AppsUninstall {
                 message: words(&e, false),
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::size_words;
+
+    #[test]
+    fn sizes_move_to_the_next_unit_at_the_boundary() {
+        assert_eq!(size_words(999_999), "less than 1 MB");
+        assert_eq!(size_words(1_000_000), "1 MB");
+        assert_eq!(size_words(999_400_000), "999 MB");
+        assert_eq!(size_words(999_600_000), "1.0 GB");
+        assert_eq!(size_words(2_500_000_000), "2.5 GB");
     }
 }

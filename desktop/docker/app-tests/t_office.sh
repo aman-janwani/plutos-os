@@ -106,7 +106,7 @@ save_file "$DOC" "Leaves make sugar from light"
 
 # ---- a workbook: typed in A2.
 open_file "$BOOK" "Monsoon"
-rig_wait 'has_keys Spreadsheet' 20 || fail_seen "no" "the grid" "the workbook has the keyboard"
+rig_wait 'cell_has_keys A1' 20 || fail_seen "no" "the cell A1" "the workbook has the keyboard"
 rig_key Down
 rig_type "Winter"
 rig_key Return

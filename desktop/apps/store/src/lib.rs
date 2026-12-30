@@ -286,6 +286,7 @@ impl StoreModule {
                 let app = parse(source, &id)?;
                 self.rating(&app).await
             }
+            AppCall::StoreEvents => self.events().await,
             AppCall::StoreOpen { source, id } => {
                 let app = parse(source, &id)?;
                 self.open(&app).await

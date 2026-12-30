@@ -20,7 +20,6 @@ export type Place = "title" | "body" | "right";
 export type Write = (patch: Partial<Slide>, kind: string | null) => boolean;
 
 const NOT_SHOWN = "Some text doesn't fit on this slide. What is below the line is cut off when you present.";
-const FIRST_LINE = "Only the first line of the subtitle shows when you present. A PowerPoint or PDF copy has all of them.";
 
 const NONE: Run[][] = [];
 /** The same lines, not only lines that read the same. */
@@ -286,7 +285,7 @@ export function SlideEdit({ slide, theme, write, focus, history }: SlideEditProp
         </div>
       </div>
       <p class="slide-says" role="status">
-        {fit === "over" ? NOT_SHOWN : slide.layout === "Title" && slide.body.length > 1 ? FIRST_LINE : ""}
+        {fit === "over" ? NOT_SHOWN : ""}
       </p>
     </div>
   );

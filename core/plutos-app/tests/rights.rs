@@ -201,6 +201,9 @@ fn the_real_table_holds_with_the_real_manifests() {
     };
     // The manifests in desktop/apps.
     let manifests = claims(&[
+        ("org.pikkoos.Clock", &["clock"]),
+        ("org.pikkoos.Mail", &["mail"]),
+        ("org.pikkoos.Messages", &["messages"]),
         ("org.pikkoos.Monitor", &["monitor"]),
         ("org.pikkoos.Podcasts", &["podcasts"]),
         ("org.pikkoos.Recorder", &["recorder"]),
@@ -211,6 +214,9 @@ fn the_real_table_holds_with_the_real_manifests() {
     assert_eq!(
         check(&[], &grants),
         Err(vec![
+            orphan("org.pikkoos.Clock"),
+            orphan("org.pikkoos.Mail"),
+            orphan("org.pikkoos.Messages"),
             orphan("org.pikkoos.Monitor"),
             orphan("org.pikkoos.Podcasts"),
             orphan("org.pikkoos.Recorder")
@@ -220,6 +226,9 @@ fn the_real_table_holds_with_the_real_manifests() {
     assert_eq!(
         check(
             &claims(&[
+                ("org.pikkoos.Clock", &["clock"]),
+                ("org.pikkoos.Mail", &["mail"]),
+                ("org.pikkoos.Messages", &["messages"]),
                 ("org.pikkoos.Monitor", &["monitor", "notes"]),
                 ("org.pikkoos.Podcasts", &["podcasts"]),
                 ("org.pikkoos.Recorder", &["recorder"]),

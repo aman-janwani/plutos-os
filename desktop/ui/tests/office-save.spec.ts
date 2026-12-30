@@ -2,7 +2,7 @@
 // file or still unsaved: it never shows as saved when it isn't. The host is
 // src/lib/mock-appbridge.ts; the real one is Rust (apps/office).
 import { expect, test, type Page } from "@playwright/test";
-import { appCalls, emitApp, mountApp, fileCommand } from "./harness";
+import { appCalls, emitApp, mountApp, fileCommand, pickFrom } from "./harness";
 
 const BOOK = { name: "Untitled", saved: false, dirty: false, sheets: [{ name: "Sheet1", rows: 100, cols: 26 }] };
 const DECK_URL = "/__fixture/deck.js";
@@ -436,7 +436,7 @@ for (const e of EDITORS) {
   test(`${e.ns}: a picture chosen for one file isn't put in the next`, async ({ page }) => {
     await saved(page, { [`${e.ns}_add_image`]: { asset: "a".repeat(64), url: "/__fixture/none.png" } });
     if (e.ns === "slides") {
-      await slides(page).getByLabel("Layout").selectOption("Picture");
+      await pickFrom(slides(page), "Layout", "Picture");
       await press(page, "Save");
       await expect(tab(page, "First")).toBeVisible();
     }

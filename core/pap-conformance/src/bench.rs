@@ -173,6 +173,8 @@ fn invoke(d: &mut dyn Driver, i: u32) -> Value {
         params: Vec::new(),
         change_id: String::new(),
         deadline_unix_ms: deadline,
+        approved_risk: None,
+        expect: None,
     });
     let answered = wait_fine(d, WITHIN_MS, |s| s.results.contains_key(&request_id));
     let ms = ms_since(t);
@@ -221,6 +223,8 @@ fn flood(d: &mut dyn Driver, bytes: u64) -> Value {
         ],
         change_id: String::new(),
         deadline_unix_ms: d.now_ms() + WITHIN_MS,
+        approved_risk: None,
+        expect: None,
     });
     // Done: the target says so, and the tree read is whole (no snapshot
     // still owed after a resync).

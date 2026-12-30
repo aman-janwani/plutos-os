@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use ts_rs::{Config, TS, TypeVisitor};
 
 use crate::call::{App, DynApp, erase};
-use crate::ctx::{AppCtx, Host};
+use crate::ctx::{AppCtx, Host, Secret, SecretAsk, SecretFuture};
 use crate::route::{MAX_CALL_BYTES, Target, route};
 
 /// How long one call may wait before the test fails, unless
@@ -34,11 +34,22 @@ pub struct Harness {
 }
 
 #[derive(Default)]
-struct Events(RefCell<Vec<(String, Value)>>);
+struct Events {
+    sent: RefCell<Vec<(String, Value)>>,
+    /// What the desktop's prompt answers; `None`: cancelled.
+    secret: RefCell<Option<String>>,
+    asked: RefCell<Vec<SecretAsk>>,
+}
 
 impl Host for Events {
     fn emit(&self, event: &str, data: Value) {
-        self.0.borrow_mut().push((event.to_string(), data));
+        self.sent.borrow_mut().push((event.to_string(), data));
+    }
+
+    fn ask_secret(&self, ask: SecretAsk) -> SecretFuture {
+        self.asked.borrow_mut().push(ask);
+        let answer = self.secret.borrow().as_deref().map(Secret::new);
+        Box::pin(async move { answer })
     }
 }
 
@@ -103,9 +114,37 @@ impl Harness {
         reply(routed.id, answer)
     }
 
+    /// What the host does when a window closes (`closing_last`: the last
+    /// one) or the app is hidden (`false`).
+    pub fn flush(&self, closing_last: bool) {
+        self.app.flush(closing_last);
+    }
+
+    /// The app is launched again with `launch` (what its `parse_launch`
+    /// made of the flags) while its page listens.
+    pub fn launched_again(&self, launch: Value) {
+        self.app.launched_again(launch, &self.ctx);
+    }
+
+    /// The tabs its window's own top shows.
+    pub fn top_tabs(&self) -> &'static [&'static str] {
+        self.app.top_tabs()
+    }
+
     /// Every event the app has sent so far, oldest first.
     pub fn events(&self) -> Vec<(String, Value)> {
-        self.events.0.borrow().clone()
+        self.events.sent.borrow().clone()
+    }
+
+    /// What the desktop's password prompt answers from now on, as if the
+    /// person typed it; `None` (the default) is Cancel.
+    pub fn answer_secrets(&self, secret: Option<&str>) {
+        *self.events.secret.borrow_mut() = secret.map(str::to_owned);
+    }
+
+    /// Every time the app asked for a secret, oldest first.
+    pub fn secret_asks(&self) -> Vec<SecretAsk> {
+        self.events.asked.borrow().clone()
     }
 }
 

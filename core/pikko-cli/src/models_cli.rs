@@ -98,7 +98,7 @@ pub fn set(key: &str, id: &str) -> u8 {
     let key = match parse_key(key) {
         Ok(k) => k,
         Err(e) => {
-            println!("{e}");
+            eprintln!("{e}");
             return 2;
         }
     };

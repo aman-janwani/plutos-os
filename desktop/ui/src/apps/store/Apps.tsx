@@ -3,7 +3,7 @@
 import { useEffect } from "preact/hooks";
 import { LineIcon, type LineIconName } from "../../lib/LineIcon";
 import { useStore } from "./state";
-import { Card, Failed, Notes, Quiet, Rows, Section } from "./parts";
+import { Card, Failed, News, Notes, Quiet, Rows, Section } from "./parts";
 import { type View, sourceKey } from "./types";
 
 const TITLE = "Popular on Flathub";
@@ -54,29 +54,38 @@ function Popular({ word, label, lead }: { word: string; label: string; lead?: st
   const list = lists[word] ?? null;
   const cards = list && "ok" in list ? list.ok.cards : [];
   if (list === null || "error" in list || cards.length === 0) {
+    const apps = list && "ok" in list ? list.ok.apps : [];
     return (
-      <Section title={TITLE}>
-        <List word={word} label={label} />
-      </Section>
+      <>
+        <News events={list && "ok" in list ? list.ok.news : []} also={new Set(apps.map((a) => sourceKey(a.source, a.id)))} />
+        <Section title={TITLE}>
+          <List word={word} label={label} />
+        </Section>
+      </>
     );
   }
   const shown = new Set(cards.map((c) => sourceKey(c.source, c.id)));
   const rest = list.ok.apps.filter((a) => !shown.has(sourceKey(a.source, a.id)));
   const pictures = cards.map((c, i) => <Card key={sourceKey(c.source, c.id)} card={c} label={lead ? TITLE : undefined} big={lead !== undefined && i === 0} />);
+  const news = <News events={list.ok.news} also={new Set(rest.map((a) => sourceKey(a.source, a.id)))} />;
   const rows = rest.length > 0 ? <Rows label={label} apps={rest} /> : null;
   if (!lead) {
     return (
-      <Section title={TITLE}>
-        <Notes old={list.ok.old_line} />
-        <div class="cards">{pictures}</div>
-        {rows}
-      </Section>
+      <>
+        {news}
+        <Section title={TITLE}>
+          <Notes old={list.ok.old_line} />
+          <div class="cards">{pictures}</div>
+          {rows}
+        </Section>
+      </>
     );
   }
   return (
     <>
       <Notes old={list.ok.old_line} />
       <div class={cards.length > 1 ? "hero" : "hero alone"}>{pictures}</div>
+      {news}
       {rows ? <Section title={lead}>{rows}</Section> : null}
     </>
   );
