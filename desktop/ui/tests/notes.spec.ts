@@ -357,19 +357,32 @@ test.describe("on the day of the drawing", () => {
 });
 
 test("a list that can't be read says so, and Try again shows the notes", async ({ page }) => {
+  const asked = async () => (await appCalls(page)).filter((c) => c.call === "notes_list").length;
   await mountApp(page, "notes", { notes: NOTES, replies: { notes_list: { err: "The notes folder can't be read." } } });
   await expect(page.getByRole("alert")).toContainText("The notes folder can't be read.");
   await expect(page.getByRole("alert")).toContainText("Your notes can't be shown right now");
-  // Refused again: still the message, and Try again is ready for a third go.
-  await page.getByRole("button", { name: "Try again" }).click();
-  await expect.poll(async () => (await appCalls(page)).filter((c) => c.call === "notes_list").length).toBe(2);
+  // Mark this alert: a second failure must be a new one, so it is announced again.
+  await page.getByRole("alert").evaluate((el) => el.setAttribute("data-first", "1"));
+  const retry = page.locator(".list-failed button");
+  await retry.focus();
+  await page.keyboard.press("Enter");
+  await expect.poll(asked).toBe(2);
+  await expect(page.locator("[data-first]")).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(1);
   await expect(page.getByRole("alert")).toContainText("The notes folder can't be read.");
-  await expect(page.getByRole("button", { name: "Try again" })).not.toHaveAttribute("aria-disabled", "true");
-  // The host can read them the third time.
+  await expect(retry).toBeFocused();
+  await expect(retry).not.toHaveAttribute("aria-disabled", "true");
+  // The third time the host can read them, but slowly: the button is busy, and a second press asks nothing.
   await page.evaluate(() => {
     delete window.__mockApp!.replies["notes_list"];
+    window.__mockApp!.delays["notes_list"] = 1500;
   });
-  await page.getByRole("button", { name: "Try again" }).click();
+  await page.keyboard.press("Enter");
+  await expect(retry).toHaveAttribute("aria-disabled", "true");
+  await expect(retry).toHaveText("Trying again…");
+  await page.keyboard.press("Enter");
+  await retry.click({ force: true });
   await expect(page.getByRole("button", { name: "New note" })).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(await asked()).toBe(3);
 });
