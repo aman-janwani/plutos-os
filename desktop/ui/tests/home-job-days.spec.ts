@@ -31,6 +31,7 @@ test("a name leaves out when the job runs, wherever that is said", () => {
   expect(name("Every day at 6 in the evening, list my files")).toBe("List my files");
   expect(name("Every day at 6:30 pm, list my files")).toBe("List my files");
   expect(name("At 9 every evening, tell me what changed")).toBe("Tell me what changed");
+  expect(name("Every evening at 9 o'clock, tell me what changed")).toBe("Tell me what changed");
   expect(name("Can you tell me every morning what changed?")).toBe("Tell me what changed");
   expect(name("Could you tidy my downloads every Sunday evening?")).toBe("Tidy my downloads");
   // Still at most five words, and a job with no time keeps its own.
@@ -45,13 +46,23 @@ test("weekdays and more than one day are said plainly, not drafted as another jo
       "Plutos can't run a job on weekdays only yet. A job can run every day, or on one day of the week.",
     );
   }
-  for (const said of ["Every Monday and Friday at 8", "Every Monday, Wednesday and Friday, check my bills", "Every Tuesday or Thursday at 7, tidy my desktop"]) {
+  for (const said of [
+    "Every Monday and Friday at 8",
+    "Every Monday, Wednesday and Friday, check my bills",
+    "Every Tuesday or Thursday at 7, tidy my desktop",
+    // The second day said later, after "every" or after the first day's time.
+    "Every Tuesday and every Friday at 8, sort mail",
+    "Every Monday at 9 and Friday at 5, send report",
+  ]) {
     expect(draftFrom(said), said).toBeNull();
     expect(draftNotYet(said), said).toBe(
       "Plutos can't run a job on more than one day of the week yet. A job can run every day, or on one day of the week.",
     );
   }
-  // One day, every day and a question are as they were.
+  // One day, every day and a question are as they were, and a short word
+  // later in the job is not a second day.
+  expect(draftFrom("Every Monday, sort the photos of the beach and sun")).toMatchObject({ schedule: { kind: "weekly", day: "mon" } });
+  expect(draftFrom("Every Friday, tell me what changed since Monday")).toMatchObject({ schedule: { kind: "weekly", day: "fri" } });
   expect(draftFrom("Every Monday at 9 check my mail")).toMatchObject({ schedule: { kind: "weekly", day: "mon", at: "09:00" } });
   expect(draftFrom("Every Monday, check my mail and tell me")).toMatchObject({ schedule: { kind: "weekly", day: "mon", at: "18:00" } });
   for (const said of ["Every Monday at 9 check my mail", "Every day at 8, check my bills", "How many people commute every weekday?", "Find my electricity bill"]) {
