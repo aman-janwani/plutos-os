@@ -940,13 +940,15 @@ window.webkit = {
         const env = JSON.parse(message) as AppEnvelope;
         mock.calls.push(env.body);
         mock.tabs.push(env.tab);
+        const delay = mock.delays[env.body.call] ?? (env.body.call === "sheets_window" ? (mock.book?.windowDelayMs ?? 0) : 0);
+        // A held-back answer is held back whether it is an answer or a refusal.
+        const reply = (answer: { id: number; ok: unknown; err: string | null }): Promise<unknown> =>
+          delay > 0 ? new Promise((resolve) => setTimeout(() => resolve(answer), delay)) : Promise.resolve(answer);
         try {
           const ok = answerDoc(env.body);
-          const delay = mock.delays[env.body.call] ?? (env.body.call === "sheets_window" ? (mock.book?.windowDelayMs ?? 0) : 0);
-          if (delay > 0) return new Promise((resolve) => setTimeout(() => resolve({ id: env.id, ok, err: null }), delay));
-          return Promise.resolve({ id: env.id, ok, err: null });
+          return reply({ id: env.id, ok, err: null });
         } catch (e) {
-          if (e instanceof HostErr) return Promise.resolve({ id: env.id, ok: null, err: e.message });
+          if (e instanceof HostErr) return reply({ id: env.id, ok: null, err: e.message });
           throw e;
         }
       },
