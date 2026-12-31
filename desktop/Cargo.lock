@@ -4808,6 +4808,7 @@ dependencies = [
  "pikko-syscore",
  "serde",
  "signal-hook",
+ "tempfile",
  "wayland-client",
  "wayland-protocols",
  "zbus",
