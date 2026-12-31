@@ -157,3 +157,27 @@ fn the_waiting_count_follows_questions_put_and_answered() {
     agent.decline(Uuid::from_u128(2)).unwrap();
     assert_eq!(agent.waiting(), 0);
 }
+
+#[test]
+fn a_new_ask_on_the_home_keeps_an_older_question_waiting() {
+    // On the home an answered ask's question stays in the thread and can
+    // still be answered: a new ask must not take it off the mark.
+    let mut agent = DockAgent::new();
+    agent.begin_home();
+    agent.settle(Ok(approval(1)));
+    assert_eq!(agent.waiting(), 1);
+    agent.begin_home();
+    assert_eq!(agent.waiting(), 1, "still waiting after a new ask");
+    assert!(agent.approve(Uuid::from_u128(1)).is_ok());
+    assert_eq!(agent.waiting(), 0);
+}
+
+#[test]
+fn a_new_ask_on_the_dock_still_takes_the_place_of_its_card() {
+    // The dock shows one card in front: a new ask replaces it, as before.
+    let mut agent = DockAgent::new();
+    agent.begin();
+    agent.settle(Ok(approval(1)));
+    agent.begin();
+    assert_eq!(agent.waiting(), 0);
+}

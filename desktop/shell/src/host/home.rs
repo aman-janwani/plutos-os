@@ -330,9 +330,8 @@ impl Host {
     /// same one-answer rule as the dock's ask (a newer ask replaces an older
     /// one), but an alarm that is set is always shown.
     pub(super) async fn home_ask(self: Rc<Self>, text: String) {
-        let seq = self.dock_agent.borrow_mut().begin();
-        // A new ask takes the place of an older ask's question.
-        self.refresh_question_mark();
+        // Older questions stay in the thread, and still wait.
+        let seq = self.dock_agent.borrow_mut().begin_home();
         self.show_card(AgentCard::Working { place: None });
         let weak = Rc::downgrade(&self);
         let job = self.assistant.borrow().as_ref().map(|a| {
@@ -803,7 +802,7 @@ impl Host {
         if let Response::Refused { message, .. } | Response::Error { message } = &r {
             return Err(clean_text(message));
         }
-        let seq = self.dock_agent.borrow_mut().begin();
+        let seq = self.dock_agent.borrow_mut().begin_home();
         let card = self.dock_agent.borrow_mut().finish(seq, Ok(r));
         if let Some(card) = card {
             self.show_card(card);

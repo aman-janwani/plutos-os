@@ -444,11 +444,18 @@ impl DockAgent {
 
     /// A new ask: its answer replaces the answer to any older ask.
     pub fn begin(&mut self) -> u64 {
-        self.seq += 1;
-        self.settled = false;
         // The dock's card in front is the new ask's from now ("Thinking…"
         // replaces it): an approval there is no longer shown.
         self.unanswered.retain(|(o, _)| *o != CardOrigin::Ask);
+        self.begin_home()
+    }
+
+    /// A new ask on the home, as [`begin`](Self::begin), but its older
+    /// questions stay: the home's thread keeps their cards, which can still
+    /// be answered, so they still wait (the menu bar's mark).
+    pub fn begin_home(&mut self) -> u64 {
+        self.seq += 1;
+        self.settled = false;
         self.seq
     }
 
