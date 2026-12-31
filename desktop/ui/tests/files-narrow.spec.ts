@@ -10,9 +10,11 @@ test.use({ timezoneId: "UTC" });
 const READABLE = 120;
 
 async function open(page: Page, width: number, byKind: boolean) {
-  await page.setViewportSize({ width, height: 800 });
   await page.clock.setFixedTime(NOW);
+  // mountApp gives Files its 1200 px window; the window is then made narrower.
   await mountApp(page, "files", { fs: filesView() });
+  await page.setViewportSize({ width, height: 800 });
+  expect(await page.evaluate(() => window.innerWidth)).toBe(width);
   await showDocuments(page);
   if (byKind) {
     await page.getByRole("button", { name: "More", exact: true }).click();
