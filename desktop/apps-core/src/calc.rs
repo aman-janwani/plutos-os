@@ -305,12 +305,10 @@ impl Parser {
 /// exact answer (sin(180) is 0, not the 1.2e-16 that radians leave behind), and
 /// tan of 90 or 270 has none. Other angles go through radians as before.
 fn right_angle_or(name: &str, deg: f64) -> Result<f64, CalcError> {
-    let mut turn = deg % 360.0;
-    if turn < 0.0 {
-        turn += 360.0;
-    }
-    if turn % 90.0 == 0.0 {
-        let quarter = (turn / 90.0) as u8 % 4;
+    // The angle itself is tested: moving a negative one into 0..360 first
+    // would round a tiny one (-1e-14) up to exactly 360.
+    if deg % 90.0 == 0.0 {
+        let quarter = (deg / 90.0).rem_euclid(4.0) as u8;
         let exact = match (name, quarter) {
             ("sin", 0 | 2) | ("cos", 1 | 3) | ("tan", 0 | 2) => 0.0,
             ("sin", 1) | ("cos", 0) => 1.0,

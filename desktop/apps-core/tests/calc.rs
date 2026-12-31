@@ -241,3 +241,26 @@ fn other_angles_in_degrees_and_radians_are_as_before() {
     assert!(eval("sin(π)", SCI, RAD).unwrap().abs() < 1e-15);
     assert!(near(eval("tan(π/4)", SCI, RAD).unwrap(), 1.0, 1e-12));
 }
+
+// A tiny negative angle is not 360 degrees, nor one just past -90 a right
+// angle: each goes through radians, as the same angle on the positive side does.
+#[test]
+fn a_tiny_negative_angle_is_not_rounded_to_a_whole_turn() {
+    let want = (-0.00000000000001_f64).to_radians().sin();
+    assert_ne!(want, 0.0);
+    assert_eq!(eval("sin(-0.00000000000001)", SCI, DEG), Ok(want));
+}
+
+#[test]
+fn cos_just_past_minus_90_is_not_rounded_to_a_right_angle() {
+    let want = (-90.00000000000001_f64).to_radians().cos();
+    assert_ne!(want, 0.0);
+    assert_eq!(eval("cos(-90.00000000000001)", SCI, DEG), Ok(want));
+}
+
+#[test]
+fn tan_just_past_minus_90_has_an_answer() {
+    let want = (-90.00000000000001_f64).to_radians().tan();
+    assert!(want.is_finite());
+    assert_eq!(eval("tan(-90.00000000000001)", SCI, DEG), Ok(want));
+}
