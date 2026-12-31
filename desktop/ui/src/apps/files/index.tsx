@@ -402,7 +402,8 @@ function Files({ app }: { app: AppApi }) {
     const here = l.crumbs.length > 0 ? l.crumbs[l.crumbs.length - 1]!.token : requested;
     setListToken(here);
     setNext(l.next_offset);
-    if (!append) setStopped(l.stopped);
+    // `?? null`: a reply without the field is a page that looked everywhere.
+    if (!append) setStopped(l.stopped ?? null);
     setMoved([]);
     // What a job or New folder added since is in one of the later parts too.
     setRows((old) => (append ? [...old, ...l.entries.filter((e) => !old.some((r) => r.token === e.token))] : l.entries));
@@ -921,7 +922,7 @@ function Files({ app }: { app: AppApi }) {
       setView({ kind: "search", token });
       setRows(l.entries);
       setNext(null);
-      setStopped(l.stopped);
+      setStopped(l.stopped ?? null);
       setSelected([]);
       setCursor(null);
       setCrumbs([{ label: `Results for "${text.slice(0, 40)}"`, token }]);
@@ -1946,7 +1947,11 @@ function Files({ app }: { app: AppApi }) {
             {stopped !== null && (
               // "Nothing found." alone would say the file isn't there; the search only didn't get to it.
               <p class="stopped" role="status">
-                {!loading && rows.length === 0 ? "Nothing found, but the search stopped early, so some files may be missing." : "The search stopped early, so some files may be missing."}
+                {loading || filter !== "" || shown.length > 0
+                  ? "The search stopped early, so some files may be missing."
+                  : rows.length > 0
+                    ? "Only hidden files were found, and the search stopped early, so some files may be missing."
+                    : "Nothing found, but the search stopped early, so some files may be missing."}
               </p>
             )}
             <div
