@@ -160,7 +160,9 @@ fn is_domain(host: &str) -> bool {
         && (tld.to_ascii_lowercase().starts_with("xn--")
             || (tld.chars().count() >= 2
                 && tld.chars().any(char::is_alphabetic)
-                && tld.chars().all(|c| c.is_alphabetic() || is_combining_mark(c))))
+                && tld
+                    .chars()
+                    .all(|c| c.is_alphabetic() || is_combining_mark(c))))
 }
 
 /// Suggestions from history and bookmarks.
