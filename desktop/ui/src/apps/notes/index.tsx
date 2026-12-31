@@ -952,6 +952,11 @@ interface Boot {
 /** Waits for the list (and what start-up recovery kept), then draws Notes. */
 function Start({ app }: { app: AppApi }) {
   const [boot, setBoot] = useState<Boot | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [tries, setTries] = useState(0);
+  // How many asks failed: a new one is announced again, even with the same words.
+  const [failures, setFailures] = useState(0);
+  const [retrying, setRetrying] = useState(false);
   useEffect(() => {
     appCall({ call: "notes_list" }).then(
       (l) => {
@@ -962,12 +967,39 @@ function Start({ app }: { app: AppApi }) {
         } catch {
           restoredId = null;
         }
+        setProblem(null);
+        setRetrying(false);
         setBoot({ list: l as NotesListReply, restoredId });
       },
-      (e: unknown) => report("notes_list", e),
+      (e: unknown) => {
+        report("notes_list", e);
+        setProblem(words(e));
+        setFailures((n) => n + 1);
+        setRetrying(false);
+      },
     );
-  }, []);
-  return boot ? <Notes boot={boot} app={app} /> : null;
+  }, [tries]);
+  if (boot) return <Notes boot={boot} app={app} />;
+  if (problem === null) return null;
+  return (
+    <div class="list-failed">
+      <p key={failures} role="alert">
+        Your notes can't be shown right now. {problem}
+      </p>
+      <button
+        type="button"
+        class="quiet"
+        aria-disabled={retrying ? "true" : undefined}
+        onClick={() => {
+          if (retrying) return;
+          setRetrying(true);
+          setTries((n) => n + 1);
+        }}
+      >
+        {retrying ? "Trying again…" : "Try again"}
+      </button>
+    </div>
+  );
 }
 
 startApp((app) => <Start app={app} />, { look: "light" });
