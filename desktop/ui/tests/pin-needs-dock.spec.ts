@@ -66,10 +66,11 @@ const app = (stem: string, name: string, pinned = false): AppGridItem => ({
   kind: "builtin",
 });
 
-const grid: Event = {
+const appsGrid = (made: AppGridItem[] = []): Event => ({
   event: "apps_grid",
-  data: { builtin: [app("Files", "Files", true), app("Notes", "Notes")], made: [], web: [], can_make: false, store: false },
-};
+  data: { builtin: [app("Files", "Files", true), app("Notes", "Notes")], made, web: [], can_make: false, store: false },
+});
+const grid = appsGrid();
 
 test("apps grid: no pin switch before the host says, or with no dock", async ({ page }) => {
   for (const first of [[], [dock(false)]]) {
@@ -78,6 +79,18 @@ test("apps grid: no pin switch before the host says, or with no dock", async ({ 
     await page.locator(".open", { hasText: "Notes" }).hover();
     await expect(page.getByRole("switch")).toHaveCount(0);
   }
+});
+
+test("apps grid: with no dock, a built-in app has no card at all, and a made app keeps Remove", async ({ page }) => {
+  const made: AppGridItem = { desktop_id: "made-bread-timer", name: "Bread timer", pinned: false, kind: "made" };
+  await mount(page, "appsgrid", [dock(false), appsGrid([made])]);
+  const cell = (name: string) => page.locator(".cell", { has: page.locator(".open", { hasText: name }) });
+  await page.locator(".open", { hasText: "Notes" }).hover();
+  await expect(cell("Notes").locator(".cell-actions")).toHaveCount(0);
+  await page.locator(".open", { hasText: "Bread timer" }).hover();
+  await expect(cell("Bread timer").locator(".cell-actions")).toHaveCount(1);
+  await expect(cell("Bread timer").getByRole("button", { name: "Remove Bread timer" })).toBeVisible();
+  await expect(cell("Bread timer").getByRole("switch")).toHaveCount(0);
 });
 
 test("apps grid: the pin switch with a dock, and gone again when the dock goes", async ({ page }) => {
