@@ -425,6 +425,12 @@ fn sched_verb(verb: &str, rest: &[&str]) -> ExitCode {
             }
         }
         ("run", []) => {
+            // The timer is on wherever the package is (a standard Ubuntu too): there it has
+            // nothing to do, which is no failure. A Plutos install's faults still are.
+            if !backend::installed_as_plutos(&Ctx::from_env()) {
+                println!("{}", backend::WORDS_NOT_HERE);
+                return ExitCode::SUCCESS;
+            }
             if !is_root() {
                 return fail("this needs administrator rights");
             }
