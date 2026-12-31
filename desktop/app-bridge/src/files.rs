@@ -86,6 +86,25 @@ pub struct Listing {
     pub entries: Vec<Entry>,
     /// The `offset` to ask for the next page with, when there is one.
     pub next_offset: Option<u32>,
+    /// A search or smart folder that stopped before it looked everywhere:
+    /// which limit it reached. Then something not on the list may still be
+    /// there. Always none for a folder's page.
+    pub stopped: Option<SearchStop>,
+}
+
+/// Why a search or smart folder stopped early.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub enum SearchStop {
+    /// It took as long as a search may.
+    Time,
+    /// It looked at as many items as a search may.
+    Items,
+    /// There were folders deeper than a search goes.
+    Depth,
+    /// It found more than a list shows.
+    Results,
 }
 
 /// The reply to `FilesOpen`.

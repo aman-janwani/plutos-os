@@ -346,6 +346,7 @@ want=$( { for f in "$cc"/t_*.sh; do n=${f##*/t_}; n=${n%.sh}; [ "$n" = sp1_on_pi
           for f in "$root"/desktop/docker/session-tests/t_*.sh; do n=${f##*/t_}; echo "session ${n%.sh}"; done; } | sort)
 got=$(for k in 1 2 3; do python3 "$cc/shard.py" "$k" 3 || echo "shard.py failed"; done | sort)
 [ "$got" = "$want" ] || fail "the three shards of shard.py do not run every test exactly once"
+python3 "$cc/shard.py" --check || fail "desktop/docker/cc-tests/times.txt does not match the tests (above)"
 [ -f "$root/desktop/docker/cc-tests/t_pap_conformance.sh" ] || fail "the PAP conformance cc-test is gone"
 grep -q "^    branches: \[main, 'release/\*\*', 'integration-\*'\]$" "$ci" || fail "ci.yml does not run on pushes to main, release/** and integration-*"
 if grep -E "^    - cron: " "$ci" | grep -vq "'17 6 \* \* 1'"; then fail "ci.yml has a schedule other than Monday's labwc-upstream"; fi

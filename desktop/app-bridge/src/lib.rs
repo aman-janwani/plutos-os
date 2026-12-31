@@ -94,7 +94,7 @@ pub use displays::{DisplayHeadView, DisplayModeView, DisplaysReply};
 pub use files::{
     BinEmptyAsk, BinItem, BinListReply, Crumb, DriveView, Entry, ExtractReply, FileKind, FilesDone,
     JobEnd, JobState, JobView, JobsView, Listing, MovedItem, OpenReply, OpenWithApp, Place,
-    PlaceKind, Preview, SmartFolder, TrashDone, ZipView,
+    PlaceKind, Preview, SearchStop, SmartFolder, TrashDone, ZipView,
 };
 pub use input::{InputShortcutsReply, ShortcutRow};
 pub use language::{
