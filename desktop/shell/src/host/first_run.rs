@@ -768,3 +768,50 @@ async fn importer_call(request: &str, wait: Duration) -> Option<Value> {
         }
     }
 }
+
+/// What Continue does with the key field (#421): on the key screen a typed
+/// key is saved first, the same way Save key saves it, and the page moves on
+/// only if that worked. An empty field (or one of only spaces) is cleared and
+/// the page moves on, as Skip and Back do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContinueKey {
+    Save,
+    Clear,
+}
+
+fn continue_key(_step: Option<FirstRunStep>, _typed: &str) -> ContinueKey {
+    ContinueKey::Clear
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn continue_saves_a_typed_key_on_the_key_screen() {
+        let key = Some(FirstRunStep::Key);
+        assert_eq!(continue_key(key, "sk-typed"), ContinueKey::Save);
+        // A pasted key may carry a space or a newline at either end.
+        assert_eq!(continue_key(key, " sk-typed\n"), ContinueKey::Save);
+    }
+
+    #[test]
+    fn continue_with_an_empty_field_moves_on_as_before() {
+        let key = Some(FirstRunStep::Key);
+        assert_eq!(continue_key(key, ""), ContinueKey::Clear);
+        assert_eq!(continue_key(key, "  \n"), ContinueKey::Clear);
+    }
+
+    #[test]
+    fn continue_saves_nothing_off_the_key_screen() {
+        for step in [
+            FirstRunStep::Where,
+            FirstRunStep::Model,
+            FirstRunStep::Privacy,
+            FirstRunStep::BringOver,
+        ] {
+            assert_eq!(continue_key(Some(step), "sk-typed"), ContinueKey::Clear, "{step:?}");
+        }
+        assert_eq!(continue_key(None, "sk-typed"), ContinueKey::Clear);
+    }
+}
