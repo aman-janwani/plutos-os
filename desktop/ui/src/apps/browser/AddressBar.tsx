@@ -67,6 +67,21 @@ export function AddressBar({
 }) {
   const url = tab?.url ?? "";
   const input = useRef<HTMLInputElement>(null);
+  // True when the press that is about to give the bar its focus is a mouse press.
+  const pressFocus = useRef(false);
+  const pressedAt = useRef({ x: 0, y: 0, click: false });
+  // The release of a press that gave the bar its focus, wherever it lands. A click
+  // (left button, hardly moved) selects the address, because the caret would
+  // otherwise collapse the focus selection and typing would be appended to the
+  // address; a drag keeps its own selection. Any release ends the press.
+  const release = useRef((e: MouseEvent) => {
+    pressFocus.current = false;
+    const p = pressedAt.current;
+    if (!p.click || Math.hypot(e.clientX - p.x, e.clientY - p.y) > 3) return;
+    e.preventDefault();
+    input.current?.select();
+  }).current;
+  useEffect(() => () => window.removeEventListener("mouseup", release, true), [release]);
   // What is being typed; null while the bar shows the page's address.
   const [draft, setDraft] = useState<string | null>(null);
   const text = draft ?? url;
@@ -139,7 +154,20 @@ export function AddressBar({
           dir="ltr"
           disabled={disabled}
           value={text}
-          onFocus={() => input.current?.select()}
+          onFocus={() => {
+            // Keyboard focus selects the address. A mouse press that gives the focus
+            // doesn't: its release does (a click), or the drag selects for itself.
+            const byMouse = pressFocus.current;
+            pressFocus.current = false;
+            if (!byMouse) input.current?.select();
+          }}
+          onMouseDown={(e) => {
+            if (e.currentTarget === document.activeElement) return;
+            pressFocus.current = true;
+            pressedAt.current = { x: e.clientX, y: e.clientY, click: e.button === 0 };
+            // The release can land anywhere, outside the bar too.
+            window.addEventListener("mouseup", release, { capture: true, once: true });
+          }}
           onInput={(e) => {
             setDraft(e.currentTarget.value);
             setProblem(null);
@@ -161,6 +189,7 @@ export function AddressBar({
             }
           }}
           onBlur={() => {
+            pressFocus.current = false;
             if (draft === url) setDraft(null);
           }}
         />
