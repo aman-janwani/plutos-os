@@ -317,10 +317,21 @@ mod tests {
         a.abort(id);
     }
 
-    /// Pretends `id` last got a chunk `ago` ago, without waiting.
-    fn age(a: &mut Assembler, id: UploadId, ago: Duration) {
-        let up = a.uploads.get_mut(&id).unwrap();
-        up.last = Instant::now().checked_sub(ago).unwrap();
+    /// Pretends `id` last got a chunk `ago` ago, without waiting. False when
+    /// the machine hasn't been up that long, so the clock can't go back.
+    fn age(a: &mut Assembler, id: UploadId, ago: Duration) -> bool {
+        match Instant::now().checked_sub(ago) {
+            Some(t) => {
+                a.uploads.get_mut(&id).unwrap().last = t;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Lets `by` pass for the assembler, without waiting.
+    fn pass(a: &mut Assembler, by: Duration) {
+        a.expire(Instant::now() + by);
     }
 
     #[test]
@@ -328,8 +339,8 @@ mod tests {
         let mut a = Assembler::new();
         let id = a.begin(2, CAP).unwrap();
         a.put(id, 0, "a").unwrap();
-        age(&mut a, id, IDLE + Duration::from_secs(1));
-        assert_eq!(a.open_count(), 0);
+        pass(&mut a, IDLE + Duration::from_secs(1));
+        assert_eq!(a.uploads.len(), 0);
         assert_eq!(a.put(id, 1, "b"), Err(ChunkError::Unknown));
     }
 
@@ -344,23 +355,27 @@ mod tests {
     #[test]
     fn an_idle_upload_does_not_hold_a_place() {
         let mut a = Assembler::new();
-        let ids: Vec<_> = (0..MAX_OPEN).map(|_| a.begin(1, CAP).unwrap()).collect();
-        assert_eq!(a.begin(1, CAP), Err(ChunkError::TooManyUploads));
-        for id in ids {
-            age(&mut a, id, IDLE + Duration::from_secs(1));
+        for _ in 0..MAX_OPEN {
+            a.begin(1, CAP).unwrap();
         }
+        assert_eq!(a.begin(1, CAP), Err(ChunkError::TooManyUploads));
+        pass(&mut a, IDLE + Duration::from_secs(1));
         assert!(a.begin(1, CAP).is_ok());
     }
 
     #[test]
-    fn an_upload_that_got_a_chunk_lately_is_not_idle() {
+    fn a_chunk_restarts_the_idle_clock() {
         let mut a = Assembler::new();
-        let id = a.begin(3, CAP).unwrap();
-        for (seq, part) in ["a", "b", "c"].into_iter().enumerate() {
-            a.put(id, seq as u32, part).unwrap();
-            age(&mut a, id, IDLE - Duration::from_secs(1));
+        let id = a.begin(2, CAP).unwrap();
+        a.put(id, 0, "a").unwrap();
+        // Nearly idle for too long ...
+        if !age(&mut a, id, IDLE - Duration::from_secs(1)) {
+            return;
         }
-        assert_eq!(a.finish(id).unwrap(), "abc");
+        // ... but this chunk restarts the clock, so a little more time is fine.
+        a.put(id, 1, "b").unwrap();
+        pass(&mut a, Duration::from_secs(2));
+        assert_eq!(a.finish(id).unwrap(), "ab");
     }
 
     #[test]
