@@ -86,3 +86,49 @@ test("items on two drives without a Bin: the question doesn't say This drive", a
   await page.getByRole("button", { name: "Keep them", exact: true }).click();
   expect(await forever(page)).toEqual([]);
 });
+
+const hold = (page: Page) => page.evaluate(() => window.__mockApp!.held.push("files_delete_forever"));
+const release = (page: Page) => page.evaluate(() => window.__mockApp!.release("files_delete_forever"));
+
+test("while it deletes, Keep and Escape leave the card, which closes when it is done", async ({ page }) => {
+  await open(page);
+  await page.keyboard.press("Delete");
+  const ask = page.getByRole("heading", { name: "This drive has no Bin. Delete 1 item for good? This can't be undone." });
+  await expect(ask).toBeVisible();
+  await hold(page);
+  await page.getByRole("button", { name: "Delete forever" }).click();
+  await expect(page.getByRole("button", { name: "Deleting…" })).toBeVisible();
+  const keep = page.getByRole("button", { name: "Keep it", exact: true });
+  await expect(keep).toHaveAttribute("aria-disabled", "true");
+  await keep.click();
+  await keep.focus();
+  await page.keyboard.press("Escape");
+  await expect(ask).toBeVisible();
+  await expect(keep).toBeFocused();
+  // The host hasn't answered: the file is still there.
+  expect((await left(page)).documents).toContain("Bakery plan.docx");
+  await release(page);
+  await expect(ask).toBeHidden();
+  await expect(page.getByRole("status", { name: "Files" })).toContainText("Deleted 1 item.");
+  expect((await left(page)).documents).not.toContain("Bakery plan.docx");
+  expect(await forever(page)).toEqual([{ tokens: [BAKERY_PLAN] }]);
+});
+
+test("the Bin's Delete forever card stays too while it deletes", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: /^Bin/ }).click();
+  await page.getByRole("option", { name: /^Old notes\.txt/ }).click();
+  await page.keyboard.press("Delete");
+  const ask = page.getByRole("heading", { name: /^Delete 1 item forever\?/ });
+  await expect(ask).toBeVisible();
+  await hold(page);
+  await page.getByRole("button", { name: "Delete forever" }).click();
+  await expect(page.getByRole("button", { name: "Deleting…" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Keep it", exact: true }).click();
+  await expect(ask).toBeVisible();
+  expect((await left(page)).bin).toEqual(["Old notes.txt"]);
+  await release(page);
+  await expect(ask).toBeHidden();
+  expect((await left(page)).bin).toEqual([]);
+});

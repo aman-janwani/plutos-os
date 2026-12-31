@@ -304,6 +304,12 @@ function Files({ app }: { app: AppApi }) {
   const previewSeq = useRef(0);
   const statusTimer = useRef<number | undefined>(undefined);
   const answering = useRef(false);
+  /** A delete for good is under way (the ref for the handlers, the state for the buttons). */
+  const forgetting = useRef(false);
+  const [forgettingShown, setForgettingShown] = useState(false);
+  /** The card shown now, for what ends after an await. */
+  const cardNow = useRef<CardState | null>(null);
+  cardNow.current = card;
   const dragging = useRef<string[]>([]);
   const selectAfter = useRef<string | null>(null);
   /** A new name that is on its way, and the token of what gets it. */
@@ -540,6 +546,8 @@ function Files({ app }: { app: AppApi }) {
   }, [card]);
 
   const closeCard = () => {
+    // A delete for good that is under way can't be called off: its card stays until it ends.
+    if (forgetting.current) return;
     const c = card;
     if (c?.kind === "reply" && c.reply.kind === "card" && c.reply.data.kind === "needs_approval" && !answering.current) {
       // Closing is "Not now": nothing runs.
@@ -805,20 +813,32 @@ function Files({ app }: { app: AppApi }) {
     }
   };
 
-  const deleteForever = async (tokens: string[]) => {
-    if (answering.current) return;
+  /** Delete forever, from the card `from` (the Bin's, or the one for a drive with no Bin). While
+   * it runs, Keep and Escape do nothing; when it ends it closes that card only, never one
+   * opened since. */
+  const deleteForever = async (from: CardState, tokens: string[]) => {
+    if (answering.current || forgetting.current) return;
     answering.current = true;
+    forgetting.current = true;
+    setForgettingShown(true);
     setBusy(true);
+    let ended: CardState | null = null;
     try {
       const d = (await appCall({ call: "files_delete_forever", args: { tokens } })) as FilesDone;
-      setCard(null);
       done(d);
-      focusList();
     } catch (e) {
-      setCard({ kind: "error", message: words(e) });
+      ended = { kind: "error", message: words(e) };
     }
+    forgetting.current = false;
+    setForgettingShown(false);
     answering.current = false;
     setBusy(false);
+    if (cardNow.current === from) {
+      setCard(ended);
+      if (ended === null) focusList();
+    } else if (ended !== null) {
+      say(ended.message);
+    }
   };
 
   const restore = async () => {
@@ -1534,10 +1554,12 @@ function Files({ app }: { app: AppApi }) {
             headingRef={headingRef}
             actions={
               <>
-                <Button primary busy={busy} onClick={() => void deleteForever(card.tokens)}>
-                  Delete forever
+                <Button primary busy={busy} onClick={() => void deleteForever(card, card.tokens)}>
+                  {forgettingShown ? "Deleting…" : "Delete forever"}
                 </Button>
-                <Button onClick={closeCard}>{card.tokens.length === 1 ? "Keep it" : "Keep them"}</Button>
+                <Button busy={forgettingShown} onClick={closeCard}>
+                  {card.tokens.length === 1 ? "Keep it" : "Keep them"}
+                </Button>
               </>
             }
           />

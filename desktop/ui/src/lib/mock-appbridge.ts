@@ -155,6 +155,11 @@ export interface MockApp {
   /** How long the answer to a call takes to reach the page, by call name
    * (ms): the host did it at once. */
   delays: Record<string, number>;
+  /** Calls, by name, whose answer waits until `release` lets it go; the host does the
+   * work only then (what they change is still there until it does). */
+  held: string[];
+  /** Answers every held call of that name, and holds no more. */
+  release(call: string): void;
   /** Sheets: the workbook every `sheets_*` call works on, when set. */
   book: MockBook | null;
   /** The files exports made beside their document, by name. */
@@ -297,6 +302,9 @@ function convert(category: ConvCategory, from: string, to: string, value: string
   return (v * f[from]!) / f[to]!;
 }
 
+/** The calls `held` is holding, with what answers each. */
+let waiting: { call: string; answer: () => void }[] = [];
+
 const mock: MockApp = {
   notes: [],
   bin: [],
@@ -309,6 +317,13 @@ const mock: MockApp = {
   history: [],
   replies: {},
   delays: {},
+  held: [],
+  release(call: string) {
+    mock.held = mock.held.filter((c) => c !== call);
+    const go = waiting.filter((w) => w.call === call);
+    waiting = waiting.filter((w) => w.call !== call);
+    go.forEach((w) => w.answer());
+  },
   book: null,
   made: [],
   fs: null,
@@ -965,6 +980,19 @@ window.webkit = {
         const env = JSON.parse(message) as AppEnvelope;
         mock.calls.push(env.body);
         mock.tabs.push(env.tab);
+        if (mock.held.includes(env.body.call)) {
+          return new Promise((resolve) => {
+            const answer = () => {
+              try {
+                resolve({ id: env.id, ok: answerDoc(env.body), err: null });
+              } catch (e) {
+                if (!(e instanceof HostErr)) throw e;
+                resolve({ id: env.id, ok: null, err: e.message });
+              }
+            };
+            waiting.push({ call: env.body.call, answer });
+          });
+        }
         try {
           const ok = answerDoc(env.body);
           const delay = mock.delays[env.body.call] ?? (env.body.call === "sheets_window" ? (mock.book?.windowDelayMs ?? 0) : 0);
