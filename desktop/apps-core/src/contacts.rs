@@ -375,14 +375,15 @@ enum PhoneKey {
     /// Written with its country code, after a `+` or `00`: all its digits from there, without
     /// the "(0)" some write before the area code. `tail` is the last nine digits.
     Abroad { all: String, tail: String },
-    /// Its last nine digits.
-    Local(String),
+    /// Without one: its digits, without the 0 some start with (a trunk prefix), and its last
+    /// nine digits.
+    Local { digits: String, tail: String },
 }
 
 impl PhoneKey {
     fn tail(&self) -> &str {
         match self {
-            PhoneKey::Abroad { tail, .. } | PhoneKey::Local(tail) => tail,
+            PhoneKey::Abroad { tail, .. } | PhoneKey::Local { tail, .. } => tail,
         }
     }
 }
@@ -399,18 +400,27 @@ fn phone_key(s: &str) -> Option<PhoneKey> {
             all: phone_digits(&rest.replace("(0)", "")),
             tail,
         },
-        None => PhoneKey::Local(tail),
+        None => PhoneKey::Local {
+            digits: d.trim_start_matches('0').to_string(),
+            tail,
+        },
     })
 }
 
 /// Two numbers with a country code are the same when all their digits are, so
-/// "+1 212 555 0123" and "001 (212) 555-0123" match but "+1 312 555 0123" doesn't. Without a
-/// country code only the last nine digits can be compared, so "+971 50 123 4567" and
-/// "050 123 4567" match. Numbers shorter than seven digits never match anything.
+/// "+1 212 555 0123" and "001 (212) 555-0123" match but "+1 312 555 0123" doesn't. A number
+/// without one is the same as one with it when that one's digits end with its own, a leading 0
+/// left out: "050 123 4567" is "+971 50 123 4567", and "312 555 0123" isn't "+1 212 555 0123".
+/// Two without one are the same when their last nine digits are. Every match has the same last
+/// nine digits. Numbers shorter than seven digits never match anything.
 fn same_phone(a: &PhoneKey, b: &PhoneKey) -> bool {
     match (a, b) {
         (PhoneKey::Abroad { all: a, .. }, PhoneKey::Abroad { all: b, .. }) => a == b,
-        _ => a.tail() == b.tail(),
+        (PhoneKey::Abroad { all, .. }, PhoneKey::Local { digits, .. })
+        | (PhoneKey::Local { digits, .. }, PhoneKey::Abroad { all, .. }) => {
+            a.tail() == b.tail() && all.ends_with(digits.as_str())
+        }
+        (PhoneKey::Local { .. }, PhoneKey::Local { .. }) => a.tail() == b.tail(),
     }
 }
 
@@ -480,9 +490,19 @@ pub fn duplicates(people: &[Contact]) -> Vec<Duplicates> {
         i
     }
     let mut first_with: BTreeMap<(SameBecause, String), usize> = BTreeMap::new();
-    // Numbers with a country code by their last nine digits: these match a local number with
-    // them, but not each other, so every one is kept.
-    let mut abroad: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    // Who has which number with a country code, and which without, by the last nine digits: a
+    // number of one kind is compared (see `same_phone`) with every one of the other.
+    let numbers: Vec<Vec<PhoneKey>> = people
+        .iter()
+        .map(|c| {
+            c.phones
+                .iter()
+                .filter_map(|p| phone_key(&p.value))
+                .collect()
+        })
+        .collect();
+    let mut abroad: BTreeMap<String, Vec<(usize, &PhoneKey)>> = BTreeMap::new();
+    let mut local: BTreeMap<String, Vec<(usize, &PhoneKey)>> = BTreeMap::new();
     let mut reasons: Vec<(usize, usize, SameBecause)> = Vec::new();
     let mut join = |parent: &mut Vec<usize>, j: usize, i: usize, why| {
         reasons.push((j, i, why));
@@ -490,11 +510,7 @@ pub fn duplicates(people: &[Contact]) -> Vec<Duplicates> {
         parent[a.max(b)] = a.min(b);
     };
     for (i, c) in people.iter().enumerate() {
-        let phones: Vec<PhoneKey> = c
-            .phones
-            .iter()
-            .filter_map(|p| phone_key(&p.value))
-            .collect();
+        let phones = &numbers[i];
         let mut keys: BTreeSet<(SameBecause, String)> = BTreeSet::new();
         keys.extend(
             c.emails
@@ -505,7 +521,7 @@ pub fn duplicates(people: &[Contact]) -> Vec<Duplicates> {
         // A `+` can't be in a local key, which is digits only.
         keys.extend(phones.iter().map(|k| match k {
             PhoneKey::Abroad { all, .. } => (SameBecause::Phone, format!("+{all}")),
-            PhoneKey::Local(tail) => (SameBecause::Phone, tail.clone()),
+            PhoneKey::Local { tail, .. } => (SameBecause::Phone, tail.clone()),
         }));
         keys.extend(c.name_key().map(|k| (SameBecause::Name, k)));
         for key in keys {
@@ -517,21 +533,17 @@ pub fn duplicates(people: &[Contact]) -> Vec<Duplicates> {
                 }
             }
         }
-        let tails = |abroad: bool| -> BTreeSet<&str> {
-            let is = |k: &&PhoneKey| matches!(k, PhoneKey::Abroad { .. }) == abroad;
-            phones.iter().filter(is).map(PhoneKey::tail).collect()
-        };
-        for tail in tails(false) {
-            for &j in abroad.get(tail).into_iter().flatten() {
-                join(&mut parent, j, i, SameBecause::Phone);
+        for k in phones {
+            let (other, own) = match k {
+                PhoneKey::Abroad { .. } => (&local, &mut abroad),
+                PhoneKey::Local { .. } => (&abroad, &mut local),
+            };
+            for &(j, them) in other.get(k.tail()).into_iter().flatten() {
+                if j != i && same_phone(k, them) {
+                    join(&mut parent, j, i, SameBecause::Phone);
+                }
             }
-        }
-        for tail in tails(true) {
-            let local = (SameBecause::Phone, tail.to_string());
-            if let Some(&j) = first_with.get(&local).filter(|&&j| j != i) {
-                join(&mut parent, j, i, SameBecause::Phone);
-            }
-            abroad.entry(tail.to_string()).or_default().push(i);
+            own.entry(k.tail().to_string()).or_default().push((i, k));
         }
     }
     let mut groups: BTreeMap<usize, (Vec<usize>, BTreeSet<SameBecause>)> = BTreeMap::new();
