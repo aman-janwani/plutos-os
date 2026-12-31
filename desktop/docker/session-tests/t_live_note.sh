@@ -42,8 +42,8 @@ rig_assert_eq "$(cat "$TYPED")" "x" "the editor takes keys before the note start
 rig_spawn python3 "$PWD/desktop/docker/rig/clicklog.py" "$CLICKS" >"$RIG_OUT/live-note-clicklog.log" 2>&1
 sleep 2
 # Control: with no note yet, a click at the note's place reaches that window.
-"$CLICK" 720 15
-rig_wait '[ -s "$CLICKS" ]' 10 || rig_assert_eq "no click" "a click" "the click window gets a click with no note"
+"$CLICK" 720 15 2880 900
+rig_wait '[ -s "$CLICKS" ]' 10 || { cat "$RIG_OUT/live-note-clicklog.log" >&2; rig_assert_eq "no click" "a click" "the click window gets a click with no note"; }
 : >"$CLICKS"
 
 # --- the note
@@ -103,7 +103,7 @@ rig_wait '[ "$(cat "$TYPED")" = "xyz" ]' 10 ||
   rig_assert_eq "$(cat "$TYPED")" "xyz" "keys still reach the window that had them"
 
 # It takes no clicks: a click on the note reaches the window underneath.
-"$CLICK" 720 15
+"$CLICK" 720 15 2880 900
 rig_wait '[ -s "$CLICKS" ]' 10 || rig_assert_eq "no click" "a click" "a click on the note reaches the window below"
 rig_assert_eq "$(cat "$CLICKS")" "720 15" "the click arrives where it was made"
 kill -0 "$NOTE_PID" 2>/dev/null || rig_assert_eq "exited" "running" "the note is still running"
