@@ -69,6 +69,7 @@ export function AddressBar({
   const input = useRef<HTMLInputElement>(null);
   // True between a mouse press that gives the bar its focus and its release.
   const freshClick = useRef(false);
+  const pressedAt = useRef({ x: 0, y: 0 });
   // What is being typed; null while the bar shows the page's address.
   const [draft, setDraft] = useState<string | null>(null);
   const text = draft ?? url;
@@ -150,15 +151,17 @@ export function AddressBar({
             // Only the main button: a right or middle click must not select all (a
             // select-all before a middle-click paste can put the address on PRIMARY).
             freshClick.current = e.button === 0 && e.currentTarget !== document.activeElement;
+            pressedAt.current = { x: e.clientX, y: e.clientY };
           }}
           onMouseUp={(e) => {
             if (!freshClick.current) return;
             freshClick.current = false;
-            const el = e.currentTarget;
-            // A drag picked something of its own: leave it.
-            if (el.selectionStart !== el.selectionEnd) return;
+            // A drag picked something of its own: leave it. (The selection can't
+            // tell a drag from a click here: focus made it the whole address, and the
+            // caret only collapses it after this event.)
+            if (Math.hypot(e.clientX - pressedAt.current.x, e.clientY - pressedAt.current.y) > 3) return;
             e.preventDefault();
-            el.select();
+            e.currentTarget.select();
           }}
           onInput={(e) => {
             setDraft(e.currentTarget.value);
