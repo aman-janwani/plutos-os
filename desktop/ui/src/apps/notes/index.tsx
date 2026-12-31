@@ -27,7 +27,6 @@ import type { NotesSummary } from "../../gen/apps/NotesSummary";
 import type { NoteView } from "../../gen/apps/NoteView";
 import type { Recovered } from "../../gen/apps/Recovered";
 import { appCall, onAppMenu, onHostEvent } from "@plutos/app/appbridge";
-import { Button } from "@plutos/app/components/Button";
 import { WHERE_TAG } from "@plutos/app/components/Card";
 import { registerUndoVerb, registerVerb, type VerbResult } from "@plutos/app/pap/verbs";
 import { type AppApi, startApp } from "@plutos/app";
@@ -979,7 +978,9 @@ function Start({ app }: { app: AppApi }) {
   return (
     <div class="list-failed">
       <p role="alert">Your notes can't be shown right now. {problem}</p>
-      <Button onClick={() => setTries((n) => n + 1)}>Try again</Button>
+      <button type="button" class="quiet" onClick={() => setTries((n) => n + 1)}>
+        Try again
+      </button>
     </div>
   );
 }
