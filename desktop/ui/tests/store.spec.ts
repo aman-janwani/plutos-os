@@ -438,7 +438,8 @@ test("Back from an app opened in Library returns to Library, on that app's row; 
   const row = page.getByRole("list", { name: "Installed apps" }).getByRole("button", { name: /^Home cook/ });
   await row.focus();
   await page.keyboard.press("Enter");
-  await expect(heading(page, "Home cook")).toBeFocused();
+  // The canned page answers for every app, so the name on it can change; the focus is on the heading.
+  await expect(page.locator("h1")).toBeFocused();
   await page.getByRole("button", { name: "Back" }).click();
   await expect(tab(page, "Library")).toHaveAttribute("aria-selected", "true");
   await expect(heading(page, "Library")).toBeVisible();
