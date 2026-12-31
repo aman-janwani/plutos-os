@@ -27,6 +27,7 @@ import type { NotesSummary } from "../../gen/apps/NotesSummary";
 import type { NoteView } from "../../gen/apps/NoteView";
 import type { Recovered } from "../../gen/apps/Recovered";
 import { appCall, onAppMenu, onHostEvent } from "@plutos/app/appbridge";
+import { Button } from "@plutos/app/components/Button";
 import { WHERE_TAG } from "@plutos/app/components/Card";
 import { registerUndoVerb, registerVerb, type VerbResult } from "@plutos/app/pap/verbs";
 import { type AppApi, startApp } from "@plutos/app";
@@ -952,6 +953,8 @@ interface Boot {
 /** Waits for the list (and what start-up recovery kept), then draws Notes. */
 function Start({ app }: { app: AppApi }) {
   const [boot, setBoot] = useState<Boot | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [tries, setTries] = useState(0);
   useEffect(() => {
     appCall({ call: "notes_list" }).then(
       (l) => {
@@ -962,12 +965,23 @@ function Start({ app }: { app: AppApi }) {
         } catch {
           restoredId = null;
         }
+        setProblem(null);
         setBoot({ list: l as NotesListReply, restoredId });
       },
-      (e: unknown) => report("notes_list", e),
+      (e: unknown) => {
+        report("notes_list", e);
+        setProblem(words(e));
+      },
     );
-  }, []);
-  return boot ? <Notes boot={boot} app={app} /> : null;
+  }, [tries]);
+  if (boot) return <Notes boot={boot} app={app} />;
+  if (problem === null) return null;
+  return (
+    <div class="list-failed">
+      <p role="alert">Your notes can't be shown right now. {problem}</p>
+      <Button onClick={() => setTries((n) => n + 1)}>Try again</Button>
+    </div>
+  );
 }
 
 startApp((app) => <Start app={app} />, { look: "light" });
