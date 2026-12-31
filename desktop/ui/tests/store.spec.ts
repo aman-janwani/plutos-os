@@ -432,6 +432,26 @@ test("Charts: Back returns to the same row of the same chart, and one install sa
   await expect(page.getByRole("status").filter({ hasText: "Waiting for your OK in the dock" })).toHaveCount(1);
 });
 
+test("Back from an app opened in Library returns to Library, on that app's row; from a search it returns to the results", async ({ page }) => {
+  await store(page);
+  await tab(page, "Library").click();
+  const row = page.getByRole("list", { name: "Installed apps" }).getByRole("button", { name: /^Home cook/ });
+  await row.focus();
+  await page.keyboard.press("Enter");
+  await expect(heading(page, "Home cook")).toBeFocused();
+  await page.getByRole("button", { name: "Back" }).click();
+  await expect(tab(page, "Library")).toHaveAttribute("aria-selected", "true");
+  await expect(heading(page, "Library")).toBeVisible();
+  await expect(row).toBeFocused();
+  // A search result still comes back to the results.
+  await search(page);
+  await page.getByRole("list", { name: "Results" }).getByRole("button", { name: /^Little Harbour/ }).first().click();
+  await expect(heading(page, "Little Harbour")).toBeFocused();
+  await page.getByRole("button", { name: "Back" }).click();
+  await expect(heading(page, "Results for “harbour”")).toBeVisible();
+  await expect(page.getByRole("list", { name: "Results" })).toBeVisible();
+});
+
 test("Charts: no ratings leaves the installs, and no answer says why", async ({ page }) => {
   await store(page, { store_charts: { ...CHARTS, rated: null } });
   await tab(page, "Charts").click();
