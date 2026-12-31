@@ -34,6 +34,7 @@ use pikko_login::session::{SessionRef, own_session, set_locked_hint};
 use pikko_ringer::client;
 use pikko_shell_core::a11y::{A11Y_SCHEMA, INTERFACE_SCHEMA, web_zoom_level};
 use pikko_shell_core::agent::AgentClient;
+use pikko_shell_core::menubar::{ClockFormat, time_text};
 use pikko_signin_core::slept::held_text;
 use pikko_web_host::password::PasswordField;
 use pikko_web_host::scheme;
@@ -170,7 +171,8 @@ impl Lock {
                 .unwrap_or_default();
             let held = shellinfo::held_count().await.and_then(held_text);
             let ev = Event::LockView {
-                time: now.format("%H:%M").to_string(),
+                // As the menu bar shows it: 12-hour time when the person picked it.
+                time: time_text(now.hour() as u8, now.minute() as u8, clock_format()),
                 date: now.format("%A %-d %B").to_string(),
                 cards,
                 held,
@@ -655,6 +657,21 @@ fn main() -> ExitCode {
     });
     app.run_with_args::<&str>(&[]);
     ExitCode::from(exit.get())
+}
+
+/// The person's clock format (Settings' 12-hour or 24-hour time), read as
+/// the menu bar reads it: 24-hour when GNOME's schema isn't installed (a
+/// missing schema would abort the process, so look first).
+fn clock_format() -> ClockFormat {
+    const KEY: &str = "clock-format";
+    let known = gio::SettingsSchemaSource::default()
+        .and_then(|s| s.lookup(INTERFACE_SCHEMA, true))
+        .is_some_and(|s| s.has_key(KEY));
+    if known {
+        ClockFormat::from_setting(&gio::Settings::new(INTERFACE_SCHEMA).string(KEY))
+    } else {
+        ClockFormat::H24
+    }
 }
 
 fn start(app: &gtk4::Application, exit: Rc<Cell<u8>>) -> Option<Rc<Lock>> {
