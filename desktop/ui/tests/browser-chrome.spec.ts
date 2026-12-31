@@ -68,6 +68,38 @@ test("the address bar opens what was typed and shows where the page is", async (
   await expect(address(page)).toHaveValue("https://example.com/");
 });
 
+const TWO: BrowserState = {
+  tabs: [tab({ id: 1, url: "https://one.example/", title: "One" }), tab({ id: 2, url: "https://two.example/", title: "Two" })],
+  front: 1,
+  refused: false,
+};
+
+test("half-typed address text stays with its tab", async ({ page }) => {
+  await open(page, TWO);
+  await expect(address(page)).toHaveValue("https://one.example/");
+  await address(page).fill("half typed in one");
+  // Another tab comes to the front: its own address shows, not the typed text.
+  await emitApp(page, { event: "browser_state", data: { ...TWO, front: 2 } });
+  await expect(address(page)).toHaveValue("https://two.example/");
+  // Enter there opens that tab's address, never the text typed in the other tab.
+  await address(page).press("Enter");
+  const typed = (await appCalls(page)).filter((c) => c.call === "browser_navigate").map((c) => (c.args as { input: string }).input);
+  expect(typed).not.toContain("half typed in one");
+  // Going back to the first tab shows its address; the draft was dropped.
+  await emitApp(page, { event: "browser_state", data: { ...TWO, front: 1 } });
+  await expect(address(page)).toHaveValue("https://one.example/");
+});
+
+test("half-typed address text does not outlast the page moving to another address", async ({ page }) => {
+  await open(page, TWO);
+  await address(page).fill("half typed");
+  await emitApp(page, {
+    event: "browser_state",
+    data: { ...TWO, tabs: [tab({ id: 1, url: "https://moved.example/", title: "Moved" }), TWO.tabs[1]!] },
+  });
+  await expect(address(page)).toHaveValue("https://moved.example/");
+});
+
 test("a refused address says why in plain words", async ({ page }) => {
   await open(page);
   await setReply(page, "browser_navigate", { err: "Type a full web address, starting with https://." });
