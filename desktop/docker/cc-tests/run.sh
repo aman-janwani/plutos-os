@@ -55,6 +55,13 @@ if [ -n "$shard" ]; then
   echo "shard $shard: ${names[*]} (SP1: $CC_SESSION_TESTS)"
 fi
 
+# Without the test-hook labwc every test fails with compositor errors that say
+# nothing about the cause; say what to run instead.
+if [ ! -f "$RIG_LABWC" ] || [ ! -x "$RIG_LABWC" ]; then
+  echo "run.sh: $RIG_LABWC is not built: run os/pikko-labwc/build-run.sh --test-hooks on the host" >&2
+  exit 2
+fi
+
 # A test that hangs fails after this many seconds instead of holding the job
 # until CI cancels it. timeout signals the test's whole process group, so the
 # rig it started (labwc, buses, windows) goes with it.
