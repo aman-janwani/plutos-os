@@ -108,13 +108,17 @@ const TWINS: Record<string, string> = {
 /** Proto messages with no JSON twin of their own: list wrappers (sent as
  * plain arrays), ParamValue (PapPageInvoke.params is a record) and Hello
  * (the compositor's hello request says it instead). */
-const NO_TWIN = new Set(["IdList", "U32List", "RelationList", "ParamValue", "Hello"]);
+// InvokeExpect: what the helper judged a press on an outside page as (Task
+// 45m); the page reads it with readExpect (pap/outside.ts), beside the invoke.
+const NO_TWIN = new Set(["IdList", "U32List", "RelationList", "ParamValue", "Hello", "InvokeExpect"]);
 /** Proto fields with no JSON twin: the page sends strings inline, so the
  * string table (new_strings) is the host's alone, and a test build of the
  * host stamps its idle frames itself (test_sent_unix_us, Task 30). */
 // site_ref: a web document's site, set only by the helper from what the
 // browser reports (Task 44a); a page never names its own.
-const HOST_ONLY = new Set(["new_strings", "test_sent_unix_us", "site_ref"]);
+// approved_risk and expect: the helper's, sent beside the invoke's data
+// (approvedRisk, expect), never part of what a page's invoke holds (Task 45m).
+const HOST_ONLY = new Set(["new_strings", "test_sent_unix_us", "site_ref", "approved_risk", "expect"]);
 /** Fields a page frame (Pap*Frame) has beside its body: header fields. */
 const FRAME_HEADER = new Set(["seq", "kind"]);
 

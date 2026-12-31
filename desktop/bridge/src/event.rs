@@ -5,7 +5,9 @@ use pikko_ipc::Where;
 use pikko_syscore::canned::CannedAsk;
 
 use crate::call::{AiPlaces, PowerAction, Side};
-use crate::home::{HomeAssistantMode, HomeClockRow, HomeFile, HomeJob, HomeJobEventKind};
+use crate::home::{
+    HomeAssistantMode, HomeClockRow, HomeFile, HomeJob, HomeJobEventKind, HomeOfferKind,
+};
 use crate::teach::{TeachMark, TeachRect};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -657,6 +659,17 @@ pub enum Event {
         of: Option<u32>,
         approval: Option<Uuid>,
     },
+    /// A suggestion for a job the person repeats, right after the run that
+    /// made the repeat. `text` and `make_label` are agentd's fixed words with
+    /// the job's name; the page shows them as text only. Answered with
+    /// `home_offer_answer`.
+    HomeOffer {
+        id: Uuid,
+        job: Uuid,
+        kind: HomeOfferKind,
+        text: String,
+        make_label: String,
+    },
     /// Files found by an ask (the answer to `home_ask`).
     HomeFiles {
         message: String,
@@ -691,6 +704,14 @@ pub enum Event {
     /// to an app the person opened from a card.
     HomeLayout {
         panel: bool,
+    },
+    /// The host gave the home the keyboard (a Super tap, Ask Plutos,
+    /// Super+D) and brought it up over open windows (`held`): the page is
+    /// plain white and says what is open (`open`: the apps' names, each
+    /// once). `held: false` when it goes back under them.
+    HomeHeld {
+        held: bool,
+        open: Vec<String>,
     },
     /// The bundled wallpaper behind the home (`None`: a picture of the
     /// person's own), so the words on it can be read.

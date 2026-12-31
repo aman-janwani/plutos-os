@@ -66,6 +66,7 @@ const DEFAULTS: &[(&str, Tier)] = &[
     ("storage.delete", Tier::AsksFirst),
     ("storage.purge", Tier::AsksFirst),
     ("apps.install", Tier::AsksFirst),
+    ("apps.update", Tier::AsksFirst),
     ("apps.remove", Tier::AsksFirst),
     ("apps.uninstall", Tier::AsksFirst),
     ("apps.make", Tier::AsksFirst),
@@ -76,6 +77,10 @@ const DEFAULTS: &[(&str, Tier)] = &[
     ("screen.send", Tier::AsksFirst),
     ("screen.delete", Tier::AsksFirst),
     ("screen.spend", Tier::AsksFirst),
+    // Connectors (SPEC-0033): every call to another service asks, whatever
+    // the server says about its tools. `connector.<id>.read`, `.change`,
+    // `.send`, `.delete`; paying is `payment.connector.<id>` (User only).
+    ("connector.*", Tier::AsksFirst),
 ];
 
 /// The stricter of two tiers: `UserOnly`, then `Off`, then `AsksFirst`, then `JustDoesIt`.
@@ -105,6 +110,17 @@ fn matches(pattern: &str, action: &str) -> bool {
         Some(prefix) => action.starts_with(prefix) && action[prefix.len()..].starts_with('.'),
         None => pattern == action,
     }
+}
+
+/// The most specific of `entries` that covers `action`, with its specificity.
+fn most_specific<'a>(
+    entries: impl Iterator<Item = (&'a str, Tier)>,
+    action: &str,
+) -> Option<(usize, Tier)> {
+    entries
+        .filter(|(p, _)| matches(p, action))
+        .max_by_key(|(p, _)| specificity(p))
+        .map(|(p, t)| (specificity(p), t))
 }
 
 fn default_tier(action: &str) -> Option<Tier> {
@@ -242,12 +258,34 @@ fn must_ask(action: &str) -> bool {
         .iter()
         .any(|p| action.starts_with(p))
         && action != "apps.revert")
-        || action == "network.disconnect"
-        || action == "files.delete"
-        // A file that runs by itself at sign-in.
-        || action == crate::tools::files_write::SIGN_IN_ACTION
-        // Sending, deleting and spending on screen can't be taken back.
-        || matches!(action, "screen.send" | "screen.delete" | "screen.spend")
+        || ALWAYS_ASK.contains(&action)
+        // What reaches another service can't be taken back here.
+        || action.starts_with("connector.")
+}
+
+/// Single actions held to "asks first" (the families above are held whole).
+/// A file that runs by itself at sign-in, and sending, deleting and spending
+/// on screen, can't be taken back.
+const ALWAYS_ASK: [&str; 6] = [
+    "network.disconnect",
+    "files.delete",
+    crate::tools::files_write::SIGN_IN_ACTION,
+    "screen.send",
+    "screen.delete",
+    "screen.spend",
+];
+
+/// True for an action (or a `family.*` name) that is held to "asks first"
+/// whatever is chosen, so a request to let it "just do it" can be answered
+/// honestly.
+pub fn always_asks(action: &str) -> bool {
+    if must_ask(action) {
+        return true;
+    }
+    // `screen.*` covers screen.send, which is held, whatever else it covers.
+    action
+        .strip_suffix('*')
+        .is_some_and(|family| ALWAYS_ASK.iter().any(|a| a.starts_with(family)))
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -279,21 +317,20 @@ impl Policy {
         if default_tier(action) == Some(Tier::UserOnly) {
             return Tier::UserOnly;
         }
-        // The most specific entry wins; at equal specificity the user's choice wins.
-        let from_defaults = DEFAULTS
-            .iter()
-            .filter(|(p, _)| matches(p, action))
-            .map(|(p, t)| ((specificity(p), 0u8), *t));
-        let from_user = self
-            .overrides
-            .iter()
-            .filter(|(p, _)| matches(p, action))
-            .map(|(p, t)| ((specificity(p), 1u8), *t));
-        let tier = from_defaults
-            .chain(from_user)
-            .max_by_key(|(rank, _)| *rank)
-            .map(|(_, t)| t)
-            .unwrap_or(Tier::AsksFirst);
+        let built_in = most_specific(DEFAULTS.iter().map(|(p, t)| (*p, *t)), action);
+        let chosen = most_specific(self.overrides.iter().map(|(p, t)| (p.as_str(), *t)), action);
+        let tier = match (built_in, chosen) {
+            (None, None) => Tier::AsksFirst,
+            (Some((_, b)), None) => b,
+            (None, Some((_, u))) => u,
+            // The user's choice wins over a built-in entry that is no more
+            // specific than it.
+            (Some((bs, _)), Some((us, u))) if us >= bs => u,
+            // A choice for a whole family covers every action in it: it may
+            // hold a more specific built-in entry back (turn it off, or make it
+            // ask), never let it do more.
+            (Some((_, b)), Some((_, u))) => stricter(b, u),
+        };
         if tier == Tier::JustDoesIt && (self.safe_mode || must_ask(action)) {
             Tier::AsksFirst
         } else {
