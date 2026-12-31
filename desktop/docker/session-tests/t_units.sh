@@ -123,7 +123,8 @@ glib-compile-schemas --strict --dry-run "$D/schemas" ||
   rig_assert_eq "invalid" "valid" "the shell's schema compiles"
 grep -q "<default>\['org.pikkoos.Files.desktop', 'org.pikkoos.Terminal.desktop', 'firefox_firefox.desktop', 'firefox.desktop', 'org.pikkoos.Notes.desktop', 'org.pikkoos.Office.desktop', 'org.pikkoos.Calculator.desktop'\]</default>" \
   "$D/schemas/org.pikkoos.shell.gschema.xml" || rig_assert_eq "missing" "pinned-apps" "the dock's default pins"
-for b in A-Tab A-S-Tab A-F4 W-Left W-Right W-Up W-S-Left W-S-Right W-h W-plus W-minus; do
+for b in A-Tab A-S-Tab A-F4 W-Left W-Right W-Up W-S-Left W-S-Right W-h W-plus W-equal W-S-plus W-KP_Add \
+  W-minus W-S-underscore W-KP_Subtract; do
   grep -q "<keybind key=\"$b\">" "$D/labwc/rc.xml" || rig_assert_eq "missing" "$b" "rc.xml lists the window keybinds"
 done
 # Super+D is Pikko's (keyboard into the dock): labwc's own show-desktop
