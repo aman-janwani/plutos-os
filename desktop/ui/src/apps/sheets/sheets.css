@@ -16,7 +16,6 @@
   --line: var(--hairline);
 }
 .sheets button,
-.sheets select,
 .sheets input,
 .sheets textarea {
   font-family: var(--font-ui);
@@ -30,7 +29,6 @@
   cursor: pointer;
 }
 .sheets button:focus-visible,
-.sheets select:focus-visible,
 .sheets input:focus-visible,
 .sheets textarea:focus-visible,
 .sheets .grid:focus-visible {
@@ -41,7 +39,6 @@
   opacity: 0.55;
   cursor: default;
 }
-.sheets select,
 .sheets input[type="text"],
 .sheets textarea {
   padding: 5px 8px;
@@ -50,11 +47,7 @@
   background: var(--key);
   font-weight: var(--fw-regular);
 }
-.sheets select option {
-  color: var(--ink);
-}
 /* A field on the soft-fill side bar is white. */
-.side-panel select,
 .side-panel input[type="text"],
 .side-panel textarea {
   background: var(--page);
@@ -284,8 +277,12 @@
   user-select: none;
   unicode-bidi: plaintext;
 }
+/* A number lines up at the right edge. One too wide for its column keeps its
+   start and ends in "…", so it never reads as a smaller number. */
 .cell.num {
-  justify-content: flex-end;
+  display: block;
+  line-height: 27px;
+  text-align: right;
   font-variant-numeric: tabular-nums;
 }
 .cell.error {

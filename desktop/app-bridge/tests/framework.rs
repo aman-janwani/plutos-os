@@ -30,6 +30,9 @@ const PILOT: Entry = Entry {
     owns: &["monitor"],
     pap: true,
     make: None,
+    flags: &[],
+    launch: None,
+    top_icon: None,
 };
 
 #[test]

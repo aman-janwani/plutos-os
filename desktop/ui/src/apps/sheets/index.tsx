@@ -53,12 +53,17 @@ const FORMATS: { value: SheetFormat; label: string }[] = [
   { value: "date", label: "Date" },
 ];
 
+/** One cell's edit; with `fmt`, the cell gets that number format too. */
+type CellEdit = { row: number; col: number; input: string; fmt?: SheetFormat };
+
 interface CellStep {
   sheet: number;
-  /** What the cells held before: putting these back undoes the step. */
-  back: { row: number; col: number; input: string }[];
+  /** What the cells held before, with their formats: putting these back undoes the step. */
+  back: CellEdit[];
   /** What the step put in them: putting these in again redoes it. */
   again: { row: number; col: number; input: string }[];
+  /** A change of one cell's number format (the edits are then empty). */
+  format?: { row: number; col: number; back: SheetFormat; again: SheetFormat };
 }
 
 /** A chart added, moved, resized or taken off: where it was and where it went,
@@ -372,6 +377,8 @@ function Sheets({ app }: { app: AppApi }) {
     try {
       const r = (await appCall({ call: "sheets_set_cell", args: { book, sheet: sh, row, col, input: text } })) as {
         cells?: CellData[];
+        /** The cell as it was, its format too: typing a date may have given it the Date format. */
+        was?: CellEdit[];
         unsupported?: string;
         message?: string;
       };
@@ -383,7 +390,7 @@ function Sheets({ app }: { app: AppApi }) {
         return false;
       }
       put(r.cells ?? []);
-      record({ sheet: sh, back: [{ row, col, input: before }], again: [{ row, col, input: text }] });
+      record({ sheet: sh, back: r.was ?? [{ row, col, input: before }], again: [{ row, col, input: text }] });
       setDraft(null);
       setMessage(null);
       markChanged();
@@ -459,7 +466,12 @@ function Sheets({ app }: { app: AppApi }) {
     const { book } = cur.current;
     try {
       await track(writing, async () => {
-        const r = (await appCall({ call: "sheets_apply", args: { book, sheet: one.sheet, edits: one[what] } })) as { cells?: CellData[] };
+        const f = one.format;
+        const r = (await appCall(
+          f
+            ? { call: "sheets_set_format", args: { book, sheet: one.sheet, row: f.row, col: f.col, fmt: f[what] } }
+            : { call: "sheets_apply", args: { book, sheet: one.sheet, edits: one[what] } },
+        )) as { cells?: CellData[] };
         // Another workbook is shown by now: these cells aren't its.
         if (cur.current.book !== book) return;
         to.current.push(one);
@@ -555,11 +567,13 @@ function Sheets({ app }: { app: AppApi }) {
   const setFormat = async (fmt: SheetFormat) => {
     if (!(await commit()) || cur.current.opening > 0) return;
     const { sheet: sh, row, col, book } = cur.current;
+    const before = cells.current.get(keyOf(row, col))?.fmt ?? "general";
     try {
       await track(writing, async () => {
         const r = (await appCall({ call: "sheets_set_format", args: { book, sheet: sh, row, col, fmt } })) as { cells?: CellData[] };
         if (cur.current.book !== book) return;
         put(r.cells ?? []);
+        if (before !== fmt) record({ sheet: sh, back: [], again: [], format: { row, col, back: before, again: fmt } });
         markChanged();
       });
     } catch (e) {
@@ -768,10 +782,15 @@ function Sheets({ app }: { app: AppApi }) {
   const writeStep = async (book: number, sh: number, edits: CellInput[], back: CellInput[], history: boolean): Promise<CellInput[]> => {
     stays(book);
     const got = await track(writing, async () => {
-      const r = (await appCall({ call: "sheets_apply", args: { book, sheet: sh, edits } })) as { cells?: CellData[] };
+      const r = (await appCall({ call: "sheets_apply", args: { book, sheet: sh, edits } })) as { cells?: CellData[]; was?: CellEdit[] };
       const cells = r.cells ?? [];
       // Another workbook is shown by now: these cells aren't its.
       if (cur.current.book !== book) return cells;
+      // Taking it back puts each cell's format back too (a date may have given it the Date format).
+      for (const b of back) {
+        const fmt = r.was?.find((w) => w.row === b.row && w.col === b.col)?.fmt;
+        if (fmt) b.fmt = fmt;
+      }
       put(cells);
       if (history) record({ sheet: sh, back, again: edits.map(({ row, col, input }) => ({ row, col, input })) });
       // Taken back for the agent: what was undone before it may not fit any more.
@@ -1087,13 +1106,13 @@ function Sheets({ app }: { app: AppApi }) {
         const r = (await appCall({
           call: "sheets_apply",
           args: { book, sheet: sh, edits: edits.map((e) => ({ row: e.row, col: e.col, input: e.input })) },
-        })) as { cells?: CellData[] };
+        })) as { cells?: CellData[]; was?: CellEdit[] };
         // Another workbook is shown by now: neither these cells nor the step back are its.
         if (cur.current.book !== book) return;
         put(r.cells ?? []);
         record({
           sheet: sh,
-          back: edits.map((e) => ({ row: e.row, col: e.col, input: e.before })),
+          back: r.was ?? edits.map((e) => ({ row: e.row, col: e.col, input: e.before })),
           again: edits.map((e) => ({ row: e.row, col: e.col, input: e.input })),
         });
         markChanged();
@@ -1352,6 +1371,7 @@ function Sheets({ app }: { app: AppApi }) {
         <Grid
           totalRows={totalRows}
           totalCols={totalCols}
+          lastCol={Math.min(totalCols - 1, Math.max(sheetInfo?.cols ?? 0, 26) - 1)}
           cells={cells.current}
           version={version}
           row={sel.row}

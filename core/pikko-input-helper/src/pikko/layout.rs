@@ -169,12 +169,16 @@ impl Transform {
 }
 
 /// `frame` (a copy in the screen's own pixel order) the way up the person
-/// sees it. A copy that isn't turned is given back as it is.
+/// sees it. A copy that isn't turned is given back as it is, and so is one
+/// whose buffer isn't width x height x 4 bytes (it is not read past its end).
 pub fn upright(frame: RgbaFrame, t: Transform) -> RgbaFrame {
-    if t == Transform::Normal {
+    let (w, h) = (frame.width, frame.height);
+    let size = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|n| n.checked_mul(4));
+    if t == Transform::Normal || size != Some(frame.rgba.len()) {
         return frame;
     }
-    let (w, h) = (frame.width, frame.height);
     let (uw, uh) = t.upright_size(w, h);
     let mut rgba = vec![0u8; frame.rgba.len()];
     for y in 0..h {
@@ -729,6 +733,28 @@ mod tests {
             swapping,
             [false, true, false, true, false, true, false, true]
         );
+    }
+
+    /// A buffer that is not width x height x 4 bytes is given back as it is,
+    /// not read past its end: `frame_to_png` then refuses it.
+    #[test]
+    fn a_wrong_sized_buffer_is_not_turned_and_does_not_panic() {
+        for t in Transform::ALL {
+            for len in [0, 3, 15, 17] {
+                let copy = RgbaFrame {
+                    width: 2,
+                    height: 2,
+                    rgba: vec![7; len],
+                };
+                assert_eq!(upright(copy.clone(), t), copy, "{t:?} with {len} bytes");
+            }
+        }
+        let huge = RgbaFrame {
+            width: u32::MAX,
+            height: u32::MAX,
+            rgba: vec![0; 4],
+        };
+        assert_eq!(upright(huge.clone(), Transform::R90), huge);
     }
 
     /// KB #75: for each of the eight transforms, a copy of a turned screen
