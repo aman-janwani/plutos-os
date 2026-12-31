@@ -55,6 +55,7 @@ const NEVER_PREFIXES: &[&str] = &[
 /// pay, delete, submit, install or remove an app, change Plutos's settings.
 const ASK_PREFIXES: &[&str] = &[
     "files.delete",
+    "files.startup",
     "storage.",
     "apps.",
     "online.",

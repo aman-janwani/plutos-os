@@ -13,8 +13,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ViewerChunk } from "../../gen/apps/ViewerChunk";
 import type { ViewerInfoReply } from "../../gen/apps/ViewerInfoReply";
-import { followContrast } from "../../lib/a11y";
-import { appCall, onAppMenu, onHostEvent } from "@plutos/app/appbridge";
+import { appCall, onAppMenu } from "@plutos/app/appbridge";
 import { type AppApi, startApp } from "@plutos/app";
 import "./viewer.css";
 
@@ -116,6 +115,7 @@ function Viewer({ app }: { app: AppApi }) {
   const [raw, setRaw] = useState("");
   const [next, setNext] = useState<number | null>(null);
   const [lossy, setLossy] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null);
   const [more, setMore] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
   const [zoom, setZoom] = useState(() => restoredZoom(app.restored));
   const [prose, setProse] = useState(false);
@@ -177,6 +177,11 @@ function Viewer({ app }: { app: AppApi }) {
         setMore({ busy: false, error: words(e) });
       },
     );
+  };
+
+  const edit = (): void => {
+    setRefused(null);
+    appCall({ call: "viewer_edit" }).catch((e: unknown) => setRefused(words(e)));
   };
 
   const zoomTo = (z: number): void => {
@@ -323,34 +328,32 @@ function Viewer({ app }: { app: AppApi }) {
           </pre>
         )}
       </div>
-      {next !== null || lossy || more.error !== null ? (
-        <div class="bar" data-part="more">
-          {next !== null ? (
-            <>
-              <span role="status">Showing the first {Math.round(next / (1024 * 1024))} MB.</span>
-              <button type="button" class="primary" disabled={more.busy} onClick={showMore}>
-                Show more
-              </button>
-            </>
-          ) : null}
-          {lossy ? <span class="lossy">Some characters couldn't be read and show as {"\u{FFFD}"}.</span> : null}
-          {more.error !== null ? (
-            <span class="error" role="alert">
-              {more.error}
-            </span>
-          ) : null}
-        </div>
-      ) : null}
+      <div class="bar" data-part="more">
+        {next !== null ? (
+          <>
+            <span role="status">Showing the first {Math.round(next / (1024 * 1024))} MB.</span>
+            <button type="button" class="primary" disabled={more.busy} onClick={showMore}>
+              Show more
+            </button>
+          </>
+        ) : null}
+        {lossy ? <span class="lossy">Some characters couldn't be read and show as {"\u{FFFD}"}.</span> : null}
+        {more.error !== null ? (
+          <span class="error" role="alert">
+            {more.error}
+          </span>
+        ) : null}
+        {refused !== null ? (
+          <span class="error" role="alert">
+            {refused}
+          </span>
+        ) : null}
+        <button type="button" class="edit" onClick={edit}>
+          Edit
+        </button>
+      </div>
     </main>
   );
 }
 
-// High contrast (hc.css) when the system asks for it, or when the host says
-// {"event":"contrast","data":{"high":true}}, as Clock does: the white page's
-// lines turn ink and its quiet words deepen.
-const contrast = followContrast();
-onHostEvent((e) => {
-  const event = e as { event?: unknown; data?: { high?: unknown } } | null;
-  if (event?.event === "contrast") contrast(event.data?.high === true);
-});
 startApp((app) => <Viewer app={app} />, { look: "light" });

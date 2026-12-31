@@ -25,6 +25,7 @@ import { Accessibility } from "./pages/Accessibility";
 import { Apps } from "./pages/Apps";
 import { Appearance } from "./pages/Appearance";
 import { Bluetooth } from "./pages/Bluetooth";
+import { Connectors } from "./pages/Connectors";
 import { Developers } from "./pages/Developers";
 import { Displays } from "./pages/Displays";
 import { Input } from "./pages/Input";
@@ -51,6 +52,7 @@ const BODY: Record<PageId, () => ComponentChild> = {
   appearance: Appearance,
   notifications: Notifications,
   ai: Ai,
+  connectors: Connectors,
   accounts: Accounts,
   language: Language,
   accessibility: Accessibility,
