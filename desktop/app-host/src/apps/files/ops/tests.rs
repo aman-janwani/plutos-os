@@ -122,11 +122,17 @@ fn trash_on_a_drive_without_a_bin_names_what_stays() {
     let done: TrashDone = desk.call(AppCall::FilesTrash { tokens }).unwrap();
     assert_eq!(done.no_bin, [a, b]);
     assert_eq!((done.count, done.failed), (1, 2));
-    assert_eq!(done.message, "Moved 1 item to the Bin. This drive has no Bin.");
+    assert_eq!(
+        done.message,
+        "Moved 1 item to the Bin. This drive has no Bin."
+    );
     assert_eq!(desk.tree("bin"), ["keep.txt"]);
     let mut left = desk.tree("media");
     left.sort();
-    assert_eq!(left, ["STICK", "STICK/a.txt", "STICK/b.txt", "STICK/stay.txt"]);
+    assert_eq!(
+        left,
+        ["STICK", "STICK/a.txt", "STICK/b.txt", "STICK/stay.txt"]
+    );
 }
 
 /// The yes: exactly what the reply named is deleted, and what went to the

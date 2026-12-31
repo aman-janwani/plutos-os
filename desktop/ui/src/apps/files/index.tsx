@@ -7,7 +7,9 @@
 //
 // Nothing here decides what is allowed. A drop, a paste, a rename and a delete
 // are requests; the host checks each one and says in words why it refused.
-// Delete forever exists only in the Bin and asks first.
+// Delete forever exists only in the Bin, and for what Delete left where it was
+// because its drive has no Bin (#478, only when the person pressed Delete, never
+// for the agent's files.move_to_bin). It always asks first.
 //
 // The agent reads Files by its keys (PAP): each row carries its file token in
 // its key (`files.item.<token>`), and the verbs take those tokens, never a
@@ -42,6 +44,7 @@ import type { Place } from "../../gen/apps/Place";
 import type { PlaceKind } from "../../gen/apps/PlaceKind";
 import type { Preview } from "../../gen/apps/Preview";
 import type { SmartFolder } from "../../gen/apps/SmartFolder";
+import type { TrashDone } from "../../gen/apps/TrashDone";
 import type { Where } from "../../gen/Where";
 import { appCall, onAppMenu } from "@plutos/app/appbridge";
 import { registerVerb, type VerbResult } from "@plutos/app/pap/verbs";
@@ -241,6 +244,9 @@ interface Kept {
   zip_done?: boolean;
 }
 
+/** The question for what couldn't go to the Bin because its drive has none (#478). */
+const noBinForever = (n: number): string =>
+  `This drive has no Bin. Delete ${n === 1 ? "1 item" : `${n} items`} for good? This can't be undone.`;
 const forever = (n: number): string =>
   n === 1
     ? "Delete 1 item forever? Snapshots don't cover the bin, so this can't be undone."
@@ -782,7 +788,10 @@ function Files({ app }: { app: AppApi }) {
       return;
     }
     try {
-      done((await appCall({ call: "files_trash", args: { tokens } })) as FilesDone);
+      const d = (await appCall({ call: "files_trash", args: { tokens } })) as TrashDone;
+      done(d);
+      // What has no Bin stays where it is until the person says to delete it for good.
+      if (d.no_bin.length > 0) setCard({ kind: "forever", tokens: d.no_bin, message: noBinForever(d.no_bin.length) });
     } catch (e) {
       fail(e);
     }
@@ -1379,7 +1388,7 @@ function Files({ app }: { app: AppApi }) {
     if (!r) return refused(NOT_HERE);
     if (latest.current.renaming === token) return refused("That item is being renamed right now.");
     try {
-      const d = (await appCall({ call: "files_trash", args: { tokens: [token] } })) as FilesDone;
+      const d = (await appCall({ call: "files_trash", args: { tokens: [token] } })) as TrashDone;
       done(d);
       return d.count === 1 ? { status: "done", message: d.message } : failed(d.message || "That couldn't be moved to the Bin.");
     } catch (e) {
