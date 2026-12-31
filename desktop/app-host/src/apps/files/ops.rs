@@ -20,7 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gtk4::gio::{self, prelude::*};
 use gtk4::glib;
 use pikko_app_bridge::token::TokenTable;
-use pikko_app_bridge::{Entry, FilesDone, OpenReply, OpenWithApp, PasteMode};
+use pikko_app_bridge::{Entry, FilesDone, OpenReply, OpenWithApp, PasteMode, TrashDone};
 use pikko_apps_core::files::{
     Copied, FileId, Kind, UndoStep, display_name, kind_of, unique_name, valid_new_name,
 };
@@ -697,7 +697,7 @@ fn set_mode(copy: impl AsFd, facts: &Stat) {
 
 // --------------------------------------------------------------------- trash
 
-pub async fn trash(files: &Files, ctx: &AppCtx, tokens: &[String]) -> Result<FilesDone, String> {
+pub async fn trash(files: &Files, ctx: &AppCtx, tokens: &[String]) -> Result<TrashDone, String> {
     let mut paths: Vec<(String, PathBuf)> = Vec::new();
     let mut failed = 0u32;
     let mut why: Option<String> = None;
@@ -764,11 +764,12 @@ pub async fn trash(files: &Files, ctx: &AppCtx, tokens: &[String]) -> Result<Fil
         }
         message.push_str(&w);
     }
-    Ok(FilesDone {
+    Ok(TrashDone {
         message,
         count: ok,
         failed,
         undoable,
+        no_bin: Vec::new(),
     })
 }
 

@@ -22,8 +22,14 @@ use crate::apps::files::{LINK_OUTSIDE, NOT_A_FOLDER_HERE, OUTSIDE, launch_view};
 use crate::backend::AppBackend;
 use crate::window::Launch;
 
-/// A Bin that is a folder.
-struct Bin(PathBuf);
+/// A Bin that is a folder, and the places that have none (as some drives).
+struct Bin(PathBuf, RefCell<Vec<PathBuf>>);
+
+impl Bin {
+    fn covers(&self, p: &Path) -> bool {
+        !self.1.borrow().iter().any(|none| p.starts_with(none))
+    }
+}
 
 #[async_trait(?Send)]
 impl TrashStore for Bin {
@@ -31,11 +37,18 @@ impl TrashStore for Bin {
         paths
             .iter()
             .map(|p| {
+                if !self.covers(p) {
+                    return Err(TrashError::Unsupported);
+                }
                 fs::rename(p, self.0.join(p.file_name().unwrap()))
                     .map(|()| None)
                     .map_err(|e| TrashError::Failed(e.to_string()))
             })
             .collect()
+    }
+
+    async fn has_bin(&self, p: &Path) -> bool {
+        self.covers(p)
     }
 
     async fn list(&self) -> Result<Vec<TrashEntry>, String> {
@@ -86,6 +99,7 @@ pub(crate) struct Desk {
     pub(crate) root: PathBuf,
     pub(crate) home: PathBuf,
     sticks: Rc<Sticks>,
+    bin: Rc<Bin>,
     files: Files,
     pub(crate) ctx: AppCtx,
     /// How often a page would have heard that its jobs changed.
@@ -120,12 +134,13 @@ impl Desk {
             ..Jobs::new(undo.clone(), root.join("state/files-jobs.json"))
         };
         let home = root.join("home");
+        let bin = Rc::new(Bin(root.join("bin"), RefCell::default()));
         Desk {
             files: Files {
                 undo,
                 jobs: Rc::new(jobs),
                 ..Files::with_parts(
-                    Rc::new(Bin(root.join("bin"))),
+                    bin.clone(),
                     sticks.clone(),
                     MediaDirs(vec![root.join("media")]),
                 )
@@ -134,6 +149,7 @@ impl Desk {
             root,
             home,
             sticks,
+            bin,
             told,
             said,
             main: glib::MainContext::new(),
@@ -410,9 +426,14 @@ impl Desk {
     }
 
     /// Plugs a stick in, or pulls them all out.
-    fn stick(&mut self, at: Option<&Path>) {
+    pub(crate) fn stick(&mut self, at: Option<&Path>) {
         *self.sticks.0.borrow_mut() = at.into_iter().map(Path::to_path_buf).collect();
         self.call::<Value>(AppCall::FilesDrives).unwrap();
+    }
+
+    /// `at` is on a drive that has no Bin.
+    pub(crate) fn no_bin(&self, at: &Path) {
+        self.bin.1.borrow_mut().push(at.to_path_buf());
     }
 
     /// What Undo says, and how much it took back.

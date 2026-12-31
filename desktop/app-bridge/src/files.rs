@@ -122,6 +122,22 @@ pub struct FilesDone {
     pub undoable: bool,
 }
 
+/// The reply to `FilesTrash`: a [`FilesDone`], and the items that stayed
+/// where they are because their drive has no Bin. The page may offer to
+/// delete exactly those for good (`FilesDeleteForever`), after asking.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct TrashDone {
+    pub message: String,
+    /// How many items went to the Bin.
+    pub count: u32,
+    /// How many did not (those in `no_bin` among them).
+    pub failed: u32,
+    pub undoable: bool,
+    /// The tokens, as they were sent, of the items whose drive has no Bin.
+    pub no_bin: Vec<String>,
+}
+
 /// One item in the Bin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../ui/src/gen/apps/")]

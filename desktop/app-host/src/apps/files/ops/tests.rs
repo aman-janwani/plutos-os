@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use pikko_app_bridge::AppCall;
+use pikko_app_bridge::{AppCall, TrashDone};
 
 use super::*;
 use crate::apps::files::zip::tests::Desk;
@@ -93,4 +93,77 @@ fn a_link_in_a_new_folders_place_is_not_followed() {
     });
     assert!(copied.is_err(), "{copied:?}");
     assert_eq!(fs::read_dir(&mail).unwrap().count(), 0);
+}
+
+/// A stick that has no Bin, with `a.txt`, `b.txt` and `stay.txt` on it, and
+/// `keep.txt` in home.
+fn stick_without_a_bin(desk: &mut Desk) -> PathBuf {
+    let stick = desk.root.join("media/STICK");
+    fs::create_dir_all(&stick).unwrap();
+    for name in ["a.txt", "b.txt", "stay.txt"] {
+        fs::write(stick.join(name), name).unwrap();
+    }
+    fs::write(desk.home.join("keep.txt"), "Soup").unwrap();
+    desk.stick(Some(&stick));
+    desk.no_bin(&stick);
+    stick
+}
+
+/// Delete on a drive with no Bin (#478): the reply names what couldn't go,
+/// and nothing is deleted until the person says so.
+#[test]
+fn trash_on_a_drive_without_a_bin_names_what_stays() {
+    let mut desk = Desk::new();
+    let stick = stick_without_a_bin(&mut desk);
+    let keep = desk.token(&desk.home.join("keep.txt"));
+    let a = desk.token(&stick.join("a.txt"));
+    let b = desk.token(&stick.join("b.txt"));
+    let tokens = vec![keep, a.clone(), b.clone()];
+    let done: TrashDone = desk.call(AppCall::FilesTrash { tokens }).unwrap();
+    assert_eq!(done.no_bin, [a, b]);
+    assert_eq!((done.count, done.failed), (1, 2));
+    assert_eq!(done.message, "Moved 1 item to the Bin. This drive has no Bin.");
+    assert_eq!(desk.tree("bin"), ["keep.txt"]);
+    let mut left = desk.tree("media");
+    left.sort();
+    assert_eq!(left, ["STICK", "STICK/a.txt", "STICK/b.txt", "STICK/stay.txt"]);
+}
+
+/// The yes: exactly what the reply named is deleted, and what went to the
+/// Bin stays there.
+#[test]
+fn delete_forever_takes_only_what_had_no_bin() {
+    let mut desk = Desk::new();
+    let stick = stick_without_a_bin(&mut desk);
+    let keep = desk.token(&desk.home.join("keep.txt"));
+    let a = desk.token(&stick.join("a.txt"));
+    let b = desk.token(&stick.join("b.txt"));
+    let tokens = vec![keep, a, b];
+    let done: TrashDone = desk.call(AppCall::FilesTrash { tokens }).unwrap();
+    let tokens = done.no_bin;
+    let gone: FilesDone = desk.call(AppCall::FilesDeleteForever { tokens }).unwrap();
+    assert_eq!((gone.count, gone.failed), (2, 0));
+    assert_eq!(gone.message, "Deleted 2 items.");
+    assert_eq!(desk.tree("media"), ["STICK", "STICK/stay.txt"]);
+    assert_eq!(desk.tree("bin"), ["keep.txt"]);
+}
+
+/// Delete forever outside the Bin is only for a drive that has none: a file
+/// in home, or on a stick that has a Bin, stays where it is.
+#[test]
+fn delete_forever_leaves_what_could_go_to_the_bin() {
+    let mut desk = Desk::new();
+    let stick = desk.root.join("media/STICK");
+    fs::create_dir_all(&stick).unwrap();
+    fs::write(stick.join("a.txt"), "a").unwrap();
+    fs::write(desk.home.join("keep.txt"), "Soup").unwrap();
+    desk.stick(Some(&stick));
+    let tokens = vec![
+        desk.token(&desk.home.join("keep.txt")),
+        desk.token(&stick.join("a.txt")),
+    ];
+    let gone: FilesDone = desk.call(AppCall::FilesDeleteForever { tokens }).unwrap();
+    assert_eq!((gone.count, gone.failed), (0, 2));
+    assert_eq!(desk.tree("media"), ["STICK", "STICK/a.txt"]);
+    assert_eq!(desk.tree("home"), ["keep.txt"]);
 }
