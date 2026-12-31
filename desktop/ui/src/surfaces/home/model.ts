@@ -248,8 +248,12 @@ const A_STYLE = new RegExp(
 const EVERY = /\b(?:every|each)\s+(day|morning|evening|night|afternoon|weekday|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b(?:\s+(morning|evening|night|afternoon))?/i;
 /** More days after the first: "and Friday", ", Wednesday and Friday", "or Thu". */
 const MORE_DAYS = /^(?:\s*(?:,|and\b|or\b|&)\s*(?:and\s+|or\s+)?(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b)+/i;
-/** The job's clock time said right after when it runs: " at 9", ", at 8:30 pm". */
-const CLOCK_NEXT = /^\s*,?\s*at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b/i;
+/** Another day said later in the text: "and every Friday", "and Friday at
+ * 5", ", Sunday". Full names only, so "the beach and sun" is not one. */
+const LATER_DAY = /(?:,|&|\band\b|\bor\b)\s*(?:every\s+|each\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b/i;
+/** The job's clock time said right after when it runs: " at 9", ", at 8:30
+ * pm", " at 9 o'clock". */
+const CLOCK_NEXT = /^\s*,?\s*at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b(?:\s*o['’]?clock\b)?/i;
 /** The job's clock time said right before when it runs: "At 9 every evening". */
 const CLOCK_BEFORE = /\bat\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*$/i;
 
@@ -321,7 +325,7 @@ function readJob(text: string): HomeJobSpec | string | null {
     // weekdays as every day, or Monday and Friday as Mondays (#417).
     if (word === "weekday") return WEEKDAYS_NOT_YET;
     const dayEnd = every.index + every[0].indexOf(every[1]!) + every[1]!.length;
-    if (DAYS.some((d) => word.startsWith(d)) && MORE_DAYS.test(t.slice(dayEnd))) return DAYS_NOT_YET;
+    if (DAYS.some((d) => word.startsWith(d)) && (MORE_DAYS.test(t.slice(dayEnd)) || LATER_DAY.test(t.slice(dayEnd)))) return DAYS_NOT_YET;
     // The part of the day: "every evening", "every Sunday evening", or one
     // said right after the job's clock time ("every day at 6 in the
     // evening"), never one that is part of the job ("tell me what happened
