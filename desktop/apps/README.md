@@ -123,6 +123,9 @@ After adding or changing an app's folder, from `desktop/ui`:
 npm run apps:gen
 ```
 
+On Linux, after a rig run, use `CARGO_TARGET_DIR=../../target/host npm run apps:gen`
+instead, for the reason given below.
+
 That needs both Rust and Node on your computer. The interface's container
 (`desktop/docker/ui-run.sh`) has Node but no Rust, so `npm run apps:gen` fails
 there with `cargo: not found`. Without Node, run the same three steps from the
@@ -135,8 +138,8 @@ desktop/docker/ui-run.sh node scripts/gen-appicons.mjs
 ```
 
 `CARGO_TARGET_DIR=target/host` keeps your own build files in a folder of their
-own: the rig's container leaves `desktop/target` for itself, and cargo on your
-computer can't write there after any rig run.
+own: on Linux, after a rig run, the rig's container owns `desktop/target`, and
+cargo on your computer can't write there.
 
 The last step runs in the interface's container, which can't write in
 `desktop/ui` until you have run the one `find ... chmod` line in
