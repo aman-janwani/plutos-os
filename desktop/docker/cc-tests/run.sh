@@ -12,12 +12,6 @@ cd "$HERE/../../.." || exit 1
 
 export RIG_LABWC=/src/os/pikko-labwc/out/test/usr/bin/labwc
 export RIG_TRUSTED=1
-# Without the test-hook labwc every test fails with compositor errors that say
-# nothing about the cause; say what to run instead (--list needs no labwc).
-if [ ! -f "$RIG_LABWC" ] || [ ! -x "$RIG_LABWC" ]; then
-  echo "run.sh: $RIG_LABWC is not built: run os/pikko-labwc/build-run.sh --test-hooks on the host" >&2
-  exit 2
-fi
 # The rig has no npm: what embeds the UI (the shell, Plutos Browser) takes the
 # prebuilt desktop/ui/dist (desktop/docker/ui-run.sh npm run build:test). Set
 # for every test, so a crate built by one test with it is not rebuilt without
@@ -59,6 +53,13 @@ if [ -n "$shard" ]; then
     exit 0
   fi
   echo "shard $shard: ${names[*]} (SP1: $CC_SESSION_TESTS)"
+fi
+
+# Without the test-hook labwc every test fails with compositor errors that say
+# nothing about the cause; say what to run instead.
+if [ ! -f "$RIG_LABWC" ] || [ ! -x "$RIG_LABWC" ]; then
+  echo "run.sh: $RIG_LABWC is not built: run os/pikko-labwc/build-run.sh --test-hooks on the host" >&2
+  exit 2
 fi
 
 # A test that hangs fails after this many seconds instead of holding the job
