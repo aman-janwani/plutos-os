@@ -46,7 +46,11 @@ function Camera({ app }: { app: AppApi }) {
       const ev = e as { event?: string; data?: CamState & { pages?: unknown } };
       if (ev.event === "close_requested") {
         const n = Number(ev.data?.pages);
-        if (Number.isInteger(n) && n > 0) setClosing(n);
+        if (Number.isInteger(n) && n > 0) {
+          // Where the focus was, before the strip under the question goes inert.
+          back.current ??= document.activeElement as HTMLElement | null;
+          setClosing(n);
+        }
         return;
       }
       if (ev.event !== "camera_state" || !ev.data) return;
@@ -89,7 +93,6 @@ function Camera({ app }: { app: AppApi }) {
   const asking = closing !== null;
   useLayoutEffect(() => {
     if (asking) {
-      back.current = document.activeElement as HTMLElement | null;
       askRef.current?.querySelector<HTMLElement>("button")?.focus();
     } else if (back.current) {
       back.current.focus();
@@ -97,12 +100,23 @@ function Camera({ app }: { app: AppApi }) {
     }
   }, [asking]);
 
-  const keepScanning = () => setClosing(null);
+  // The window stays: the host hears so, and the next close asks again
+  // (without an answer it would take the page for one that cannot answer).
+  const kept = () => {
+    appCall({ call: "camera_close_kept" }).catch(() => undefined);
+  };
+  const keepScanning = () => {
+    setClosing(null);
+    kept();
+  };
   const throwAway = () => {
     setClosing(null);
     appCall({ call: "camera_scan_discard" }).then(
       () => appCall({ call: "app_request_close" }),
-      (e: unknown) => setNotice(words(e)),
+      (e: unknown) => {
+        setNotice(words(e));
+        kept();
+      },
     );
   };
 
@@ -114,7 +128,7 @@ function Camera({ app }: { app: AppApi }) {
       {/* One dark strip under the picture, as drawn: the modes, then the
           shutter, then "On this device only". Scan and the call check need
           more room, so their controls take the row under the modes. */}
-      <div class="cam-strip" data-mode={mode}>
+      <div class="cam-strip" data-mode={mode} inert={asking}>
         <div class="cam-tabs" role="tablist" aria-label="Camera" onKeyDown={onKeys}>
           {MODES.map((m) => (
             <button
@@ -157,6 +171,8 @@ function Camera({ app }: { app: AppApi }) {
           aria-modal="true"
           aria-labelledby="cam-ask-title"
           aria-describedby="cam-ask-body"
+          // A click on its background leaves the focus here, so Tab and Esc still work.
+          tabIndex={-1}
           onKeyDown={(e) => {
             if (e.key === "Escape") {
               e.preventDefault();
@@ -164,7 +180,8 @@ function Camera({ app }: { app: AppApi }) {
             } else if (e.key === "Tab") {
               const keys = Array.from(e.currentTarget.querySelectorAll<HTMLElement>("button"));
               const at = keys.indexOf(document.activeElement as HTMLElement);
-              const next = e.shiftKey ? (at <= 0 ? keys.length - 1 : at - 1) : at === keys.length - 1 ? 0 : at + 1;
+              // From the question itself (not a button), either way goes to the safe answer.
+              const next = at === -1 ? 0 : e.shiftKey ? (at === 0 ? keys.length - 1 : at - 1) : at === keys.length - 1 ? 0 : at + 1;
               e.preventDefault();
               keys[next]?.focus();
             }
@@ -183,7 +200,7 @@ function Camera({ app }: { app: AppApi }) {
         </div>
       ) : null}
       {notice && !card ? (
-        <p class="cam-notice" role="status">
+        <p class="cam-notice" role="status" inert={asking}>
           <span dir="auto">{notice}</span>
           <button type="button" class="cam-key" onClick={() => setNotice(null)}>
             OK

@@ -1176,6 +1176,10 @@ pub enum AppCall {
     },
     /// Camera: throw the pages grabbed so far away.
     CameraScanDiscard,
+    /// Camera: the person answered "Keep scanning" to the close question
+    /// (the `close_requested` event), so the window stays and the next close
+    /// asks again.
+    CameraCloseKept,
     /// Browser: the chrome has drawn; the reply is the `BrowserState`, and a
     /// `browser_state` event follows every change.
     BrowserReady,
@@ -2842,7 +2846,8 @@ impl AppCall {
             | AppCall::CameraShutter
             | AppCall::CameraScanAdd
             | AppCall::CameraScanFinish { .. }
-            | AppCall::CameraScanDiscard => AppNs::Camera,
+            | AppCall::CameraScanDiscard
+            | AppCall::CameraCloseKept => AppNs::Camera,
             AppCall::BrowserReady
             | AppCall::BrowserNavigate { .. }
             | AppCall::BrowserBack

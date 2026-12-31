@@ -11,6 +11,7 @@ const REPLIES = {
   camera_start: null,
   camera_mode: { saved: null },
   camera_scan_discard: null,
+  camera_close_kept: null,
   app_request_close: null,
 };
 
@@ -19,9 +20,11 @@ async function open(page: Page) {
   await expect(page.getByRole("button", { name: "Take photo" })).toBeEnabled();
 }
 
-/** The calls after app_ready and camera_start that let pages go or close the window. */
+/** The calls after app_ready and camera_start that answer the question: let
+ * the pages go, close the window, or keep it (so the next close asks again). */
+const ANSWERS = new Set(["camera_scan_discard", "camera_close_kept", "app_request_close"]);
 const answers = async (page: Page) =>
-  (await appCalls(page)).map((c) => c.call).filter((c) => c === "camera_scan_discard" || c === "app_request_close");
+  (await appCalls(page)).map((c) => c.call).filter((c) => ANSWERS.has(c));
 
 test("closing with 3 scanned pages asks, with Keep scanning focused", async ({ page }) => {
   await open(page);
@@ -40,17 +43,47 @@ test("Throw away and close lets the pages go, then closes the window", async ({ 
   await expect.poll(() => answers(page)).toEqual(["camera_scan_discard", "app_request_close"]);
 });
 
-test("Keep scanning, or Esc, keeps the window and the pages", async ({ page }) => {
+test("Keep scanning, or Esc, keeps the window and the pages, and tells the host", async ({ page }) => {
   await open(page);
   await emitApp(page, { event: "close_requested", data: { pages: 2 } });
   await page.getByRole("button", { name: "Keep scanning" }).click();
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  await expect.poll(() => answers(page)).toEqual(["camera_close_kept"]);
   await emitApp(page, { event: "close_requested", data: { pages: 2 } });
   await expect(page.getByRole("alertdialog")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
-  await page.waitForTimeout(200);
-  expect(await answers(page)).toEqual([]);
+  // The host hears each answer, so a later close asks again rather than
+  // taking the silence for a page that cannot answer.
+  await expect.poll(() => answers(page)).toEqual(["camera_close_kept", "camera_close_kept"]);
+});
+
+test("a click on the question's background keeps the keyboard in it", async ({ page }) => {
+  await open(page);
+  await emitApp(page, { event: "close_requested", data: { pages: 3 } });
+  const ask = page.getByRole("alertdialog");
+  const keep = ask.getByRole("button", { name: "Keep scanning" });
+  await ask.click({ position: { x: 4, y: 4 } });
+  await expect(ask).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(keep).toBeFocused();
+  await ask.click({ position: { x: 4, y: 4 } });
+  await page.keyboard.press("Shift+Tab");
+  await expect(keep).toBeFocused();
+  await ask.click({ position: { x: 4, y: 4 } });
+  await page.keyboard.press("Escape");
+  await expect(ask).toHaveCount(0);
+});
+
+test("what is under the question can't be reached while it is up", async ({ page }) => {
+  await open(page);
+  await emitApp(page, { event: "close_requested", data: { pages: 3 } });
+  await expect(page.getByRole("alertdialog")).toBeVisible();
+  await expect(page.locator(".cam-strip")).toHaveJSProperty("inert", true);
+  await expect(page.getByRole("button", { name: "Take photo" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Keep scanning" }).click();
+  await expect(page.locator(".cam-strip")).toHaveJSProperty("inert", false);
+  await expect(page.getByRole("button", { name: "Take photo" })).toBeEnabled();
 });
 
 test("one page is said as one page", async ({ page }) => {
@@ -79,7 +112,8 @@ test("if the pages can't be let go, the window stays and says why", async ({ pag
   await emitApp(page, { event: "close_requested", data: { pages: 3 } });
   await page.getByRole("button", { name: "Throw away and close" }).click();
   await expect(page.getByRole("status")).toContainText("The camera has stopped answering.");
-  expect(await answers(page)).toEqual(["camera_scan_discard"]);
+  // The pages are still there and the window stays: the next close asks again.
+  await expect.poll(() => answers(page)).toEqual(["camera_scan_discard", "camera_close_kept"]);
 });
 
 test("the question has no serious accessibility problems", async ({ page }) => {
