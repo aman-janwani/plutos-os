@@ -1,8 +1,10 @@
 //! `pikko-appsrc-helper`: a short-lived process. One fixed command in, JSON lines out, exit.
 //! It reads no stdin and, in a release build, none of our own environment.
 
+mod events;
 mod packagekit;
 mod protocol;
+mod ratings;
 mod shelf;
 mod snap;
 mod web;

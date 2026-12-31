@@ -180,7 +180,8 @@ echo "$cj" | grep -q "needs.changes.outputs.full == 'true'" || fail "testing-cha
 # every other job of ci.yml that runs on a push must be waited for
 awk '/^jobs:/ { j = 1; next } j && /^  [a-z][a-z0-9-]*:[ \t]*$/ { sub(/:.*/, ""); gsub(/ /, ""); print }' "$ci" > "$work/ci-jobs"
 while read -r job; do
-    case "$job" in testing-channel | no-attribution | labwc-upstream | full-report) continue ;; esac
+    # test-macos is paused (ADR-0069): a skipped job it waited for would stop it publishing.
+    case "$job" in testing-channel | no-attribution | labwc-upstream | full-report | test-macos) continue ;; esac
     echo "$cj" | grep -q "^      - $job$" || fail "testing-channel does not wait for the $job job"
 done < "$work/ci-jobs"
 # the other site builders keep the testing suite, or their deploy would remove it
@@ -190,13 +191,14 @@ for f in "$wf" "$phase"; do
     grep -q 'build-apt-site.sh site site/pool "$RUNNER_TEMP/phase-table" testing-debs' "$f" || fail "$(basename "$f") does not build the testing suite"
 done
 # 10. The project's own runners. hetzner (the Hetzner computer) takes the
-#     unit jobs of this repository's pull requests and pushes, and (one of its
-#     runners, labelled remote) remote tests; integration (the home PC) the
-#     full runs. Neither ever runs anything for a fork's pull request, and
+#     unit jobs of pushes to main, release/** and integration-* (ADR-0064:
+#     pull requests run on GitHub's runners), and (one of its runners,
+#     labelled remote) remote tests; integration (the home PC) the full runs.
+#     Neither ever runs anything for a pull request, and
 #     nothing on them needs sudo, installs a toolchain or uses actions/cache.
 #     Every runs-on that names them is one of the guarded forms below, word
 #     for word, so a change to a guard has to change this test too.
-guard_box="(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))"
+guard_box="github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))"
 guard_int="github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))"
 own_runs_on() { # $1: line -> prints box or integration when it is a guarded form
     for pre in "" "matrix.arch == 'amd64' && " "matrix.os == 'ubuntu-24.04' && " "matrix.os == 'ubuntu-24.04' && needs.changes.outputs.code == 'true' && "; do
@@ -252,13 +254,12 @@ for f in "$root"/.github/workflows/*.yml; do
         END { check(); exit bad }
     ' "$f" || fail "$name: sudo or actions/cache on an own runner (above)"
 done
-# The guards as GitHub evaluates them: a fork's pull request and the schedule
-# get GitHub's runners; this repository's pull requests and pushes to main,
-# release/** and integration-* get hetzner (the unit jobs); release/** and
-# integration-* pushes get integration (the full-run jobs).
+# The guards as GitHub evaluates them: every pull request (a fork's and this
+# repository's, ADR-0064) and the schedule get GitHub's runners; pushes to
+# main, release/** and integration-* get hetzner (the unit jobs); release/**
+# and integration-* pushes get integration (the full-run jobs).
 eval_box() { # event repo-of-head ref
-    if { [ "$1" = pull_request ] && [ "$2" = plutos-operating-system/plutos-os ]; } ||
-        { [ "$1" = push ] && case "$3" in refs/heads/main | refs/heads/release/* | refs/heads/integration-*) true ;; *) false ;; esac; }; then echo box; else echo github; fi
+    if [ "$1" = push ] && case "$3" in refs/heads/main | refs/heads/release/* | refs/heads/integration-*) true ;; *) false ;; esac; then echo box; else echo github; fi
 }
 eval_int() { # event ref
     if [ "$1" = push ] && case "$2" in refs/heads/release/* | refs/heads/integration-*) true ;; *) false ;; esac; then echo integration; else echo github; fi
@@ -270,30 +271,40 @@ eval_int() { # event ref
 [ "$(eval_int schedule refs/heads/main)" = github ] || fail "the schedule reaches integration"
 [ "$(eval_box push "" refs/heads/feature)" = github ] || fail "another branch reaches pikko-box"
 [ "$(eval_int push refs/heads/main)" = github ] || fail "main reaches integration"
-[ "$(eval_box pull_request plutos-operating-system/plutos-os refs/pull/1/merge)" = box ] || fail "this repository's pull request does not reach pikko-box"
+[ "$(eval_box pull_request plutos-operating-system/plutos-os refs/pull/1/merge)" = github ] || fail "this repository's pull request reaches pikko-box (ADR-0064: GitHub's runners)"
 [ "$(eval_box push "" refs/heads/main)" = box ] || fail "main does not reach pikko-box"
 [ "$(eval_int push refs/heads/release/0.5)" = integration ] || fail "a release branch does not reach integration"
 [ "$(eval_int push refs/heads/integration-0.4.0)" = integration ] || fail "an integration branch does not reach integration"
 # Which job runs where, and when.
 job_text() { awk -v job="  $1:" '$0 == job { f = 1; next } f && /^  [a-z]/ { exit } f { print }' "$ci"; }
-for job in desktop-ui desktop-session os-labwc core-package desktop-package desktop-apps-package desktop-firefox test-macos; do
+for job in desktop-ui desktop-session os-labwc core-package desktop-package desktop-apps-package desktop-firefox; do
     t=$(job_text "$job")
     echo "$t" | grep -qx "    if: needs.changes.outputs.full == 'true'" || fail "ci.yml: $job is not a full-run job"
 done
+# The update tests on a real btrfs (ADR-0069) need root: a full-run job,
+# never on a pull request, on the hetzner runners.
+job_text snapup-btrfs | grep -qx "    if: needs.changes.outputs.full == 'true'" || fail "ci.yml: snapup-btrfs is not a full-run job"
+[ "$(own_runs_on "$(job_text snapup-btrfs | sed -n 's/^    runs-on: /runs-on: /p')")" = box ] || fail "ci.yml: snapup-btrfs does not run on the hetzner runners"
+job_text snapup-btrfs | grep -q 'os/docker/os-run.sh --privileged os/docker/snapup-tests/run.sh' || fail "ci.yml: snapup-btrfs does not run os/docker/snapup-tests"
+# macOS is paused while Mac work is (ADR-0069): test-macos and desktop-logic's
+# macos-15 leg keep their full-run guard behind "false && ".
+job_text test-macos | grep -qx "    if: false && needs.changes.outputs.full == 'true'" || fail "ci.yml: test-macos is not the paused full-run job (ADR-0069)"
+if echo "$cj" | grep -qx '      - test-macos'; then fail "testing-channel waits for the paused test-macos, so it would never publish"; fi
 for job in desktop-ui desktop-session os-labwc core-package desktop-package desktop-apps-package desktop-firefox; do
     line=$(job_text "$job" | sed -n 's/^    runs-on: /runs-on: /p')
     [ "$(own_runs_on "$line")" = integration ] || fail "ci.yml: $job does not run on the integration runner"
 done
 # The Linux x64 unit jobs (what gates a merge) run on the hetzner runners for
-# this repository's pull requests and pushes (ADR-0046); packaging-scripts
-# needs sudo, so it stays on GitHub's runner.
-for job in changes no-attribution test test-hooks core-clippy notices desktop-logic desktop-lint core-office core-appsrc pap; do
+# pushes to main, release/** and integration-* (ADR-0046), and on GitHub's
+# for every pull request (ADR-0064); packaging-scripts needs sudo, so it
+# stays on GitHub's runner.
+for job in changes no-attribution test test-hooks core-clippy notices desktop-logic desktop-lint core-office core-appsrc pap os-snapup desktop-backends; do
     line=$(job_text "$job" | sed -n 's/^    runs-on: /runs-on: /p')
     [ "$(own_runs_on "$line")" = box ] || fail "ci.yml: the unit job $job does not run on the hetzner runners"
 done
 job_text packaging-scripts | grep -qx '    runs-on: ubuntu-24.04' || fail "ci.yml: packaging-scripts (it needs sudo) left GitHub's runner"
 # On our runners the unit jobs' commands run in the rig (tools/ci-run.sh), not on the computer.
-for job in test test-hooks core-clippy pap; do
+for job in test test-hooks core-clippy pap os-snapup; do
     if job_text "$job" | grep -E '^      - run: .*cargo ' | grep -qv 'tools/ci-run.sh cargo '; then fail "ci.yml: $job runs cargo outside tools/ci-run.sh"; fi
 done
 # full-report holds an issues token: GitHub's runner only.
@@ -310,7 +321,7 @@ fi
 awk '/^  [a-z][a-z0-9-]*:[ \t]*$/ { job = $1 } /^    if: / { cond[job] = $0 } /^    runs-on: .*"integration"/ { if (cond[job] !~ /needs\.changes\.outputs\.full == .true./) { print job; bad = 1 } } END { exit bad }' "$ci" \
     || fail "ci.yml: a job reaches integration outside a full run"
 # The unit jobs gate a merge: they run on every pull request with code changes.
-for job in test packaging-scripts notices desktop-lint core-office core-appsrc pap; do
+for job in test packaging-scripts notices desktop-lint core-office core-appsrc pap os-snapup desktop-backends; do
     job_text "$job" | grep -q "^    if: needs.changes.outputs.code == 'true'" || fail "ci.yml: $job is not a unit job"
 done
 # desktop-logic is a matrix job: skipped by a job-level if, it reports one

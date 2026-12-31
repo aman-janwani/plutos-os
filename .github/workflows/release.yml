@@ -211,12 +211,12 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: deb-*
           merge-multiple: true
           path: debs
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: mac
           path: mac
@@ -275,7 +275,7 @@ jobs:
           path: site
       - id: deployment
         if: needs.version.outputs.prerelease == 'false'
-        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
       - name: Attach the packages to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -318,7 +318,7 @@ jobs:
         run: |
           [ -n "$PIKKO_IMAGE_SIGNING_KEY" ] || { echo "::error::The secret PIKKO_IMAGE_SIGNING_KEY is not set. See os/keys/PIKKO-IMAGE-KEY-PLACEHOLDER.md."; exit 1; }
           [ -s os/keys/pikko-image.pub ] || { echo "::error::os/keys/pikko-image.pub is not committed. See os/keys/PIKKO-IMAGE-KEY-PLACEHOLDER.md."; exit 1; }
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: deb-amd64
           path: os/target/work/debs
@@ -400,7 +400,7 @@ jobs:
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.key.outputs.present == 'true'
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.key.outputs.present == 'true'
         with:
           name: mac

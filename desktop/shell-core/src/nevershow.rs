@@ -364,6 +364,7 @@ mod tests {
             activated: false,
             minimised: false,
             maximised: false,
+            fullscreen: false,
             outputs: Vec::new(),
         }
     }

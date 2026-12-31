@@ -14,13 +14,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use gtk4::glib;
+use gtk4::prelude::*;
+use gtk4::{gio, glib};
 use pikko_app_bridge::AppCall;
 use pikko_apps_common::dialogs::{GtkChooser, open_token, save_token};
 use pikko_apps_common::tokens::{resolve_path, resolve_save_path};
 use pikko_apps_core::drafts::current_pid_start;
 use pikko_office::SheetsModule;
-use pikko_office::sheets::{ChartSpot, EXPORT_PROGRAM, EXTENSION};
+use pikko_office::sheets::{ChartSpot, EXPORT_PROGRAM, EXTENSION, region_locale};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
@@ -38,6 +39,26 @@ pub struct SheetsApp {
     module: Arc<SheetsModule>,
     /// The module's file, export and agentd work runs here; made at first use.
     runtime: OnceCell<Runtime>,
+    /// The region chosen in Settings, followed for as long as it is kept.
+    _region: Option<gio::Settings>,
+}
+
+const LOCALE_SCHEMA: &str = "org.gnome.system.locale";
+const REGION: &str = "region";
+
+/// The region setting, when it is installed (a missing schema would end the program, so look
+/// first).
+fn region_settings() -> Option<gio::Settings> {
+    let schema = gio::SettingsSchemaSource::default()?.lookup(LOCALE_SCHEMA, true)?;
+    schema
+        .has_key(REGION)
+        .then(|| gio::Settings::new(LOCALE_SCHEMA))
+}
+
+/// The locale typed dates are read by (see [`region_locale`]).
+fn region_now(settings: Option<&gio::Settings>) -> String {
+    let chosen = settings.map(|s| s.string(REGION).to_string());
+    region_locale(chosen.as_deref(), |k| std::env::var(k).ok())
 }
 
 impl SheetsApp {
@@ -50,9 +71,19 @@ impl SheetsApp {
             current_pid_start(),
             PathBuf::from(EXPORT_PROGRAM),
         );
+        // Typed dates follow the region, also when it is changed while Sheets is open.
+        let region = region_settings();
+        module.set_region(&region_now(region.as_ref()));
+        if let Some(settings) = &region {
+            let m = module.clone();
+            settings.connect_changed(Some(REGION), move |s, _| {
+                m.set_region(&region_now(Some(s)));
+            });
+        }
         Ok(SheetsApp {
             module,
             runtime: OnceCell::new(),
+            _region: region,
         })
     }
 
@@ -218,9 +249,9 @@ impl AppBackend for SheetsApp {
             AppCall::SheetsKeepMine { book } => self.module.keep_mine(win, book),
             AppCall::SheetsTakeTheirs => self.blocking(move |m| m.take_theirs(win, &roots)).await,
             AppCall::SheetsAutosave { book } => self.blocking(move |m| m.autosave(win, book)).await,
-            AppCall::SheetsRecoverFind => self.blocking(|m| Ok(m.recover_find())).await,
+            AppCall::SheetsRecoverFind => self.blocking(move |m| Ok(m.recover_find(win))).await,
             AppCall::SheetsRecoverTake => self.blocking(move |m| m.recover_take(win)).await,
-            AppCall::SheetsRecoverDrop => self.blocking(|m| Ok(m.recover_drop())).await,
+            AppCall::SheetsRecoverDrop => self.blocking(move |m| Ok(m.recover_drop(win))).await,
             AppCall::SheetsEditInOnlyOffice { step } => {
                 let module = self.module.clone();
                 self.rt()?
@@ -262,6 +293,10 @@ impl AppBackend for SheetsApp {
         self.module.forget(session, keep_draft);
     }
 
+    fn keeps_unsaved_work(&self) -> bool {
+        true
+    }
+
     fn window_title(&self) -> Option<String> {
         Some("Sheets".to_owned())
     }
@@ -279,6 +314,7 @@ impl SheetsApp {
                 PathBuf::from("/nonexistent"),
             ),
             runtime: OnceCell::new(),
+            _region: None,
         }
     }
 }

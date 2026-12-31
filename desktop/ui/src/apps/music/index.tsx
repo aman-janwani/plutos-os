@@ -4,9 +4,8 @@
 // while this window is hidden (the page is gone then and comes back asking where things are).
 // Mixes are made on this device. Nothing here is sent anywhere.
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { appCall, onHostEvent } from "@plutos/app/appbridge";
+import { appCall } from "@plutos/app/appbridge";
 import { type AppApi, startApp } from "@plutos/app";
-import { followContrast } from "../../lib/a11y";
 import { MoreMenu } from "../../lib/MoreMenu";
 import { Library } from "./Library";
 import { Mixes } from "./Mixes";
@@ -116,7 +115,9 @@ function Music({ app }: { app: AppApi }) {
       ) : null}
       {player.scan.running ? (
         <p class="mu-scan" role="status">
-          {player.scan.seen > 0 ? `Looking through ${player.scan.seen.toLocaleString()} songs…` : "Looking for music…"}
+          {player.scan.seen > 0
+            ? `Looking through ${player.scan.seen === 1 ? "1 song" : `${player.scan.seen.toLocaleString()} songs`}…`
+            : "Looking for music…"}
         </p>
       ) : null}
       <div class="mu-panel" id="mu-panel" role="tabpanel" aria-labelledby={`mu-tab-${tab}`}>
@@ -143,11 +144,4 @@ function Music({ app }: { app: AppApi }) {
   );
 }
 
-// High contrast (hc.css) when the system asks for it, or when the host says
-// {"event":"contrast","data":{"high":true}}, as Files does.
-const contrast = followContrast();
-onHostEvent((e) => {
-  const event = e as { event?: unknown; data?: { high?: unknown } } | null;
-  if (event?.event === "contrast") contrast(event.data?.high === true);
-});
 startApp((app) => <Music app={app} />, { look: "light" });
