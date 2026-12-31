@@ -272,11 +272,17 @@ fn xkb_options_keeps_the_persons_own_group_switch_and_adds_no_second() {
 fn xkb_options_drops_names_with_other_characters_and_repeats() {
     let one = xkb("us", "");
     assert_eq!(
-        xkb_options(&one, Some("['caps:escape;rm', 'ctrl nocaps', 'ok:one', '']")),
+        xkb_options(
+            &one,
+            Some("['caps:escape;rm', 'ctrl nocaps', 'ok:one', '']")
+        ),
         Some("ok:one".to_string())
     );
     assert_eq!(
-        xkb_options(&one, Some("['caps:escape', 'caps:escape', 'compose:ralt(x)']")),
+        xkb_options(
+            &one,
+            Some("['caps:escape', 'caps:escape', 'compose:ralt(x)']")
+        ),
         Some("caps:escape,compose:ralt(x)".to_string())
     );
     // Every name dropped and one layout: nothing left, so labwc's default stays.
