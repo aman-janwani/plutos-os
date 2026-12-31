@@ -13,8 +13,9 @@
 //!   `FirstRunSaveKey` has no arguments: the host reads the field, clears it
 //!   and hands the text to agentd. The text is never stored, logged, put in
 //!   an event or kept after the request. Continue saves a typed key the
-//!   same way first and stays on the screen if that is refused. Skip, Back,
-//!   leaving the screen and closing the overlay all clear the field.
+//!   same way first and stays on the screen if that is refused (or while a
+//!   key is already on its way). Skip, Back, leaving the screen and
+//!   closing the overlay all clear the field.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -262,7 +263,12 @@ impl Host {
             .first_run_native()
             .and_then(|n| n.field(NativeSlot::Key))
             .map(|f| f.entry().text());
-        continue_key(self.first_run_step(), typed.as_deref().unwrap_or(""))
+        let saving = self.first_run.borrow().saving;
+        continue_key(
+            self.first_run_step(),
+            typed.as_deref().unwrap_or(""),
+            saving,
+        )
     }
 
     /// What the page shows now.
@@ -430,8 +436,12 @@ impl Host {
             Call::FirstRunNext => {
                 // A typed key is saved the way Save key saves it; if that is
                 // refused, the screen stays and says why (#421).
-                if self.first_run_continue_key() == ContinueKey::Save {
-                    self.first_run_save(None).await?;
+                match self.first_run_continue_key() {
+                    ContinueKey::Busy => return self.first_run_refused(KEY_BUSY),
+                    ContinueKey::Save => {
+                        self.first_run_save(None).await?;
+                    }
+                    ContinueKey::Clear => {}
                 }
                 self.first_run_clear_key();
                 self.first_run_update(|s| s.next(&avail));
@@ -788,18 +798,25 @@ async fn importer_call(request: &str, wait: Duration) -> Option<Value> {
 /// What Continue does with the key field (#421): on the key screen a typed
 /// key is saved first, the same way Save key saves it, and the page moves on
 /// only if that worked. An empty field (or one of only spaces) is cleared and
-/// the page moves on, as Skip and Back do.
+/// the page moves on, as Skip and Back do. While a key is on its way to
+/// agentd (Enter or Save key, which empty the field first), Continue is
+/// refused, so a refused save is said on the key screen, not the next one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ContinueKey {
     Save,
     Clear,
+    Busy,
 }
 
-fn continue_key(step: Option<FirstRunStep>, typed: &str) -> ContinueKey {
-    if step == Some(FirstRunStep::Key) && !typed.trim().is_empty() {
-        ContinueKey::Save
-    } else {
+fn continue_key(step: Option<FirstRunStep>, typed: &str, saving: bool) -> ContinueKey {
+    if step != Some(FirstRunStep::Key) {
         ContinueKey::Clear
+    } else if saving {
+        ContinueKey::Busy
+    } else if typed.trim().is_empty() {
+        ContinueKey::Clear
+    } else {
+        ContinueKey::Save
     }
 }
 
