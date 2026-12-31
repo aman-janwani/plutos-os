@@ -129,6 +129,18 @@ desktop entries, the package's asset lines), updates `desktop/Cargo.lock`, and
 regenerates the icon list. Commit what it changes. CI runs it with `--check`
 and fails when anything is out of date. Never edit the generated files.
 
+To see whether you need to run it, without writing anything, run this from
+`desktop/ui` before you push:
+
+```
+npm run apps:check
+```
+
+It runs the generator and the icon script with `--check`, changes no file,
+and fails, naming what is out of date, when a generated file doesn't match
+the `app.toml` files and icons. Like `apps:gen`, it needs both Rust and Node
+on your computer (the Docker image for the interface has no Rust).
+
 A backend that brings in a third-party crate the repository doesn't use yet
 also changes `core/packaging/THIRD-PARTY-NOTICES.txt`: run
 `tools/third-party-notices.sh` and commit that too, or CI's `notices` job
