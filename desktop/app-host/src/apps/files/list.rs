@@ -16,7 +16,7 @@ use gtk4::gio::{self, prelude::*};
 use gtk4::glib;
 use pikko_app_bridge::roots::Roots;
 use pikko_app_bridge::{
-    Crumb, Entry, FileKind, Listing, Place as PlaceView, PlaceKind, SmartFolder,
+    Crumb, Entry, FileKind, Listing, Place as PlaceView, PlaceKind, SearchStop, SmartFolder,
 };
 use pikko_apps_core::files::{
     EntryMeta, Kind, SMART_BUDGET, ScanBudget, SmartFolder as CoreSmart, SortKey, SortSpec,
@@ -250,6 +250,7 @@ pub async fn list(
                 }],
                 entries: Vec::new(),
                 next_offset: None,
+                stopped: None,
             });
         }
         _ => {}
@@ -336,6 +337,7 @@ pub async fn list(
         crumbs: crumbs(ctx, &dir),
         entries: rows.into_iter().map(|r| r.1).collect(),
         next_offset: full.then_some(next),
+        stopped: None,
     })
 }
 
@@ -432,10 +434,30 @@ fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
+/// What a walk found, and which limit stopped it before it looked
+/// everywhere (none when it did).
+struct Walked {
+    found: Vec<(PathBuf, EntryMeta)>,
+    stopped: Option<SearchStop>,
+}
+
 /// Walks `roots` breadth first within `budget` (depth, entries, time) and
 /// returns what `keep` takes. Links are never followed and hidden folders are
 /// not entered, so the walk stays inside the roots it was given.
 fn walk(
+    roots: Vec<PathBuf>,
+    budget: ScanBudget,
+    keep: impl Fn(&EntryMeta) -> bool,
+    gather: usize,
+) -> Walked {
+    let out = walk_found(roots, budget, keep, gather);
+    Walked {
+        found: out,
+        stopped: None,
+    }
+}
+
+fn walk_found(
     roots: Vec<PathBuf>,
     budget: ScanBudget,
     keep: impl Fn(&EntryMeta) -> bool,
@@ -504,7 +526,7 @@ fn walk(
 async fn run_walk(
     roots: Vec<PathBuf>,
     keep: impl Fn(&EntryMeta) -> bool + Send + 'static,
-) -> Result<Vec<(PathBuf, EntryMeta)>, String> {
+) -> Result<Walked, String> {
     gio::spawn_blocking(move || walk(roots, SMART_BUDGET, keep, GATHER))
         .await
         .map_err(|_| "The search stopped before it finished.".to_owned())
@@ -513,10 +535,11 @@ async fn run_walk(
 fn listing_of(
     ctx: &AppCtx,
     crumbs: Vec<Crumb>,
-    mut found: Vec<(PathBuf, EntryMeta)>,
+    walked: Walked,
     key: SortKey,
     descending: bool,
 ) -> Listing {
+    let Walked { mut found, stopped } = walked;
     sort_by_meta(&mut found, SortSpec { key, descending }, |f| &f.1);
     found.truncate(MAX_MATCHES);
     let mut tokens = ctx.tokens.borrow_mut();
@@ -538,6 +561,7 @@ fn listing_of(
         crumbs,
         entries,
         next_offset: None,
+        stopped,
     }
 }
 
@@ -553,6 +577,7 @@ pub async fn search(ctx: &AppCtx, token: &str, text: &str) -> Result<Listing, St
             crumbs: crumbs(ctx, &dir),
             entries: Vec::new(),
             next_offset: None,
+            stopped: None,
         });
     }
     let found = run_walk(vec![dir.clone()], move |m| {
@@ -620,5 +645,110 @@ mod tests {
         std::thread::sleep(Duration::from_millis(2));
         assert_eq!(count_items(&dir, past), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn any(_: &EntryMeta) -> bool {
+        true
+    }
+
+    fn named(name: &'static str) -> impl Fn(&EntryMeta) -> bool {
+        move |m| m.name == name
+    }
+
+    /// `n` folders, one inside the other, in `top`, with `goal.txt` in the last.
+    fn deep(top: &Path, n: usize) {
+        let mut at = top.to_path_buf();
+        for i in 1..=n {
+            at.push(format!("level {i}"));
+        }
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join("goal.txt"), "here").unwrap();
+    }
+
+    /// A file seven folders deep is past the six levels a search goes (#480):
+    /// the walk says it stopped early.
+    #[test]
+    fn a_file_seven_folders_deep_stops_the_search_early() {
+        let dir = tempfile::tempdir().unwrap();
+        deep(dir.path(), 7);
+        let walked = walk(
+            vec![dir.path().into()],
+            SMART_BUDGET,
+            named("goal.txt"),
+            GATHER,
+        );
+        assert!(walked.found.is_empty());
+        assert_eq!(walked.stopped, Some(SearchStop::Depth));
+    }
+
+    /// Within the six levels, the file is found and the walk looked everywhere.
+    #[test]
+    fn a_file_within_reach_is_found_and_nothing_was_missed() {
+        let dir = tempfile::tempdir().unwrap();
+        deep(dir.path(), 5);
+        let walked = walk(
+            vec![dir.path().into()],
+            SMART_BUDGET,
+            named("goal.txt"),
+            GATHER,
+        );
+        assert_eq!(walked.found.len(), 1);
+        assert_eq!(walked.stopped, None);
+    }
+
+    /// The other limits: how many items it may look at, how many matches it
+    /// gathers, and how long it may take.
+    #[test]
+    fn each_limit_says_which_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..70 {
+            std::fs::write(dir.path().join(format!("{i}.txt")), "").unwrap();
+        }
+        let roots = || vec![dir.path().to_path_buf()];
+        let items = ScanBudget {
+            max_entries: 10,
+            ..SMART_BUDGET
+        };
+        assert_eq!(
+            walk(roots(), items, any, GATHER).stopped,
+            Some(SearchStop::Items)
+        );
+        assert_eq!(
+            walk(roots(), SMART_BUDGET, any, 5).stopped,
+            Some(SearchStop::Results)
+        );
+        let time = ScanBudget {
+            max_time: Duration::ZERO,
+            ..SMART_BUDGET
+        };
+        assert_eq!(
+            walk(roots(), time, any, GATHER).stopped,
+            Some(SearchStop::Time)
+        );
+        assert_eq!(walk(roots(), SMART_BUDGET, any, GATHER).stopped, None);
+    }
+
+    /// More matches than a list shows: the listing says so.
+    #[test]
+    fn more_matches_than_a_list_shows_is_a_stop() {
+        let ctx = AppCtx::test(&std::env::temp_dir());
+        let meta = |i: usize| EntryMeta {
+            name: format!("{i}.txt"),
+            is_dir: false,
+            size: 0,
+            modified: 0,
+            kind: Kind::Text,
+            hidden: false,
+        };
+        let found = (0..=MAX_MATCHES)
+            .map(|i| (PathBuf::from(format!("/x/{i}.txt")), meta(i)))
+            .collect();
+        let walked = Walked {
+            found,
+            stopped: None,
+        };
+        let listing = listing_of(&ctx, Vec::new(), walked, SortKey::Name, false);
+        assert_eq!(listing.entries.len(), MAX_MATCHES);
+        assert_eq!(listing.stopped, Some(SearchStop::Results));
     }
 }
