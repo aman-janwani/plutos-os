@@ -136,3 +136,39 @@ test("the Bin's Delete forever card stays too while it deletes", async ({ page }
   await expect(ask).toBeHidden();
   expect((await left(page)).bin).toEqual([]);
 });
+
+/** In the Bin, Old notes.txt chosen, and its Delete forever under way (held). */
+async function deletingInTheBin(page: Page) {
+  await open(page);
+  await page.getByRole("button", { name: /^Bin/ }).click();
+  const row = page.getByRole("option", { name: /^Old notes\.txt/ });
+  await row.click();
+  await page.keyboard.press("Delete");
+  await expect(page.getByRole("heading", { name: /^Delete 1 item forever\?/ })).toBeVisible();
+  await hold(page);
+  await page.getByRole("button", { name: "Delete forever" }).click();
+  await expect(page.getByRole("button", { name: "Deleting…" })).toBeVisible();
+  return row;
+}
+
+test("a second Delete while it deletes asks nothing new, and no question is left up", async ({ page }) => {
+  const row = await deletingInTheBin(page);
+  await row.click();
+  await page.keyboard.press("Delete");
+  await expect(page.getByRole("button", { name: "Deleting…" })).toBeVisible();
+  await release(page);
+  await expect(page.getByRole("heading", { name: /forever\?/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Delete forever" })).toHaveCount(0);
+  expect((await left(page)).bin).toEqual([]);
+  expect(await forever(page)).toEqual([{ tokens: ["c0000000000000000000000000000200"] }]);
+});
+
+test("Empty Bin while it deletes asks nothing, and no question is left up", async ({ page }) => {
+  await deletingInTheBin(page);
+  await page.getByRole("button", { name: "Empty Bin" }).click();
+  await expect(page.getByRole("button", { name: "Deleting…" })).toBeVisible();
+  expect((await appCalls(page)).filter((c) => c.call === "files_bin_empty_request")).toEqual([]);
+  await release(page);
+  await expect(page.getByRole("heading", { name: /forever\?/ })).toHaveCount(0);
+  await expect(page.locator(".cardwrap")).toHaveCount(0);
+});

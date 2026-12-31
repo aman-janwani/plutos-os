@@ -578,7 +578,8 @@ function Files({ app }: { app: AppApi }) {
   const submitAsk = (e: Event) => {
     e.preventDefault();
     const text = ask.trim();
-    if (text === "" || card?.kind === "pending") return;
+    // A delete for good is under way: its card stays until it ends (what was typed stays too).
+    if (text === "" || card?.kind === "pending" || forgetting.current) return;
     setAsk("");
     setCard({ kind: "pending" });
     void fromAgent(appCall({ call: "agent_ask", args: { text } }));
@@ -795,6 +796,8 @@ function Files({ app }: { app: AppApi }) {
   };
 
   const trash = async () => {
+    // A delete for good is under way: no other question takes its card's place.
+    if (forgetting.current) return;
     // Only what is on screen: what the filter hides stays where it is, though it is still chosen.
     const { selected: s, rows: r } = latest.current;
     const tokens = s.filter((t) => r.some((x) => x.token === t));
@@ -865,6 +868,7 @@ function Files({ app }: { app: AppApi }) {
   };
 
   const emptyBin = async () => {
+    if (forgetting.current) return;
     try {
       const a = (await appCall({ call: "files_bin_empty_request" })) as BinEmptyAsk;
       setCard({ kind: "empty-bin", ask: a });
@@ -891,6 +895,7 @@ function Files({ app }: { app: AppApi }) {
   };
 
   const putBack = (changeId: string) => {
+    if (forgetting.current) return;
     setCard({ kind: "pending" });
     void fromAgent(appCall({ call: "agent_undo", args: { change_id: changeId } }));
   };
