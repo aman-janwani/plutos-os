@@ -594,7 +594,8 @@ fn no_call_takes_a_path_or_command() {
         // Contacts: 12. The Video player's 10. Calendar's 11. The text
         // editor's 12 (one is Viewer's). Connectors' 5.
         // Slides' drafts: 5 (draft end and clear, recover find, take, drop).
-        388,
+        // Camera's answer to the close question: 1.
+        389,
         "{call_inline}"
     );
 
@@ -1442,4 +1443,21 @@ fn every_app_may_name_its_tab() {
         AppNs::App
     );
     assert!(decode(AppId::Calculator, &call("app_set_tab", r#"{"tab":-1}"#)).is_err());
+}
+
+#[test]
+fn camera_close_kept_belongs_to_camera_alone() {
+    // The page answers "Keep scanning" to the close question (issue 484), so
+    // the next close asks again.
+    let raw = r#"{"id":7,"body":{"call":"camera_close_kept"}}"#;
+    let env = decode(AppId::Camera, raw).unwrap_or_else(|e| panic!("{raw}: {e}"));
+    assert_eq!(env.body, AppCall::CameraCloseKept);
+    assert_eq!(env.body.namespace(), AppNs::Camera);
+    for other in [AppId::Notes, AppId::Files, AppId::Browser, AppId::MadeApp] {
+        assert_eq!(
+            decode(other, raw),
+            Err(AppError::NotAllowed(AppNs::Camera)),
+            "{other:?}"
+        );
+    }
 }
