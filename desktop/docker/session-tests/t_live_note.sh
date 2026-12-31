@@ -37,15 +37,23 @@ TYPED="$RIG_OUT/live-note-typed.txt"
 CLICKS="$RIG_OUT/live-note-clicks.txt"
 rm -f "$TYPED" "$CLICKS"
 rig_spawn python3 "$PWD/desktop/docker/rig/clicklog.py" "$CLICKS" >"$RIG_OUT/live-note-clicklog.log" 2>&1
-sleep 2
+pixel_of() { rig_shot_output "px-$1" "$1" && rig_pixel "px-$1" "$2" "$3"; }
+rig_wait '[ "$(pixel_of HEADLESS-1 720 8)" != "#000000" ]' 30 ||
+  rig_assert_eq "$(pixel_of HEADLESS-1 720 8)" "the click window's colour" "the click window is drawn"
 "$CLICK" 720 15 2880 900
 rig_wait '[ -s "$CLICKS" ]' 10 || { cat "$RIG_OUT/live-note-clicklog.log" >&2; rig_assert_eq "no click" "a click" "the click window gets a click with no note"; }
 : >"$CLICKS"
 rig_spawn python3 "$PWD/desktop/docker/rig/testapp.py" --record "$TYPED" Typing >"$RIG_OUT/live-note-typing.log" 2>&1
-sleep 2
+# The editor's text area is #13579B (testapp.py): it is up, and has the keyboard.
+rig_wait '[ "$(pixel_of HEADLESS-1 100 100)" = "#13579B" ]' 30 ||
+  rig_assert_eq "$(pixel_of HEADLESS-1 100 100)" "#13579B" "the editor is drawn"
 wtype -- x
 rig_wait '[ "$(cat "$TYPED" 2>/dev/null)" = x ]' 15 ||
   rig_assert_eq "$(cat "$TYPED" 2>/dev/null)" "x" "the editor takes keys before the note starts"
+
+# What the top centre of each screen looks like before the note.
+BEFORE_1="$(pixel_of HEADLESS-1 720 8)"
+BEFORE_2="$(pixel_of HEADLESS-2 720 8)"
 
 # --- the note
 rig_spawn "$NOTE" >"$RIG_OUT/live-note.log" 2>&1
@@ -93,9 +101,15 @@ PY
 }
 rig_wait '[ "$(count_notes)" = 2 ]' 15 || rig_assert_eq "$(count_notes)" 2 "one note per screen (AT-SPI)"
 # And it is drawn on each: the dark bar is under the top centre of both screens.
+# dark HEX: every channel below 0x40 (the note's bar is #252930 or #12161D).
+dark() {
+  local h="${1#\#}"
+  [ "$((16#${h:0:2}))" -lt 64 ] && [ "$((16#${h:2:2}))" -lt 64 ] && [ "$((16#${h:4:2}))" -lt 64 ]
+}
 for o in HEADLESS-1 HEADLESS-2; do
-  shot() { rig_shot_output "note-$o" "$o" && [ "$(rig_pixel "note-$o" 720 8)" != "#000000" ]; }
-  rig_wait shot 10 || rig_assert_eq "$(rig_pixel "note-$o" 720 8)" "the note's bar" "$o shows the note"
+  case "$o" in HEADLESS-1) before="$BEFORE_1" ;; *) before="$BEFORE_2" ;; esac
+  bar() { local p; p="$(pixel_of "$o" 720 8)" && [ "$p" != "$before" ] && dark "$p"; }
+  rig_wait bar 10 || rig_assert_eq "$(pixel_of "$o" 720 8) (was $before)" "a dark bar" "$o shows the note"
 done
 
 # It takes no keyboard: the editor still gets every key.
