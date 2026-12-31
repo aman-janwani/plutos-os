@@ -41,7 +41,7 @@ start_agentd
 shell_start
 
 info() { shell_json "s['first_run'] and s['first_run'].get('$1')"; }
-call() { shell_call_as first_run "{\"id\":1,\"body\":{\"call\":\"$1\"$2}}"; }
+call() { shell_call_as first_run "{\"id\":1,\"body\":{\"call\":\"$1\"${2-}}}"; }
 err_of() { json_get "$1" 'j.get("err")'; }
 key_len() { json_get "$(shell_test NativeSlotState first_run)" 'j["entry_len"]'; }
 key_placed() {
