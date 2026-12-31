@@ -6002,6 +6002,20 @@ fn shell_open(
 mod tests {
     use super::*;
 
+    /// #425: Pin is offered only where a dock shows, and the conversation
+    /// home (the shipped session) takes the dock's place.
+    #[test]
+    fn a_dock_shows_only_without_the_home() {
+        // The shipped session: the home, no dock.
+        assert!(!dock_shown(false, true));
+        // Test hooks: both asked for, the home wins.
+        assert!(!dock_shown(true, true));
+        // PIKKO_TEST_NO_HOME=1: the dock.
+        assert!(dock_shown(true, false));
+        // PIKKO_TEST_NO_DOCK=1 PIKKO_TEST_NO_HOME=1: neither.
+        assert!(!dock_shown(false, false));
+    }
+
     /// Final review (core m1): the bridge lets the control centre and the
     /// command bar use the whole agent namespace, so the host keeps a
     /// card's buttons to the surfaces that show them.
