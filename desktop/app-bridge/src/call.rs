@@ -421,7 +421,7 @@ pub enum AppCall {
         copy: bool,
     },
     FilesDragEnd,
-    /// Files: move to the Bin (a [`FilesDone`]).
+    /// Files: move to the Bin (a [`TrashDone`]).
     FilesTrash {
         tokens: Vec<String>,
     },

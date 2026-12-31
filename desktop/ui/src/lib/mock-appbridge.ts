@@ -114,6 +114,10 @@ export interface MockFs {
   ended?: JobEnd[];
   /** The token of what each job made, for its Undo. */
   made?: Record<number, string>;
+  /** The items on a drive that has no Bin: `files_trash` leaves them where they are. */
+  noBin?: string[];
+  /** How many drives those are on (1 when unset). */
+  noBinDrives?: number;
   /** Which limit `files_search` and `files_smart` say they stopped at (none: they looked everywhere). */
   stopped?: "time" | "items" | "depth" | "results";
 }
@@ -153,6 +157,11 @@ export interface MockApp {
   /** How long the answer to a call takes to reach the page, by call name
    * (ms): the host did it at once. */
   delays: Record<string, number>;
+  /** Calls, by name, whose answer waits until `release` lets it go; the host does the
+   * work only then (what they change is still there until it does). */
+  held: string[];
+  /** Answers every held call of that name, and holds no more. */
+  release(call: string): void;
   /** Sheets: the workbook every `sheets_*` call works on, when set. */
   book: MockBook | null;
   /** The files exports made beside their document, by name. */
@@ -295,6 +304,9 @@ function convert(category: ConvCategory, from: string, to: string, value: string
   return (v * f[from]!) / f[to]!;
 }
 
+/** The calls `held` is holding, with what answers each. */
+let waiting: { call: string; answer: () => void }[] = [];
+
 const mock: MockApp = {
   notes: [],
   bin: [],
@@ -307,6 +319,13 @@ const mock: MockApp = {
   history: [],
   replies: {},
   delays: {},
+  held: [],
+  release(call: string) {
+    mock.held = mock.held.filter((c) => c !== call);
+    const go = waiting.filter((w) => w.call === call);
+    waiting = waiting.filter((w) => w.call !== call);
+    go.forEach((w) => w.answer());
+  },
   book: null,
   made: [],
   fs: null,
@@ -581,14 +600,35 @@ function answerFs(fs: MockFs, body: AppCall): { ok: unknown } | null {
     }
     case "files_trash": {
       let count = 0;
+      const no_bin: string[] = [];
       for (const t of body.args.tokens) {
         const it = fs.items.find((x) => x.token === t);
         if (!it || it.parent === null) continue;
+        if (fs.noBin?.includes(t)) {
+          no_bin.push(t);
+          continue;
+        }
         fs.items = fs.items.filter((x) => x !== it);
         fs.bin.push(it);
         count++;
       }
-      return { ok: { message: count === 1 ? "Moved 1 item to the Bin." : `Moved ${count} items to the Bin.`, count, failed: body.args.tokens.length - count, undoable: count > 0 } };
+      // As the host: the message says nothing of what has no Bin.
+      const message = count === 0 ? "" : count === 1 ? "Moved 1 item to the Bin." : `Moved ${count} items to the Bin.`;
+      const no_bin_drives = no_bin.length === 0 ? 0 : (fs.noBinDrives ?? 1);
+      return { ok: { message, count, failed: body.args.tokens.length - count, undoable: count > 0, no_bin, no_bin_drives } };
+    }
+    case "files_delete_forever": {
+      // As the host: only what is in the Bin, or on a drive that has no Bin.
+      let count = 0;
+      for (const t of body.args.tokens) {
+        if (fs.noBin?.includes(t) && fs.items.some((x) => x.token === t)) fs.items = fs.items.filter((x) => x.token !== t);
+        else if (fs.bin.some((x) => x.token === t)) fs.bin = fs.bin.filter((x) => x.token !== t);
+        else continue;
+        count++;
+      }
+      const failed = body.args.tokens.length - count;
+      const message = count === 1 ? "Deleted 1 item." : `Deleted ${count} items.`;
+      return { ok: { message, count, failed, undoable: false } };
     }
     case "files_zip_look": {
       const { inside } = zipOf(body.args.token);
@@ -952,6 +992,19 @@ window.webkit = {
         const env = JSON.parse(message) as AppEnvelope;
         mock.calls.push(env.body);
         mock.tabs.push(env.tab);
+        if (mock.held.includes(env.body.call)) {
+          return new Promise((resolve) => {
+            const answer = () => {
+              try {
+                resolve({ id: env.id, ok: answerDoc(env.body), err: null });
+              } catch (e) {
+                if (!(e instanceof HostErr)) throw e;
+                resolve({ id: env.id, ok: null, err: e.message });
+              }
+            };
+            waiting.push({ call: env.body.call, answer });
+          });
+        }
         const delay = mock.delays[env.body.call] ?? (env.body.call === "sheets_window" ? (mock.book?.windowDelayMs ?? 0) : 0);
         // A held-back answer is held back whether it is an answer or a refusal.
         const reply = (answer: { id: number; ok: unknown; err: string | null }): Promise<unknown> =>

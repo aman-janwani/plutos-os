@@ -7,7 +7,9 @@
 //
 // Nothing here decides what is allowed. A drop, a paste, a rename and a delete
 // are requests; the host checks each one and says in words why it refused.
-// Delete forever exists only in the Bin and asks first.
+// Delete forever exists only in the Bin, and for what Delete left where it was
+// because its drive has no Bin (#478, only when the person pressed Delete, never
+// for the agent's files.move_to_bin). It always asks first.
 //
 // The agent reads Files by its keys (PAP): each row carries its file token in
 // its key (`files.item.<token>`), and the verbs take those tokens, never a
@@ -43,6 +45,7 @@ import type { PlaceKind } from "../../gen/apps/PlaceKind";
 import type { Preview } from "../../gen/apps/Preview";
 import type { SearchStop } from "../../gen/apps/SearchStop";
 import type { SmartFolder } from "../../gen/apps/SmartFolder";
+import type { TrashDone } from "../../gen/apps/TrashDone";
 import type { Where } from "../../gen/Where";
 import { appCall, onAppMenu } from "@plutos/app/appbridge";
 import { registerVerb, type VerbResult } from "@plutos/app/pap/verbs";
@@ -242,6 +245,12 @@ interface Kept {
   zip_done?: boolean;
 }
 
+/** The question for what couldn't go to the Bin because its drive has none (#478): the only
+ * place this is said. `drives`: how many drives those items are on. */
+const noBinForever = (n: number, drives: number): string =>
+  `${drives > 1 ? "These drives have no Bin." : "This drive has no Bin."} Delete ${n === 1 ? "1 item" : `${n} items`} for good? This can't be undone.`;
+/** What the agent hears when the item it chose has no Bin: it stays, and only the person can delete it. */
+const NO_BIN_FOR_AGENT = "That item's drive has no Bin, so it stayed where it is.";
 const forever = (n: number): string =>
   n === 1
     ? "Delete 1 item forever? Snapshots don't cover the bin, so this can't be undone."
@@ -298,6 +307,12 @@ function Files({ app }: { app: AppApi }) {
   const previewSeq = useRef(0);
   const statusTimer = useRef<number | undefined>(undefined);
   const answering = useRef(false);
+  /** A delete for good is under way (the ref for the handlers, the state for the buttons). */
+  const forgetting = useRef(false);
+  const [forgettingShown, setForgettingShown] = useState(false);
+  /** The card shown now, for what ends after an await. */
+  const cardNow = useRef<CardState | null>(null);
+  cardNow.current = card;
   const dragging = useRef<string[]>([]);
   const selectAfter = useRef<string | null>(null);
   /** A new name that is on its way, and the token of what gets it. */
@@ -537,6 +552,8 @@ function Files({ app }: { app: AppApi }) {
   }, [card]);
 
   const closeCard = () => {
+    // A delete for good that is under way can't be called off: its card stays until it ends.
+    if (forgetting.current) return;
     const c = card;
     if (c?.kind === "reply" && c.reply.kind === "card" && c.reply.data.kind === "needs_approval" && !answering.current) {
       // Closing is "Not now": nothing runs.
@@ -567,7 +584,8 @@ function Files({ app }: { app: AppApi }) {
   const submitAsk = (e: Event) => {
     e.preventDefault();
     const text = ask.trim();
-    if (text === "" || card?.kind === "pending") return;
+    // A delete for good is under way: its card stays until it ends (what was typed stays too).
+    if (text === "" || card?.kind === "pending" || forgetting.current) return;
     setAsk("");
     setCard({ kind: "pending" });
     void fromAgent(appCall({ call: "agent_ask", args: { text } }));
@@ -616,6 +634,11 @@ function Files({ app }: { app: AppApi }) {
 
   const done = (d: FilesDone) => {
     say(d.message, d.undoable);
+    void reload();
+  };
+  /** After files_trash: its message says nothing of what has no Bin, and may be empty. */
+  const trashed = (d: TrashDone) => {
+    if (d.message !== "") say(d.message, d.undoable);
     void reload();
   };
 
@@ -779,6 +802,8 @@ function Files({ app }: { app: AppApi }) {
   };
 
   const trash = async () => {
+    // A delete for good is under way: no other question takes its card's place.
+    if (forgetting.current) return;
     // Only what is on screen: what the filter hides stays where it is, though it is still chosen.
     const { selected: s, rows: r } = latest.current;
     const tokens = s.filter((t) => r.some((x) => x.token === t));
@@ -788,26 +813,41 @@ function Files({ app }: { app: AppApi }) {
       return;
     }
     try {
-      done((await appCall({ call: "files_trash", args: { tokens } })) as FilesDone);
+      const d = (await appCall({ call: "files_trash", args: { tokens } })) as TrashDone;
+      trashed(d);
+      // What has no Bin stays where it is until the person says to delete it for good.
+      if (d.no_bin.length > 0) setCard({ kind: "forever", tokens: d.no_bin, message: noBinForever(d.no_bin.length, d.no_bin_drives) });
     } catch (e) {
       fail(e);
     }
   };
 
-  const deleteForever = async (tokens: string[]) => {
-    if (answering.current) return;
+  /** Delete forever, from the card `from` (the Bin's, or the one for a drive with no Bin). While
+   * it runs, Keep and Escape do nothing; when it ends it closes that card only, never one
+   * opened since. */
+  const deleteForever = async (from: CardState, tokens: string[]) => {
+    if (answering.current || forgetting.current) return;
     answering.current = true;
+    forgetting.current = true;
+    setForgettingShown(true);
     setBusy(true);
+    let ended: CardState | null = null;
     try {
       const d = (await appCall({ call: "files_delete_forever", args: { tokens } })) as FilesDone;
-      setCard(null);
       done(d);
-      focusList();
     } catch (e) {
-      setCard({ kind: "error", message: words(e) });
+      ended = { kind: "error", message: words(e) };
     }
+    forgetting.current = false;
+    setForgettingShown(false);
     answering.current = false;
     setBusy(false);
+    if (cardNow.current === from) {
+      setCard(ended);
+      if (ended === null) focusList();
+    } else if (ended !== null) {
+      say(ended.message);
+    }
   };
 
   const restore = async () => {
@@ -834,6 +874,7 @@ function Files({ app }: { app: AppApi }) {
   };
 
   const emptyBin = async () => {
+    if (forgetting.current) return;
     try {
       const a = (await appCall({ call: "files_bin_empty_request" })) as BinEmptyAsk;
       setCard({ kind: "empty-bin", ask: a });
@@ -860,6 +901,7 @@ function Files({ app }: { app: AppApi }) {
   };
 
   const putBack = (changeId: string) => {
+    if (forgetting.current) return;
     setCard({ kind: "pending" });
     void fromAgent(appCall({ call: "agent_undo", args: { change_id: changeId } }));
   };
@@ -1386,8 +1428,10 @@ function Files({ app }: { app: AppApi }) {
     if (!r) return refused(NOT_HERE);
     if (latest.current.renaming === token) return refused("That item is being renamed right now.");
     try {
-      const d = (await appCall({ call: "files_trash", args: { tokens: [token] } })) as FilesDone;
-      done(d);
+      const d = (await appCall({ call: "files_trash", args: { tokens: [token] } })) as TrashDone;
+      trashed(d);
+      // Never the question: deleting for good is the person's to do.
+      if (d.no_bin.length > 0) return failed(NO_BIN_FOR_AGENT);
       return d.count === 1 ? { status: "done", message: d.message } : failed(d.message || "That couldn't be moved to the Bin.");
     } catch (e) {
       fail(e);
@@ -1522,10 +1566,12 @@ function Files({ app }: { app: AppApi }) {
             headingRef={headingRef}
             actions={
               <>
-                <Button primary busy={busy} onClick={() => void deleteForever(card.tokens)}>
-                  Delete forever
+                <Button primary busy={busy} onClick={() => void deleteForever(card, card.tokens)}>
+                  {forgettingShown ? "Deleting…" : "Delete forever"}
                 </Button>
-                <Button onClick={closeCard}>Keep them</Button>
+                <Button busy={forgettingShown} onClick={closeCard}>
+                  {card.tokens.length === 1 ? "Keep it" : "Keep them"}
+                </Button>
               </>
             }
           />
