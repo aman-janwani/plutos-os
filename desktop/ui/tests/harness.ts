@@ -281,7 +281,8 @@ export async function mountApp(page: Page, app: string, opts: MountAppOptions = 
   await page.goto(`${base}/apps/${app}/index.html${opts.hash ? `#${opts.hash}` : ""}`);
   await page.waitForFunction(() => window.__mockApp!.calls.some((c) => c.call === "app_ready"));
   if (app === "clock") await page.getByRole("main").waitFor();
-  if (app === "notes") {
+  // A refused list leaves no New note button to wait for.
+  if (app === "notes" && !(opts.replies?.["notes_list"] as { err?: unknown } | undefined)?.err) {
     await page.getByRole("button", { name: "New note" }).waitFor();
     await page.evaluate(
       () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 50)))),

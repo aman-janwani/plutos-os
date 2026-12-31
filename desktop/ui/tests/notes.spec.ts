@@ -355,3 +355,16 @@ test.describe("on the day of the drawing", () => {
     expect(await serious(page)).toEqual([]);
   });
 });
+
+test("a list that can't be read says so, and Try again shows the notes", async ({ page }) => {
+  await mountApp(page, "notes", { notes: NOTES, replies: { notes_list: { err: "The notes folder can't be read." } } });
+  await expect(page.getByRole("alert")).toContainText("The notes folder can't be read.");
+  await expect(page.getByRole("alert")).toContainText("Your notes can't be shown right now");
+  // The host can read them the second time.
+  await page.evaluate(() => {
+    delete window.__mockApp!.replies["notes_list"];
+  });
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByRole("button", { name: "New note" })).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
