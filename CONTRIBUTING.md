@@ -63,9 +63,10 @@ os/pikko-labwc/build-run.sh --stock
 desktop/docker/rig-run.sh desktop/docker/session-tests/run.sh units
 
 # A computer-control test, t_cc_look.sh here. These need labwc built with
-# its test hooks.
+# its test hooks. A test is stopped after 10 minutes, and the first one also
+# builds the desktop and the core, so give it an hour (3600 seconds).
 os/pikko-labwc/build-run.sh --test-hooks
-desktop/docker/rig-run.sh desktop/docker/cc-tests/run.sh cc_look
+desktop/docker/rig-run.sh env CC_TEST_TIMEOUT=3600 desktop/docker/cc-tests/run.sh cc_look
 ```
 
 Leave out the name to run every test; that takes a long time.
