@@ -810,16 +810,25 @@ mod tests {
     #[test]
     fn continue_saves_a_typed_key_on_the_key_screen() {
         let key = Some(FirstRunStep::Key);
-        assert_eq!(continue_key(key, "sk-typed"), ContinueKey::Save);
+        assert_eq!(continue_key(key, "sk-typed", false), ContinueKey::Save);
         // A pasted key may carry a space or a newline at either end.
-        assert_eq!(continue_key(key, " sk-typed\n"), ContinueKey::Save);
+        assert_eq!(continue_key(key, " sk-typed\n", false), ContinueKey::Save);
     }
 
     #[test]
     fn continue_with_an_empty_field_moves_on_as_before() {
         let key = Some(FirstRunStep::Key);
-        assert_eq!(continue_key(key, ""), ContinueKey::Clear);
-        assert_eq!(continue_key(key, "  \n"), ContinueKey::Clear);
+        assert_eq!(continue_key(key, "", false), ContinueKey::Clear);
+        assert_eq!(continue_key(key, "  \n", false), ContinueKey::Clear);
+    }
+
+    /// A save started by Enter or Save key has already emptied the field:
+    /// Continue waits for it rather than moving on with nothing saved.
+    #[test]
+    fn continue_while_a_key_is_being_saved_is_refused() {
+        let key = Some(FirstRunStep::Key);
+        assert_eq!(continue_key(key, "", true), ContinueKey::Busy);
+        assert_eq!(continue_key(key, "sk-typed", true), ContinueKey::Busy);
     }
 
     #[test]
@@ -831,11 +840,11 @@ mod tests {
             FirstRunStep::BringOver,
         ] {
             assert_eq!(
-                continue_key(Some(step), "sk-typed"),
+                continue_key(Some(step), "sk-typed", false),
                 ContinueKey::Clear,
                 "{step:?}"
             );
         }
-        assert_eq!(continue_key(None, "sk-typed"), ContinueKey::Clear);
+        assert_eq!(continue_key(None, "sk-typed", false), ContinueKey::Clear);
     }
 }
