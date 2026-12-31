@@ -30,21 +30,22 @@ rig_output_place
 OUTPUTS="$(rig_output_names | sort -V | tr '\n' ' ')"
 rig_assert_eq "$OUTPUTS" "HEADLESS-1 HEADLESS-2 " "the rig has two screens"
 
-# The window that has the keyboard and the pointer before the note comes: a text
-# editor, and (maximised, no title bar) a window that logs clicks.
+# Two windows before the note comes. A maximised one that logs clicks (clicked on once,
+# with no note yet, to show a click at the note's place reaches it), then a text editor
+# on top of it, which has the keyboard.
 TYPED="$RIG_OUT/live-note-typed.txt"
 CLICKS="$RIG_OUT/live-note-clicks.txt"
 rm -f "$TYPED" "$CLICKS"
-rig_spawn python3 "$PWD/desktop/docker/rig/testapp.py" --record "$TYPED" Typing >"$RIG_OUT/live-note-typing.log" 2>&1
-rig_wait '[ -f "$TYPED" ] || { wtype -- x; sleep 0.3; [ -f "$TYPED" ]; }' 30 ||
-  rig_assert_eq "never written" "written" "the editor takes keys before the note starts"
-rig_assert_eq "$(cat "$TYPED")" "x" "the editor takes keys before the note starts"
 rig_spawn python3 "$PWD/desktop/docker/rig/clicklog.py" "$CLICKS" >"$RIG_OUT/live-note-clicklog.log" 2>&1
 sleep 2
-# Control: with no note yet, a click at the note's place reaches that window.
 "$CLICK" 720 15 2880 900
 rig_wait '[ -s "$CLICKS" ]' 10 || { cat "$RIG_OUT/live-note-clicklog.log" >&2; rig_assert_eq "no click" "a click" "the click window gets a click with no note"; }
 : >"$CLICKS"
+rig_spawn python3 "$PWD/desktop/docker/rig/testapp.py" --record "$TYPED" Typing >"$RIG_OUT/live-note-typing.log" 2>&1
+sleep 2
+wtype -- x
+rig_wait '[ "$(cat "$TYPED" 2>/dev/null)" = x ]' 15 ||
+  rig_assert_eq "$(cat "$TYPED" 2>/dev/null)" "x" "the editor takes keys before the note starts"
 
 # --- the note
 rig_spawn "$NOTE" >"$RIG_OUT/live-note.log" 2>&1
