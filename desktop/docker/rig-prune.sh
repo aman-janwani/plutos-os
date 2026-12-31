@@ -8,21 +8,24 @@
 # them only after you type y. --dry-run only lists. The shared cargo registry
 # volume (<prefix>-cargo-registry) is never touched.
 # RIG_VOLUME_PREFIX (default pikko-rig) picks the prefix, as for rig-run.sh.
-# A separate clone of this repository (not a worktree) is not in the list
-# either: its volumes show up here too, and they are only a build cache.
+# Checkouts are told apart by their real path (symlinks resolved), the same
+# path rig-run.sh hashes. A separate clone of this repository (not a worktree)
+# is not in the list either: its volumes show up here too, and they are only a
+# build cache. A worktree deleted with rm -rf stays in the list (prunable)
+# until `git worktree prune`; its volumes are kept until then, which is safe.
 set -euo pipefail
 
 dry=0
 case "${1:-}" in
   "") ;;
   --dry-run) dry=1 ;;
-  -h | --help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h | --help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "usage: desktop/docker/rig-prune.sh [--dry-run]" >&2; exit 2 ;;
 esac
 [ "$#" -le 1 ] || { echo "usage: desktop/docker/rig-prune.sh [--dry-run]" >&2; exit 2; }
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-REPO="$(cd "$HERE/../.." && pwd)"
+REPO="$(cd "$HERE/../.." && pwd -P)"
 VOLP="${RIG_VOLUME_PREFIX:-pikko-rig}"
 
 hash_path() {
@@ -33,25 +36,35 @@ hash_path() {
   fi
 }
 
-# The hashes that are in use: this checkout and every worktree git lists.
+# The hashes that are in use: this checkout and every worktree git lists. If
+# git cannot say, stop: every volume would look unused.
+wt="$(git -C "$REPO" worktree list --porcelain)" || {
+  echo "rig-prune: git worktree list failed in $REPO; nothing removed" >&2
+  exit 1
+}
 live=" $(hash_path "$REPO") "
 while IFS= read -r line; do
   case "$line" in
     "worktree "*) live="$live$(hash_path "${line#worktree }") " ;;
   esac
-done < <(git -C "$REPO" worktree list --porcelain)
+done <<<"$wt"
 
 # Sizes, from docker's own table (the volume's name, links, size).
 sizes="$(docker system df -v 2>/dev/null | awk '/^Local Volumes/ { v = 1; next } v && NF >= 3 { print $1, $NF }' || true)"
 
+vols="$(docker volume ls --quiet --filter "name=$VOLP-")" || {
+  echo "rig-prune: docker did not answer; nothing removed" >&2
+  exit 1
+}
 orphans=()
 while IFS= read -r name; do
+  [ -n "$name" ] || continue
   rest="${name#"$VOLP"-}"
   [ "$rest" != "$name" ] || continue
   [[ "$rest" =~ ^([0-9a-f]{10})-[a-z]+-target$ ]] || continue
   case "$live" in *" ${BASH_REMATCH[1]} "*) continue ;; esac
   orphans+=("$name")
-done < <(docker volume ls --quiet --filter "name=$VOLP-")
+done <<<"$vols"
 
 if [ "${#orphans[@]}" -eq 0 ]; then
   echo "rig-prune: no target volumes of deleted worktrees"

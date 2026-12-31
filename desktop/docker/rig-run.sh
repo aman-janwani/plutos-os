@@ -8,7 +8,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-REPO="$(cd "$HERE/../.." && pwd)"
+REPO="$(cd "$HERE/../.." && pwd -P)"
 # RIG_IMAGE and RIG_VOLUME_PREFIX let parallel work use its own image and
 # build volumes (e.g. RIG_IMAGE=pikko-rig-sp3 RIG_VOLUME_PREFIX=pikko-rig-sp3);
 # the volumes are also keyed by this checkout's path (below).
