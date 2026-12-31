@@ -68,6 +68,27 @@ test("the address bar opens what was typed and shows where the page is", async (
   await expect(address(page)).toHaveValue("https://example.com/");
 });
 
+test("a click into the address bar selects the address, so typing replaces it", async ({ page }) => {
+  await open(page, state({ url: "https://one.example/?code=SECRET" }));
+  // A bar already showing a page, not focused (a new window focuses its own).
+  await address(page).blur();
+  await address(page).click();
+  await address(page).type("cheap flights");
+  await expect(address(page)).toHaveValue("cheap flights");
+  await address(page).press("Enter");
+  const sent = (await appCalls(page)).filter((c) => c.call === "browser_navigate").map((c) => (c.args as { input: string }).input);
+  expect(sent).toEqual(["cheap flights"]);
+});
+
+test("a second click in the address bar places the caret instead of selecting again", async ({ page }) => {
+  await open(page, state({ url: "https://one.example/" }));
+  await address(page).blur();
+  await address(page).click();
+  await address(page).click({ position: { x: 4, y: 8 } });
+  const picked = await address(page).evaluate((el: HTMLInputElement) => el.selectionEnd! - el.selectionStart!);
+  expect(picked).toBe(0);
+});
+
 test("a refused address says why in plain words", async ({ page }) => {
   await open(page);
   await setReply(page, "browser_navigate", { err: "Type a full web address, starting with https://." });
