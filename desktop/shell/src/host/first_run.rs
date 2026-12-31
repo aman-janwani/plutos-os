@@ -12,8 +12,9 @@
 //! - **The key** is typed into a native field the page cannot read.
 //!   `FirstRunSaveKey` has no arguments: the host reads the field, clears it
 //!   and hands the text to agentd. The text is never stored, logged, put in
-//!   an event or kept after the request. Skip, Back, leaving the screen and
-//!   closing the overlay all clear the field.
+//!   an event or kept after the request. Continue saves a typed key the
+//!   same way first and stays on the screen if that is refused. Skip, Back,
+//!   leaving the screen and closing the overlay all clear the field.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -254,6 +255,16 @@ impl Host {
         }
     }
 
+    /// What Continue does with the key field now. The field's text is only
+    /// looked at, never kept.
+    fn first_run_continue_key(&self) -> ContinueKey {
+        let typed = self
+            .first_run_native()
+            .and_then(|n| n.field(NativeSlot::Key))
+            .map(|f| f.entry().text());
+        continue_key(self.first_run_step(), typed.as_deref().unwrap_or(""))
+    }
+
     /// What the page shows now.
     fn first_run_view(&self) -> Option<Event> {
         let fr = self.first_run.borrow();
@@ -417,6 +428,11 @@ impl Host {
             }
             _ if phase != FirstRunPhase::Steps => Err(OVER.to_owned()),
             Call::FirstRunNext => {
+                // A typed key is saved the way Save key saves it; if that is
+                // refused, the screen stays and says why (#421).
+                if self.first_run_continue_key() == ContinueKey::Save {
+                    self.first_run_save(None).await?;
+                }
                 self.first_run_clear_key();
                 self.first_run_update(|s| s.next(&avail));
                 Ok(json!(true))
@@ -779,8 +795,12 @@ enum ContinueKey {
     Clear,
 }
 
-fn continue_key(_step: Option<FirstRunStep>, _typed: &str) -> ContinueKey {
-    ContinueKey::Clear
+fn continue_key(step: Option<FirstRunStep>, typed: &str) -> ContinueKey {
+    if step == Some(FirstRunStep::Key) && !typed.trim().is_empty() {
+        ContinueKey::Save
+    } else {
+        ContinueKey::Clear
+    }
 }
 
 #[cfg(test)]
@@ -810,7 +830,11 @@ mod tests {
             FirstRunStep::Privacy,
             FirstRunStep::BringOver,
         ] {
-            assert_eq!(continue_key(Some(step), "sk-typed"), ContinueKey::Clear, "{step:?}");
+            assert_eq!(
+                continue_key(Some(step), "sk-typed"),
+                ContinueKey::Clear,
+                "{step:?}"
+            );
         }
         assert_eq!(continue_key(None, "sk-typed"), ContinueKey::Clear);
     }
