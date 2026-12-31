@@ -193,6 +193,68 @@ fn events_are_recorded() {
     );
 }
 
+/// Keeps what it was told to flush.
+struct Flushing(Rc<std::cell::RefCell<Vec<bool>>>);
+
+impl App for Flushing {
+    type Call = DemoCall;
+
+    async fn handle(&self, _call: DemoCall, _ctx: &AppCtx) -> Result<Value, String> {
+        Ok(Value::Null)
+    }
+
+    fn flush(&self, closing_last: bool) {
+        self.0.borrow_mut().push(closing_last);
+    }
+}
+
+#[test]
+fn flush_reaches_the_app() {
+    let told = Rc::default();
+    let h = Harness::new(Flushing(Rc::clone(&told)), OWNS);
+    h.flush(false);
+    h.flush(true);
+    assert_eq!(*told.borrow(), [false, true]);
+    // An app that keeps nothing needn't say anything.
+    let (h, _) = demo();
+    h.flush(true);
+}
+
+/// An app with its own top and a launch flag: it tells the page what it was
+/// launched again with, while the window is open.
+struct Tabbed;
+
+impl App for Tabbed {
+    type Call = DemoCall;
+
+    async fn handle(&self, _call: DemoCall, _ctx: &AppCtx) -> Result<Value, String> {
+        Ok(Value::Null)
+    }
+
+    fn top_tabs(&self) -> &'static [&'static str] {
+        &["One", "Two"]
+    }
+
+    fn launched_again(&self, launch: Value, ctx: &AppCtx) {
+        if ctx.is_open() {
+            ctx.emit("again", launch);
+        }
+    }
+}
+
+#[test]
+fn an_app_names_its_tabs_and_hears_a_second_launch() {
+    let h = Harness::new(Tabbed, OWNS);
+    assert_eq!(h.top_tabs(), ["One", "Two"]);
+    h.launched_again(json!({"alarm": 7}));
+    assert_eq!(h.events(), [("again".to_owned(), json!({"alarm": 7}))]);
+    // An app that has neither says so by saying nothing.
+    let (h, _) = demo();
+    assert!(h.top_tabs().is_empty());
+    h.launched_again(json!({"alarm": 7}));
+    assert!(h.events().is_empty());
+}
+
 /// One call whose answer takes `polls` polls to come (`u32::MAX`: never).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(

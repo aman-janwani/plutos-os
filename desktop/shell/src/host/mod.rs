@@ -218,6 +218,16 @@ pub struct Host {
     home_panel: Cell<bool>,
     /// An app window has been seen since the panel went on.
     home_panel_saw_window: Cell<bool>,
+    /// The host gave the home the keyboard (a Super tap, Ask Plutos,
+    /// Super+D: the home replaced the dock) and hasn't had it back yet:
+    /// the highest window id then, so a window that opens since takes it.
+    home_engaged: Cell<Option<u32>>,
+    /// Where the pointer was on the home lately, for whether it left for
+    /// another screen (`home_pointer_left`).
+    home_trail: RefCell<pikko_shell_core::home_pointer::PointerTrail>,
+    /// The order the windows were last in front, for the home held over
+    /// them.
+    home_front: RefCell<pikko_shell_core::home::FrontOrder>,
     /// The web process's deaths (every page is loaded again; two close
     /// together exit the shell).
     web_deaths: RefCell<WebDeaths>,
@@ -422,6 +432,9 @@ impl Host {
             home_jobs: RefCell::new(Vec::new()),
             home_panel: Cell::new(false),
             home_panel_saw_window: Cell::new(false),
+            home_engaged: Cell::new(None),
+            home_trail: RefCell::new(Default::default()),
+            home_front: RefCell::new(Default::default()),
             web_deaths: RefCell::new(WebDeaths::default()),
             menubar_engaged: RefCell::new(None),
             clock_settings: RefCell::new(None),
@@ -624,7 +637,7 @@ impl Host {
             self.views.borrow_mut().process_died();
         }
         match surface {
-            Surface::Dock => self.release_dock_keyboard(),
+            Surface::Dock | Surface::Home => self.release_dock_keyboard(),
             Surface::MenuBar if self.menubar_engaged.borrow().as_ref() == Some(window) => {
                 self.release_menubar_keyboard();
             }
@@ -1784,12 +1797,51 @@ impl Host {
         if self.home_panel.get() {
             home_surface::set_panel(&window, true);
         }
+        // Where the pointer goes on the home, and whether it leaves for
+        // another screen while the home is held over the windows.
+        let motion = gtk4::EventControllerMotion::new();
+        motion.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let host = Rc::downgrade(self);
+        motion.connect_enter(move |_, x, y| {
+            if let Some(host) = host.upgrade() {
+                host.home_trail.borrow_mut().clear();
+                host.home_pointer_moved(x, y);
+            }
+        });
+        let host = Rc::downgrade(self);
+        motion.connect_motion(move |_, x, y| {
+            if let Some(host) = host.upgrade() {
+                host.home_pointer_moved(x, y);
+            }
+        });
+        let host = Rc::downgrade(self);
+        motion.connect_leave(move |_| {
+            if let Some(host) = host.upgrade() {
+                host.home_pointer_left();
+            }
+        });
+        window.add_controller(motion);
+        // Esc always gives back a keyboard the host gave, even if the page
+        // is stuck: seen here first, before the page.
+        let keys = gtk4::EventControllerKey::new();
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let host = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape
+                && let Some(host) = host.upgrade()
+            {
+                host.release_home_keyboard();
+            }
+            glib::Propagation::Proceed
+        });
+        window.add_controller(keys);
         let host = Rc::downgrade(self);
         window.connect_close_request(move |w| {
-            if let Some(host) = host.upgrade()
-                && host.dock_page.borrow().as_ref() == Some(w)
-            {
-                host.dock_page.take();
+            if let Some(host) = host.upgrade() {
+                host.home_engaged.set(None);
+                if host.dock_page.borrow().as_ref() == Some(w) {
+                    host.dock_page.take();
+                }
             }
             glib::Propagation::Proceed
         });
@@ -3409,10 +3461,11 @@ impl Host {
             .map(|o| (o.window.clone(), o.view.clone()))
     }
 
-    /// A Super tap: the keyboard goes to the dock's ask bar, or, while the
-    /// dock holds it, comes back.
-    pub fn toggle_ask_bar(&self) {
-        if self.dock_engaged.get() {
+    /// A Super tap: the keyboard goes to the dock's ask bar (the home's
+    /// Ask Plutos line where the home replaced the dock), or, while the
+    /// dock or the home holds it, comes back.
+    pub fn toggle_ask_bar(self: &Rc<Self>) {
+        if self.dock_engaged.get() || self.home_holds_keyboard() {
             self.release_dock_keyboard();
         } else {
             self.focus_ask_bar(None);
@@ -3424,7 +3477,9 @@ impl Host {
     /// for the page (it may be stuck): the surface shrinks to the dock's
     /// strip and takes clicks only there; a page that is fine asks again
     /// for whatever room its card needs.
+    /// The home's too, where it replaced the dock.
     pub fn release_dock_keyboard(&self) {
+        self.release_home_keyboard();
         if !self.dock_engaged.replace(false) {
             return;
         }
@@ -3452,12 +3507,14 @@ impl Host {
     }
 
     /// Puts the keyboard in the dock's ask bar (a Super tap; "Ask to
-    /// change"), with `placeholder` (the default one when `None`).
-    pub fn focus_ask_bar(&self, placeholder: Option<String>) {
+    /// change"), with `placeholder` (the default one when `None`), or in
+    /// the home's Ask Plutos line where the home replaced the dock. False
+    /// when there is neither.
+    pub fn focus_ask_bar(self: &Rc<Self>, placeholder: Option<String>) -> bool {
         let placeholder = placeholder.unwrap_or_else(|| ask_placeholder(None));
         *self.ask_placeholder.borrow_mut() = placeholder.clone();
         let Some((window, view)) = self.dock_window() else {
-            return;
+            return self.focus_home(&Event::AskBarFocus { placeholder });
         };
         self.release_menubar_keyboard();
         self.release_desktop_keyboard();
@@ -3474,6 +3531,7 @@ impl Host {
             v.grab_focus();
             view::emit(v, &Event::AskBarFocus { placeholder });
         }
+        true
     }
 
     /// `org.pikkoos.Shell1.CannedAsk`: Settings asked for one of the fixed
@@ -3500,15 +3558,17 @@ impl Host {
     }
 
     /// Super+D: the keyboard goes to the dock's first app (labwc's own
-    /// show-desktop isn't bound), or, while the dock holds it, comes back.
+    /// show-desktop isn't bound), the home's where the home replaced the
+    /// dock, or, while the dock or the home holds it, comes back.
     /// Held like the ask bar's: Esc, a click elsewhere or a second Super+D
     /// gives it back.
-    pub fn focus_dock(&self) {
-        if self.dock_engaged.get() {
+    pub fn focus_dock(self: &Rc<Self>) {
+        if self.dock_engaged.get() || self.home_holds_keyboard() {
             self.release_dock_keyboard();
             return;
         }
         let Some((window, view)) = self.dock_window() else {
+            self.focus_home(&Event::KeyboardFocus);
             return;
         };
         self.release_menubar_keyboard();
@@ -3525,7 +3585,13 @@ impl Host {
     /// Super+Shift+D (Task 31): the keyboard goes into the desktop icons
     /// (the first one), or, while they hold it, comes back. The dock and
     /// the menu bar give it up first.
-    pub fn focus_desktop(&self) {
+    /// Where the home replaced the desktop icons, Super+Shift+D is
+    /// Super+D.
+    pub fn focus_desktop(self: &Rc<Self>) {
+        if self.icons().is_none() && self.has_open(Surface::Home) {
+            self.focus_dock();
+            return;
+        }
         self.release_dock_keyboard();
         self.release_menubar_keyboard();
         self.release_ring_keyboard();
@@ -4939,6 +5005,8 @@ fn set_protected_rects(surface: Surface, window: &gtk4::Window, rects: &[pikko_b
 }
 
 const NOT_OPEN: &str = "This surface isn't open.";
+/// Ask Plutos with neither the dock nor the home open (yet).
+const NO_ASK_BOX: &str = "The ask box isn't open yet.";
 /// The teach layer's page asked for a clickable area.
 const TEACH_TAKES_NO_CLICKS: &str = "The teach layer takes no clicks.";
 /// An app's menu is chosen from in the menu bar only.
@@ -5196,6 +5264,7 @@ async fn handle(
             release_keyboard(&w);
             match (&host, surface) {
                 (Some(host), Surface::Dock) => host.dock_engaged.set(false),
+                (Some(host), Surface::Home) => host.release_home_keyboard(),
                 (Some(host), Surface::MenuBar) => host.menubar_released(&w),
                 _ => {}
             }
@@ -5243,6 +5312,7 @@ async fn handle(
         | Call::HomeJobs
         | Call::HomeJobCreate { .. }
         | Call::HomeJobAct { .. }
+        | Call::HomeOfferAnswer { .. }
         | Call::ReviewOpen { .. }
         | Call::ReviewUndo { .. }
         | Call::ReviewAccept { .. }
@@ -5333,6 +5403,13 @@ async fn handle(
                     && let Some(host) = &host
                 {
                     host.close_appsgrid();
+                }
+                // Chosen on the home held over the windows: an app already
+                // open comes in front, and the home goes back.
+                if surface == Surface::Home
+                    && let Some(host) = &host
+                {
+                    host.home_launched(&desktop_id);
                 }
                 json!(true)
             })
@@ -5861,7 +5938,9 @@ fn shell_open(
                 let bar = host.menubar.borrow();
                 ask_placeholder_for(bar.front_name(), bar.front_never_show())
             };
-            host.focus_ask_bar(Some(placeholder));
+            if !host.focus_ask_bar(Some(placeholder)) {
+                return Err(NO_ASK_BOX.to_owned());
+            }
             Ok(json!(true))
         }
         // On the screen of the menu bar it was asked from.

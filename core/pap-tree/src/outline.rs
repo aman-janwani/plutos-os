@@ -29,6 +29,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::mirror::Mirror;
 use crate::node::{Node, NodeValue, Role, States};
@@ -227,6 +228,16 @@ struct Budget {
     lines: Vec<String>,
     max: usize,
     over: usize,
+    /// The page's own start items ([`outline_children`]'s children), and how
+    /// many of them have a line in the text: what it really read. A start
+    /// item that prints no line (its role is skipped) counts with the first
+    /// line of what is under it.
+    starts: HashSet<u64>,
+    reached: usize,
+    /// A start item is waiting for its first line.
+    pending: bool,
+    /// The start item being written: how many lines were cut when it began.
+    open: Option<usize>,
 }
 
 impl Budget {
@@ -235,6 +246,33 @@ impl Budget {
             lines: Vec::new(),
             max,
             over: 0,
+            starts: HashSet::new(),
+            reached: 0,
+            pending: false,
+            open: None,
+        }
+    }
+
+    /// Whether a line is still free.
+    fn has_room(&self) -> bool {
+        self.lines.len() < self.max
+    }
+
+    /// Ends the start item being written. One that never got a line, with
+    /// nothing cut meanwhile, had nothing to show (a hidden or empty
+    /// container): it is read. One that was cut part-way is not counted, so
+    /// the next page starts at it, unless it is the only one: a page always
+    /// moves on.
+    fn close_row(&mut self) {
+        if let Some(over_then) = self.open.take() {
+            if self.pending {
+                if self.over == over_then {
+                    self.reached += 1;
+                }
+            } else if self.over > over_then && self.reached > 1 {
+                self.reached -= 1;
+            }
+            self.pending = false;
         }
     }
 
@@ -242,6 +280,9 @@ impl Budget {
     fn push(&mut self, line: String, count: usize) {
         if self.lines.len() < self.max {
             self.lines.push(line);
+            if std::mem::take(&mut self.pending) {
+                self.reached += 1;
+            }
         } else {
             self.over += count;
         }
@@ -400,7 +441,10 @@ pub struct ChildrenRead {
     pub text: String,
     /// How many children the parent has (those the outline would show).
     pub total: usize,
-    /// How many of them were read.
+    /// How many of them were read: those shown whole. The line budget can end
+    /// the text before the page does, and the next page starts at
+    /// `from + read`; a child cut part-way is read again there, unless it is
+    /// the first of the page (then it counts, so the page moves on).
     pub read: usize,
     /// "rows" under a list, table, grid or tree, else "items": the word the
     /// elision lines use.
@@ -463,6 +507,7 @@ pub fn outline_children(
     }
     start.reverse();
     let mut out = Budget::new(cap(shape.max_lines));
+    out.starts = kids[from..end].iter().copied().collect();
     // The parent is never walked into again from below.
     walk_outline(
         m,
@@ -473,10 +518,13 @@ pub fn outline_children(
         HashSet::from([parent]),
         &mut out,
     );
+    // The line budget can run out inside the page: only the children whose
+    // own line is in the text were read, and the next page starts after them.
+    let read = out.reached;
     Some(ChildrenRead {
         text: out.finish(),
         total,
-        read: end - from,
+        read,
         word,
     })
 }
@@ -512,6 +560,7 @@ fn walk_outline(
                     "  ".repeat(depth),
                     refs.name(parent)
                 );
+                out.close_row();
                 out.push(line, count);
                 continue;
             }
@@ -536,6 +585,17 @@ fn walk_outline(
             kids.insert(0, f);
         }
         let printed = !shape.skip_roles.contains(&n.role);
+        if out.starts.contains(&id) {
+            out.close_row();
+            if out.has_room() {
+                out.open = Some(out.over);
+                out.pending = true;
+                if !printed && kids.is_empty() {
+                    // Nothing of it to show: it is read.
+                    out.close_row();
+                }
+            }
+        }
         if printed {
             let mut line = "  ".repeat(depth);
             write_line(&mut line, n, &refs.name(id), true, false);
@@ -596,6 +656,7 @@ fn walk_outline(
         }
         stack.extend(kids.iter().rev().map(|&c| Item::Node(c, child_depth)));
     }
+    out.close_row();
 }
 
 /// The nodes that are, or are above, the focus or a selected node (with
@@ -937,21 +998,27 @@ fn write_line(out: &mut String, n: &Node, refname: &str, details: bool, enabled:
 }
 
 /// `s` in quotes: one line, at most `cap` characters (then `…`), with `"`
-/// and `\` escaped.
-fn quoted(out: &mut String, s: &str, cap: usize) {
+/// and `\` escaped. The cut falls between grapheme clusters, so it never
+/// leaves half a flag or emoji family, or an accent without its letter; it
+/// may stop a little before `cap`.
+pub(crate) fn quoted(out: &mut String, s: &str, cap: usize) {
     out.push('"');
-    for (i, c) in s.chars().enumerate() {
-        if i == cap {
+    let mut taken = 0;
+    for cluster in s.graphemes(true) {
+        taken += cluster.chars().count();
+        if taken > cap {
             out.push('…');
             break;
         }
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            // `one_line`: control characters and the Unicode line and
-            // paragraph separators become spaces.
-            c if c.is_control() || c == '\u{2028}' || c == '\u{2029}' => out.push(' '),
-            c => out.push(c),
+        for c in cluster.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                // `one_line`: control characters and the Unicode line and
+                // paragraph separators become spaces.
+                c if c.is_control() || c == '\u{2028}' || c == '\u{2029}' => out.push(' '),
+                c => out.push(c),
+            }
         }
     }
     out.push('"');

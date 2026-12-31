@@ -723,11 +723,18 @@ impl ComputerService {
                 // A send, delete or spend by name: what it would press, for
                 // this computer's card only, and its lines, which every card
                 // shows, with the picture or without it (Task 36).
-                let card = session.card().cloned().unwrap_or_default();
-                let computer_only = card
-                    .notes
-                    .iter()
-                    .any(|n| n == crate::ipc::APPROVE_ON_COMPUTER);
+                let mut card = session.card().cloned().unwrap_or_default();
+                // A spend, however it was found, is this computer's to say
+                // yes to, and every card says so (D6).
+                let computer_only = super::rules::approve_on_computer_only(&preview, &card.notes);
+                if computer_only
+                    && !card
+                        .notes
+                        .iter()
+                        .any(|n| n == crate::ipc::APPROVE_ON_COMPUTER)
+                {
+                    card.notes.push(crate::ipc::APPROVE_ON_COMPUTER.to_string());
+                }
                 let question = PendingQuestion {
                     id: Uuid::new_v4(),
                     summary: preview,

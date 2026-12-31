@@ -31,6 +31,7 @@ fn real_copy() -> tempfile::TempDir {
         "desktop/apps",
         "desktop/apps-registry",
         "desktop/app-host/Cargo.toml",
+        "desktop/session/data/labwc/rc.xml",
         "desktop/ui/src/gen/apps/AppNs.ts",
         "desktop/ui/src/gen/apps/AppCall.ts",
         "desktop/Cargo.lock",

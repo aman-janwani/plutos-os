@@ -21,10 +21,11 @@ use pikko_app_bridge::framework::{self, Framed, route_framework};
 use pikko_app_bridge::{AppCall, AppEnvelope, AppId, Reply};
 use pikko_web_host::view::{self, refused_with};
 use plutos_app::registry::Entry;
-use plutos_app::{CallError, Host};
+use plutos_app::{CallError, Host, Secret, SecretAsk, SecretFuture};
 use serde_json::{Value, json};
 
 use crate::backend::{AppBackend, AppCtx};
+use crate::secret_dialog;
 use crate::window::{AppEnv, AppWindow, WindowHandle, shared_call};
 
 /// A framework app's backend as the window sees it: every policy the
@@ -52,6 +53,27 @@ impl Host for PageHost {
         self.0
             .emit(&json!({ "event": event, "data": data }).to_string());
     }
+
+    /// The one native secret prompt, above this window; no window, no prompt.
+    fn ask_secret(&self, ask: SecretAsk) -> SecretFuture {
+        let parent = self.0.parent();
+        Box::pin(async move {
+            let parent = parent?;
+            let typed =
+                secret_dialog::ask_with(&parent, &ask.title, &ask.field_label, &ask.accept).await?;
+            Some(Secret::new(typed.expose()))
+        })
+    }
+
+    fn is_open(&self) -> bool {
+        self.0.has_page()
+    }
+}
+
+/// What a framework app's backend is handed with a call from `win`'s page:
+/// the window's number, and a way to tell its page things, now or later.
+pub fn page_ctx(win: &AppWindow) -> plutos_app::AppCtx {
+    plutos_app::AppCtx::new(win.id, Rc::new(PageHost(win.handle())))
 }
 
 /// One message from a page of `win`, as the framework app `entry`. A refused
@@ -75,7 +97,14 @@ pub async fn handle(env: &Rc<AppEnv>, win: &Rc<AppWindow>, entry: &Entry, raw: &
             else {
                 return refused_with(id, CallError::NotAllowed(ns.to_owned()).words());
             };
-            let ctx = plutos_app::AppCtx::new(win.id, Rc::new(PageHost(win.handle())));
+            let ctx = page_ctx(win);
+            // The page listens by now: a second launch asked for since its
+            // `app_ready` comes first.
+            if !win.page_ready.replace(true)
+                && let Some(launch) = win.app_launch.take()
+            {
+                app.launched_again(launch, &ctx);
+            }
             match app.call(ns, &body, &ctx) {
                 Ok(running) => match running.await {
                     Ok(value) => Reply::ok(id, value),
