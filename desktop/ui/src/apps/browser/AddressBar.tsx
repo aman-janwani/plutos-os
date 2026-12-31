@@ -147,13 +147,18 @@ export function AddressBar({
           // click that brings the focus keeps the selection; a second click, or a
           // drag, works as usual.
           onMouseDown={(e) => {
-            freshClick.current = e.currentTarget !== document.activeElement;
+            // Only the main button: a right or middle click must not select all (a
+            // select-all before a middle-click paste can put the address on PRIMARY).
+            freshClick.current = e.button === 0 && e.currentTarget !== document.activeElement;
           }}
           onMouseUp={(e) => {
             if (!freshClick.current) return;
             freshClick.current = false;
+            const el = e.currentTarget;
+            // A drag picked something of its own: leave it.
+            if (el.selectionStart !== el.selectionEnd) return;
             e.preventDefault();
-            e.currentTarget.select();
+            el.select();
           }}
           onInput={(e) => {
             setDraft(e.currentTarget.value);
