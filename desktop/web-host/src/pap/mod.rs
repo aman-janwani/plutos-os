@@ -77,7 +77,8 @@ pub mod wayland;
 pub use encode::{Layout, MERGED_ROOT};
 use encode::{Secrecy, action_pb, cut_diff, diff_parts, drop_secrets, held_cost, node_pb, status};
 /// A page's site, as Plutos Browser stamps it ([`PapSurface::set_source_site`]).
-pub use pap_tree::Site;
+pub use pap_page::browser::SEND_STOPPED;
+pub use pap_tree::{Risk, Site};
 pub use wayland::{DrawnView, WaylandCarrier};
 
 /// Where a surface's frames go and its invokes come from. There is one
@@ -316,7 +317,7 @@ fn settle_frame(busy: bool) -> Body {
 /// Something that reached the surface from its carrier, handled once the
 /// surface is free (a carrier may call back while the surface is busy).
 enum Queued {
-    Invoke(pb::Invoke),
+    Invoke(Box<pb::Invoke>),
     Observed(bool),
     /// The carrier lost a frame.
     Lost,
@@ -406,7 +407,7 @@ impl PapSurface {
             }
         };
         let on = hook(Rc::downgrade(&inner), Rc::downgrade(&queue));
-        carrier.on_invoke(Box::new(move |inv| on(Queued::Invoke(inv))));
+        carrier.on_invoke(Box::new(move |inv| on(Queued::Invoke(Box::new(inv)))));
         let on = hook(Rc::downgrade(&inner), Rc::downgrade(&queue));
         carrier.on_observed(Box::new(move |b| on(Queued::Observed(b))));
         let on = hook(Rc::downgrade(&inner), Rc::downgrade(&queue));
@@ -609,7 +610,7 @@ fn drain(inner: &Rc<RefCell<Inner>>, queue: &Rc<RefCell<VecDeque<Queued>>>) {
             return;
         };
         match q {
-            Queued::Invoke(inv) => i.invoke(inv),
+            Queued::Invoke(inv) => i.invoke(*inv),
             Queued::Observed(on) => {
                 i.set_observed(on);
                 let hook = i.observed_hook.clone();
@@ -1136,8 +1137,17 @@ impl Inner {
             }
             Layout::Browser { .. } => {
                 let mut children = Vec::new();
+                let mut verbs = Vec::new();
                 if let Some(r) = live(&self.sources, 0) {
                     children.push(r);
+                    // The chrome's own verbs (Task 45m: `browser.open` and
+                    // the rest) are the window's, where an app's verbs are
+                    // found.
+                    if let (Some(n), Some(chrome)) =
+                        (layout.number_of_node(r), nodes.iter().find(|x| x.id == r))
+                    {
+                        verbs = layout.app_verbs(n, &chrome.actions);
+                    }
                 }
                 for (&s, stamp) in &self.stamps {
                     let root = live(&self.sources, s);
@@ -1175,6 +1185,7 @@ impl Inner {
                 }
                 let mut top = Node::new(MERGED_ROOT, Role::GenericContainer);
                 top.children = children;
+                top.actions = verbs;
                 nodes.push(top);
                 MERGED_ROOT
             }
@@ -1277,11 +1288,21 @@ impl Inner {
                 .filter(|_| self.mirror.node(layout.tab_node(number)).is_some()),
             _ => None,
         };
+        // Plutos Browser's chrome: its root's verbs are the window's too.
+        let chrome = match layout {
+            Layout::Browser { .. } if source == 0 => self
+                .sources
+                .get(&0)
+                .and_then(|s| s.root)
+                .filter(|_| self.mirror.node(MERGED_ROOT).is_some()),
+            _ => None,
+        };
         for (mut parts, focus) in converted {
             let mut tab_change = pb::Node {
                 id: layout.tab_node(number),
                 ..pb::Node::default()
             };
+            let mut window_verbs = None;
             for u in &mut parts.upserts {
                 let before = secrecy
                     .get(&u.id)
@@ -1295,6 +1316,13 @@ impl Inner {
                     if u.text.is_some() {
                         u.text = Some(pb::TextInfo::default());
                     }
+                }
+                if Some(u.id) == chrome
+                    && let Some(a) = &u.actions
+                {
+                    window_verbs = Some(pb::U32List {
+                        values: layout.app_verbs(number, &a.values),
+                    });
                 }
                 if Some(u.id) == tab {
                     tab_change.name_ref = u.name_ref.or(tab_change.name_ref);
@@ -1321,6 +1349,13 @@ impl Inner {
                 || tab_change.actions.is_some()
             {
                 parts.upserts.push(tab_change);
+            }
+            if window_verbs.is_some() {
+                parts.upserts.push(pb::Node {
+                    id: MERGED_ROOT,
+                    actions: window_verbs,
+                    ..pb::Node::default()
+                });
             }
             let focus = match focus {
                 Some(0) => {
@@ -1502,8 +1537,13 @@ impl Inner {
         }
     }
 
-    fn invoke(&mut self, inv: pb::Invoke) {
+    fn invoke(&mut self, mut inv: pb::Invoke) {
         let refused = pb::InvokeStatus::Refused;
+        // How far the step was cleared, and what an outside page's node was
+        // judged as (Task 45m): the input helper's, passed on to the page
+        // with the invoke.
+        let approved = inv.approved_risk.map(Risk::from_pb);
+        let expect = inv.expect.take();
         if inv.request_id == 0 || inv.request_id > MAX_PAP_REQUEST_ID {
             return self.answer(inv.request_id, refused, "Bad invoke.");
         }
@@ -1569,7 +1609,19 @@ impl Inner {
         // With the token of the page it is meant for: if that page has
         // reloaded meanwhile, the new one refuses it.
         let token = self.sources.get(&source).map_or("", |s| s.token.as_str());
-        let event = serde_json::json!({ "event": "pap_invoke", "data": page, "token": token });
+        let mut event = serde_json::json!({ "event": "pap_invoke", "data": page, "token": token });
+        if let Some(r) = approved {
+            event["approvedRisk"] = serde_json::Value::from(risk_word(r));
+        }
+        if let Some(e) = expect {
+            event["expect"] = serde_json::json!({
+                "name": e.name,
+                "shown": e.shown,
+                "address": e.address,
+                "method": e.method,
+                "target": e.target,
+            });
+        }
         self.emit_page_event(source, &event.to_string());
     }
 
@@ -1822,4 +1874,15 @@ fn params(list: &[pb::ParamValue]) -> Option<BTreeMap<String, PapParam>> {
         }
     }
     Some(out)
+}
+
+/// A risk as the pages' contract writes it.
+fn risk_word(r: Risk) -> &'static str {
+    match r {
+        Risk::Read => "read",
+        Risk::Change => "change",
+        Risk::Send => "send",
+        Risk::Delete => "delete",
+        Risk::Spend => "spend",
+    }
 }

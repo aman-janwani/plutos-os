@@ -16,6 +16,7 @@ import { type AppApi, startApp } from "@plutos/app";
 import { startPap } from "@plutos/app/frame/pap";
 import { Chrome } from "./Chrome";
 import { tabLabel } from "./Tabs";
+import { registerBrowserVerbs } from "./verbs";
 import "./browser.css";
 
 const NO_TOOLS: BrowserTools = {
@@ -95,6 +96,8 @@ function Browser({ app }: { app: AppApi }) {
   useEffect(() => {
     if (papOn) startPap();
   }, [papOn]);
+  // The assistant's verbs (Task 45m), with the tree only.
+  useEffect(() => (papOn ? registerBrowserVerbs() : undefined), [papOn]);
 
   // The window title follows the front tab (the host names the window by
   // its site; this is the chrome's own name for it).
@@ -122,4 +125,6 @@ function Browser({ app }: { app: AppApi }) {
   );
 }
 
-startApp((app) => <Browser app={app} />);
+// A private window is dark from its first frame; every other one is white.
+const privateWindow = new URLSearchParams(location.search).get("private") === "1";
+startApp((app) => <Browser app={app} />, { look: privateWindow ? "dark" : "light" });
