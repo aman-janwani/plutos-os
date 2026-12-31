@@ -4,12 +4,14 @@ use std::path::PathBuf;
 
 use pikko_shell_core::nevershow::NeverShow;
 use pikko_shell_core::pap_rights::{
-    AdminOp, BUILTIN_APPS, DAMAGED, GrantUntil, MAX_SITES_BYTES, NEVER_READABLE, NEVER_SHOWN,
-    Rights, RightsFile, RightsTable, SITE_READERS, SITES_CHUNK_BYTES, SavedSite, chunks,
-    defaults_for, load, parse, save, to_toml,
+    AdminOp, BUILTIN_APPS, DAMAGED, FIRST_USE_YES, GrantUntil, MAX_SITES_BYTES, NEVER_READABLE,
+    NEVER_SHOWN, Rights, RightsFile, RightsTable, SITE_READERS, SITES_CHUNK_BYTES, SavedSite,
+    chunks, defaults_for, load, parse, save, to_toml,
 };
 
 const MAIL: &str = "org.example.Mail";
+const CONTACTS: &str = "org.pikkoos.Contacts";
+const EDITOR: &str = "org.pikkoos.Editor";
 const KEEPASS: &str = "org.keepassxc.KeePassXC";
 
 /// A fresh folder of this test's own.
@@ -41,17 +43,25 @@ fn set(app: &str, rights: u8, flags: u32) -> AdminOp {
 #[test]
 fn builtin_defaults_match_spec_table() {
     // see on, see text on, act on (asks first by tier), pixels off, teach on.
-    let want = Rights::SEE | Rights::SEE_TEXT | Rights::ACT | Rights::TEACH;
+    // Contacts and the Text editor wait for the person's answer, as an app
+    // from outside does.
+    let want = |id: &str| match id {
+        CONTACTS | EDITOR => Rights::TEACH,
+        _ => Rights::SEE | Rights::SEE_TEXT | Rights::ACT | Rights::TEACH,
+    };
     for id in BUILTIN_APPS {
-        let d = defaults_for(id, true);
-        assert_eq!(d, want, "{id}");
-        assert!(!d.contains(Rights::PIXELS), "{id}");
+        assert_eq!(defaults_for(id, true), want(id), "{id}");
     }
     let mut t = table(RightsFile::default());
     let ops = t.sync();
     for id in BUILTIN_APPS {
-        assert!(ops.contains(&set(id, want.bits(), 0)), "{id}: {ops:?}");
+        assert!(ops.contains(&set(id, want(id).bits(), 0)), "{id}: {ops:?}");
     }
+    // A yes gives it the rest, for this session.
+    t.grant(CONTACTS, FIRST_USE_YES, GrantUntil::Session);
+    assert_eq!(t.sync(), vec![set(CONTACTS, FIRST_USE_YES.bits(), 0)]);
+    t.end_session();
+    assert_eq!(t.sync(), vec![set(CONTACTS, Rights::TEACH.bits(), 0)]);
 }
 
 #[test]
@@ -159,6 +169,34 @@ fn never_show_app_cannot_be_granted() {
 }
 
 #[test]
+fn never_show_reaches_an_app_that_asks_first() {
+    // Contacts and the Text editor are built in but ask first: a never-show
+    // choice about one must reach the compositor, and a saved yes must not
+    // outlive it.
+    for app in [CONTACTS, EDITOR] {
+        let mut saved = RightsFile::default();
+        saved.apps.insert(app.into(), FIRST_USE_YES);
+        let list = NeverShow::from_read(Ok(format!("bundle_ids = [\"{app}\"]\n")));
+        let mut t = RightsTable::new(saved.clone(), list);
+        assert_eq!(t.wanted().get(app), Some(&(0, NEVER_READABLE)), "{app}");
+        assert_eq!(t.grant(app, FIRST_USE_YES, GrantUntil::Session), None);
+        assert_eq!(t.set_rights(app, FIRST_USE_YES), Err(NEVER_SHOWN));
+        let ops = t.sync();
+        assert!(ops.contains(&set(app, 0, NEVER_READABLE)), "{ops:?}");
+        // A never-show list that can't be read: its saved yes goes too.
+        let t = RightsTable::new(saved, NeverShow::everything());
+        assert_eq!(t.wanted().get(app), Some(&(0, NEVER_READABLE)), "{app}");
+        // The built-in apps that don't ask first keep their defaults.
+        let notes = "org.pikkoos.Notes";
+        assert!(BUILTIN_APPS.contains(&notes));
+        assert_eq!(
+            t.wanted().get(notes),
+            Some(&(defaults_for(notes, true).bits(), 0))
+        );
+    }
+}
+
+#[test]
 fn session_grant_ends_with_session() {
     let mut t = table(RightsFile::default());
     t.sync();
@@ -255,6 +293,29 @@ fn only_settings_own_unit_may_set_rights() {
         "session-3.scope",
     ] {
         assert!(!settings_scope(&at(other)), "{other}");
+    }
+}
+
+#[test]
+fn only_the_app_stores_own_unit_may_open_apps() {
+    use pikko_shell_core::pap_rights::{STORE_APP, app_scope};
+    let at = |path: &str| format!("0::/user.slice/user@1000.service/app.slice/{path}\n");
+    assert!(app_scope(
+        &at("app-pikko-org.pikkoos.AppStore@1a2b3c4d.service"),
+        STORE_APP
+    ));
+    for other in [
+        // Other apps of pikko-app: a built-in one, a made one, an outside one.
+        "app-pikko-org.pikkoos.Notes@1a.service",
+        "app-pikko-org.pikkoos.Settings@1a.service",
+        "app-pikko-org.pikkoos.Made.tip@1a.service",
+        "app-pikko-org.example.AppStore@1a.service",
+        // A Flatpak, its bus proxy and a snap, whatever they call themselves.
+        "app-flatpak-org.pikkoos.AppStore-1234.scope",
+        "snap.store.org.pikkoos.AppStore-1a.scope",
+        "session-3.scope",
+    ] {
+        assert!(!app_scope(&at(other), STORE_APP), "{other}");
     }
 }
 
