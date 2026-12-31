@@ -308,7 +308,9 @@ button:disabled {
   grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
   gap: 8px;
 }
-.list.list {
+/* The grid is `list grid` and the list `list rows`: `.list.list` would match
+   both. */
+.list.rows {
   display: flex;
   flex-direction: column;
   gap: 0;
@@ -367,7 +369,7 @@ button:disabled {
    a folder) and date in their own columns, quiet at 13 px, with the kind
    between them while the list is sorted by it; what the Bin says under the
    name. */
-.list.list .item {
+.list.rows .item {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr) 5rem 6rem;
   align-items: center;
@@ -376,33 +378,33 @@ button:disabled {
   padding: 4px 12px;
   min-height: 38px;
 }
-.list.list.kinds .item {
+.list.rows.kinds .item {
   grid-template-columns: 18px minmax(0, 1fr) 5rem 6.5rem 6rem;
 }
-.list.list .glyph {
+.list.rows .glyph {
   width: 18px;
   height: 18px;
   grid-row: 1;
   stroke-width: 1.8;
 }
-.list.list .item > .name,
-.list.list .item > .rename {
+.list.rows .item > .name,
+.list.rows .item > .rename {
   grid-row: 1;
   grid-column: 2;
 }
-.list.list .item > .col {
+.list.rows .item > .col {
   grid-row: 1;
 }
-.list.list .item > .size {
+.list.rows .item > .size {
   grid-column: 3;
 }
-.list.list .item > .kind {
+.list.rows .item > .kind {
   grid-column: 4;
 }
-.list.list .item > .date {
+.list.rows .item > .date {
   grid-column: -2;
 }
-.list.list .item > .sub {
+.list.rows .item > .sub {
   grid-row: 2;
 }
 /* Folders blue, files quiet. */
@@ -433,7 +435,7 @@ button:disabled {
   letter-spacing: var(--ls-footnote);
   line-height: 1.3;
 }
-.list.list .name {
+.list.rows .name {
   -webkit-line-clamp: 2;
   font-size: var(--fs-body);
   line-height: var(--lh-body);
