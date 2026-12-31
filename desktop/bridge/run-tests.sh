@@ -21,7 +21,8 @@ cargo test --manifest-path desktop/Cargo.toml -p pikko-bridge --test decode bind
 # The tests below write the TypeScript types. In the rig the commands run as
 # its own user (`ubuntu`), who may not own the checkout and so cannot write
 # $gen: the files then go to a scratch folder, and are compared with $gen
-# once the tests have run. `export_to` is "../../ui/src/gen/" relative to
+# once the tests have run (the bindings_are_current test above has already
+# checked that no file is stale or missing). `export_to` is "../../ui/src/gen/" relative to
 # the export base, so a base two levels below the scratch folder puts them
 # at <scratch>/ui/src/gen.
 scratch=""
@@ -38,7 +39,15 @@ fi
 cargo test --manifest-path desktop/Cargo.toml -p pikko-bridge
 if [ -n "$scratch" ]; then
     unset TS_RS_EXPORT_DIR
-    if ! diff -r "$scratch/ui/src/gen" "$gen"; then
+    # One way: $gen also holds files other crates generate (apps/).
+    stale=0
+    while IFS= read -r f; do
+        if ! cmp -s "$scratch/ui/src/gen/$f" "$gen/$f"; then
+            echo "differs or missing: $gen/$f" >&2
+            stale=1
+        fi
+    done < <(cd "$scratch/ui/src/gen" && find . -type f | sort)
+    if [ "$stale" -ne 0 ]; then
         echo "FAIL: $gen differs from the Rust types; commit the regenerated files" >&2
         exit 1
     fi
