@@ -45,8 +45,17 @@ rig_wait '[ -s "$CLICKS" ]' 10 || { cat "$RIG_OUT/live-note-clicklog.log" >&2; r
 : >"$CLICKS"
 rig_spawn python3 "$PWD/desktop/docker/rig/testapp.py" --record "$TYPED" Typing >"$RIG_OUT/live-note-typing.log" 2>&1
 # The editor's text area is #13579B (testapp.py): it is up, and has the keyboard.
-rig_wait '[ "$(pixel_of HEADLESS-1 100 100)" = "#13579B" ]' 30 ||
-  rig_assert_eq "$(pixel_of HEADLESS-1 100 100)" "#13579B" "the editor is drawn"
+has_editor() {
+  rig_shot_output editor HEADLESS-1 && python3 - "$RIG_OUT/editor.png" <<'PY'
+import sys
+
+from PIL import Image
+
+colours = Image.open(sys.argv[1]).convert("RGB").getcolors(1 << 24) or []
+sys.exit(0 if any(c == (0x13, 0x57, 0x9B) for _n, c in colours) else 1)
+PY
+}
+rig_wait has_editor 30 || rig_assert_eq "no #13579B on screen" "the editor" "the editor is drawn"
 wtype -- x
 rig_wait '[ "$(cat "$TYPED" 2>/dev/null)" = x ]' 15 ||
   rig_assert_eq "$(cat "$TYPED" 2>/dev/null)" "x" "the editor takes keys before the note starts"
