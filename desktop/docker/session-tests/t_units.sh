@@ -18,15 +18,15 @@ out="$(grep -vxF "$E: error: file contains key \"DesktopNames\" in group \"Deskt
 rig_assert_eq "$out" "" "desktop-file-validate has nothing else to say"
 
 # The units verify (syntax, the ordering of the whole transaction). The rig
-# has no pikko-shell (built later), so the scratch copies
+# has no pikko-shell (built later) and no fcitx5, so the scratch copies
 # run /usr/bin/true instead; nothing else in them changes.
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -m 700 "$TMP/run-user" "$TMP/units"
 cp "$D"/units/*.service "$D"/units/*.target "$TMP/units/"
-sed -i 's#^ExecStart=/usr/\(bin/pikko-shell\|libexec/pikko/pikko-safe\)$#ExecStart=/usr/bin/true#' "$TMP"/units/*.service
+sed -i 's#^ExecStart=/usr/\(bin/pikko-shell\|libexec/pikko/pikko-safe\|bin/fcitx5 --replace\)$#ExecStart=/usr/bin/true#' "$TMP"/units/*.service
 out="$(cd "$TMP/units" && XDG_RUNTIME_DIR="$TMP/run-user" systemd-analyze verify --user \
-  pikko-session.target pikko-shell.service pikko-safe.service 2>&1)" ||
+  pikko-session.target pikko-shell.service pikko-safe.service pikko-fcitx5.service 2>&1)" ||
   { echo "$out"; exit 1; }
 rig_assert_eq "$out" "" "systemd-analyze verify is silent"
 
@@ -115,7 +115,7 @@ for b in 'W-n:toggle-notifications' 'XF86AudioRaiseVolume:volume-up' 'XF86AudioL
   'XF86AudioMute:mute-toggle' 'XF86MonBrightnessUp:brightness-up' 'XF86MonBrightnessDown:brightness-down' \
   'W-space:toggle-command-bar' 'W-m:focus-menu-bar' 'W-d:focus-dock' 'W-e:open-home' \
   'C-A-t:open-terminal' 'Print:screenshot' 'W-l:lock' 'W-S-d:focus-desktop' 'W-p:focus-card' \
-  'C-comma:open-settings' 'C-A-Escape:force-quit'; do
+  'C-comma:open-settings' 'C-A-Escape:force-quit' 'W-Tab:toggle-overview' 'S-Print:screenshot-bar'; do
   grep -q "<keybind key=\"${b%%:*}\"><action name=\"Execute\" command=\"/usr/bin/pikko-shellctl ${b#*:}\" /></keybind>" "$D/labwc/rc.xml" ||
     rig_assert_eq "missing" "${b%%:*}" "rc.xml binds ${b#*:}"
 done
