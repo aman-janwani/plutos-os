@@ -26,8 +26,14 @@
 //! - The ring's question "is this tree drawn?" paints a pixel in the chrome
 //!   only; the page is only waited for (`DrawnView { paint: false }`).
 //!
+//! - The send net (Task 45m, [`crate::sendnet`]): each invoke on the page
+//!   arms it with how far the helper says the step was approved, and what
+//!   its node was judged as; while it holds, the page can't submit a form,
+//!   POST or move to another site, and the step's result says it was
+//!   stopped.
+//!
 //! Private windows never get one: no PAP source and no ring is ever made
-//! for them (Task 45e).
+//! for them (Task 45e), so no step and no net either.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -35,15 +41,16 @@ use std::time::Duration;
 
 use gtk4::glib::{self, SignalHandlerId};
 use gtk4::prelude::*;
-use pikko_app_bridge::{AppCall, AppError, PapPageFrame, PapPageResult};
-use pikko_web_host::pap::{Carrier, DrawnView, PapSurface, Site, WaylandCarrier};
+use pikko_app_bridge::{AppCall, AppError, PapInvokeStatus, PapPageFrame, PapPageResult};
+use pikko_web_host::pap::{Carrier, DrawnView, PapSurface, Risk, Site, WaylandCarrier};
 use pikko_web_host::view::emit_json;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use webkit6::prelude::*;
-use webkit6::{LoadEvent, WebView};
+use webkit6::{LoadEvent, NavigationPolicyDecision, NavigationType, PolicyDecisionType, WebView};
 
 use crate::inject::{self, Injected, PAP_HANDLER, PAP_WORLD, should_inject};
+use crate::sendnet::{Decision, Navigation, STOPPED_WORDS, SendNet};
 use crate::sites::AllowedSites;
 
 /// The chrome's source.
@@ -52,6 +59,9 @@ pub const CHROME: u16 = 0;
 pub const PAGE: u16 = 1;
 /// How often the surface ends what has run out of time, while it has any.
 const TICK: Duration = Duration::from_millis(250);
+/// The longest an invoke's step holds the send net, when its deadline is
+/// further off (agentd's longest wait for an app, `MAX_INVOKE_TIMEOUT_MS`).
+const STEP_MS: u64 = 10_000;
 /// The longest message the page-world script may post (a frame and its
 /// wrapping).
 const MAX_MESSAGE: usize = pikko_app_bridge::MAX_PAP_MESSAGE_BYTES;
@@ -96,6 +106,8 @@ pub struct WindowPap {
     update_pending: Cell<bool>,
     /// Called when the allowed sites changed (the window's tab strip).
     sites_changed: RefCell<Option<Box<dyn Fn()>>>,
+    /// The assistant's steps on pages now (Task 45m).
+    net: RefCell<SendNet<WebView>>,
     me: RefCell<Weak<WindowPap>>,
 }
 
@@ -143,6 +155,7 @@ impl WindowPap {
             injecting,
             update_pending: Cell::new(false),
             sites_changed: RefCell::new(None),
+            net: RefCell::new(SendNet::new()),
             me: RefCell::new(Weak::new()),
         });
         *me.me.borrow_mut() = Rc::downgrade(&me);
@@ -277,6 +290,7 @@ impl WindowPap {
             self.drop_front();
         }
         self.handled.borrow_mut().retain(|v| v != view);
+        self.net.borrow_mut().disarm(view);
     }
 
     /// Calls `f` whenever the allowed sites change.
@@ -462,6 +476,59 @@ impl WindowPap {
                 me.page_message(&v, &value.to_str());
             }
         });
+        // The send net (Task 45m). Connected after the tab's own rules
+        // (allowed schemes, "Send the form again?"), which only ever hold a
+        // navigation back: what they let through is asked here.
+        let weak = self.me.borrow().clone();
+        view.connect_decide_policy(move |v, decision, kind| {
+            if !matches!(
+                kind,
+                PolicyDecisionType::NavigationAction | PolicyDecisionType::NewWindowAction
+            ) {
+                return false;
+            }
+            let Some(me) = weak.upgrade() else {
+                return false;
+            };
+            let Some(action) = decision
+                .downcast_ref::<NavigationPolicyDecision>()
+                .and_then(|d| d.navigation_action())
+            else {
+                return false;
+            };
+            let request = action.request();
+            let method = request
+                .as_ref()
+                .and_then(|r| r.http_method())
+                .map_or_else(|| "GET".to_string(), |m| m.to_string());
+            let to = request
+                .as_ref()
+                .and_then(|r| r.uri())
+                .map(|u| u.to_string())
+                .unwrap_or_default();
+            let from = v.uri().map(|u| u.to_string()).unwrap_or_default();
+            let nav = Navigation {
+                method: &method,
+                form: matches!(
+                    action.navigation_type(),
+                    NavigationType::FormSubmitted | NavigationType::FormResubmitted
+                ),
+                from: &from,
+                to: &to,
+            };
+            match me.net.borrow_mut().on_navigation(v, &nav, now_ms()) {
+                Decision::Go => false,
+                Decision::Stop => {
+                    glib::g_message!(
+                        "pikko-browser",
+                        "send net: stopped a {} during a step",
+                        if nav.form { "form" } else { "navigation" }
+                    );
+                    decision.ignore();
+                    true
+                }
+            }
+        });
         self.handled.borrow_mut().push(view.clone());
     }
 
@@ -508,7 +575,24 @@ impl WindowPap {
                     self.resync(view);
                 }
             }
-            FromPage::Result { result } => s.source_result(PAGE, result),
+            FromPage::Result { mut result } => {
+                // The net stopped the page sending meanwhile: the step says
+                // so, whatever the page answered.
+                let stopped = self
+                    .net
+                    .borrow_mut()
+                    .result(view, result.request_id, now_ms());
+                if stopped.is_some() {
+                    result = PapPageResult {
+                        request_id: result.request_id,
+                        status: PapInvokeStatus::Refused,
+                        result_seq: 0,
+                        undo_token: None,
+                        message: Some(STOPPED_WORDS.to_string()),
+                    };
+                }
+                s.source_result(PAGE, result);
+            }
         }
     }
 
@@ -526,12 +610,57 @@ impl WindowPap {
                         .and_then(|f| f.injected.as_ref().map(|i| i.view().clone()))
                 });
                 if let Some(view) = view {
+                    self.arm(&view, json);
                     inject::send(&view, json);
                 }
             }
             _ => {}
         }
     }
+}
+
+impl WindowPap {
+    /// An invoke going to the page in `view` (`json`, the surface's
+    /// `pap_invoke` event) arms the send net for its step: how far the
+    /// helper says it was approved (none: read), and the address its node
+    /// was judged to go to.
+    fn arm(&self, view: &WebView, json: &str) {
+        let Ok(ev) = serde_json::from_str::<Value>(json) else {
+            return;
+        };
+        if ev["event"] != "pap_invoke" {
+            return;
+        }
+        let Some(request_id) = ev["data"]["requestId"].as_u64() else {
+            return;
+        };
+        let approved = match ev["approvedRisk"].as_str() {
+            Some("change") => Risk::Change,
+            Some("send") => Risk::Send,
+            Some("delete") => Risk::Delete,
+            Some("spend") => Risk::Spend,
+            _ => Risk::Read,
+        };
+        let judged = ev["expect"]["address"].as_str().filter(|a| !a.is_empty());
+        let now = now_ms();
+        let until = match ev["data"]["deadlineUnixMs"]
+            .as_str()
+            .and_then(|d| d.parse::<u64>().ok())
+        {
+            Some(d) if d != 0 => d.min(now + STEP_MS),
+            _ => now + STEP_MS,
+        };
+        self.net
+            .borrow_mut()
+            .arm(view.clone(), request_id, Some(approved), judged, until);
+    }
+}
+
+/// Wall-clock Unix time in ms, as an invoke's deadline is.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// The site of the page `view` shows, from the view's own address.

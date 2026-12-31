@@ -75,6 +75,11 @@
     plutos_agent_scene_v1.sites. A scene has its provider's version, so
     a provider bound at version 1 makes version-1 scenes, which never get
     sites. Nothing of version 1 changes.
+
+    Version 3 (the looking dot) adds only plutos_agent_admin_v1.reading,
+    marked since="3": the admin is told which apps are being read. Only
+    the admin goes to version 3; the provider stays at 2, the consumer and
+    the capture at 1.
   </description>
 
   <interface name="plutos_agent_provider_v1" version="2">
@@ -430,7 +435,7 @@
     </event>
   </interface>
 
-  <interface name="plutos_agent_admin_v1" version="2">
+  <interface name="plutos_agent_admin_v1" version="3">
     <description summary="sets each app's rights">
       Privileged: offered only to clients without a security context, and
       among those only to Plutos's shell (a process whose executable is
@@ -505,6 +510,38 @@
       <arg name="chunk" type="array"/>
       <arg name="flags" type="uint"/>
     </request>
+
+    <enum name="reading_flags" bitfield="true">
+      <entry name="more" value="1"
+        summary="more apps are read than the list names"/>
+    </enum>
+
+    <event name="reading" since="3">
+      <description summary="the apps whose trees are being read now">
+        The apps with at least one scene that a consumer subscribes to,
+        whether or not the window is on screen (another workspace, behind
+        other windows, minimized). apps is their identities (as
+        scene_added's app_id), each once and each followed by a NUL, in the
+        order their scenes were made live; empty when no app is read. The
+        shell's own surfaces are never listed. The list stops before an
+        identity that would take it past 3072 bytes, and flags then has
+        more.
+
+        Sent once right after the admin is bound, and again whenever the
+        list changes. Changes within one turn of the compositor's event
+        loop come as one event: a consumer that unsubscribes and subscribes
+        again for a fresh snapshot leaves the list as it was, and sends
+        nothing. A consumer reads a scene from its subscribe until its
+        unsubscribe, its scene_removed, or its own end.
+
+        What is not here: the screen pictures the consumer takes
+        (plutos_agent_capture_v1 names the apps they may show, not the ones
+        they did show), and whatever a consumer reads without this protocol
+        (accessibility trees). The admin learns who is read, never by whom.
+      </description>
+      <arg name="apps" type="array"/>
+      <arg name="flags" type="uint"/>
+    </event>
   </interface>
 
   <interface name="plutos_agent_capture_v1" version="1">

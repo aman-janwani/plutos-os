@@ -7,6 +7,7 @@
 /core/plutos-app/src/route.rs @Arunachalamkalimuthu
 /desktop/tools/apps-gen/ @Arunachalamkalimuthu
 /desktop/app-host/src/framework.rs @Arunachalamkalimuthu
+/desktop/app-bridge/src/framework.rs @Arunachalamkalimuthu
 /desktop/apps-registry/ @Arunachalamkalimuthu
 /.github/workflows/ci.yml @Arunachalamkalimuthu
 # How an app's backend reaches the internet (ADR-0061).

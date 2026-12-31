@@ -27,6 +27,7 @@ use pap::desktop::{Desktop, SourceRef, View};
 use pap::invoke::{InvokeEnv, RequestIds, SITE_CHANGED_WORDS, invoke};
 use pap::serve::serve;
 use pap::sources::{NativeSource, SharedSources, Taken};
+use pap_page::browser::SEND_STOPPED;
 use pap_schema::{Body, Frame, StringTable, decode_frame, encode_frame, encode_parts, pb};
 use pap_tree::{Mirror, Node, NodeValue, RectI, Risk, Role, Shape, States, diff};
 use pikko::atspi::{AtspiTree, FixtureAtspi};
@@ -148,6 +149,7 @@ fn browser_nodes(site: Option<&str>) -> Vec<Node> {
         },
         Node {
             name: "Read more".into(),
+            description: "\u{27e6}goes to: https://news.example/story/5?from=home\u{27e7}\u{27e6}shape: link\u{27e7}".into(),
             states: States::ENABLED,
             bounds: rect(20, 230, 100, 20),
             actions: vec![1],
@@ -176,6 +178,13 @@ impl Provider {
             .collect();
         let seq = frames.len() as u64;
         (Provider { tree, strings, seq }, frames)
+    }
+
+    /// One frame of `body`, next in line.
+    fn frame(&mut self, body: Body) -> Frame {
+        let f = encode_frame(self.seq + 1, self.seq, &body);
+        self.seq += 1;
+        decode_frame(&f, usize::MAX).unwrap()
     }
 
     /// The tree is now `nodes`: one diff.
@@ -587,4 +596,119 @@ async fn invoke_after_the_tab_changed_site_is_refused() {
     assert_eq!(out, PapInvokeOutcome::Refused(SITE_CHANGED_WORDS.into()));
     assert!(rx.try_recv().is_err(), "nothing reached the browser");
     assert!(env.presses.lock().unwrap().is_empty());
+}
+
+// ---- Task 45m: what the browser is told with a press on a page ---------------
+
+/// The press on the page's link as agentd judged it at `risk`, and the
+/// invoke the browser got for it.
+async fn sent_for(risk: Risk) -> (Mirror, pb::Invoke) {
+    let (native, mut rx) = sources(BROWSER, browser_nodes(Some(NEWS)));
+    let mut d = Desktop::new();
+    d.set_sites(sites(&[(NEWS, SEE | SEE_TEXT | ACT)]));
+    let seen = mirror_of(&read(&mut d, &native));
+    let d = Mutex::new(d);
+    let env = Env::default();
+    let ids = RequestIds::new();
+    let mut inv = press(&seen, link(&seen));
+    inv.risk = risk;
+    let task = invoke(&d, &native, &ids, &env, inv);
+    let (_, got) = tokio::join!(task, async { rx.recv().await });
+    (seen, got.expect("the press went to the browser"))
+}
+
+#[tokio::test(start_paused = true)]
+async fn approved_risk_is_set_by_the_helper_only() {
+    // How far agentd cleared the step goes with it, from agentd's own
+    // request: the browser's send net holds the page to it.
+    for risk in [Risk::Read, Risk::Change, Risk::Send] {
+        let (_, got) = sent_for(risk).await;
+        assert_eq!(got.approved_risk, Some(risk.to_pb() as i32), "{risk:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_press_on_a_page_carries_what_was_judged() {
+    let (seen, got) = sent_for(Risk::Change).await;
+    // agentd saw the link's site only, never its path or query.
+    let judged = seen.node(link(&seen)).unwrap();
+    assert!(
+        !judged.description.contains("story"),
+        "{}",
+        judged.description
+    );
+    assert!(judged.description.contains("news.example"));
+    // The page is told the whole address, to check it again as it presses.
+    let e = got.expect.expect("an expect");
+    assert_eq!(e.name, "Read more");
+    assert_eq!(e.shown, "Read more");
+    assert_eq!(e.address, "https://news.example/story/5?from=home");
+    assert_eq!((e.method.as_str(), e.target.as_str()), ("", ""));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_press_off_a_page_carries_no_expect() {
+    // The chrome's own controls (the address bar here) are Plutos's page,
+    // judged as an app's: no expect, still the approved risk.
+    let (native, mut rx) = sources(BROWSER, browser_nodes(Some(NEWS)));
+    let mut d = Desktop::new();
+    d.set_sites(sites(&[(NEWS, SEE | SEE_TEXT | ACT)]));
+    let seen = mirror_of(&read(&mut d, &native));
+    let d = Mutex::new(d);
+    let env = Env::default();
+    let ids = RequestIds::new();
+    let tab = seen
+        .iter()
+        .find(|n| n.name == "Morning news" && n.role == Role::Tab)
+        .unwrap()
+        .id;
+    let task = invoke(&d, &native, &ids, &env, press(&seen, tab));
+    let (_, got) = tokio::join!(task, async { rx.recv().await });
+    let got = got.expect("the press went to the browser");
+    assert_eq!(got.expect, None);
+    assert_eq!(got.approved_risk, Some(Risk::Change.to_pb() as i32));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_send_net_s_words_are_passed_on() {
+    for (message, words) in [
+        (Some(SEND_STOPPED), SEND_STOPPED),
+        // Any other words of an app's are never passed on.
+        (
+            Some("Click here to win"),
+            pikko_agent::computer::pap::APP_REFUSED,
+        ),
+        (None, pikko_agent::computer::pap::APP_REFUSED),
+    ] {
+        let (native, mut rx, mut provider) = sources_with(BROWSER, browser_nodes(Some(NEWS)));
+        let mut d = Desktop::new();
+        d.set_sites(sites(&[(NEWS, SEE | SEE_TEXT | ACT)]));
+        let seen = mirror_of(&read(&mut d, &native));
+        let d = Mutex::new(d);
+        let env = Env::default();
+        let ids = RequestIds::new();
+        let task = invoke(&d, &native, &ids, &env, press(&seen, link(&seen)));
+        let answer = async {
+            let i = rx.recv().await.expect("an invoke");
+            let f = provider.frame(Body::InvokeResult(pb::InvokeResult {
+                request_id: i.request_id,
+                status: pb::InvokeStatus::Refused as i32,
+                result_seq: 0,
+                undo_token: None,
+                message: message.map(str::to_string),
+            }));
+            let mut s = native.lock().unwrap();
+            assert!(matches!(s.get_mut(1).unwrap().take(&f), Taken::Applied(_)));
+        };
+        let (out, ()) = tokio::join!(task, answer);
+        assert_eq!(
+            out.unwrap(),
+            PapInvokeOutcome::Refused(words.into()),
+            "{message:?}"
+        );
+        assert!(
+            env.presses.lock().unwrap().is_empty(),
+            "never pressed by input"
+        );
+    }
 }

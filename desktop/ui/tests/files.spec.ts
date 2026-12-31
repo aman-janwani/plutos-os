@@ -4,7 +4,7 @@
 // What Files does is in files-zip.spec.ts and pap-apps.spec.ts; its
 // accessibility (axe, high contrast, motion) in a11y.spec.ts.
 import { expect, test } from "@playwright/test";
-import { filesView, NOW, showDocuments, showZipLines } from "./files-view";
+import { DOCUMENTS, filesView, NOW, showDocuments, showZipLines } from "./files-view";
 import { mountApp } from "./harness";
 
 // Dates are said as they are on the drawing's day.
@@ -29,6 +29,25 @@ test("the page is white, and the chosen place and row are on the chosen fill", a
     };
   });
   expect(look).toEqual({ frame: "rgb(255, 255, 255)", place: "rgb(231, 238, 252)", row: "rgb(231, 238, 252)", side: "170px", heading: "17px" });
+});
+
+// The grid's class is `list grid` and the list's `list rows`: a rule for the
+// list mustn't reach the grid.
+test("the grid lays its items out side by side, and the list one row under another", async ({ page }) => {
+  await showDocuments(page);
+  const look = () =>
+    page.evaluate(() => {
+      const list = document.querySelector<HTMLElement>('[data-pap-key="files.list"]')!;
+      const items = [...list.querySelectorAll<HTMLElement>(".item")].slice(0, 2).map((i) => i.getBoundingClientRect());
+      return {
+        display: getComputedStyle(list).display,
+        sideBySide: items[0].top === items[1].top,
+        narrow: items[0].width < list.clientWidth / 2,
+      };
+    });
+  expect(await look()).toEqual({ display: "flex", sideBySide: false, narrow: false });
+  await page.getByRole("button", { name: "Grid", exact: true }).click();
+  expect(await look()).toEqual({ display: "grid", sideBySide: true, narrow: true });
 });
 
 test("how many things a folder holds, and dates in a word", async ({ page }) => {
@@ -130,6 +149,13 @@ test("golden files-list", async ({ page }) => {
   await expect(page).toHaveScreenshot("files-list.png");
 });
 
+test("golden files-grid", async ({ page }) => {
+  await showDocuments(page);
+  await page.getByRole("button", { name: "Grid", exact: true }).click();
+  await page.mouse.move(0, 0);
+  await expect(page).toHaveScreenshot("files-grid.png");
+});
+
 test("golden files-zip-lines", async ({ page }) => {
   await showZipLines(page);
   await expect(page.getByRole("region", { name: "Zip files" })).toContainText("Photos 2025 is ready.");
@@ -143,4 +169,17 @@ test("golden files-high-contrast", async ({ page }) => {
   await showDocuments(page);
   await page.mouse.move(0, 0);
   await expect(page).toHaveScreenshot("files-high-contrast.png");
+});
+
+test("a size just under the next unit is said in that unit", async ({ page }) => {
+  await page.evaluate((parent) => {
+    const fs = window.__mockApp!.fs!;
+    const file = (n: number, name: string, size: number) => ({ token: `c00000000000000000000000000003${String(n).padStart(2, "0")}`, name, parent, is_dir: false, size });
+    fs.items.push(file(0, "Almost a megabyte.bin", 999_600), file(1, "Almost a gigabyte.bin", 999_600_000), file(2, "Small.txt", 1_500));
+  }, DOCUMENTS);
+  await showDocuments(page);
+  const size = (name: string) => page.getByRole("option", { name: `${name},` }).locator(".size");
+  await expect(size("Almost a megabyte.bin")).toHaveText("1.0 MB");
+  await expect(size("Almost a gigabyte.bin")).toHaveText("1.0 GB");
+  await expect(size("Small.txt")).toHaveText("1.5 KB");
 });
