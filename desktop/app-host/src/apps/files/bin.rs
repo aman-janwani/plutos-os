@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gtk4::glib;
+use gtk4::{gio, glib};
 use pikko_app_bridge::{BinEmptyAsk, BinItem, BinListReply, FilesDone, MovedItem};
 use pikko_apps_core::files::display_name;
 use pikko_ipc::{Request, Response};
@@ -294,11 +294,24 @@ async fn no_bin_delete(files: &Files, ctx: &AppCtx, raw: &Path) -> Result<(), St
     if files.trash.has_bin(&item).await {
         return Err(ONLY_IN_BIN.to_owned());
     }
-    let md = std::fs::symlink_metadata(&item).map_err(|e| super::ops::io_words(&e))?;
-    let done = if md.is_dir() {
-        std::fs::remove_dir_all(&item)
-    } else {
-        std::fs::remove_file(&item)
-    };
-    done.map_err(|e| super::ops::io_words(&e))
+    // A big folder on a slow network drive takes a while: on a worker thread,
+    // so the window keeps answering (as a copy does).
+    let gone = gio::spawn_blocking(move || -> Result<(), String> {
+        // The folder it is in is still the one `check` found: nothing put a
+        // link in the place of one on its way while the drive was asked.
+        let parent = item.parent().ok_or_else(|| super::NOT_THERE.to_owned())?;
+        if std::fs::canonicalize(parent).ok().as_deref() != Some(parent) {
+            return Err(super::NOT_THERE.to_owned());
+        }
+        // remove_dir_all doesn't follow links inside what it deletes.
+        let md = std::fs::symlink_metadata(&item).map_err(|e| super::ops::io_words(&e))?;
+        let done = if md.is_dir() {
+            std::fs::remove_dir_all(&item)
+        } else {
+            std::fs::remove_file(&item)
+        };
+        done.map_err(|e| super::ops::io_words(&e))
+    })
+    .await;
+    gone.unwrap_or_else(|_| Err("That didn't work.".into()))
 }
