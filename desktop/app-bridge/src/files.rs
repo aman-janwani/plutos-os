@@ -128,6 +128,8 @@ pub struct FilesDone {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../ui/src/gen/apps/")]
 pub struct TrashDone {
+    /// What went to the Bin, and why others couldn't; not a word about those
+    /// in `no_bin`, which the page asks about itself.
     pub message: String,
     /// How many items went to the Bin.
     pub count: u32,
@@ -136,6 +138,8 @@ pub struct TrashDone {
     pub undoable: bool,
     /// The tokens, as they were sent, of the items whose drive has no Bin.
     pub no_bin: Vec<String>,
+    /// How many drives those are on ("This drive has no Bin" is for one).
+    pub no_bin_drives: u32,
 }
 
 /// One item in the Bin.

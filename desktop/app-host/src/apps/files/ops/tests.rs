@@ -122,10 +122,9 @@ fn trash_on_a_drive_without_a_bin_names_what_stays() {
     let done: TrashDone = desk.call(AppCall::FilesTrash { tokens }).unwrap();
     assert_eq!(done.no_bin, [a, b]);
     assert_eq!((done.count, done.failed), (1, 2));
-    assert_eq!(
-        done.message,
-        "Moved 1 item to the Bin. This drive has no Bin."
-    );
+    // The page asks about those in its own words.
+    assert_eq!(done.message, "Moved 1 item to the Bin.");
+    assert_eq!(done.no_bin_drives, 1);
     assert_eq!(desk.tree("bin"), ["keep.txt"]);
     let mut left = desk.tree("media");
     left.sort();
@@ -172,4 +171,28 @@ fn delete_forever_leaves_what_could_go_to_the_bin() {
     assert_eq!((gone.count, gone.failed), (0, 2));
     assert_eq!(desk.tree("media"), ["STICK", "STICK/a.txt"]);
     assert_eq!(desk.tree("home"), ["keep.txt"]);
+}
+
+/// Items on two drives that have no Bin: the reply says two, so the page
+/// doesn't say "This drive".
+#[test]
+fn trash_counts_the_drives_without_a_bin() {
+    let mut desk = Desk::new();
+    let (one, two) = (desk.root.join("media/ONE"), desk.root.join("media/TWO"));
+    for stick in [&one, &two] {
+        fs::create_dir_all(stick).unwrap();
+        fs::write(stick.join("a.txt"), "a").unwrap();
+        desk.no_bin(stick);
+    }
+    desk.sticks(&[&one, &two]);
+    let tokens = vec![
+        desk.token(&one.join("a.txt")),
+        desk.token(&two.join("a.txt")),
+    ];
+    let done: TrashDone = desk.call(AppCall::FilesTrash { tokens }).unwrap();
+    assert_eq!((done.no_bin.len(), done.no_bin_drives), (2, 2));
+    assert_eq!((done.count, done.message.as_str()), (0, ""));
+    let mut left = desk.tree("media");
+    left.sort();
+    assert_eq!(left, ["ONE", "ONE/a.txt", "TWO", "TWO/a.txt"]);
 }

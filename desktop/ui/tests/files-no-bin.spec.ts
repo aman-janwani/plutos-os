@@ -11,9 +11,9 @@ const MARCH = "c0000000000000000000000000000102";
 const MENU = "c0000000000000000000000000000104";
 
 /** Bakery plan.docx and March orders.xlsx are on a drive with no Bin; the rest has one. */
-async function open(page: Page) {
+async function open(page: Page, noBinDrives = 1) {
   await page.clock.setFixedTime(NOW);
-  await mountApp(page, "files", { fs: { ...filesView(), noBin: [BAKERY_PLAN, MARCH] } });
+  await mountApp(page, "files", { fs: { ...filesView(), noBin: [BAKERY_PLAN, MARCH], noBinDrives } });
   await showDocuments(page);
 }
 
@@ -52,6 +52,11 @@ test("one with a Bin, one without: the one is binned, the other asked about alon
   await page.getByRole("option", { name: "Menu, winter.pdf," }).click({ modifiers: ["Control"] });
   await page.keyboard.press("Delete");
   await expect(page.getByRole("heading", { name: "This drive has no Bin. Delete 1 item for good? This can't be undone." })).toBeVisible();
+  // The message says what went to the Bin; that there is no Bin is said once, in the question.
+  const toast = page.getByRole("status", { name: "Files" });
+  await expect(toast).toContainText("Moved 1 item to the Bin.");
+  await expect(toast).not.toContainText("no Bin");
+  await expect(page.getByText("has no Bin")).toHaveCount(1);
   expect((await left(page)).bin).toEqual(["Old notes.txt", "Menu, winter.pdf"]);
   await page.getByRole("button", { name: "Delete forever" }).click();
   expect(await forever(page)).toEqual([{ tokens: [BAKERY_PLAN] }]);
@@ -62,12 +67,22 @@ test("one with a Bin, one without: the one is binned, the other asked about alon
   expect(after.bin).toEqual(["Old notes.txt", "Menu, winter.pdf"]);
 });
 
-test("Keep them deletes nothing", async ({ page }) => {
+test("Keep it deletes nothing", async ({ page }) => {
   await open(page);
   await page.keyboard.press("Delete");
   await expect(page.getByRole("heading", { name: "This drive has no Bin. Delete 1 item for good? This can't be undone." })).toBeVisible();
-  await page.getByRole("button", { name: "Keep them" }).click();
+  await expect(page.getByText("has no Bin")).toHaveCount(1);
+  await page.getByRole("button", { name: "Keep it", exact: true }).click();
   expect(await forever(page)).toEqual([]);
   expect((await left(page)).documents).toContain("Bakery plan.docx");
   await expect(page.getByRole("option", { name: "Bakery plan.docx," })).toBeVisible();
+});
+
+test("items on two drives without a Bin: the question doesn't say This drive", async ({ page }) => {
+  await open(page, 2);
+  await page.getByRole("option", { name: "March orders.xlsx," }).click({ modifiers: ["Control"] });
+  await page.keyboard.press("Delete");
+  await expect(page.getByRole("heading", { name: "These drives have no Bin. Delete 2 items for good? This can't be undone." })).toBeVisible();
+  await page.getByRole("button", { name: "Keep them", exact: true }).click();
+  expect(await forever(page)).toEqual([]);
 });

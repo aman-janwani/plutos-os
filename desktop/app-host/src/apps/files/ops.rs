@@ -726,7 +726,8 @@ pub async fn trash(files: &Files, ctx: &AppCtx, tokens: &[String]) -> Result<Tra
     let mut steps = Vec::new();
     let mut ok = 0u32;
     let mut no_bin = Vec::new();
-    for ((token, _), r) in paths.iter().zip(results) {
+    let mut no_bin_at: Vec<Option<&Path>> = Vec::new();
+    for ((token, path), r) in paths.iter().zip(results) {
         match r {
             Ok(id) => {
                 ok += 1;
@@ -736,10 +737,20 @@ pub async fn trash(files: &Files, ctx: &AppCtx, tokens: &[String]) -> Result<Tra
                 }
             }
             Err(TrashError::Unsupported) => {
-                // The page asks whether to delete these for good.
+                // The page asks whether to delete these for good, in its own
+                // words: `message` doesn't speak of them.
                 failed += 1;
                 no_bin.push(token.clone());
-                why.get_or_insert("This drive has no Bin.".into());
+                let drive = ctx
+                    .roots
+                    .drives
+                    .iter()
+                    .filter(|d| path.starts_with(d))
+                    .max_by_key(|d| d.as_os_str().len())
+                    .map(PathBuf::as_path);
+                if !no_bin_at.contains(&drive) {
+                    no_bin_at.push(drive);
+                }
             }
             Err(TrashError::Failed(_)) => {
                 failed += 1;
@@ -773,6 +784,7 @@ pub async fn trash(files: &Files, ctx: &AppCtx, tokens: &[String]) -> Result<Tra
         failed,
         undoable,
         no_bin,
+        no_bin_drives: u32::try_from(no_bin_at.len()).unwrap_or(u32::MAX),
     })
 }
 

@@ -431,6 +431,12 @@ impl Desk {
         self.call::<Value>(AppCall::FilesDrives).unwrap();
     }
 
+    /// Plugs in a stick at each of `at`.
+    pub(crate) fn sticks(&mut self, at: &[&Path]) {
+        *self.sticks.0.borrow_mut() = at.iter().map(|p| p.to_path_buf()).collect();
+        self.call::<Value>(AppCall::FilesDrives).unwrap();
+    }
+
     /// `at` is on a drive that has no Bin.
     pub(crate) fn no_bin(&self, at: &Path) {
         self.bin.1.borrow_mut().push(at.to_path_buf());

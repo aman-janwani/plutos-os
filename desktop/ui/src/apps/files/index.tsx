@@ -244,9 +244,12 @@ interface Kept {
   zip_done?: boolean;
 }
 
-/** The question for what couldn't go to the Bin because its drive has none (#478). */
-const noBinForever = (n: number): string =>
-  `This drive has no Bin. Delete ${n === 1 ? "1 item" : `${n} items`} for good? This can't be undone.`;
+/** The question for what couldn't go to the Bin because its drive has none (#478): the only
+ * place this is said. `drives`: how many drives those items are on. */
+const noBinForever = (n: number, drives: number): string =>
+  `${drives > 1 ? "These drives have no Bin." : "This drive has no Bin."} Delete ${n === 1 ? "1 item" : `${n} items`} for good? This can't be undone.`;
+/** What the agent hears when the item it chose has no Bin: it stays, and only the person can delete it. */
+const NO_BIN_FOR_AGENT = "That item's drive has no Bin, so it stayed where it is.";
 const forever = (n: number): string =>
   n === 1
     ? "Delete 1 item forever? Snapshots don't cover the bin, so this can't be undone."
@@ -618,6 +621,11 @@ function Files({ app }: { app: AppApi }) {
     say(d.message, d.undoable);
     void reload();
   };
+  /** After files_trash: its message says nothing of what has no Bin, and may be empty. */
+  const trashed = (d: TrashDone) => {
+    if (d.message !== "") say(d.message, d.undoable);
+    void reload();
+  };
 
   const openRow = async (r: Row) => {
     if (latest.current.view.kind === "bin") return;
@@ -789,9 +797,9 @@ function Files({ app }: { app: AppApi }) {
     }
     try {
       const d = (await appCall({ call: "files_trash", args: { tokens } })) as TrashDone;
-      done(d);
+      trashed(d);
       // What has no Bin stays where it is until the person says to delete it for good.
-      if (d.no_bin.length > 0) setCard({ kind: "forever", tokens: d.no_bin, message: noBinForever(d.no_bin.length) });
+      if (d.no_bin.length > 0) setCard({ kind: "forever", tokens: d.no_bin, message: noBinForever(d.no_bin.length, d.no_bin_drives) });
     } catch (e) {
       fail(e);
     }
@@ -1389,7 +1397,9 @@ function Files({ app }: { app: AppApi }) {
     if (latest.current.renaming === token) return refused("That item is being renamed right now.");
     try {
       const d = (await appCall({ call: "files_trash", args: { tokens: [token] } })) as TrashDone;
-      done(d);
+      trashed(d);
+      // Never the question: deleting for good is the person's to do.
+      if (d.no_bin.length > 0) return failed(NO_BIN_FOR_AGENT);
       return d.count === 1 ? { status: "done", message: d.message } : failed(d.message || "That couldn't be moved to the Bin.");
     } catch (e) {
       fail(e);
@@ -1527,7 +1537,7 @@ function Files({ app }: { app: AppApi }) {
                 <Button primary busy={busy} onClick={() => void deleteForever(card.tokens)}>
                   Delete forever
                 </Button>
-                <Button onClick={closeCard}>Keep them</Button>
+                <Button onClick={closeCard}>{card.tokens.length === 1 ? "Keep it" : "Keep them"}</Button>
               </>
             }
           />

@@ -448,6 +448,21 @@ test("files_move_to_bin_verb_moves_one_item", async ({ page }) => {
   expect((await appCalls(page)).filter((c) => c.call === "files_trash")).toHaveLength(1);
 });
 
+// #478: deleting for good is the person's to do. On a drive with no Bin the verb fails, the
+// file stays, and no question comes up (the agent could not answer it anyway).
+test("files_move_to_bin_verb_on_a_drive_with_no_bin_never_asks", async ({ page }) => {
+  await mountApp(page, "files", { fs: { ...tree(), noBin: [TXT] }, replies: ON });
+  await expect(page.getByRole("option", { name: /^notes\.txt/ })).toBeVisible();
+  const r = await call(page, "files.move_to_bin", { file: TXT });
+  expect(r).toMatchObject({ status: "failed", message: "That item's drive has no Bin, so it stayed where it is." });
+  await expect(page.locator(".cardwrap")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: /for good/ })).toHaveCount(0);
+  const fs = await fsOf(page);
+  expect(fs.items.some((x) => x.token === TXT)).toBe(true);
+  expect(fs.bin).toEqual([]);
+  expect((await appCalls(page)).filter((c) => c.call === "files_delete_forever")).toEqual([]);
+});
+
 test("files_rename_verb_renames_and_the_row_gets_a_new_token", async ({ page }) => {
   await mountFiles(page);
   const r = await call(page, "files.rename", { file: PDF, name: "final.pdf" });

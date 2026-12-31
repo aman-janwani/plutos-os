@@ -5,7 +5,12 @@
  * where they are because their drive has no Bin. The page may offer to
  * delete exactly those for good (`FilesDeleteForever`), after asking.
  */
-export type TrashDone = { message: string, 
+export type TrashDone = { 
+/**
+ * What went to the Bin, and why others couldn't; not a word about those
+ * in `no_bin`, which the page asks about itself.
+ */
+message: string, 
 /**
  * How many items went to the Bin.
  */
@@ -17,4 +22,8 @@ failed: number, undoable: boolean,
 /**
  * The tokens, as they were sent, of the items whose drive has no Bin.
  */
-no_bin: Array<string>, };
+no_bin: Array<string>, 
+/**
+ * How many drives those are on ("This drive has no Bin" is for one).
+ */
+no_bin_drives: number, };

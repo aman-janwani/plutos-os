@@ -116,6 +116,8 @@ export interface MockFs {
   made?: Record<number, string>;
   /** The items on a drive that has no Bin: `files_trash` leaves them where they are. */
   noBin?: string[];
+  /** How many drives those are on (1 when unset). */
+  noBinDrives?: number;
 }
 
 /** Clock: what the host has. Every `clock_*` call works on it, when set. A change is told with a
@@ -583,9 +585,10 @@ function answerFs(fs: MockFs, body: AppCall): { ok: unknown } | null {
         fs.bin.push(it);
         count++;
       }
-      const parts = [count === 0 ? "" : count === 1 ? "Moved 1 item to the Bin." : `Moved ${count} items to the Bin.`, no_bin.length > 0 ? "This drive has no Bin." : ""];
-      const message = parts.filter((p) => p !== "").join(" ");
-      return { ok: { message, count, failed: body.args.tokens.length - count, undoable: count > 0, no_bin } };
+      // As the host: the message says nothing of what has no Bin.
+      const message = count === 0 ? "" : count === 1 ? "Moved 1 item to the Bin." : `Moved ${count} items to the Bin.`;
+      const no_bin_drives = no_bin.length === 0 ? 0 : (fs.noBinDrives ?? 1);
+      return { ok: { message, count, failed: body.args.tokens.length - count, undoable: count > 0, no_bin, no_bin_drives } };
     }
     case "files_delete_forever": {
       // As the host: only what is in the Bin, or on a drive that has no Bin.
