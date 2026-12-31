@@ -622,6 +622,37 @@ test.describe("west of Greenwich", () => {
   });
 });
 
+test("details that don't load offer Try again, and Install works once they do", async ({ page }) => {
+  await store(page, { store_detail: { err: "The store can't be reached right now." } });
+  await search(page);
+  await page.getByRole("list", { name: "Results" }).getByRole("button", { name: /^Little Harbour/ }).first().click();
+  await expect(page.getByRole("alert")).toHaveText("The store can't be reached right now.");
+  await expect(page.getByRole("button", { name: "Install", exact: true })).toHaveAttribute("aria-disabled", "true");
+  // The second answer works.
+  await setReply(page, "store_detail", DETAIL);
+  await page.getByRole("button", { name: "Try again" }).click();
+  // The button is gone, and the focus is not lost with it.
+  await expect(page.getByRole("heading", { level: 2, name: "What it can do" })).toBeFocused();
+  await expect(page.getByRole("list", { name: "What it can do" })).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Install", exact: true })).not.toHaveAttribute("aria-disabled", "true");
+  expect(await calls(page, "store_detail")).toHaveLength(2);
+});
+
+test("when the page and the details both fail, one Try again asks for both", async ({ page }) => {
+  await store(page, { store_page: { err: "The page can't be read." }, store_detail: { err: "The details can't be read." } });
+  await search(page);
+  await page.getByRole("list", { name: "Results" }).getByRole("button", { name: /^Little Harbour/ }).first().click();
+  await expect(page.getByRole("alert")).toHaveText(["The page can't be read.", "The details can't be read."]);
+  await setReply(page, "store_page", PAGE);
+  await setReply(page, "store_detail", DETAIL);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByRole("list", { name: "What it can do" })).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(await calls(page, "store_page")).toHaveLength(2);
+  expect(await calls(page, "store_detail")).toHaveLength(2);
+});
+
 test("an app's rating: asked for only for Flathub's, and nothing is shown without one", async ({ page }) => {
   await harbour(page);
   await expect(page.getByText("Open Desktop Ratings Service")).toBeVisible();
