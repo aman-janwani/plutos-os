@@ -97,14 +97,17 @@ test("while it deletes, Keep and Escape leave the card, which closes when it is 
   await expect(ask).toBeVisible();
   await hold(page);
   await page.getByRole("button", { name: "Delete forever" }).click();
-  await expect(page.getByRole("button", { name: "Deleting…" })).toBeVisible();
+  // A press on Keep (aria-disabled: Playwright would wait for it to be enabled, so the
+  // pointer presses it anyway), then Escape from it: the card stays.
   const keep = page.getByRole("button", { name: "Keep it", exact: true });
-  await expect(keep).toHaveAttribute("aria-disabled", "true");
-  await keep.click();
+  await keep.click({ force: true });
+  await expect(ask).toBeVisible();
   await keep.focus();
   await page.keyboard.press("Escape");
   await expect(ask).toBeVisible();
   await expect(keep).toBeFocused();
+  await expect(keep).toHaveAttribute("aria-disabled", "true");
+  await expect(page.getByRole("button", { name: "Deleting…" })).toBeVisible();
   // The host hasn't answered: the file is still there.
   expect((await left(page)).documents).toContain("Bakery plan.docx");
   await release(page);
@@ -123,10 +126,11 @@ test("the Bin's Delete forever card stays too while it deletes", async ({ page }
   await expect(ask).toBeVisible();
   await hold(page);
   await page.getByRole("button", { name: "Delete forever" }).click();
-  await expect(page.getByRole("button", { name: "Deleting…" })).toBeVisible();
   await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "Keep it", exact: true }).click();
   await expect(ask).toBeVisible();
+  await page.getByRole("button", { name: "Keep it", exact: true }).click({ force: true });
+  await expect(ask).toBeVisible();
+  await expect(page.getByRole("button", { name: "Deleting…" })).toBeVisible();
   expect((await left(page)).bin).toEqual(["Old notes.txt"]);
   await release(page);
   await expect(ask).toBeHidden();
