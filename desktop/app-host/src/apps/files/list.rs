@@ -442,30 +442,21 @@ struct Walked {
 }
 
 /// Walks `roots` breadth first within `budget` (depth, entries, time) and
-/// returns what `keep` takes. Links are never followed and hidden folders are
-/// not entered, so the walk stays inside the roots it was given.
+/// returns what `keep` takes, and which limit it reached, if it reached one
+/// before it looked everywhere. Links are never followed and hidden folders
+/// are not entered, so the walk stays inside the roots it was given; those
+/// are left out on purpose, not stops.
 fn walk(
     roots: Vec<PathBuf>,
     budget: ScanBudget,
     keep: impl Fn(&EntryMeta) -> bool,
     gather: usize,
 ) -> Walked {
-    let out = walk_found(roots, budget, keep, gather);
-    Walked {
-        found: out,
-        stopped: None,
-    }
-}
-
-fn walk_found(
-    roots: Vec<PathBuf>,
-    budget: ScanBudget,
-    keep: impl Fn(&EntryMeta) -> bool,
-    gather: usize,
-) -> Vec<(PathBuf, EntryMeta)> {
     let deadline = Instant::now() + budget.max_time;
     let mut seen = 0u32;
-    let mut out = Vec::new();
+    let mut found = Vec::new();
+    // A folder at the deepest level isn't entered: what is in it isn't seen.
+    let mut stopped = None;
     let mut queue: VecDeque<(PathBuf, u32)> = roots.into_iter().map(|r| (r, 0)).collect();
     while let Some((dir, depth)) = queue.pop_front() {
         let Ok(rd) = std::fs::read_dir(&dir) else {
@@ -473,8 +464,17 @@ fn walk_found(
         };
         for entry in rd.flatten() {
             seen += 1;
-            if seen > budget.max_entries || (seen.is_multiple_of(64) && Instant::now() > deadline) {
-                return out;
+            if seen > budget.max_entries {
+                return Walked {
+                    found,
+                    stopped: Some(SearchStop::Items),
+                };
+            }
+            if seen.is_multiple_of(64) && Instant::now() > deadline {
+                return Walked {
+                    found,
+                    stopped: Some(SearchStop::Time),
+                };
             }
             let Ok(ft) = entry.file_type() else { continue };
             if ft.is_symlink() {
@@ -510,17 +510,25 @@ fn walk_found(
             };
             let path = dir.join(&raw);
             if keep(&meta) {
-                out.push((path.clone(), meta));
-                if out.len() >= gather {
-                    return out;
+                // One more than it gathers: then there are more than it keeps.
+                if found.len() >= gather {
+                    return Walked {
+                        found,
+                        stopped: Some(SearchStop::Results),
+                    };
                 }
+                found.push((path.clone(), meta));
             }
-            if is_dir && depth + 1 < budget.max_depth {
-                queue.push_back((path, depth + 1));
+            if is_dir {
+                if depth + 1 < budget.max_depth {
+                    queue.push_back((path, depth + 1));
+                } else {
+                    stopped = Some(SearchStop::Depth);
+                }
             }
         }
     }
-    out
+    Walked { found, stopped }
 }
 
 async fn run_walk(
@@ -541,6 +549,7 @@ fn listing_of(
 ) -> Listing {
     let Walked { mut found, stopped } = walked;
     sort_by_meta(&mut found, SortSpec { key, descending }, |f| &f.1);
+    let stopped = stopped.or((found.len() > MAX_MATCHES).then_some(SearchStop::Results));
     found.truncate(MAX_MATCHES);
     let mut tokens = ctx.tokens.borrow_mut();
     let entries = found

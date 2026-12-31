@@ -41,6 +41,7 @@ import type { PasteMode } from "../../gen/apps/PasteMode";
 import type { Place } from "../../gen/apps/Place";
 import type { PlaceKind } from "../../gen/apps/PlaceKind";
 import type { Preview } from "../../gen/apps/Preview";
+import type { SearchStop } from "../../gen/apps/SearchStop";
 import type { SmartFolder } from "../../gen/apps/SmartFolder";
 import type { Where } from "../../gen/Where";
 import { appCall, onAppMenu } from "@plutos/app/appbridge";
@@ -258,6 +259,8 @@ function Files({ app }: { app: AppApi }) {
   const [rows, setRows] = useState<Row[]>([]);
   const [moved, setMoved] = useState<MovedItem[]>([]);
   const [next, setNext] = useState<number | null>(null);
+  /** The search or smart folder shown stopped before it looked everywhere (#480). */
+  const [stopped, setStopped] = useState<SearchStop | null>(null);
   const [listToken, setListToken] = useState("");
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<string[]>([]);
@@ -364,6 +367,7 @@ function Files({ app }: { app: AppApi }) {
       setCrumbs([{ label: "Bin", token: "" }]);
       setListToken("");
       setNext(null);
+      setStopped(null);
       setMoved(l.moved);
       setRows(
         l.items.map((i) => ({
@@ -398,6 +402,7 @@ function Files({ app }: { app: AppApi }) {
     const here = l.crumbs.length > 0 ? l.crumbs[l.crumbs.length - 1]!.token : requested;
     setListToken(here);
     setNext(l.next_offset);
+    if (!append) setStopped(l.stopped);
     setMoved([]);
     // What a job or New folder added since is in one of the later parts too.
     setRows((old) => (append ? [...old, ...l.entries.filter((e) => !old.some((r) => r.token === e.token))] : l.entries));
@@ -916,6 +921,7 @@ function Files({ app }: { app: AppApi }) {
       setView({ kind: "search", token });
       setRows(l.entries);
       setNext(null);
+      setStopped(l.stopped);
       setSelected([]);
       setCursor(null);
       setCrumbs([{ label: `Results for "${text.slice(0, 40)}"`, token }]);
@@ -1937,6 +1943,12 @@ function Files({ app }: { app: AppApi }) {
 
         <div class={showPreview ? "body" : "body no-preview"}>
           <div class="listwrap">
+            {stopped !== null && (
+              // "Nothing found." alone would say the file isn't there; the search only didn't get to it.
+              <p class="stopped" role="status">
+                {!loading && rows.length === 0 ? "Nothing found, but the search stopped early, so some files may be missing." : "The search stopped early, so some files may be missing."}
+              </p>
+            )}
             <div
               ref={listRef}
               class={`list ${layout === "grid" ? "grid" : "rows"}${kinds ? " kinds" : ""}`}
@@ -1951,7 +1963,7 @@ function Files({ app }: { app: AppApi }) {
               }}
             >
               {shown.map(renderRow)}
-              {!loading && shown.length === 0 && (
+              {!loading && shown.length === 0 && (stopped === null || filter !== "") && (
                 <p class="empty">
                   {filter !== "" ? "Nothing here matches the filter." : inBin ? "The Bin is empty." : view.kind === "search" ? "Nothing found." : "This folder is empty."}
                 </p>
