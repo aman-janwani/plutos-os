@@ -50,3 +50,32 @@ test("with one ask, its answer takes Thinking away at once", async ({ page }) =>
   await emit(page, { event: "agent_card", data: { kind: "done", message: "Mount Everest.", place: "cloud", change_id: null } });
   await expect(thinking(page)).toHaveCount(0, { timeout: 1500 });
 });
+
+test("an answer that went wrong while two are asked has no Try again: it can't say which one failed", async ({ page }) => {
+  await mount(page, "home", [ASSISTANT], { replies: { home_ask: { ok: true, delayMs: 3000 } } });
+  await askTwice(page);
+  await emit(page, { event: "agent_card", data: { kind: "error", message: "Something went wrong." } });
+  await expect(page.getByText("Something went wrong.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+  await expect(thinking(page)).toBeVisible();
+});
+
+test("Try again asks the older question when it fails after the newer one ended", async ({ page }) => {
+  await mount(page, "home", [ASSISTANT], { replies: { home_ask: { ok: true, delayMs: 5000 } } });
+  const composer = page.getByPlaceholder(/Ask Plutos/);
+  await composer.fill("What is the tallest mountain");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await calls(page)).filter((c) => c.call === "home_ask")).toHaveLength(1);
+  // The newer question ends at once, while the first is still asked.
+  await page.evaluate(() => {
+    window.__mockBridge!.replies.home_ask = { ok: true };
+  });
+  await composer.fill("What is the longest river");
+  await page.keyboard.press("Enter");
+  await expect(thinking(page)).toHaveCount(0);
+  await emit(page, { event: "agent_card", data: { kind: "error", message: "Something went wrong." } });
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect
+    .poll(async () => (await calls(page)).filter((c) => c.call === "home_ask").map((c) => (c.call === "home_ask" ? c.args.text : "")))
+    .toEqual(["What is the tallest mountain", "What is the longest river", "What is the tallest mountain"]);
+});

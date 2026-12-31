@@ -119,9 +119,9 @@ function Home() {
   /** The asks not answered yet. The host shows every ask's answer, an older
    * one's too while a newer one runs: only the last one's answer ends
    * "Thinking…" (the newest ask's end does too). */
-  const asking = useRef(0);
+  const asking = useRef<{ text: string }[]>([]);
   const answered = () => {
-    if (asking.current <= 1) setWorking(null);
+    if (asking.current.length <= 1) setWorking(null);
   };
   const loadedRef = useRef(false);
 
@@ -149,9 +149,12 @@ function Home() {
         }
         answered();
         const it = itemFromCard(c);
-        // An answer that went wrong is the newest question's: the host
-        // shows only the newest ask's answer. Try again asks that one.
-        if (it?.kind === "notice" && it.action === "retry") it.ask = lastAsk.current ?? undefined;
+        // An answer that went wrong may be an older question's. A card
+        // doesn't say which ask it ends, so Try again is there only when one
+        // is being asked: it never sends a question that didn't fail.
+        if (it?.kind === "notice" && it.action === "retry") {
+          it.ask = asking.current.length > 1 ? undefined : (asking.current[0]?.text ?? lastAsk.current ?? undefined);
+        }
         if (it) {
           if (it.kind === "approval") seen.current.add(it.approval);
           add(it);
@@ -384,13 +387,14 @@ function Home() {
     lastAsk.current = t;
     const mine = ++latest.current;
     setWorking({ place: null });
-    asking.current += 1;
+    const one = { text: t };
+    asking.current.push(one);
     try {
       await call({ call: "home_ask", args: { text: t } });
     } catch (e) {
       notice(message(e), "retry", t);
     }
-    asking.current -= 1;
+    asking.current = asking.current.filter((a) => a !== one);
     // An older ask that ends later leaves the newest one's "Thinking…" alone.
     if (mine === latest.current) setWorking(null);
   }
