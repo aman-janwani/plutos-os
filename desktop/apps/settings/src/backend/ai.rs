@@ -23,9 +23,9 @@ use std::rc::Rc;
 
 use async_trait::async_trait;
 use pikko_app_bridge::{
-    AiAppChoice, AiCloudLogItem, AiFormality, AiKeyReply, AiNeverShowReply, AiNotesCloud,
-    AiOverviewReply, AiPrefChoice, AiPrefsView, AiPrivacyReply, AiSpendView, AiStatusView, AiTier,
-    AiTierChoice, AiTierView, AiTone,
+    AiAppChoice, AiCloudLogItem, AiFeed, AiFormality, AiKeyReply, AiNeverShowReply, AiNotesCloud,
+    AiNoticed, AiOverviewReply, AiPrefChoice, AiPrefsView, AiPrivacyReply, AiRepeatsReply,
+    AiSpendView, AiStatusView, AiTier, AiTierChoice, AiTierView, AiTone,
 };
 use pikko_ipc::{
     AiPref, Formality, NotesCloud, PrefsView, Request, Response, SecretString, Tier, Tone,
@@ -60,6 +60,8 @@ const MESSAGE_MAX: usize = 300;
 const LOG_MAX: usize = 50;
 const IN_USE_MAX: usize = 20;
 const APP_NAME_MAX: usize = 40;
+/// The most noticed jobs, and jobs that fill an app, shown.
+const REPEATS_MAX: usize = 50;
 /// The never-show file is small; more than this is not read.
 const MAX_LIST_FILE: u64 = 64 * 1024;
 const MAX_NEVER_SHOW: usize = 200;
@@ -438,6 +440,39 @@ impl Ai {
         )
         .await?;
         Ok(Value::Null)
+    }
+
+    /// "Suggest small apps for jobs I repeat": sends `req` (`Repeats`,
+    /// `RepeatsSet` or `RepeatsClear`) and gives back the row's state, with
+    /// the job and app names as plain short text.
+    pub async fn repeats(&self, agent: &dyn AgentPort, req: Request) -> Result<Value, String> {
+        let view = match agent.call(req).await? {
+            Response::Repeats(v) => v,
+            other => return Err(reply_error(other)),
+        };
+        serde_json::to_value(AiRepeatsReply {
+            on: view.on,
+            note: clean_label(&view.note, MESSAGE_MAX),
+            noticed: view
+                .noticed
+                .iter()
+                .take(REPEATS_MAX)
+                .map(|n| AiNoticed {
+                    name: clean_label(&n.name, NAME_MAX),
+                    days: n.days,
+                })
+                .collect(),
+            feeds: view
+                .feeds
+                .iter()
+                .take(REPEATS_MAX)
+                .map(|f| AiFeed {
+                    name: clean_label(&f.name, NAME_MAX),
+                    app: clean_label(&f.app, NAME_MAX),
+                })
+                .collect(),
+        })
+        .map_err(|_| BAD_REPLY.to_owned())
     }
 
     /// The cloud log, and what is using the camera and the microphone now.

@@ -1118,6 +1118,57 @@ mod tests {
     }
 
     #[test]
+    fn invoke_tells_the_page_how_far_it_was_approved_and_what_was_judged() {
+        // Task 45m: the helper's word on how far the step was cleared, and
+        // what an outside page's node was judged as, go with the invoke.
+        let (mut s, rec, events) = surface(Layout::Single);
+        s.source_open(0, "Page-1_a").unwrap();
+        s.page_frame(page(save_snapshot(1))).unwrap();
+        for (risk, word) in [
+            (pb::Risk::Read, "read"),
+            (pb::Risk::Change, "change"),
+            (pb::Risk::Send, "send"),
+            (pb::Risk::Spend, "spend"),
+        ] {
+            rec.invoke(pb::Invoke {
+                request_id: 12,
+                node: Some(2),
+                action: 1,
+                approved_risk: Some(risk as i32),
+                expect: Some(pb::InvokeExpect {
+                    name: "Save".into(),
+                    shown: "Save".into(),
+                    address: "https://mail.example/save?x=1".into(),
+                    method: "post".into(),
+                    target: String::new(),
+                }),
+                ..Default::default()
+            });
+            let (source, ev) = events.borrow().last().cloned().unwrap();
+            assert_eq!(source, 0);
+            assert_eq!(ev["approvedRisk"], json!(word));
+            assert_eq!(
+                ev["expect"],
+                json!({"name": "Save", "shown": "Save",
+                       "address": "https://mail.example/save?x=1",
+                       "method": "post", "target": ""})
+            );
+            assert_eq!(ev["data"]["requestId"], json!(12));
+        }
+        // A value from a newer schema reads as read, the least.
+        rec.invoke(pb::Invoke {
+            request_id: 13,
+            node: Some(2),
+            action: 1,
+            approved_risk: Some(99),
+            ..Default::default()
+        });
+        let (_, ev) = events.borrow().last().cloned().unwrap();
+        assert_eq!(ev["approvedRisk"], json!("read"));
+        assert!(ev.get("expect").is_none());
+    }
+
+    #[test]
     fn invoke_reaches_page_as_host_event() {
         let (mut s, rec, events) = surface(Layout::Single);
         s.source_open(0, "Page-1_a").unwrap();
@@ -1147,6 +1198,8 @@ mod tests {
                 ],
                 change_id: "1b4e28ba-2fa1-11d2-883f-0016d3cca427".into(),
                 deadline_unix_ms: deadline,
+                approved_risk: None,
+                expect: None,
             });
             let (source, ev) = events.borrow().last().cloned().unwrap();
             assert_eq!(source, 0);

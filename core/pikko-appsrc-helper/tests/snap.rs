@@ -1,9 +1,15 @@
 #![allow(clippy::type_complexity)]
 //! The Snap Store source, against `fake_snapd.py` on a temp socket, recorded fixtures for the
 //! store's public endpoint, a stub for the apt side and a stub for the network.
+#[path = "../src/events.rs"]
+#[allow(dead_code)]
+mod events;
 #[path = "../src/protocol.rs"]
 #[allow(dead_code)]
 mod protocol;
+#[path = "../src/ratings.rs"]
+#[allow(dead_code)]
+mod ratings;
 #[path = "../src/shelf.rs"]
 #[allow(dead_code)]
 mod shelf;

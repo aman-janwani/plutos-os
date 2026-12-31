@@ -16,6 +16,7 @@ fn window(id: u32, minimised: bool) -> Toplevel {
         activated: true,
         minimised,
         maximised: true,
+        fullscreen: false,
         outputs: vec![],
     }
 }

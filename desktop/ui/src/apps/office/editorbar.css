@@ -114,8 +114,7 @@
 .edbar .edbar-key[aria-disabled="true"]:hover {
   background: none;
 }
-.edbar button:focus-visible,
-.edbar select:focus-visible {
+.edbar button:focus-visible {
   outline: var(--focus-ring);
   outline-offset: 2px;
 }
@@ -141,60 +140,14 @@
   transform: scaleX(-1);
 }
 
-/* A choice that shows what is chosen: flat, with a small arrow. */
-.edbar-pick {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-.edbar .edbar-pick select {
-  appearance: none;
-  /* As wide as what is chosen, where the engine can; else its longest. */
-  field-sizing: content;
-  max-width: 11rem;
-  min-height: 32px;
-  padding: 0 24px 0 10px;
-  border: 0;
-  border-radius: 8px;
-  background: none;
-  color: var(--ink);
-  font-family: var(--font-ui);
-  font-size: var(--fs-body);
-  font-weight: var(--fw-medium);
-  line-height: var(--lh-body);
-  letter-spacing: var(--ls-body);
-  text-overflow: ellipsis;
-  cursor: pointer;
-}
-.edbar .edbar-pick select:dir(rtl) {
-  padding: 0 10px 0 24px;
-}
-.edbar .edbar-pick select:hover {
-  background: var(--soft-fill);
-}
-.edbar .edbar-pick select:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-.edbar-pick svg {
-  position: absolute;
-  inset-inline-end: 9px;
-  width: 9px;
-  height: 6px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  pointer-events: none;
-}
-
-/* The menus drop under their buttons, over what is below. */
+/* The menus, and the lists of Pick.tsx, drop under their buttons, over what
+   is below. */
 .edbar-drop {
   position: relative;
   display: inline-flex;
 }
-.edbar .menu {
+.edbar .menu,
+.pick-list {
   position: absolute;
   top: calc(100% + 4px);
   inset-inline-start: 0;
@@ -212,7 +165,8 @@
   inset-inline-start: auto;
   inset-inline-end: 0;
 }
-.edbar .menu-item {
+.edbar .menu-item,
+.pick-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -233,14 +187,16 @@
   cursor: pointer;
 }
 .edbar .menu-item:hover,
-.edbar .menu-item:focus-visible {
+.edbar .menu-item:focus-visible,
+.pick-item.at {
   background: var(--soft-fill);
 }
 .edbar .menu-item:focus-visible {
   outline-offset: -2px;
 }
 /* The choice in use now has a tick. */
-.edbar .menu-item[aria-checked="true"]::after {
+.edbar .menu-item[aria-checked="true"]::after,
+.pick-item[aria-selected="true"]::after {
   content: "";
   flex: none;
   width: 5px;
@@ -276,8 +232,7 @@
 
 /* High contrast: every control has an edge, a chosen one a thick ink edge. */
 [data-hc] .edbar .edbar-key,
-[data-hc] .edbar .edbar-words,
-[data-hc] .edbar .edbar-pick select {
+[data-hc] .edbar .edbar-words {
   border: 1px solid var(--hairline);
 }
 [data-hc] .edbar [aria-pressed="true"] {
@@ -285,7 +240,8 @@
   outline: 2px solid var(--ink);
   outline-offset: -2px;
 }
-[data-hc] .edbar .menu {
+[data-hc] .edbar .menu,
+[data-hc] .pick-list {
   border-color: var(--ink);
 }
 
@@ -305,8 +261,7 @@
   flex: 0 1 auto;
   max-width: 60ch;
 }
-.edstrip input,
-.edstrip select {
+.edstrip input {
   min-height: 32px;
   padding: 2px 10px;
   border: 1px solid var(--hairline);

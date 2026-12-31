@@ -1399,7 +1399,7 @@ pub fn site_hand_over_words(site: &str) -> String {
 }
 
 /// What a session knows when it judges an action, besides the tree.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Judging<'a> {
     /// What the person asked for: words typed from it are theirs.
     pub goal: &'a str,
@@ -1412,6 +1412,21 @@ pub struct Judging<'a> {
     /// The card numbers a mirror hid in values this session was shown, as
     /// shown (`****…`): text that writes one back is refused.
     pub hidden: &'a [String],
+    /// The sites' rights, for what Plutos Browser may open (Task 45m);
+    /// none: no rights gate.
+    pub sites: Option<&'a dyn SiteRights>,
+}
+
+impl std::fmt::Debug for Judging<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Judging")
+            .field("goal", &self.goal)
+            .field("read", &self.read)
+            .field("typed", &self.typed.len())
+            .field("hidden", &self.hidden.len())
+            .field("sites", &self.sites.is_some())
+            .finish()
+    }
 }
 
 static NOTHING_READ: BTreeSet<String> = BTreeSet::new();
@@ -1424,6 +1439,7 @@ impl Judging<'_> {
             read: &NOTHING_READ,
             typed: &[],
             hidden: &[],
+            sites: None,
         }
     }
 }
@@ -1769,6 +1785,19 @@ pub fn judge_pap_with(
     if matches!(v, Verdict::Reject { .. } | Verdict::HandOver { .. }) {
         return v;
     }
+    // What Plutos Browser opens is judged by where it goes (Task 45m),
+    // the session's mark included.
+    match open_address(action, mirror, refs, never_show) {
+        Err(no) => return no,
+        Ok(Some(url)) => {
+            return match judge_open(&url, j.goal, j.read, j.sites) {
+                OpenVerdict::Go => v,
+                OpenVerdict::Ask(preview) => Verdict::AskFirst { preview },
+                OpenVerdict::Refuse(reason) => Verdict::Reject { reason },
+            };
+        }
+        Ok(None) => {}
+    }
     let places = places(action, mirror, refs);
     // Nothing lands in a closed part of a page (another site's frame, a
     // page not allowed): the helper refuses it too (Task 44a).
@@ -1835,11 +1864,14 @@ pub fn judge_pap_with(
         };
         why = send_press.or(keys);
     }
+    // A link that leaves its page's site takes the tab there: it lands on
+    // that site (or on what isn't a website), not on the page it is on.
+    let only_read = |s: &str| j.read.len() == 1 && j.read.contains(s);
+    let leaves =
+        link_leads_to(action, mirror, refs).is_some_and(|to| !to.as_deref().is_some_and(only_read));
     let marked = !j.read.is_empty()
         && changes_at(action, mirror)
-        && !places
-            .iter()
-            .all(|p| site_of(p).is_some_and(|s| j.read.len() == 1 && j.read.contains(s)));
+        && (leaves || !places.iter().all(|p| site_of(p).is_some_and(only_read)));
     if marked {
         let words = read_mark_words(j.read);
         let base = match (&why, &v) {
@@ -1859,4 +1891,217 @@ pub fn judge_pap_with(
         Some(preview) => Verdict::AskFirst { preview },
         None => v,
     }
+}
+
+// ---- Plutos Browser: what may be opened (Task 45m) ---------------------------
+
+/// What a session knows of the sites' rights, for [`judge_open`].
+pub trait SiteRights {
+    /// Whether the person lets Plutos see `site` (`pap_tree::Site` as it
+    /// writes it): None while it hasn't been asked.
+    fn may_see(&self, site: &str) -> Option<bool>;
+}
+
+/// What [`judge_open`] says of an address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenVerdict {
+    Go,
+    /// Asks first, with this question.
+    Ask(String),
+    /// Never, for this reason.
+    Refuse(String),
+}
+
+/// The verb that opens an address in Plutos Browser.
+pub const OPEN_VERB: &str = "browser.open";
+
+/// Why an address that isn't a website's is never opened.
+pub const OPEN_NOT_A_WEBSITE: &str =
+    "I can only open a website's address (https), so I didn't open it.";
+
+/// Why a site the person said no to is never opened.
+pub const OPEN_SITE_REFUSED: &str = "You haven't let me see that site, so I didn't open it.";
+
+/// What a question about an address adds when it carries words the person
+/// didn't write.
+pub const OPEN_CARRIES_WORDS: &str = "Its address carries words you didn't write.";
+
+/// A part of an address's path longer than this, or with anything encoded
+/// in it, is read as words it carries.
+const PLAIN_PATH_PART: usize = 40;
+
+/// Whether `browser.open` may open `url` (Task 45m), for a session asked
+/// `request_words` that has read the pages of `read`, with the sites'
+/// `rights` (none: no rights gate):
+///
+/// - only a website's address: `https`, or `http` on this computer (the
+///   rule of `pap_tree::Site`), with no sign-in in it; never a file, a
+///   script, data or any other kind;
+/// - never a site the person said no to (or one never shown);
+/// - an address whose query or fragment holds words that aren't word for
+///   word from the request, or whose path has a long or encoded part, asks
+///   first: an address is a way to send what the assistant knows;
+/// - once a page was read (the session's mark), an address on any site but
+///   the one read asks first, as any change elsewhere does.
+pub fn judge_open(
+    url: &str,
+    request_words: &str,
+    read: &BTreeSet<String>,
+    rights: Option<&dyn SiteRights>,
+) -> OpenVerdict {
+    let url = url.trim();
+    let Some(site) = pap_tree::Site::from_url(url) else {
+        return OpenVerdict::Refuse(OPEN_NOT_A_WEBSITE.into());
+    };
+    if authority(url).contains('@') {
+        return OpenVerdict::Refuse(OPEN_NOT_A_WEBSITE.into());
+    }
+    if rights.and_then(|r| r.may_see(site.as_str())) == Some(false) {
+        return OpenVerdict::Refuse(OPEN_SITE_REFUSED.into());
+    }
+    let mut reasons: Vec<String> = Vec::new();
+    if carried_words(url)
+        .iter()
+        .any(|w| !from_request(request_words, w))
+    {
+        reasons.push(OPEN_CARRIES_WORDS.into());
+    }
+    // Marked: anywhere but the one site read asks.
+    let only_that_site = read.len() == 1 && read.contains(site.as_str());
+    if !read.is_empty() && !only_that_site {
+        reasons.push(read_mark_words(read));
+    }
+    if reasons.is_empty() {
+        return OpenVerdict::Go;
+    }
+    OpenVerdict::Ask(format!(
+        "Open {} on {}. {}",
+        cap_words(url, 300),
+        shown_site(site.as_str()),
+        reasons.join(" ")
+    ))
+}
+
+/// The authority of `url` (`user@host:port`): what is between `//` and the
+/// path.
+fn authority(url: &str) -> &str {
+    let rest = url.split_once("//").map_or("", |(_, r)| r);
+    let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    &rest[..end]
+}
+
+/// The words an address carries past its site: each query value (and a
+/// key that isn't a short plain name), the fragment, and each part of the
+/// path that is long or has anything encoded in it, decoded.
+fn carried_words(url: &str) -> Vec<String> {
+    let rest = url.split_once("//").map_or("", |(_, r)| r);
+    let rest = &rest[authority(url).len()..];
+    let (rest, fragment) = rest.split_once('#').unwrap_or((rest, ""));
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let mut out = Vec::new();
+    for part in path.split(['/', '\\']) {
+        if part.len() > PLAIN_PATH_PART || part.contains('%') {
+            out.push(decoded(part, false));
+        }
+    }
+    for pair in query.split(['&', ';']) {
+        let (key, value) = pair.split_once('=').unwrap_or(("", pair));
+        let plain_key = key.len() <= 16
+            && key.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'[' | b']')
+            });
+        if !plain_key {
+            out.push(decoded(key, true));
+        }
+        out.push(decoded(value, true));
+    }
+    out.push(decoded(fragment, false));
+    out.retain(|w| !w.trim().is_empty());
+    out
+}
+
+/// `s` with its `%XX` escapes (and, in a query, `+`) decoded.
+fn decoded(s: &str, query: bool) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' if i + 2 < b.len()
+                && b[i + 1].is_ascii_hexdigit()
+                && b[i + 2].is_ascii_hexdigit() =>
+            {
+                let hex = |c: u8| (c as char).to_digit(16).unwrap_or(0) as u8;
+                out.push(hex(b[i + 1]) * 16 + hex(b[i + 2]));
+                i += 3;
+                continue;
+            }
+            b'+' if query => out.push(b' '),
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The address `action` would open in Plutos Browser (`browser.open` on a
+/// site reader's window): `Ok(None)` for any other action, `Err` for one
+/// whose address isn't written correctly.
+fn open_address(
+    action: &ComputerAction,
+    m: &Mirror,
+    refs: &Refs,
+    never_show: &NeverShow,
+) -> Result<Option<String>, Verdict> {
+    let verb = match action {
+        ComputerAction::Act { action, .. } => action.as_str(),
+        ComputerAction::Verb { verb, .. } => verb.as_str(),
+        _ => return Ok(None),
+    };
+    if verb != OPEN_VERB {
+        return Ok(None);
+    }
+    let Ok(plan) = plan_pap(action, m, refs, never_show) else {
+        return Ok(None);
+    };
+    if !opens_a_page(&plan) {
+        return Ok(None);
+    }
+    match plan.params.get("url").and_then(|u| u.as_str()) {
+        Some(url) => Ok(Some(url.to_string())),
+        None => Err(reject(BAD_PARAMS)),
+    }
+}
+
+/// Whether `plan` opens an address in a site reader's window (Plutos
+/// Browser's `browser.open`): a web step, which changes no file, so it
+/// takes no file snapshot.
+pub fn opens_a_page(plan: &PapPlan) -> bool {
+    plan.verb == OPEN_VERB && plan.app().is_some_and(pap_tree::reads_sites)
+}
+
+/// The site a press by `action` takes the tab to when it is a link that
+/// leaves its page's site (`pap_tree::link_destination`): `Some(None)` for
+/// an address that isn't a website, None for anything else.
+fn link_leads_to(action: &ComputerAction, m: &Mirror, refs: &Refs) -> Option<Option<String>> {
+    let id = match action {
+        ComputerAction::Act { node, action, .. } if action == "press" => refs.resolve(node)?,
+        _ => match page_press(action, m, refs)? {
+            PagePress::Node(id) => id,
+            PagePress::Nothing => return None,
+        },
+    };
+    let path = path_to(m, id);
+    pap_tree::link_destination(path.last()?, site_of(&path))
+}
+
+/// Whether a yes to a question that says `preview`, with `notes` on its
+/// card, must come from this computer: one whose card says so (a send,
+/// delete or spend on a web page, Task 44f), and every spend, in an app as
+/// on a page, judged by the question's own words as `plutos_risk` reads
+/// them, whatever made the question (D6). A phone's yes never pays for
+/// anything: its approval says nothing of the amount or who is paid.
+pub fn approve_on_computer_only(preview: &str, notes: &[String]) -> bool {
+    notes.iter().any(|n| n == crate::ipc::APPROVE_ON_COMPUTER)
+        || plutos_risk("", "", preview) >= Risk::Spend
 }
