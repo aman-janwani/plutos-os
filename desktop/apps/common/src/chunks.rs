@@ -379,6 +379,18 @@ mod tests {
     }
 
     #[test]
+    fn begin_and_put_drop_idle_uploads_themselves() {
+        let mut a = Assembler::with_idle(Duration::ZERO);
+        let id = a.begin(1, CAP).unwrap();
+        // `put` forgets the idle upload before it looks for it.
+        assert_eq!(a.put(id, 0, "x"), Err(ChunkError::Unknown));
+        // `begin` forgets idle ones before it counts the open ones.
+        for _ in 0..=MAX_OPEN {
+            a.begin(1, CAP).unwrap();
+        }
+    }
+
+    #[test]
     fn every_error_has_words() {
         for e in [
             ChunkError::OverCap,
