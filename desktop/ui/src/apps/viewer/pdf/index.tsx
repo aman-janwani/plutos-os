@@ -407,6 +407,13 @@ function Pdf({ app }: { app: AppApi }) {
   }, [matches]);
   const none = useMemo(() => new Set<number>(), []);
 
+  // Esc and the Close button: clear the search and give the page the focus.
+  const closeFind = (): void => {
+    setFinding(false);
+    setQuery("");
+    scroller.current?.focus();
+  };
+
   const step = (by: number): void => {
     if (matches.length > 0) setAt((i) => (i + by + matches.length) % matches.length);
   };
@@ -443,9 +450,7 @@ function Pdf({ app }: { app: AppApi }) {
         zoomTo("fit");
       } else if (e.key === "Escape" && finding) {
         e.preventDefault();
-        setFinding(false);
-        setQuery("");
-        scroller.current?.focus();
+        closeFind();
       } else if (!typing && !ctrl && !e.altKey) {
         if (e.key === "PageDown") {
           e.preventDefault();
@@ -568,6 +573,9 @@ function Pdf({ app }: { app: AppApi }) {
           </button>
           <button type="submit" aria-label="Next match">
             Next
+          </button>
+          <button type="button" aria-label="Close find" onClick={closeFind}>
+            Close
           </button>
         </form>
       ) : null}
