@@ -192,7 +192,6 @@ impl Assembler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::thread::sleep;
 
     const CAP: usize = 1000;
 
@@ -318,33 +317,48 @@ mod tests {
         a.abort(id);
     }
 
+    /// Pretends `id` last got a chunk `ago` ago, without waiting.
+    fn age(a: &mut Assembler, id: UploadId, ago: Duration) {
+        let up = a.uploads.get_mut(&id).unwrap();
+        up.last = Instant::now().checked_sub(ago).unwrap();
+    }
+
     #[test]
     fn an_idle_upload_is_forgotten() {
-        let mut a = Assembler::with_idle(Duration::from_millis(30));
+        let mut a = Assembler::new();
         let id = a.begin(2, CAP).unwrap();
         a.put(id, 0, "a").unwrap();
-        sleep(Duration::from_millis(80));
+        age(&mut a, id, IDLE + Duration::from_secs(1));
         assert_eq!(a.open_count(), 0);
         assert_eq!(a.put(id, 1, "b"), Err(ChunkError::Unknown));
     }
 
     #[test]
+    fn with_idle_sets_how_long_an_upload_may_sit() {
+        let mut a = Assembler::with_idle(Duration::ZERO);
+        let id = a.begin(1, CAP).unwrap();
+        assert_eq!(a.open_count(), 0);
+        assert_eq!(a.put(id, 0, "x"), Err(ChunkError::Unknown));
+    }
+
+    #[test]
     fn an_idle_upload_does_not_hold_a_place() {
-        let mut a = Assembler::with_idle(Duration::from_millis(30));
-        for _ in 0..MAX_OPEN {
-            a.begin(1, CAP).unwrap();
+        let mut a = Assembler::new();
+        let ids: Vec<_> = (0..MAX_OPEN).map(|_| a.begin(1, CAP).unwrap()).collect();
+        assert_eq!(a.begin(1, CAP), Err(ChunkError::TooManyUploads));
+        for id in ids {
+            age(&mut a, id, IDLE + Duration::from_secs(1));
         }
-        sleep(Duration::from_millis(80));
         assert!(a.begin(1, CAP).is_ok());
     }
 
     #[test]
-    fn an_upload_that_keeps_receiving_is_not_idle() {
-        let mut a = Assembler::with_idle(Duration::from_millis(200));
+    fn an_upload_that_got_a_chunk_lately_is_not_idle() {
+        let mut a = Assembler::new();
         let id = a.begin(3, CAP).unwrap();
         for (seq, part) in ["a", "b", "c"].into_iter().enumerate() {
-            sleep(Duration::from_millis(120));
             a.put(id, seq as u32, part).unwrap();
+            age(&mut a, id, IDLE - Duration::from_secs(1));
         }
         assert_eq!(a.finish(id).unwrap(), "abc");
     }
