@@ -80,10 +80,16 @@ test("what is under the question can't be reached while it is up", async ({ page
   await emitApp(page, { event: "close_requested", data: { pages: 3 } });
   await expect(page.getByRole("alertdialog")).toBeVisible();
   await expect(page.locator(".cam-strip")).toHaveJSProperty("inert", true);
-  await expect(page.getByRole("button", { name: "Take photo" })).toHaveCount(0);
+  const shutter = page.getByRole("button", { name: "Take photo" });
+  const takesFocus = () =>
+    shutter.evaluate((b: HTMLElement) => {
+      b.focus();
+      return document.activeElement === b;
+    });
+  expect(await takesFocus()).toBe(false);
   await page.getByRole("button", { name: "Keep scanning" }).click();
   await expect(page.locator(".cam-strip")).toHaveJSProperty("inert", false);
-  await expect(page.getByRole("button", { name: "Take photo" })).toBeEnabled();
+  expect(await takesFocus()).toBe(true);
 });
 
 test("one page is said as one page", async ({ page }) => {
