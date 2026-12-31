@@ -69,6 +69,8 @@ export function AddressBar({
   const input = useRef<HTMLInputElement>(null);
   // True between a mouse press that gives the bar its focus and its release.
   const freshClick = useRef(false);
+  // True when the press that is about to give the bar its focus is a mouse press.
+  const pressFocus = useRef(false);
   const pressedAt = useRef({ x: 0, y: 0 });
   // What is being typed; null while the bar shows the page's address.
   const [draft, setDraft] = useState<string | null>(null);
@@ -142,23 +144,29 @@ export function AddressBar({
           dir="ltr"
           disabled={disabled}
           value={text}
-          onFocus={() => input.current?.select()}
-          // A mouse click sets the caret after `focus` has selected the address,
-          // which would collapse it and leave typing appended to the address. The
-          // click that brings the focus keeps the selection; a second click, or a
-          // drag, works as usual.
+          onFocus={() => {
+            // Keyboard focus selects the address now; a mouse press that gives the focus
+            // leaves it to its own selection (a drag) or to its release (a click).
+            const byMouse = pressFocus.current;
+            pressFocus.current = false;
+            if (!byMouse) input.current?.select();
+          }}
+          // A mouse click sets the caret after `focus`, which would collapse a selection
+          // made there and leave typing appended to the address. So a press that gives
+          // the focus doesn't select on focus; its release selects the address if it was
+          // a click, and a drag keeps its own selection. A second click works as usual.
           onMouseDown={(e) => {
             // Only the main button: a right or middle click must not select all (a
             // select-all before a middle-click paste can put the address on PRIMARY).
-            freshClick.current = e.button === 0 && e.currentTarget !== document.activeElement;
+            pressFocus.current = e.currentTarget !== document.activeElement;
+            freshClick.current = e.button === 0 && pressFocus.current;
             pressedAt.current = { x: e.clientX, y: e.clientY };
           }}
           onMouseUp={(e) => {
             if (!freshClick.current) return;
             freshClick.current = false;
-            // A drag picked something of its own: leave it. (The selection can't
-            // tell a drag from a click here: focus made it the whole address, and the
-            // caret only collapses it after this event.)
+            // A drag picked something of its own: leave it. (The selection can't tell
+            // a drag from a click here: the caret only collapses after this event.)
             if (Math.hypot(e.clientX - pressedAt.current.x, e.clientY - pressedAt.current.y) > 3) return;
             e.preventDefault();
             e.currentTarget.select();
