@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { appCall } from "@plutos/app/appbridge";
 import { Button } from "@plutos/app/components/Button";
 import { RemoveButton } from "./Library";
-import { AppButton, averageText, Blocks, Icon, Quiet, RATED_BY, ratingsText, Rows, Section, Waiting } from "./parts";
+import { AppButton, averageText, Blocks, Failed, Icon, Quiet, RATED_BY, ratingsText, Rows, Section, Waiting } from "./parts";
 import { useStore } from "./state";
 import { dateText, type DetailView, type EntryView, type Loaded, type PageView, type PictureView, plainVersion, type Rating, type RowView, type Source, sourceKey, words } from "./types";
 
@@ -70,9 +70,11 @@ function Sources({ all, chosen, onPick }: { all: EntryView[]; chosen: EntryView;
   );
 }
 
-/** Asks again whenever the app changes; a late answer about another is dropped. */
-function useAnswer<T>(key: string, ask: (() => Promise<unknown>) | null): Loaded<T> {
+/** Asks again whenever the app changes (or `again` is called); a late answer
+ * about another is dropped. */
+function useAnswer<T>(key: string, ask: (() => Promise<unknown>) | null): [Loaded<T>, () => void] {
   const [got, setGot] = useState<{ key: string; value: Loaded<T> }>({ key, value: null });
+  const [tries, setTries] = useState(0);
   useEffect(() => {
     let live = true;
     setGot({ key, value: null });
@@ -87,15 +89,15 @@ function useAnswer<T>(key: string, ask: (() => Promise<unknown>) | null): Loaded
     return () => {
       live = false;
     };
-  }, [key]);
-  return got.key === key ? got.value : null;
+  }, [key, tries]);
+  return [got.key === key ? got.value : null, () => setTries((n) => n + 1)];
 }
 
 const ok = <T,>(l: Loaded<T>): T | null => (l && "ok" in l ? l.ok : null);
 
 function Pictures({ entry, count }: { entry: EntryView; count: number }) {
   const args = { source: entry.source as Source, id: entry.id };
-  const got = useAnswer<{ pictures: PictureView[] }>(sourceKey(args.source, args.id), () => appCall({ call: "store_pictures", args }));
+  const [got] = useAnswer<{ pictures: PictureView[] }>(sourceKey(args.source, args.id), () => appCall({ call: "store_pictures", args }));
   const pictures = ok(got)?.pictures ?? [];
   // None could be fetched: no empty frames, and nothing to say.
   if (count === 0 || (got !== null && pictures.length === 0)) return null;
@@ -197,11 +199,11 @@ export function AppPage({ entry, row, onSource }: { entry: EntryView; row: RowVi
   const store = useStore();
   const args = { source: entry.source as Source, id: entry.id };
   const key = sourceKey(entry.source, entry.id);
-  const about = useAnswer<PageView>(key, () => appCall({ call: "store_page", args }));
-  const plan = useAnswer<DetailView>(key, () => appCall({ call: "store_detail", args }));
+  const [about, askAbout] = useAnswer<PageView>(key, () => appCall({ call: "store_page", args }));
+  const [plan, askPlan] = useAnswer<DetailView>(key, () => appCall({ call: "store_detail", args }));
   // Asked for on its own: the page doesn't wait for it, and without an answer
   // there is just no rating. Only Flathub's apps can have one.
-  const stars = useAnswer<{ rating: Rating | null }>(key, entry.source === "flatpak" ? () => appCall({ call: "store_rating", args }) : null);
+  const [stars] = useAnswer<{ rating: Rating | null }>(key, entry.source === "flatpak" ? () => appCall({ call: "store_rating", args }) : null);
   const rating = ok(stars)?.rating ?? null;
   const page = ok(about);
   const detail = ok(plan);
@@ -288,12 +290,18 @@ export function AppPage({ entry, row, onSource }: { entry: EntryView; row: RowVi
           <Section title="What it can do">
             {plan === null ? <Quiet>Checking what it can do…</Quiet> : null}
             {/* Said once when neither answer came. */}
-            {plan && "error" in plan && !(about && "error" in about && about.error === plan.error) ? (
-              <p class="error" role="alert">
-                {plan.error}
-              </p>
+            {plan && "error" in plan && !(about && "error" in about && about.error === plan.error) ? <Failed text={plan.error} again={askPlan} /> : null}
+            {plan && "error" in plan && about && "error" in about && about.error === plan.error ? (
+              <div class="failed">
+                <p class="empty">Not known right now.</p>
+                <Button data-pap-key="store.again" onClick={() => {
+                    askAbout();
+                    askPlan();
+                  }}>
+                  Try again
+                </Button>
+              </div>
             ) : null}
-            {plan && "error" in plan && about && "error" in about && about.error === plan.error ? <p class="empty">Not known right now.</p> : null}
             {detail ? <CanDo detail={detail} installed={installed} /> : null}
           </Section>
           <Section title="Where to get it">
