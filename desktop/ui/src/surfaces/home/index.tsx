@@ -75,6 +75,19 @@ function asCard(v: unknown): AgentCard | null {
   return v !== null && typeof v === "object" && typeof (v as { kind?: unknown }).kind === "string" ? (v as AgentCard) : null;
 }
 
+/** A card that says nothing was done: the host answers an approval or an
+ * Undo that didn't go through with one of these, not with an error. */
+function didNothing(card: AgentCard | null): boolean {
+  return card !== null && (card.kind === "assistant_off" || card.kind === "assistant_too_old" || card.kind === "error" || card.kind === "refused");
+}
+
+/** What a card that says nothing was done adds to the thread: why, with no
+ * Try again (it would send the last ask, not this answer). */
+function whyNotDone(card: AgentCard): Item | null {
+  const it = itemFromCard(card);
+  return it && it.kind === "notice" && it.action === "retry" ? { ...it, action: undefined } : it;
+}
+
 /** A thing that fades in and out (the "Thinking…" line, a banner). */
 function Fading({ show, class: cls, children }: { show: boolean; class?: string; children: ComponentChildren }) {
   const { mounted, leaving } = usePresence(show);
@@ -412,13 +425,21 @@ function Home() {
     void ask(t);
   }
 
-  async function approve(i: Extract<Item, { kind: "approval" }>) {
+  /** Approve, or with `always` the kept yes of an app's first-use question. */
+  async function approve(i: Extract<Item, { kind: "approval" }>, always = false) {
     if (busy[i.id]) return;
-    setBusyFor(i.id, "approve");
+    setBusyFor(i.id, always ? "always" : "approve");
     try {
-      const card = asCard(await call({ call: "agent_approve", args: { id: i.approval } }));
-      patch(i.id, (x) => (x.kind === "approval" ? { ...x, open: false, answer: "approved" } : x));
-      const it = card && itemFromCard(card);
+      const card = asCard(
+        await call(always ? { call: "agent_approve_always", args: { id: i.approval } } : { call: "agent_approve", args: { id: i.approval } }),
+      );
+      // Not done: the card closes as such (the host takes one answer per
+      // question, ever, so a second press could only be refused), and the
+      // notice says why.
+      const failed = didNothing(card);
+      const not = card?.kind === "refused" ? "refused" : "failed";
+      patch(i.id, (x) => (x.kind === "approval" ? { ...x, open: false, answer: failed ? not : always ? "always" : "approved" } : x));
+      const it = card && (failed ? whyNotDone(card) : itemFromCard(card));
       if (it) add(it);
     } catch (e) {
       patch(i.id, (x) => (x.kind === "approval" ? { ...x, open: false, answer: "expired" } : x));
@@ -440,8 +461,12 @@ function Home() {
     setBusyFor(i.id, "undo");
     try {
       const card = asCard(await call({ call: "agent_undo", args: { change_id: i.change_id } }));
-      patch(i.id, (x) => (x.kind === "assistant" ? { ...x, undone: true } : x));
-      const it = card && itemFromCard(card);
+      // Not put back: Undo goes (one per change, ever), the card says so,
+      // and the notice says why.
+      const failed = didNothing(card);
+      const not = card?.kind === "refused" ? "refused" : "failed";
+      patch(i.id, (x) => (x.kind === "assistant" ? (failed ? { ...x, undo_failed: not } : { ...x, undone: true }) : x));
+      const it = card && (failed ? whyNotDone(card) : itemFromCard(card));
       if (it) add(it);
     } catch (e) {
       notice(message(e));
@@ -832,7 +857,8 @@ function rank(j: HomeJob): number {
 type ItemProps = {
   item: Item;
   busy: string | undefined;
-  onApprove(i: Extract<Item, { kind: "approval" }>): void;
+  /** Approve; with `always`, the kept yes (Always allow). */
+  onApprove(i: Extract<Item, { kind: "approval" }>, always?: boolean): void;
   onDecline(i: Extract<Item, { kind: "approval" }>): void;
   onUndo(i: Extract<Item, { kind: "assistant" }>): void;
   onOpen(i: Extract<Item, { kind: "file" }>, how: "default" | "files" | "terminal"): void;
@@ -862,12 +888,15 @@ function ThreadItem(p: ItemProps) {
         <div class="card row a">
           <div class="body">
             <p class="said" dir="auto">{i.text}</p>
-            {i.change_id && !i.undone && (
+            {i.change_id && !i.undone && !i.undo_failed && (
               <div class="actions inline">
                 <Button busy={p.busy === "undo"} onClick={() => p.onUndo(i)}>Undo</Button>
               </div>
             )}
             {i.undone && <p class="quiet">Put back.</p>}
+            {/* Asking again won't change a refusal: the notice says why. */}
+            {i.undo_failed === "refused" && <p class="quiet">That wasn't done.</p>}
+            {i.undo_failed === "failed" && <p class="quiet">That wasn't put back. Ask again when the assistant can do it.</p>}
           </div>
         </div>
       );
@@ -1007,7 +1036,8 @@ function Approval(p: ItemProps & { i: Extract<Item, { kind: "approval" }> }) {
   const { i } = p;
   const [list, setList] = useState(false);
   const answered = !i.open;
-  const words = i.answer === "approved" ? "Approved." : i.answer === "declined" ? "Not now. Nothing was changed." : "Expired when Plutos restarted. Ask again if you still want it.";
+  const words =
+    i.answer === "approved" ? "Approved." : i.answer === "always" ? "Allowed from now on." : i.answer === "declined" ? "Not now. Nothing was changed." : i.answer === "failed" ? "That didn't go through. Ask again when the assistant can do it." : i.answer === "refused" ? "That wasn't done." : "Expired when Plutos restarted. Ask again if you still want it.";
   return (
     <section
       class={`card approval ${answered ? "answered" : ""}`}
@@ -1037,8 +1067,15 @@ function Approval(p: ItemProps & { i: Extract<Item, { kind: "approval" }> }) {
       {i.open ? (
         <div class="actions">
           <Button primary busy={p.busy === "approve"} onClick={() => p.onApprove(i)}>{i.approve_label}</Button>
+          {i.always_label && (
+            <Button busy={p.busy === "always"} onClick={() => p.onApprove(i, true)}>
+              {i.always_label}
+            </Button>
+          )}
           {i.details.length > 0 && <Button onClick={() => setList(!list)}>{list ? "Hide the list" : "See the list"}</Button>}
-          <Button busy={p.busy === "decline"} onClick={() => p.onDecline(i)}>Not now</Button>
+          <Button busy={p.busy === "decline"} onClick={() => p.onDecline(i)}>
+            {i.decline_label ?? "Not now"}
+          </Button>
         </div>
       ) : (
         <p class="quiet">{words}</p>

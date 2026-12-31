@@ -24,7 +24,16 @@ type Base = { id: string; at: number };
 export type Item = Base &
   (
     | { kind: "me"; text: string }
-    | { kind: "assistant"; text: string; place?: Where | null; change_id?: string | null; undone?: boolean }
+    | {
+        kind: "assistant";
+        text: string;
+        place?: Where | null;
+        change_id?: string | null;
+        undone?: boolean;
+        /** Undo was answered with nothing done: the host takes one Undo per
+         * change, so it isn't offered again. */
+        undo_failed?: "failed" | "refused";
+      }
     | { kind: "brief"; lines: string[]; made: string }
     | { kind: "file"; token: string; name: string; folder: string; size_kb: number | null; modified_unix: number | null }
     | { kind: "clock"; text: string; rows: ClockRow[] }
@@ -35,11 +44,17 @@ export type Item = Base &
         details: string[];
         not_run: string[];
         approve_label: string;
+        /** A third answer that is kept (an app's first-use question). */
+        always_label?: string;
+        /** The decline button's words, when not "Not now". */
+        decline_label?: string;
         place: Where | null;
         job?: string;
         /** Waiting for an answer. */
         open: boolean;
-        answer?: "approved" | "declined" | "expired";
+        /** `failed`, `refused`: answered, but nothing was done (the host
+         * takes one answer per question, so it isn't asked again). */
+        answer?: "approved" | "always" | "declined" | "expired" | "failed" | "refused";
       }
     | { kind: "progress"; job: string; run: string; name: string; step: number; of: number; lines: string[]; open: boolean }
     | { kind: "review"; run: string; job: string; name: string; rev: number }
@@ -106,6 +121,8 @@ export function itemFromCard(card: AgentCard, job?: string): Item | null {
         details: card.details,
         not_run: card.not_run,
         approve_label: card.approve_label,
+        always_label: card.always_label,
+        decline_label: card.decline_label,
         place: card.place,
         job,
         open: true,

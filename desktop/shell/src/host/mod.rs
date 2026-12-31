@@ -5124,8 +5124,11 @@ fn agent_card_refusal(surface: Surface, call: &Call) -> Option<&'static str> {
         Call::AgentApprove { .. } | Call::AgentDecline { .. } => {
             (!matches!(surface, Surface::Dock | Surface::Home)).then_some(NOT_ON_DOCK)
         }
-        // A kept yes (an app's first-use question): the dock's card only.
-        Call::AgentApproveAlways { .. } => (surface != Surface::Dock).then_some(NOT_ON_DOCK),
+        // A kept yes (an app's first-use question): the dock's card, or the
+        // home's in the dock's place.
+        Call::AgentApproveAlways { .. } => {
+            (!matches!(surface, Surface::Dock | Surface::Home)).then_some(NOT_ON_DOCK)
+        }
         Call::AgentUndo { .. } => (!matches!(
             surface,
             Surface::Dock | Surface::Home | Surface::CommandBar | Surface::Overview
@@ -6015,9 +6018,10 @@ mod tests {
         let undo = Call::AgentUndo { change_id: change };
         let approve = Call::AgentApprove { id: change };
         let decline = Call::AgentDecline { id: change };
+        let always = Call::AgentApproveAlways { id: change };
         let start = Call::AgentStartAssistant;
         // The conversation home shows the same cards, in the dock's place.
-        for call in [&undo, &approve, &decline, &start] {
+        for call in [&undo, &approve, &decline, &always, &start] {
             assert_eq!(agent_card_refusal(Surface::Dock, call), None, "{call:?}");
             assert_eq!(agent_card_refusal(Surface::Home, call), None, "{call:?}");
         }
@@ -6031,6 +6035,7 @@ mod tests {
             assert_eq!(agent_card_refusal(s, &start), Some(NOT_FROM_HERE), "{s:?}");
             assert_eq!(agent_card_refusal(s, &approve), Some(NOT_ON_DOCK), "{s:?}");
             assert_eq!(agent_card_refusal(s, &decline), Some(NOT_ON_DOCK), "{s:?}");
+            assert_eq!(agent_card_refusal(s, &always), Some(NOT_ON_DOCK), "{s:?}");
         }
         // Not a card's button: not this rule's.
         assert_eq!(
