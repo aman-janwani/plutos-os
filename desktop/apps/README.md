@@ -129,10 +129,14 @@ there with `cargo: not found`. Without Node, run the same three steps from the
 repository root instead:
 
 ```
-cargo run --manifest-path desktop/Cargo.toml --locked -p pikko-apps-gen
-cargo metadata --manifest-path desktop/Cargo.toml --format-version 1 >/dev/null
+CARGO_TARGET_DIR=target/host cargo run --manifest-path desktop/Cargo.toml --locked -p pikko-apps-gen
+CARGO_TARGET_DIR=target/host cargo metadata --manifest-path desktop/Cargo.toml --format-version 1 >/dev/null
 desktop/docker/ui-run.sh node scripts/gen-appicons.mjs
 ```
+
+`CARGO_TARGET_DIR=target/host` keeps your own build files in a folder of their
+own: the rig's container leaves `desktop/target` for itself, and cargo on your
+computer can't write there after any rig run.
 
 The last step runs in the interface's container, which can't write in
 `desktop/ui` until you have run the one `find ... chmod` line in
