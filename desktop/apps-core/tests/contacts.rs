@@ -495,6 +495,65 @@ fn numbers_that_differ_in_the_last_nine_digits_are_not_the_same() {
     assert!(duplicates(&[a, b, c]).is_empty());
 }
 
+#[test]
+fn numbers_with_a_country_code_are_compared_by_all_their_digits() {
+    // Ten digits after the country code: the last nine are the same (#726).
+    let a = with_phone(person("Ana"), "+1 212 555 0123");
+    let b = with_phone(person("Ana"), "+1 312 555 0123");
+    let groups = duplicates(&[a.clone(), b.clone()]);
+    assert_eq!(groups.len(), 1, "the same name");
+    assert_eq!(groups[0].because, [SameBecause::Name]);
+    let m = merged(&[a, b], 900);
+    let numbers: Vec<&str> = m.phones.iter().map(|p| p.value.as_str()).collect();
+    assert_eq!(numbers, ["+1 212 555 0123", "+1 312 555 0123"]);
+}
+
+#[test]
+fn one_number_written_in_different_ways_is_one_number() {
+    let ways = [
+        "+1 212 555 0123",
+        "001 (212) 555-0123",
+        "+12125550123",
+        "212-555-0123",
+    ];
+    let people: Vec<Contact> = ways
+        .iter()
+        .zip(["Ana", "Ben", "Cai", "Dee"])
+        .map(|(n, name)| with_phone(person(name), n))
+        .collect();
+    let groups = duplicates(&people);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].ids.len(), 4);
+    assert_eq!(groups[0].because, [SameBecause::Phone]);
+    assert_eq!(merged(&people, 900).phones.len(), 1);
+
+    // A "(0)" before the area code is left out when the number is dialled.
+    let uk = [
+        with_phone(person("Eve"), "+44 (0)20 7946 0018"),
+        with_phone(person("Fay"), "+44 20 7946 0018"),
+        with_phone(person("Gus"), "0044 20 7946 0018"),
+    ];
+    let groups = duplicates(&uk);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].ids.len(), 3);
+    assert_eq!(merged(&uk, 900).phones.len(), 1);
+}
+
+#[test]
+fn a_local_number_matches_either_number_from_abroad_it_could_be() {
+    // Without a country code only the last nine digits can be compared.
+    let a = with_phone(person("Ana"), "+1 212 555 0123");
+    let b = with_phone(person("Ben"), "+1 312 555 0123");
+    let c = with_phone(person("Cai"), "212 555 0123");
+    let groups = duplicates(&[a.clone(), b.clone(), c.clone()]);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].ids, [a.id, b.id, c.id]);
+    // Merged, the local number is the first from abroad it matches; the other is kept.
+    let m = merged(&[c, a, b], 900);
+    let numbers: Vec<&str> = m.phones.iter().map(|p| p.value.as_str()).collect();
+    assert_eq!(numbers, ["+1 212 555 0123", "+1 312 555 0123"]);
+}
+
 // Merging
 
 #[test]

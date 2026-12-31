@@ -368,11 +368,50 @@ pub fn phone_digits(s: &str) -> String {
     s.chars().filter(char::is_ascii_digit).collect()
 }
 
-/// Two numbers are the same when their last nine digits are, so "+971 50 123 4567" and
-/// "050 123 4567" match. Numbers shorter than seven digits never match anything.
-fn phone_key(s: &str) -> Option<String> {
+/// A number for comparing. Numbers shorter than seven digits have none: they never match
+/// anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PhoneKey {
+    /// Written with its country code, after a `+` or `00`: all its digits from there, without
+    /// the "(0)" some write before the area code. `tail` is the last nine digits.
+    Abroad { all: String, tail: String },
+    /// Its last nine digits.
+    Local(String),
+}
+
+impl PhoneKey {
+    fn tail(&self) -> &str {
+        match self {
+            PhoneKey::Abroad { tail, .. } | PhoneKey::Local(tail) => tail,
+        }
+    }
+}
+
+fn phone_key(s: &str) -> Option<PhoneKey> {
     let d = phone_digits(s);
-    (d.len() >= 7).then(|| d[d.len().saturating_sub(9)..].to_string())
+    if d.len() < 7 {
+        return None;
+    }
+    let tail = d[d.len().saturating_sub(9)..].to_string();
+    let s = s.trim();
+    Some(match s.strip_prefix('+').or_else(|| s.strip_prefix("00")) {
+        Some(rest) => PhoneKey::Abroad {
+            all: phone_digits(&rest.replace("(0)", "")),
+            tail,
+        },
+        None => PhoneKey::Local(tail),
+    })
+}
+
+/// Two numbers with a country code are the same when all their digits are, so
+/// "+1 212 555 0123" and "001 (212) 555-0123" match but "+1 312 555 0123" doesn't. Without a
+/// country code only the last nine digits can be compared, so "+971 50 123 4567" and
+/// "050 123 4567" match. Numbers shorter than seven digits never match anything.
+fn same_phone(a: &PhoneKey, b: &PhoneKey) -> bool {
+    match (a, b) {
+        (PhoneKey::Abroad { all: a, .. }, PhoneKey::Abroad { all: b, .. }) => a == b,
+        _ => a.tail() == b.tail(),
+    }
 }
 
 fn email_key(s: &str) -> Option<String> {
@@ -428,7 +467,7 @@ pub struct Duplicates {
     pub because: Vec<SameBecause>,
 }
 
-/// Groups people who share an email address, a phone number (see `phone_key`) or a name.
+/// Groups people who share an email address, a phone number (see `same_phone`) or a name.
 /// The order of `people` is kept, inside groups and between them.
 pub fn duplicates(people: &[Contact]) -> Vec<Duplicates> {
     // Union-find over indexes.
@@ -441,8 +480,21 @@ pub fn duplicates(people: &[Contact]) -> Vec<Duplicates> {
         i
     }
     let mut first_with: BTreeMap<(SameBecause, String), usize> = BTreeMap::new();
+    // Numbers with a country code by their last nine digits: these match a local number with
+    // them, but not each other, so every one is kept.
+    let mut abroad: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     let mut reasons: Vec<(usize, usize, SameBecause)> = Vec::new();
+    let mut join = |parent: &mut Vec<usize>, j: usize, i: usize, why| {
+        reasons.push((j, i, why));
+        let (a, b) = (root(parent, j), root(parent, i));
+        parent[a.max(b)] = a.min(b);
+    };
     for (i, c) in people.iter().enumerate() {
+        let phones: Vec<PhoneKey> = c
+            .phones
+            .iter()
+            .filter_map(|p| phone_key(&p.value))
+            .collect();
         let mut keys: BTreeSet<(SameBecause, String)> = BTreeSet::new();
         keys.extend(
             c.emails
@@ -450,25 +502,36 @@ pub fn duplicates(people: &[Contact]) -> Vec<Duplicates> {
                 .filter_map(|e| email_key(&e.value))
                 .map(|k| (SameBecause::Email, k)),
         );
-        keys.extend(
-            c.phones
-                .iter()
-                .filter_map(|p| phone_key(&p.value))
-                .map(|k| (SameBecause::Phone, k)),
-        );
+        // A `+` can't be in a local key, which is digits only.
+        keys.extend(phones.iter().map(|k| match k {
+            PhoneKey::Abroad { all, .. } => (SameBecause::Phone, format!("+{all}")),
+            PhoneKey::Local(tail) => (SameBecause::Phone, tail.clone()),
+        }));
         keys.extend(c.name_key().map(|k| (SameBecause::Name, k)));
         for key in keys {
             let why = key.0;
             match first_with.get(&key) {
-                Some(&j) => {
-                    reasons.push((j, i, why));
-                    let (a, b) = (root(&mut parent, j), root(&mut parent, i));
-                    parent[a.max(b)] = a.min(b);
-                }
+                Some(&j) => join(&mut parent, j, i, why),
                 None => {
                     first_with.insert(key, i);
                 }
             }
+        }
+        let tails = |abroad: bool| -> BTreeSet<&str> {
+            let is = |k: &&PhoneKey| matches!(k, PhoneKey::Abroad { .. }) == abroad;
+            phones.iter().filter(is).map(PhoneKey::tail).collect()
+        };
+        for tail in tails(false) {
+            for &j in abroad.get(tail).into_iter().flatten() {
+                join(&mut parent, j, i, SameBecause::Phone);
+            }
+        }
+        for tail in tails(true) {
+            let local = (SameBecause::Phone, tail.to_string());
+            if let Some(&j) = first_with.get(&local).filter(|&&j| j != i) {
+                join(&mut parent, j, i, SameBecause::Phone);
+            }
+            abroad.entry(tail.to_string()).or_default().push(i);
         }
     }
     let mut groups: BTreeMap<usize, (Vec<usize>, BTreeSet<SameBecause>)> = BTreeMap::new();
@@ -490,17 +553,26 @@ pub fn duplicates(people: &[Contact]) -> Vec<Duplicates> {
         .collect()
 }
 
-fn push_unique(into: &mut Vec<Labeled>, add: &Labeled, key: impl Fn(&str) -> String) {
-    let k = key(&add.value);
-    match into.iter_mut().find(|l| key(&l.value) == k) {
-        Some(have) => {
+/// Adds `add` to `into`, or its kinds to the one there that is the `same`, which is returned.
+fn push_unique<'a>(
+    into: &'a mut Vec<Labeled>,
+    add: &Labeled,
+    same: impl Fn(&str, &str) -> bool,
+) -> Option<&'a mut Labeled> {
+    match into.iter().position(|l| same(&l.value, &add.value)) {
+        Some(at) => {
+            let have = &mut into[at];
             for kind in &add.kinds {
                 if !have.kinds.contains(kind) {
                     have.kinds.push(kind.clone());
                 }
             }
+            Some(have)
         }
-        None => into.push(add.clone()),
+        None => {
+            into.push(add.clone());
+            None
+        }
     }
 }
 
@@ -530,15 +602,26 @@ pub fn merged(people: &[Contact], now: i64) -> Contact {
     for c in people {
         let c = &regrouped(c, &m);
         for p in &c.phones {
-            push_unique(&mut m.phones, p, |v| {
-                phone_key(v).unwrap_or_else(|| phone_digits(v))
+            let have = push_unique(&mut m.phones, p, |a, b| {
+                match (phone_key(a), phone_key(b)) {
+                    (Some(a), Some(b)) => same_phone(&a, &b),
+                    _ => phone_digits(a) == phone_digits(b),
+                }
             });
+            // A local number takes its country code, so that another number from abroad
+            // with the same last nine digits isn't taken for it too.
+            let abroad = |v: &str| matches!(phone_key(v), Some(PhoneKey::Abroad { .. }));
+            if let Some(have) = have.filter(|h| !abroad(&h.value) && abroad(&p.value)) {
+                have.value = p.value.clone();
+            }
         }
         for e in &c.emails {
-            push_unique(&mut m.emails, e, |v| v.trim().to_lowercase());
+            push_unique(&mut m.emails, e, |a, b| {
+                a.trim().to_lowercase() == b.trim().to_lowercase()
+            });
         }
         for u in &c.urls {
-            push_unique(&mut m.urls, u, |v| v.trim().to_string());
+            push_unique(&mut m.urls, u, |a, b| a.trim() == b.trim());
         }
         for a in &c.addresses {
             if !m.addresses.iter().any(|have| have.parts() == a.parts()) {
