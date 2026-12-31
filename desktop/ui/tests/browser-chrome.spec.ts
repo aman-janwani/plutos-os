@@ -68,6 +68,67 @@ test("the address bar opens what was typed and shows where the page is", async (
   await expect(address(page)).toHaveValue("https://example.com/");
 });
 
+test("a click into the address bar selects the address, so typing replaces it", async ({ page }) => {
+  await open(page, state({ url: "https://one.example/?code=SECRET" }));
+  // A bar already showing a page, not focused (a new window focuses its own).
+  await address(page).blur();
+  await address(page).click();
+  await address(page).type("cheap flights");
+  await expect(address(page)).toHaveValue("cheap flights");
+  await address(page).press("Enter");
+  const sent = (await appCalls(page)).filter((c) => c.call === "browser_navigate").map((c) => (c.args as { input: string }).input);
+  expect(sent).toEqual(["cheap flights"]);
+});
+
+test("a second click in the address bar places the caret instead of selecting again", async ({ page }) => {
+  await open(page, state({ url: "https://one.example/" }));
+  await address(page).blur();
+  await address(page).click();
+  await address(page).click({ position: { x: 4, y: 8 } });
+  const picked = await address(page).evaluate((el: HTMLInputElement) => el.selectionEnd! - el.selectionStart!);
+  expect(picked).toBe(0);
+});
+
+test("a drag that starts in an unfocused address bar selects only what it covers", async ({ page }) => {
+  await open(page, state({ url: "https://one.example/some/long/page?with=a&query=string" }));
+  await address(page).blur();
+  const box = (await address(page).boundingBox())!;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + 15, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 90, y, { steps: 5 });
+  await page.mouse.up();
+  const [start, end, length] = await address(page).evaluate((el: HTMLInputElement) => [el.selectionStart!, el.selectionEnd!, el.value.length]);
+  expect(end).toBeGreaterThan(start);
+  expect([start, end]).not.toEqual([0, length]);
+});
+
+test("a press at the bar's edge released outside it still selects the address", async ({ page }) => {
+  await open(page, state({ url: "https://one.example/?code=SECRET" }));
+  await address(page).blur();
+  const box = (await address(page).boundingBox())!;
+  // Press 1px inside the bottom edge, move 3px down, let go below the bar.
+  await page.mouse.move(box.x + 15, box.y + box.height - 1);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 15, box.y + box.height + 2);
+  await page.mouse.up();
+  await expect(address(page)).toBeFocused();
+  await page.keyboard.type("cheap");
+  await expect(address(page)).toHaveValue("cheap");
+});
+
+test("a press that never focused the bar doesn't stop the next keyboard focus selecting", async ({ page }) => {
+  await open(page, state({ url: "https://one.example/" }));
+  await address(page).blur();
+  // A right click on the bar, then Tab away and back by keyboard.
+  await address(page).click({ button: "right" });
+  await page.keyboard.press("Escape");
+  await address(page).blur();
+  await address(page).focus();
+  const picked = await address(page).evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd, el.value.length]);
+  expect(picked).toEqual([0, picked[2], picked[2]]);
+});
+
 test("a refused address says why in plain words", async ({ page }) => {
   await open(page);
   await setReply(page, "browser_navigate", { err: "Type a full web address, starting with https://." });
