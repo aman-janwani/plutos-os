@@ -28,13 +28,17 @@ sudo apt update
 sudo apt install build-essential pkg-config libflatpak-dev libxkbcommon-dev
 ```
 
+On Linux, run this once from the repository root, before the first command below that starts a container (`ui-run.sh`, `rig-run.sh`). The container runs as a user of its own, and without this it can't write in `desktop/ui` (CI does the same). It changes only the files you own, so it is safe to run again later:
+
+```sh
+find desktop/ui -path desktop/ui/node_modules -prune -o -user "$(id -u)" -exec chmod a+rwX {} +
+```
+
 ```sh
 # The assistant's core, on Linux or a Mac
 cd core && cargo test --workspace
 
-# The interface, from the repository root. Its container runs as a user of
-# its own, which must be able to write in desktop/ui (CI does the same).
-chmod -R a+rwX desktop/ui
+# The interface, from the repository root
 desktop/docker/ui-run.sh npm ci
 desktop/docker/ui-run.sh npm run build:test
 desktop/docker/ui-run.sh npx playwright test
@@ -50,7 +54,6 @@ Pull requests don't run the session tests (`desktop/docker/session-tests`) or th
 
 ```sh
 # The interface with its test page, as above
-chmod -R a+rwX desktop/ui
 desktop/docker/ui-run.sh npm ci
 desktop/docker/ui-run.sh npm run build:test
 
