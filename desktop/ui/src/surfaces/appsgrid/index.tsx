@@ -336,28 +336,31 @@ function AppsGrid() {
           {app.name}
         </span>
       </button>
-      <div class="cell-actions">
-        {dockShown && (
-          <button
-            type="button"
-            class="pin"
-            role="switch"
-            aria-checked={app.pinned ? "true" : "false"}
-            aria-label={`Pin ${app.name} to the dock`}
-            onClick={() => setPinned(app, !app.pinned)}
-          >
-            <span class="pin-word">Dock</span>
-            <span class="pin-track" aria-hidden="true">
-              <span class="pin-knob" />
-            </span>
-          </button>
-        )}
-        {removable && (
-          <button type="button" class="remove" data-remove={app.desktop_id} aria-label={`Remove ${app.name}`} onClick={() => askRemove(app)}>
-            Remove
-          </button>
-        )}
-      </div>
+      {/* Only with something in it: with no dock, a built-in app has no card. */}
+      {(dockShown || removable) && (
+        <div class="cell-actions">
+          {dockShown && (
+            <button
+              type="button"
+              class="pin"
+              role="switch"
+              aria-checked={app.pinned ? "true" : "false"}
+              aria-label={`Pin ${app.name} to the dock`}
+              onClick={() => setPinned(app, !app.pinned)}
+            >
+              <span class="pin-word">Dock</span>
+              <span class="pin-track" aria-hidden="true">
+                <span class="pin-knob" />
+              </span>
+            </button>
+          )}
+          {removable && (
+            <button type="button" class="remove" data-remove={app.desktop_id} aria-label={`Remove ${app.name}`} onClick={() => askRemove(app)}>
+              Remove
+            </button>
+          )}
+        </div>
+      )}
     </li>
   );
 
