@@ -114,6 +114,8 @@ export interface MockFs {
   ended?: JobEnd[];
   /** The token of what each job made, for its Undo. */
   made?: Record<number, string>;
+  /** Which limit `files_search` and `files_smart` say they stopped at (none: they looked everywhere). */
+  stopped?: "time" | "items" | "depth" | "results";
 }
 
 /** Clock: what the host has. Every `clock_*` call works on it, when set. A change is told with a
@@ -522,9 +524,9 @@ function answerFs(fs: MockFs, body: AppCall): { ok: unknown } | null {
       const dir = it.is_dir ? it : itemOf(fs, it.parent!);
       if (fs.places.some((p) => p.id === "recent" && p.token === dir.token)) {
         const files = fs.items.filter((x) => !x.is_dir).map((x) => entryOf(fs, x));
-        return { ok: { crumbs: crumbs(dir.token), entries: files.sort((a, b) => b.modified - a.modified), next_offset: null } };
+        return { ok: { crumbs: crumbs(dir.token), entries: files.sort((a, b) => b.modified - a.modified), next_offset: null, stopped: fs.stopped ?? null } };
       }
-      return { ok: { crumbs: crumbs(dir.token), entries: fs.items.filter((x) => x.parent === dir.token).map((x) => entryOf(fs, x)), next_offset: null } };
+      return { ok: { crumbs: crumbs(dir.token), entries: fs.items.filter((x) => x.parent === dir.token).map((x) => entryOf(fs, x)), next_offset: null, stopped: null } };
     }
     case "files_smart": {
       const { which } = body.args;
@@ -532,7 +534,17 @@ function answerFs(fs: MockFs, body: AppCall): { ok: unknown } | null {
         .filter((x) => !x.is_dir)
         .map((x) => entryOf(fs, x))
         .filter((e) => which === "recent" || (which === "documents" && (e.kind === "document" || e.kind === "pdf")) || (which === "large_files" && e.size >= 100_000_000));
-      return { ok: { crumbs: [], entries, next_offset: null } };
+      return { ok: { crumbs: [], entries, next_offset: null, stopped: fs.stopped ?? null } };
+    }
+    case "files_search": {
+      // What is anywhere under the folder, by name (any case).
+      const under = (it: MockItem): boolean => {
+        for (let p = it.parent; p !== null; p = fs.items.find((x) => x.token === p)?.parent ?? null) if (p === body.args.token) return true;
+        return false;
+      };
+      const needle = body.args.text.trim().toLowerCase();
+      const entries = fs.items.filter((x) => under(x) && x.name.toLowerCase().includes(needle)).map((x) => entryOf(fs, x));
+      return { ok: { crumbs: [], entries, next_offset: null, stopped: fs.stopped ?? null } };
     }
     case "files_preview":
       if (fs.zips?.[itemOf(fs, body.args.token).token]) return { ok: { kind: "zip" } };
@@ -940,13 +952,15 @@ window.webkit = {
         const env = JSON.parse(message) as AppEnvelope;
         mock.calls.push(env.body);
         mock.tabs.push(env.tab);
+        const delay = mock.delays[env.body.call] ?? (env.body.call === "sheets_window" ? (mock.book?.windowDelayMs ?? 0) : 0);
+        // A held-back answer is held back whether it is an answer or a refusal.
+        const reply = (answer: { id: number; ok: unknown; err: string | null }): Promise<unknown> =>
+          delay > 0 ? new Promise((resolve) => setTimeout(() => resolve(answer), delay)) : Promise.resolve(answer);
         try {
           const ok = answerDoc(env.body);
-          const delay = mock.delays[env.body.call] ?? (env.body.call === "sheets_window" ? (mock.book?.windowDelayMs ?? 0) : 0);
-          if (delay > 0) return new Promise((resolve) => setTimeout(() => resolve({ id: env.id, ok, err: null }), delay));
-          return Promise.resolve({ id: env.id, ok, err: null });
+          return reply({ id: env.id, ok, err: null });
         } catch (e) {
-          if (e instanceof HostErr) return Promise.resolve({ id: env.id, ok: null, err: e.message });
+          if (e instanceof HostErr) return reply({ id: env.id, ok: null, err: e.message });
           throw e;
         }
       },

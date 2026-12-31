@@ -129,6 +129,77 @@ test("a press that never focused the bar doesn't stop the next keyboard focus se
   expect(picked).toEqual([0, picked[2], picked[2]]);
 });
 
+const TWO: BrowserState = {
+  tabs: [tab({ id: 1, url: "https://one.example/", title: "One" }), tab({ id: 2, url: "https://two.example/", title: "Two" })],
+  front: 1,
+  refused: false,
+};
+const moved = (url: string): BrowserState => ({ ...TWO, tabs: [tab({ id: 1, url, title: "Moved" }), TWO.tabs[1]!] });
+
+test("half-typed address text stays with its tab", async ({ page }) => {
+  await open(page, TWO);
+  await expect(address(page)).toHaveValue("https://one.example/");
+  await address(page).fill("half typed in one");
+  // Another tab comes to the front: its own address shows, not the typed text.
+  await emitApp(page, { event: "browser_state", data: { ...TWO, front: 2 } });
+  await expect(address(page)).toHaveValue("https://two.example/");
+  // Enter there opens that tab's address, never the text typed in the other tab.
+  await address(page).press("Enter");
+  const typed = (await appCalls(page)).filter((c) => c.call === "browser_navigate").map((c) => (c.args as { input: string }).input);
+  expect(typed).not.toContain("half typed in one");
+  // Going back to the first tab shows its address; the draft was dropped.
+  await emitApp(page, { event: "browser_state", data: { ...TWO, front: 1 } });
+  await expect(address(page)).toHaveValue("https://one.example/");
+});
+
+test("typing is not wiped when the page's address changes under it", async ({ page }) => {
+  await open(page, TWO);
+  await address(page).fill("half typed wo");
+  // A redirect, a pushState or a #hash while the person types in the bar.
+  await emitApp(page, { event: "browser_state", data: moved("https://one.example/next#part") });
+  await expect(address(page)).toHaveValue("half typed wo");
+  await address(page).press("End");
+  await address(page).type("rd");
+  await expect(address(page)).toHaveValue("half typed word");
+});
+
+test("the page's address changing under the person's typing never leaks into what they send", async ({ page }) => {
+  await open(page, TWO);
+  await address(page).fill("cheap");
+  // A redirect lands in the same tab while the person is still typing.
+  await emitApp(page, { event: "browser_state", data: moved("https://moved.example/cb?code=SECRET") });
+  await address(page).press("End");
+  await address(page).type(" flights");
+  await expect(address(page)).toHaveValue("cheap flights");
+  await address(page).press("Enter");
+  const sent = (await appCalls(page)).filter((c) => c.call === "browser_navigate").map((c) => (c.args as { input: string }).input);
+  expect(sent).toEqual(["cheap flights"]);
+  expect(sent.join(" ")).not.toContain("moved.example");
+  expect(sent.join(" ")).not.toContain("SECRET");
+});
+
+test("a bar nobody is typing in follows the page's address", async ({ page }) => {
+  await open(page, TWO);
+  await address(page).fill("half typed");
+  await address(page).blur();
+  await emitApp(page, { event: "browser_state", data: moved("https://moved.example/") });
+  await expect(address(page)).toHaveValue("https://moved.example/");
+});
+
+test("a refusal that arrives after the tab changed is not shown under the other tab", async ({ page }) => {
+  await open(page, TWO);
+  await setReply(page, "browser_navigate", { err: "Type a full web address, starting with https://." });
+  await page.evaluate(() => {
+    window.__mockApp!.delays.browser_navigate = 400;
+  });
+  await address(page).fill("example");
+  await address(page).press("Enter");
+  await emitApp(page, { event: "browser_state", data: { ...TWO, front: 2 } });
+  await expect(address(page)).toHaveValue("https://two.example/");
+  await page.waitForTimeout(700);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
 test("a refused address says why in plain words", async ({ page }) => {
   await open(page);
   await setReply(page, "browser_navigate", { err: "Type a full web address, starting with https://." });

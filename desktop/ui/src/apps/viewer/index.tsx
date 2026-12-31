@@ -199,6 +199,13 @@ function Viewer({ app }: { app: AppApi }) {
     if (finding && m && pre.current && scroller.current) reveal(pre.current, scroller.current, m);
   }, [matches, at, finding]);
 
+  // Esc and the Close button: clear the search and give the page the focus.
+  const closeFind = (): void => {
+    setFinding(false);
+    setQuery("");
+    scroller.current?.focus();
+  };
+
   const step = (by: number): void => {
     if (matches.length > 0) setAt((i) => (i + by + matches.length) % matches.length);
   };
@@ -235,9 +242,7 @@ function Viewer({ app }: { app: AppApi }) {
         zoomTo(100);
       } else if (e.key === "Escape" && finding) {
         e.preventDefault();
-        setFinding(false);
-        setQuery("");
-        scroller.current?.focus();
+        closeFind();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -314,6 +319,9 @@ function Viewer({ app }: { app: AppApi }) {
           </button>
           <button type="submit" aria-label="Next match">
             Next
+          </button>
+          <button type="button" aria-label="Close find" onClick={closeFind}>
+            Close
           </button>
         </form>
       ) : null}

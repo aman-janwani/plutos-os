@@ -297,4 +297,105 @@ mod tests {
         assert_eq!(parse_reduced_motion("reduce"), None);
         assert_eq!(parse_reduced_motion(""), None);
     }
+
+    #[test]
+    fn parse_bool_takes_only_true_and_false() {
+        assert_eq!(parse_bool("true"), Some(true));
+        assert_eq!(parse_bool("false"), Some(false));
+        for bad in ["", "True", "1", "'true'", " true"] {
+            assert_eq!(parse_bool(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn parse_f64_refuses_what_is_not_a_finite_number() {
+        assert_eq!(parse_f64("1.5"), Some(1.5));
+        assert_eq!(parse_f64("-0.25"), Some(-0.25));
+        assert_eq!(parse_f64("3"), Some(3.0));
+        for bad in ["NaN", "nan", "inf", "-inf", "infinity", "", "abc", "1.2.3"] {
+            assert_eq!(parse_f64(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn parse_i64_reads_a_uint32_prefix_or_a_bare_number() {
+        assert_eq!(parse_i64("uint32 24"), Some(24));
+        assert_eq!(parse_i64("24"), Some(24));
+        assert_eq!(parse_i64("-3"), Some(-3));
+        assert_eq!(parse_i64("uint32  7"), Some(7));
+        for bad in ["", "uint32 ", "uint32", "int32 24", "2.5", "'24'", "abc"] {
+            assert_eq!(parse_i64(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn parse_str_unquotes_and_refuses_quotes_and_backslashes_inside() {
+        assert_eq!(parse_str("'Yaru'"), Some("Yaru".to_string()));
+        assert_eq!(parse_str("''"), Some(String::new()));
+        assert_eq!(parse_str("'Yaru-dark'"), Some("Yaru-dark".to_string()));
+        // A quote inside, a backslash inside, a missing quote at either end.
+        assert_eq!(parse_str("'it's'"), None);
+        assert_eq!(parse_str("'a\\'b'"), None);
+        assert_eq!(parse_str("'a\\nb'"), None);
+        assert_eq!(parse_str("Yaru"), None);
+        assert_eq!(parse_str("'Yaru"), None);
+        assert_eq!(parse_str("Yaru'"), None);
+        assert_eq!(parse_str("'"), None);
+        assert_eq!(parse_str(""), None);
+    }
+
+    #[test]
+    fn parse_accel_maps_flat_and_adaptive_and_leaves_default_alone() {
+        assert_eq!(parse_accel("'flat'"), Some(AccelProfile::Flat));
+        assert_eq!(parse_accel("'adaptive'"), Some(AccelProfile::Adaptive));
+        // "default": the base file's own setting stays.
+        assert_eq!(parse_accel("'default'"), None);
+        assert_eq!(parse_accel("'other'"), None);
+        assert_eq!(parse_accel("flat"), None);
+        assert_eq!(parse_accel(""), None);
+    }
+
+    #[test]
+    fn layout_first_is_zero_without_a_file_or_with_junk() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(layout_first(dir.path()), 0, "no file");
+        std::fs::create_dir_all(pikko_dir(dir.path())).unwrap();
+        let file = layout_first_path(dir.path());
+        for junk in ["", "abc", "-1", "1.5", "2 3", "99999999999999999999999"] {
+            std::fs::write(&file, junk).unwrap();
+            assert_eq!(layout_first(dir.path()), 0, "{junk:?}");
+        }
+    }
+
+    #[test]
+    fn layout_first_reads_a_small_number_and_refuses_64_or_more() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(pikko_dir(dir.path())).unwrap();
+        let file = layout_first_path(dir.path());
+        for (text, want) in [
+            ("1\n", 1),
+            ("  2  ", 2),
+            ("63\n", 63),
+            ("64\n", 0),
+            ("100", 0),
+        ] {
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(layout_first(dir.path()), want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn set_layout_first_writes_the_number_and_zero_removes_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = layout_first_path(dir.path());
+        // Zero with no file is fine and leaves none.
+        set_layout_first(dir.path(), 0).unwrap();
+        assert!(!file.exists());
+        set_layout_first(dir.path(), 2).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "2\n");
+        assert_eq!(layout_first(dir.path()), 2);
+        set_layout_first(dir.path(), 0).unwrap();
+        assert!(!file.exists(), "0 removes the file");
+        assert_eq!(layout_first(dir.path()), 0);
+    }
 }
