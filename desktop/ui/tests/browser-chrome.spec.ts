@@ -102,6 +102,21 @@ test("typing is not wiped when the page's address changes under it", async ({ pa
   await expect(address(page)).toHaveValue("half typed word");
 });
 
+test("the page's address changing under the person's typing never leaks into what they send", async ({ page }) => {
+  await open(page, TWO);
+  await address(page).fill("cheap");
+  // A redirect lands in the same tab while the person is still typing.
+  await emitApp(page, { event: "browser_state", data: moved("https://moved.example/cb?code=SECRET") });
+  await address(page).press("End");
+  await address(page).type(" flights");
+  await expect(address(page)).toHaveValue("cheap flights");
+  await address(page).press("Enter");
+  const sent = (await appCalls(page)).filter((c) => c.call === "browser_navigate").map((c) => (c.args as { input: string }).input);
+  expect(sent).toEqual(["cheap flights"]);
+  expect(sent.join(" ")).not.toContain("moved.example");
+  expect(sent.join(" ")).not.toContain("SECRET");
+});
+
 test("a bar nobody is typing in follows the page's address", async ({ page }) => {
   await open(page, TWO);
   await address(page).fill("half typed");
