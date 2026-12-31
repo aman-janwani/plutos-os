@@ -89,6 +89,20 @@ test("a second click in the address bar places the caret instead of selecting ag
   expect(picked).toBe(0);
 });
 
+test("a drag that starts in an unfocused address bar selects only what it covers", async ({ page }) => {
+  await open(page, state({ url: "https://one.example/some/long/page?with=a&query=string" }));
+  await address(page).blur();
+  const box = (await address(page).boundingBox())!;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + 15, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 90, y, { steps: 5 });
+  await page.mouse.up();
+  const [start, end, length] = await address(page).evaluate((el: HTMLInputElement) => [el.selectionStart!, el.selectionEnd!, el.value.length]);
+  expect(end).toBeGreaterThan(start);
+  expect([start, end]).not.toEqual([0, length]);
+});
+
 test("a refused address says why in plain words", async ({ page }) => {
   await open(page);
   await setReply(page, "browser_navigate", { err: "Type a full web address, starting with https://." });
