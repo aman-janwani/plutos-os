@@ -67,6 +67,8 @@ export function AddressBar({
 }) {
   const url = tab?.url ?? "";
   const input = useRef<HTMLInputElement>(null);
+  // True between a mouse press that gives the bar its focus and its release.
+  const freshClick = useRef(false);
   // What is being typed; null while the bar shows the page's address.
   const [draft, setDraft] = useState<string | null>(null);
   const text = draft ?? url;
@@ -140,6 +142,19 @@ export function AddressBar({
           disabled={disabled}
           value={text}
           onFocus={() => input.current?.select()}
+          // A mouse click sets the caret after `focus` has selected the address,
+          // which would collapse it and leave typing appended to the address. The
+          // click that brings the focus keeps the selection; a second click, or a
+          // drag, works as usual.
+          onMouseDown={(e) => {
+            freshClick.current = e.currentTarget !== document.activeElement;
+          }}
+          onMouseUp={(e) => {
+            if (!freshClick.current) return;
+            freshClick.current = false;
+            e.preventDefault();
+            e.currentTarget.select();
+          }}
           onInput={(e) => {
             setDraft(e.currentTarget.value);
             setProblem(null);
