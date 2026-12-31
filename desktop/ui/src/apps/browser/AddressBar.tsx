@@ -67,8 +67,13 @@ export function AddressBar({
 }) {
   const url = tab?.url ?? "";
   const input = useRef<HTMLInputElement>(null);
-  // What is being typed; null while the bar shows the page's address.
-  const [draft, setDraft] = useState<string | null>(null);
+  // What is being typed; null while the bar shows the page's address. The text
+  // belongs to the tab and the address it was typed over: another tab in front,
+  // or the page moving to another address, drops it (see the effect below).
+  const tabId = tab?.id ?? null;
+  const [typed, setTyped] = useState<{ tab: number | null; url: string; text: string } | null>(null);
+  const draft = typed && typed.tab === tabId && typed.url === url ? typed.text : null;
+  const setDraft = (text: string | null) => setTyped(text === null ? null : { tab: tabId, url, text });
   const text = draft ?? url;
   const [problem, setProblem] = useState<string | null>(null);
   const items = useSuggestions(draft);
@@ -76,6 +81,14 @@ export function AddressBar({
   const open = draft !== null && items.length > 0;
 
   useLayoutEffect(() => setActive(-1), [items]);
+
+  // A draft for another tab or address is never shown (`draft` is null for it);
+  // this also forgets it, so coming back to that tab doesn't bring it back.
+  useLayoutEffect(() => {
+    setTyped((t) => (t && (t.tab !== tabId || t.url !== url) ? null : t));
+    setProblem(null);
+    setActive(-1);
+  }, [tabId, url]);
 
   // A new window waits for an address; the window's own keys (Ctrl+L) ask
   // for the bar too.
