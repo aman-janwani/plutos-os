@@ -28,6 +28,10 @@ cargo run --manifest-path desktop/Cargo.toml -p create-plutos-app -- voice-memo
 - `--outside <folder> --id <your id>` writes an app that isn't built in:
   page-only, with no namespace of its own. The host can't run one yet.
 
+The page itself is built from `@plutos/app`: `startApp`, the host client, the
+components and the style sheets. Its README is at
+[`desktop/ui/packages/app/README.md`](../ui/packages/app/README.md).
+
 ## The folder
 
 ```
