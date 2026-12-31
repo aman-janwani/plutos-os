@@ -52,6 +52,7 @@ export type AppLook = "dark" | "light";
 
 function Frame({ body, look }: { body: (api: AppApi) => ComponentChildren; look: AppLook }) {
   const [ready, setReady] = useState<{ restored: string | null; launch: unknown } | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
   useEffect(() => {
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
@@ -60,12 +61,25 @@ function Frame({ body, look }: { body: (api: AppApi) => ComponentChildren; look:
             const r = reply as { state?: unknown; launch?: unknown } | null;
             setReady({ restored: typeof r?.state === "string" ? r.state : null, launch: r?.launch ?? null });
           },
-          (e: unknown) => report("app_ready", e),
+          (e: unknown) => {
+            report("app_ready", e);
+            setFailed(e instanceof Error ? e.message : String(e));
+          },
         );
       }),
     );
   }, []);
-  return <div class="app-frame" data-look={look}>{ready ? body(api(ready.restored, ready.launch)) : null}</div>;
+  return (
+    <div class="app-frame" data-look={look}>
+      {ready ? (
+        body(api(ready.restored, ready.launch))
+      ) : failed !== null ? (
+        <p class="app-start-failed" role="alert">
+          This app could not start. {failed}
+        </p>
+      ) : null}
+    </div>
+  );
 }
 
 /** An editor inside an Office tab does not see the keys that switch and close
