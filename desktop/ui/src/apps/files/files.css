@@ -319,6 +319,11 @@ button:disabled {
   gap: 0;
   padding: 0 8px 14px;
 }
+/* A search that stopped before it looked everywhere (#480). */
+.stopped {
+  margin: 8px 14px 0;
+  color: var(--quiet);
+}
 .empty {
   grid-column: 1 / -1;
   margin: 24px 0;
