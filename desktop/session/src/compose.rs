@@ -372,7 +372,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(pikko_dir(dir.path())).unwrap();
         let file = layout_first_path(dir.path());
-        for (text, want) in [("1\n", 1), ("  2  ", 2), ("63\n", 63), ("64\n", 0), ("100", 0)] {
+        for (text, want) in [
+            ("1\n", 1),
+            ("  2  ", 2),
+            ("63\n", 63),
+            ("64\n", 0),
+            ("100", 0),
+        ] {
             std::fs::write(&file, text).unwrap();
             assert_eq!(layout_first(dir.path()), want, "{text:?}");
         }
