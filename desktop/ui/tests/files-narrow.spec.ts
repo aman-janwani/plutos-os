@@ -1,5 +1,5 @@
-// Files: in a narrow window the names stay readable (#490). The preview gives way first, then
-// the kind and date columns; the size goes last.
+// Files: in a narrow window the names stay readable (#490). The preview gives way first (it moves
+// under the list), then the kind and date columns; the size goes last.
 import { expect, test, type Page } from "@playwright/test";
 import { filesView, NOW, showDocuments } from "./files-view";
 import { mountApp } from "./harness";
@@ -52,11 +52,20 @@ for (const width of [1200, 800, 683, 640]) {
   }
 }
 
-test("the preview is there in a wide window and gives way first in a narrow one", async ({ page }) => {
+test("the preview is beside the list in a wide window and moves under it in a narrow one", async ({ page }) => {
   await open(page, 1200, false);
-  await expect(page.locator("aside.preview")).toBeVisible();
+  const preview = page.locator("aside.preview");
+  const list = page.locator(".listwrap");
+  await expect(preview).toBeVisible();
+  let [p, l] = [(await preview.boundingBox())!, (await list.boundingBox())!];
+  expect(p.x).toBeGreaterThanOrEqual(l.x + l.width - 1);
   await page.setViewportSize({ width: 800, height: 800 });
-  await expect(page.locator("aside.preview")).toBeHidden();
+  // Still there, with what it says about the chosen file, under the list.
+  await expect(preview).toBeVisible();
+  await expect(preview.getByRole("heading", { name: "Bakery plan.docx" })).toBeVisible();
+  [p, l] = [(await preview.boundingBox())!, (await list.boundingBox())!];
+  expect(p.y).toBeGreaterThanOrEqual(l.y + l.height - 1);
+  expect(p.width).toBeGreaterThan(400);
   // The date is still there at 800 px.
   expect((await boxes(page, ".date")).length).toBeGreaterThan(5);
 });
