@@ -725,6 +725,7 @@ pub async fn trash(files: &Files, ctx: &AppCtx, tokens: &[String]) -> Result<Tra
     };
     let mut steps = Vec::new();
     let mut ok = 0u32;
+    let mut no_bin = Vec::new();
     for ((token, _), r) in paths.iter().zip(results) {
         match r {
             Ok(id) => {
@@ -735,8 +736,10 @@ pub async fn trash(files: &Files, ctx: &AppCtx, tokens: &[String]) -> Result<Tra
                 }
             }
             Err(TrashError::Unsupported) => {
+                // The page asks whether to delete these for good.
                 failed += 1;
-                why.get_or_insert("This drive has no Bin. Use Delete forever.".into());
+                no_bin.push(token.clone());
+                why.get_or_insert("This drive has no Bin.".into());
             }
             Err(TrashError::Failed(_)) => {
                 failed += 1;
@@ -769,7 +772,7 @@ pub async fn trash(files: &Files, ctx: &AppCtx, tokens: &[String]) -> Result<Tra
         count: ok,
         failed,
         undoable,
-        no_bin: Vec::new(),
+        no_bin,
     })
 }
 
