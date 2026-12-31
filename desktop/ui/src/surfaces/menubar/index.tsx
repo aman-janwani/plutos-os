@@ -793,8 +793,10 @@ function MenuBar() {
             <MenuButton
               class="question"
               data-part="question"
-              aria-label={questions === 1 ? "Show the question waiting for your OK" : `Show the ${questions} questions waiting for your OK`}
-              onClick={() => void call({ call: "shell_open", args: { target: "question" } }).catch(() => undefined)}
+              // The name starts with the words shown (Label in Name).
+              aria-label={questions === 1 ? "Needs your OK: show the question" : `${questions} need your OK: show the questions`}
+              // As anything the bar opens: the keyboard goes back first.
+              onClick={() => void open("question")}
             >
               <span class="question-dot" aria-hidden="true" />
               {questions === 1 ? "Needs your OK" : `${questions} need your OK`}

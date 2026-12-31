@@ -631,7 +631,12 @@ impl DockAgent {
                     _ => None,
                 }
             }
-            AgentSignal::Down => None,
+            // Its questions went with it: none can be answered any more, so
+            // none waits (the menu bar's mark) or is given to a dock again.
+            AgentSignal::Down => {
+                self.unanswered.clear();
+                None
+            }
             AgentSignal::TooOld => {
                 if std::mem::replace(&mut self.too_old, true) {
                     None

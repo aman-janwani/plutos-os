@@ -4,7 +4,7 @@
 use pikko_ipc::{Response, Where};
 use pikko_shell_core::agent::AgentSignal;
 use pikko_shell_core::dock::DockAgent;
-use pikko_shell_core::home::covered_questions;
+use pikko_shell_core::home::{HomeScene, QuestionMark, covered_questions};
 use pikko_shell_core::toplevel::Toplevel;
 use uuid::Uuid;
 
@@ -32,17 +32,117 @@ fn approval(n: u128) -> Response {
     }
 }
 
+/// The home is open under the windows, with no dock, panel or hold.
+const UNDER: HomeScene = HomeScene {
+    home: true,
+    dock: false,
+    panel: false,
+    held: false,
+};
+
 #[test]
 fn the_mark_counts_questions_only_while_windows_cover_the_home() {
     let covering = [window(1, false)];
-    assert_eq!(covered_questions(2, &covering, false), 2);
+    assert_eq!(covered_questions(2, &covering, UNDER), 2);
     // Nothing waits: no mark.
-    assert_eq!(covered_questions(0, &covering, false), 0);
+    assert_eq!(covered_questions(0, &covering, UNDER), 0);
     // No window, or only minimised ones: the home is in sight.
-    assert_eq!(covered_questions(2, &[], false), 0);
-    assert_eq!(covered_questions(2, &[window(1, true)], false), 0);
+    assert_eq!(covered_questions(2, &[], UNDER), 0);
+    assert_eq!(covered_questions(2, &[window(1, true)], UNDER), 0);
     // The side panel is over the windows: the question is in sight.
-    assert_eq!(covered_questions(2, &covering, true), 0);
+    let panel = HomeScene {
+        panel: true,
+        ..UNDER
+    };
+    assert_eq!(covered_questions(2, &covering, panel), 0);
+}
+
+#[test]
+fn the_mark_goes_while_the_home_is_held_over_the_windows() {
+    // A Super tap holds the home over the windows: its questions are in sight.
+    let held = HomeScene {
+        held: true,
+        ..UNDER
+    };
+    assert_eq!(covered_questions(2, &[window(1, false)], held), 0);
+}
+
+#[test]
+fn no_home_or_a_dock_has_no_mark() {
+    let covering = [window(1, false)];
+    let no_home = HomeScene {
+        home: false,
+        ..UNDER
+    };
+    assert_eq!(covered_questions(2, &covering, no_home), 0);
+    // A dock draws its questions over the windows itself.
+    let dock = HomeScene {
+        dock: true,
+        ..UNDER
+    };
+    assert_eq!(covered_questions(2, &covering, dock), 0);
+}
+
+#[test]
+fn the_mark_follows_the_home_and_the_dock_opening_and_closing() {
+    // The layout switching between home and dock, or the main display
+    // changing, closes one surface and opens the other: each is a refresh.
+    let covering = [window(1, false)];
+    let mut mark = QuestionMark::default();
+    assert_eq!(mark.update(1, &covering, UNDER), Some(1));
+    assert_eq!(
+        mark.update(1, &covering, UNDER),
+        None,
+        "no change, nothing sent"
+    );
+    let dock = HomeScene {
+        home: false,
+        dock: true,
+        ..UNDER
+    };
+    assert_eq!(mark.update(1, &covering, dock), Some(0));
+    assert_eq!(mark.update(1, &covering, UNDER), Some(1));
+    let gone = HomeScene {
+        home: false,
+        ..UNDER
+    };
+    assert_eq!(mark.update(1, &covering, gone), Some(0));
+    assert_eq!(mark.shown(), 0);
+}
+
+#[test]
+fn a_mark_with_nothing_left_waiting_is_cleared() {
+    // Pressing a mark whose questions were all answered meanwhile clears it.
+    let covering = [window(1, false)];
+    let mut mark = QuestionMark::default();
+    assert_eq!(mark.update(2, &covering, UNDER), Some(2));
+    assert_eq!(mark.update(0, &covering, UNDER), Some(0));
+    assert_eq!(mark.shown(), 0);
+}
+
+#[test]
+fn agentd_going_down_clears_the_questions_waiting() {
+    // Its questions went with it: none can be answered any more.
+    let mut agent = DockAgent::new();
+    agent.on_signal(&AgentSignal::Event(approval(1)));
+    agent.on_signal(&AgentSignal::Event(approval(2)));
+    assert_eq!(agent.waiting(), 2);
+    agent.on_signal(&AgentSignal::Down);
+    assert_eq!(agent.waiting(), 0);
+    assert!(
+        agent.replay().is_empty(),
+        "a dock made again gets none of them"
+    );
+}
+
+#[test]
+fn an_undo_that_asks_counts_as_a_question_waiting() {
+    // dock_undo's answer can be a question: the mark must hear of it.
+    let mut agent = DockAgent::new();
+    let change = Uuid::from_u128(9);
+    agent.undo(change).unwrap();
+    agent.settle(Ok(approval(3)));
+    assert_eq!(agent.waiting(), 1);
 }
 
 #[test]

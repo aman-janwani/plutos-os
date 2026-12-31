@@ -32,8 +32,8 @@ use pikko_ringer::client as ringer;
 use pikko_shell_core::agent::{AgentDown, AgentSignal};
 use pikko_shell_core::dock::{MAX_CARD_MESSAGE, card_text};
 use pikko_shell_core::home::{
-    ThreadStore, clean_text, covered_questions, home_clock, home_file, home_job, home_review,
-    jobs_running, open_apps,
+    HomeScene, ThreadStore, clean_text, home_clock, home_file, home_job, home_review, jobs_running,
+    open_apps,
 };
 use pikko_shell_core::home_pointer::sides_touched;
 use pikko_shell_core::wallpaper::DEFAULT_WALLPAPER;
@@ -529,6 +529,8 @@ impl Host {
             v.grab_focus();
             view::emit(v, ev);
         }
+        // Held over the windows, its questions are in sight.
+        self.refresh_question_mark();
         true
     }
 
@@ -619,6 +621,8 @@ impl Host {
         if self.home_engaged.take().is_none() {
             return;
         }
+        // Under the windows again: its questions may be covered.
+        self.refresh_question_mark();
         let Some((window, view)) = self.home_window() else {
             return;
         };
@@ -677,22 +681,24 @@ impl Host {
     /// cover the home: sent when the count it shows changes. Never with a
     /// dock, which is drawn over the windows itself.
     pub(super) fn refresh_question_mark(&self) {
-        let home = self
-            .open
-            .borrow()
-            .iter()
-            .any(|o| o.surface == Surface::Home);
-        let waiting = if home && self.dock_window().is_none() {
-            let windows = self.windows.borrow();
-            covered_questions(
-                self.dock_agent.borrow().waiting(),
-                windows.all(),
-                self.home_panel.get(),
-            )
-        } else {
-            0
+        let scene = HomeScene {
+            home: self
+                .open
+                .borrow()
+                .iter()
+                .any(|o| o.surface == Surface::Home),
+            dock: self.dock_window().is_some(),
+            panel: self.home_panel.get(),
+            held: self.home_holds_keyboard(),
         };
-        if self.home_questions_shown.replace(waiting) != waiting {
+        let waiting = self.dock_agent.borrow().waiting();
+        let changed = {
+            let windows = self.windows.borrow();
+            self.question_mark
+                .borrow_mut()
+                .update(waiting, windows.all(), scene)
+        };
+        if let Some(waiting) = changed {
             self.emit_to(Surface::MenuBar, &Event::HomeQuestions { waiting });
         }
     }
@@ -702,6 +708,8 @@ impl Host {
     /// it.
     pub(super) fn open_waiting_question(&self) {
         if self.dock_agent.borrow().waiting() == 0 {
+            // All answered meanwhile: the mark goes.
+            self.refresh_question_mark();
             return;
         }
         let covered = self.windows.borrow().all().iter().any(|w| !w.minimised);
