@@ -622,6 +622,45 @@ fn a_number_dialled_with_another_international_prefix_is_the_same() {
     assert_eq!(merged(&[a, b], 900).phones.len(), 1);
 }
 
+#[test]
+fn a_short_number_that_two_longer_ones_end_with_loses_neither() {
+    // 501 234 567 could be either longer number, which aren't the same as each other: both are
+    // kept, whatever the order, and the short one goes into one of them.
+    let orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for (numbers, longer) in [
+        (
+            ["501 234 567", "971 501 234 567", "44 501 234 567"],
+            ["44 501 234 567", "971 501 234 567"],
+        ),
+        (
+            ["501 234 567", "971 501 234 567", "+44 501 234 567"],
+            ["+44 501 234 567", "971 501 234 567"],
+        ),
+    ] {
+        for order in orders {
+            let people: Vec<Contact> = order
+                .iter()
+                .map(|&i| with_phone(person("Ana"), numbers[i]))
+                .collect();
+            assert_eq!(duplicates(&people).len(), 1);
+            let mut kept: Vec<String> = merged(&people, 900)
+                .phones
+                .into_iter()
+                .map(|p| p.value)
+                .collect();
+            kept.sort_unstable();
+            assert_eq!(kept, longer, "{order:?}");
+        }
+    }
+}
+
 // Merging
 
 #[test]
