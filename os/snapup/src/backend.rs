@@ -28,6 +28,10 @@ use std::path::{Path, PathBuf};
 
 pub const APT_DROPIN: &str = "etc/apt/apt.conf.d/52pikko-auto-updates";
 pub const WORDS_OFF: &str = "Automatic updates are off. Turn them on with: sudo pikko updates on";
+/// On a computer that wasn't installed as Plutos OS, such as a standard Ubuntu with the
+/// pikko-os package (see [`installed_as_plutos`]).
+pub const WORDS_NOT_HERE: &str =
+    "Snapshot updates aren't available on this computer, because it wasn't installed as Plutos OS.";
 
 #[derive(Debug)]
 pub struct SnapError(pub String);
@@ -246,6 +250,12 @@ fn sha256_file(p: &Path) -> Result<String> {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect())
+}
+
+/// Whether this computer was installed as Plutos OS: its roots' kernels are kept in
+/// `/boot/roots`. Without it there is nothing a snapshot update could start.
+pub fn installed_as_plutos(ctx: &Ctx) -> bool {
+    ctx.boot().join("roots").is_dir()
 }
 
 /// The name of the root this system started from: `pikko.root=` on the kernel command line, or
@@ -825,6 +835,9 @@ pub enum Prepared {
 pub fn prepare(ctx: &Ctx, r: &dyn Runner) -> Result<Prepared> {
     if !ctx.root.join(APT_DROPIN).exists() {
         return Err(SnapError(WORDS_OFF.into()));
+    }
+    if !installed_as_plutos(ctx) {
+        return Err(SnapError(WORDS_NOT_HERE.into()));
     }
     let _lock = lock(ctx)?;
     env_list(ctx, r)?; // refuses before any change when the boot settings are missing

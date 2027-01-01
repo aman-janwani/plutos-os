@@ -335,6 +335,34 @@ fn prepared(w: &World) -> pikko_snapup::state::Snap {
     }
 }
 
+/// A standard Ubuntu with the pikko-os package (#703): no `/boot/roots`, as it wasn't
+/// installed as Plutos OS. Snapshot updates say so before they lock or change anything.
+#[test]
+fn prepare_on_a_computer_not_installed_as_plutos_says_so_and_changes_nothing() {
+    let w = world();
+    std::fs::remove_dir_all(w.ctx.boot().join("roots")).unwrap();
+    assert!(!backend::installed_as_plutos(&w.ctx));
+    let before = tree_hash(&w.ctx.root, &[]);
+    let e = backend::prepare(&w.ctx, &w.fake).unwrap_err();
+    assert_eq!(e.to_string(), backend::WORDS_NOT_HERE);
+    assert!(w.fake.calls.lock().unwrap().is_empty());
+    assert!(!w.ctx.snapup_dir().exists(), "no lock was made");
+    assert_eq!(tree_hash(&w.ctx.root, &[]), before);
+}
+
+/// On a Plutos install a missing kernel folder is a real fault, and stays one.
+#[test]
+fn a_plutos_install_without_the_running_roots_kernel_folder_still_fails() {
+    let w = world();
+    assert!(backend::installed_as_plutos(&w.ctx));
+    std::fs::remove_dir_all(w.ctx.kernel_dir("@")).unwrap();
+    let e = backend::prepare(&w.ctx, &w.fake).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "This system has no kernel folder for the running root."
+    );
+}
+
 #[test]
 fn prepare_leaves_running_root_untouched() {
     let w = world();

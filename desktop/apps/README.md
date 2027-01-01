@@ -28,6 +28,10 @@ cargo run --manifest-path desktop/Cargo.toml -p create-plutos-app -- voice-memo
 - `--outside <folder> --id <your id>` writes an app that isn't built in:
   page-only, with no namespace of its own. The host can't run one yet.
 
+The page itself is built from `@plutos/app`: `startApp`, the host client, the
+components and the style sheets. Its README is at
+[`desktop/ui/packages/app/README.md`](../ui/packages/app/README.md).
+
 ## The folder
 
 ```
@@ -123,11 +127,45 @@ After adding or changing an app's folder, from `desktop/ui`:
 npm run apps:gen
 ```
 
+On Linux, after a rig run, use `CARGO_TARGET_DIR=../../target/host npm run apps:gen`
+instead, for the reason given below.
+
+That needs both Rust and Node on your computer. The interface's container
+(`desktop/docker/ui-run.sh`) has Node but no Rust, so `npm run apps:gen` fails
+there with `cargo: not found`. Without Node, run the same three steps from the
+repository root instead:
+
+```
+CARGO_TARGET_DIR=target/host cargo run --manifest-path desktop/Cargo.toml --locked -p pikko-apps-gen
+CARGO_TARGET_DIR=target/host cargo metadata --manifest-path desktop/Cargo.toml --format-version 1 >/dev/null
+desktop/docker/ui-run.sh node scripts/gen-appicons.mjs
+```
+
+`CARGO_TARGET_DIR=target/host` keeps your own build files in a folder of their
+own: on Linux, after a rig run, the rig's container owns `desktop/target`, and
+cargo on your computer can't write there.
+
+The last step runs in the interface's container, which can't write in
+`desktop/ui` until you have run the one `find ... chmod` line in
+[CONTRIBUTING's set-up](../../CONTRIBUTING.md#set-up), once.
+
 It writes the registries from every `app.toml` (the crate the app host links,
 `apps.gen.json` for the UI build, `apps.gen.sh` for the rig's scripts, the
 desktop entries, the package's asset lines), updates `desktop/Cargo.lock`, and
 regenerates the icon list. Commit what it changes. CI runs it with `--check`
 and fails when anything is out of date. Never edit the generated files.
+
+To see whether you need to run it, without writing anything, run this from
+`desktop/ui` before you push:
+
+```
+npm run apps:check
+```
+
+It runs the generator and the icon script with `--check`, changes no file,
+and fails, naming everything that is out of date (both checks always run), when a generated file doesn't match
+the `app.toml` files and icons. Like `apps:gen`, it needs both Rust and Node
+on your computer (the Docker image for the interface has no Rust).
 
 A backend that brings in a third-party crate the repository doesn't use yet
 also changes `core/packaging/THIRD-PARTY-NOTICES.txt`: run

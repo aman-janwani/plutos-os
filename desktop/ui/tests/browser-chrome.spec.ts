@@ -68,6 +68,138 @@ test("the address bar opens what was typed and shows where the page is", async (
   await expect(address(page)).toHaveValue("https://example.com/");
 });
 
+test("a click into the address bar selects the address, so typing replaces it", async ({ page }) => {
+  await open(page, state({ url: "https://one.example/?code=SECRET" }));
+  // A bar already showing a page, not focused (a new window focuses its own).
+  await address(page).blur();
+  await address(page).click();
+  await address(page).type("cheap flights");
+  await expect(address(page)).toHaveValue("cheap flights");
+  await address(page).press("Enter");
+  const sent = (await appCalls(page)).filter((c) => c.call === "browser_navigate").map((c) => (c.args as { input: string }).input);
+  expect(sent).toEqual(["cheap flights"]);
+});
+
+test("a second click in the address bar places the caret instead of selecting again", async ({ page }) => {
+  await open(page, state({ url: "https://one.example/" }));
+  await address(page).blur();
+  await address(page).click();
+  await address(page).click({ position: { x: 4, y: 8 } });
+  const picked = await address(page).evaluate((el: HTMLInputElement) => el.selectionEnd! - el.selectionStart!);
+  expect(picked).toBe(0);
+});
+
+test("a drag that starts in an unfocused address bar selects only what it covers", async ({ page }) => {
+  await open(page, state({ url: "https://one.example/some/long/page?with=a&query=string" }));
+  await address(page).blur();
+  const box = (await address(page).boundingBox())!;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + 15, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 90, y, { steps: 5 });
+  await page.mouse.up();
+  const [start, end, length] = await address(page).evaluate((el: HTMLInputElement) => [el.selectionStart!, el.selectionEnd!, el.value.length]);
+  expect(end).toBeGreaterThan(start);
+  expect([start, end]).not.toEqual([0, length]);
+});
+
+test("a press at the bar's edge released outside it still selects the address", async ({ page }) => {
+  await open(page, state({ url: "https://one.example/?code=SECRET" }));
+  await address(page).blur();
+  const box = (await address(page).boundingBox())!;
+  // Press 1px inside the bottom edge, move 3px down, let go below the bar.
+  await page.mouse.move(box.x + 15, box.y + box.height - 1);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 15, box.y + box.height + 2);
+  await page.mouse.up();
+  await expect(address(page)).toBeFocused();
+  await page.keyboard.type("cheap");
+  await expect(address(page)).toHaveValue("cheap");
+});
+
+test("a press that never focused the bar doesn't stop the next keyboard focus selecting", async ({ page }) => {
+  await open(page, state({ url: "https://one.example/" }));
+  await address(page).blur();
+  // A right click on the bar, then Tab away and back by keyboard.
+  await address(page).click({ button: "right" });
+  await page.keyboard.press("Escape");
+  await address(page).blur();
+  await address(page).focus();
+  const picked = await address(page).evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd, el.value.length]);
+  expect(picked).toEqual([0, picked[2], picked[2]]);
+});
+
+const TWO: BrowserState = {
+  tabs: [tab({ id: 1, url: "https://one.example/", title: "One" }), tab({ id: 2, url: "https://two.example/", title: "Two" })],
+  front: 1,
+  refused: false,
+};
+const moved = (url: string): BrowserState => ({ ...TWO, tabs: [tab({ id: 1, url, title: "Moved" }), TWO.tabs[1]!] });
+
+test("half-typed address text stays with its tab", async ({ page }) => {
+  await open(page, TWO);
+  await expect(address(page)).toHaveValue("https://one.example/");
+  await address(page).fill("half typed in one");
+  // Another tab comes to the front: its own address shows, not the typed text.
+  await emitApp(page, { event: "browser_state", data: { ...TWO, front: 2 } });
+  await expect(address(page)).toHaveValue("https://two.example/");
+  // Enter there opens that tab's address, never the text typed in the other tab.
+  await address(page).press("Enter");
+  const typed = (await appCalls(page)).filter((c) => c.call === "browser_navigate").map((c) => (c.args as { input: string }).input);
+  expect(typed).not.toContain("half typed in one");
+  // Going back to the first tab shows its address; the draft was dropped.
+  await emitApp(page, { event: "browser_state", data: { ...TWO, front: 1 } });
+  await expect(address(page)).toHaveValue("https://one.example/");
+});
+
+test("typing is not wiped when the page's address changes under it", async ({ page }) => {
+  await open(page, TWO);
+  await address(page).fill("half typed wo");
+  // A redirect, a pushState or a #hash while the person types in the bar.
+  await emitApp(page, { event: "browser_state", data: moved("https://one.example/next#part") });
+  await expect(address(page)).toHaveValue("half typed wo");
+  await address(page).press("End");
+  await address(page).type("rd");
+  await expect(address(page)).toHaveValue("half typed word");
+});
+
+test("the page's address changing under the person's typing never leaks into what they send", async ({ page }) => {
+  await open(page, TWO);
+  await address(page).fill("cheap");
+  // A redirect lands in the same tab while the person is still typing.
+  await emitApp(page, { event: "browser_state", data: moved("https://moved.example/cb?code=SECRET") });
+  await address(page).press("End");
+  await address(page).type(" flights");
+  await expect(address(page)).toHaveValue("cheap flights");
+  await address(page).press("Enter");
+  const sent = (await appCalls(page)).filter((c) => c.call === "browser_navigate").map((c) => (c.args as { input: string }).input);
+  expect(sent).toEqual(["cheap flights"]);
+  expect(sent.join(" ")).not.toContain("moved.example");
+  expect(sent.join(" ")).not.toContain("SECRET");
+});
+
+test("a bar nobody is typing in follows the page's address", async ({ page }) => {
+  await open(page, TWO);
+  await address(page).fill("half typed");
+  await address(page).blur();
+  await emitApp(page, { event: "browser_state", data: moved("https://moved.example/") });
+  await expect(address(page)).toHaveValue("https://moved.example/");
+});
+
+test("a refusal that arrives after the tab changed is not shown under the other tab", async ({ page }) => {
+  await open(page, TWO);
+  await setReply(page, "browser_navigate", { err: "Type a full web address, starting with https://." });
+  await page.evaluate(() => {
+    window.__mockApp!.delays.browser_navigate = 400;
+  });
+  await address(page).fill("example");
+  await address(page).press("Enter");
+  await emitApp(page, { event: "browser_state", data: { ...TWO, front: 2 } });
+  await expect(address(page)).toHaveValue("https://two.example/");
+  await page.waitForTimeout(700);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
 test("a refused address says why in plain words", async ({ page }) => {
   await open(page);
   await setReply(page, "browser_navigate", { err: "Type a full web address, starting with https://." });

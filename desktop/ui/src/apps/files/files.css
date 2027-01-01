@@ -185,6 +185,9 @@ button:disabled {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  /* What gives way in a narrow window is decided by this width (the end of
+     this file). */
+  container: files-main / inline-size;
 }
 /* The folder's heading, 52 px high: the last crumb is the folder's name at
    17 px 600, the crumbs before it quiet. */
@@ -315,6 +318,11 @@ button:disabled {
   flex-direction: column;
   gap: 0;
   padding: 0 8px 14px;
+}
+/* A search that stopped before it looked everywhere (#480). */
+.stopped {
+  margin: 8px 14px 0;
+  color: var(--quiet);
 }
 .empty {
   grid-column: 1 / -1;
@@ -867,4 +875,65 @@ button:disabled {
 .tool.next {
   color: var(--brand);
   font-weight: var(--fw-semibold);
+}
+
+/* ------------------------------------- a narrow window, or very large text */
+
+/* A name keeps at least about 120 px (#490). As the middle narrows, the
+   preview gives way first: it moves under the list, as wide as it, and no
+   taller than a third of the window (it holds a zip's Extract and Compress,
+   so it never goes). Then the kind column goes, which only shows while the
+   list is sorted by kind; then the date; the size last, as it tells a file
+   from its copy at a glance. A column that goes is hidden from sight only: a
+   screen reader still reads it with the row. Each width keeps the name at
+   120 px or more just above it (the fixed columns, gaps and padding add up to
+   386 px with the kind, 270 without, 162 with only the size). */
+@container files-main (max-width: 50rem) {
+  .body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .preview {
+    max-height: 33vh;
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--hairline);
+  }
+}
+@container files-main (max-width: 38rem) {
+  .list.rows.kinds .item {
+    grid-template-columns: 18px minmax(0, 1fr) 5rem 6rem;
+  }
+  .list.rows .item > .kind {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@container files-main (max-width: 28rem) {
+  .list.rows .item,
+  .list.rows.kinds .item {
+    grid-template-columns: 18px minmax(0, 1fr) 5rem;
+  }
+  .list.rows .item > .date {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@container files-main (max-width: 18rem) {
+  .list.rows .item,
+  .list.rows.kinds .item {
+    grid-template-columns: 18px minmax(0, 1fr);
+  }
+  .list.rows .item > .size {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
 }

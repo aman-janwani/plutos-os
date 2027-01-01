@@ -1,6 +1,6 @@
 // The parts the store's pages share. Listings are data: names and summaries
 // are shown as text and trigger nothing.
-import type { ComponentChildren } from "preact";
+import type { ComponentChildren, Ref } from "preact";
 import { useId } from "preact/hooks";
 import { Button } from "@plutos/app/components/Button";
 import { useStore } from "./state";
@@ -26,17 +26,21 @@ export function Icon({ src, big }: { src: string; big?: boolean }) {
 }
 
 /** A heading and what is under it, perhaps with a way to all of it. */
-export function Section({ title, more, children }: { title: string; more?: ComponentChildren; children: ComponentChildren }) {
+export function Section({ title, more, headingRef, children }: { title: string; more?: ComponentChildren; headingRef?: Ref<HTMLHeadingElement>; children: ComponentChildren }) {
   const id = useId();
   return (
     <section class="section" aria-labelledby={id}>
       {more ? (
         <div class="title-line">
-          <h2 id={id}>{title}</h2>
+          <h2 id={id} ref={headingRef} tabIndex={headingRef ? -1 : undefined}>
+            {title}
+          </h2>
           {more}
         </div>
       ) : (
-        <h2 id={id}>{title}</h2>
+        <h2 id={id} ref={headingRef} tabIndex={headingRef ? -1 : undefined}>
+          {title}
+        </h2>
       )}
       {children}
     </section>

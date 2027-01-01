@@ -76,7 +76,8 @@ st_tools() {
   # Every script in tools/ through shellcheck, and the tests of the tools themselves.
   docker run --rm ${DMEM[@]+"${DMEM[@]}"} -v "$PWD":/src -w /src ubuntu:26.04 bash -c '
     apt-get -qq update >/dev/null && apt-get -qq install -y shellcheck git >/dev/null &&
-    sh tools/shellcheck.test.sh && sh tools/shellcheck.sh && bash tools/full-test.test.sh'
+    sh tools/shellcheck.test.sh && sh tools/shellcheck.sh && bash tools/full-test.test.sh &&
+    bash desktop/docker/rig-prune.test.sh'
 }
 # CI: ci.yml desktop-logic (its rustfmt step)
 st_fmt() {
