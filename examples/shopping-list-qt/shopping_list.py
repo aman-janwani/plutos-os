@@ -69,8 +69,9 @@ class Window(QWidget):
         #    label's text is its accessible name, and setText tells Qt's
         #    accessibility that the name changed. Plutos reads the new words
         #    at its next look; through AT-SPI they arrive as a name change of
-        #    the label. Qt has no live region, so Orca reads them when the
-        #    person comes to the label, not the moment they change.
+        #    the label. Qt has no live region: Orca does not speak a change
+        #    to a label that has no focus, and says the words when the person
+        #    reads that part of the window.
         self.status = QLabel("The list is empty")
 
         row = QHBoxLayout()
