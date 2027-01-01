@@ -26,12 +26,12 @@ A window opens with a field, a button with a plus sign, and "The list is empty".
 | | GTK 4 | Qt 6 |
 |---|---|---|
 | 1. Every field has a name | `set_mnemonic_widget` on the label | `QLabel.setBuddy`: the field takes the label's words as its name (without the `&`) |
-| 2. A picture-only button has a name | `update_property` with `LABEL` | `setAccessibleName` |
+| 2. A picture-only button has a name | `update_property` with `LABEL` | `setAccessibleName` (the button shows "+" where the icon theme has no plus sign) |
 | 3. Real controls | `Gtk.CheckButton` | `QCheckBox` |
 | 4. A button says what it does | "Delete ticked items" | the same |
 | 5. Status in words | a `Gtk.Label` | a `QLabel` |
 
-Qt has no live region, so the status label is not announced the moment it changes. A label's text is its accessible name, and `setText` tells Qt's accessibility that the name changed. Through AT-SPI that arrives as a name change of the label. Orca does not speak a change to a label that has no focus, and says the words when the person reads that part of the window. Plutos reads them the next time it looks at the window.
+A label's text is its accessible name, and `setText` tells Qt's accessibility that the name changed. Through AT-SPI that arrives as a name change of the label. Orca speaks a name change only for the object with the focus ("Event is for object other than the locusOfFocus", `onNameChanged` in Orca 46.1's [`src/orca/scripts/default.py`](https://gitlab.gnome.org/GNOME/orca/-/blob/ORCA_46_1/src/orca/scripts/default.py)), so it says the status when the person reads that part of the window. Plutos reads it the next time it looks at the window. Qt 6.8 and later can also announce words the moment they change, with `QAccessibleAnnouncementEvent`; like the GTK example, this one leaves that out.
 
 ## What Plutos needs from a Qt app
 
@@ -42,7 +42,7 @@ Today the assistant reads Qt apps through AT-SPI, as it reads any Linux app: the
 
 Plutos also has a Qt plugin, [`desktop/pap-qt`](../../desktop/pap-qt), that gives an assistant a Qt app's tree directly. The app needs no changes for it, but the plugin is not in the Plutos image yet: only the test rig builds it ([`desktop/docker/rig.Dockerfile`](../../desktop/docker/rig.Dockerfile)). To try it:
 
-- Run on Wayland, with the plugin's folder on `QT_PLUGIN_PATH` ([`desktop/pap-qt/README.md`](../../desktop/pap-qt/README.md#use-it-in-a-qt-app)).
+- Run on Wayland, under a compositor that offers `plutos_agent_provider_v1` (`pikko-labwc` does), with the plugin's folder on `QT_PLUGIN_PATH` ([`desktop/pap-qt/README.md`](../../desktop/pap-qt/README.md#use-it-in-a-qt-app)).
 - Use the Qt the plugin was built against. On any other version it prints `pap-qt: built for Qt …, this app runs Qt …: not started` and does nothing ([`bridge.cpp`](../../desktop/pap-qt/src/bridge.cpp)). PySide6 from pip brings its own Qt, so use your distribution's PySide6 with a plugin built against your distribution's Qt, as the rig does.
 - There is no switch to turn on: the plugin turns on Qt's accessibility itself ([`bridge.cpp`](../../desktop/pap-qt/src/bridge.cpp)).
 

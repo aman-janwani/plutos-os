@@ -11,6 +11,7 @@ the same five things the documentation explains, done the Qt way.
 
 import sys
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication,
@@ -42,13 +43,21 @@ class Window(QWidget):
         self.item.setAccessibleDescription("Press Enter to add it to the list")
         self.item.returnPressed.connect(self.add)
 
-        # 2. A button with only a picture gets a name of its own.
-        add = QPushButton(QIcon.fromTheme("list-add"), "")
+        # 2. A button with only a picture gets a name of its own. Where the
+        #    icon theme has no plus sign, it shows "+", which is still not a
+        #    word anyone can say.
+        self.add_button = add = QPushButton()
+        add.setIcon(QIcon.fromTheme("list-add"))
+        if add.icon().isNull():
+            add.setIcon(QIcon.fromTheme("list-add-symbolic"))
+        if add.icon().isNull():
+            add.setText("+")
         add.setAccessibleName("Add")
         add.clicked.connect(self.add)
 
         # 3. Real controls: a check box, not a picture of one. The rows sit in
-        #    a scroll area, named like any other part a person can reach.
+        #    a scroll area, named for what it holds. Tab goes to the rows, not
+        #    to the area, and Qt scrolls to the row Tab reaches.
         self.rows: list[QCheckBox] = []
         self.list = QVBoxLayout()
         self.list.addStretch()
@@ -58,6 +67,7 @@ class Window(QWidget):
         scroll.setWidget(box)
         scroll.setWidgetResizable(True)
         scroll.setAccessibleName("Items to buy")
+        scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
         # 4. A button says what it does. "Delete" makes Plutos ask first;
         #    "OK" or "Done" would hide what is about to happen.
@@ -69,9 +79,11 @@ class Window(QWidget):
         #    label's text is its accessible name, and setText tells Qt's
         #    accessibility that the name changed. Plutos reads the new words
         #    at its next look; through AT-SPI they arrive as a name change of
-        #    the label. Qt has no live region: Orca does not speak a change
-        #    to a label that has no focus, and says the words when the person
-        #    reads that part of the window.
+        #    the label. Orca speaks a name change only for the object with
+        #    the focus, so it says these words when the person reads that
+        #    part of the window. Qt 6.8 and later can also announce words at
+        #    once (QAccessibleAnnouncementEvent); like the GTK example, this
+        #    one leaves that out.
         self.status = QLabel("The list is empty")
 
         row = QHBoxLayout()
@@ -101,8 +113,12 @@ class Window(QWidget):
             return
         check = QCheckBox(text)
         check.toggled.connect(self.changed)
+        # Tab follows the screen: after the last row (or Add), before Delete.
+        before = self.rows[-1] if self.rows else self.add_button
         self.rows.append(check)
         self.list.insertWidget(self.list.count() - 1, check)
+        QWidget.setTabOrder(before, check)
+        QWidget.setTabOrder(check, self.delete)
         self.item.clear()
         self.item.setFocus()
         self.changed()
@@ -112,6 +128,8 @@ class Window(QWidget):
             self.rows.remove(row)
             self.list.removeWidget(row)
             row.deleteLater()
+        # Delete is off now, so give the keyboard back to the field.
+        self.item.setFocus()
         self.changed()
 
 
