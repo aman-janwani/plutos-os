@@ -248,11 +248,12 @@ const A_STYLE = new RegExp(
 const EVERY = /\b(?:every|each)\s+(day|morning|evening|night|afternoon|weekday|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b(?:\s+(morning|evening|night|afternoon))?/i;
 /** More days after the first: "and Friday", ", Wednesday and Friday", "or Thu". */
 const MORE_DAYS = /^(?:\s*(?:,|and\b|or\b|&)\s*(?:and\s+|or\s+)?(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b)+/i;
-/** Another day said later as a schedule of its own: "and every Friday", or
- * "Friday at 5". A day named in the task ("tell me about Monday and
- * Tuesday") is not one. Full names only, so "the beach and sun" is not one. */
+/** Another day said later as a schedule of its own: "and every Friday",
+ * "; every Friday", "and every day", "Friday at 5", or "and (on) Fridays". A
+ * day named in the task ("tell me about Monday and Tuesday") is not one. Full
+ * names only, so "the beach and sun" is not one. */
 const LATER_DAY =
-  /(?:,|&|\band\b|\bor\b)\s*(?:every|each)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b|\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\s+at\s+\d/i;
+  /(?:,|;|&|\band\b|\bor\b)\s*(?:every|each)\s+(?:day\b(?!['’])|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b)|\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\s+at\s+\d|(?:,|;|&|\band\b|\bor\b)\s*(?:on\s+)?(?:mondays|tuesdays|wednesdays|thursdays|fridays|saturdays|sundays)\b/i;
 /** The job's clock time said right after when it runs: " at 9", ", at 8:30
  * pm", " at 9 o'clock". */
 const CLOCK_NEXT = /^\s*,?\s*at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b(?:\s*o['’]?clock\b)?/i;
