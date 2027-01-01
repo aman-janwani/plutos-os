@@ -53,6 +53,13 @@ test("weekdays and more than one day are said plainly, not drafted as another jo
     // The second day said later, after "every" or after the first day's time.
     "Every Tuesday and every Friday at 8, sort mail",
     "Every Monday at 9 and Friday at 5, send report",
+    // Or as days said in the plural, a second "every" after a semicolon, or
+    // every day as well.
+    "Every Monday, check mail, and Fridays too",
+    "Every Monday at 9, check mail, and Fridays",
+    "Every Monday at 9, check mail, and on Fridays",
+    "Every Monday, check mail; every Friday, pay bills",
+    "Every Friday and every day, check mail",
   ]) {
     expect(draftFrom(said), said).toBeNull();
     expect(draftNotYet(said), said).toBe(
