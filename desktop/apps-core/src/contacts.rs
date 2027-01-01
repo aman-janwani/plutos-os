@@ -555,7 +555,12 @@ pub fn duplicates(people: &[Contact]) -> Vec<Duplicates> {
                 PhoneKey::Abroad { .. } => &mut abroad,
                 PhoneKey::Local { .. } => &mut local,
             };
-            own.entry(k.tail().to_string()).or_default().push((i, k));
+            // A number once, for the first who has it: everyone else with it is joined to them, so
+            // one number that thousands share isn't compared for every two of them.
+            let own = own.entry(k.tail().to_string()).or_default();
+            if !own.iter().any(|(_, known)| *known == k) {
+                own.push((i, k));
+            }
         }
     }
     let mut groups: BTreeMap<usize, (Vec<usize>, BTreeSet<SameBecause>)> = BTreeMap::new();

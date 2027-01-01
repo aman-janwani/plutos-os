@@ -662,6 +662,24 @@ fn a_short_number_that_two_longer_ones_end_with_loses_neither() {
 }
 
 #[test]
+fn a_number_thousands_share_is_quick() {
+    // A company's number on every card, as many as one file can add. Comparing every two of
+    // them would take 200 million steps, and keep a reason for each.
+    for number in ["020 7946 0018", "+44 20 7946 0018"] {
+        let mut people: Vec<Contact> = (0..20_000)
+            .map(|i| with_phone(person(&format!("Person {i}")), number))
+            .collect();
+        people.push(with_phone(person("Ana"), "20 7946 0018"));
+        let start = std::time::Instant::now();
+        let groups = duplicates(&people);
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].ids.len(), 20_001);
+        assert_eq!(groups[0].because, [SameBecause::Phone]);
+    }
+}
+
+#[test]
 fn a_number_that_goes_into_another_keeps_its_label() {
     let mut office = with_phone(person("Ana"), "050 123 4567");
     office.phones[0].group = Some("item1".into());
