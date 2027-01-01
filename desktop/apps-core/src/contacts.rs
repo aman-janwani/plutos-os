@@ -582,7 +582,8 @@ pub fn duplicates(people: &[Contact]) -> Vec<Duplicates> {
 /// one that says most (with a country code, then with more digits), so that a short number
 /// two longer ones end with goes into one of them, and both are kept. No two kept numbers are
 /// the same, and every number is kept or the same as a kept one, in any order. The numbers
-/// stay in the order they first came in, a kept one where the first of its own came.
+/// stay in the order they first came in, a kept one where the first of its own came. A kept
+/// number without a group takes the group, and so the label, of the first that went into it.
 fn unique_phones(all: Vec<Labeled>) -> Vec<Labeled> {
     let keys: Vec<Option<PhoneKey>> = all.iter().map(|l| phone_key(&l.value)).collect();
     let same = |a: usize, b: usize| match (&keys[a], &keys[b]) {
@@ -622,6 +623,10 @@ fn unique_phones(all: Vec<Labeled>) -> Vec<Labeled> {
             if !out[slot].kinds.contains(kind) {
                 out[slot].kinds.push(kind.clone());
             }
+        }
+        // Its label ("Office") goes with it to a kept number that has none.
+        if out[slot].group.is_none() {
+            out[slot].group.clone_from(&l.group);
         }
     }
     out
@@ -693,6 +698,8 @@ pub fn merged(people: &[Contact], now: i64) -> Contact {
     }
     m.note = notes.join("\n\n");
     m.phones = unique_phones(std::mem::take(&mut m.phones));
+    // The labels of numbers that went into one with a label of its own.
+    m.drop_loose_labels();
     m
 }
 

@@ -661,6 +661,36 @@ fn a_short_number_that_two_longer_ones_end_with_loses_neither() {
     }
 }
 
+#[test]
+fn a_number_that_goes_into_another_keeps_its_label() {
+    let mut office = with_phone(person("Ana"), "050 123 4567");
+    office.phones[0].group = Some("item1".into());
+    office.extras.push(Extra {
+        group: Some("item1".into()),
+        name: "X-ABLABEL".into(),
+        params: vec![],
+        value: "Office".into(),
+    });
+    let abroad = with_phone(person("Ana"), "+971 50 123 4567");
+    let labels = |c: &Contact| c.extras.iter().filter(|x| x.name == "X-ABLABEL").count();
+    let shown = |c: &Contact| {
+        let [p] = c.phones.as_slice() else {
+            panic!("{:?}", c.phones)
+        };
+        assert_eq!(p.value, "+971 50 123 4567");
+        kind_of(&p.kinds, p.group.as_deref(), &c.extras)
+    };
+    for people in [[office.clone(), abroad.clone()], [abroad, office.clone()]] {
+        let m = merged(&people, 900);
+        assert_eq!(shown(&m), Kind::Own("Office".into()));
+        assert_eq!(labels(&m), 1);
+        // The same person merged in again leaves no label without its number.
+        let again = merged(&[m, office.clone()], 901);
+        assert_eq!(shown(&again), Kind::Own("Office".into()));
+        assert_eq!(labels(&again), 1, "{:?}", again.extras);
+    }
+}
+
 // Merging
 
 #[test]
