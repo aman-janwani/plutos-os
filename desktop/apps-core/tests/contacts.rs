@@ -537,6 +537,13 @@ fn one_number_written_in_different_ways_is_one_number() {
     assert_eq!(groups.len(), 1);
     assert_eq!(groups[0].ids.len(), 3);
     assert_eq!(merged(&uk, 900).phones.len(), 1);
+    // Also when fewer than nine digits follow it.
+    let berlin = [
+        with_phone(person("Hal"), "+49 (0)30 123456"),
+        with_phone(person("Ida"), "+49 30 123456"),
+    ];
+    assert_eq!(duplicates(&berlin).len(), 1);
+    assert_eq!(merged(&berlin, 900).phones.len(), 1);
 }
 
 #[test]
@@ -580,6 +587,39 @@ fn a_local_number_from_another_area_is_another_number() {
         numbers.sort_unstable();
         assert_eq!(numbers, ["+1 212 555 0123", "312 555 0123"]);
     }
+}
+
+#[test]
+fn two_local_numbers_from_different_areas_are_two_numbers() {
+    // The same last nine digits: 212 555 0123 and 312 555 0123 are still different numbers.
+    let a = with_phone(person("Ana"), "212 555 0123");
+    let b = with_phone(person("Ben"), "312 555 0123");
+    assert!(duplicates(&[a.clone(), b.clone()]).is_empty());
+    for people in [[a.clone(), b.clone()], [b, a]] {
+        let mut numbers: Vec<String> = merged(&people, 900)
+            .phones
+            .into_iter()
+            .map(|p| p.value)
+            .collect();
+        numbers.sort_unstable();
+        assert_eq!(numbers, ["212 555 0123", "312 555 0123"]);
+    }
+    // One with its trunk 0 and one without is one number.
+    let c = with_phone(person("Cai"), "050 123 4567");
+    let d = with_phone(person("Dee"), "50 123 4567");
+    assert_eq!(duplicates(&[c.clone(), d.clone()]).len(), 1);
+    assert_eq!(merged(&[c, d], 900).phones.len(), 1);
+}
+
+#[test]
+fn a_number_dialled_with_another_international_prefix_is_the_same() {
+    // 011 is how the United States dials abroad: no + or 00, but the country code is there.
+    let a = with_phone(person("Ana"), "011 44 20 7946 0018");
+    let b = with_phone(person("Ben"), "+44 20 7946 0018");
+    let groups = duplicates(&[a.clone(), b.clone()]);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].because, [SameBecause::Phone]);
+    assert_eq!(merged(&[a, b], 900).phones.len(), 1);
 }
 
 // Merging

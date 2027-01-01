@@ -373,7 +373,7 @@ pub fn phone_digits(s: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PhoneKey {
     /// Written with its country code, after a `+` or `00`: all its digits from there, without
-    /// the "(0)" some write before the area code. `tail` is the last nine digits.
+    /// the "(0)" some write before the area code. `tail` is the last nine of those.
     Abroad { all: String, tail: String },
     /// Without one: its digits, without the 0 some start with (a trunk prefix), and its last
     /// nine digits.
@@ -393,35 +393,39 @@ fn phone_key(s: &str) -> Option<PhoneKey> {
     if d.len() < 7 {
         return None;
     }
-    let tail = d[d.len().saturating_sub(9)..].to_string();
+    let tail = |d: &str| d[d.len().saturating_sub(9)..].to_string();
     let s = s.trim();
     Some(match s.strip_prefix('+').or_else(|| s.strip_prefix("00")) {
-        Some(rest) => PhoneKey::Abroad {
-            all: phone_digits(&rest.replace("(0)", "")),
-            tail,
-        },
+        Some(rest) => {
+            let all = phone_digits(&rest.replace("(0)", ""));
+            PhoneKey::Abroad {
+                tail: tail(&all),
+                all,
+            }
+        }
         None => PhoneKey::Local {
             digits: d.trim_start_matches('0').to_string(),
-            tail,
+            tail: tail(&d),
         },
     })
 }
 
 /// Two numbers with a country code are the same when all their digits are, so
-/// "+1 212 555 0123" and "001 (212) 555-0123" match but "+1 312 555 0123" doesn't. A number
-/// without one is the same as one with it when that one's digits end with its own, a leading 0
-/// left out: "050 123 4567" is "+971 50 123 4567", and "312 555 0123" isn't "+1 212 555 0123".
-/// Two without one are the same when their last nine digits are. Every match has the same last
-/// nine digits. Numbers shorter than seven digits never match anything.
+/// "+1 212 555 0123" and "001 (212) 555-0123" match but "+1 312 555 0123" doesn't. Otherwise
+/// the digits of one must end with the other's, a leading 0 left out: "050 123 4567" is
+/// "+971 50 123 4567" and "50 123 4567", "011 44 20 7946 0018" (dialled from the United States)
+/// is "+44 20 7946 0018", and "312 555 0123" is neither "+1 212 555 0123" nor "212 555 0123".
+/// Every match has the same last nine digits. Numbers shorter than seven digits never match
+/// anything.
 fn same_phone(a: &PhoneKey, b: &PhoneKey) -> bool {
-    match (a, b) {
-        (PhoneKey::Abroad { all: a, .. }, PhoneKey::Abroad { all: b, .. }) => a == b,
-        (PhoneKey::Abroad { all, .. }, PhoneKey::Local { digits, .. })
-        | (PhoneKey::Local { digits, .. }, PhoneKey::Abroad { all, .. }) => {
-            a.tail() == b.tail() && all.ends_with(digits.as_str())
+    let ends = |x: &str, y: &str| x.ends_with(y) || y.ends_with(x);
+    a.tail() == b.tail()
+        && match (a, b) {
+            (PhoneKey::Abroad { all: a, .. }, PhoneKey::Abroad { all: b, .. }) => a == b,
+            (PhoneKey::Abroad { all, .. }, PhoneKey::Local { digits, .. })
+            | (PhoneKey::Local { digits, .. }, PhoneKey::Abroad { all, .. }) => ends(all, digits),
+            (PhoneKey::Local { digits: a, .. }, PhoneKey::Local { digits: b, .. }) => ends(a, b),
         }
-        (PhoneKey::Local { .. }, PhoneKey::Local { .. }) => a.tail() == b.tail(),
-    }
 }
 
 fn email_key(s: &str) -> Option<String> {
@@ -491,7 +495,8 @@ pub fn duplicates(people: &[Contact]) -> Vec<Duplicates> {
     }
     let mut first_with: BTreeMap<(SameBecause, String), usize> = BTreeMap::new();
     // Who has which number with a country code, and which without, by the last nine digits: a
-    // number of one kind is compared (see `same_phone`) with every one of the other.
+    // number is compared (see `same_phone`) with every one without a country code and every one
+    // of the other kind. Numbers with one match only their exact `+` key.
     let numbers: Vec<Vec<PhoneKey>> = people
         .iter()
         .map(|c| {
@@ -518,10 +523,9 @@ pub fn duplicates(people: &[Contact]) -> Vec<Duplicates> {
                 .filter_map(|e| email_key(&e.value))
                 .map(|k| (SameBecause::Email, k)),
         );
-        // A `+` can't be in a local key, which is digits only.
-        keys.extend(phones.iter().map(|k| match k {
-            PhoneKey::Abroad { all, .. } => (SameBecause::Phone, format!("+{all}")),
-            PhoneKey::Local { tail, .. } => (SameBecause::Phone, tail.clone()),
+        keys.extend(phones.iter().filter_map(|k| match k {
+            PhoneKey::Abroad { all, .. } => Some((SameBecause::Phone, format!("+{all}"))),
+            PhoneKey::Local { .. } => None,
         }));
         keys.extend(c.name_key().map(|k| (SameBecause::Name, k)));
         for key in keys {
@@ -534,15 +538,23 @@ pub fn duplicates(people: &[Contact]) -> Vec<Duplicates> {
             }
         }
         for k in phones {
-            let (other, own) = match k {
-                PhoneKey::Abroad { .. } => (&local, &mut abroad),
-                PhoneKey::Local { .. } => (&abroad, &mut local),
-            };
-            for &(j, them) in other.get(k.tail()).into_iter().flatten() {
+            let mut seen = local
+                .get(k.tail())
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+            if let PhoneKey::Local { .. } = k {
+                seen.extend(abroad.get(k.tail()).into_iter().flatten());
+            }
+            for &(j, them) in seen {
                 if j != i && same_phone(k, them) {
                     join(&mut parent, j, i, SameBecause::Phone);
                 }
             }
+            let own = match k {
+                PhoneKey::Abroad { .. } => &mut abroad,
+                PhoneKey::Local { .. } => &mut local,
+            };
             own.entry(k.tail().to_string()).or_default().push((i, k));
         }
     }
