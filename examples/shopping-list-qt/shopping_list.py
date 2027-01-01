@@ -57,17 +57,19 @@ class Window(QWidget):
 
         # 3. Real controls: a check box, not a picture of one. The rows sit in
         #    a scroll area, named for what it holds. Tab goes to the rows, not
-        #    to the area, and Qt scrolls to the row Tab reaches.
+        #    to the area, and whenever a row gets the keyboard, from Tab,
+        #    Shift+Tab or anywhere else, show_row scrolls it into view.
         self.rows: list[QCheckBox] = []
         self.list = QVBoxLayout()
         self.list.addStretch()
         box = QWidget()
         box.setLayout(self.list)
-        scroll = QScrollArea()
+        self.scroll = scroll = QScrollArea()
         scroll.setWidget(box)
         scroll.setWidgetResizable(True)
         scroll.setAccessibleName("Items to buy")
         scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        QApplication.instance().focusChanged.connect(self.show_row)
 
         # 4. A button says what it does. "Delete" makes Plutos ask first;
         #    "OK" or "Done" would hide what is about to happen.
@@ -98,6 +100,10 @@ class Window(QWidget):
         page.addWidget(self.delete)
         page.addWidget(self.status)
         self.item.setFocus()
+
+    def show_row(self, _old: QWidget | None, new: QWidget | None) -> None:
+        if new in self.rows:
+            self.scroll.ensureWidgetVisible(new)
 
     def changed(self) -> None:
         ticked = sum(r.isChecked() for r in self.rows)
