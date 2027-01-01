@@ -65,6 +65,17 @@ test("weekdays and more than one day are said plainly, not drafted as another jo
   expect(draftFrom("Every Friday, tell me what changed since Monday")).toMatchObject({ schedule: { kind: "weekly", day: "fri" } });
   expect(draftFrom("Every Monday at 9 check my mail")).toMatchObject({ schedule: { kind: "weekly", day: "mon", at: "09:00" } });
   expect(draftFrom("Every Monday, check my mail and tell me")).toMatchObject({ schedule: { kind: "weekly", day: "mon", at: "18:00" } });
+  // Other days named in the task are what it is about, not when it runs.
+  for (const [said, day] of [
+    ["Every Sunday, tell me about Monday and Tuesday meetings", "sun"],
+    ["Every Sunday evening, list what's due on Monday or Tuesday", "sun"],
+    ["Every Monday, check my bills and Friday's report", "mon"],
+    ["Every Friday, plan the weekend: Saturday and Sunday", "fri"],
+    ["Every Friday, sum up the week, Saturday included", "fri"],
+  ]) {
+    expect(draftNotYet(said), said).toBeNull();
+    expect(draftFrom(said), said).toMatchObject({ schedule: { kind: "weekly", day } });
+  }
   for (const said of ["Every Monday at 9 check my mail", "Every day at 8, check my bills", "How many people commute every weekday?", "Find my electricity bill"]) {
     expect(draftNotYet(said), said).toBeNull();
   }
