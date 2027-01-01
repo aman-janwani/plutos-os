@@ -110,8 +110,15 @@
     <keybind key="W-S-Left"><action name="MoveToOutput" direction="left" /></keybind>
     <keybind key="W-S-Right"><action name="MoveToOutput" direction="right" /></keybind>
     <keybind key="W-h"><action name="Iconify" /></keybind>
+    <!-- Zoom: on layouts where + needs Shift (US English) the key gives equal,
+         or plus with Shift held, so each is bound; the keypad keys too. -->
     <keybind key="W-plus"><action name="ZoomIn" /></keybind>
+    <keybind key="W-equal"><action name="ZoomIn" /></keybind>
+    <keybind key="W-S-plus"><action name="ZoomIn" /></keybind>
+    <keybind key="W-KP_Add"><action name="ZoomIn" /></keybind>
     <keybind key="W-minus"><action name="ZoomOut" /></keybind>
+    <keybind key="W-S-underscore"><action name="ZoomOut" /></keybind>
+    <keybind key="W-KP_Subtract"><action name="ZoomOut" /></keybind>
   </keyboard>
   <mouse>
     <default />

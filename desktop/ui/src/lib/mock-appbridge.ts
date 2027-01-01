@@ -114,6 +114,12 @@ export interface MockFs {
   ended?: JobEnd[];
   /** The token of what each job made, for its Undo. */
   made?: Record<number, string>;
+  /** The items on a drive that has no Bin: `files_trash` leaves them where they are. */
+  noBin?: string[];
+  /** How many drives those are on (1 when unset). */
+  noBinDrives?: number;
+  /** Which limit `files_search` and `files_smart` say they stopped at (none: they looked everywhere). */
+  stopped?: "time" | "items" | "depth" | "results";
 }
 
 /** Clock: what the host has. Every `clock_*` call works on it, when set. A change is told with a
@@ -151,6 +157,11 @@ export interface MockApp {
   /** How long the answer to a call takes to reach the page, by call name
    * (ms): the host did it at once. */
   delays: Record<string, number>;
+  /** Calls, by name, whose answer waits until `release` lets it go; the host does the
+   * work only then (what they change is still there until it does). */
+  held: string[];
+  /** Answers every held call of that name, and holds no more. */
+  release(call: string): void;
   /** Sheets: the workbook every `sheets_*` call works on, when set. */
   book: MockBook | null;
   /** The files exports made beside their document, by name. */
@@ -272,8 +283,11 @@ function group(int: string, g: "western" | "indian"): string {
 
 function format(v: number, g: "western" | "indian"): string {
   if (v === 0) return "0";
+  // As the host does: 12 digits, and an exponent from 1e+12 up and below 1e-6.
+  const [mant, power] = Math.abs(v).toExponential(11).split("e") as [string, string];
+  const exp = Number(power);
+  if (exp < -6 || exp >= 12) return `${v < 0 ? "-" : ""}${mant.replace(/\.?0+$/, "")}e${exp < 0 ? "-" : "+"}${Math.abs(exp)}`;
   const s = String(Number.parseFloat(Math.abs(v).toPrecision(12)));
-  if (s.includes("e")) return (v < 0 ? "-" : "") + s;
   const [int, frac] = s.split(".");
   return (v < 0 ? "-" : "") + group(int!, g) + (frac ? `.${frac}` : "");
 }
@@ -293,6 +307,9 @@ function convert(category: ConvCategory, from: string, to: string, value: string
   return (v * f[from]!) / f[to]!;
 }
 
+/** The calls `held` is holding, with what answers each. */
+let waiting: { call: string; answer: () => void }[] = [];
+
 const mock: MockApp = {
   notes: [],
   bin: [],
@@ -305,6 +322,13 @@ const mock: MockApp = {
   history: [],
   replies: {},
   delays: {},
+  held: [],
+  release(call: string) {
+    mock.held = mock.held.filter((c) => c !== call);
+    const go = waiting.filter((w) => w.call === call);
+    waiting = waiting.filter((w) => w.call !== call);
+    go.forEach((w) => w.answer());
+  },
   book: null,
   made: [],
   fs: null,
@@ -522,9 +546,9 @@ function answerFs(fs: MockFs, body: AppCall): { ok: unknown } | null {
       const dir = it.is_dir ? it : itemOf(fs, it.parent!);
       if (fs.places.some((p) => p.id === "recent" && p.token === dir.token)) {
         const files = fs.items.filter((x) => !x.is_dir).map((x) => entryOf(fs, x));
-        return { ok: { crumbs: crumbs(dir.token), entries: files.sort((a, b) => b.modified - a.modified), next_offset: null } };
+        return { ok: { crumbs: crumbs(dir.token), entries: files.sort((a, b) => b.modified - a.modified), next_offset: null, stopped: fs.stopped ?? null } };
       }
-      return { ok: { crumbs: crumbs(dir.token), entries: fs.items.filter((x) => x.parent === dir.token).map((x) => entryOf(fs, x)), next_offset: null } };
+      return { ok: { crumbs: crumbs(dir.token), entries: fs.items.filter((x) => x.parent === dir.token).map((x) => entryOf(fs, x)), next_offset: null, stopped: null } };
     }
     case "files_smart": {
       const { which } = body.args;
@@ -532,7 +556,17 @@ function answerFs(fs: MockFs, body: AppCall): { ok: unknown } | null {
         .filter((x) => !x.is_dir)
         .map((x) => entryOf(fs, x))
         .filter((e) => which === "recent" || (which === "documents" && (e.kind === "document" || e.kind === "pdf")) || (which === "large_files" && e.size >= 100_000_000));
-      return { ok: { crumbs: [], entries, next_offset: null } };
+      return { ok: { crumbs: [], entries, next_offset: null, stopped: fs.stopped ?? null } };
+    }
+    case "files_search": {
+      // What is anywhere under the folder, by name (any case).
+      const under = (it: MockItem): boolean => {
+        for (let p = it.parent; p !== null; p = fs.items.find((x) => x.token === p)?.parent ?? null) if (p === body.args.token) return true;
+        return false;
+      };
+      const needle = body.args.text.trim().toLowerCase();
+      const entries = fs.items.filter((x) => under(x) && x.name.toLowerCase().includes(needle)).map((x) => entryOf(fs, x));
+      return { ok: { crumbs: [], entries, next_offset: null, stopped: fs.stopped ?? null } };
     }
     case "files_preview":
       if (fs.zips?.[itemOf(fs, body.args.token).token]) return { ok: { kind: "zip" } };
@@ -569,14 +603,35 @@ function answerFs(fs: MockFs, body: AppCall): { ok: unknown } | null {
     }
     case "files_trash": {
       let count = 0;
+      const no_bin: string[] = [];
       for (const t of body.args.tokens) {
         const it = fs.items.find((x) => x.token === t);
         if (!it || it.parent === null) continue;
+        if (fs.noBin?.includes(t)) {
+          no_bin.push(t);
+          continue;
+        }
         fs.items = fs.items.filter((x) => x !== it);
         fs.bin.push(it);
         count++;
       }
-      return { ok: { message: count === 1 ? "Moved 1 item to the Bin." : `Moved ${count} items to the Bin.`, count, failed: body.args.tokens.length - count, undoable: count > 0 } };
+      // As the host: the message says nothing of what has no Bin.
+      const message = count === 0 ? "" : count === 1 ? "Moved 1 item to the Bin." : `Moved ${count} items to the Bin.`;
+      const no_bin_drives = no_bin.length === 0 ? 0 : (fs.noBinDrives ?? 1);
+      return { ok: { message, count, failed: body.args.tokens.length - count, undoable: count > 0, no_bin, no_bin_drives } };
+    }
+    case "files_delete_forever": {
+      // As the host: only what is in the Bin, or on a drive that has no Bin.
+      let count = 0;
+      for (const t of body.args.tokens) {
+        if (fs.noBin?.includes(t) && fs.items.some((x) => x.token === t)) fs.items = fs.items.filter((x) => x.token !== t);
+        else if (fs.bin.some((x) => x.token === t)) fs.bin = fs.bin.filter((x) => x.token !== t);
+        else continue;
+        count++;
+      }
+      const failed = body.args.tokens.length - count;
+      const message = count === 1 ? "Deleted 1 item." : `Deleted ${count} items.`;
+      return { ok: { message, count, failed, undoable: false } };
     }
     case "files_zip_look": {
       const { inside } = zipOf(body.args.token);
@@ -940,13 +995,28 @@ window.webkit = {
         const env = JSON.parse(message) as AppEnvelope;
         mock.calls.push(env.body);
         mock.tabs.push(env.tab);
+        if (mock.held.includes(env.body.call)) {
+          return new Promise((resolve) => {
+            const answer = () => {
+              try {
+                resolve({ id: env.id, ok: answerDoc(env.body), err: null });
+              } catch (e) {
+                if (!(e instanceof HostErr)) throw e;
+                resolve({ id: env.id, ok: null, err: e.message });
+              }
+            };
+            waiting.push({ call: env.body.call, answer });
+          });
+        }
+        const delay = mock.delays[env.body.call] ?? (env.body.call === "sheets_window" ? (mock.book?.windowDelayMs ?? 0) : 0);
+        // A held-back answer is held back whether it is an answer or a refusal.
+        const reply = (answer: { id: number; ok: unknown; err: string | null }): Promise<unknown> =>
+          delay > 0 ? new Promise((resolve) => setTimeout(() => resolve(answer), delay)) : Promise.resolve(answer);
         try {
           const ok = answerDoc(env.body);
-          const delay = mock.delays[env.body.call] ?? (env.body.call === "sheets_window" ? (mock.book?.windowDelayMs ?? 0) : 0);
-          if (delay > 0) return new Promise((resolve) => setTimeout(() => resolve({ id: env.id, ok, err: null }), delay));
-          return Promise.resolve({ id: env.id, ok, err: null });
+          return reply({ id: env.id, ok, err: null });
         } catch (e) {
-          if (e instanceof HostErr) return Promise.resolve({ id: env.id, ok: null, err: e.message });
+          if (e instanceof HostErr) return reply({ id: env.id, ok: null, err: e.message });
           throw e;
         }
       },

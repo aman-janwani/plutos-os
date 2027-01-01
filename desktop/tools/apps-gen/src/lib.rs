@@ -291,7 +291,8 @@ fn read_apps(root: &Path, builtin: &[&str], errors: &mut Vec<String>) -> (Vec<Ap
         for (field, set) in phase_two {
             if set {
                 errors.push(format!(
-                    "{at}: {field}: not supported in phase 1; leave it out"
+                    "{at}: {field}: this key isn't supported yet; leave it out. \
+                     See \"Not supported yet\" in desktop/apps/README.md"
                 ));
             }
         }

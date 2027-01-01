@@ -264,3 +264,20 @@ fn tan_just_past_minus_90_has_an_answer() {
     assert!(want.is_finite());
     assert_eq!(eval("tan(-90.00000000000001)", SCI, DEG), Ok(want));
 }
+
+#[test]
+fn an_answer_shown_with_an_exponent_can_be_carried_on_from() {
+    let w = Grouping::Western;
+    // The page writes such an answer out in digits (or as a bracket when it is
+    // very long) and sends it with the next key.
+    assert_eq!(
+        eval_text("1000000000000+1", STD, DEG, w).as_deref(),
+        Ok("1e+12")
+    );
+    assert_eq!(eval_text("0.0000001×2", STD, DEG, w).as_deref(), Ok("2e-7"));
+    assert_eq!(
+        eval_text("(1×10^100)×2", SCI, DEG, w).as_deref(),
+        Ok("2e+100")
+    );
+    assert_eq!(eval_text("(1×10^−7)×2", SCI, DEG, w).as_deref(), Ok("2e-7"));
+}

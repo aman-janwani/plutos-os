@@ -264,7 +264,8 @@ impl From<io::Error> for SaveError {
 /// Saves `bytes` to `path`. `expected` is the file's stamp when it was
 /// opened (`None` for a new file, which must not exist yet). The file is
 /// written beside the real one (through a symlink) and renamed over it, with
-/// its owner, permissions and attributes kept. Where that can't be done it is
+/// its owner, permissions and attributes kept. Where that can't be done, or
+/// the file has other names (hard links) that must see the new text too, it is
 /// written over in place, once `keep` has the text safe somewhere else; the
 /// old bytes are held to put back if that write fails, so a file over
 /// [`MAX_EDIT`] is never written over in place. The file on disk is compared
@@ -289,8 +290,15 @@ pub fn save(
     if !expected.is_still(&real)? {
         return Err(SaveError::ChangedOnDisk);
     }
-    match write_beside(&real, bytes, Some(&File::open(&real)?)) {
-        Err(e) if !hopeless(&e) && expected.len <= MAX_EDIT => {
+    let like = File::open(&real)?;
+    let small = expected.len <= MAX_EDIT;
+    // The file's other names (hard links) would keep the old text if a new
+    // file took this name, so a file with more than one is written over.
+    let linked = like.metadata()?.nlink() > 1;
+    match (!(linked && small)).then(|| write_beside(&real, bytes, Some(&like))) {
+        Some(Ok(())) => {}
+        Some(Err(e)) if hopeless(&e) || !small => return Err(e.into()),
+        None | Some(Err(_)) => {
             let old = fs::read(&real)?;
             if !expected.is_of(&old) {
                 return Err(SaveError::ChangedOnDisk);
@@ -298,7 +306,6 @@ pub fn save(
             keep()?;
             write_over(&real, bytes, &old)?;
         }
-        done => done?,
     }
     Ok(stamp(bytes))
 }
