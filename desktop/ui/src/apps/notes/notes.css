@@ -500,3 +500,15 @@ textarea:focus-visible {
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
 }
+
+/* The first list of notes could not be read: why, and a way to ask again. */
+.list-failed {
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: 28em;
+  padding: 24px;
+  text-align: center;
+}

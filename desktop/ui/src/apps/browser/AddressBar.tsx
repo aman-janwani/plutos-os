@@ -67,8 +67,34 @@ export function AddressBar({
 }) {
   const url = tab?.url ?? "";
   const input = useRef<HTMLInputElement>(null);
-  // What is being typed; null while the bar shows the page's address.
-  const [draft, setDraft] = useState<string | null>(null);
+  // True when the press that is about to give the bar its focus is a mouse press.
+  const pressFocus = useRef(false);
+  const pressedAt = useRef({ x: 0, y: 0, click: false });
+  // The release of a press that gave the bar its focus, wherever it lands. A click
+  // (left button, hardly moved) selects the address, because the caret would
+  // otherwise collapse the focus selection and typing would be appended to the
+  // address; a drag keeps its own selection. Any release ends the press.
+  const release = useRef((e: MouseEvent) => {
+    pressFocus.current = false;
+    const p = pressedAt.current;
+    if (!p.click || Math.hypot(e.clientX - p.x, e.clientY - p.y) > 3) return;
+    e.preventDefault();
+    input.current?.select();
+  }).current;
+  useEffect(() => () => window.removeEventListener("mouseup", release, true), [release]);
+  // What is being typed; null while the bar shows the page's address. The text
+  // belongs to the tab it was typed in: another tab in front drops it. While the
+  // bar has the focus it also survives the page's own address changing (a
+  // redirect, a #hash, pushState), as "a new state never overwrites what they
+  // type" says; a bar nobody is typing in follows the page.
+  const tabId = tab?.id ?? null;
+  const [typed, setTyped] = useState<{ tab: number | null; url: string; text: string } | null>(null);
+  const focused = () => input.current !== null && input.current === document.activeElement;
+  const draft = typed && typed.tab === tabId && (typed.url === url || focused()) ? typed.text : null;
+  const setDraft = (text: string | null) => setTyped(text === null ? null : { tab: tabId, url, text });
+  // The tab in front now, for answers that arrive later.
+  const front = useRef(tabId);
+  front.current = tabId;
   const text = draft ?? url;
   const [problem, setProblem] = useState<string | null>(null);
   const items = useSuggestions(draft);
@@ -76,6 +102,15 @@ export function AddressBar({
   const open = draft !== null && items.length > 0;
 
   useLayoutEffect(() => setActive(-1), [items]);
+
+  // `draft` is null for text typed in another tab or over another address; this
+  // also forgets it, so coming back doesn't bring it back. A focused bar keeps
+  // its text and moves it to the page's new address.
+  useLayoutEffect(() => {
+    setTyped((t) => (!t || t.tab !== tabId ? null : t.url === url ? t : focused() ? { ...t, url } : null));
+    setProblem(null);
+    setActive(-1);
+  }, [tabId, url]);
 
   // A new window waits for an address; the window's own keys (Ctrl+L) ask
   // for the bar too.
@@ -94,12 +129,17 @@ export function AddressBar({
     if (typed === "") return;
     setProblem(null);
     setActive(-1);
+    const from = tabId;
     appCall({ call: "browser_navigate", args: { input: typed } }).then(
       () => {
-        setDraft(null);
-        input.current?.blur();
+        // Only the tab it was typed in is cleared, or blurred.
+        setTyped((t) => (t && t.tab === from ? null : t));
+        if (front.current === from) input.current?.blur();
       },
-      (e: unknown) => setProblem(e instanceof Error ? e.message : String(e)),
+      // A refusal for another tab's text says nothing about this tab.
+      (e: unknown) => {
+        if (front.current === from) setProblem(e instanceof Error ? e.message : String(e));
+      },
     );
   };
   const pick = (s: Suggestion) => go(inputOf(s));
@@ -139,7 +179,20 @@ export function AddressBar({
           dir="ltr"
           disabled={disabled}
           value={text}
-          onFocus={() => input.current?.select()}
+          onFocus={() => {
+            // Keyboard focus selects the address. A mouse press that gives the focus
+            // doesn't: its release does (a click), or the drag selects for itself.
+            const byMouse = pressFocus.current;
+            pressFocus.current = false;
+            if (!byMouse) input.current?.select();
+          }}
+          onMouseDown={(e) => {
+            if (e.currentTarget === document.activeElement) return;
+            pressFocus.current = true;
+            pressedAt.current = { x: e.clientX, y: e.clientY, click: e.button === 0 };
+            // The release can land anywhere, outside the bar too.
+            window.addEventListener("mouseup", release, { capture: true, once: true });
+          }}
           onInput={(e) => {
             setDraft(e.currentTarget.value);
             setProblem(null);
@@ -161,6 +214,7 @@ export function AddressBar({
             }
           }}
           onBlur={() => {
+            pressFocus.current = false;
             if (draft === url) setDraft(null);
           }}
         />

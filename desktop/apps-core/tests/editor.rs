@@ -194,6 +194,32 @@ fn save_keeps_permissions_and_writes_through_a_symlink() {
     );
 }
 
+#[test]
+fn save_keeps_a_files_hard_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.txt");
+    let b = dir.path().join("b.txt");
+    fs::write(&a, "one\n").unwrap();
+    fs::hard_link(&a, &b).unwrap();
+
+    let o = open(&fs::read(&a).unwrap()).unwrap();
+    let kept = AtomicBool::new(false);
+    pikko_apps_core::editor::save(&a, b"two\n", Some(o.stamp), || {
+        kept.store(true, Relaxed);
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        kept.load(Relaxed),
+        "written over only once the text is safe"
+    );
+    assert_eq!(fs::read_to_string(&b).unwrap(), "two\n");
+    let (ma, mb) = (fs::metadata(&a).unwrap(), fs::metadata(&b).unwrap());
+    assert_eq!((ma.dev(), ma.ino()), (mb.dev(), mb.ino()));
+    assert_eq!(ma.nlink(), 2);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
 fn opts(match_case: bool, whole_word: bool) -> FindOptions {
     FindOptions {
         match_case,

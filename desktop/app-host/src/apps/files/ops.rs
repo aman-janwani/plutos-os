@@ -20,7 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gtk4::gio::{self, prelude::*};
 use gtk4::glib;
 use pikko_app_bridge::token::TokenTable;
-use pikko_app_bridge::{Entry, FilesDone, OpenReply, OpenWithApp, PasteMode};
+use pikko_app_bridge::{Entry, FilesDone, OpenReply, OpenWithApp, PasteMode, TrashDone};
 use pikko_apps_core::files::{
     Copied, FileId, Kind, UndoStep, display_name, kind_of, unique_name, valid_new_name,
 };
@@ -697,7 +697,7 @@ fn set_mode(copy: impl AsFd, facts: &Stat) {
 
 // --------------------------------------------------------------------- trash
 
-pub async fn trash(files: &Files, ctx: &AppCtx, tokens: &[String]) -> Result<FilesDone, String> {
+pub async fn trash(files: &Files, ctx: &AppCtx, tokens: &[String]) -> Result<TrashDone, String> {
     let mut paths: Vec<(String, PathBuf)> = Vec::new();
     let mut failed = 0u32;
     let mut why: Option<String> = None;
@@ -725,7 +725,9 @@ pub async fn trash(files: &Files, ctx: &AppCtx, tokens: &[String]) -> Result<Fil
     };
     let mut steps = Vec::new();
     let mut ok = 0u32;
-    for ((token, _), r) in paths.iter().zip(results) {
+    let mut no_bin = Vec::new();
+    let mut no_bin_at: Vec<Option<&Path>> = Vec::new();
+    for ((token, path), r) in paths.iter().zip(results) {
         match r {
             Ok(id) => {
                 ok += 1;
@@ -735,8 +737,20 @@ pub async fn trash(files: &Files, ctx: &AppCtx, tokens: &[String]) -> Result<Fil
                 }
             }
             Err(TrashError::Unsupported) => {
+                // The page asks whether to delete these for good, in its own
+                // words: `message` doesn't speak of them.
                 failed += 1;
-                why.get_or_insert("This drive has no Bin. Use Delete forever.".into());
+                no_bin.push(token.clone());
+                let drive = ctx
+                    .roots
+                    .drives
+                    .iter()
+                    .filter(|d| path.starts_with(d))
+                    .max_by_key(|d| d.as_os_str().len())
+                    .map(PathBuf::as_path);
+                if !no_bin_at.contains(&drive) {
+                    no_bin_at.push(drive);
+                }
             }
             Err(TrashError::Failed(_)) => {
                 failed += 1;
@@ -764,11 +778,13 @@ pub async fn trash(files: &Files, ctx: &AppCtx, tokens: &[String]) -> Result<Fil
         }
         message.push_str(&w);
     }
-    Ok(FilesDone {
+    Ok(TrashDone {
         message,
         count: ok,
         failed,
         undoable,
+        no_bin,
+        no_bin_drives: u32::try_from(no_bin_at.len()).unwrap_or(u32::MAX),
     })
 }
 

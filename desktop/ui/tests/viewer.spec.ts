@@ -94,6 +94,21 @@ test("find and Show more sit in white bars, Show more the one blue button", asyn
   expect(await serious(page)).toEqual([]);
 });
 
+test("the find bar has a Close button that does what Esc does", async ({ page }) => {
+  await open(page);
+  const text = page.getByRole("region", { name: "File text" });
+  await text.focus();
+  await page.keyboard.press("Control+f");
+  await page.getByLabel("Find in this page").fill("oven");
+  await expect(page.getByRole("status").filter({ hasText: /^1 of / })).toBeVisible();
+  await page.getByRole("button", { name: "Close find" }).click();
+  await expect(page.getByRole("search")).toHaveCount(0);
+  await expect(text).toBeFocused();
+  // The search was cleared.
+  await page.keyboard.press("Control+f");
+  await expect(page.getByLabel("Find in this page")).toHaveValue("");
+});
+
 test("viewer golden", async ({ page }) => {
   await open(page);
   await page.mouse.move(0, 0);

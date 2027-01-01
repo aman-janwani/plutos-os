@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Timelike;
-use futures_util::FutureExt;
+use futures_util::{FutureExt, StreamExt};
 use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
 use gtk4_session_lock::Instance;
@@ -34,6 +34,7 @@ use pikko_login::session::{SessionRef, own_session, set_locked_hint};
 use pikko_ringer::client;
 use pikko_shell_core::a11y::{A11Y_SCHEMA, INTERFACE_SCHEMA, web_zoom_level};
 use pikko_shell_core::agent::AgentClient;
+use pikko_shell_core::menubar::{ClockFormat, time_text};
 use pikko_signin_core::slept::held_text;
 use pikko_web_host::password::PasswordField;
 use pikko_web_host::scheme;
@@ -119,6 +120,8 @@ pub struct Lock {
     /// The page's clock and cards as last sent, for a window made later.
     last_view: RefCell<Option<Event>>,
     refreshing: Cell<bool>,
+    /// The timer for the next turn of the minute ([`schedule_views`]).
+    minute: RefCell<Option<glib::SourceId>>,
     /// The newest answer to an ask, for a window made later.
     last_reply: RefCell<Option<LockCard>>,
     /// What rings now, for a window made later.
@@ -170,7 +173,8 @@ impl Lock {
                 .unwrap_or_default();
             let held = shellinfo::held_count().await.and_then(held_text);
             let ev = Event::LockView {
-                time: now.format("%H:%M").to_string(),
+                // As the menu bar shows it: 12-hour time when the person picked it.
+                time: time_text(now.hour() as u8, now.minute() as u8, clock_format()),
                 date: now.format("%A %-d %B").to_string(),
                 cards,
                 held,
@@ -626,14 +630,56 @@ fn make_handler(
     })
 }
 
-/// Refreshes the page's clock and cards at the top of each minute.
+/// Refreshes the page's clock and cards at the top of each minute. Called
+/// again (on waking), it replaces the timer that was waiting, so only one
+/// ever runs.
 fn schedule_views(lock: Weak<Lock>) {
+    let Some(l) = lock.upgrade() else { return };
     let secs = 60 - chrono::Local::now().second().min(59);
-    glib::timeout_add_seconds_local_once(secs, move || {
+    let id = glib::timeout_add_seconds_local_once(secs, move || {
         let Some(lock) = lock.upgrade() else { return };
+        // This timer has run: it is not one to remove any more.
+        lock.minute.borrow_mut().take();
         lock.refresh_view();
         schedule_views(Rc::downgrade(&lock));
     });
+    if let Some(old) = l.minute.replace(Some(id)) {
+        old.remove();
+    }
+}
+
+/// Redraws the clock and cards when the computer wakes (logind's
+/// `PrepareForSleep(false)`), for as long as the lock screen is there. The
+/// minute timer runs on the monotonic clock, which stops during sleep, so
+/// without this the time it went to sleep stays for up to a minute.
+async fn follow_wake_ups(conn: zbus::Connection, lock: Weak<Lock>) {
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender("org.freedesktop.login1")
+        .interface("org.freedesktop.login1.Manager")
+        .member("PrepareForSleep")
+        .build();
+    let stream = match rule {
+        Ok(rule) => zbus::MessageStream::for_match_rule(rule, &conn, None).await,
+        Err(e) => Err(e),
+    };
+    let mut stream = match stream {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("pikko-lock: the clock won't hear of waking from sleep: {e}");
+            return;
+        }
+    };
+    while let Some(msg) = stream.next().await {
+        let Ok(msg) = msg else { continue };
+        // Going to sleep (`true`) changes nothing; waking (`false`) does.
+        if msg.body().deserialize::<bool>().unwrap_or(true) {
+            continue;
+        }
+        let Some(lock) = lock.upgrade() else { return };
+        lock.refresh_view();
+        schedule_views(Rc::downgrade(&lock));
+    }
 }
 
 fn main() -> ExitCode {
@@ -655,6 +701,21 @@ fn main() -> ExitCode {
     });
     app.run_with_args::<&str>(&[]);
     ExitCode::from(exit.get())
+}
+
+/// The person's clock format (Settings' 12-hour or 24-hour time), read as
+/// the menu bar reads it: 24-hour when GNOME's schema isn't installed (a
+/// missing schema would abort the process, so look first).
+fn clock_format() -> ClockFormat {
+    const KEY: &str = "clock-format";
+    let known = gio::SettingsSchemaSource::default()
+        .and_then(|s| s.lookup(INTERFACE_SCHEMA, true))
+        .is_some_and(|s| s.has_key(KEY));
+    if known {
+        ClockFormat::from_setting(&gio::Settings::new(INTERFACE_SCHEMA).string(KEY))
+    } else {
+        ClockFormat::H24
+    }
 }
 
 fn start(app: &gtk4::Application, exit: Rc<Cell<u8>>) -> Option<Rc<Lock>> {
@@ -709,6 +770,7 @@ fn start(app: &gtk4::Application, exit: Rc<Cell<u8>>) -> Option<Rc<Lock>> {
         agent_socket: AgentClient::from_env().map(|c| c.socket().to_path_buf()),
         last_view: RefCell::default(),
         refreshing: Cell::new(false),
+        minute: RefCell::default(),
         last_reply: RefCell::default(),
         ringing: RefCell::default(),
         #[cfg(feature = "test-hooks")]
@@ -814,6 +876,8 @@ fn start(app: &gtk4::Application, exit: Rc<Cell<u8>>) -> Option<Rc<Lock>> {
             let Some(l) = l.upgrade() else { return };
             match result {
                 Ok((conn, session)) => {
+                    glib::MainContext::default()
+                        .spawn_local(follow_wake_ups(conn.clone(), Rc::downgrade(&l)));
                     *l.system.borrow_mut() = Some(conn);
                     *l.session.borrow_mut() = Some(session);
                 }

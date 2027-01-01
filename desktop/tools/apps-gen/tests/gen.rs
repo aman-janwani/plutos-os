@@ -499,13 +499,63 @@ fn refuses_phase_two_fields() {
                 &[
                     "desktop/apps/beta/app.toml",
                     field,
-                    "not supported in phase 1"
+                    "isn't supported yet",
+                    "Not supported yet",
+                    "desktop/apps/README.md"
                 ]
             ),
             "{field}: {errors:#?}"
         );
     }
     assert_eq!(errors.len(), 3, "{errors:#?}");
+}
+
+fn cli_with(args: &[&str]) -> (i32, String, String) {
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = cli(
+        &args,
+        Path::new("/nowhere"),
+        &grants(),
+        BUILTIN,
+        &mut out,
+        &mut err,
+    );
+    (
+        code,
+        String::from_utf8(out).unwrap(),
+        String::from_utf8(err).unwrap(),
+    )
+}
+
+#[test]
+fn help_prints_the_usage_and_succeeds() {
+    for flag in ["--help", "-h"] {
+        let (code, out, err) = cli_with(&[flag]);
+        assert_eq!(code, 0, "{flag}: {err}");
+        assert!(out.starts_with("usage: apps-gen"), "{flag}: {out}");
+        assert!(out.contains("--check"), "{flag}: {out}");
+        assert!(err.is_empty(), "{flag}: {err}");
+    }
+}
+
+#[test]
+fn an_unknown_option_is_a_usage_error() {
+    let (code, out, err) = cli_with(&["--frobnicate"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(out.is_empty(), "{out}");
+    assert!(err.contains("unknown argument"), "{err}");
+    assert!(err.contains("--frobnicate"), "{err}");
+    assert!(err.contains("usage: apps-gen"), "{err}");
+}
+
+#[test]
+fn root_without_a_folder_is_a_usage_error() {
+    let (code, out, err) = cli_with(&["--root"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(out.is_empty(), "{out}");
+    assert!(err.contains("--root needs a folder"), "{err}");
+    assert!(err.contains("usage: apps-gen"), "{err}");
 }
 
 #[test]
